@@ -569,6 +569,46 @@ describe('ProjectUploadController', function () {
       })
     })
 
+    describe('with a filename that is not clean', function () {
+      beforeEach(async function (ctx) {
+        ctx.req.body.name = '..%2fx.tex'
+        ctx.FileSystemImportManager.addEntity = sinon.stub()
+        await ctx.ProjectUploadController.uploadFile(ctx.req, ctx.res)
+      })
+
+      it('should return a non success response', function (ctx) {
+        expect(ctx.res.statusCode).to.equal(422)
+        expect(ctx.res.body).to.deep.equal(
+          JSON.stringify({
+            success: false,
+            error: 'invalid_filename',
+          })
+        )
+      })
+
+      it('should remove the uploaded file without adding it', function (ctx) {
+        ctx.fsPromises.unlink.calledWith(ctx.path).should.equal(true)
+        ctx.FileSystemImportManager.addEntity.should.not.have.been.called
+      })
+    })
+
+    it('ignores the original name of the uploaded file', async function (ctx) {
+      ctx.req.file.originalname = '../x.png'
+      ctx.FileSystemImportManager.addEntity = sinon
+        .stub()
+        .callsArgWith(6, null, { _id: '1234', type: 'file' })
+      await ctx.ProjectUploadController.uploadFile(ctx.req, ctx.res)
+      expect(JSON.parse(ctx.res.body).success).to.equal(true)
+    })
+
+    it('rejects path traversal in relativePath in log mode too', async function (ctx) {
+      setReqValidationModeForTests('log')
+      ctx.req.body.relativePath = '../../etc/passwd'
+      await expect(
+        ctx.ProjectUploadController.uploadFile(ctx.req, ctx.res)
+      ).to.be.rejectedWith(InvalidRequestError)
+    })
+
     describe('request validation', function () {
       beforeEach(function () {
         setReqValidationModeForTests('enforce')

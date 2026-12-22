@@ -395,6 +395,27 @@ describe('TpdsUpdateSender', function () {
       )
     })
 
+    it('does not sync projects named "." or ".."', async function (ctx) {
+      const { promises } = ctx.TpdsUpdateSender
+      for (const name of ['.', '..']) {
+        const params = { projectId, path: '/main.tex', projectName: name }
+        await promises.addDoc({ ...params, docId: '4545345' })
+        await promises.deleteEntity({ ...params, subtreeEntityIds: [] })
+        await promises.createProject({ projectId, projectName: name, userId })
+        await promises.moveEntity({
+          projectId,
+          projectName: name,
+          newProjectName: 'new',
+        })
+        await promises.moveEntity({
+          projectId,
+          projectName: 'old',
+          newProjectName: name,
+        })
+      }
+      ctx.FetchUtils.fetchNothing.should.not.have.been.called
+    })
+
     it('pollDropboxForUser', async function (ctx) {
       await ctx.TpdsUpdateSender.promises.pollDropboxForUser(userId)
 

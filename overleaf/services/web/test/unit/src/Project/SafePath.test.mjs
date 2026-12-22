@@ -111,6 +111,25 @@ describe('SafePath', function () {
       return result.should.equal(false)
     })
 
+    it('should not accept names that resolve to .. in a URL', function (ctx) {
+      for (const filename of [
+        '%2e%2e',
+        '.%2E',
+        '..%2fx.tex',
+        'foo%5c..',
+        '..?x',
+        '..#x',
+      ]) {
+        expect(ctx.SafePath.isCleanFilename(filename), filename).to.equal(false)
+      }
+    })
+
+    it('should accept other names containing a percent sign', function (ctx) {
+      for (const filename of ['100%.tex', 'chapter%2fnotes.tex', '..foo']) {
+        expect(ctx.SafePath.isCleanFilename(filename), filename).to.equal(true)
+      }
+    })
+
     it('should reject filenames regardless of order  (/g) for bad characters', function (ctx) {
       const result1 = ctx.SafePath.isCleanFilename('foo*bar.tex') // * is not allowed
       const result2 = ctx.SafePath.isCleanFilename('*foobar.tex') // bad char location is before previous match
@@ -161,6 +180,10 @@ describe('SafePath', function () {
 
     it('should not accept path traversal', function (ctx) {
       return checkIsCleanPath(ctx, '../output.pdf', false)
+    })
+
+    it('should not accept encoded path traversal', function (ctx) {
+      return checkIsCleanPath(ctx, 'foo/..%2foutput.pdf', false)
     })
 
     it('should not accept a path that is exactly "."', function (ctx) {
@@ -299,6 +322,18 @@ describe('SafePath', function () {
     it('should replace ".." with "__"', function (ctx) {
       const result = ctx.SafePath.clean('..')
       return result.should.equal('__')
+    })
+
+    it('should clean names that resolve to .. in a URL', function (ctx) {
+      for (const [filename, expected] of [
+        ['%2e%2e', '_2e_2e'],
+        ['..%2fx.tex', '___2fx.tex'],
+        ['..?x', '__?x'],
+      ]) {
+        const result = ctx.SafePath.clean(filename)
+        expect(result).to.equal(expected)
+        expect(ctx.SafePath.isCleanFilename(result)).to.equal(true)
+      }
     })
 
     it('should replace a single trailing space with _', function (ctx) {

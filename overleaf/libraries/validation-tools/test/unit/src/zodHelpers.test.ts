@@ -366,6 +366,46 @@ describe('zodHelpers', () => {
       expect(parsed.success).toBe(true)
       expect(parsed.data).toBe('foo/output.pdf')
     })
+
+    it.each([
+      '%2e%2e/output.pdf',
+      '.%2E/output.pdf',
+      '..%2foutput.pdf',
+      'foo/..%5coutput.pdf',
+      '..?/output.pdf',
+      '..#',
+      'foo/.. ',
+    ])('fails to parse the encoded path traversal %j', inputPath => {
+      const parsed = zz.filepath().safeParse(inputPath)
+      expect(parsed.success).toBe(false)
+      expect(parsed.error?.issues).toMatchObject([
+        expect.objectContaining({
+          message: 'path traversal detected',
+        }),
+      ])
+    })
+
+    it.each(['foo\\output.pdf', '.\t./output.pdf', 'output\u007f.pdf'])(
+      'fails to parse %j with a backslash or control character',
+      inputPath => {
+        const parsed = zz.filepath().safeParse(inputPath)
+        expect(parsed.success).toBe(false)
+        expect(parsed.error?.issues).toMatchObject([
+          expect.objectContaining({
+            message: 'path contains a backslash or control character',
+          }),
+        ])
+      }
+    )
+
+    it.each(['chapter%2fnotes.tex', '100%.tex', '..foo/output.pdf'])(
+      'parses %j successfully',
+      inputPath => {
+        const parsed = zz.filepath().safeParse(inputPath)
+        expect(parsed.success).toBe(true)
+        expect(parsed.data).toBe(inputPath)
+      }
+    )
   })
 
   describe('routeSegment', () => {
@@ -439,6 +479,20 @@ describe('zodHelpers', () => {
         }),
       ])
     })
+
+    it.each(['%2e%2e', 'foo%2fbar', 'foo\tbar'])(
+      'fails to parse %j with a percent sign or control character',
+      segment => {
+        const parsed = zz.routeSegment().safeParse(segment)
+        expect(parsed.success).toBe(false)
+        expect(parsed.error?.issues).toMatchObject([
+          expect.objectContaining({
+            message:
+              'route segment contains a percent sign or control character',
+          }),
+        ])
+      }
+    )
 
     it('parses successfully when provided a plain segment', () => {
       const parsed = zz.routeSegment().safeParse('conversion')
