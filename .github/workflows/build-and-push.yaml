@@ -356,7 +356,7 @@ jobs:
           context: ./empty-ctx
           file: ./overleaf/server-ce/Dockerfile-base
           pull: true
-          no-cache: ${{ (inputs.no_cache || github.event_name == 'schedule') || inputs.rebuild_base }}
+          no-cache: ${{ inputs.no_cache || github.event_name == 'schedule' || inputs.rebuild_base || false }}
           provenance: false
           build-args: TEXLIVE_MIRROR=${{ env.TEXLIVE_MIRROR }}
           cache-from: &cache-from |
@@ -967,7 +967,7 @@ jobs:
           context: ./overleaf
           file: ./overleaf/server-ce/Dockerfile.texlive-base
           pull: true
-          no-cache: ${{ (inputs.no_cache || github.event_name == 'schedule') || inputs.rebuild_base }}
+          no-cache: ${{ inputs.no_cache || github.event_name == 'schedule' || inputs.rebuild_base || false }}
           build-args: UBUNTU=${{ matrix.ubuntu }}
           cache-from: |
             type=registry,ref=${{ needs.prepare.outputs.ghcr }}/${{ env.IMAGE }}:buildcache-${{ matrix.ubuntu }}-${{ matrix.arch }}
@@ -1038,7 +1038,8 @@ jobs:
     if: >-
       !cancelled() && needs.prepare.result == 'success' &&
       needs.prepare.outputs.texlive_years != '[]' &&
-      (needs.publish-texlive-base.result == 'success' || needs.publish-texlive-base.result == 'skipped')
+      (needs.publish-texlive-base.result == 'success' ||
+      (needs.publish-texlive-base.result == 'skipped' && needs.prepare.outputs.texlive_base != 'true'))
     strategy:
       fail-fast: false
       matrix:

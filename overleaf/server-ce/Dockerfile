@@ -121,6 +121,7 @@ RUN echo "ttf-mscorefonts-installer msttcorefonts/accepted-mscorefonts-eula sele
       TEXLIVE_MIRROR="https://ftp.math.utah.edu/pub/tex/historic/systems/texlive/$year/tlnet-final"; \
     fi && \
     tlmgr option repository "$TEXLIVE_MIRROR" && \
+    tlmgr update --self && \
     tlmgr install --persistent-downloads scheme-full && \
     # TeX Live 2026 lacks asymptote for arm64. A program and its modules must match, so both are of 2025
     if [ "$year $(dpkg --print-architecture)" = "2026 arm64" ]; then \
@@ -172,7 +173,7 @@ RUN case "$(dpkg --print-architecture)" in \
       *) echo "Unsupported architecture" >&2; exit 1 ;; \
     esac && \
     mkdir -p /usr/local/lib/curl-impersonate && \
-    curl -fsSL "https://github.com/lexiforest/curl-impersonate/releases/download/${CURL_IMPERSONATE_VERSION}/curl-impersonate-${CURL_IMPERSONATE_VERSION}.${arch}-linux-gnu.tar.gz" -o /tmp/curl-impersonate.tar.gz && \
+    curl -fsSL --retry 5 --retry-all-errors "https://github.com/lexiforest/curl-impersonate/releases/download/${CURL_IMPERSONATE_VERSION}/curl-impersonate-${CURL_IMPERSONATE_VERSION}.${arch}-linux-gnu.tar.gz" -o /tmp/curl-impersonate.tar.gz && \
     echo "${sha256}  /tmp/curl-impersonate.tar.gz" | sha256sum -c - && \
     tar -xzf /tmp/curl-impersonate.tar.gz -C /usr/local/lib/curl-impersonate && \
     rm -f /tmp/curl-impersonate.tar.gz && \

@@ -23,7 +23,7 @@ RUN case "$(dpkg --print-architecture)" in \
       *) echo "Unsupported architecture" >&2; exit 1 ;; \
     esac && \
     mkdir -p /usr/local/lib/curl-impersonate && \
-    curl -fsSL "https://github.com/lexiforest/curl-impersonate/releases/download/${CURL_IMPERSONATE_VERSION}/curl-impersonate-${CURL_IMPERSONATE_VERSION}.${arch}-linux-gnu.tar.gz" -o /tmp/curl-impersonate.tar.gz && \
+    curl -fsSL --retry 5 --retry-all-errors "https://github.com/lexiforest/curl-impersonate/releases/download/${CURL_IMPERSONATE_VERSION}/curl-impersonate-${CURL_IMPERSONATE_VERSION}.${arch}-linux-gnu.tar.gz" -o /tmp/curl-impersonate.tar.gz && \
     echo "${sha256}  /tmp/curl-impersonate.tar.gz" | sha256sum -c - && \
     tar -xzf /tmp/curl-impersonate.tar.gz -C /usr/local/lib/curl-impersonate && \
     rm -f /tmp/curl-impersonate.tar.gz && \
