@@ -1,3 +1,4 @@
+import { hasGoogleDriveAccess } from './GoogleDriveAccess.mjs'
 import path from 'node:path'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -18,6 +19,8 @@ import HistoryManager from '../../../../app/src/Features/History/HistoryManager.
 import DocumentUpdaterHandler from '../../../../app/src/Features/DocumentUpdater/DocumentUpdaterHandler.mjs'
 import ProjectRootDocManager from '../../../../app/src/Features/Project/ProjectRootDocManager.mjs'
 import AuthorizationManager from '../../../../app/src/Features/Authorization/AuthorizationManager.mjs'
+import { driveTarget, reconcileDrive } from './DriveReconciliation.mjs'
+import { checkPath, conflictPathFor, hasDeletionProof } from '../../../file-sync/app/src/FileSyncCore.mjs'
 
 /**
  * Regex matching LaTeX compilation artifacts and temporary build files.
@@ -186,6 +189,7 @@ const PROJECT_LOCK_HEARTBEAT_MS = 20 * 1000
 // webhook) from applying the same Drive changes twice, which would create
 // duplicate projects.
 const POLL_LEASE_MS = 10 * 60 * 1000
+const POLL_LEASE_HEARTBEAT_MS = POLL_LEASE_MS / 3
 
 const DRIVE_FOLDER_MIME_TYPE = 'application/vnd.google-apps.folder'
 // Reason recorded when a linked project's Drive folder is trashed or deleted.
@@ -220,6 +224,28 @@ function _escapeDriveQuery(value) {
 function _sanitizeDriveName(name) {
   const cleaned = String(name ?? '').replace(/[/\\]/g, '_')
   return cleaned === '' || cleaned === '.' || cleaned === '..' ? '_' : cleaned
+}
+
+/**
+ * Records a Drive file that was skipped because Overleaf cannot store its name.
+ * The UI reads skippedFiles; the cursor still moves past the file.
+ */
+async function _recordSkippedDriveFile(projectId, file, cleanPath, reason) {
+  logger.warn(
+    { projectId, path: cleanPath, driveFileId: file.id, reason },
+    'GoogleDriveSync: skipping Drive file that Overleaf cannot store'
+  )
+  await db.googleDriveProjectStates.updateOne(
+    { projectId: _toObjectId(projectId) },
+    {
+      $push: {
+        skippedFiles: {
+          $each: [{ path: cleanPath, driveFileId: file.id, reason, skippedAt: new Date() }],
+          $slice: -20,
+        },
+      },
+    }
+  )
 }
 
 /**
@@ -290,6 +316,253 @@ function _splitDriveDocLines(buffer) {
     .replace(/\r/g, '\n')
     .split('\n')
 }
+
+function _normalizeDocText(str) {
+  return (str || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').trimEnd()
+}
+
+/**
+ * True when the Overleaf entity changed since the last sync. Without a base
+ * (never mapped) it counts as changed.
+ */
+function _overleafChangedSince(lastMapped, ovEntity) {
+  if (!lastMapped) return true
+  return ovEntity.type === 'doc'
+    ? lastMapped.rev !== ovEntity.rev
+    : lastMapped.overleafHash !== ovEntity.hash
+}
+
+/**
+ * True when the Drive file differs from the last synced checksum. An unmapped
+ * Drive file has no base, so it counts as changed and is compared by content.
+ */
+function _driveChangedSince(lastMapped, driveFile) {
+  if (!driveFile) return false
+  if (!lastMapped) return true
+  return lastMapped.md5Checksum !== driveFile.md5Checksum
+}
+
+function _syncedFileMapEntry(driveFile, entity, rev) {
+  const base = {
+    driveFileId: driveFile.id,
+    md5Checksum: driveFile.md5Checksum,
+    modifiedTime: driveFile.modifiedTime
+      ? new Date(driveFile.modifiedTime)
+      : new Date(),
+    entityId: entity.id,
+  }
+  if (entity.type === 'doc') {
+    return { ...base, rev: rev ?? null, entityType: 'doc' }
+  }
+  return {
+    ...base,
+    rev: null,
+    entityType: 'file',
+    overleafHash: entity.hash ?? null,
+  }
+}
+
+function _httpStatusOf(err) {
+  return (
+    err?.response?.status ??
+    err?.info?.status ??
+    err?.status ??
+    (typeof err?.statusCode === 'number' ? err.statusCode : null)
+  )
+}
+
+/**
+ * Positive evidence about one Drive file id. Only 'gone' (404 or trashed)
+ * proves a deletion. 'present' means the file exists. 'error' means nothing
+ * can be concluded, so the caller must change nothing.
+ *
+ * @returns {Promise<{ state: 'gone' | 'present' | 'error', meta?: object }>}
+ */
+async function _driveFileState(userId, driveFileId) {
+  try {
+    const meta = await GoogleDriveClient.getFileMetadata(userId, driveFileId)
+    if (!meta) return { state: 'error' }
+    if (meta.trashed) return { state: 'gone', reason: 'trashed', meta }
+    return { state: 'present', meta }
+  } catch (err) {
+    if (_httpStatusOf(err) === 404) return { state: 'gone', reason: 'not_found' }
+    return { state: 'error', err }
+  }
+}
+
+/**
+ * Whether the linked project folder is still readable. Google answers 404 for a
+ * file we lost access to as well as for a deleted one, so a 404 counts as proof
+ * only while this is true.
+ */
+async function _driveFolderAccessible(userId, folderId) {
+  try {
+    const meta = await GoogleDriveClient.getFileMetadata(userId, folderId, 'id,trashed')
+    return Boolean(meta) && !meta.trashed
+  } catch {
+    return false
+  }
+}
+
+/** Deletion of the Overleaf copy needs proof, see hasDeletionProof in the file-sync core. */
+async function _driveDeletionProven(userId, probe, folderId) {
+  const accessible =
+    probe?.reason === 'not_found' ? await _driveFolderAccessible(userId, folderId) : false
+  return hasDeletionProof(probe, accessible)
+}
+
+/** Clears a skip notice for a file that has now synced (or was removed). */
+async function _clearSkippedFile(projectId, cleanPath) {
+  await db.googleDriveProjectStates.updateOne(
+    { projectId: _toObjectId(projectId) },
+    { $pull: { skippedFiles: { path: cleanPath } } }
+  )
+}
+
+/** True when the project copy has edits that have not reached Drive yet. */
+function _hasPendingEdit(state, filePath) {
+  return Boolean(state?.pendingChanges?.[encodePathKey(filePath)])
+}
+
+/** True when the Drive bytes are the same content as the Overleaf entity. */
+function _driveMatchesOverleaf(driveBuffer, ovEntity) {
+  if (ovEntity.type === 'doc') {
+    return (
+      _normalizeDocText(driveBuffer.toString('utf8')) ===
+      _normalizeDocText((ovEntity.lines || []).join('\n'))
+    )
+  }
+  return Boolean(ovEntity.hash) && _gitBlobHash(driveBuffer) === ovEntity.hash
+}
+
+/** Overleaf entity for a path, read through the per-poll cache. */
+async function _pollOverleafEntity(cache, projectId, cleanPath) {
+  const allDocs = await _getPollProjectDocsById(cache, projectId)
+  const entities = await _getPollProjectEntities(cache, projectId)
+  const docEntry = entities.docsByPath.get(cleanPath)
+  if (docEntry) {
+    const docContent = allDocs.get(docEntry.doc?._id?.toString())
+    return {
+      type: 'doc',
+      id: docEntry.doc?._id,
+      lines: docContent?.lines || [],
+      rev: docContent?.rev ?? 0,
+    }
+  }
+  const fileEntry = entities.filesByPath.get(cleanPath)
+  if (fileEntry) {
+    return { type: 'file', id: fileEntry.file?._id, hash: fileEntry.file?.hash }
+  }
+  return null
+}
+
+/** Moves and/or renames an existing project entity, keeping its history. */
+async function _moveProjectEntity(projectId, ovEntity, oldPath, newPath, userObjectId) {
+  const entityType = ovEntity.type === 'doc' ? 'doc' : 'file'
+  const oldDir = path.posix.dirname(oldPath)
+  const newDir = path.posix.dirname(newPath)
+  if (newDir !== oldDir) {
+    const newFolderId = await _ensureFolderPathInOverleaf(projectId, newDir, userObjectId)
+    await EditorController.promises.moveEntity(
+      projectId, ovEntity.id, newFolderId, entityType, userObjectId, 'google-drive'
+    )
+  }
+  const newName = path.posix.basename(newPath)
+  if (path.posix.basename(oldPath) !== newName) {
+    await EditorController.promises.renameEntity(
+      projectId, ovEntity.id, entityType, newName, userObjectId, 'google-drive'
+    )
+  }
+}
+
+function _gitBlobHash(buffer) {
+  return crypto
+    .createHash('sha1')
+    .update(`blob ${buffer.length}\x00`)
+    .update(buffer)
+    .digest('hex')
+}
+
+/**
+ * Writes Drive content into the project at targetPath (creates or replaces).
+ * Returns the entity id and, for documents, the new revision when known.
+ */
+async function _applyDriveVersion(
+  projectId,
+  userObjectId,
+  targetPath,
+  isBinary,
+  driveBuffer,
+  current
+) {
+  if (isBinary) {
+    const tempDir = process.env.TMPDIR || os.tmpdir()
+    const tempFilePath = path.join(
+      tempDir,
+      `gdrive_sync_${crypto.randomBytes(8).toString('hex')}_${path.basename(targetPath)}`
+    )
+    await fs.promises.writeFile(tempFilePath, driveBuffer)
+    try {
+      const res = await EditorController.promises.upsertFileWithPath(
+        projectId,
+        toElementPath(targetPath),
+        tempFilePath,
+        null,
+        'google-drive',
+        userObjectId,
+        driveTarget(current)
+      )
+      return {
+        entityId: res?.file?._id || res?._id,
+        rev: null,
+        overleafHash: _gitBlobHash(driveBuffer),
+      }
+    } finally {
+      try {
+        await fs.promises.unlink(tempFilePath)
+      } catch {}
+    }
+  }
+  const res = await EditorController.promises.upsertDocWithPath(
+    projectId,
+    toElementPath(targetPath),
+    _splitDriveDocLines(driveBuffer),
+    'google-drive',
+    userObjectId,
+    driveTarget(current)
+  )
+  return { entityId: res?.doc?._id, rev: res?.doc?.rev ?? res?.rev ?? null }
+}
+
+function driveOperations(projectId, userId, editorUserId) {
+  return {
+    mapEntry: _syncedFileMapEntry,
+    matches: _driveMatchesOverleaf,
+    download: id => GoogleDriveClient.downloadFileBuffer(userId, id, _maxImportBytes()),
+    async apply(target, bytes, current, file) {
+      const binary = current ? current.type === 'file' : isBinaryFile(target, file?.mimeType)
+      const result = await _applyDriveVersion(projectId, editorUserId, target, binary, bytes, current)
+      return {
+        id: result.entityId ?? current?.id,
+        type: binary ? 'file' : 'doc',
+        hash: result.overleafHash,
+        rev: result.rev,
+      }
+    },
+    async push(target, entity, forceCreate) {
+      const result = entity.type === 'doc'
+        ? await handleOutboundDocUpdate(projectId, entity.id, target, entity.rev, { forceCreate })
+        : await handleOutboundFileUpdate(projectId, entity.id, target, entity.hash, { forceCreate })
+      if (!result?.fileMapEntry) throw new Error('Drive link unavailable')
+      return result.fileMapEntry
+    },
+    removeLocal: (target, entity) => EditorController.promises.deleteEntityWithPath(
+      projectId, toElementPath(target), 'google-drive', editorUserId, driveTarget(entity)
+    ),
+    removeRemote: id => GoogleDriveClient.deleteFile(userId, id),
+  }
+}
+
 
 /**
  * Acquires locks for as many of the given projects as are free. Busy projects
@@ -371,6 +644,30 @@ async function _assertUserMaySyncProject(projectId, project, userId) {
   )
 }
 
+async function hasProjectAccess(projectId, userId, project) {
+  project ||= await ProjectGetter.promises.getProject(projectId, { owner_ref: 1 })
+  if (!project?.owner_ref || !userId) return false
+  if (!(await hasGoogleDriveAccess(project.owner_ref))) return false
+  return String(project.owner_ref) === String(userId) ||
+    await hasGoogleDriveAccess(userId)
+}
+
+/** The access checks of a manual sync, made before anything is spent on it. */
+async function assertUserMayManageProjectSync(projectId, userId) {
+  const project = await ProjectGetter.promises.getProject(projectId, { owner_ref: 1 })
+  if (!project) throw _forbidden('Project not found', { projectId, userId })
+  await _assertUserMaySyncProject(projectId, project, userId)
+  await assertProjectAccess(projectId, userId, project)
+}
+
+async function assertProjectAccess(projectId, userId, project) {
+  if (!(await hasProjectAccess(projectId, userId, project))) {
+    const err = _forbidden('Google Drive sync is disabled by an administrator', { projectId, userId })
+    err.code = 'disabled_by_admin'
+    throw err
+  }
+}
+
 /**
  * Takes the inbound-poll lease for a user.
  *
@@ -379,6 +676,7 @@ async function _assertUserMaySyncProject(projectId, project, userId) {
  */
 async function _claimPollLease(userObjectId) {
   const now = new Date()
+  const token = crypto.randomUUID()
   const result = await db.googleDriveUserCredentials.updateOne(
     {
       user_id: userObjectId,
@@ -388,20 +686,47 @@ async function _claimPollLease(userObjectId) {
         { pollLeaseExpiresAt: { $lt: now } },
       ],
     },
-    { $set: { pollLeaseExpiresAt: new Date(now.getTime() + POLL_LEASE_MS) } }
+    {
+      $set: {
+        pollLeaseExpiresAt: new Date(now.getTime() + POLL_LEASE_MS),
+        pollLeaseToken: token,
+      },
+    }
   )
-  return (result?.matchedCount ?? 0) > 0
+  return (result?.matchedCount ?? 0) > 0 ? token : null
 }
 
 /**
  * @param {ObjectId} userObjectId
  * @returns {Promise<void>}
  */
-async function _releasePollLease(userObjectId) {
+async function _releasePollLease(userObjectId, token) {
+  // Fenced on the token: a holder whose lease expired must not clear a newer lease.
   await db.googleDriveUserCredentials.updateOne(
-    { user_id: userObjectId },
-    { $unset: { pollLeaseExpiresAt: '' } }
+    { user_id: userObjectId, pollLeaseToken: token },
+    { $unset: { pollLeaseExpiresAt: '', pollLeaseToken: '' } }
   )
+}
+
+/**
+ * Extends the poll lease while a long poll runs. Fenced on the token, so an
+ * expired holder cannot extend a lease that another poll now owns.
+ *
+ * @returns {() => void} stop function
+ */
+function _startPollLeaseRenewal(userObjectId, token) {
+  const timer = setInterval(() => {
+    db.googleDriveUserCredentials
+      .updateOne(
+        { user_id: userObjectId, pollLeaseToken: token },
+        { $set: { pollLeaseExpiresAt: new Date(Date.now() + POLL_LEASE_MS) } }
+      )
+      .catch(err => {
+        logger.warn({ err, userId: userObjectId }, 'Failed to renew Google Drive poll lease')
+      })
+  }, POLL_LEASE_HEARTBEAT_MS)
+  timer.unref()
+  return () => clearInterval(timer)
 }
 
 const BACKOFF_BASE_MS = 5 * 60 * 1000
@@ -510,7 +835,7 @@ async function clearSyncFailure(projectId) {
  * @returns {string}
  */
 function toElementPath(relativePath) {
-  return `/${relativePath}`
+  return `/${normalizePath(relativePath)}`
 }
 
 /**
@@ -607,23 +932,7 @@ function _getMimeType(fileName) {
  * @returns {string}
  */
 function generateConflictPath(filePath, date = new Date()) {
-  const cleanPath = normalizePath(filePath)
-  const ext = path.extname(cleanPath)
-  const dir = path.dirname(cleanPath)
-  const base = path.basename(cleanPath, ext)
-
-  const YYYY = date.getUTCFullYear()
-  const MM = String(date.getUTCMonth() + 1).padStart(2, '0')
-  const DD = String(date.getUTCDate()).padStart(2, '0')
-  const HH = String(date.getUTCHours()).padStart(2, '0')
-  const mm = String(date.getUTCMinutes()).padStart(2, '0')
-
-  const timestamp = `${YYYY}-${MM}-${DD}-${HH}${mm}`
-  const conflictName = ext
-    ? `${base} (Google Drive Conflict ${timestamp})${ext}`
-    : `${base} (Google Drive Conflict ${timestamp})`
-
-  return dir === '.' || !dir ? conflictName : `${dir}/${conflictName}`
+  return conflictPathFor(normalizePath(filePath), 'Google Drive', date)
 }
 
 /**
@@ -876,9 +1185,10 @@ async function resolveDriveFolderHierarchy(
   rootFolderId,
   projectStates,
   folderMap,
-  busyProjectIds = null
+  busyProjectIds = null,
+  blockedFolderIds = null
 ) {
-  if (!folderId || folderId === rootFolderId) {
+  if (!folderId || folderId === rootFolderId || blockedFolderIds?.has(folderId)) {
     return null
   }
   if (folderMap[folderId]) {
@@ -905,7 +1215,7 @@ async function resolveDriveFolderHierarchy(
     const parentId = meta.parents[0]
     if (parentId === rootFolderId) {
       const st = projectStates.find(
-        s => s.driveFolderId === folderId || s.folderName === meta.name
+        s => s.driveFolderId === folderId || (!s.driveFolderId && s.folderName === meta.name)
       )
       if (st) {
         const entry = { state: st, relativePath: '' }
@@ -921,7 +1231,8 @@ async function resolveDriveFolderHierarchy(
       rootFolderId,
       projectStates,
       folderMap,
-      busyProjectIds
+      busyProjectIds,
+      blockedFolderIds
     )
 
     if (parentEntry && parentEntry.state) {
@@ -1033,7 +1344,7 @@ async function listDriveFilesRecursively(userId, folderId) {
  * @param {number} [rev]
  * @returns {Promise<{ success?: boolean, driveFileId?: string, ignored?: boolean, unlinked?: boolean }>}
  */
-async function handleOutboundDocUpdate(projectId, docId, rawPath, rev) {
+async function handleOutboundDocUpdate(projectId, docId, rawPath, rev, options = {}) {
   const cleanPath = normalizePath(rawPath)
   if (isIgnoredFile(cleanPath)) {
     return { ignored: true }
@@ -1049,6 +1360,7 @@ async function handleOutboundDocUpdate(projectId, docId, rawPath, rev) {
   }
 
   const userId = state.userId
+  await assertProjectAccess(projectId, userId)
   const { lines, rev: docRev } = await DocstoreManager.promises.getDoc(
     projectId,
     docId
@@ -1070,7 +1382,7 @@ async function handleOutboundDocUpdate(projectId, docId, rawPath, rev) {
   }
 
   const existingEntry = state.fileMap?.[cleanPath]
-  const existingFileId = existingEntry?.driveFileId || null
+  const existingFileId = options.forceCreate ? null : existingEntry?.driveFileId || null
 
   const uploadRes = await GoogleDriveClient.uploadFile(
     userId,
@@ -1119,7 +1431,7 @@ async function handleOutboundDocUpdate(projectId, docId, rawPath, rev) {
  * @param {string} [hash]
  * @returns {Promise<{ success?: boolean, driveFileId?: string, ignored?: boolean, unlinked?: boolean }>}
  */
-async function handleOutboundFileUpdate(projectId, fileId, rawPath, hash) {
+async function handleOutboundFileUpdate(projectId, fileId, rawPath, hash, options = {}) {
   const cleanPath = normalizePath(rawPath)
   if (isIgnoredFile(cleanPath)) {
     return { ignored: true }
@@ -1135,6 +1447,7 @@ async function handleOutboundFileUpdate(projectId, fileId, rawPath, hash) {
   }
 
   const userId = state.userId
+  await assertProjectAccess(projectId, userId)
   let fileHash = hash
   if (!fileHash) {
     const project = await ProjectGetter.promises.getProject(projectId)
@@ -1175,7 +1488,7 @@ async function handleOutboundFileUpdate(projectId, fileId, rawPath, hash) {
   }
 
   const existingEntry = state.fileMap?.[cleanPath]
-  const existingFileId = existingEntry?.driveFileId || null
+  const existingFileId = options.forceCreate ? null : existingEntry?.driveFileId || null
   const mimeType = _getMimeType(fileName)
 
   const uploadRes = await GoogleDriveClient.uploadFile(
@@ -1221,6 +1534,44 @@ async function handleOutboundFileUpdate(projectId, fileId, rawPath, hash) {
   return { success: true, driveFileId: uploadRes.id, fileMapEntry }
 }
 
+// Called under the project lock. Move the mapped Drive object itself, keeping
+// its content baseline so a simultaneous edit is still reconciled afterwards.
+async function handleOutboundMove(projectId, oldPath, newPath, entityId) {
+  const projectObjectId = _toObjectId(projectId)
+  const state = await db.googleDriveProjectStates.findOne({ projectId: projectObjectId })
+  const entry = state?.fileMap?.[oldPath]
+  if (!entry?.driveFileId || String(entry.entityId) !== String(entityId) || state.fileMap?.[newPath]) {
+    return { skipped: 'mapping-changed' }
+  }
+  await assertProjectAccess(projectId, state.userId)
+  const meta = await GoogleDriveClient.getFileMetadata(state.userId, entry.driveFileId)
+  if (!meta || meta.trashed) return { skipped: 'remote-missing' }
+  const oldDir = path.posix.dirname(oldPath)
+  const oldParent = oldDir === '.' ? state.driveFolderId :
+    Object.entries(state.folderMap || {}).find(([, p]) => normalizePath(p) === oldDir)?.[0]
+  const newDir = path.posix.dirname(newPath)
+  const newParent = newDir === '.' ? state.driveFolderId :
+    await _ensureDriveDirectoryPath(state.userId, state.driveFolderId, newDir, projectId)
+  const alreadyMoved = meta.name === path.posix.basename(newPath) && meta.parents?.includes(newParent)
+  if (!alreadyMoved && (!oldParent || meta.name !== path.posix.basename(oldPath) || !meta.parents?.includes(oldParent))) {
+    return { skipped: 'remote-moved' }
+  }
+  const name = path.posix.basename(newPath)
+  const escape = GoogleDriveClient.escapeQueryString
+  const query = `name = '${escape(name)}' and '${escape(newParent)}' in parents and trashed = false`
+  let token = null
+  do {
+    const page = await GoogleDriveClient.listFiles(state.userId, query, undefined, token)
+    if ((page.files || []).some(file => file.id !== entry.driveFileId)) return { skipped: 'target-exists' }
+    token = page.nextPageToken
+  } while (token)
+  if (!alreadyMoved) await GoogleDriveClient.moveFile(state.userId, entry.driveFileId, name, newParent, meta.parents || [])
+  const fileMap = { ...state.fileMap, [newPath]: entry }
+  delete fileMap[oldPath]
+  await db.googleDriveProjectStates.updateOne({ projectId: projectObjectId }, { $set: { fileMap } })
+  return { success: true, entry }
+}
+
 /**
  * Pushes a file deletion from Overleaf to Google Drive.
  *
@@ -1244,11 +1595,34 @@ async function handleOutboundDelete(projectId, rawPath) {
   }
 
   const userId = state.userId
+  await assertProjectAccess(projectId, userId)
   const existingEntry = state.fileMap?.[cleanPath]
 
   if (existingEntry?.driveFileId) {
+    // Positive proof before deleting in Drive: the project entity is really gone,
+    // and the Drive file is unchanged since the last sync.
+    const entities = (await ProjectEntityHandler.promises.getAllEntities(projectId)) || {}
+    const stillInProject = [...(entities.docs || []), ...(entities.files || [])].some(
+      e => normalizePath(e.path) === cleanPath
+    )
+    if (stillInProject) return { skipped: 'entity-present' }
+    const movedEntity = [...(entities.docs || []), ...(entities.files || [])].some(
+      e => String(e.doc?._id || e.file?._id) === String(existingEntry.entityId)
+    )
+    if (existingEntry.entityId && movedEntity) return { skipped: 'entity-moved' }
+    const probe = await _driveFileState(userId, existingEntry.driveFileId)
+    if (probe.state === 'error') return { skipped: 'drive-check-failed' }
+    if (probe.state === 'present' && probe.meta.md5Checksum !== existingEntry.md5Checksum) {
+      logger.warn(
+        { projectId, path: cleanPath, driveFileId: existingEntry.driveFileId },
+        'GoogleDriveSync: Drive file changed since last sync, keeping it'
+      )
+      return { skipped: 'drive-changed' }
+    }
     try {
-      await GoogleDriveClient.deleteFile(userId, existingEntry.driveFileId)
+      if (probe.state === 'present') {
+        await GoogleDriveClient.deleteFile(userId, existingEntry.driveFileId)
+      }
     } catch (err) {
       logger.warn(
         {
@@ -1259,6 +1633,8 @@ async function handleOutboundDelete(projectId, rawPath) {
         },
         'Error deleting file from Google Drive'
       )
+      // Keep the mapping so the next delete can retry.
+      return { skipped: 'drive-delete-failed' }
     }
   }
 
@@ -1487,6 +1863,9 @@ async function syncProject(projectId, userId, driveFolderId = null) {
   const unlinkedState = await db.googleDriveProjectStates.findOne({
     projectId: projectObjectId,
   })
+  if (unlinkedState?.reconciliationRequired) {
+    throw new OError('Google Drive reconciliation required before syncing', { projectId })
+  }
   if (unlinkedState?.unlinked) {
     throw _forbidden('Google Drive folder for this project was removed', {
       projectId,
@@ -1495,6 +1874,18 @@ async function syncProject(projectId, userId, driveFolderId = null) {
   }
   if (userId) {
     await _assertUserMaySyncProject(projectId, project, userId)
+  }
+
+  await assertProjectAccess(projectId, userId || project.owner_ref, project)
+  if (unlinkedState?.userId) {
+    await assertProjectAccess(projectId, unlinkedState.userId, project)
+  }
+
+  if (unlinkedState?.deferredPageToken) {
+    const result = await pollUserChanges(unlinkedState.userId || userId || project.owner_ref)
+    if (!result.success || result.replayFailures?.includes(String(projectId))) {
+      throw new OError('Google Drive deferred changes could not be replayed', { projectId })
+    }
   }
 
   const lockToken = await acquireProjectLock(projectId)
@@ -1511,6 +1902,21 @@ async function syncProject(projectId, userId, driveFolderId = null) {
     const effectiveUserId = userId || project.owner_ref
     const userObjectId = _toObjectId(effectiveUserId)
 
+    // The unlink check above ran before the lock was taken. Re-check under the
+    // lock, before any folder binding below can re-link the project.
+    const lockedState = await db.googleDriveProjectStates.findOne({
+      projectId: projectObjectId,
+    })
+    if (lockedState?.reconciliationRequired) {
+      throw new OError('Google Drive reconciliation required before syncing', { projectId })
+    }
+    if (lockedState?.unlinked) {
+      throw _forbidden('Google Drive folder for this project was removed', {
+        projectId,
+        unlinkReason: lockedState.unlinkReason,
+      })
+    }
+
     const rootFolderId =
       await GoogleDriveClient.getOrCreateRootFolder(effectiveUserId)
     let projectFolderId = driveFolderId
@@ -1526,7 +1932,6 @@ async function syncProject(projectId, userId, driveFolderId = null) {
     let state = await db.googleDriveProjectStates.findOne({
       projectId: projectObjectId,
     })
-
     const folderName = state?.folderName || project.name
 
     if (!state) {
@@ -1571,7 +1976,7 @@ async function syncProject(projectId, userId, driveFolderId = null) {
       }
     }
 
-    const overleafEntities = {}
+    const overleafEntities = Object.create(null)
     for (const docEntry of entities.docs || []) {
       const docPath = normalizePath(docEntry.path)
       if (!isIgnoredFile(docPath)) {
@@ -1600,11 +2005,22 @@ async function syncProject(projectId, userId, driveFolderId = null) {
     }
 
     // 2. Gather existing files from Google Drive project folder
+    // A different project folder than the one the mapping was built from makes
+    // every mapped file look deleted. Treat the mapping as having no base:
+    // push everything, delete nothing.
+    const folderReplaced = Boolean(lockedState?.driveFolderId) && String(lockedState.driveFolderId) !== String(projectFolderId)
+    if (folderReplaced) {
+      logger.warn(
+        { projectId, previousFolderId: lockedState.driveFolderId, projectFolderId },
+        'GoogleDriveSync: project Drive folder changed, mapping treated as having no base'
+      )
+      for (const key of Object.keys(fileMap)) delete fileMap[key]
+    }
     const driveFiles = await listDriveFilesRecursively(
       effectiveUserId,
       projectFolderId
     )
-    const driveFileMap = {}
+    const driveFileMap = Object.create(null)
     const folderMap = { ...(state.folderMap || {}) }
     for (const df of driveFiles) {
       if (!df.isFolder) {
@@ -1617,94 +2033,93 @@ async function syncProject(projectId, userId, driveFolderId = null) {
       }
     }
 
-    // 3. PUSH Overleaf entities to Google Drive (NEVER modify Overleaf files)
-    for (const [relPath, ovEntity] of Object.entries(overleafEntities)) {
-      const driveFile = driveFileMap[relPath]
-      const lastMapped = fileMap[relPath]
-
-      if (ovEntity.type === 'doc') {
-        const ovContent = (ovEntity.lines || []).join('\n')
-        let needsPush = !driveFile
-
-        if (driveFile && (!lastMapped || lastMapped.rev !== ovEntity.rev)) {
-          const driveBuffer = await GoogleDriveClient.downloadFileBuffer(effectiveUserId, driveFile.id, _maxImportBytes())
-          const driveContent = driveBuffer.toString('utf8')
-          const normalizeDocText = str =>
-            (str || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').trimEnd()
-          if (normalizeDocText(driveContent) !== normalizeDocText(ovContent)) {
-            needsPush = true
-          }
-        }
-
-        if (needsPush) {
-          const pushRes = await handleOutboundDocUpdate(
-            projectId,
-            ovEntity.id,
-            relPath,
-            ovEntity.rev
-          )
-          if (pushRes?.fileMapEntry) {
-            fileMap[relPath] = pushRes.fileMapEntry
-          }
-        } else if (driveFile) {
-          fileMap[relPath] = {
-            driveFileId: driveFile.id,
-            md5Checksum: driveFile.md5Checksum,
-            modifiedTime: driveFile.modifiedTime
-              ? new Date(driveFile.modifiedTime)
-              : new Date(),
-            rev: ovEntity.rev,
-            entityId: ovEntity.id,
-            entityType: 'doc',
-          }
-        }
-      } else {
-        // Binary file: if missing in Drive or modified in Overleaf, push to Drive
-        const needsPush =
-          !driveFile || !lastMapped || lastMapped.overleafHash !== ovEntity.hash
-        if (needsPush) {
-          const pushRes = await handleOutboundFileUpdate(
-            projectId,
-            ovEntity.id,
-            relPath,
-            ovEntity.hash
-          )
-          if (pushRes?.fileMapEntry) {
-            fileMap[relPath] = pushRes.fileMapEntry
-          }
-        } else if (driveFile) {
-          fileMap[relPath] = {
-            driveFileId: driveFile.id,
-            md5Checksum: driveFile.md5Checksum,
-            modifiedTime: driveFile.modifiedTime
-              ? new Date(driveFile.modifiedTime)
-              : new Date(),
-            rev: null,
-            entityId: ovEntity.id,
-            entityType: 'file',
-            overleafHash: ovEntity.hash,
-          }
-        }
+    // Reconcile project-side moves before processing additions and deletions.
+    // A failed or conflicting move blocks both paths instead of replacing the
+    // remote object with a newly uploaded file.
+    const blockedMoves = new Set()
+    for (const [oldPath, entry] of Object.entries({ ...fileMap })) {
+      if (!entry?.entityId || overleafEntities[oldPath]) continue
+      const localMove = Object.entries(overleafEntities).find(
+        ([, entity]) => String(entity.id) === String(entry.entityId)
+      )
+      if (!localMove) continue
+      const [newPath] = localMove
+      if (fileMap[newPath] || driveFileMap[newPath] || driveFileMap[oldPath]?.id !== entry.driveFileId) {
+        blockedMoves.add(oldPath)
+        blockedMoves.add(newPath)
+        continue
       }
+      const result = await handleOutboundMove(projectId, oldPath, newPath, entry.entityId)
+      if (!result.success) {
+        blockedMoves.add(oldPath)
+        blockedMoves.add(newPath)
+        continue
+      }
+      fileMap[newPath] = entry
+      delete fileMap[oldPath]
+      driveFileMap[newPath] = { ...driveFileMap[oldPath], name: path.posix.basename(newPath), relativePath: newPath }
+      delete driveFileMap[oldPath]
     }
 
-    // 4. Delete files in Google Drive that were previously synced but deleted locally in Overleaf
-    for (const [relPath, driveFile] of Object.entries(driveFileMap)) {
-      if (!overleafEntities[relPath]) {
-        if (fileMap[relPath]) {
-          try {
-            await GoogleDriveClient.deleteFile(effectiveUserId, driveFile.id)
-          } catch (err) {
-            logger.warn(
-              { err, projectId, path: relPath, driveFileId: driveFile.id },
-              'Error deleting file from Google Drive after local deletion'
-            )
-          }
-          delete fileMap[relPath]
-        }
+    // The same Drive file under another name or folder inside the project is a
+    // rename or move: move the project copy so its history survives.
+    for (const [oldPath, entry] of Object.entries({ ...fileMap })) {
+      if (driveFileMap[oldPath] || !entry?.driveFileId || !overleafEntities[oldPath]) continue
+      const hit = Object.entries(driveFileMap).find(([, df]) => df.id === entry.driveFileId)
+      if (!hit) continue
+      const [newPath] = hit
+      if (checkPath(newPath) || fileMap[newPath] || overleafEntities[newPath] || _hasPendingEdit(state, oldPath)) {
+        blockedMoves.add(oldPath)
+        blockedMoves.add(newPath)
+        continue
       }
+      const ovEntity = overleafEntities[oldPath]
+      await _moveProjectEntity(projectId, ovEntity, oldPath, newPath, userObjectId)
+      overleafEntities[newPath] = ovEntity
+      delete overleafEntities[oldPath]
+      fileMap[newPath] = entry
+      delete fileMap[oldPath]
     }
 
+    const operations = driveOperations(projectId, effectiveUserId, userObjectId)
+    const probes = new Map()
+    // Drive can hide a file because it was shared, moved or converted. Keep
+    // hidden objects out of the listing until deletion is positively proven.
+    for (const [relPath, base] of Object.entries(fileMap)) {
+      if (blockedMoves.has(relPath)) continue
+      const local = overleafEntities[relPath]
+      const remote = driveFileMap[relPath]
+      if ((!remote || !local) && _hasPendingEdit(state, relPath)) {
+        blockedMoves.add(relPath)
+        continue
+      }
+      if (!remote && local) {
+        const probe = await _driveFileState(effectiveUserId, base.driveFileId)
+        probes.set(base.driveFileId, probe)
+        if (probe.state === 'present') {
+          const inside = probe.meta.parents?.includes(projectFolderId)
+          await _recordSkippedDriveFile(projectId, { id: base.driveFileId }, relPath,
+            inside ? 'not_syncable' : 'moved_outside_project')
+          if (!inside) delete fileMap[relPath]
+          blockedMoves.add(relPath)
+        }
+      }
+      if (local?.type === 'doc' && remote && (_overleafChangedSince(base, local) !==
+          _driveChangedSince(base, remote)) && _driveMatchesOverleaf(await operations.download(remote.id), local)) {
+        fileMap[relPath] = _syncedFileMapEntry(remote, local, local.rev)
+      }
+    }
+    operations.probe = id => probes.get(id) || { state: 'error' }
+    operations.accessible = () => _driveFolderAccessible(effectiveUserId, projectFolderId)
+    const report = await reconcileDrive({
+      local: overleafEntities, remote: driveFileMap, fileMap, operations, blocked: blockedMoves,
+    })
+    for (const { path, error } of report.errors) {
+      if (overleafEntities[path] || !fileMap[path] || _driveChangedSince(fileMap[path], driveFileMap[path])) throw error
+      logger.warn({ projectId, path }, 'Drive deletion deferred until the next sync')
+    }
+
+    await assertProjectAccess(projectId, effectiveUserId)
     await db.googleDriveProjectStates.updateOne(
       { projectId: projectObjectId },
       {
@@ -1718,17 +2133,30 @@ async function syncProject(projectId, userId, driveFolderId = null) {
       }
     )
 
-    await db.googleDriveProjectStates.updateOne(
-      {
-        projectId: projectObjectId,
-        $or: [
-          { outboundDirtyAt: { $lte: syncFlushStartedAt } },
-          { outboundDirtyAt: null },
-          { outboundDirtyAt: { $exists: false } },
-        ],
-      },
-      { $set: { pendingChanges: {} }, $unset: { outboundDirtyAt: '' } }
-    )
+    // Do not acknowledge pending edits when a move or a provider operation
+    // was deferred. The next run must see the same pending work.
+    if (!blockedMoves.size && !report.skipped.length) {
+      await db.googleDriveProjectStates.updateOne(
+        {
+          projectId: projectObjectId,
+          $or: [
+            { outboundDirtyAt: { $lte: syncFlushStartedAt } },
+            { outboundDirtyAt: null },
+            { outboundDirtyAt: { $exists: false } },
+          ],
+        },
+        { $set: { pendingChanges: {} }, $unset: { outboundDirtyAt: '' } }
+      )
+    }
+
+    // Clear skip warnings for files that now sync.
+    const syncedPaths = Object.keys(fileMap).filter(p => !blockedMoves.has(p) && !report.skipped.some(skip => skip.path === p))
+    if (syncedPaths.length) {
+      await db.googleDriveProjectStates.updateOne(
+        { projectId: projectObjectId },
+        { $pull: { skippedFiles: { path: { $in: syncedPaths } } } }
+      )
+    }
 
     return { success: true, syncedAt: new Date() }
   } catch (err) {
@@ -1777,6 +2205,7 @@ async function downloadDriveFolderToOverleaf(projectId, userId, driveFolderId) {
       userId,
     })
   }
+  await assertProjectAccess(projectId, userId)
   const lockToken = await acquireProjectLock(projectId)
   if (!lockToken) {
     throw new OError(
@@ -1824,67 +2253,13 @@ async function _importDriveFolderIntoProject(projectId, userId, driveFolderId) {
     }
   }
 
-  // 2. Download documents and binary files
-  const files = driveFiles.filter(
-    f => !f.isFolder && !isIgnoredFile(f.relativePath)
-  )
   const fileMap = {}
-
-  for (const driveFile of files) {
-    const relPath = normalizePath(driveFile.relativePath)
-    if (isBinaryFile(relPath, driveFile.mimeType)) {
-      const tempDir = process.env.TMPDIR || os.tmpdir()
-      const tempFilePath = path.join(
-        tempDir,
-        `gdrive_import_${crypto.randomBytes(8).toString('hex')}_${path.basename(relPath)}`
-      )
-      const driveBuffer = await GoogleDriveClient.downloadFileBuffer(userId, driveFile.id, _maxImportBytes())
-      await fs.promises.writeFile(tempFilePath, driveBuffer)
-      try {
-        const res = await EditorController.promises.upsertFileWithPath(
-          projectId,
-          toElementPath(relPath),
-          tempFilePath,
-          null,
-          'google-drive',
-          userObjectId
-        )
-        fileMap[relPath] = {
-          driveFileId: driveFile.id,
-          md5Checksum: driveFile.md5Checksum,
-          modifiedTime: driveFile.modifiedTime
-            ? new Date(driveFile.modifiedTime)
-            : new Date(),
-          rev: null,
-          entityId: res?.file?._id || res?._id,
-          entityType: 'file',
-        }
-      } finally {
-        try {
-          await fs.promises.unlink(tempFilePath)
-        } catch {}
-      }
-    } else {
-      const driveBuffer = await GoogleDriveClient.downloadFileBuffer(userId, driveFile.id, _maxImportBytes())
-      const driveLines = _splitDriveDocLines(driveBuffer)
-      const res = await EditorController.promises.upsertDocWithPath(
-        projectId,
-        toElementPath(relPath),
-        driveLines,
-        'google-drive',
-        userObjectId
-      )
-      fileMap[relPath] = {
-        driveFileId: driveFile.id,
-        md5Checksum: driveFile.md5Checksum,
-        modifiedTime: driveFile.modifiedTime
-          ? new Date(driveFile.modifiedTime)
-          : new Date(),
-        rev: res?.doc?.rev ?? res?.rev ?? 0,
-        entityId: res?.doc?._id,
-        entityType: 'doc',
-      }
-    }
+  const operations = driveOperations(projectId, userId, userObjectId)
+  for (const file of driveFiles) {
+    if (file.isFolder || isIgnoredFile(file.relativePath)) continue
+    const target = normalizePath(file.relativePath)
+    const entity = await operations.apply(target, await operations.download(file.id), null, file)
+    fileMap[target] = _syncedFileMapEntry(file, entity, entity.rev)
   }
 
   // 3. Automatically detect and set root document so Overleaf compiler works immediately
@@ -1922,6 +2297,11 @@ async function _createProjectFromDriveFolder(
   folderMap = {},
   projectStates = []
 ) {
+  if (!(await hasGoogleDriveAccess(userId))) {
+    const err = _forbidden('Google Drive sync is disabled by an administrator', { userId })
+    err.code = 'disabled_by_admin'
+    throw err
+  }
   let userObjectId
   let file
   if (
@@ -2176,17 +2556,20 @@ async function reconcileExistingDriveProjects(userId, options = {}) {
  */
 async function pollUserChanges(userId) {
   const userObjectId = _toObjectId(userId)
-  if (!(await _claimPollLease(userObjectId))) {
+  const leaseToken = await _claimPollLease(userObjectId)
+  if (!leaseToken) {
     const linked = await db.googleDriveUserCredentials.findOne(
       { user_id: userObjectId },
       { projection: { _id: 1 } }
     )
     return linked ? { skipped: 'poll-in-progress' } : { unlinked: true }
   }
+  const stopRenewal = _startPollLeaseRenewal(userObjectId, leaseToken)
   try {
     return await _pollUserChangesLeased(userId, userObjectId)
   } finally {
-    await _releasePollLease(userObjectId)
+    stopRenewal()
+    await _releasePollLease(userObjectId, leaseToken)
   }
 }
 
@@ -2275,7 +2658,20 @@ async function _getPollProjectDocsById(cache, projectId) {
  * @param {ObjectId} userObjectId
  * @returns {Promise<object>}
  */
-async function _pollUserChangesLeased(userId, userObjectId) {
+async function _pollUserChangesLeased(userId, userObjectId, replay = null) {
+  if (!(await hasGoogleDriveAccess(userId))) return { skipped: 'access-denied' }
+  const linked = await db.googleDriveProjectStates.find({ userId: userObjectId }).toArray()
+  const deniedProjectIds = new Set()
+  for (const state of linked) {
+    if (!state.unlinked && (!(await hasProjectAccess(state.projectId, userId)) || !(await _userCanWriteProject(userObjectId, state.projectId)))) {
+      deniedProjectIds.add(String(state.projectId))
+    }
+  }
+
+  if (replay && (!linked.some(state => String(state.projectId) === replay.projectId && !state.unlinked) || deniedProjectIds.has(replay.projectId))) {
+    return { skipped: 'access-denied' }
+  }
+
   const creds = await db.googleDriveUserCredentials.findOne({
     user_id: userObjectId,
   })
@@ -2284,13 +2680,73 @@ async function _pollUserChangesLeased(userId, userObjectId) {
     return { unlinked: true }
   }
 
+  const replayFailures = []
+  if (!replay && creds.startPageToken) {
+    // Save the oldest unprocessed cursor before advancing the account cursor.
+    // A crash or failed write leaves the account cursor untouched.
+    for (const state of linked) {
+      if (state.unlinked) continue
+      const id = String(state.projectId)
+      if (deniedProjectIds.has(id)) {
+        replayFailures.push(id)
+        await db.googleDriveProjectStates.updateOne(
+          { projectId: state.projectId, deferredPageToken: { $exists: false } },
+          { $set: { deferredPageToken: creds.startPageToken } }
+        )
+      } else if (state.deferredPageToken) {
+        try {
+          const result = await _pollUserChangesLeased(userId, userObjectId, {
+            projectId: id, pageToken: state.deferredPageToken,
+          })
+          if (result.success && !result.deferredChanges) {
+            await db.googleDriveProjectStates.updateOne(
+              { projectId: state.projectId, deferredPageToken: state.deferredPageToken },
+              { $set: { deferredPageToken: result.newStartPageToken || state.deferredPageToken } }
+            )
+          } else {
+            replayFailures.push(id)
+          }
+        } catch (err) {
+          logger.warn({ err, projectId: state.projectId }, 'Google Drive deferred replay failed')
+          replayFailures.push(id)
+        }
+        // Projects with their own cursor are never applied by the account
+        // cursor, even after a successful replay to a newer Drive head.
+        deniedProjectIds.add(id)
+      }
+    }
+  }
+
   const rootFolderId =
     creds.rootFolderId ||
     (await GoogleDriveClient.getOrCreateRootFolder(userId))
 
-  let pageToken = creds.startPageToken
+  let pageToken = replay?.pageToken || creds.startPageToken
   if (!pageToken) {
-    pageToken = await GoogleDriveClient.getStartPageToken(userId)
+    // No historical cursor exists. Mark links before acquiring a baseline;
+    // never pretend an outbound-only sync can reconstruct past Drive edits.
+    for (const state of linked) {
+      if (!state.unlinked && deniedProjectIds.has(String(state.projectId))) {
+        await db.googleDriveProjectStates.updateOne(
+          { projectId: state.projectId },
+          { $set: { reconciliationRequired: true } }
+        )
+      }
+    }
+    pageToken = await GoogleDriveClient.getStartPageToken(userId, { persist: false })
+    if (!pageToken) throw new OError('Google Drive did not return a start page token')
+    for (const state of linked) {
+      if (!state.unlinked && deniedProjectIds.has(String(state.projectId))) {
+        await db.googleDriveProjectStates.updateOne(
+          { projectId: state.projectId, deferredPageToken: { $exists: false } },
+          { $set: { deferredPageToken: pageToken } }
+        )
+      }
+    }
+    await db.googleDriveUserCredentials.updateOne(
+      { user_id: userObjectId, startPageToken: null },
+      { $set: { startPageToken: pageToken, updatedAt: new Date() } }
+    )
     return { initialized: true, startPageToken: pageToken }
   }
 
@@ -2312,7 +2768,8 @@ async function _pollUserChangesLeased(userId, userObjectId) {
   }
 
   if (allChanges.length === 0) {
-    if (newStartPageToken && newStartPageToken !== pageToken) {
+    if (!(await hasGoogleDriveAccess(userId))) return { skipped: 'access-denied' }
+    if (!replay && newStartPageToken && newStartPageToken !== pageToken) {
       await db.googleDriveUserCredentials.updateOne(
         { user_id: userObjectId },
         {
@@ -2323,22 +2780,25 @@ async function _pollUserChangesLeased(userId, userObjectId) {
         }
       )
     }
-    return { success: true, processedCount: 0, newStartPageToken }
+    return { success: true, processedCount: 0, newStartPageToken, ...(replayFailures.length ? { replayFailures } : {}) }
   }
 
-  const linkedStates = (
-    await db.googleDriveProjectStates.find({ userId: userObjectId }).toArray()
-  ).filter(st => !st.unlinked)
+  const linkedStates = linked.filter(st => !st.unlinked)
 
   // Only projects the user can still write to are applied to. The link can
   // outlive the access, for example after a collaborator is removed.
   const projectStates = []
   const blockedFolderIds = new Set()
+  const blockedFileIds = new Set()
   for (const st of linkedStates) {
-    if (await _userCanWriteProject(userObjectId, st.projectId)) {
+    if ((!replay || String(st.projectId) === replay.projectId) && !deniedProjectIds.has(String(st.projectId)) && await _userCanWriteProject(userObjectId, st.projectId)) {
       projectStates.push(st)
-    } else if (st.driveFolderId) {
-      blockedFolderIds.add(st.driveFolderId)
+    } else {
+      if (st.driveFolderId) blockedFolderIds.add(st.driveFolderId)
+      for (const id of Object.keys(st.folderMap || {})) blockedFolderIds.add(id)
+      for (const file of Object.values(st.fileMap || {})) {
+        if (file?.driveFileId) blockedFileIds.add(file.driveFileId)
+      }
     }
   }
 
@@ -2353,6 +2813,20 @@ async function _pollUserChangesLeased(userId, userObjectId) {
     lockedIds.length > 0 ? startProjectLockHeartbeat(lockedIds) : () => {}
 
   try {
+    // Re-read the states now that the locks are held. A sync that finished while
+    // this poll was waiting may have changed fileMap, and writing from the
+    // earlier read would undo it.
+    const freshStates = await db.googleDriveProjectStates
+      .find({ userId: userObjectId })
+      .toArray()
+    const freshByProjectId = new Map(
+      freshStates.map(st => [String(st.projectId), st])
+    )
+    for (let i = 0; i < projectStates.length; i++) {
+      const fresh = freshByProjectId.get(String(projectStates[i].projectId))
+      if (fresh) projectStates[i] = fresh
+    }
+
     const projectByFolderId = {}
     const projectByFileId = {}
     const folderMap = {}
@@ -2360,7 +2834,7 @@ async function _pollUserChangesLeased(userId, userObjectId) {
     const pollProjectCache = new Map()
     // Set when a change could not be checked against Overleaf state. Its page
     // token is then not saved, so the next poll fetches it again.
-    let deferredChanges = false
+    let deferredChanges = Boolean(replay && deniedProjectIds.has(replay.projectId))
 
     for (const st of projectStates) {
       if (st.driveFolderId) {
@@ -2389,6 +2863,8 @@ async function _pollUserChangesLeased(userId, userObjectId) {
       const fileId = change.fileId
       const isRemoved = change.removed === true || change.file?.trashed === true
       const file = change.file
+      if (blockedFolderIds.has(fileId) || blockedFileIds.has(fileId) ||
+          file?.parents?.some(id => blockedFolderIds.has(id))) continue
 
       // Case 1: Folder change in Google Drive
       if (file && file.mimeType === 'application/vnd.google-apps.folder') {
@@ -2402,18 +2878,46 @@ async function _pollUserChangesLeased(userId, userObjectId) {
             const existingState =
               projectByFolderId[file.id] ||
               projectStates.find(s => s.folderName === file.name)
-            if (!existingState) {
-              await _createProjectFromDriveFolder(
-                userId,
-                userObjectId,
-                file,
-                projectByFolderId,
-                folderMap,
-                projectStates
-              )
+            if (!existingState && !replay) {
+              try {
+                await _createProjectFromDriveFolder(
+                  userId,
+                  userObjectId,
+                  file,
+                  projectByFolderId,
+                  folderMap,
+                  projectStates
+                )
+                await db.googleDriveUserCredentials.updateOne(
+                  { user_id: userObjectId },
+                  { $pull: { skippedFolders: { driveFolderId: file.id } } }
+                )
+              } catch (err) {
+                // One folder that cannot become a project must not stall the account.
+                logger.warn(
+                  { err, userId, driveFolderId: file.id },
+                  'GoogleDriveSync: skipping Drive folder that could not be created as a project'
+                )
+                await db.googleDriveUserCredentials.updateOne(
+                  { user_id: userObjectId },
+                  {
+                    $push: {
+                      skippedFolders: {
+                        $each: [{ name: file.name, driveFolderId: file.id, reason: 'project_create_failed', skippedAt: new Date() }],
+                        $slice: -20,
+                      },
+                    },
+                  }
+                )
+              }
               continue
             }
           } else {
+            // The folder is gone, so a notice that it could not be created is stale.
+            await db.googleDriveUserCredentials.updateOne(
+              { user_id: userObjectId },
+              { $pull: { skippedFolders: { driveFolderId: fileId } } }
+            )
             // Project folder removed / trashed in Drive: unlink the project and
             // stop syncing it, but keep every Overleaf file untouched.
             const st = projectByFolderId[fileId]
@@ -2438,7 +2942,8 @@ async function _pollUserChangesLeased(userId, userObjectId) {
             rootFolderId,
             projectStates,
             folderMap,
-            busyProjectIds
+            busyProjectIds,
+            blockedFolderIds
           )
           if (parentFolderEntry && parentFolderEntry.state) {
             if (busyProjectIds.has(String(parentFolderEntry.state.projectId))) {
@@ -2457,7 +2962,9 @@ async function _pollUserChangesLeased(userId, userObjectId) {
                 { projectId: _toObjectId(parentFolderEntry.state.projectId) },
                 { $set: { [`folderMap.${file.id}`]: relPath } }
               )
-            } catch {}
+            } catch {
+              deferredChanges = true
+            }
           }
         }
       }
@@ -2472,31 +2979,63 @@ async function _pollUserChangesLeased(userId, userObjectId) {
               deferredChanges = true
               continue
             }
-            logger.info(
-              { projectId: st.projectId, filePath, fileId },
-              'Deleting Overleaf entity due to Google Drive file deletion'
-            )
+            // The changes feed reports removed for lost access too. Only a
+            // gone file (404 or trashed) is evidence of deletion.
+            const probe = await _driveFileState(userId, fileId)
+            if (probe.state === 'error') {
+              deferredChanges = true
+              continue
+            }
+            if (probe.state === 'present') {
+              logger.warn(
+                { projectId: st.projectId, filePath, fileId },
+                'GoogleDriveSync: Drive file removed from view but still exists, unlinking project'
+              )
+              await _markProjectUnlinked(st.projectId, 'drive_access_lost')
+              pollProjectCache.delete(String(st.projectId))
+              continue
+            }
+            if (!(await _driveDeletionProven(userId, probe, st.driveFolderId))) {
+              deferredChanges = true
+              continue
+            }
+            const ovEntity = await _pollOverleafEntity(pollProjectCache, st.projectId, filePath)
             pollProjectCache.delete(String(st.projectId))
             try {
-              await EditorController.promises.deleteEntityWithPath(
-                st.projectId,
-                toElementPath(filePath),
-                'google-drive',
-                userId
-              )
               const updatedMap = { ...(st.fileMap || {}) }
-              delete updatedMap[filePath]
+              const operations = driveOperations(st.projectId, userId, userId)
+              operations.probe = () => probe
+              // _driveDeletionProven already verified access in this poll.
+              operations.accessible = () => true
+              if (ovEntity && _hasPendingEdit(st, filePath)) {
+                const base = updatedMap[filePath]
+                updatedMap[filePath] = { ...base, rev: null, overleafHash: null }
+              }
+              const report = await reconcileDrive({
+                local: ovEntity ? { [filePath]: ovEntity } : {},
+                remote: {},
+                fileMap: updatedMap,
+                operations,
+                change: { id: fileId, path: filePath, removed: true },
+              })
+              if (report.retry || report.errors.length || report.skipped.length) {
+                deferredChanges = true
+                continue
+              }
               st.fileMap = updatedMap
               delete projectByFileId[fileId]
               await db.googleDriveProjectStates.updateOne(
                 { projectId: st.projectId },
                 { $set: { fileMap: updatedMap, lastSyncedAt: new Date() } }
               )
+              await _clearSkippedFile(st.projectId, filePath)
             } catch (err) {
               logger.warn(
                 { err, projectId: st.projectId, filePath },
                 'Error deleting entity'
               )
+              deferredChanges = true
+              continue
             }
           }
         }
@@ -2519,7 +3058,8 @@ async function _pollUserChangesLeased(userId, userObjectId) {
               rootFolderId,
               projectStates,
               folderMap,
-              busyProjectIds
+              busyProjectIds,
+              blockedFolderIds
             )
             if (folderEntry && folderEntry.state) {
               targetState = folderEntry.state
@@ -2553,6 +3093,10 @@ async function _pollUserChangesLeased(userId, userObjectId) {
         }
 
         const projectId = targetState.projectId
+        if (checkPath(cleanPath) === 'invalid_name') {
+          await _recordSkippedDriveFile(projectId, file, cleanPath, 'invalid_name')
+          continue
+        }
         if (
           busyProjectIds.has(String(projectId)) ||
           (mapping?.state && busyProjectIds.has(String(mapping.state.projectId)))
@@ -2592,6 +3136,8 @@ async function _pollUserChangesLeased(userId, userObjectId) {
                 { entityLookupErr, oldPath, projectId },
                 'Could not lookup entity during rename/move'
               )
+              deferredChanges = true
+              continue
             }
           }
 
@@ -2740,253 +3286,41 @@ async function _pollUserChangesLeased(userId, userObjectId) {
           continue
         }
 
-        const mapped = lastMappedForFile
-        const driveChanged =
-          !mapped?.md5Checksum ||
-          (file.md5Checksum && file.md5Checksum !== mapped.md5Checksum) ||
-          !file.md5Checksum
-
-        let localChanged = false
-        if (ovEntity) {
-          if (ovEntity.type === 'doc') {
-            if (mapped && mapped.rev !== undefined) {
-              localChanged = ovEntity.rev !== mapped.rev
-            } else if (mapped?.md5Checksum) {
-              const lines = ovEntity.lines || []
-              const content = Array.isArray(lines)
-                ? lines.join('\n')
-                : lines || ''
-              const localHash = crypto
-                .createHash('md5')
-                .update(Buffer.from(content, 'utf8'))
-                .digest('hex')
-              localChanged = localHash !== mapped.md5Checksum
-            }
-          } else if (ovEntity.hash) {
-            if (mapped?.overleafHash !== undefined) {
-              localChanged = ovEntity.hash !== mapped.overleafHash
-            } else if (mapped?.md5Checksum !== undefined) {
-              localChanged = ovEntity.hash !== mapped.md5Checksum
-            }
-          }
+        pollProjectCache.delete(String(projectId))
+        const updatedMap = { ...(targetState.fileMap || {}) }
+        const report = await reconcileDrive({
+          local: ovEntity ? { [cleanPath]: ovEntity } : {},
+          remote: { [cleanPath]: file },
+          fileMap: updatedMap,
+          operations: driveOperations(projectId, userId, userId),
+          change: { id: file.id, path: cleanPath, version: file.md5Checksum },
+        })
+        if (report.retry || report.errors.length || report.skipped.length) {
+          deferredChanges = true
+          continue
         }
-
-        if (driveChanged && localChanged) {
-          pollProjectCache.delete(String(projectId))
-          const conflictPath = generateConflictPath(cleanPath)
-          logger.warn(
-            { projectId, path: cleanPath, conflictPath },
-            'GoogleDriveSync: conflict detected, creating conflict copy'
-          )
-
-          if (isBinaryFile(cleanPath, file.mimeType)) {
-            const tempDir = process.env.TMPDIR || os.tmpdir()
-            const tempFilePath = path.join(
-              tempDir,
-              `gdrive_sync_${crypto.randomBytes(8).toString('hex')}_${path.basename(conflictPath)}`
-            )
-            try {
-              const driveBuffer = await GoogleDriveClient.downloadFileBuffer(userId, file.id, _maxImportBytes())
-              await fs.promises.writeFile(tempFilePath, driveBuffer)
-              await EditorController.promises.upsertFileWithPath(
-                projectId,
-                toElementPath(conflictPath),
-                tempFilePath,
-                null,
-                'google-drive',
-                userId
-              )
-            } catch (err) {
-              logger.warn(
-                { err, projectId, conflictPath },
-                'Error upserting binary conflict file from Google Drive'
-              )
-            } finally {
-              try {
-                await fs.promises.unlink(tempFilePath)
-              } catch {}
-            }
-          } else {
-            try {
-              const driveBuffer = await GoogleDriveClient.downloadFileBuffer(userId, file.id, _maxImportBytes())
-              const driveLines = _splitDriveDocLines(driveBuffer)
-              await EditorController.promises.upsertDocWithPath(
-                projectId,
-                toElementPath(conflictPath),
-                driveLines,
-                'google-drive',
-                userId
-              )
-            } catch (err) {
-              logger.warn(
-                { err, projectId, conflictPath },
-                'Error upserting doc conflict file from Google Drive'
-              )
-            }
-          }
-
-          const conflictRecord = {
-            path: cleanPath,
-            conflictPath,
-            detectedAt: new Date(),
-          }
-          await db.googleDriveProjectStates.updateOne(
-            { projectId: _toObjectId(projectId) },
-            {
-              $push: {
-                conflicts: {
-                  $each: [conflictRecord],
-                  $slice: -20,
-                },
-              },
-            }
-          )
-
-          const updatedMap = {
-            ...(targetState.fileMap || {}),
-            [cleanPath]: {
-              driveFileId: file.id,
-              md5Checksum: file.md5Checksum,
-              modifiedTime: file.modifiedTime
-                ? new Date(file.modifiedTime)
-                : new Date(),
-              rev:
-                ovEntity?.type === 'doc'
-                  ? (lastMappedForFile?.rev ?? ovEntity.rev)
-                  : null,
-              entityId: ovEntity?.id || lastMappedForFile?.entityId,
-              entityType:
-                ovEntity?.type ||
-                (isBinaryFile(cleanPath, file.mimeType) ? 'file' : 'doc'),
-              ...(ovEntity?.hash ? { overleafHash: ovEntity.hash } : {}),
-            },
-          }
-          targetState.fileMap = updatedMap
-          projectByFileId[file.id] = {
-            state: targetState,
-            path: cleanPath,
-            info: updatedMap[cleanPath],
-          }
-          await db.googleDriveProjectStates.updateOne(
-            { projectId: _toObjectId(projectId) },
-            { $set: { fileMap: updatedMap, lastSyncedAt: new Date() } }
-          )
-        } else if (isBinaryFile(cleanPath, file.mimeType)) {
-          pollProjectCache.delete(String(projectId))
-          const tempDir = process.env.TMPDIR || os.tmpdir()
-          const tempFilePath = path.join(
-            tempDir,
-            `gdrive_sync_${crypto.randomBytes(8).toString('hex')}_${path.basename(cleanPath)}`
-          )
-          let upsertRes = null
-          try {
-            const driveBuffer = await GoogleDriveClient.downloadFileBuffer(userId, file.id, _maxImportBytes())
-            await fs.promises.writeFile(tempFilePath, driveBuffer)
-            upsertRes = await EditorController.promises.upsertFileWithPath(
-              projectId,
-              toElementPath(cleanPath),
-              tempFilePath,
-              null,
-              'google-drive',
-              userId
-            )
-          } catch (err) {
-            logger.warn(
-              { err, projectId, cleanPath },
-              'Error upserting binary file from Google Drive'
-            )
-          } finally {
-            try {
-              await fs.promises.unlink(tempFilePath)
-            } catch {}
-          }
-
-          const updatedMap = {
-            ...(targetState.fileMap || {}),
-            [cleanPath]: {
-              driveFileId: file.id,
-              md5Checksum: file.md5Checksum,
-              modifiedTime: file.modifiedTime
-                ? new Date(file.modifiedTime)
-                : new Date(),
-              rev: null,
-              entityId:
-                upsertRes?.file?._id ||
-                upsertRes?._id ||
-                ovEntity?.id ||
-                mapped?.entityId,
-              entityType: 'file',
-            },
-          }
-          targetState.fileMap = updatedMap
-          projectByFileId[file.id] = {
-            state: targetState,
-            path: cleanPath,
-            info: updatedMap[cleanPath],
-          }
-          await db.googleDriveProjectStates.updateOne(
-            { projectId: _toObjectId(projectId) },
-            { $set: { fileMap: updatedMap, lastSyncedAt: new Date() } }
-          )
-        } else {
-          pollProjectCache.delete(String(projectId))
-          try {
-            const driveBuffer = await GoogleDriveClient.downloadFileBuffer(userId, file.id, _maxImportBytes())
-            const driveLines = _splitDriveDocLines(driveBuffer)
-
-            const upsertRes = await EditorController.promises.upsertDocWithPath(
-              projectId,
-              toElementPath(cleanPath),
-              driveLines,
-              'google-drive',
-              userId
-            )
-            const updatedRev =
-              upsertRes?.doc?.rev ??
-              upsertRes?.rev ??
-              (mapped?.rev !== undefined ? mapped.rev + 1 : 0)
-
-            const updatedMap = {
-              ...(targetState.fileMap || {}),
-              [cleanPath]: {
-                driveFileId: file.id,
-                md5Checksum: file.md5Checksum,
-                modifiedTime: file.modifiedTime
-                  ? new Date(file.modifiedTime)
-                  : new Date(),
-                rev: updatedRev,
-                entityId:
-                  upsertRes?.doc?._id ||
-                  upsertRes?._id ||
-                  ovEntity?.id ||
-                  mapped?.entityId,
-                entityType: 'doc',
-              },
-            }
-            targetState.fileMap = updatedMap
-            projectByFileId[file.id] = {
-              state: targetState,
-              path: cleanPath,
-              info: updatedMap[cleanPath],
-            }
-            await db.googleDriveProjectStates.updateOne(
-              { projectId: _toObjectId(projectId) },
-              { $set: { fileMap: updatedMap, lastSyncedAt: new Date() } }
-            )
-          } catch (err) {
-            logger.warn(
-              { err, projectId, cleanPath },
-              'Error upserting doc from Google Drive'
-            )
-          }
+        const update = { $set: { fileMap: updatedMap, lastSyncedAt: new Date() } }
+        if (report.conflicts.length) {
+          update.$push = { conflicts: {
+            $each: report.conflicts.map(item => ({ ...item, detectedAt: new Date() })),
+            $slice: -20,
+          } }
         }
+        await db.googleDriveProjectStates.updateOne({ projectId: _toObjectId(projectId) }, update)
+        targetState.fileMap = updatedMap
+        projectByFileId[file.id] = { state: targetState, path: cleanPath, info: updatedMap[cleanPath] }
+        await _clearSkippedFile(projectId, cleanPath)
       }
     }
 
     // Keep the old token when a change was deferred, so the next poll fetches
     // it again. Changes applied in this poll are then seen again, and the
     // checksum check skips those that carry an md5Checksum.
-    if (newStartPageToken && !deferredChanges) {
+    if (!(await hasGoogleDriveAccess(userId))) deferredChanges = true
+    for (const state of projectStates) {
+      if (!(await hasProjectAccess(state.projectId, userId))) deferredChanges = true
+    }
+    if (!replay && newStartPageToken && !deferredChanges) {
       await db.googleDriveUserCredentials.updateOne(
         { user_id: userObjectId },
         {
@@ -3003,6 +3337,7 @@ async function _pollUserChangesLeased(userId, userObjectId) {
       processedCount: allChanges.length,
       newStartPageToken,
       ...(deferredChanges ? { deferredChanges: true } : {}),
+      ...(replayFailures.length ? { replayFailures } : {}),
     }
   } finally {
     stopHeartbeat()
@@ -3047,19 +3382,28 @@ async function getProjectStatus(projectId, userId) {
     }
   }
 
+  // Background sync is skipped while Google Drive is turned off for the credential
+  // holder or project owner; report it so the panel can say why.
+  const turnedOff = !(await hasProjectAccess(projectId, state?.userId || userId))
+
   if (!state) {
     // Account is linked, but this project has never been synced yet.
-    return { linked: true, syncStatus: 'idle', isSyncing: false, fileCount: 0 }
+    return { linked: true, syncStatus: 'idle', isSyncing: false, fileCount: 0, turnedOff }
   }
 
   return {
     linked: true,
+    turnedOff,
     driveFolderId: state.driveFolderId || null,
     folderName: state.folderName || null,
-    syncStatus: state.syncStatus || 'idle',
+    ...(state.skippedFiles?.length ? { skippedFiles: state.skippedFiles } : {}),
+    syncStatus: state.reconciliationRequired ? 'reconciliation-required' : (state.syncStatus || 'idle'),
+    ...(state.reconciliationRequired ? { reconciliationRequired: true } : {}),
     lastSyncedAt: state.lastSyncedAt || null,
     lastManualSyncAt: state.lastManualSyncAt || null,
-    lastError: state.lastError || null,
+    lastError: state.reconciliationRequired
+      ? 'Google Drive history is unavailable. Compare both copies and contact an administrator before resuming sync.'
+      : state.lastError || null,
     isSyncing: Boolean(state.isSyncing),
     fileCount: state.fileMap ? Object.keys(state.fileMap).length : 0,
     ...(state.syncSuspended !== undefined
@@ -3086,8 +3430,11 @@ const GoogleDriveSyncManager = {
   releaseProjectLock,
   startProjectLockHeartbeat,
   enforceManualSyncCooldown,
+  hasProjectAccess,
+  assertUserMayManageProjectSync,
   handleOutboundDocUpdate,
   handleOutboundFileUpdate,
+  handleOutboundMove,
   handleOutboundDelete,
   syncProject,
   pollUserChanges,
@@ -3114,8 +3461,11 @@ export {
   releaseProjectLock,
   startProjectLockHeartbeat,
   enforceManualSyncCooldown,
+  hasProjectAccess,
+  assertUserMayManageProjectSync,
   handleOutboundDocUpdate,
   handleOutboundFileUpdate,
+  handleOutboundMove,
   handleOutboundDelete,
   syncProject,
   pollUserChanges,

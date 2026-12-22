@@ -1,3 +1,6 @@
+vi.mock('../../../../../app/src/Features/Project/ProjectGetter.mjs', () => ({ default: { promises: { findAllUsersProjects: async () => ({}) } } }))
+vi.mock('../../../../../app/src/Features/Editor/EditorRealTimeController.mjs', () => ({ default: { emitToRoom: () => {} } }))
+vi.mock('../../../../../app/src/Features/Tags/TagsHandler.mjs', () => ({ default: { promises: { createTag: async () => ({ _id: 'tag-1' }), addProjectToTag: async () => {} } } }))
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import SessionManager from '../../../../../app/src/Features/Authentication/SessionManager.mjs'
 import UserGetter from '../../../../../app/src/Features/User/UserGetter.mjs'
@@ -293,7 +296,7 @@ describe('AdminUserBulkCreate Controller', () => {
         'admin-register',
         adminCallerId,
         '192.168.1.50',
-        { isAdmin: true, passwordSet: true }
+        { isAdmin: true, passwordSet: true, ssoOnly: false }
       )
       expect(res.json).toHaveBeenCalledWith({
         success: true,
@@ -312,6 +315,7 @@ describe('AdminUserBulkCreate Controller', () => {
             isAdmin: true,
             passwordSet: true,
             setupUrl: null,
+            emailSent: false,
           },
         ],
         skipped: [],
@@ -355,7 +359,7 @@ describe('AdminUserBulkCreate Controller', () => {
         'admin-register',
         adminCallerId,
         '192.168.1.50',
-        { isAdmin: false, passwordSet: false }
+        { isAdmin: false, passwordSet: false, ssoOnly: false }
       )
       expect(res.json).toHaveBeenCalledWith({
         success: true,
@@ -375,11 +379,30 @@ describe('AdminUserBulkCreate Controller', () => {
             passwordSet: false,
             setupUrl:
               'https://overleaf.example.com/user/password/set?passwordResetToken=token-xyz-123&email=bob%40example.com',
+            emailSent: false,
           },
         ],
         skipped: [],
         failed: [],
       })
+    })
+
+    it('reports a row that fails to be created and goes on with the next', async () => {
+      UserGetter.promises.getUserByAnyEmail.mockResolvedValue(null)
+      UserCreator.promises.createNewUser
+        .mockRejectedValueOnce(new Error('database unavailable'))
+        .mockResolvedValueOnce({ _id: 'second-id', email: 'second@example.com' })
+      req.body.users = [
+        { email: 'first@example.com', ssoOnly: true },
+        { email: 'second@example.com', ssoOnly: true },
+      ]
+
+      await AdminUserManagementController.bulkCreateUsers(req, res)
+
+      const body = res.json.mock.calls[0][0]
+      expect(body.summary).toMatchObject({ total: 2, createdCount: 1, failedCount: 1 })
+      expect(body.failed).toEqual([{ email: 'first@example.com', reason: 'create_failed' }])
+      expect(body.created.map(row => row.email)).toEqual(['second@example.com'])
     })
 
     it('handles duplicate emails by skipping row without throwing error', async () => {
@@ -534,6 +557,7 @@ describe('AdminUserBulkCreate Controller', () => {
             isAdmin: true,
             passwordSet: true,
             setupUrl: null,
+            emailSent: false,
           },
           {
             _id: '507f1f77bcf86cd799439020',
@@ -544,6 +568,7 @@ describe('AdminUserBulkCreate Controller', () => {
             passwordSet: false,
             setupUrl:
               'https://overleaf.example.com/user/password/set?passwordResetToken=tok456&email=valid2%40example.com',
+            emailSent: false,
           },
         ],
         skipped: [
@@ -561,7 +586,145 @@ describe('AdminUserBulkCreate Controller', () => {
       })
     })
 
-    it('returns 500 when an unexpected server error occurs', async () => {
+    it('creates an SSO-only account without password or setup link', async () => {
+      const mockCreatedUser = {
+        _id: new ObjectId('507f1f77bcf86cd799439030'),
+        email: 'sso@example.com',
+        first_name: 'Sso',
+        last_name: 'User',
+        isAdmin: false,
+      }
+
+      UserGetter.promises.getUserByAnyEmail.mockResolvedValue(null)
+      UserCreator.promises.createNewUser.mockResolvedValue(mockCreatedUser)
+      User.updateOne.mockResolvedValue({ acknowledged: true })
+
+      req.body.users = [
+        {
+          email: 'sso@example.com',
+          first_name: 'Sso',
+          last_name: 'User',
+          password: 'SecurePassword123!',
+          ssoOnly: true,
+          sendActivation: true,
+        },
+      ]
+
+      await AdminUserManagementController.bulkCreateUsers(req, res)
+
+      expect(AuthenticationManager.hashPassword).not.toHaveBeenCalled()
+      expect(OneTimeTokenHandler.promises.getNewToken).not.toHaveBeenCalled()
+      expect(User.updateOne).toHaveBeenCalledWith(
+        { _id: mockCreatedUser._id },
+        { $unset: { hashedPassword: '' } }
+      )
+      expect(UserAuditLogHandler.promises.addEntry).toHaveBeenCalledWith(
+        mockCreatedUser._id,
+        'admin-register',
+        adminCallerId,
+        '192.168.1.50',
+        { isAdmin: false, passwordSet: false, ssoOnly: true }
+      )
+      expect(res.json.mock.calls[0][0].created).toEqual([
+        {
+          _id: '507f1f77bcf86cd799439030',
+          email: 'sso@example.com',
+          first_name: 'Sso',
+          last_name: 'User',
+          isAdmin: false,
+          passwordSet: false,
+          setupUrl: null,
+          emailSent: false,
+        },
+      ])
+    })
+
+    it('sends the activation link when sendActivation is true, and returns it', async () => {
+      const mockCreatedUser = {
+        _id: new ObjectId('507f1f77bcf86cd799439040'),
+        email: 'new@example.com',
+        first_name: 'New',
+        last_name: 'User',
+        isAdmin: false,
+      }
+
+      UserGetter.promises.getUserByAnyEmail.mockResolvedValue(null)
+      UserCreator.promises.createNewUser.mockResolvedValue(mockCreatedUser)
+      OneTimeTokenHandler.promises.getNewToken.mockResolvedValue('act-tok')
+
+      req.body.users = [
+        {
+          email: 'new@example.com',
+          first_name: 'New',
+          last_name: 'User',
+          sendActivation: true,
+        },
+      ]
+
+      await AdminUserManagementController.bulkCreateUsers(req, res)
+
+      // One 7-day token: the activation link replaces the setup link
+      expect(OneTimeTokenHandler.promises.getNewToken).toHaveBeenCalledTimes(1)
+      expect(OneTimeTokenHandler.promises.getNewToken).toHaveBeenCalledWith(
+        'password',
+        { user_id: mockCreatedUser._id.toString(), email: 'new@example.com', purpose: 'admin-activation' },
+        { expiresIn: 7 * 24 * 60 * 60 }
+      )
+      expect(res.json.mock.calls[0][0].created).toEqual([
+        {
+          _id: '507f1f77bcf86cd799439040',
+          email: 'new@example.com',
+          first_name: 'New',
+          last_name: 'User',
+          isAdmin: false,
+          passwordSet: false,
+          setupUrl:
+            'https://overleaf.example.com/user/activate?token=act-tok&user_id=507f1f77bcf86cd799439040',
+          emailSent: false,
+        },
+      ])
+    })
+
+    it('treats ssoOnly and sendActivation as strict booleans', async () => {
+      const mockCreatedUser = {
+        _id: new ObjectId('507f1f77bcf86cd799439050'),
+        email: 'strict@example.com',
+        first_name: 'Strict',
+        last_name: 'User',
+        isAdmin: false,
+      }
+
+      UserGetter.promises.getUserByAnyEmail.mockResolvedValue(null)
+      UserCreator.promises.createNewUser.mockResolvedValue(mockCreatedUser)
+      OneTimeTokenHandler.promises.getNewToken.mockResolvedValue('tok-strict')
+
+      req.body.users = [
+        {
+          email: 'strict@example.com',
+          first_name: 'Strict',
+          last_name: 'User',
+          ssoOnly: 'true',
+          sendActivation: 'true',
+        },
+      ]
+
+      await AdminUserManagementController.bulkCreateUsers(req, res)
+
+      expect(User.updateOne).not.toHaveBeenCalled()
+      expect(UserAuditLogHandler.promises.addEntry).toHaveBeenCalledWith(
+        mockCreatedUser._id,
+        'admin-register',
+        adminCallerId,
+        '192.168.1.50',
+        { isAdmin: false, passwordSet: false, ssoOnly: false }
+      )
+      // Not sendActivation: the usual setup link is still made
+      expect(res.json.mock.calls[0][0].created[0].setupUrl).toContain(
+        'passwordResetToken=tok-strict'
+      )
+    })
+
+    it('reports a row as failed when an unexpected server error occurs', async () => {
       UserGetter.promises.getUserByAnyEmail.mockRejectedValue(
         new Error('Unexpected DB fatal error')
       )
@@ -576,9 +739,10 @@ describe('AdminUserBulkCreate Controller', () => {
 
       await AdminUserManagementController.bulkCreateUsers(req, res)
 
-      expect(res.status).toHaveBeenCalledWith(500)
-      expect(res.json).toHaveBeenCalledWith({
-        error: 'failed_to_bulk_create_users',
+      expect(res.status).not.toHaveBeenCalledWith(500)
+      expect(res.json.mock.calls[0][0]).toMatchObject({
+        summary: { total: 1, createdCount: 0, failedCount: 1 },
+        failed: [{ email: 'user@example.com', reason: 'create_failed' }],
       })
     })
   })

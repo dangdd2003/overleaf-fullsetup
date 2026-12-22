@@ -26,6 +26,10 @@ import {
   visibleEdits,
 } from '../../../../frontend/js/features/ai-assist/language-suggestions/state'
 import { buildUnits } from '../../../../frontend/js/features/ai-assist/language-suggestions/units'
+import {
+  _resetCachedSettings,
+  initServerSettings,
+} from '../../../../frontend/js/features/ai-assist/provider-store'
 
 const SENTENCE = 'The results shows that the accuracy improve today.'
 const FIXED = 'The results show that the accuracy improves today.'
@@ -58,25 +62,24 @@ const pairs = (view: EditorView) =>
   field(view).units.map(unit => unit.edits.map(e => [e.original, e.insert]))
 
 describe('language suggestions: accept, reject, block', function () {
-  beforeEach(function () {
+  beforeEach(async function () {
     document.body.innerHTML = ''
     customLocalStorage.clear()
     forgetLanguageSuggestionsPreferences()
     suggestionCache.clear()
-    customLocalStorage.setItem('ai-assist:provider', { type: 'anthropic', baseUrl: 'https://api.anthropic.com', apiKey: 'k', model: 'claude' })
-    customLocalStorage.setItem('ai-assist:fast-provider', {
-      type: 'ollama',
-      baseUrl: 'http://ollama:11434/v1',
-      apiKey: '',
-      model: 'qwen3:4b',
-    })
+    _resetCachedSettings()
     fetchMock.removeRoutes().clearHistory()
+    fetchMock.get('/ai-assist/settings', {
+      editorProvider: { slot: 'fast', type: 'ollama', model: 'qwen3:4b' },
+    })
     fetchMock.put('/ai-assist/preferences', { preferences: null })
+    await initServerSettings()
   })
 
   afterEach(function () {
     fetchMock.removeRoutes().clearHistory()
     customLocalStorage.clear()
+    _resetCachedSettings()
     forgetLanguageSuggestionsPreferences()
     suggestionCache.clear()
   })
@@ -107,6 +110,16 @@ describe('language suggestions: accept, reject, block', function () {
     acceptEdits(view, unit.hash, unit.from, [0, 1])
     expect(view.state.doc.toString()).to.equal(FIXED)
     undo(view)
+    expect(view.state.doc.toString()).to.equal(SENTENCE)
+    view.destroy()
+  })
+
+  it('does not apply reply markup from an invalid suggestion', function () {
+    const view = editorWith(SENTENCE, { [SENTENCE]: FIXED })
+    const [unit] = field(view).units
+    const edits = [{ ...unit.edits[0], insert: '<s id="s2">show' }]
+    view.dispatch({ effects: setUnitResults.of([{ ...unit, edits }]) })
+    acceptEdits(view, unit.hash, unit.from, [0])
     expect(view.state.doc.toString()).to.equal(SENTENCE)
     view.destroy()
   })

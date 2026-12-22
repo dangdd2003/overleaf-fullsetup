@@ -10,6 +10,19 @@ export const GithubSyncUserCredentialsSchema = new Schema(
     githubUsername: { type: String, required: true },
     email: { type: String, required: true },
     encryptedAccessToken: { type: String, required: true },
+    // Absent for tokens that never expire (classic OAuth apps). Refresh tokens
+    // are single use, so each refresh stores the rotated one.
+    encryptedRefreshToken: { type: String },
+    accessTokenExpiresAt: { type: Date },
+    refreshTokenExpiresAt: { type: Date },
+    // Set when the grant is dead (refresh rejected or the provider revoked the
+    // token). Cleared by linking again.
+    reconnectRequired: { type: Boolean, default: false },
+    // Mongo lease that makes refreshes single-flight across processes
+    refreshLease: {
+      token: { type: String },
+      expiresAt: { type: Date },
+    },
     scope: { type: [String], default: [] },
     createdAt: { type: Date, default: Date.now },
     lastUsedAt: { type: Date },
@@ -31,15 +44,21 @@ export const GithubSyncProjectStatesSchema = new Schema(
       name: { type: String, required: true },
     },
     repoDefaultBranch: { type: String, required: true },
+    // Server the link was made against; a changed server needs a new link
+    serverUrl: { type: String },
     lastSyncedCommitSha: { type: String },
     syncState: {
       type: String,
       enum: ['idle', 'syncing', 'conflict', 'error'],
       default: 'idle',
     },
+    refusedPaths: { type: [String], default: [] },
     syncLock: {
+      outgoingBefore: { type: Boolean },
       lockedAt: { type: Date },
       expiresAt: { type: Date },
+      // Fences renewals and releases to the sync that took the lock
+      token: { type: String },
     },
     outgoing: { type: Boolean, default: false },
     status: {
@@ -50,6 +69,7 @@ export const GithubSyncProjectStatesSchema = new Schema(
       code: { type: String },
       message: { type: String },
       at: { type: Date },
+      retryAt: { type: Date },
     },
     createdAt: { type: Date, default: Date.now },
     updatedAt: { type: Date },

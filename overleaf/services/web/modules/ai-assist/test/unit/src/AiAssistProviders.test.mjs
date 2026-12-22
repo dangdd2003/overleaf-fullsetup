@@ -8,8 +8,6 @@ import {
   cacheControlValue,
   createProviderClient,
   GoogleServerClient,
-  OllamaServerClient,
-  OpenAiServerClient,
   fetchWithRetry,
   toolWireSpec,
   isOfficialOpenAiUrl,
@@ -129,11 +127,12 @@ describe('AiAssistProviders', function () {
       expect(normalizeProviderBaseUrl('openai', '')).to.equal(
         'https://api.openai.com/v1'
       )
+      // Used as entered: no /v1 is added
       expect(normalizeProviderBaseUrl('openai', 'https://api.openai.com')).to.equal(
-        'https://api.openai.com/v1'
+        'https://api.openai.com'
       )
       expect(normalizeProviderBaseUrl('openai', 'https://api.openai.com/')).to.equal(
-        'https://api.openai.com/v1'
+        'https://api.openai.com'
       )
       expect(normalizeProviderBaseUrl('openai', 'https://api.openai.com/v1')).to.equal(
         'https://api.openai.com/v1'
@@ -152,25 +151,33 @@ describe('AiAssistProviders', function () {
           'openai',
           'https://api.openai.com/chat/completions'
         )
-      ).to.equal('https://api.openai.com/v1')
+      ).to.equal('https://api.openai.com')
       expect(
         normalizeProviderBaseUrl('openai', 'https://api.openai.com/v1/models')
       ).to.equal('https://api.openai.com/v1')
       expect(
         normalizeProviderBaseUrl('openai', 'http://localhost:1234')
-      ).to.equal('http://localhost:1234/v1')
+      ).to.equal('http://localhost:1234')
       expect(
         normalizeProviderBaseUrl('openai', 'http://localhost:1234/')
-      ).to.equal('http://localhost:1234/v1')
+      ).to.equal('http://localhost:1234')
       expect(
         normalizeProviderBaseUrl('openai', 'http://localhost:1234/v1')
       ).to.equal('http://localhost:1234/v1')
       expect(
-        normalizeProviderBaseUrl('openai', 'https://openrouter.ai/api')
-      ).to.equal('https://openrouter.ai/api/v1')
-      expect(
         normalizeProviderBaseUrl('openai', 'https://openrouter.ai/api/v1')
       ).to.equal('https://openrouter.ai/api/v1')
+      // Servers whose OpenAI API is not under /v1 keep their path
+      expect(
+        normalizeProviderBaseUrl(
+          'openai',
+          'https://generativelanguage.googleapis.com/v1beta/openai/'
+        )
+      ).to.equal('https://generativelanguage.googleapis.com/v1beta/openai')
+      expect(
+        normalizeProviderBaseUrl('openai', 'https://gateway.example.com/compat/responses')
+      ).to.equal('https://gateway.example.com/compat')
+      expect(normalizeProviderBaseUrl('openai', '')).to.equal('https://api.openai.com/v1')
     })
 
     it('defaults and cleans anthropic compatible endpoints without /v1 suffix', function () {
@@ -292,14 +299,14 @@ describe('AiAssistProviders', function () {
   })
 
   describe('createProviderClient URL handling', function () {
-    it('hard fixes OpenAI baseURL to end with /v1', function () {
+    it('calls an OpenAI base URL as entered, without adding /v1', function () {
       const client = createProviderClient({
         type: 'openai',
-        baseUrl: 'https://api.openai.com',
+        baseUrl: 'https://gateway.example.com/compat',
         apiKey: 'key',
         model: 'gpt-4o',
       })
-      expect(client.baseURL).to.equal('https://api.openai.com/v1')
+      expect(client.baseURL).to.equal('https://gateway.example.com/compat')
     })
 
     it('cleans Anthropic compatible baseURL so it does not end with /v1', function () {
@@ -505,7 +512,7 @@ describe('AiAssistProviders', function () {
       expect(calledBody.output_config).to.deep.equal({ effort: 'max' })
     })
 
-    it('sends no thinking field when the switch is off', async function () {
+    it('does not leak effort when a legacy request disables thinking', async function () {
       const fetchStub = sinon.stub().resolves({
         ok: true,
         status: 200,
@@ -530,7 +537,33 @@ describe('AiAssistProviders', function () {
       }
       const calledBody = JSON.parse(fetchStub.firstCall.args[1]?.body)
       expect(calledBody).to.not.have.property('thinking')
-      expect(calledBody.output_config).to.deep.equal({ effort: 'low' })
+      expect(calledBody).not.to.have.property('output_config')
+    })
+
+    it('distinguishes None from Auto without sending an unsupported Anthropic effort', async function () {
+      for (const reasoningEffort of ['none', undefined]) {
+        const fetchFn = sinon.stub().resolves({
+          ok: true,
+          status: 200,
+          body: (async function* () {
+            yield new TextEncoder().encode('data: {"type":"message_stop"}\n\n')
+          })(),
+        })
+        const client = createProviderClient({
+          type: 'anthropic', model: 'claude-3-7-sonnet', apiKey: 'k', reasoningEffort, fetchFn,
+        })
+        for await (const _ of client.streamChat({
+          messages: [{ role: 'user', content: 'hi' }], maxTokens: 4096,
+        })) {
+        }
+        const body = JSON.parse(fetchFn.firstCall.args[1].body)
+        expect(body).not.to.have.property('output_config')
+        if (reasoningEffort === 'none') {
+          expect(body.thinking).to.deep.equal({ type: 'disabled' })
+        } else {
+          expect(body).not.to.have.property('thinking')
+        }
+      }
     })
 
     it('surfaces Anthropic error event frame as a thrown ProviderError', async function () {
@@ -884,10 +917,8 @@ describe('AiAssistProviders', function () {
         'http://ollama.lan:11434/api/tags'
       )
       expect(models.map(m => m.id)).to.deep.equal(['gemma4:cloud', 'qwen3:8b'])
-      expect(models[0]).to.include({
-        contextWindow: 256000,
-        maxOutputTokens: 65536,
-      })
+      expect(models[0].contextWindow).to.equal(256000)
+      expect(models[0]).not.to.have.property('maxOutputTokens')
     })
 
     it('lists OpenAI-compatible models under /v1/models', async function () {
@@ -896,7 +927,7 @@ describe('AiAssistProviders', function () {
         .resolves(jsonResponse({ data: [{ id: 'gpt-b' }, { id: 'gpt-a' }] }))
       const client = createProviderClient({
         type: 'openai',
-        baseUrl: 'https://gw.example.com',
+        baseUrl: 'https://gw.example.com/v1',
         apiKey: 'k',
         model: 'x',
         fetchFn,
@@ -909,6 +940,50 @@ describe('AiAssistProviders', function () {
         'Bearer k'
       )
       expect(models.map(m => m.id)).to.deep.equal(['gpt-a', 'gpt-b'])
+    })
+
+    it('parses OpenAI-compatible gateway contextWindow and maxOutputTokens fields', async function () {
+      const fetchFn = sinon.stub().resolves(
+        jsonResponse({
+          data: [
+            {
+              id: 'gateway-a',
+              architecture: { input_modalities: ['text', 'image'] },
+              context_length: 1000000,
+              max_completion_tokens: 65536,
+              top_provider: { context_length: '131072', max_completion_tokens: 16384 },
+            },
+            {
+              id: 'gateway-b',
+              max_model_len: 65536,
+              top_provider: { max_completion_tokens: 8192 },
+            },
+          ],
+        })
+      )
+      const client = createProviderClient({
+        type: 'openai',
+        baseUrl: 'https://gw.example.com',
+        apiKey: 'k',
+        model: 'x',
+        fetchFn,
+      })
+      const models = await client.listModels()
+      expect(models).to.deep.equal([
+        {
+          id: 'gateway-a',
+          label: 'gateway-a',
+          supportsImages: true,
+          contextWindow: 131072,
+          maxOutputTokens: 16384,
+        },
+        {
+          id: 'gateway-b',
+          label: 'gateway-b',
+          contextWindow: 65536,
+          maxOutputTokens: 8192,
+        },
+      ])
     })
 
     it('pages through Anthropic models', async function () {
@@ -939,6 +1014,17 @@ describe('AiAssistProviders', function () {
       ])
     })
 
+    it('reads Gemini limits from the selected model, not another catalog entry', async function () {
+      const fetchFn = sinon.stub().resolves(jsonResponse({
+        name: 'models/fast', inputTokenLimit: 128000, outputTokenLimit: 8192,
+      }))
+      const client = new GoogleServerClient({ model: 'models/fast', apiKey: 'k', fetchFn })
+      expect(await client.getModelLimits()).to.deep.equal({ contextWindow: 128000, maxOutputTokens: 8192 })
+      expect(fetchFn.firstCall.args[0]).to.match(/\/models\/fast$/)
+      fetchFn.resolves(jsonResponse({ name: 'models/advanced', inputTokenLimit: 1000000 }))
+      expect(await client.getModelLimits()).to.equal(undefined)
+    })
+
     it('keeps only Gemini models that generate content', async function () {
       const fetchFn = sinon.stub().resolves(
         jsonResponse({
@@ -961,7 +1047,26 @@ describe('AiAssistProviders', function () {
         fetchFn,
       })
       const models = await client.listModels()
-      expect(models.map(m => m.id)).to.deep.equal(['gemini-2.5-pro'])
+      expect(models).to.deep.equal([{ id: 'gemini-2.5-pro', label: 'gemini-2.5-pro' }])
+    })
+
+    it('pages through Gemini models', async function () {
+      const generates = ['generateContent']
+      const fetchFn = sinon.stub()
+      fetchFn.onFirstCall().resolves(jsonResponse({
+        models: [{ name: 'models/b', supportedGenerationMethods: generates }],
+        nextPageToken: 'next',
+      }))
+      fetchFn.onSecondCall().resolves(jsonResponse({
+        models: [{ name: 'models/a', supportedGenerationMethods: generates }],
+      }))
+      const client = createProviderClient({ type: 'google', apiKey: 'k', model: 'x', fetchFn })
+      const models = await client.listModels()
+      expect(fetchFn.firstCall.args[0]).to.equal(
+        'https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000'
+      )
+      expect(fetchFn.secondCall.args[0]).to.include('pageToken=next')
+      expect(models.map(m => m.id)).to.deep.equal(['a', 'b'])
     })
 
     it('maps upstream failures to provider error codes', async function () {
@@ -1069,11 +1174,11 @@ describe('AiAssistProviders', function () {
   })
 
   describe('OpenAI Provider Client thinking support', function () {
-    it('streams reasoning_content as thinking', async function () {
+    it('streams Responses reasoning and text deltas', async function () {
       const sseBody = [
-        'data: {"choices":[{"delta":{"reasoning_content":"Let me think"}}]}\n\n',
-        'data: {"choices":[{"delta":{"content":"Done"}}]}\n\n',
-        'data: [DONE]\n\n',
+        'data: {"type":"response.reasoning_summary_text.delta","delta":"Let me think"}\n\n',
+        'data: {"type":"response.output_text.delta","delta":"Done"}\n\n',
+        'data: {"type":"response.completed","response":{}}\n\n',
       ].join('')
 
       const fakeResponse = {
@@ -1103,12 +1208,45 @@ describe('AiAssistProviders', function () {
       expect(chunks).to.deep.include({ type: 'text', text: 'Done' })
     })
 
-    it('sends only the chosen reasoning_effort, with no thinking switch', async function () {
+    it('replays encrypted reasoning before a stateless tool continuation', async function () {
+      const reasoning = { type: 'reasoning', id: 'rs_1', encrypted_content: 'opaque', summary: [] }
+      const call = { type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'read_file', arguments: '{"path":"main.tex"}' }
+      const frames = [
+        { type: 'response.completed', response: { output: [reasoning, call] } },
+        { type: 'response.completed', response: {} },
+      ]
+      const fetchFn = sinon.stub().callsFake(async () => ({
+        ok: true, status: 200,
+        body: (async function* () {
+          yield new TextEncoder().encode(`data: ${JSON.stringify(frames.shift())}\n\n`)
+        })(),
+      }))
+      const client = createProviderClient({ type: 'openai', apiKey: 'key', model: 'gpt-5', fetchFn })
+      const chunks = []
+      for await (const chunk of client.streamChat({ system: 'test', messages: [{ role: 'user', content: 'read' }] })) chunks.push(chunk)
+      const state = chunks.find(chunk => chunk.type === 'providerState')
+      const tool = chunks.find(chunk => chunk.type === 'tool_call')
+      expect(state.openAiReasoning).to.deep.equal([reasoning])
+      expect(tool).to.deep.include({ id: 'call_1', name: 'read_file', args: { path: 'main.tex' } })
+      for await (const _ of client.streamChat({ system: 'test', messages: [
+        { role: 'user', content: 'read' },
+        { role: 'assistant', content: '', toolCalls: [tool], providerState: state },
+        { role: 'tool', toolCallId: 'call_1', content: 'file' },
+      ] })) {}
+      const body = JSON.parse(fetchFn.secondCall.args[1].body)
+      expect(body.store).to.equal(false)
+      const index = body.input.findIndex(item => item.type === 'reasoning')
+      expect(body.input[index]).to.deep.equal(reasoning)
+      expect(body.input[index + 1]).to.deep.include({ type: 'function_call', call_id: 'call_1', name: 'read_file' })
+      expect(body.input[index + 2]).to.deep.include({ type: 'function_call_output', call_id: 'call_1', output: 'file' })
+    })
+
+    it('sends the chosen Responses reasoning effort, with no thinking switch', async function () {
       const fetchStub = sinon.stub().resolves({
         ok: true,
         status: 200,
         body: (async function* () {
-          yield new TextEncoder().encode('data: [DONE]\n\n')
+          yield new TextEncoder().encode('data: {"type":"response.completed","response":{}}\n\n')
         })(),
       })
       const client = createProviderClient({
@@ -1125,15 +1263,17 @@ describe('AiAssistProviders', function () {
       })) {
       }
       const calledBody = JSON.parse(fetchStub.firstCall.args[1]?.body)
-      expect(calledBody.reasoning_effort).to.equal('high')
+      expect(calledBody.reasoning).to.deep.equal({ effort: 'high' })
+      expect(calledBody).to.not.have.property('reasoning_effort')
+      expect(calledBody).to.not.have.property('thinking')
     })
 
     it('extracts <think>...</think> tags embedded in delta content', async function () {
       const sseBody = [
-        'data: {"choices":[{"delta":{"content":"<thi"}}]}\n\n',
-        'data: {"choices":[{"delta":{"content":"nk>Internal thought</thi"}}]}\n\n',
-        'data: {"choices":[{"delta":{"content":"nk>Final response"}}]}\n\n',
-        'data: [DONE]\n\n',
+        'data: {"type":"response.output_text.delta","delta":"<thi"}\n\n',
+        'data: {"type":"response.output_text.delta","delta":"nk>Internal thought</thi"}\n\n',
+        'data: {"type":"response.output_text.delta","delta":"nk>Final response"}\n\n',
+        'data: {"type":"response.completed","response":{}}\n\n',
       ].join('')
 
       const fakeResponse = {
@@ -1168,9 +1308,9 @@ describe('AiAssistProviders', function () {
 
     it('holds back a think tag split at a bare < or </ across chunks', async function () {
       const sseBody = [
-        'data: {"choices":[{"delta":{"content":"<think>plan</"}}]}\n\n',
-        'data: {"choices":[{"delta":{"content":"think>answer"}}]}\n\n',
-        'data: [DONE]\n\n',
+        'data: {"type":"response.output_text.delta","delta":"<think>plan</"}\n\n',
+        'data: {"type":"response.output_text.delta","delta":"think>answer"}\n\n',
+        'data: {"type":"response.completed","response":{}}\n\n',
       ].join('')
 
       const client = createProviderClient({
@@ -1200,9 +1340,9 @@ describe('AiAssistProviders', function () {
 
     it('recognises an opening think tag split at a bare <', async function () {
       const sseBody = [
-        'data: {"choices":[{"delta":{"content":"Hi <"}}]}\n\n',
-        'data: {"choices":[{"delta":{"content":"think>secret</think>answer"}}]}\n\n',
-        'data: [DONE]\n\n',
+        'data: {"type":"response.output_text.delta","delta":"Hi <"}\n\n',
+        'data: {"type":"response.output_text.delta","delta":"think>secret</think>answer"}\n\n',
+        'data: {"type":"response.completed","response":{}}\n\n',
       ].join('')
 
       const client = createProviderClient({
@@ -1236,6 +1376,30 @@ describe('AiAssistProviders', function () {
   })
 
   describe('Google Gemini Native Provider Client', function () {
+    it('translates None to the lowest available Gemini budget or level and leaves Auto unset', async function () {
+      for (const [model, reasoningEffort, expected] of [
+        ['gemini-2.5-flash', 'none', { includeThoughts: false, thinkingBudget: 0 }],
+        ['gemini-2.5-pro', 'none', { includeThoughts: false, thinkingBudget: 128 }],
+        ['gemini-3-flash', 'none', { includeThoughts: false, thinkingLevel: 'minimal' }],
+        ['gemini-3-pro', 'none', { includeThoughts: false, thinkingLevel: 'low' }],
+        ['gemini-2.5-flash', 'low', { includeThoughts: true, thinkingBudget: 1024 }],
+        ['gemini-2.5-flash', undefined, undefined],
+      ]) {
+        const fetchFn = sinon.stub().resolves({
+          ok: true,
+          status: 200,
+          body: (async function* () {
+            yield new TextEncoder().encode('data: {"candidates":[{"finishReason":"STOP"}]}\n\n')
+          })(),
+        })
+        const client = createProviderClient({ type: 'google', model, apiKey: 'k', reasoningEffort, fetchFn })
+        for await (const _ of client.streamChat({ messages: [{ role: 'user', content: 'hi' }] })) {
+        }
+        const { generationConfig } = JSON.parse(fetchFn.firstCall.args[1].body)
+        expect(generationConfig.thinkingConfig, model).to.deep.equal(expected)
+      }
+    })
+
     it('creates GoogleServerClient and connects to native streamGenerateContent endpoint', async function () {
       const sseBody = [
         'data: {"candidates":[{"content":{"parts":[{"text":"Thinking about solution...","thought":true}]}}]}\n\n',
@@ -1382,15 +1546,14 @@ describe('AiAssistProviders', function () {
 
     it('asks OpenAI for usage and takes cached tokens out of the prompt count', async function () {
       const sseBody = sseOf([
-        { choices: [{ delta: { content: 'Done' } }] },
-        { choices: [{ delta: {}, finish_reason: 'stop' }] },
+        { type: 'response.output_text.delta', delta: 'Done' },
         {
-          choices: [],
-          usage: {
-            prompt_tokens: 100,
-            completion_tokens: 9,
-            prompt_tokens_details: { cached_tokens: 30 },
-          },
+          type: 'response.completed',
+          response: { usage: {
+            input_tokens: 100,
+            output_tokens: 9,
+            input_tokens_details: { cached_tokens: 30 },
+          } },
         },
       ]).concat('data: [DONE]\n\n')
       const fetchFn = sinon.stub().resolves(fakeStream(sseBody))
@@ -1404,8 +1567,8 @@ describe('AiAssistProviders', function () {
       const chunks = await collect(client)
 
       const payload = JSON.parse(fetchFn.firstCall.args[1].body)
-      expect(payload.stream_options).to.deep.equal({ include_usage: true })
-      // The usage chunk comes after the finish reason, so it must still be read
+      expect(payload).to.not.have.property('stream_options')
+      // Usage arrives in the completed response event.
       expect(usageOf(chunks)).to.deep.equal([
         {
           type: 'usage',
@@ -1420,10 +1583,10 @@ describe('AiAssistProviders', function () {
       expect(chunks).to.deep.include({ type: 'text', text: 'Done' })
     })
 
-    it('sends no stream_options to a compatible gateway, and yields no usage it did not send', async function () {
+    it('does not invent missing gateway usage', async function () {
       const sseBody = sseOf([
-        { choices: [{ delta: { content: 'Done' } }] },
-        { choices: [{ delta: {}, finish_reason: 'stop' }] },
+        { type: 'response.output_text.delta', delta: 'Done' },
+        { type: 'response.completed', response: {} },
       ]).concat('data: [DONE]\n\n')
       const fetchFn = sinon.stub().resolves(fakeStream(sseBody))
       const client = createProviderClient({
@@ -1440,6 +1603,57 @@ describe('AiAssistProviders', function () {
       expect(payload).to.not.have.property('stream_options')
       expect(usageOf(chunks)).to.have.lengthOf(0)
       expect(chunks).to.deep.include({ type: 'text', text: 'Done' })
+    })
+
+    it('reads trailing compatible gateway usage after a tool finish', async function () {
+      const body = sseOf([
+        { type: 'response.output_item.added', output_index: 0, item: { type: 'function_call', id: 'item_1', call_id: 'call_1', name: 'read_file', arguments: '' } },
+        { type: 'response.function_call_arguments.delta', output_index: 0, item_id: 'item_1', delta: '{"path":"main.tex"}' },
+        { type: 'response.output_item.done', output_index: 0, item: { type: 'function_call', id: 'item_1', call_id: 'call_1', name: 'read_file', arguments: '{"path":"main.tex"}' } },
+        { type: 'response.completed', response: { usage: { input_tokens: 50, output_tokens: 8, input_tokens_details: { cached_tokens: 20 } } } },
+      ]) + 'data: [DONE]\n\n'
+      const fetchFn = sinon.stub().resolves(fakeStream(body))
+      const client = createProviderClient({ type: 'openai', baseUrl: 'https://gateway.example.com/v1', apiKey: 'key', model: 'model', fetchFn })
+
+      const chunks = await collect(client)
+
+      expect(JSON.parse(fetchFn.firstCall.args[1].body)).to.not.have.property('stream_options')
+      expect(chunks).to.deep.include({ type: 'tool_call', id: 'call_1', name: 'read_file', args: { path: 'main.tex' } })
+      expect(usageOf(chunks)).to.deep.equal([{ type: 'usage', usage: { inputTokens: 30, outputTokens: 8, cacheReadTokens: 20, cacheCreationTokens: 0 } }])
+    })
+
+    it('does not resend unrelated validation errors or official API errors', async function () {
+      for (const [baseUrl, status, message] of [
+        ['https://gateway.example.com/v1', 400, 'Unknown model'],
+        ['https://gateway.example.com/v1', 422, 'Invalid model; stream_options is accepted'],
+        ['https://gateway.example.com/v1', 401, "Unsupported parameter: 'stream_options'"],
+        ['https://api.openai.com/v1', 400, "Unsupported parameter: 'stream_options'"],
+      ]) {
+        const fetchFn = sinon.stub().resolves(new Response(JSON.stringify({ error: { message } }), { status }))
+        const client = createProviderClient({ type: 'openai', baseUrl, apiKey: 'key', model: 'model', fetchFn })
+        const error = await collect(client).catch(err => err)
+        expect(error).to.be.instanceOf(ProviderError)
+        expect(error.status).to.equal(status)
+        expect(fetchFn.callCount).to.equal(1)
+      }
+    })
+
+    it('does not resend after an error in an established stream', async function () {
+      const fetchFn = sinon.stub().resolves(fakeStream(sseOf([
+        { type: 'response.output_text.delta', delta: 'Partial' },
+        { type: 'error', error: { message: 'Generation failed' } },
+      ])))
+      const client = createProviderClient({ type: 'openai', baseUrl: 'https://gateway.example.com/v1', apiKey: 'key', model: 'model', fetchFn })
+      const chunks = []
+      let error
+      try {
+        for await (const chunk of client.streamChat({ system: 'test', messages: [] })) chunks.push(chunk)
+      } catch (err) {
+        error = err
+      }
+      expect(chunks).to.deep.include({ type: 'text', text: 'Partial' })
+      expect(error).to.be.instanceOf(ProviderError)
+      expect(fetchFn.callCount).to.equal(1)
     })
 
     it('reads Gemini usageMetadata from a chunk with no parts, thoughts billed as output', async function () {
@@ -1472,6 +1686,7 @@ describe('AiAssistProviders', function () {
             outputTokens: 10,
             cacheReadTokens: 20,
             cacheCreationTokens: 0,
+            reasoningTokens: 4,
           },
         },
       ])
@@ -1719,10 +1934,118 @@ describe('AiAssistProviders', function () {
         fetchFn: sinon.stub(),
       })
 
+      const ollama = createProviderClient({
+        type: 'ollama',
+        model: 'llama3.1',
+        baseUrl: 'http://ollama:11434',
+        fetchFn: sinon.stub(),
+      })
+      const openaiOnOllama = createProviderClient({
+        type: 'openai',
+        apiKey: 'k',
+        model: 'llama3.1',
+        baseUrl: 'http://ollama:11434/v1',
+        fetchFn: sinon.stub(),
+      })
+
       expect(official.exactCountsSupported).to.equal(true)
       expect(gateway.exactCountsSupported).to.equal(true)
       expect(google.exactCountsSupported).to.equal(true)
-      expect(openai.countTokens).to.equal(undefined)
+      expect(openai.exactCountsSupported).to.equal(true)
+      // Ollama has no count API: its requests keep the local count
+      expect(ollama.countTokens).to.equal(undefined)
+      expect(openaiOnOllama.exactCountsSupported).to.equal(false)
+    })
+
+    it('counts an OpenAI request on the Responses input_tokens endpoint', async function () {
+      const fetchFn = sinon.stub().resolves(reply({ object: 'response.input_tokens', input_tokens: 23 }))
+      const client = createProviderClient({
+        type: 'openai',
+        apiKey: 'k',
+        model: 'gpt-5',
+        baseUrl: 'https://api.openai.com/v1',
+        fetchFn,
+      })
+
+      const count = await client.countTokens({
+        system: 'Be brief.',
+        messages: [{ role: 'user', content: 'Fix the title' }],
+        tools: [tool],
+      })
+
+      expect(count).to.equal(23)
+      const [url, init] = fetchFn.firstCall.args
+      expect(url).to.equal('https://api.openai.com/v1/responses/input_tokens')
+      expect(init.headers.Authorization).to.equal('Bearer k')
+      const body = JSON.parse(init.body)
+      expect(body).to.deep.include({ model: 'gpt-5', instructions: 'Be brief.' })
+      expect(body.input).to.deep.equal([{ role: 'user', content: 'Fix the title' }])
+      expect(body.tools[0].name).to.equal('read_file')
+      expect(body).to.not.have.property('stream')
+    })
+
+    it('counts the whole conversation in the shape the request sends it', async function () {
+      const messages = [
+        { role: 'user', content: 'Fix the title' },
+        {
+          role: 'assistant',
+          content: '',
+          toolCalls: [{ id: 'c1', name: 'read_file', args: { path: 'main.tex' } }],
+        },
+        { role: 'tool', toolCallId: 'c1', content: 'file text' },
+      ]
+      const anthropicFetch = sinon.stub().resolves(reply({ input_tokens: 90 }))
+      const anthropic = createProviderClient({
+        type: 'anthropic',
+        apiKey: 'k',
+        model: 'claude-sonnet-4-6',
+        baseUrl: 'https://api.anthropic.com',
+        fetchFn: anthropicFetch,
+      })
+      expect(await anthropic.countTokens({ system: 'S', messages, tools: [tool] })).to.equal(90)
+      const sent = JSON.parse(anthropicFetch.firstCall.args[1].body).messages
+      expect(sent.map(m => m.role)).to.deep.equal(['user', 'assistant', 'user'])
+      expect(sent[1].content[0]).to.deep.include({ type: 'tool_use', id: 'c1', name: 'read_file' })
+      expect(sent[2].content[0]).to.deep.include({ type: 'tool_result', tool_use_id: 'c1' })
+
+      const googleFetch = sinon.stub().resolves(reply({ totalTokens: 91 }))
+      const google = createProviderClient({
+        type: 'google',
+        apiKey: 'g',
+        model: 'gemini-2.5-flash',
+        baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+        fetchFn: googleFetch,
+      })
+      expect(await google.countTokens({ system: 'S', messages, tools: [tool] })).to.equal(91)
+      const { generateContentRequest } = JSON.parse(googleFetch.firstCall.args[1].body)
+      expect(generateContentRequest.contents).to.have.length(3)
+
+      const openaiFetch = sinon.stub().resolves(reply({ input_tokens: 92 }))
+      const openai = createProviderClient({
+        type: 'openai',
+        apiKey: 'k',
+        model: 'gpt-5',
+        baseUrl: 'https://api.openai.com/v1',
+        fetchFn: openaiFetch,
+      })
+      expect(await openai.countTokens({ system: 'S', messages, tools: [tool] })).to.equal(92)
+      const { input } = JSON.parse(openaiFetch.firstCall.args[1].body)
+      expect(input.map(item => item.type ?? item.role)).to.deep.equal(['user', 'function_call', 'function_call_output'])
+    })
+
+    it('sends a count once, without retrying a failure', async function () {
+      for (const [type, baseUrl] of [
+        ['anthropic', 'https://api.anthropic.com'],
+        ['google', 'https://generativelanguage.googleapis.com/v1beta'],
+        ['openai', 'https://api.openai.com/v1'],
+      ]) {
+        const fetchFn = sinon.stub().callsFake(async () => new Response('{}', { status: 503 }))
+        const client = createProviderClient({ type, apiKey: 'k', model: 'm', baseUrl, fetchFn })
+        let error = null
+        await client.countTokens({}).catch(err => (error = err))
+        expect(error?.status, type).to.equal(503)
+        expect(fetchFn.callCount, type).to.equal(1)
+      }
     })
   })
 
@@ -1741,13 +2064,12 @@ describe('AiAssistProviders', function () {
       expect(toolWireSpec('anthropic', tool)).to.have.property('input_schema')
       expect(toolWireSpec('openai', tool)).to.deep.equal({
         type: 'function',
-        function: {
-          name: 'read_file',
-          description: 'Reads a file.',
-          parameters: toolWireSpec('openai', tool).function.parameters,
-        },
+        name: 'read_file',
+        description: 'Reads a file.',
+        parameters: toolWireSpec('openai', tool).parameters,
+        strict: false,
       })
-      expect(toolWireSpec('ollama', tool)).to.deep.equal(toolWireSpec('openai', tool))
+      expect(toolWireSpec('ollama', tool).function.name).to.equal('read_file')
     })
 
     it('omits the parameters of a no-argument tool for Google', function () {
@@ -1989,7 +2311,7 @@ describe('AiAssistProviders', function () {
           start(controller) {
             controller.enqueue(
               new TextEncoder().encode(
-                'data: {"choices":[{"delta":{"content":"start"}}]}\n\n'
+                'data: {"type":"response.output_text.delta","delta":"start"}\n\n'
               )
             )
             opts?.signal?.addEventListener('abort', () => {
@@ -2038,13 +2360,13 @@ describe('AiAssistProviders', function () {
         status: 200,
         body: (async function* () {
           yield new TextEncoder().encode(
-            'data: {"choices":[{"delta":{"content":"chunk1"}}]}\n\n'
+            'data: {"type":"response.output_text.delta","delta":"chunk1"}\n\n'
           )
           await new Promise(r => setTimeout(r, 10))
           yield new TextEncoder().encode(
-            'data: {"choices":[{"delta":{"content":"chunk2"}}]}\n\n'
+            'data: {"type":"response.output_text.delta","delta":"chunk2"}\n\n'
           )
-          yield new TextEncoder().encode('data: [DONE]\n\n')
+          yield new TextEncoder().encode('data: {"type":"response.completed","response":{}}\n\n')
         })(),
       }
 
@@ -2068,21 +2390,25 @@ describe('AiAssistProviders', function () {
       expect(chunks[1].text).to.equal('chunk2')
     })
 
-    it('exits OpenAI stream and yields tool calls when finish_reason is received without [DONE]', async function () {
+    it('yields OpenAI tool calls when the stream ends after finish_reason without [DONE]', async function () {
       const fakeResponse = {
         ok: true,
         status: 200,
         body: (async function* () {
           yield new TextEncoder().encode(
-            'data: {"choices":[{"delta":{"reasoning_content":"thinking about edit"}}]}\n\n'
+            'data: {"type":"response.reasoning_summary_text.delta","delta":"thinking about edit"}\n\n'
           )
           yield new TextEncoder().encode(
-            'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_123","function":{"name":"edit_file","arguments":"{\\"path\\":\\"main.tex\\"}"}}]}}]}\n\n'
+            'data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"item_123","call_id":"call_123","name":"edit_file","arguments":""}}\n\n'
           )
           yield new TextEncoder().encode(
-            'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}\n\n'
+            'data: {"type":"response.function_call_arguments.delta","output_index":0,"item_id":"item_123","delta":"{\\"path\\":\\"main.tex\\"}"}\n\n'
           )
-          // Never emits [DONE], but stream shouldn't hang
+          yield new TextEncoder().encode(
+            'data: {"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","id":"item_123","call_id":"call_123","name":"edit_file","arguments":"{\\"path\\":\\"main.tex\\"}"}}\n\n'
+          )
+          yield new TextEncoder().encode('data: {"type":"response.completed","response":{}}\n\n')
+          // The stream ends without emitting [DONE].
         })(),
       }
 
@@ -2109,23 +2435,21 @@ describe('AiAssistProviders', function () {
       expect(chunks[1].args).to.deep.equal({ path: 'main.tex' })
     })
 
-    it('keeps parallel tool calls apart when they share an index but not an id (Ollama /v1)', async function () {
+    it('keeps parallel Responses tool calls apart by call id', async function () {
       const fakeResponse = {
         ok: true,
         status: 200,
         body: (async function* () {
           yield new TextEncoder().encode(
-            'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"web_search","arguments":"{\\"query\\":\\"To Lam\\"}"}},{"index":0,"id":"call_2","function":{"name":"web_fetch","arguments":"{\\"url\\":\\"https://a.example\\"}"}}]}}]}\n\n'
+            'data: {"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","id":"item_1","call_id":"call_1","name":"web_search","arguments":"{\\"query\\":\\"example\\"}"}}\n\n'
           )
           yield new TextEncoder().encode(
-            'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_3","function":{"name":"web_fetch","arguments":"{\\"url\\":"}}]}}]}\n\n'
+            'data: {"type":"response.output_item.done","output_index":1,"item":{"type":"function_call","id":"item_2","call_id":"call_2","name":"web_fetch","arguments":"{\\"url\\":\\"https://a.example\\"}"}}\n\n'
           )
           yield new TextEncoder().encode(
-            'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\\"https://b.example\\"}"}}]}}]}\n\n'
+            'data: {"type":"response.output_item.done","output_index":2,"item":{"type":"function_call","id":"item_3","call_id":"call_3","name":"web_fetch","arguments":"{\\"url\\":\\"https://b.example\\"}"}}\n\n'
           )
-          yield new TextEncoder().encode(
-            'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}\n\n'
-          )
+          yield new TextEncoder().encode('data: {"type":"response.completed","response":{}}\n\n')
         })(),
       }
 
@@ -2143,7 +2467,7 @@ describe('AiAssistProviders', function () {
       }
 
       expect(calls.map(({ id, name, args }) => ({ id, name, args }))).to.deep.equal([
-        { id: 'call_1', name: 'web_search', args: { query: 'To Lam' } },
+        { id: 'call_1', name: 'web_search', args: { query: 'example' } },
         { id: 'call_2', name: 'web_fetch', args: { url: 'https://a.example' } },
         { id: 'call_3', name: 'web_fetch', args: { url: 'https://b.example' } },
       ])
@@ -2350,10 +2674,10 @@ describe('AiAssistProviders', function () {
       expect(chunks.some(chunk => chunk.type === 'stop')).to.equal(false)
     })
 
-    it('OpenAI: yields stop when finish_reason is length', async function () {
+    it('OpenAI: yields stop when the response reaches max_output_tokens', async function () {
       const body = sse([
-        { choices: [{ delta: { content: 'partial' } }] },
-        { choices: [{ delta: {}, finish_reason: 'length' }] },
+        { type: 'response.output_text.delta', delta: 'partial' },
+        { type: 'response.incomplete', response: { incomplete_details: { reason: 'max_output_tokens' } } },
       ])
       const client = createProviderClient({
         type: 'openai',
@@ -2428,13 +2752,14 @@ describe('AiAssistProviders', function () {
       status: 200,
       body: (async function* () {
         yield new TextEncoder().encode(
-          'data: {"choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}\n\n'
+          'data: {"type":"response.completed","response":{}}\n\n'
         )
       })(),
     })
     const send = async settings => {
       let body = null
-      const fetchFn = sinon.stub().callsFake((_url, opts) => {
+      const fetchFn = sinon.stub().callsFake((url, opts) => {
+        expect(url).to.match(/\/v1\/responses$/)
         body = JSON.parse(opts.body)
         return Promise.resolve(okStream())
       })
@@ -2477,19 +2802,40 @@ describe('AiAssistProviders', function () {
       )
     })
 
-    it('sends max_completion_tokens and prompt_cache_key to api.openai.com', async function () {
+    it('sends Responses input, output limit and cache key to api.openai.com', async function () {
       const body = await send({})
-      expect(body.max_completion_tokens).to.equal(1000)
+      expect(body.instructions).to.equal('x')
+      expect(body.input).to.deep.equal([
+        { role: 'user', content: 'hi' },
+      ])
+      expect(body.store).to.equal(false)
+      expect(body.max_output_tokens).to.equal(1000)
+      expect(body).to.not.have.property('messages')
       expect(body).to.not.have.property('max_tokens')
+      expect(body).to.not.have.property('max_completion_tokens')
       expect(body.prompt_cache_key).to.equal(promptCacheKey('project-1'))
-      expect(body.stream_options).to.deep.equal({ include_usage: true })
+      expect(body).to.not.have.property('stream_options')
     })
 
-    it('keeps max_tokens and sends no OpenAI-only fields to compatible gateways', async function () {
+    it('uses the Responses output limit without OpenAI-only fields on gateways', async function () {
       const body = await send({ baseUrl: 'https://openrouter.ai/api/v1' })
-      expect(body.max_tokens).to.equal(1000)
+      expect(body.max_output_tokens).to.equal(1000)
+      expect(body).to.not.have.property('max_tokens')
       expect(body).to.not.have.property('max_completion_tokens')
+      expect(body).to.not.have.property('stream_options')
       expect(body).to.not.have.property('prompt_cache_key')
+    })
+
+    it('sends gateway reasoning settings and omits auto', async function () {
+      const baseUrl = 'https://openrouter.ai/api/v1'
+      expect((await send({ baseUrl, reasoningEffort: 'none' })).reasoning)
+        .to.deep.equal({ enabled: false })
+      expect((await send({ baseUrl, reasoningEffort: 'high' })).reasoning)
+        .to.deep.equal({ effort: 'high' })
+      expect(await send({ baseUrl, reasoningEffort: 'auto' }))
+        .to.not.have.property('reasoning')
+      expect((await send({ reasoningEffort: 'none' })).reasoning)
+        .to.deep.equal({ effort: 'none' })
     })
   })
 
@@ -2555,6 +2901,18 @@ describe('AiAssistProviders', function () {
       expect(body.options).to.deep.equal({ num_predict: 512 })
     })
 
+    it('sends false for None, the selected level for Low, and no think field for Auto', async function () {
+      for (const [reasoningEffort, expected] of [['none', false], ['low', 'low'], [undefined, undefined]]) {
+        const fetchFn = sinon.stub().resolves(okStream())
+        const client = createProviderClient({
+          type: 'ollama', baseUrl: 'http://203.0.113.20:11434', model: 'qwen3:8b', reasoningEffort, fetchFn,
+        })
+        for await (const _ of client.streamChat({ messages: [{ role: 'user', content: 'hi' }] })) {
+        }
+        expect(JSON.parse(fetchFn.firstCall.args[1].body).think).to.equal(expected)
+      }
+    })
+
     it('retries without think for a model that does not support thinking, and remembers it', async function () {
       const bodies = []
       const fetchFn = sinon.stub().callsFake((_url, opts) => {
@@ -2575,6 +2933,7 @@ describe('AiAssistProviders', function () {
         type: 'ollama',
         baseUrl: 'http://203.0.113.20:11434',
         model: 'no-think-test:1b',
+        reasoningEffort: 'high',
         fetchFn,
       }
 
@@ -2587,7 +2946,7 @@ describe('AiAssistProviders', function () {
       }
       expect(chunks).to.deep.include({ type: 'text', text: 'hi' })
       expect(bodies).to.have.length(2)
-      expect(bodies[0].think).to.equal(true)
+      expect(bodies[0].think).to.equal('high')
       expect(bodies[1]).to.not.have.property('think')
 
       // A new client for the same model skips the failing attempt.
@@ -2768,17 +3127,17 @@ describe('AiAssistProviders', function () {
     it('OpenAI: sends a data URL image part before the text', async function () {
       const body = await sentBody(
         'openai',
-        'data: {"choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}\n\n'
+        'data: {"type":"response.completed","response":{}}\n\n'
       )
-      const user = body.messages.find(message => message.role === 'user')
+      const user = body.input.find(message => message.role === 'user')
       expect(user).to.deep.equal({
         role: 'user',
         content: [
           {
-            type: 'image_url',
-            image_url: { url: 'data:image/png;base64,iVBORw0KGgo=', detail: 'high' },
+            type: 'input_image',
+            image_url: 'data:image/png;base64,iVBORw0KGgo=', detail: 'high',
           },
-          { type: 'text', text: 'what is this' },
+          { type: 'input_text', text: 'what is this' },
         ],
       })
     })
@@ -2859,23 +3218,18 @@ describe('AiAssistProviders', function () {
     it('OpenAI: follows the step\'s tool results with a user turn holding the image', async function () {
       const body = await sentBody(
         'openai',
-        'data: {"choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}\n\n'
+        'data: {"type":"response.completed","response":{}}\n\n'
       )
-      expect(body.messages.map(message => message.role)).to.deep.equal([
-        'system',
-        'user',
-        'assistant',
-        'tool',
-        'tool',
-        'user',
-        'user',
-      ])
-      expect(body.messages[3].content).to.equal('PDF page 2 of 5.')
-      expect(body.messages[5].content).to.deep.equal([
-        { type: 'text', text: '[The image returned by view_compiled_pdf_page above.]' },
+      const outputs = body.input.filter(item => item.type === 'function_call_output')
+      expect(outputs).to.have.length(2)
+      expect(outputs[0]).to.deep.include({ call_id: 't1', output: 'PDF page 2 of 5.' })
+      const imageTurn = body.input.find(item => item.role === 'user' &&
+        Array.isArray(item.content) && item.content.some(part => part.type === 'input_image'))
+      expect(imageTurn.content).to.deep.equal([
+        { type: 'input_text', text: '[The image returned by view_compiled_pdf_page above.]' },
         {
-          type: 'image_url',
-          image_url: { url: 'data:image/png;base64,iVBORw0KGgo=', detail: 'high' },
+          type: 'input_image',
+          image_url: 'data:image/png;base64,iVBORw0KGgo=', detail: 'high',
         },
       ])
     })
@@ -3042,5 +3396,64 @@ describe('provider hardening', function () {
     ])
     expect(turn.parts[0].thoughtSignature).to.equal('GSIG')
     expect(turn.parts[0].functionCall.name).to.equal('read')
+  })
+})
+
+describe('tool choice on the final step', function () {
+  const readFile = { name: 'read_file', description: 'Read a file', parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] } }
+  // Captures the request body a stream sends. The reply is not needed: only the request is asserted
+  const sentBody = async (settings, extra = {}) => {
+    let body = null
+    const fetchFn = sinon.stub().callsFake((_url, opts) => {
+      body = JSON.parse(opts.body)
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        body: (async function* () {
+          yield new TextEncoder().encode('event: message_stop\ndata: {"type":"message_stop"}\n\ndata: {"type":"response.completed","response":{}}\n\n')
+        })(),
+      })
+    })
+    const client = createProviderClient({ ...settings, fetchFn })
+    try {
+      for await (const _ of client.streamChat({
+        system: 'x',
+        messages: [{ role: 'user', content: 'hi' }],
+        tools: [readFile],
+        ...extra,
+      })) {
+      }
+    } catch {
+      // The reply is not under test
+    }
+    return body
+  }
+
+  it('forbids calls on Anthropic while keeping the tools', async function () {
+    const body = await sentBody({ type: 'anthropic', apiKey: 'k', model: 'claude-sonnet-4-5' }, { toolChoice: 'none' })
+    expect(body.tools.map(tool => tool.name)).to.deep.equal(['read_file'])
+    expect(body.tool_choice).to.deep.equal({ type: 'none' })
+  })
+
+  it('forbids calls on OpenAI Responses while keeping the tools', async function () {
+    const body = await sentBody({ type: 'openai', apiKey: 'k', model: 'gpt-5' }, { toolChoice: 'none' })
+    expect(body.tools.map(tool => tool.name)).to.deep.equal(['read_file'])
+    expect(body.tool_choice).to.equal('none')
+  })
+
+  it('forbids calls on Google with the NONE function-calling mode', async function () {
+    const body = await sentBody({ type: 'google', apiKey: 'k', model: 'gemini-2.5-flash' }, { toolChoice: 'none' })
+    expect(body.tools[0].functionDeclarations.map(tool => tool.name)).to.deep.equal(['read_file'])
+    expect(body.toolConfig).to.deep.equal({ functionCallingConfig: { mode: 'NONE' } })
+  })
+
+  it('sends no tool_choice on an ordinary step', async function () {
+    const anthropic = await sentBody({ type: 'anthropic', apiKey: 'k', model: 'claude-sonnet-4-5' })
+    expect(anthropic).not.to.have.property('tool_choice')
+    expect(anthropic.tools).to.have.length(1)
+    const openai = await sentBody({ type: 'openai', apiKey: 'k', model: 'gpt-5' })
+    expect(openai).not.to.have.property('tool_choice')
+    const google = await sentBody({ type: 'google', apiKey: 'k', model: 'gemini-2.5-flash' })
+    expect(google).not.to.have.property('toolConfig')
   })
 })

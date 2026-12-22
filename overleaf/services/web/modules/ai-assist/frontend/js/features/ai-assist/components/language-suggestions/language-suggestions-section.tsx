@@ -1,7 +1,8 @@
-import { ReactNode, useCallback, useMemo, useState } from 'react'
+import { ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import OLButton from '@/shared/components/ol/ol-button'
+import AiConsentNotice from '../ai-consent-notice'
 import { Select } from '@/shared/components/select'
+import OLTooltip from '@/shared/components/ol/ol-tooltip'
 import Setting from '@/features/ide-settings/components/setting'
 import ToggleSetting from '@/features/ide-settings/components/toggle-setting'
 import ButtonSetting from '@/features/ide-settings/components/button-setting'
@@ -14,8 +15,7 @@ import {
 import { isLanguageSuggestionsAvailable } from '../../language-suggestions/availability'
 import {
   effectiveSlot,
-  modelItems,
-  providerHost,
+  isSlotAvailable,
   resolveModel,
 } from '../../language-suggestions/model-choice'
 import {
@@ -30,7 +30,7 @@ import { useLanguageSuggestionsPreferences } from './use-language-suggestions-pr
 import '../../../../../stylesheets/ai-assist.scss'
 
 export const NO_PROVIDER_TEXT =
-  'Set up an AI provider in Account settings to use language suggestions.'
+  'AI is currently unavailable. Please contact your administrator.'
 
 type SelectItem<T> = {
   value: T
@@ -39,27 +39,29 @@ type SelectItem<T> = {
   disabled?: boolean
 }
 
-const VARIANT_ITEMS: Array<SelectItem<EnglishVariant>> = [
-  { value: 'en-US', title: 'English (American)' },
-  { value: 'en-GB', title: 'English (British)' },
+type TranslateFn = ReturnType<typeof useTranslation>['t']
+
+const variantItems = (t: TranslateFn): Array<SelectItem<EnglishVariant>> => [
+  { value: 'en-US', title: t('english_american') },
+  { value: 'en-GB', title: t('english_british') },
 ]
 
 /** All, then corrections, then rewording: the order the card shows them in. */
-const TYPE_ITEMS: Array<SelectItem<SuggestionTypes>> = [
+const typeItems = (t: TranslateFn): Array<SelectItem<SuggestionTypes>> => [
   {
     value: 'all',
-    title: 'All',
-    description: 'Grammar corrections and style improvements.',
+    title: t('all'),
+    description: t('ai_language_suggestions_type_all_description'),
   },
   {
     value: 'grammar',
-    title: 'Grammar',
-    description: 'Spelling, grammar and punctuation corrections only.',
+    title: t('ai_language_suggestions_type_grammar'),
+    description: t('ai_language_suggestions_type_grammar_description'),
   },
   {
     value: 'style',
-    title: 'Style',
-    description: 'Clearer, more concise wording only.',
+    title: t('ai_language_suggestions_type_style'),
+    description: t('ai_language_suggestions_type_style_description'),
   },
 ]
 
@@ -71,6 +73,7 @@ function SelectSetting<T>({
   value,
   onChange,
   disabled,
+  unavailableReason,
 }: {
   id: string
   label: string
@@ -78,27 +81,36 @@ function SelectSetting<T>({
   value: T | null
   onChange: (value: T) => void
   disabled?: boolean
+  unavailableReason?: string
 }) {
   const selected = items.find(item => item.value === value) ?? null
+  const control = (
+    <div className="ai-language-suggestions-select-wide">
+      <Select<SelectItem<T>>
+        id={id}
+        items={items}
+        itemToKey={item => String(item.value)}
+        itemToString={item => item?.title ?? ''}
+        itemToSubtitle={item => item?.description ?? ''}
+        itemToTitle={item => item?.disabled ? item.description : undefined}
+        itemToDisabled={item => Boolean(item?.disabled)}
+        selected={selected}
+        defaultItem={selected}
+        onSelectedItemChanged={item => item && onChange(item.value)}
+        disabled={disabled}
+        size="sm"
+        selectedIcon
+        portal
+      />
+    </div>
+  )
   return (
     <Setting controlId={id} label={label} description={undefined}>
-      <div className="ai-language-suggestions-select-wide">
-        <Select<SelectItem<T>>
-          id={id}
-          items={items}
-          itemToKey={item => String(item.value)}
-          itemToString={item => item?.title ?? ''}
-          itemToSubtitle={item => item?.description ?? ''}
-          itemToDisabled={item => Boolean(item?.disabled)}
-          selected={selected}
-          defaultItem={selected}
-          onSelectedItemChanged={item => item && onChange(item.value)}
-          disabled={disabled}
-          size="sm"
-          selectedIcon
-          portal
-        />
-      </div>
+      {unavailableReason ? (
+        <OLTooltip id={`${id}-advanced`} description={unavailableReason}>
+          {control}
+        </OLTooltip>
+      ) : control}
     </Setting>
   )
 }
@@ -127,43 +139,39 @@ function EnabledSetting() {
     update({ enabled: true })
   }, [update])
 
-  // Only when it cannot be turned on yet: no provider, or no consent given
-  let description: ReactNode
-  if (!model) {
-    description = NO_PROVIDER_TEXT
-  } else if (askingConsent) {
-    description = (
-      <span className="ai-language-suggestions-consent">
-        <span>
-          Language suggestions send the text of the open file to{' '}
-          <strong>{providerHost(model.settings)}</strong> as you write.
-        </span>
-        <OLButton variant="primary" size="sm" onClick={allow}>
-          {t('allow_and_continue', 'Allow and continue')}
-        </OLButton>
-      </span>
-    )
-  }
+  // Only when it cannot be turned on yet: no provider
+  const description: ReactNode = !model ? NO_PROVIDER_TEXT : undefined
 
   return (
-    <ToggleSetting
-      id="aiLanguageSuggestions"
-      label={t('ai_language_suggestions', 'AI language suggestions')}
-      description={description}
-      checked={Boolean(model) && preferences.enabled}
-      onChange={onChange}
-      disabled={!model}
-    />
+    <>
+      <ToggleSetting
+        id="aiLanguageSuggestions"
+        label={t('ai_language_suggestions', 'AI language suggestions')}
+        description={description}
+        checked={Boolean(model) && preferences.enabled}
+        onChange={onChange}
+        disabled={!model}
+      />
+      {askingConsent && (
+        <AiConsentNotice
+          variant="info"
+          onConsent={allow}
+          onDismiss={() => setAskingConsent(false)}
+        />
+      )}
+    </>
   )
 }
 
 function SuggestionTypesSetting() {
+  const { t } = useTranslation()
   const [preferences, update] = useLanguageSuggestionsPreferences()
+  const items = useMemo(() => typeItems(t), [t])
   return (
     <SelectSetting<SuggestionTypes>
       id="aiLanguageSuggestionsTypes"
-      label="Suggestion options"
-      items={TYPE_ITEMS}
+      label={t('ai_language_suggestions_types')}
+      items={items}
       value={preferences.types}
       onChange={types => update({ types })}
     />
@@ -171,12 +179,14 @@ function SuggestionTypesSetting() {
 }
 
 function EnglishVariantSetting() {
+  const { t } = useTranslation()
   const [preferences, update] = useLanguageSuggestionsPreferences()
+  const items = useMemo(() => variantItems(t), [t])
   return (
     <SelectSetting<EnglishVariant>
       id="aiLanguageSuggestionsEnglish"
-      label="English preference for AI suggestions"
-      items={VARIANT_ITEMS}
+      label={t('english__preference_for_ai_suggestion')}
+      items={items}
       value={preferences.englishVariant}
       onChange={englishVariant => update({ englishVariant })}
     />
@@ -184,25 +194,43 @@ function EnglishVariantSetting() {
 }
 
 function ModelSetting() {
+  const { t } = useTranslation()
   const [preferences, update] = useLanguageSuggestionsPreferences()
-  const items = useMemo(
-    () =>
-      modelItems().map(item => ({
-        value: item.slot,
-        title: item.title,
-        description: item.description,
-        disabled: item.disabled,
-      })),
-    []
+  const mainAvailable = isSlotAvailable('main')
+  const fastAvailable = isSlotAvailable('fast')
+  const unavailableReason = !mainAvailable
+    ? t('ai_assist_advanced_unavailable', 'Advanced model is not available now.')
+    : undefined
+  const items = useMemo<Array<SelectItem<ModelSlot>>>(
+    () => [
+      {
+        value: 'main',
+        title: t('ai_assist_model_advanced', 'Advanced'),
+        description: unavailableReason ?? t(
+          'ai_assist_model_advanced_suggestions_desc',
+          'More thorough checks for complex writing'
+        ),
+        disabled: !mainAvailable,
+      },
+      {
+        value: 'fast',
+        title: t('ai_assist_model_fast', 'Fast'),
+        description: t(
+          'ai_assist_model_fast_suggestions_desc',
+          'Quick checks for everyday writing'
+        ),
+        disabled: !fastAvailable,
+      },
+    ],
+    [t, unavailableReason, mainAvailable, fastAvailable]
   )
-  const slot = effectiveSlot(preferences.model)
   return (
     <SelectSetting<ModelSlot>
       id="aiLanguageSuggestionsModel"
-      label="Model"
+      unavailableReason={unavailableReason}
+      label={t('ai_assist_model', 'Model')}
       items={items}
-      value={slot}
-      disabled={!slot}
+      value={effectiveSlot(preferences.model)}
       onChange={model => update({ model })}
     />
   )
@@ -226,9 +254,13 @@ function BlockedSetting() {
 }
 
 export function subscribeLanguageSuggestions(onChange: () => void): () => void {
-  window.addEventListener(LANGUAGE_SUGGESTIONS_CHANGED_EVENT, onChange)
-  return () =>
-    window.removeEventListener(LANGUAGE_SUGGESTIONS_CHANGED_EVENT, onChange)
+  const events = [
+    LANGUAGE_SUGGESTIONS_CHANGED_EVENT,
+    'aiAssist:providerChanged',
+    'aiAssist:fastProviderChanged',
+  ]
+  events.forEach(event => window.addEventListener(event, onChange))
+  return () => events.forEach(event => window.removeEventListener(event, onChange))
 }
 
 export function buildLanguageSuggestionsSection(
@@ -260,5 +292,10 @@ export default function useLanguageSuggestionsSection(): SettingsSection | null 
   const { t } = useTranslation()
   const enabled = isLanguageSuggestionsAvailable()
   const [preferences] = useLanguageSuggestionsPreferences(enabled)
+  const [, setProviderRevision] = useState(0)
+  useEffect(() => {
+    if (!enabled) return
+    return subscribeLanguageSuggestions(() => setProviderRevision(value => value + 1))
+  }, [enabled])
   return buildLanguageSuggestionsSection(t, preferences)
 }

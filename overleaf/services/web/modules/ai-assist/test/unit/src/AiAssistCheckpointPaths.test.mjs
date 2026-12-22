@@ -1,4 +1,8 @@
-import { describe, it, beforeEach, afterEach } from 'vitest'
+import { describe, it, beforeEach, afterEach, vi } from 'vitest'
+
+vi.mock('../../../../../app/src/Features/Authorization/AuthorizationManager.mjs', () => ({
+  default: { promises: { canUserReadProject: async () => true, canUserWriteProjectContent: async () => true } },
+}))
 import { expect } from 'chai'
 import sinon from 'sinon'
 import fs from 'node:fs/promises'
@@ -148,12 +152,44 @@ describe('AI checkpoint project paths', function () {
     })
   })
 
+  it('fails closed when checkpoint metadata, document content, or storage is unavailable', async function () {
+    const cases = [
+      { chatId: null },
+      { toolName: 'edit_file', args: { path: 'missing.tex' } },
+    ]
+    for (const overrides of cases) {
+      let failure
+      try {
+        await manager._recordCheckpointBeforeFileChange({
+          projectId, userId, chatId, activeUserMessageId: userMessageId,
+          toolName: 'create_file', args, ...overrides,
+        })
+      } catch (err) { failure = err }
+      expect(failure?.message).to.include('Cannot save a restorable checkpoint')
+    }
+    const failing = new AiAssistRunManager({ tools, checkpointStore: {
+      saveCheckpoint: async () => { throw new Error('disk failure') },
+    } })
+    let failure
+    try {
+      await failing._recordCheckpointBeforeFileChange({
+        projectId, userId, chatId, activeUserMessageId: userMessageId,
+        toolName: 'create_file', args,
+      })
+    } catch (err) { failure = err }
+    expect(failure?.message).to.include('Cannot save a restorable checkpoint')
+  })
+
   it('does not record paths rejected by the file tool', async function () {
     for (const path of ['sections\\..\\new.tex', ' /./ ']) {
-      await manager._recordCheckpointBeforeFileChange({
-        projectId, userId, chatId, activeUserMessageId: userMessageId,
-        toolName: 'create_file', args: { ...args, path },
-      })
+      let failure
+      try {
+        await manager._recordCheckpointBeforeFileChange({
+          projectId, userId, chatId, activeUserMessageId: userMessageId,
+          toolName: 'create_file', args: { ...args, path },
+        })
+      } catch (err) { failure = err }
+      expect(failure?.message).to.include('Cannot save a restorable checkpoint')
     }
     expect(await checkpointStore.getCheckpoint(projectId, userId, chatId, userMessageId)).to.be.null
   })

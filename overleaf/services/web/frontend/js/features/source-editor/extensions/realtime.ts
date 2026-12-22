@@ -8,6 +8,9 @@ import {
   StateEffect,
 } from '@codemirror/state'
 import { EditorView, ViewPlugin } from '@codemirror/view'
+import { isolateHistory } from '@codemirror/commands'
+import getMeta from '@/utils/meta'
+import type { AnyOperation } from '../../../../../types/change'
 import { EventEmitter } from 'events'
 import RangesTracker from '@overleaf/ranges-tracker'
 import {
@@ -56,6 +59,30 @@ import {
 
 type Origin = 'remote' | 'undo' | 'reject' | undefined
 
+type RemoteUpdate = {
+  meta?: { type?: string; source?: string; user_id?: string }
+}
+
+// The server already committed this OT batch. Keep it remote so it isn't
+// submitted twice, but let its author undo the whole edit with one Ctrl-Z.
+function ownAssistantEdit(update?: RemoteUpdate) {
+  const meta = update?.meta
+  return (
+    meta?.type === 'external' &&
+    meta.source === 'ai-assist' &&
+    Boolean(meta.user_id) &&
+    meta.user_id === getMeta('ol-user_id')
+  )
+}
+
+function remoteAnnotations(undoable: boolean) {
+  return [
+    Transaction.remote.of(true),
+    Transaction.addToHistory.of(undoable),
+    ...(undoable ? [isolateHistory.of('full')] : []),
+  ]
+}
+
 export type ChangeDescription = {
   origin: Origin
   inserted: boolean
@@ -70,7 +97,7 @@ export const realtime = (
   handleError: (error: Error) => void
 ) => {
   const realtimePlugin = ViewPlugin.define(view => {
-    const editor = new EditorFacade(view)
+    const editor = new EditorFacade(view, currentDoc)
 
     currentDoc.attachToCM6(editor)
 
@@ -119,7 +146,10 @@ export class EditorFacade extends EventEmitter {
   private otAdapter: OTAdapter | null
   public events: EventEmitter
 
-  constructor(public view: EditorView) {
+  constructor(
+    public view: EditorView,
+    readonly currentDoc?: DocumentContainer
+  ) {
     super()
     this.view = view
     this.otAdapter = null
@@ -219,24 +249,52 @@ class ShareLatexOTAdapter {
       }, 0)
     }
 
-    const onInsert = (pos: number, text: string) => {
-      this.editor.cmInsert(pos, text, 'remote')
-      check()
-    }
-
-    const onDelete = (pos: number, text: string) => {
-      this.editor.cmDelete(pos, text, 'remote')
+    // The component-level insert/delete events discard the author. Read the
+    // original batch instead; component offsets are sequential, not all based
+    // on the starting document.
+    const onRemoteOp = (
+      ops: AnyOperation[],
+      _old: string,
+      update?: RemoteUpdate
+    ) => {
+      if (
+        ownAssistantEdit(update) &&
+        !this.editor.currentDoc?.getTrackingChanges() &&
+        !this.editor.currentDoc?.ranges?.changes.length &&
+        !this.editor.currentDoc?.ranges?.comments.length
+      ) {
+        const { view } = this.editor
+        let changes = ChangeSet.empty(view.state.doc.length)
+        for (const op of ops) {
+          const spec =
+            'i' in op
+              ? { from: op.p, insert: op.i }
+              : 'd' in op
+                ? { from: op.p, to: op.p + op.d.length }
+                : null
+          if (spec)
+            changes = changes.compose(ChangeSet.of(spec, changes.newLength))
+        }
+        if (!changes.empty)
+          view.dispatch({
+            changes,
+            annotations: remoteAnnotations(true),
+            effects: view.scrollSnapshot().map(changes),
+          })
+      } else {
+        for (const op of ops) {
+          if ('i' in op) this.editor.cmInsert(op.p, op.i, 'remote')
+          else if ('d' in op) this.editor.cmDelete(op.p, op.d, 'remote')
+        }
+      }
       check()
     }
 
     check()
-
-    shareDoc.on('insert', onInsert)
-    shareDoc.on('delete', onDelete)
+    shareDoc.on('remoteop', onRemoteOp)
 
     shareDoc.detach_cm6 = () => {
-      shareDoc.removeListener('insert', onInsert)
-      shareDoc.removeListener('delete', onDelete)
+      shareDoc.removeListener('remoteop', onRemoteOp)
       delete shareDoc.detach_cm6
       this.editor.detachShareJs()
     }
@@ -366,7 +424,11 @@ class HistoryOTAdapter {
 
   // One dispatch per batch: a per-op dispatch would rebuild rangesState from
   // shareDoc.snapshot (already final) against an intermediate doc.
-  onRemoteOp(operations: EditOperation[], oldSnapshot?: StringFileData) {
+  onRemoteOp(
+    operations: EditOperation[],
+    oldSnapshot?: StringFileData,
+    update?: RemoteUpdate
+  ) {
     const view = this.editor.view
     let composed = ChangeSet.empty(view.state.doc.length)
     let trackedDeletes = trackedDeletesFromState(view.state)
@@ -464,10 +526,17 @@ class HistoryOTAdapter {
     view.dispatch({
       changes: composed,
       effects,
-      annotations: [
-        Transaction.remote.of(true),
-        Transaction.addToHistory.of(false),
-      ],
+      // A text inverse cannot restore tracked-deletion or comment metadata.
+      // Keep review-bearing batches on the ordinary remote path.
+      annotations: remoteAnnotations(
+        ownAssistantEdit(update) &&
+          Boolean(oldSnapshot) &&
+          !this.editor.currentDoc?.getTrackingChanges() &&
+          !oldSnapshot?.getTrackedChanges().length &&
+          !oldSnapshot?.getComments().length &&
+          !this.shareDoc.snapshot.getTrackedChanges().length &&
+          !this.shareDoc.snapshot.getComments().length
+      ),
     })
 
     this.checkContent()

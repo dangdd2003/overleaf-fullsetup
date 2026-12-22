@@ -1,5 +1,7 @@
-import { describe, it, afterEach, vi } from 'vitest'
+import { describe, it, beforeEach, afterEach, vi } from 'vitest'
+import { rejects } from 'node:assert/strict'
 import Settings from '@overleaf/settings'
+import control from '../../../../app/src/AiAssistRunControl.mjs'
 import { expect } from 'chai'
 import { EventEmitter } from 'node:events'
 import { Readable } from 'node:stream'
@@ -16,6 +18,7 @@ import {
   providerFetch,
   trustedProviderEndpoints,
   validateConnectorUrl,
+  validateUserConnectorUrl,
   ConnectorHeaders,
 } from '../../../../app/src/connectors/ConnectorFetch.mjs'
 
@@ -84,6 +87,35 @@ describe('ConnectorFetch', function () {
         'http://[fd12:3456::1]/mcp',
       ]) {
         expect(() => validateConnectorUrl(url), url).to.throw(/destination not allowed/)
+      }
+    })
+
+    it('refuses loopback, metadata and multicast forms, and a user connector named by a single label', function () {
+      for (const url of [
+        'http://127.0.0.1:8080/mcp',
+        'http://[::1]/mcp',
+        'http://169.254.169.254/latest/meta-data/',
+        'http://[::ffff:169.254.169.254]/',
+        'http://224.0.0.1/',
+        'http://2130706433/mcp',
+        'http://0x7f.1/mcp',
+      ]) {
+        expect(() => validateConnectorUrl(url), url).to.throw(/destination not allowed/)
+      }
+      for (const url of ['http://mongo:27017/', 'http://clsi:3013/', 'http://filestore/']) {
+        expect(() => validateUserConnectorUrl(url), url).to.throw(/destination not allowed/)
+      }
+      expect(() => validateUserConnectorUrl('https://mcp.example.com/mcp')).to.not.throw()
+    })
+
+    it('lets an admin-trusted provider endpoint be a single-label name, which a user connector may not', function () {
+      const saved = Settings.aiAssist?.trustedProviderHosts
+      Settings.aiAssist = { ...(Settings.aiAssist || {}), trustedProviderHosts: ['ollama:11434'] }
+      try {
+        expect(() => validateConnectorUrl('http://ollama:11434/api', { trusted: true })).to.not.throw()
+        expect(() => validateUserConnectorUrl('http://ollama:11434/api')).to.throw(/destination not allowed/)
+      } finally {
+        Settings.aiAssist = { ...(Settings.aiAssist || {}), trustedProviderHosts: saved }
       }
     })
 
@@ -546,6 +578,7 @@ describe('connectorFetch against a local server', function () {
       : callback(null, '127.0.0.1', 4)
 
   beforeEach(async function () {
+    vi.spyOn(control, 'requestsClosed').mockResolvedValue(false)
     hits = []
     server = http.createServer((req, res) => {
       hits.push(req.url)
@@ -574,7 +607,23 @@ describe('connectorFetch against a local server', function () {
   })
 
   afterEach(async function () {
+    vi.restoreAllMocks()
     await new Promise(resolve => server.close(resolve))
+  })
+
+  it('cuts an active provider stream and makes no new connection while closed', async function () {
+    const opts = { lookup: lookupToLoopback }
+    const res = await providerFetch(`${base}/drip`, opts)
+    const reading = res.text()
+    control.requestsClosed.mockResolvedValue(true)
+    control.abortRequests()
+    await rejects(reading)
+    await rejects(providerFetch(`${base}/blocked`, opts), {
+      code: 'aiRequestsClosed', shouldRetry: false,
+    })
+    expect(hits).to.deep.equal(['/drip'])
+    control.requestsClosed.mockResolvedValue(false)
+    expect(await (await providerFetch(`${base}/open`, opts)).text()).to.equal('ok')
   })
 
   it('streams a provider reply as it arrives, through the pinned lookup', async function () {

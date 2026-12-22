@@ -182,6 +182,7 @@ describe('S-P2 IntegrityJob transient errors and guarded repairs', () => {
     expect(filter).toEqual({
       _id: 'i4',
       sourceBlobStoreKey: sha,
+      sourcePackageHash: null,
       'zip.sha256': sha,
     })
     expect(update.$unset).toEqual({

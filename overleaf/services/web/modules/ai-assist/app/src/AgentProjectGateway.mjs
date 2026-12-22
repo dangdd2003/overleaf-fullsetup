@@ -173,14 +173,16 @@ const docUpdater = {
     DocumentUpdaterHandler.promises.getDocument(projectId, docId, fromVersion)
   ),
   // Writes the live doc. `docId` is the audit target.
-  setDocument: async (projectId, docId, userId, lines, source) => {
+  setDocument: async (projectId, docId, userId, lines, source, trackChanges, expectedVersion) => {
     await checkWrite(projectId, 'setDocument', docId)
     return DocumentUpdaterHandler.promises.setDocument(
       projectId,
       docId,
       userId,
       lines,
-      source
+      source,
+      trackChanges,
+      expectedVersion
     )
   },
   flushProjectToMongo: read(projectId =>

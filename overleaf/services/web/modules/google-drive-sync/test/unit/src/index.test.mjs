@@ -27,6 +27,7 @@ describe('google-drive-sync module', () => {
   let ensureJobIndexes
   let ensureProjectStateIndexes
   let addCleanupHandler
+  let driveCleanup
 
   beforeEach(() => {
     mockSettings = {
@@ -49,6 +50,7 @@ describe('google-drive-sync module', () => {
     ensureJobIndexes = vi.fn().mockResolvedValue(undefined)
     ensureProjectStateIndexes = vi.fn().mockResolvedValue(undefined)
     addCleanupHandler = vi.fn()
+    driveCleanup = { onUserDeleted: vi.fn().mockResolvedValue(), onProjectExpired: vi.fn().mockResolvedValue() }
 
     vi.resetModules()
     vi.doMock('@overleaf/settings', () => ({
@@ -74,6 +76,7 @@ describe('google-drive-sync module', () => {
     vi.doMock('../../../app/src/GoogleDriveImportWorker.mjs', () => ({
       default: GoogleDriveImportWorker,
     }))
+    vi.doMock('../../../app/src/GoogleDriveCleanup.mjs', () => ({ default: driveCleanup }))
     vi.doMock('../../../app/src/GoogleDriveHookHandler.mjs', () => ({
       default: GoogleDriveHookHandler,
     }))
@@ -131,7 +134,23 @@ describe('google-drive-sync module', () => {
     it('registers no entity mutation hooks at all', async () => {
       const { default: module } = await import(INDEX)
 
-      expect(module.hooks).toEqual({})
+      expect(module.hooks.promises.fileModified).toBeUndefined()
+      expect(module.hooks.promises.deleteUser).toBeTypeOf('function')
+      expect(module.hooks.promises.expireDeletedUser).toBeTypeOf('function')
+    })
+
+    it('cleans deleted users even while disabled and propagates failures', async () => {
+      const { default: module } = await import(INDEX)
+      await module.hooks.promises.deleteUser('user-1')
+      expect(driveCleanup.onUserDeleted).toHaveBeenCalledWith('user-1')
+      driveCleanup.onUserDeleted.mockRejectedValueOnce(new Error('database unavailable'))
+      let failure
+      try {
+        await module.hooks.promises.expireDeletedUser('user-1')
+      } catch (err) {
+        failure = err
+      }
+      expect(failure?.message).toEqual('database unavailable')
     })
 
     it('creates no job indexes and registers no shutdown cleanup', async () => {

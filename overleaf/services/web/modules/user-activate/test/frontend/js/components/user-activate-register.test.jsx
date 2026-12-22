@@ -2,7 +2,6 @@ import { expect } from 'chai'
 import { render, screen, fireEvent } from '@testing-library/react'
 import fetchMock from 'fetch-mock'
 import UserActivateRegister from '../../../../frontend/js/components/user-activate-register'
-import { TPDS_SYNCED } from '../../../../../dropbox/test/frontend/components/dropbox-sync-status.test'
 
 describe('UserActivateRegister', function () {
   beforeEach(function () {
@@ -17,7 +16,6 @@ describe('UserActivateRegister', function () {
     const endPointResponse = {
       status: 500,
     }
-    fetchMock.get('/user/tpds/queues', TPDS_SYNCED)
     const registerMock = fetchMock.post('/admin/register', endPointResponse)
     const registerInput = screen.getByLabelText('Emails to register new users')
     const registerButton = screen.getByRole('button', { name: /register/i })
@@ -26,7 +24,7 @@ describe('UserActivateRegister', function () {
     fireEvent.click(registerButton)
 
     expect(registerMock.callHistory.called()).to.be.true
-    await screen.findByText('Sorry, an error occured', { exact: false })
+    await screen.findByText('Sorry, an error occurred', { exact: false })
   })
 
   it('should display the success message', async function () {
@@ -39,7 +37,6 @@ describe('UserActivateRegister', function () {
         setNewPasswordUrl: 'SetNewPasswordURL',
       },
     }
-    fetchMock.get('/user/tpds/queues', TPDS_SYNCED)
     const registerMock = fetchMock.post('/admin/register', endPointResponse)
     const registerInput = screen.getByLabelText('Emails to register new users')
     const registerButton = screen.getByRole('button', { name: /register/i })
@@ -70,9 +67,8 @@ describe('UserActivateRegister', function () {
         setNewPasswordUrl: 'SetNewPasswordURL',
       },
     }
-    fetchMock.get('/user/tpds/queues', TPDS_SYNCED)
-    const registerMock = fetchMock.post('/admin/register', (path, req) => {
-      const body = JSON.parse(req.body)
+    const registerMock = fetchMock.post('/admin/register', ({ options }) => {
+      const body = JSON.parse(options.body)
       if (body.email === 'abc@gmail.com') return endPointResponse1
       else if (body.email === 'def@gmail.com') return endPointResponse2
     })
@@ -96,9 +92,8 @@ describe('UserActivateRegister', function () {
     const endPointResponse2 = {
       status: 500,
     }
-    fetchMock.get('/user/tpds/queues', TPDS_SYNCED)
-    const registerMock = fetchMock.post('/admin/register', (path, req) => {
-      const body = JSON.parse(req.body)
+    const registerMock = fetchMock.post('/admin/register', ({ options }) => {
+      const body = JSON.parse(options.body)
       if (body.email === 'abc@') return endPointResponse1
       else if (body.email === 'def@') return endPointResponse2
     })
@@ -111,6 +106,34 @@ describe('UserActivateRegister', function () {
     expect(registerMock.callHistory.called()).to.be.true
     await screen.findByText('abc@')
     await screen.findByText('def@')
+  })
+
+  it('keeps long results and failed emails breakable and URLs as plain text', async function () {
+    const email = `${'a'.repeat(200)}@example.com`
+    const failedEmail = `${'b'.repeat(200)}@example.com`
+    const url = `https://example.com/reset/${'x'.repeat(300)}`
+    fetchMock.post('/admin/register', ({ options }) => {
+      const body = JSON.parse(options.body)
+      return body.email === email
+        ? { status: 200, body: { email, setNewPasswordUrl: url } }
+        : { status: 500 }
+    })
+    render(<UserActivateRegister />)
+    fireEvent.change(screen.getByLabelText('Emails to register new users'), {
+      target: { value: `${email}, ${failedEmail}` },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /register/i }))
+
+    const failed = await screen.findByText(failedEmail)
+    expect(failed.classList.contains('admin-panel-cell-break')).to.be.true
+    const table = await screen.findByRole('table', {
+      name: 'Register new users',
+    })
+    expect(table.querySelector('a')).to.be.null
+    expect(table.textContent).to.include(email)
+    expect(table.textContent).to.include(url)
+    expect(table.querySelector('.d-md-none').textContent).to.include(url)
+    expect(table.querySelector('td.admin-panel-cell-break')).to.exist
   })
 
   it('should display the registered and failed emails together', async function () {
@@ -126,9 +149,8 @@ describe('UserActivateRegister', function () {
     const endPointResponse2 = {
       status: 500,
     }
-    fetchMock.get('/user/tpds/queues', TPDS_SYNCED)
-    const registerMock = fetchMock.post('/admin/register', (path, req) => {
-      const body = JSON.parse(req.body)
+    const registerMock = fetchMock.post('/admin/register', ({ options }) => {
+      const body = JSON.parse(options.body)
       if (body.email === 'abc@gmail.com') return endPointResponse1
       else if (body.email === 'def@gmail.com') return endPointResponse2
       else return 500

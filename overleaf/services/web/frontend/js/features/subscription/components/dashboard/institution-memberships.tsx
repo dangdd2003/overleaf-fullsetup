@@ -16,9 +16,10 @@ function InstitutionMemberships() {
           type="warning"
           content={
             <p>
-              Sorry, something went wrong. Subscription information related to
-              institutional affiliations may not be displayed. Please try again
-              later.
+              {t(
+                'institution_memberships_load_error',
+                'Sorry, something went wrong. Subscription information related to institutional affiliations may not be displayed. Please try again later.'
+              )}
             </p>
           }
         />

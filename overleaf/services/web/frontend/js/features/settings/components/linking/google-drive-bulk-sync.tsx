@@ -1,3 +1,5 @@
+import HoverHint from '@/shared/components/hover-hint'
+import { useAutoDismiss, ACTION_NOTICE_MS } from '@/shared/hooks/use-auto-dismiss'
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import OLButton from '@/shared/components/ol/ol-button'
@@ -123,6 +125,8 @@ export function GoogleDriveBulkSyncPanel({
   const [projects, setProjects] = useState<SyncableProject[] | null>(null)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [error, setError] = useState('')
+  const [loadError, setLoadError] = useState('')
+  useAutoDismiss(Boolean(error), () => setError(''), ACTION_NOTICE_MS, error)
   const [starting, setStarting] = useState(false)
   const [cancelling, setCancelling] = useState(false)
 
@@ -133,10 +137,11 @@ export function GoogleDriveBulkSyncPanel({
       const data = await getJSON<{ projects: SyncableProject[] }>(
         '/auth/google-drive/projects'
       )
+      setLoadError('')
       setProjects(data.projects)
     } catch (err: any) {
       setProjects([])
-      setError(
+      setLoadError(
         err?.data?.message ||
           t('google_drive_load_projects_failed', 'Failed to load your projects')
       )
@@ -260,13 +265,15 @@ export function GoogleDriveBulkSyncPanel({
         )
       case 'failed':
         return (
-          <span
-            className="google-drive-bulk-sync-status text-danger"
-            title={entry.error || undefined}
-          >
-            <MaterialIcon type="error" />
-            {t('failed', 'Failed')}
-          </span>
+          <HoverHint description={entry.error || undefined}>
+            <span
+              className="google-drive-bulk-sync-status text-danger"
+              tabIndex={entry.error ? 0 : undefined}
+            >
+              <MaterialIcon type="error" />
+              {t('failed', 'Failed')}
+            </span>
+          </HoverHint>
         )
     }
     if (project.lastSyncedAt) {
@@ -288,6 +295,12 @@ export function GoogleDriveBulkSyncPanel({
       className="google-drive-bulk-sync"
       data-testid="google-drive-bulk-sync-panel"
     >
+      {loadError ? (
+        <div className="mb-2">
+          <LinkingStatus status="error" description={loadError} />
+        </div>
+      ) : null}
+
       {error ? (
         <div className="mb-2">
           <LinkingStatus status="error" description={error} />
@@ -299,7 +312,7 @@ export function GoogleDriveBulkSyncPanel({
           <OLSpinner size="sm" />
           <span>{t('loading', 'Loading…')}</span>
         </div>
-      ) : projects.length === 0 ? (
+      ) : loadError ? null : projects.length === 0 ? (
         <p className="small text-muted py-2 mb-0">
           {t(
             'google_drive_no_projects_to_sync',

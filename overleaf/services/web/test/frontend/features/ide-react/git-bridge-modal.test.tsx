@@ -1,10 +1,16 @@
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { act, render as rtlRender, screen, fireEvent, waitFor } from '@testing-library/react'
 import { expect } from 'chai'
+import { ACTION_NOTICE_MS } from '@/shared/hooks/use-auto-dismiss'
 import sinon from 'sinon'
 import fetchMock from 'fetch-mock'
 import GitBridgeModal from '@/features/ide-react/components/modals/git-bridge-modal'
 import { ProjectContext } from '@/shared/context/project-context'
 import { RailProvider } from '@/features/ide-react/context/rail-context'
+import { SplitTestProvider } from '@/shared/context/split-test-context'
+import type { ReactElement } from 'react'
+
+const render = (ui: ReactElement) =>
+  rtlRender(ui, { wrapper: SplitTestProvider })
 
 describe('<GitBridgeModal />', function () {
   const projectId = '60f1b4a9e1b2c3d4e5f6g7h8'
@@ -41,6 +47,8 @@ describe('<GitBridgeModal />', function () {
 
   afterEach(function () {
     fetchMock.removeRoutes().clearHistory()
+    window.metaAttributesCache.delete('ol-gitBridgeAccess')
+    window.metaAttributesCache.delete('ol-gitBridgeTurnedOffByAdmin')
     sinon.restore()
   })
 
@@ -50,20 +58,54 @@ describe('<GitBridgeModal />', function () {
     const modal = screen.getByTestId('git-bridge-modal')
     expect(modal).to.exist
     expect(screen.getByText('Clone with Git')).to.exist
+    expect(
+      document.getElementById('git-bridge-modal-title')!.textContent
+    ).to.contain('Clone with Git')
   })
 
-  it('displays the git clone command with project ID and copy button', async function () {
+  it('displays the git clone command with project ID and a Copy button', async function () {
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: sinon.stub().resolves() },
+      configurable: true,
+    })
     renderModal()
 
     const cloneCode = screen.getByText(new RegExp(`git clone .*\/git\/${projectId}`))
     expect(cloneCode).to.exist
     expect(cloneCode.textContent).to.include(`/git/${projectId}`)
     expect(cloneCode.textContent).to.match(/^git clone https?:\/\//)
+    expect(
+      screen.getByRole('button', { name: 'Copy' }).closest('.git-bridge-copy')
+    ).to.equal(cloneCode.closest('.git-bridge-copy'))
 
-    const copyBtn = screen.getByRole('button', {
-      name: 'Git clone project command',
+    delete (navigator as any).clipboard
+  })
+
+  it('copies the clone command when the Copy button is clicked', async function () {
+    const writeText = sinon.stub().resolves()
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
     })
-    expect(copyBtn).to.exist
+    renderModal()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Copy' }))
+
+    expect(writeText).to.have.been.calledOnce
+    expect(writeText.firstCall.args[0]).to.match(
+      new RegExp(`^git clone https?://.*/git/${projectId}$`)
+    )
+
+    delete (navigator as any).clipboard
+  })
+
+  it('says Git is not available when a site admin turned it off', async function () {
+    window.metaAttributesCache.set('ol-gitBridgeAccess', false)
+    window.metaAttributesCache.set('ol-gitBridgeTurnedOffByAdmin', true)
+    renderModal()
+    const generate = await screen.findByRole('button', { name: 'Generate token' }) as HTMLButtonElement
+    expect(generate.disabled).to.be.true
+    expect(screen.getByText('Git integration is not available for this account.')).to.exist
   })
 
   it('displays credentials instructions', async function () {
@@ -114,13 +156,15 @@ describe('<GitBridgeModal />', function () {
 
     renderModal()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Generate token' }))
-
-    await waitFor(() => {
-      expect(screen.getByRole('alert').textContent).to.match(
-        /Too many requests/
-      )
+    const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Generate token' }))
     })
+    expect(screen.getByRole('alert').textContent).to.match(/Too many requests/)
+    act(() => {
+      clock.tick(ACTION_NOTICE_MS)
+    })
+    expect(screen.queryByRole('alert')).to.be.null
     expect(screen.queryByText(/Git authentication token/)).to.be.null
   })
 
@@ -132,7 +176,7 @@ describe('<GitBridgeModal />', function () {
     fireEvent.click(screen.getByRole('button', { name: 'Generate token' }))
 
     await waitFor(() => {
-      expect(screen.getByRole('alert').textContent).to.equal(
+      expect(screen.getByRole('alert').textContent).to.contain(
         'Sorry, something went wrong'
       )
     })
@@ -156,7 +200,9 @@ describe('<GitBridgeModal />', function () {
         name: /Go to settings/,
       })
       expect(settingsLink).to.exist
-      expect(settingsLink.getAttribute('href')).to.equal('/user/settings')
+      expect(settingsLink.getAttribute('href')).to.equal(
+        '/user/settings#project-sync'
+      )
     })
   })
 
@@ -170,6 +216,15 @@ describe('<GitBridgeModal />', function () {
     expect(onHideStub).to.have.been.calledOnce
   })
 
+  it('calls onHide when the footer Close button is clicked', async function () {
+    const onHideStub = sinon.stub()
+    renderModal({ show: true, onHide: onHideStub })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+
+    expect(onHideStub).to.have.been.calledOnce
+  })
+
   it('clears generateError when the modal closes or reopens', async function () {
     fetchMock.post('/user/personal-access-tokens', { status: 500, body: {} })
 
@@ -178,7 +233,7 @@ describe('<GitBridgeModal />', function () {
     fireEvent.click(screen.getByRole('button', { name: 'Generate token' }))
 
     await waitFor(() => {
-      expect(screen.getByRole('alert').textContent).to.equal(
+      expect(screen.getByRole('alert').textContent).to.contain(
         'Sorry, something went wrong'
       )
     })

@@ -2,12 +2,9 @@
 //
 // A route is one way out: each enabled proxy (egress/EgressSettings.mjs), or
 // the direct connection when no proxy is enabled. Requests to www.overleaf.com
-// start at a fixed pace per route (fetchRpm a minute), so N proxies give N
-// times the rate. S3 and Algolia are not paced.
-//
-// When upstream blocks a route (overleaf.com answers a plain 403 page, about
-// 5 minutes long; 429/503 or Retry-After elsewhere) only that route pauses
-// until the block ends; the request moves to the next free route at once.
+// share one start budget per web process. A refusal from overleaf.com pauses
+// the entire host, including routes added during the cooldown.
+// S3 and Algolia are not paced.
 // A route whose proxy or connection fails (a "route failure": proxy errors,
 // connection resets, timeouts, DNS failures, TLS errors through a tunnel, gateway
 // 502/504) rests briefly after one failure and for a minute after two in a row.
@@ -17,6 +14,7 @@
 // Callers are refused only when no route is left.
 
 import Settings from '@overleaf/settings'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import * as EgressSettings from '../egress/EgressSettings.mjs'
 import { DEFAULTS, parseFetchRpm } from '../TemplateGalleryDefaults.mjs'
 import { OUTBOUND_BLOCKED } from './GuardedHttps.mjs'
@@ -89,6 +87,15 @@ const TLS_OR_PARSER_MESSAGES = Object.freeze([
 const GATEWAY_STATUSES = new Set([502, 504, 520, 521, 522, 523, 524, 525, 526])
 
 const routes = new Map()
+let overleafNextAt = 0
+let overleafBlockedUntil = 0
+
+// A phase can queue multiple paced requests through different services.
+// Carry its cancellation check to the last point before dispatch.
+const syncStopCheck = new AsyncLocalStorage()
+export function withSyncStopCheck(check, task) {
+  return syncStopCheck.run(check, task)
+}
 
 export function isTransientCode(code) {
   return typeof code === 'string' && TRANSIENT.has(code)
@@ -127,7 +134,7 @@ export function isRouteFailure(err) {
   return GATEWAY_STATUSES.has(statusOf(err))
 }
 
-/** Requests a minute per route to www.overleaf.com. */
+/** Requests a minute across all routes to www.overleaf.com. */
 export function fetchRpm() {
   return (
     parseFetchRpm(Settings.templateGalleryFetchRpm) ??
@@ -172,7 +179,11 @@ function routesFor(hostKey, pinned = null) {
   for (const [id, egress] of wanted) {
     const route = table.get(id)
     if (route) route.egress = egress
-    else table.set(id, newRoute(id, egress))
+    else {
+      const added = newRoute(id, egress)
+      if (hostKey === 'overleaf') added.blockedUntil = overleafBlockedUntil
+      table.set(id, added)
+    }
   }
   for (const [id, route] of table) {
     if (!wanted.has(id) && route.inFlight === 0) table.delete(id)
@@ -258,14 +269,14 @@ function noRouteError(hostKey, list, lastErr) {
 /**
  * Runs fn({ egress }) on a free route for hostKey ('overleaf' | 's3' |
  * 'algolia'); pass egress to GuardedHttps. For overleaf the start waits for
- * the route's next paced slot. A blocked route is set aside for the block and a
- * failing route for a short rest; the call moves to the next route at once.
+ * the host's next paced slot. A failed connection rests briefly, while an
+ * upstream refusal stops all requests to overleaf.com during its cooldown.
  * When every route is down it waits briefly for one to come back (bounded by
  * the priority's wait cap), then rejects with the last error, flagged
  * `routeFailure` when the cause was the route rather than the item.
  *
  * @param {string} hostKey
- * @param {{ priority?: 'background'|'interactive'|'admin', signal?: AbortSignal, egress?: string }} [opts]
+ * @param {{ priority?: 'background'|'interactive'|'admin', signal?: AbortSignal, egress?: string, probe?: object }} [opts]
  * @param {({ egress: object|null }) => Promise<any>} fn
  */
 export async function withHostSlot(hostKey, opts, fn) {
@@ -276,6 +287,9 @@ export async function withHostSlot(hostKey, opts, fn) {
   await EgressSettings.ensureLoaded?.()
   const interval = host.paced ? Math.ceil(MINUTE / fetchRpm()) : 0
   const priority = Object.hasOwn(MAX_WAIT_MS, opts?.priority) ? opts.priority : 'background'
+  // An explicit admin probe may test a disabled route; never add it to the pool.
+  const probe = opts?.probe ? newRoute(opts.probe.id, opts.probe) : null
+  const isStopped = syncStopCheck.getStore()
   const interactive = priority !== 'background'
   const maxWaitMs = MAX_WAIT_MS[priority]
   const tried = new Set()
@@ -284,10 +298,16 @@ export async function withHostSlot(hostKey, opts, fn) {
 
   for (;;) {
     if (opts?.signal?.aborted) throw abortError()
+    if (isStopped && (await isStopped())) throw codedError('host_busy', 'sync stopped')
     const now = Date.now()
-    const list = routesFor(hostKey, opts?.egress).filter(route =>
+    const list = probe ? [probe] : routesFor(hostKey, opts?.egress).filter(route =>
       opts?.egress ? route.id === opts.egress : true
     )
+    if (hostKey === 'overleaf' && overleafBlockedUntil > now) {
+      throw codedError('host_backoff', 'overleaf.com is cooling down', {
+        hostKey, blocked: true, retryAt: new Date(overleafBlockedUntil),
+      })
+    }
     const free = list.filter(route => !tried.has(route.id) && usable(route, now))
     if (free.length === 0) {
       const delay = retryDelayMs(list, lastErr, attempts, maxWaitMs, now)
@@ -302,13 +322,16 @@ export async function withHostSlot(hostKey, opts, fn) {
 
     // The route whose next paced slot comes first
     const route = free.reduce((best, r) => (r.nextAt < best.nextAt ? r : best))
-    const startAt = Math.max(now, route.nextAt)
+    const startAt = host.paced ? Math.max(now, overleafNextAt) : now
     if (interactive && startAt - now > maxWaitMs) {
       throw codedError('host_busy', `${hostKey} has no free slot`, { hostKey })
     }
     route.nextAt = startAt + interval
+    if (host.paced) overleafNextAt = route.nextAt
     await sleep(startAt - now, opts?.signal)
+    if (isStopped && (await isStopped(host.paced))) throw codedError('host_busy', 'sync stopped')
     // Blocked while we waited: pick again
+    if (hostKey === 'overleaf' && overleafBlockedUntil > Date.now()) continue
     if (!usable(route, Date.now())) continue
 
     route.inFlight++
@@ -328,6 +351,12 @@ export async function withHostSlot(hostKey, opts, fn) {
       if (isBlock(hostKey, err)) {
         err.hostThrottled = true
         const until = Date.now() + Math.max(host.blockMs, retryAfterMs(err) ?? 0)
+        if (hostKey === 'overleaf') {
+          overleafBlockedUntil = Math.max(overleafBlockedUntil, until)
+          for (const peer of routes.get(hostKey)?.values() || []) {
+            if (peer !== route) peer.blockedUntil = overleafBlockedUntil
+          }
+        }
         if (until > route.blockedUntil) {
           route.blockedUntil = until
           logWarn('route_blocked', {
@@ -337,6 +366,7 @@ export async function withHostSlot(hostKey, opts, fn) {
             until: new Date(until),
           })
         }
+        if (hostKey === 'overleaf') throw err
       } else if (isRouteFailure(err)) {
         route.streak++
         const restMs = route.streak >= 2 ? ROUTE_REST_MS : ROUTE_FIRST_REST_MS
@@ -356,7 +386,7 @@ export async function withHostSlot(hostKey, opts, fn) {
       tried.add(route.id)
       lastErr = err
       // A pinned call has nowhere else to go
-      if (opts?.egress) throw err
+      if (opts?.egress || probe) throw err
     } finally {
       route.inFlight--
     }
@@ -418,4 +448,6 @@ export function getHostStatus() {
 /** Drops all route state. Tests only. */
 export function resetRateGateForTests() {
   routes.clear()
+  overleafNextAt = 0
+  overleafBlockedUntil = 0
 }

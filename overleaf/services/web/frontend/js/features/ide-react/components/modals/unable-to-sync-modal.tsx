@@ -16,6 +16,7 @@ import Notification from '@/shared/components/notification'
 import { downloadFileContent } from '@/utils/download-file'
 import { useLocation } from '@/shared/hooks/use-location'
 import { sendMB } from '@/infrastructure/event-tracking'
+import { useFeatureFlag } from '@/shared/context/split-test-context'
 
 export type UnableToSyncModalProps = {
   baseContent: string
@@ -59,6 +60,7 @@ function UnableToSyncModal({
   reloadAfterClose = false,
 }: UnableToSyncModalProps) {
   const { t } = useTranslation()
+  const themed = useFeatureFlag('themed-modals')
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState(false)
   const location = useLocation()
@@ -121,6 +123,7 @@ function UnableToSyncModal({
 
   return (
     <OLModal
+      themed={themed}
       show={show}
       onHide={onHide}
       className="unable-to-sync-modal"

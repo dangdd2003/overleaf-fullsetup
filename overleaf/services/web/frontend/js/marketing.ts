@@ -12,3 +12,28 @@ import './features/cookie-banner'
 import './features/autoplay-video'
 import './features/mathjax'
 import './features/contact-form'
+
+const socketMonitor =
+  document.getElementById('admin-socket-monitor') ||
+  document.getElementById('admin-ai-monitor')
+if (socketMonitor) {
+  import('./features/admin-socket-monitor').then(({ mountAdminSocketMonitor }) =>
+    mountAdminSocketMonitor(socketMonitor)
+  )
+}
+
+const projectAuditLog = document.getElementById('admin-project-audit-log')
+if (projectAuditLog) {
+  import(
+    '../../modules/admin-project-management/frontend/js/mount-audit-log'
+  ).then(({ mountProjectAuditLog }) => mountProjectAuditLog(projectAuditLog))
+}
+
+const localDates = document.querySelectorAll<HTMLTimeElement>(
+  'time[data-ol-local-date]'
+)
+if (localDates.length) {
+  import('../../modules/admin-project-management/frontend/js/local-dates').then(
+    ({ formatLocalDates }) => formatLocalDates(localDates)
+  )
+}

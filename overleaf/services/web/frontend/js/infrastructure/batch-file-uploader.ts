@@ -6,11 +6,14 @@ export type BatchUploadItem = {
   file: Blob
   name: string
   relativePath?: string
+  expectedHash?: string
 }
 
 export type BatchUploadOptions = {
   projectId: string
   folderId: string
+  signal?: AbortSignal
+  onUploaded?: (item: BatchUploadItem) => void
   /**
    * Maximum number of uploads to run in parallel.
    * Must be greater than 0; non-positive values fall back to the default of 3.
@@ -54,11 +57,16 @@ async function uploadOne(
   item: BatchUploadItem,
   options: BatchUploadOptions
 ): Promise<UploadResult> {
+  options.signal?.throwIfAborted()
   const formData = new FormData()
   formData.append('qqfile', item.file, item.name)
   formData.append('name', item.name)
   if (item.relativePath) {
     formData.append('relativePath', item.relativePath)
+  }
+
+  if (item.expectedHash !== undefined) {
+    formData.append('expectedHash', item.expectedHash)
   }
 
   const url = `/project/${options.projectId}/upload?folder_id=${options.folderId}`
@@ -67,6 +75,7 @@ async function uploadOne(
     const response = await fetch(url, {
       method: 'POST',
       body: formData,
+      signal: options.signal,
       headers: {
         'X-CSRF-TOKEN': getMeta('ol-csrfToken'),
       },
@@ -83,6 +92,7 @@ async function uploadOne(
     }
 
     const data = await response.json()
+    if (!options.signal?.aborted) options.onUploaded?.(item)
     return {
       status: 'success',
       name: item.name,
@@ -90,6 +100,7 @@ async function uploadOne(
       data,
     }
   } catch (err) {
+    options.signal?.throwIfAborted()
     return {
       status: 'error',
       name: item.name,

@@ -13,6 +13,7 @@ const indices = importOverleafModules('referenceIndices') as {
 }[]
 
 export type ReferenceWorkerRequest =
+  | { type: 'use-module-index' }
   | { type: 'update'; changes: Changes }
   | { id: string; type: 'search'; query: string }
 
@@ -20,16 +21,16 @@ export type ReferenceWorkerResponse =
   | { type: 'updateKeys'; keys: Set<string> }
   | { id: string; type: 'searchResult'; result: AdvancedReferenceSearchResult }
 
-function createIndex(): ReferenceIndex {
-  const Klass = indices[0]?.import.default ?? BasicReferenceIndex
-  return new Klass()
-}
-
-const indexer: ReferenceIndex = createIndex()
+let indexer: ReferenceIndex = new BasicReferenceIndex()
 
 self.addEventListener('message', async (event: MessageEvent) => {
   const message = event.data as ReferenceWorkerRequest
   switch (message.type) {
+    // Sent before anything else, when the References features are on
+    case 'use-module-index':
+      if (indices[0]) indexer = new indices[0].import.default()
+      break
+
     case 'update':
       indexer.updateIndex(message.changes)
       self.postMessage({ type: 'updateKeys', keys: indexer.getKeys() })

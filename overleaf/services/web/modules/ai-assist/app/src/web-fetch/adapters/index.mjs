@@ -1,3 +1,4 @@
+import { biomedicalAdapter } from './biomedical.mjs'
 import { arxivAdapter, doiAdapter } from './scholarly.mjs'
 import {
   ctanAdapter,
@@ -26,6 +27,7 @@ import {
  * @type {Adapter[]}
  */
 export const ADAPTERS = [
+  biomedicalAdapter,
   arxivAdapter,
   doiAdapter,
   githubAdapter,

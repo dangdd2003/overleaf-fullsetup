@@ -4,6 +4,7 @@ import {
   FC,
   memo,
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useState,
@@ -23,11 +24,8 @@ import { EditorSelection } from '@codemirror/state'
 import { EditorView, getTooltip } from '@codemirror/view'
 import usePreviousValue from '@/shared/hooks/use-previous-value'
 import { useLayoutContext } from '@/shared/context/layout-context'
-import { useReviewPanelViewActionsContext } from '../context/review-panel-view-context'
-import {
-  useRangesActionsContext,
-  useRangesContext,
-} from '../context/ranges-context'
+import { ReviewPanelViewActionsContext } from '../context/review-panel-view-context'
+import { RangesActionsContext, useRangesContext } from '../context/ranges-context'
 import { isInsertOperation } from '@/utils/operations'
 import { isCursorNearViewportEdge } from '@/features/source-editor/utils/is-cursor-near-edge'
 import OLTooltip from '@/shared/components/ol/ol-tooltip'
@@ -76,7 +74,10 @@ const ReviewTooltipMenu: FC<{ reviewFeaturesVisible?: boolean }> = ({
   const view = useCodeMirrorViewContext()
   const permissions = usePermissionsContext()
   const [show, setShow] = useState(true)
-  const { setView } = useReviewPanelViewActionsContext()
+  const reviewActions = useContext(ReviewPanelViewActionsContext)
+  if (reviewFeaturesVisible && !reviewActions) {
+    throw new Error('Review tooltip requires ReviewPanelViewProvider')
+  }
   const { openReviewPanel } = useReviewPanelLayout()
   const tooltipState = state.field(reviewTooltipField, false)
   const previousTooltipState = usePreviousValue(tooltipState)
@@ -127,7 +128,7 @@ const ReviewTooltipMenu: FC<{ reviewFeaturesVisible?: boolean }> = ({
     }
 
     openReviewPanel()
-    setView('cur_file')
+    reviewActions?.setView('cur_file')
 
     const effects = isCursorNearViewportEdge(view, main.anchor)
       ? [
@@ -141,7 +142,7 @@ const ReviewTooltipMenu: FC<{ reviewFeaturesVisible?: boolean }> = ({
       effects,
     })
     setShow(false)
-  }, [view, canComment, openReviewPanel, setView])
+  }, [view, canComment, openReviewPanel, reviewActions])
 
   useEventListener('add-new-review-comment', addComment)
 
@@ -177,7 +178,10 @@ const ReviewTooltipMenuContent = memo<{
     const { reviewPanelOpen } = useLayoutContext()
     const permissions = usePermissionsContext()
     const ranges = useRangesContext()
-    const { acceptChanges, rejectChanges } = useRangesActionsContext()
+    const rangesActions = useContext(RangesActionsContext)
+    if (canComment && !rangesActions) {
+      throw new Error('Review tooltip requires RangesProvider')
+    }
     const { showGenericConfirmModal } = useModalsContext()
     const { wantTrackChanges } = useEditorPropertiesContext()
     const [tooltipStyle, setTooltipStyle] = useState<
@@ -211,12 +215,12 @@ const ReviewTooltipMenuContent = memo<{
         message: t('confirm_accept_selected_changes', { count: nChanges }),
         title: t('accept_selected_changes'),
         onConfirm: async () => {
-          await acceptChanges(...changesInSelection)
+          await rangesActions?.acceptChanges(...changesInSelection)
         },
         primaryVariant: 'danger',
       })
     }, [
-      acceptChanges,
+      rangesActions,
       changesInSelection,
       ranges,
       showGenericConfirmModal,
@@ -233,7 +237,7 @@ const ReviewTooltipMenuContent = memo<{
         message: t('confirm_reject_selected_changes', { count: nChanges }),
         title: t('reject_selected_changes'),
         onConfirm: async () => {
-          await rejectChanges(...changesInSelection)
+          await rangesActions?.rejectChanges(...changesInSelection)
         },
         primaryVariant: 'danger',
       })
@@ -242,7 +246,7 @@ const ReviewTooltipMenuContent = memo<{
       t,
       ranges,
       view,
-      rejectChanges,
+      rangesActions,
       changesInSelection,
     ])
 

@@ -113,7 +113,7 @@ const SUMMARY = {
 
 describe('LastFixBanner', function () {
   beforeEach(function () {
-    clearFixStore()
+    clearFixStore(PROJECT_ID)
     setMeta()
     document.body.innerHTML = ''
   })

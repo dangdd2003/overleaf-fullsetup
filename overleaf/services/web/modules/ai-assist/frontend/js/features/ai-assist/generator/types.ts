@@ -9,7 +9,13 @@ export type GeneratorPhase<Reply> =
   | { name: 'cannot'; reason: string }
   | { name: 'imageUnsupported' }
   | { name: 'empty' }
-  | { name: 'error'; message: string; hint?: string }
+  | {
+      name: 'error'
+      message: string
+      hint?: string
+      isAdvanced?: boolean
+      canTryWithFast?: boolean
+    }
 
 export type GeneratorProgress<Reply> =
   | { stage: 'writing'; reply: Reply }

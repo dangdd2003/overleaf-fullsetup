@@ -23,7 +23,7 @@ import BlobRefs, {
 import StorageHealth from '../../../app/src/storage/StorageHealth.mjs'
 import Indexes from '../../../app/src/persistence/Indexes.mjs'
 import Scheduler from '../../../app/src/jobs/Scheduler.mjs'
-import Lifecycle from '../../../app/src/Lifecycle.mjs'
+import Lifecycle, { TEMPLATE_LINKS } from '../../../app/src/Lifecycle.mjs'
 import AdminController from '../../../app/src/controllers/AdminController.mjs'
 import CatalogueService from '../../../app/src/services/CatalogueService.mjs'
 
@@ -374,14 +374,29 @@ describe('Work Package B1: Catalogue, Scheduler, Persistence & Lifecycle', () =>
       )
     })
 
-    it('Indexes.ensureAll creates admin_list_title and admin_summary_counts compound indexes', async () => {
+    it('requires both unique upload indexes for safe publication', async () => {
+      const uploads = makeMockCollection()
+      uploads.createIndex.mockImplementation(async (_, options) => {
+        if (options.unique) throw new Error('duplicate data')
+      })
+      setCollectionOverrideForTests({
+        templateGalleryItems: makeMockCollection(),
+        templateGalleryJobs: makeMockCollection(),
+        templateGalleryUploads: uploads,
+      })
+      const report = await Indexes.ensureUploads()
+      expect(report.essentialOk).toBe(false)
+      expect(report.failed.map(f => f.keys)).toEqual([{ token: 1 }, { sourceProjectId: 1 }])
+    })
+
+    it('Indexes.ensureMirror creates admin_list_title and admin_summary_counts compound indexes', async () => {
       const itemsMock = makeMockCollection()
       const jobsMock = makeMockCollection()
       setCollectionOverrideForTests({
         templateGalleryItems: itemsMock,
         templateGalleryJobs: jobsMock,
       })
-      const report = await Indexes.ensureAll()
+      const report = await Indexes.ensureMirror()
       expect(report.essentialOk).toBe(true)
       const names = itemsMock.createIndex.mock.calls.map(([, opts]) => opts?.name)
       expect(names).toContain('admin_list_title')
@@ -402,13 +417,38 @@ describe('Work Package B1: Catalogue, Scheduler, Persistence & Lifecycle', () =>
 
       Lifecycle.installNavigation()
 
-      expect(Settings.templateLinks).toHaveLength(2)
+      const expected = 1 + TEMPLATE_LINKS.length
+      expect(Settings.templateLinks).toHaveLength(expected)
       const viewAll = Settings.templateLinks.find(l => l.name === 'view_all')
       expect(viewAll.url).toBe('/latex/templates')
+      expect(Settings.templateLinks.at(-1)).toBe(viewAll)
 
       // Second run is idempotent
       Lifecycle.installNavigation()
-      expect(Settings.templateLinks).toHaveLength(2)
+      expect(Settings.templateLinks).toHaveLength(expected)
+    })
+
+    it('installNavigation lists the overleaf.com template categories in the New project menu', () => {
+      Settings.templateLinks = undefined
+
+      Lifecycle.installNavigation()
+
+      expect(Settings.templateLinks.map(l => l.url)).toEqual([
+        '/gallery/tagged/academic-journal',
+        '/gallery/tagged/book',
+        '/gallery/tagged/formal-letter',
+        '/gallery/tagged/homework',
+        '/gallery/tagged/poster',
+        '/gallery/tagged/presentation',
+        '/gallery/tagged/report',
+        '/gallery/tagged/cv',
+        '/gallery/tagged/thesis',
+        '/latex/templates',
+      ])
+      expect(Settings.templateLinks[0]).toMatchObject({
+        name: 'Journal articles',
+        nameKey: 'journal_articles',
+      })
     })
 
     it('Lifecycle start/stop changes readiness state cleanly', async () => {

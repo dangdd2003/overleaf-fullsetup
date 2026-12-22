@@ -1,10 +1,42 @@
 extends ../../../../app/views/layout-react
 
+block vars
+	- title = 'admin_user_details'
+
 block entrypointVar
 	- entrypoint = 'modules/admin-user-management/pages/admin-user-detail'
 
 block append meta
 	meta(name='ol-target-user-id' content=targetUserId)
+	meta(name='ol-imageNames' data-type='json' content=imageNames)
+	if aiEnabled
+		meta(name='ol-admin-ai-enabled' content='true')
+	if hasFeature('github-sync') && settings.enableGithubSync
+		meta(name='ol-admin-github-sync-enabled' content='true')
+	if settings.enableGitlabSync
+		meta(name='ol-admin-gitlab-sync-enabled' content='true')
+	if settings.enableGiteaSync
+		meta(name='ol-admin-gitea-sync-enabled' content='true')
+	if settings.enableDropboxSync
+		meta(name='ol-admin-dropbox-sync-enabled' content='true')
+	if settings.enableNextcloudSync
+		meta(name='ol-admin-nextcloud-sync-enabled' content='true')
+	if settings.enablePandocConversions
+		meta(name='ol-admin-pandoc-conversions-enabled' content='true')
+	if settings.enableBulkImport
+		meta(name='ol-admin-bulk-import-enabled' content='true')
+	if settings.enablePythonRunner
+		meta(name='ol-admin-python-runner-enabled' content='true')
+	if settings.enableGitBridge
+		meta(name='ol-admin-git-bridge-enabled' content='true')
+	if settings.enableMcp
+		meta(name='ol-admin-mcp-enabled' content='true')
+	if settings.enableReferences
+		meta(name='ol-admin-references-enabled' content='true')
+		if settings.enabledLinkedFileTypes.includes('zotero') || settings.enabledLinkedFileTypes.includes('mendeley')
+			meta(name='ol-admin-reference-managers-enabled' content='true')
+	if driveEnabled
+		meta(name='ol-admin-drive-enabled' content='true')
 
 block content
 	#main-content.content.content-alt

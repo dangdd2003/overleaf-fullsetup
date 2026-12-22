@@ -35,6 +35,9 @@ export type TableCardProps = {
   onSendFollowUp: () => void
   onStop: () => void
   onRetry: () => void
+  onTryWithFast?: () => void
+  onRetryAdvanced?: () => void
+  usedFallbackFast?: boolean
   onEditPrompt: () => void
   onDiscard: () => void
   durationMs?: number
@@ -76,15 +79,16 @@ export function TableCard(props: TableCardProps) {
       retry={props.retry}
       text={{
         kind: t('ai_assist_table_label', 'Table'),
+        completedVerb: 'Generated',
         label: t('ai_assist_table_card', 'Generated table'),
         noProvider: t(
           'ai_assist_table_no_provider',
-          'The table generator uses your AI provider. Set one up in your account settings.'
+          'AI is currently unavailable. Please contact your administrator.'
         ),
         cannot: t('ai_assist_table_cannot', 'The table generator cannot help with this request.'),
         imageUnsupported: t(
           'ai_assist_table_image_unsupported',
-          "This model can't read images. Choose a vision-capable model in AI settings, or paste the cells as text."
+          "AI cannot read images here. Please paste the cells as text."
         ),
         repairing: t('ai_assist_table_repairing', 'Fixing the table…'),
         followUpPlaceholder: t(
@@ -121,6 +125,9 @@ export function TableCard(props: TableCardProps) {
       onSendFollowUp={props.onSendFollowUp}
       onStop={props.onStop}
       onRetry={props.onRetry}
+      onTryWithFast={props.onTryWithFast}
+      onRetryAdvanced={props.onRetryAdvanced}
+      usedFallbackFast={props.usedFallbackFast}
       onEditPrompt={props.onEditPrompt}
       onDiscard={props.onDiscard}
       onInsert={props.onInsert}

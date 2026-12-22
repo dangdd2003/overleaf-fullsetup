@@ -69,6 +69,14 @@ describe('GoogleDriveBulkSyncWorker', () => {
     GoogleDriveBulkSyncWorker = mod.default
   })
 
+  it('leaves the job retryable when access is turned off', async () => {
+    const err = Object.assign(new Error('access denied'), { code: 'disabled_by_admin' })
+    GoogleDriveSyncManager.syncProject.mockRejectedValueOnce(err)
+    await GoogleDriveBulkSyncWorker.processJob(makeJob(['queued']))
+    expect(db.googleDriveBulkSyncJobs.updateOne.mock.calls.some(([, update]) => update.$set?.status === 'completed' || update.$set?.status === 'failed')).toBe(false)
+    expect(db.googleDriveBulkSyncJobs.updateOne.mock.calls.some(([, update]) => update.$unset?.active !== undefined)).toBe(false)
+  })
+
   it('syncs each remaining project and completes the job', async () => {
     const job = makeJob(['synced', 'queued', 'syncing'])
 

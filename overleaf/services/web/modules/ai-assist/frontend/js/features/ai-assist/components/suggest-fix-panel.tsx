@@ -1,3 +1,4 @@
+import HoverHint from '@/shared/components/hover-hint'
 import {
   useCallback,
   useContext,
@@ -7,34 +8,29 @@ import {
   useState,
 } from 'react'
 import getMeta from '@/utils/meta'
+import { useTranslation } from 'react-i18next'
 import useEventListener from '@/shared/hooks/use-event-listener'
 import OLButton from '@/shared/components/ol/ol-button'
 import MaterialIcon from '@/shared/components/material-icon'
 import { ProjectContext } from '@/shared/context/project-context'
 import { useAgentRun } from '../hooks/use-agent-run'
-import { FIX_TOOLS, buildFixTranscript } from '../agent/fix-run'
-import { emptyAgentState } from '../agent/agent-state'
-import {
-  FIX_SYSTEM_PROMPT,
-  fixSystemPromptFor,
-} from '../agent/context/fix-system-prompt'
-import { prepareFixWebTools } from '../agent/tools/fix-web-tools'
+import { buildFixTranscript } from '../agent/fix-run'
+import { cancelPendingToolCalls, emptyAgentState } from '../agent/agent-state'
 import { collectWebSources } from '../agent/web-sources'
-import { resolveLimits, ProviderErrorCode } from '../providers/types'
 import {
   getStoredFix,
   saveStoredFix,
   buildLogEntryFingerprint,
   recordLastCompletedFix,
 } from '../agent/fix-store'
-import { readSettings } from '../provider-store'
-import { EditRequest } from '../agent/project-handle'
 import {
   TranscriptEntry,
-  AssistantBlock,
-  ToolCallRecord,
   blocksForEntry,
+  prepareTranscriptForRetry,
 } from '../agent/agent-messages'
+import { readSettings } from '../provider-store'
+import { canOfferTryWithFast } from '../providers/model-fallback'
+import { RequestFailureActions, UsingFastBadge } from './retry-status'
 import { renderFixHandoff } from '../agent/context/fix-handoff'
 import { requestChatHandoff } from '../agent/chat-handoff'
 import { useChatBusy } from '../agent/chat-activity'
@@ -42,43 +38,12 @@ import { useAiDock } from '../hooks/use-ai-dock'
 import { partitionBlocks } from './agent/agent-message'
 import { SubresultGroup } from './agent/subresult-group'
 import { AgentStatusLine } from './agent/agent-status-line'
-import { EditApprovalCard } from './agent/edit-approval-card'
 import { MarkdownContent } from './agent/markdown-content'
 import { isFixableLevel } from '../log-entry-levels'
 import { AiAssistant } from '../assistant'
 import { takePendingSuggestFix } from '../agent/suggest-fix-pending'
+import AiConsentNotice from './ai-consent-notice'
 import '../../../../stylesheets/ai-assist.scss'
-
-/** The host the document window would be sent to, for the consent prompt. */
-function providerHost() {
-  const settings = readSettings()
-  if (!settings?.baseUrl) return null
-  try {
-    return new URL(settings.baseUrl).host
-  } catch {
-    return settings.baseUrl
-  }
-}
-
-const ERROR_MESSAGES: Partial<Record<ProviderErrorCode | 'unknown' | 'noProvider', string>> = {
-  providerAuth:
-    'Your AI provider rejected the API key. Check it in Account Settings.',
-  providerError:
-    'The AI provider could not complete this request. Please try again.',
-  providerTimeout: 'The AI provider did not respond in time. Please try again.',
-  noProvider: 'No AI provider is configured. Add one in Account Settings.',
-  contextExhausted: 'The project is too large for the AI provider to process.',
-  network: 'Could not reach the server.',
-  unknown: 'Something went wrong.',
-}
-
-function errorMessage(code?: string | null, message?: string | null) {
-  if (message && message !== 'The provider request failed.') return message
-  if (code && code in ERROR_MESSAGES) {
-    return ERROR_MESSAGES[code as keyof typeof ERROR_MESSAGES]
-  }
-  return message || ERROR_MESSAGES.unknown!
-}
 
 type FixLogEntry = {
   id?: string
@@ -104,9 +69,10 @@ export default function SuggestFixPanel({
    */
   forceCollapsed?: boolean
 }) {
+  const { t } = useTranslation()
   const enabled =
     Boolean(getMeta('ol-aiAssistEnabled')) &&
-    getMeta('ol-showAiFeatures') !== false &&
+    getMeta('ol-showAiFeatures') === true &&
     (forceCollapsed || isFixableLevel(logEntry?.level))
 
   const projectContext = useContext(ProjectContext)
@@ -149,9 +115,6 @@ export default function SuggestFixPanel({
   const [feedback, setFeedback] = useState<'up' | 'down' | null>(
     () => stored?.feedback ?? null
   )
-  const [decidedEdits, setDecidedEdits] = useState<
-    Record<string, { path: string; startLine: number; accepted: boolean }>
-  >(() => stored?.decidedEdits ?? {})
   // The gap between clicking "Suggest fix" and the request actually going out
   // (building the fix transcript reads the project first) has no signal of
   // its own in AgentState, so it gets a dedicated flag rather than being
@@ -169,25 +132,6 @@ export default function SuggestFixPanel({
     if (!chatBusy) setChatBusyWarning(false)
   }, [chatBusy])
 
-  const onAgentEvent = useCallback(
-    (_event: any, nextState: any) => {
-      if (!entryId) return
-      saveStoredFix(projectId, {
-        entryId,
-        fingerprint,
-        open: true,
-        collapsed: false,
-        transcript: nextState.transcript,
-        running: nextState.running,
-        error: nextState.error,
-        feedback,
-        decidedEdits,
-        updatedAt: Date.now(),
-      })
-    },
-    [projectId, entryId, fingerprint, feedback, decidedEdits]
-  )
-
   const {
     state,
     setState,
@@ -201,18 +145,18 @@ export default function SuggestFixPanel({
     needsConsent,
     allowConsent,
   } = useAgentRun({
-    tools: FIX_TOOLS,
-    systemPrompt: FIX_SYSTEM_PROMPT,
-    requireTool: 'edit_file',
+    source: 'suggest-fix',
     cacheKey: projectId,
-    onEvent: onAgentEvent,
   })
+
+  const preparing = useRef<AbortController | null>(null)
 
   // The panel lives inside a compile-log entry. A recompile that fixes the
   // error removes the entry and unmounts this panel with a run still in
   // flight — there is no consumer left for its output, so cancel it.
   useEffect(() => {
     return () => {
+      preparing.current?.abort()
       void stop()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -263,7 +207,7 @@ export default function SuggestFixPanel({
       setRunStartedAt(current => current ?? Date.now())
       setCompletedRun(null)
     } else if (prevWorkingRef.current && !isWorking) {
-      if (!error && !state.pendingApproval && runStartedAtRef.current) {
+      if (!error && !state.stoppedByUser && !state.pendingApproval && runStartedAtRef.current) {
         const duration = Math.max(
           1000,
           Date.now() - runStartedAtRef.current - waitedMsRef.current
@@ -287,7 +231,7 @@ export default function SuggestFixPanel({
       setRunStartedAt(null)
     }
     prevWorkingRef.current = isWorking
-  }, [isWorking, error, state.pendingApproval, setState])
+  }, [isWorking, error, state.stoppedByUser, state.pendingApproval, setState])
 
   // Seed state on mount from stored conversation if available
   const seededRef = useRef(false)
@@ -298,12 +242,13 @@ export default function SuggestFixPanel({
   ) {
     seededRef.current = true
     setState({
-      ...emptyAgentState(stored.transcript),
-      error: stored.error ?? null,
+      ...emptyAgentState(cancelPendingToolCalls(stored.transcript)),
+      // Fix panels cancel on unmount; cached tool rows cannot authorize a new run.
+      error: stored.error ?? (stored.running ? { code: 'network', message: '' } : null),
     })
   }
 
-  // Persist whenever transcript, feedback, decidedEdits, or open state changes
+  // Persist the transcript, including only decisions confirmed by tool results.
   useEffect(() => {
     if (!entryId) return
     if (state.transcript.length > 0 || open) {
@@ -316,7 +261,6 @@ export default function SuggestFixPanel({
         running,
         error,
         feedback,
-        decidedEdits,
         updatedAt: Date.now(),
       })
     }
@@ -330,56 +274,65 @@ export default function SuggestFixPanel({
     running,
     error,
     feedback,
-    decidedEdits,
   ])
 
-  const startRun = useCallback(async () => {
-    const compile = handle.lastCompile()
-    const others = [
-      ...(compile?.errors ?? []).map(e => ({
-        level: 'error' as const,
-        file: e.file,
-        line: e.line,
-      })),
-      ...(compile?.warnings ?? []).map(w => ({
-        level: 'warning' as const,
-        file: w.file,
-        line: w.line,
-      })),
-    ].filter(
-      entry => !(entry.file === logEntry?.file && entry.line === logEntry?.line)
-    )
+  const startRun = useCallback(async (modelOverride?: 'fast' | 'advanced') => {
+    if (running || (preparing.current && !preparing.current.signal.aborted)) return
+    const controller = new AbortController()
+    preparing.current = controller
+    setRequesting(true)
+    const timer = setTimeout(() => {
+      controller.abort()
+      setRequesting(false)
+      setState(current => ({ ...current, error: { code: 'providerTimeout', message: '' } }))
+    }, 30_000)
+    controller.signal.addEventListener('abort', () => clearTimeout(timer), { once: true })
+    try {
+      const compile = handle.lastCompile()
+      const others = [
+        ...(compile?.errors ?? []).map(e => ({
+          level: 'error' as const,
+          file: e.file,
+          line: e.line,
+        })),
+        ...(compile?.warnings ?? []).map(w => ({
+          level: 'warning' as const,
+          file: w.file,
+          line: w.line,
+        })),
+      ].filter(
+        entry => !(entry.file === logEntry?.file && entry.line === logEntry?.line)
+      )
 
-    const transcript = await buildFixTranscript({
-      handle,
-      focused: {
-        level: logEntry?.level ?? 'error',
-        message: logEntry?.message ?? '',
-        raw: logEntry?.raw ?? null,
-        file: logEntry?.file ?? null,
-        line: lineNum,
-      },
-      others,
-    })
+      const transcript = await buildFixTranscript({
+        handle,
+        focused: {
+          level: logEntry?.level ?? 'error',
+          message: logEntry?.message ?? '',
+          raw: logEntry?.raw ?? null,
+          file: logEntry?.file ?? null,
+          line: lineNum,
+        },
+        others,
+      })
 
-    // Fresh per run: the web budget and known sources belong to one fix
-    const assistant = AiAssistant.fromStoredSettings()
-    const web = assistant
-      ? await prepareFixWebTools({
-          projectId,
-          contextWindow: resolveLimits(assistant.settings).contextWindow,
-        })
-      : null
-    await run(
-      transcript,
-      web
-        ? {
-            tools: { ...FIX_TOOLS, ...web.tools },
-            systemPrompt: fixSystemPromptFor(web.search ? 'search' : 'fetch'),
-          }
-        : {}
-    )
-  }, [handle, logEntry, run, projectId])
+      if (controller.signal.aborted) return
+
+      clearTimeout(timer)
+      setRequesting(false)
+      await run(transcript, modelOverride ? { modelOverride } : undefined)
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        setRequesting(false)
+        setState(current => ({ ...current, running: false, error: {
+          code: 'network', message: err instanceof Error ? err.message : '',
+        } }))
+      }
+    } finally {
+      clearTimeout(timer)
+      if (preparing.current === controller) preparing.current = null
+    }
+  }, [handle, lineNum, logEntry, run, running, setState])
 
   const onSuggestFix = useCallback(
     async (event: Event) => {
@@ -391,8 +344,6 @@ export default function SuggestFixPanel({
       setOpen(true)
       setCollapsed(false)
       setFeedback(null)
-      setDecidedEdits({})
-      setRequesting(true)
       await startRun()
     },
     [enabled, entryId, startRun]
@@ -406,85 +357,34 @@ export default function SuggestFixPanel({
     setOpen(true)
     setCollapsed(false)
     setFeedback(null)
-    setDecidedEdits({})
-    setRequesting(true)
     void startRun()
   }, [enabled, entryId, startRun])
 
-  // Clears itself once the run actually starts streaming (running flips true)
-  // or fails before it gets that far (error / consent prompt).
-  useEffect(() => {
-    if (requesting && (running || error || needsConsent)) {
-      setRequesting(false)
-    }
-  }, [requesting, running, error, needsConsent])
-
-  const handleRetry = useCallback(async () => {
-    setCollapsed(false)
-    setFeedback(null)
-    setDecidedEdits({})
-    setRequesting(true)
-    await startRun()
-  }, [startRun])
+  const handleRetry = useCallback(
+    async (modelOverride?: 'fast' | 'advanced') => {
+      setCollapsed(false)
+      setFeedback(null)
+      const hasRecordedTools = state.transcript.some(
+        entry =>
+          entry.role === 'assistant' &&
+          entry.toolCalls.some(call => 'result' in call)
+      )
+      if (error && hasRecordedTools) {
+        await run(
+          prepareTranscriptForRetry(state.transcript),
+          modelOverride ? { modelOverride } : undefined
+        )
+        return
+      }
+      await startRun(modelOverride)
+    },
+    [error, run, startRun, state.transcript]
+  )
 
   const onAllow = useCallback(async () => {
     allowConsent()
     await startRun()
   }, [allowConsent, startRun])
-
-  const recordDecision = useCallback(
-    (
-      callId: string,
-      edit: EditRequest,
-      decision: { accepted: boolean; note?: string }
-    ) => {
-      const startLine = approvalContext?.startLine ?? 1
-      setDecidedEdits(prev => ({
-        ...prev,
-        [callId]: {
-          path: edit.path,
-          startLine,
-          accepted: decision.accepted,
-        },
-      }))
-    },
-    [approvalContext]
-  )
-
-  // accepted / rejected once decided, null while undecided
-  const decisionOf = useCallback(
-    (call: ToolCallRecord | undefined): 'accepted' | 'rejected' | null => {
-      const result = call?.result as { status?: string } | undefined
-      const callId = call?.id
-      if (
-        result?.status === 'applied' ||
-        (callId ? decidedEdits[callId]?.accepted === true : false)
-      ) {
-        return 'accepted'
-      }
-      if (
-        result?.status === 'rejected' ||
-        (callId ? decidedEdits[callId]?.accepted === false : false)
-      ) {
-        return 'rejected'
-      }
-      return null
-    },
-    [decidedEdits]
-  )
-
-  // A decided edit collapses to its receipt below, so its diff
-  // is kept out of the activity group
-  const isDecidedEdit = useCallback(
-    (item: AssistantBlock) =>
-      item.type === 'tool_call' &&
-      (item.call.name === 'edit_file' || item.call.name === 'create_file') &&
-      item.call.id !== state.pendingApproval?.id &&
-      decisionOf(item.call) !== null,
-    [state.pendingApproval?.id, decisionOf]
-  )
-
-  const pendingEdit = state.pendingApproval?.edit
 
   // Citations in the fix's explanation resolve against its own web results
   const webSources = useMemo(
@@ -499,10 +399,6 @@ export default function SuggestFixPanel({
     )
   }, [state.transcript])
 
-  // Running out of steps after the answer is already written is not a failure
-  // to report: the user can read the explanation and the diff above. Claiming
-  // "I could not pin this down" underneath a finished suggestion is the panel
-  // calling its own work useless.
   const producedSuggestion = useMemo(
     () =>
       assistantEntries.some(
@@ -550,7 +446,6 @@ export default function SuggestFixPanel({
         (message ? ` — "${message}".` : '.'),
       contextText: renderFixHandoff({
         transcript: state.transcript,
-        decidedEdits,
         error,
       }),
     })
@@ -570,7 +465,6 @@ export default function SuggestFixPanel({
     setCollapsed(true)
   }, [
     chatBusy,
-    decidedEdits,
     dock,
     entryId,
     entryKind,
@@ -595,15 +489,17 @@ export default function SuggestFixPanel({
       leadingIcon="forum"
       onClick={onContinueInChat}
     >
-      Continue in chat
+      {t('ai_assist_continue_in_chat', 'Continue in chat')}
     </OLButton>
   ) : null
 
   const busyWarning =
     chatBusyWarning && chatBusy ? (
       <p className="ai-suggest-chat-busy" role="alert">
-        The AI assistant is busy with another request. Wait for it to finish,
-        then try again.
+        {t(
+          'ai_assist_busy_warning',
+          'The AI assistant is busy with another request. Wait for it to finish, then try again.'
+        )}
       </p>
     ) : null
 
@@ -618,7 +514,7 @@ export default function SuggestFixPanel({
       wasRunningRef.current = true
     } else if (wasRunningRef.current) {
       wasRunningRef.current = false
-      if (entryId && producedSuggestion) {
+      if (entryId && !error && !state.stoppedByUser && producedSuggestion) {
         recordLastCompletedFix(projectId, {
           entryId,
           fingerprint,
@@ -636,6 +532,8 @@ export default function SuggestFixPanel({
     entryId,
     running,
     producedSuggestion,
+    error,
+    state.stoppedByUser,
     projectId,
     fingerprint,
     fileName,
@@ -657,11 +555,24 @@ export default function SuggestFixPanel({
   // done — not the granular activity ("Reading main.tex…", "Searching
   // project…") the work row already shows underneath it. Mirroring that
   // activity in both places said the same thing twice.
+  const localizedKind =
+    entryKind === 'warning'
+      ? t('ai_assist_log_kind_warning', 'warning')
+      : t('ai_assist_log_kind_error', 'error')
+
   const cardTitle = requesting
-    ? 'Sending request…'
+    ? t('ai_assist_sending_request', 'Sending request…')
     : running
-      ? `Analyzing ${entryKind} in ${displayFileName}`
-      : `Suggested fix for ${entryKind} in ${displayFileName}`
+      ? t(
+          'ai_assist_analyzing_entry',
+          'Analyzing __kind__ in __file__',
+          { kind: localizedKind, file: displayFileName }
+        )
+      : t(
+          'ai_assist_suggested_fix_for_entry',
+          'Suggested fix for __kind__ in __file__',
+          { kind: localizedKind, file: displayFileName }
+        )
 
   if (!enabled || !open) return null
 
@@ -669,64 +580,68 @@ export default function SuggestFixPanel({
     <div className="ai-suggest-fix-panel">
       {/* Consent prompt */}
       {needsConsent ? (
-        <div className="ai-assist-consent" role="alert">
-          <p>
-            Sending this error to your AI provider will also send about forty
-            lines of your document to{' '}
-            <strong>{providerHost() || 'the provider'}</strong>.
-          </p>
-          <OLButton type="button" variant="primary" size="sm" onClick={onAllow}>
-            Allow and continue
-          </OLButton>
-        </div>
+        <AiConsentNotice variant="info" onConsent={onAllow} />
       ) : null}
 
       {/* Error alert */}
-      {error && !needsConsent ? (
+      {error &&
+      !needsConsent &&
+      (error.code === 'contextExhausted' || error.code === 'runStepCeiling') ? (
         <div className="ai-assist-error" role="alert">
-          <div className="ai-assist-error-header">
-            <span className="ai-assist-error-title">
-              {error.status
-                ? `Upstream Error (HTTP ${error.status})`
-                : error.code === 'providerAuth'
-                  ? 'Authentication Error'
-                  : error.code === 'network'
-                    ? 'Connection Error'
-                    : 'AI Provider Error'}
-            </span>
-          </div>
           <div className="ai-assist-error-body">
             <p className="ai-assist-error-message">
-              {errorMessage(error.code, error.message)}
+              {error.code === 'runStepCeiling'
+                ? t('ai_assist_run_step_ceiling_body', {
+                    steps: error.limit ?? '',
+                    defaultValue:
+                      'This run reached its safety limit of __steps__ model requests. Send a message to carry on from here.',
+                  })
+                : t(
+                    'ai_assist_error_context_exhausted',
+                    'This conversation is too long for this model. Compact it or start a new chat to continue.'
+                  )}
             </p>
-            {error.hint && (
-              <p className="ai-assist-error-hint">
-                <strong>Where to fix:</strong> {error.hint}
+          </div>
+        </div>
+      ) : null}
+      {error &&
+      !needsConsent &&
+      error.code !== 'contextExhausted' &&
+      error.code !== 'runStepCeiling' ? (() => {
+        const failedModelRole =
+          error.modelRole ?? (readSettings()?.model ? 'advanced' : 'fast')
+        const isAdvancedFailure = failedModelRole === 'advanced'
+        const showTryWithFast = canOfferTryWithFast({
+          modelRole: failedModelRole,
+          errorCode: error.code,
+          serverFastSupports: error.fastSupportsRequest,
+        })
+        return (
+          <div className="ai-assist-error" role="alert">
+            <div className="ai-assist-error-body">
+              <p className="ai-assist-error-message">
+                {error.code === 'revisionNotProposed'
+                  ? t('ai_assist_revision_not_proposed')
+                  : t(
+                      'ai_assist_request_failed',
+                      'Couldn’t finish this request.'
+                    )}
               </p>
-            )}
+            </div>
+            <RequestFailureActions
+              isAdvanced={isAdvancedFailure}
+              canTryWithFast={showTryWithFast}
+              onTryWithFast={() => void handleRetry('fast')}
+              onRetryAdvanced={() => void handleRetry('advanced')}
+              onRetry={() => void handleRetry(failedModelRole)}
+            />
           </div>
-          <div className="ai-assist-error-actions">
-            <OLButton
-              type="button"
-              variant="secondary"
-              size="sm"
-              onClick={handleRetry}
-            >
-              Try again
-            </OLButton>
-            {(error.code === 'providerAuth' ||
-              error.code === 'modelsUnsupported') && (
-              <OLButton
-                href="/user/settings"
-                target="_blank"
-                rel="noopener noreferrer"
-                variant="secondary"
-                size="sm"
-              >
-                Account Settings
-              </OLButton>
-            )}
-          </div>
+        )
+      })() : null}
+
+      {state.stoppedByUser && !error && !needsConsent && !isWorking ? (
+        <div className="ai-assist-stopped-notice" role="status">
+          <span>{t('ai_assist_stopped_by_user', 'Generation stopped')}</span>
         </div>
       ) : null}
 
@@ -757,7 +672,7 @@ export default function SuggestFixPanel({
               </span>
               <div className="ai-suggest-fix-folded-text">
                 <div className="ai-suggest-fix-folded-title">
-                  Last suggested fix
+                  {t('ai_assist_last_suggested_fix', 'Last suggested fix')}
                 </div>
                 <div className="ai-suggest-fix-folded-subtitle">
                   ./{cleanFileName}
@@ -777,7 +692,7 @@ export default function SuggestFixPanel({
                 className="ai-suggest-fix-reopen-btn"
                 onClick={() => setCollapsed(false)}
               >
-                Re-open
+                {t('ai_assist_reopen', 'Re-open')}
               </OLButton>
             </div>
           </div>
@@ -786,7 +701,7 @@ export default function SuggestFixPanel({
       ) : null}
 
       {/* Main card */}
-      {!error && !needsConsent && !collapsed ? (
+      {!needsConsent && !collapsed && (!error || assistantEntries.length > 0) ? (
         <div className="ai-suggest-fix-card">
           <div className="ai-suggest-fix-header">
             <MaterialIcon
@@ -794,16 +709,19 @@ export default function SuggestFixPanel({
               className={`ai-suggest-fix-icon ${requesting || running ? 'is-loading' : ''}`}
             />
             <h4 className="ai-suggest-fix-title">{cardTitle}</h4>
+            {lastEntry?.role === 'assistant' &&
+              lastEntry.fallbackFrom === 'advanced' && <UsingFastBadge />}
             {!requesting && !running && (
-              <button
-                type="button"
-                className="icon-button ai-suggest-fix-collapse-btn"
-                onClick={() => setCollapsed(true)}
-                aria-label="Collapse"
-                title="Collapse"
-              >
-                <MaterialIcon type="expand_less" />
-              </button>
+              <HoverHint description={t('ai_assist_collapse', 'Collapse')}>
+                <button
+                  type="button"
+                  className="icon-button ai-suggest-fix-collapse-btn"
+                  onClick={() => setCollapsed(true)}
+                  aria-label={t('ai_assist_collapse', 'Collapse')}
+                >
+                  <MaterialIcon type="expand_less" />
+                </button>
+              </HoverHint>
             )}
           </div>
 
@@ -837,15 +755,6 @@ export default function SuggestFixPanel({
                     )
                   }
 
-                  const editCalls = segment.items.filter(
-                    (
-                      item
-                    ): item is Extract<AssistantBlock, { type: 'tool_call' }> =>
-                      item.type === 'tool_call' &&
-                      (item.call.name === 'edit_file' ||
-                        item.call.name === 'create_file')
-                  )
-
                   const firstItem = segment.items[0]
                   const firstItemId =
                     firstItem?.type === 'tool_call'
@@ -860,101 +769,22 @@ export default function SuggestFixPanel({
                       key={groupId}
                       className="ai-suggest-segment-group"
                     >
-                      {/*
-                        The same component the main chat renders its activity
-                        with. `pendingApprovalId` is deliberately not passed:
-                        this panel renders its own approval card and decision
-                        receipts just below, and handing the id over as well
-                        would draw the card twice.
-                      */}
                       <SubresultGroup
                         groupId={groupId}
-                        items={segment.items.filter(
-                          item => !isDecidedEdit(item)
-                        )}
+                        items={segment.items}
                         isLive={running && isLastSegment}
+                        pendingApprovalId={
+                          isLastEntry ? (state.pendingApproval?.id ?? null) : null
+                        }
+                        approvalContext={approvalContext}
                         onDecision={onDecision}
                       />
-
-                      {editCalls.map(editItem => {
-                        const callId = editItem.call.id
-                        const isPending =
-                          callId === state.pendingApproval?.id &&
-                          pendingEdit &&
-                          approvalContext
-
-                        if (isPending) {
-                          return (
-                            <EditApprovalCard
-                              key={`pending-${callId}`}
-                              edit={pendingEdit}
-                              startLine={approvalContext.startLine}
-                              onDecision={decision => {
-                                recordDecision(callId, pendingEdit, decision)
-                                onDecision(decision)
-                              }}
-                            />
-                          )
-                        }
-
-                        const decision = decisionOf(editItem.call)
-                        const isAccepted = decision === 'accepted'
-
-                        if (decision) {
-                          const args = editItem.call.args as
-                            | { path?: string; from?: number }
-                            | undefined
-                          const editPath = args?.path ?? fileName
-                          const startLine =
-                            args?.from ??
-                            approvalContext?.startLine ??
-                            1
-                          return (
-                            <div
-                              key={`receipt-${callId}`}
-                              className={`ai-assist-edit-receipt ${isAccepted ? 'is-accepted' : 'is-rejected'}`}
-                            >
-                              {editPath}:{startLine}{' '}
-                              {isAccepted ? '✓ applied' : '✗ rejected'}
-                            </div>
-                          )
-                        }
-
-                        return null
-                      })}
                     </div>
                   )
                 })}
               </div>
             )
           })}
-
-          {/* Fallback for pending approval if not yet assigned to an entry */}
-          {pendingEdit &&
-            approvalContext &&
-            !assistantEntries.some(e =>
-              (e.blocks ?? []).some(
-                b =>
-                  b.type === 'tool_call' &&
-                  b.call.id === state.pendingApproval?.id
-              )
-            ) && (
-              <EditApprovalCard
-                key="pending-fallback"
-                edit={pendingEdit}
-                startLine={approvalContext.startLine}
-                onDecision={decision => {
-                  if (state.pendingApproval?.id) {
-                    recordDecision(
-                      state.pendingApproval.id,
-                      pendingEdit,
-                      decision
-                    )
-                  }
-                  onDecision(decision)
-                }}
-              />
-            )}
 
           {/*
             Below the activity rows, never inside one: the rows report what
@@ -965,6 +795,12 @@ export default function SuggestFixPanel({
               startedAt={runStartedAt}
               isRunning={true}
               isPaused={Boolean(state.pendingApproval)}
+              retry={state.retrying}
+              onCancel={() => {
+                preparing.current?.abort()
+                setRequesting(false)
+                void stop()
+              }}
               onWordChange={handleWordChange}
               blocks={
                 lastEntry?.role === 'assistant' ? (lastEntry.blocks ?? []) : []
@@ -986,45 +822,58 @@ export default function SuggestFixPanel({
           {/* Footer with disclaimer and actions */}
           <div className="ai-suggest-fix-footer">
             <p className="ai-suggest-mistake-disclaimer">
-              AI can make mistakes. Review fixes before you apply them.
+              {t(
+                'ai_assist_mistake_disclaimer',
+                'AI can make mistakes. Review fixes before you apply them.'
+              )}
             </p>
 
             <div className="ai-suggest-fix-actions-row">
               <div className="ai-suggest-feedback-actions">
-                <button
-                  type="button"
-                  className={`icon-button ai-feedback-btn ${feedback === 'up' ? 'active' : ''}`}
-                  onClick={() => setFeedback(f => (f === 'up' ? null : 'up'))}
-                  aria-label="Good suggestion"
-                  title="Good suggestion"
-                >
-                  <MaterialIcon type="thumb_up" unfilled={feedback !== 'up'} />
-                </button>
+                <HoverHint description={t('ai_assist_good_suggestion', 'Good suggestion')}>
+                  <button
+                    type="button"
+                    className={`icon-button ai-feedback-btn ${feedback === 'up' ? 'active' : ''}`}
+                    onClick={() => setFeedback(f => (f === 'up' ? null : 'up'))}
+                    aria-label={t('ai_assist_good_suggestion', 'Good suggestion')}
+                  >
+                    <MaterialIcon type="thumb_up" unfilled={feedback !== 'up'} />
+                  </button>
+                </HoverHint>
 
-                <button
-                  type="button"
-                  className={`icon-button ai-feedback-btn ${feedback === 'down' ? 'active' : ''}`}
-                  onClick={() =>
-                    setFeedback(f => (f === 'down' ? null : 'down'))
-                  }
-                  aria-label="Poor suggestion"
-                  title="Poor suggestion"
-                >
-                  <MaterialIcon
-                    type="thumb_down"
-                    unfilled={feedback !== 'down'}
-                  />
-                </button>
+                <HoverHint description={t('ai_assist_poor_suggestion', 'Poor suggestion')}>
+                  <button
+                    type="button"
+                    className={`icon-button ai-feedback-btn ${feedback === 'down' ? 'active' : ''}`}
+                    onClick={() =>
+                      setFeedback(f => (f === 'down' ? null : 'down'))
+                    }
+                    aria-label={t('ai_assist_poor_suggestion', 'Poor suggestion')}
+                  >
+                    <MaterialIcon
+                      type="thumb_down"
+                      unfilled={feedback !== 'down'}
+                    />
+                  </button>
+                </HoverHint>
 
-                <button
-                  type="button"
-                  className="icon-button ai-retry-btn"
-                  onClick={handleRetry}
-                  aria-label="Suggest a different fix"
-                  title="Suggest a different fix"
-                >
-                  <MaterialIcon type="refresh" />
-                </button>
+                <HoverHint description={t(
+                    'ai_assist_suggest_different_fix',
+                    'Suggest a different fix'
+                  )}>
+                  <button
+                    type="button"
+                    className="icon-button ai-retry-btn"
+                    disabled={isWorking}
+                    onClick={() => void handleRetry()}
+                    aria-label={t(
+                      'ai_assist_suggest_different_fix',
+                      'Suggest a different fix'
+                    )}
+                  >
+                    <MaterialIcon type="refresh" />
+                  </button>
+                </HoverHint>
               </div>
 
               <div className="ai-suggest-apply-action">
@@ -1033,11 +882,12 @@ export default function SuggestFixPanel({
                     type="button"
                     className="ai-suggest-stop-btn"
                     onClick={() => {
+                      preparing.current?.abort()
                       setRequesting(false)
                       void stop()
                     }}
                   >
-                    Stop
+                    {t('ai_assist_stop', 'Stop')}
                   </button>
                 ) : (
                   handoffButton

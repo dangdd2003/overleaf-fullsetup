@@ -33,14 +33,14 @@ describe('withErrorsStatus', function () {
 })
 
 describe('system prompt PDF paragraph', function () {
-  it('names every PDF tool and the banned quick fixes', function () {
+  it('describes every PDF check by its job, and the banned quick fixes', function () {
     for (const text of [SYSTEM_PROMPT, systemBlocksFor('manual').shared]) {
-      expect(text).to.include('view_compiled_pdf_page shows one page')
-      expect(text).to.include('view_compiled_pdf_overview')
-      expect(text).to.include('search_compiled_pdf')
-      expect(text).to.include('resolve_pdf_block')
-      expect(text).to.include('diff_compiled_pdf')
-      expect(text).to.include('inspect_compiled_style')
+      expect(text).to.include('The layout across pages')
+      expect(text).to.include('One page, or one element of it')
+      expect(text).to.include('The rendered text: ?? or [?]')
+      expect(text).to.include('resolve a block to its file and lines')
+      expect(text).to.include('check what moved on each page')
+      expect(text).to.include('the typography the PDF produced')
       expect(text).to.include('\\resizebox')
     }
   })

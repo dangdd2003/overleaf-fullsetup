@@ -1,5 +1,7 @@
 import { expect } from 'chai'
 import {
+  applyEditOverBridge,
+  readDocOverBridge,
   ensureFolderPath,
   findUniqueSpan,
   resolveCompileOutcome,
@@ -243,7 +245,7 @@ describe('resolveCompileOutcome', function () {
   it('names a wait that ran out with no sign of life', function () {
     expect(
       resolveCompileOutcome({ kind: 'no-response', timedOut: true })
-    ).to.deep.equal({ status: 'timedout', errors: [], warnings: [] })
+    ).to.deep.equal({ status: 'still-building', errors: [], warnings: [] })
   })
 
   it('reports the request failure when the compile never produced a response', function () {
@@ -354,6 +356,28 @@ describe('ensureFolderPath recursive folder creation', function () {
 })
 
 describe('bridge event payload and timeout handling', function () {
+  it('ignores uncorrelated read and edit responses', async function () {
+    const onRead = (event: Event) => {
+      const requestId = (event as CustomEvent).detail.requestId
+      window.dispatchEvent(new CustomEvent('aiAssist:agentReadDocResult', { detail: { text: 'wrong' } }))
+      window.dispatchEvent(new CustomEvent('aiAssist:agentReadDocResult', { detail: { requestId, text: 'right' } }))
+    }
+    const onEdit = (event: Event) => {
+      const requestId = (event as CustomEvent).detail.requestId
+      window.dispatchEvent(new CustomEvent('aiAssist:agentApplyEditResult', { detail: { status: 'applied' } }))
+      window.dispatchEvent(new CustomEvent('aiAssist:agentApplyEditResult', { detail: { requestId, status: 'drifted' } }))
+    }
+    window.addEventListener('aiAssist:agentReadDoc', onRead)
+    window.addEventListener('aiAssist:agentApplyEdit', onEdit)
+    try {
+      expect(await readDocOverBridge('main.tex')).to.equal('right')
+      expect((await applyEditOverBridge({ path: 'main.tex', oldText: 'a', replacement: 'b' })).status).to.equal('drifted')
+    } finally {
+      window.removeEventListener('aiAssist:agentReadDoc', onRead)
+      window.removeEventListener('aiAssist:agentApplyEdit', onEdit)
+    }
+  })
+
   it('passes target path in agentReadDoc and receives text', async function () {
     const onRead = (e: Event) => {
       const detail = (e as CustomEvent).detail

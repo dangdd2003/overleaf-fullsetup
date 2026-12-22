@@ -29,8 +29,11 @@ export type ConnectorApproval = {
 }
 
 export type ApprovalDecision = {
+  id?: string
   accepted: boolean
   always?: boolean
+  /** Discard this file proposal and request a new one using the note. */
+  revise?: boolean
   note?: string
   nextMode?: AgentMode
 }
@@ -40,6 +43,7 @@ export type ApprovalContext = {
   /** The call this context belongs to. */
   callId?: string
   startLine?: number
+  edit?: EditRequest
   kind?: ApprovalKind
   connector?: Partial<ConnectorApproval>
 }
@@ -85,6 +89,7 @@ export type AgentEvent =
    */
   | {
       type: 'userMessage'
+      webSearchEnabled?: boolean
       id: string
       text: string
       contextText?: string
@@ -134,10 +139,15 @@ export type AgentEvent =
   | {
       type: 'error'
       /** A provider failure, or how a `/compact` run ended without a boundary. */
-      code: ProviderErrorCode | 'compactFailed' | 'compactNothing'
+      code: ProviderErrorCode | 'compactFailed' | 'compactNothing' | 'revisionNotProposed' | 'runStepCeiling'
       message: string
       status?: number
       hint?: string
+      /** The number of model requests allowed, for runStepCeiling */
+      limit?: number | null
+      modelRole?: 'fast' | 'advanced'
+      fallbackFrom?: 'advanced'
+      fastSupportsRequest?: boolean
     }
 
 export type AppliedEdit = Extract<EditOutcome, { status: 'applied' }> & {

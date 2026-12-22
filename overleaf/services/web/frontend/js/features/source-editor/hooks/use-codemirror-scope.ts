@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from 'react'
+import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { EditorState } from '@codemirror/state'
 import useEventListener from '../../../shared/hooks/use-event-listener'
 import { createExtensions } from '../extensions'
@@ -15,6 +15,7 @@ import {
 import { useDetachCompileContext as useCompileContext } from '../../../shared/context/detach-compile-context'
 import { setCursorHighlights } from '../extensions/cursor-highlights'
 import {
+  LiveReferenceSearch,
   setLanguage,
   setMetadata,
   setSyntaxValidation,
@@ -65,6 +66,22 @@ import { useActiveEditorTheme } from '@/shared/hooks/use-active-editor-theme'
 import { isCmVisualEditorAvailable } from '../utils/visual-editor'
 import { setEditorTabs } from '../extensions/tabs-listener'
 import { setReviewTooltip } from '../extensions/review-tooltip'
+import importOverleafModules from '../../../../macros/import-overleaf-module.macro'
+import { UserSettings } from '../../../../../types/user-settings'
+
+const liveReferenceSearchFactories: ((
+  userSettings: UserSettings
+) => LiveReferenceSearch | undefined)[] = importOverleafModules(
+  'sourceEditorLiveReferenceSearch'
+).map(
+  (item: {
+    import: {
+      createLiveReferenceSearch: (
+        userSettings: UserSettings
+      ) => LiveReferenceSearch | undefined
+    }
+  }) => item.import.createLiveReferenceSearch
+)
 
 function useCodeMirrorScope(view: EditorView) {
   const { fileTreeData } = useFileTreeData()
@@ -87,6 +104,7 @@ function useCodeMirrorScope(view: EditorView) {
     lineHeight,
     autoComplete,
     autoPairDelimiters,
+    symbolPaletteMathDelimiters,
     mode,
     syntaxValidation,
     mathPreview,
@@ -112,6 +130,14 @@ function useCodeMirrorScope(view: EditorView) {
   const { showVisual: visual, trackChanges } = useEditorPropertiesContext()
 
   const { referenceKeys, searchLocalReferences } = useReferencesContext()
+
+  const searchLiveReferences = useMemo(
+    () =>
+      liveReferenceSearchFactories
+        .map(create => create(userSettings))
+        .find(Boolean),
+    [userSettings]
+  )
 
   const { setEditorSelection } = useEditorSelectionContext()
 
@@ -169,6 +195,7 @@ function useCodeMirrorScope(view: EditorView) {
   const settingsRef = useRef({
     autoComplete,
     autoPairDelimiters,
+    symbolPaletteMathDelimiters,
     mode,
     syntaxValidation,
     mathPreview,
@@ -177,6 +204,10 @@ function useCodeMirrorScope(view: EditorView) {
     referencesSearchMode,
     floatingMenu,
   })
+
+  useEffect(() => {
+    settingsRef.current.symbolPaletteMathDelimiters = symbolPaletteMathDelimiters
+  }, [symbolPaletteMathDelimiters])
 
   const currentDocRef = useRef({
     currentDocument,
@@ -249,6 +280,7 @@ function useCodeMirrorScope(view: EditorView) {
     ...metadata,
     referenceKeys,
     searchLocalReferences,
+    searchLiveReferences,
     fileTreeData,
   })
 
@@ -275,6 +307,14 @@ function useCodeMirrorScope(view: EditorView) {
       view.dispatch(setMetadata(metadataRef.current))
     })
   }, [view, searchLocalReferences])
+
+  // listen to reference manager search updates
+  useEffect(() => {
+    metadataRef.current.searchLiveReferences = searchLiveReferences
+    window.setTimeout(() => {
+      view.dispatch(setMetadata(metadataRef.current))
+    })
+  }, [view, searchLiveReferences])
 
   // listen to project root folder updates
   useEffect(() => {

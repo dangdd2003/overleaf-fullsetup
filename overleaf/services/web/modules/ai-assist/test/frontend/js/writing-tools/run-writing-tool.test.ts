@@ -94,9 +94,7 @@ describe('writing tools: model settings', function () {
   it('caps a chosen OpenAI effort at low and keeps Auto', function () {
     const openai: ProviderSettings = { ...SETTINGS, type: 'openai' }
     expect(writingToolsSettings(openai, 'high').reasoningEffort).to.equal('low')
-    expect(writingToolsSettings(openai, 'minimal').reasoningEffort).to.equal(
-      'minimal'
-    )
+    expect(writingToolsSettings(openai, 'none').reasoningEffort).to.equal('none')
     expect(writingToolsSettings(openai, undefined)).to.deep.equal(openai)
     expect(writingToolsSettings(openai, 'high').thinking).to.equal(undefined)
   })

@@ -22,7 +22,7 @@ import '../../../../stylesheets/ai-assist.scss'
  */
 export default function LastFixBanner() {
   const enabled =
-    Boolean(getMeta('ol-aiAssistEnabled')) && getMeta('ol-showAiFeatures') !== false
+    Boolean(getMeta('ol-aiAssistEnabled')) && getMeta('ol-showAiFeatures') === true
 
   const projectContext = useContext(ProjectContext)
   const projectId = projectContext?.projectId || 'default'

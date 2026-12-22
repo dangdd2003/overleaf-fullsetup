@@ -144,6 +144,9 @@ function PdfPreviewError({
         )
       )
 
+    case 'resource-limit':
+      return includeErrors && <ResourceLimitLogEntry />
+
     case 'rate-limited':
       return (
         includeErrors && (
@@ -276,6 +279,23 @@ function ErrorLogEntry({
       entryAriaLabel={t('compile_error_entry_description')}
       level="error"
     />
+  )
+}
+
+function ResourceLimitLogEntry() {
+  const { t } = useTranslation()
+  const { isProjectOwner } = useCompileContext()
+
+  return (
+    <ErrorLogEntry autoExpand title={t('compile_stopped_resource_limit')}>
+      <p>
+        {t(
+          isProjectOwner
+            ? 'your_project_exceeded_memory_limit'
+            : 'this_project_exceeded_memory_limit'
+        )}
+      </p>
+    </ErrorLogEntry>
   )
 }
 

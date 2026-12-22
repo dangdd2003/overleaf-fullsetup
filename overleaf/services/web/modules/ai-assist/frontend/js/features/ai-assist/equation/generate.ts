@@ -1,7 +1,9 @@
 import {
   AgentMessage,
+  ModelRole,
   ProviderRetry,
   ProviderSettings,
+  RequestMeta,
 } from '../providers/types'
 import { runWritingTool, StreamingClient } from '../writing-tools/run-writing-tool'
 import { missingPackages, packageWarning } from '../texgpt/checks'
@@ -221,6 +223,8 @@ export async function generateEquation({
   client,
   checkMath,
   onRetry,
+  modelOverride,
+  onMeta,
 }: {
   messages: AgentMessage[]
   facts: EquationFacts
@@ -231,11 +235,14 @@ export async function generateEquation({
   checkMath?: MathChecker
   /** Each scheduled retry of the model call, and null once output flows again. */
   onRetry?: (retry: ProviderRetry | null) => void
+  modelOverride?: ModelRole
+  onMeta?: (meta: RequestMeta) => void
 }): Promise<EquationOutcome> {
   const call = (conversation: AgentMessage[], onText: (text: string) => void) =>
     runWritingTool({
       settings,
       system: EQUATION_SYSTEM,
+      editorFeature: 'equation',
       messages: conversation,
       maxTokens: EQUATION_MAX_TOKENS,
       signal,
@@ -243,6 +250,8 @@ export async function generateEquation({
       onRetry,
       client,
       retryPolicy: 'interactive',
+      modelOverride,
+      onMeta,
     })
 
   const raw = await call(messages, text =>

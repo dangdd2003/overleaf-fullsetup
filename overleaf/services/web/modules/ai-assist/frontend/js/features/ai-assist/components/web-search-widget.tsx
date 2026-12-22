@@ -1,98 +1,17 @@
 import { useCallback, useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { Globe } from "@phosphor-icons/react";
 import OLButton from "@/shared/components/ol/ol-button";
 import LinkingStatus from "@/features/settings/components/linking/status";
 import WebSearchForm from "./web-search-form";
-import {
-  MultiWebSearchSettings,
-  WebSearchPrimaryProvider,
-} from "../providers/types";
+import type { MultiWebSearchSettings } from "../providers/types";
+import { webSearchStatusSummary } from "./web-search-status-summary";
 import {
   clearWebSearchSettings,
   isServerWebSearchAvailable,
   readWebSearchSettings,
   writeWebSearchSettings,
 } from "../provider-store";
-
-function plural(count: number, noun: string, nouns = `${noun}s`) {
-  return `${count} ${count === 1 ? noun : nouns}`;
-}
-
-type ProviderList = "apiKeys" | "baseUrls" | "serverUrls";
-type ProviderConfig = { enabled?: boolean } & Partial<
-  Record<ProviderList, string[]>
->;
-
-/** Every provider, in the order its summary line appears. */
-const PROVIDER_SPECS: readonly {
-  key: WebSearchPrimaryProvider;
-  name: string;
-  unit: string;
-  list: ProviderList;
-}[] = [
-  { key: "searxng", name: "SearXNG", unit: "instance", list: "baseUrls" },
-  { key: "ollama", name: "Ollama", unit: "API key", list: "apiKeys" },
-  {
-    key: "websearchapi",
-    name: "WebSearchAPI.ai",
-    unit: "API key",
-    list: "apiKeys",
-  },
-  { key: "tavily", name: "Tavily", unit: "API key", list: "apiKeys" },
-  { key: "firecrawl", name: "Firecrawl", unit: "API key", list: "apiKeys" },
-  {
-    key: "firecrawlSelfHosted",
-    name: "Firecrawl self-hosted",
-    unit: "instance",
-    list: "baseUrls",
-  },
-  { key: "jina", name: "Jina AI", unit: "API key", list: "apiKeys" },
-  { key: "langsearch", name: "LangSearch", unit: "API key", list: "apiKeys" },
-  { key: "exa", name: "Exa", unit: "API key", list: "apiKeys" },
-  { key: "tinyfish", name: "TinyFish", unit: "API key", list: "apiKeys" },
-  { key: "parallel", name: "Parallel", unit: "API key", list: "apiKeys" },
-  { key: "mcp", name: "MCP WebSearch", unit: "endpoint", list: "serverUrls" },
-];
-
-/**
- * What web search is using: a lead-in line, one bullet per enabled provider,
- * and plain lines for how searches are spread and cached. `configured` is
- * whether at least one provider is set up to answer.
- */
-function statusSummary(settings: MultiWebSearchSettings) {
-  if (settings.sourceMode === "server") {
-    return {
-      lead: "Using this server's pre-configured web search.",
-      providers: [],
-      notes: [],
-      configured: true,
-    };
-  }
-
-  const providers = PROVIDER_SPECS.flatMap((spec) => {
-    const config = settings.providers?.[spec.key] as
-      | ProviderConfig
-      | undefined;
-    const count = config?.enabled ? (config[spec.list]?.length ?? 0) : 0;
-    return count ? [`${spec.name} (${plural(count, spec.unit)})`] : [];
-  });
-  const primary =
-    PROVIDER_SPECS.find(
-      (spec) => spec.key === (settings.primaryProvider ?? "searxng"),
-    )?.name ?? "SearXNG";
-  const rotation =
-    settings.rotationStrategy === "provider-priority"
-      ? `Searches go to ${primary} first, then the others.`
-      : settings.rotationStrategy === "sticky"
-        ? "Searches stay on one endpoint until it is rate-limited."
-        : "Searches take turns across all endpoints.";
-  return {
-    lead: "Using your own web search:",
-    providers,
-    notes: [rotation],
-    configured: providers.length > 0,
-  };
-}
 
 function WebSearchStatus({
   lead,
@@ -129,6 +48,7 @@ function WebSearchStatus({
 }
 
 export default function WebSearchWidget() {
+  const { t } = useTranslation();
   const [settings, setSettings] = useState<MultiWebSearchSettings | null>(null);
   const [editing, setEditing] = useState(false);
   const serverAvailable = isServerWebSearchAvailable();
@@ -185,14 +105,18 @@ export default function WebSearchWidget() {
       </div>
       <div className="description-container">
         <div className="title-row">
-          <h4 id="ai-web-search">Web search</h4>
+          <h4 id="ai-web-search">
+            {t("ai_assist_web_search_title", "Web search")}
+          </h4>
         </div>
         <p className="small">
-          Enables the AI assistant to fetch the latest data, information and
-          documentation.
+          {t(
+            "ai_assist_web_search_description",
+            "Enables the AI assistant to fetch the latest data, information and documentation.",
+          )}
         </p>
         {settings && !editing && !isDisabled ? (
-          <WebSearchStatus {...statusSummary(settings)} />
+          <WebSearchStatus {...webSearchStatusSummary(settings, t)} />
         ) : null}
         {editing ? (
           <WebSearchForm
@@ -208,24 +132,41 @@ export default function WebSearchWidget() {
             <OLButton
               variant="secondary"
               onClick={() => setEditing(true)}
-              aria-label={isServer ? "Customize web search" : "Edit web search"}
+              aria-label={
+                isServer
+                  ? t(
+                      "ai_assist_web_search_customize_aria",
+                      "Customize web search",
+                    )
+                  : t("ai_assist_web_search_edit_aria", "Edit web search")
+              }
             >
-              {isServer ? "Customize" : "Edit"}
+              {isServer
+                ? t("ai_assist_web_search_customize", "Customize")
+                : t("ai_assist_web_search_edit", "Edit")}
             </OLButton>
             {isCustom ? (
               <OLButton
                 variant="secondary"
                 onClick={useServerSearch}
-                aria-label="Use server default web search"
+                aria-label={t(
+                  "ai_assist_web_search_use_server_default_aria",
+                  "Use server default web search",
+                )}
               >
-                Use server default
+                {t(
+                  "ai_assist_web_search_use_server_default",
+                  "Use server default",
+                )}
               </OLButton>
             ) : null}
             <OLButton
               variant="danger-ghost"
               onClick={serverAvailable ? disable : remove}
             >
-              {serverAvailable ? "Disable" : "Remove"}
+              {serverAvailable
+                ? t("ai_assist_web_search_disable", "Disable")
+                : t("ai_assist_web_search_remove", "Remove")}
             </OLButton>
           </div>
         ) : isDisabled ? (
@@ -235,25 +176,31 @@ export default function WebSearchWidget() {
               onClick={
                 serverAvailable ? useServerSearch : () => setEditing(true)
               }
-              aria-label="Enable web search"
+              aria-label={t(
+                "ai_assist_web_search_enable_aria",
+                "Enable web search",
+              )}
             >
-              Enable
+              {t("ai_assist_web_search_enable", "Enable")}
             </OLButton>
             <OLButton
               variant="secondary"
               onClick={() => setEditing(true)}
-              aria-label="Configure custom web search"
+              aria-label={t(
+                "ai_assist_web_search_configure_custom_aria",
+                "Configure custom web search",
+              )}
             >
-              Customize
+              {t("ai_assist_web_search_customize", "Customize")}
             </OLButton>
           </div>
         ) : (
           <OLButton
             variant="secondary"
             onClick={() => setEditing(true)}
-            aria-label="Set up web search"
+            aria-label={t("ai_assist_web_search_setup_aria", "Set up web search")}
           >
-            Set up
+            {t("ai_assist_web_search_setup", "Set up")}
           </OLButton>
         )}
       </div>

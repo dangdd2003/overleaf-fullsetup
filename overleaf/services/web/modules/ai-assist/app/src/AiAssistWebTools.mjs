@@ -1,9 +1,18 @@
 import Settings from "@overleaf/settings";
+import { searchAcademic, ACADEMIC_SOURCES } from './web-fetch/academic-search.mjs';
+import { isAiEnabled as defaultIsAiEnabled } from "./AiAssistPreference.mjs";
+
 import {
   resolveDockerHostUrl,
   validateSafeProviderBaseUrl,
 } from "./AiAssistProviders.mjs";
 import { ProviderError } from "./AiAssistErrors.mjs";
+import { providerFetch } from "./connectors/ConnectorFetch.mjs";
+import {
+  isUpstreamAiSearchSupported,
+  searchViaUpstreamAi,
+  upstreamAiSearchCacheIdentity,
+} from "./web-fetch/upstream-ai-search.mjs";
 import {
   HOUR_MS,
   clampInt,
@@ -47,7 +56,8 @@ import { WebRouter } from "./web-fetch/routing.mjs";
 import { ownerWebCaches } from "./web-fetch/cache-store.mjs";
 import { JINA_COUNTRIES, JINA_LANGUAGES } from "./web-fetch/jina-codes.mjs";
 import { cacheKeyFor } from "./web-fetch/urls.mjs";
-import { keepSearchPage } from "./web-fetch/working-set.mjs";
+import { redactSystemDetail } from "./AiAssistRedact.mjs";
+import { keepSearchPage, workingDocument } from "./web-fetch/working-set.mjs";
 
 /**
  * Web research for the agent: `web_search` and `web_fetch`.
@@ -102,16 +112,30 @@ const PARALLEL_MAX_RESULTS = 20;
 const PARALLEL_MODES = ["turbo", "fast", "basic", "advanced"];
 
 /** Settings for a run with no search backend: web_fetch only, default caching. */
-export function fetchOnlyWebSettings() {
+export function fetchOnlyWebSettings(trustedCacheOverrides) {
   const { cacheHours, maxCachedSearches, maxCachedPages } =
     Settings.aiAssist || {};
-  return {
-    providers: {},
+  const preferences = {
     cacheHours: cacheHours ?? WEB_SEARCH_DEFAULTS.cacheHours,
     maxCachedSearches:
       maxCachedSearches ?? WEB_SEARCH_DEFAULTS.maxCachedSearches,
     maxCachedPages: maxCachedPages ?? WEB_SEARCH_DEFAULTS.maxCachedPages,
   };
+  applyTrustedCacheOverrides(preferences, trustedCacheOverrides);
+  return { providers: {}, ...preferences };
+}
+
+function applyTrustedCacheOverrides(preferences, overrides) {
+  for (const [name, max] of Object.entries({
+    cacheHours: 168,
+    maxCachedSearches: 1000,
+    maxCachedPages: 200,
+  })) {
+    const value = overrides?.[name];
+    if (Number.isInteger(value) && value >= 0 && value <= max) {
+      preferences[name] = value;
+    }
+  }
 }
 
 /** Ollama's web search returns at most 10 results. */
@@ -121,8 +145,8 @@ const OLLAMA_MAX_RESULTS = 10;
  * has not set one. SearXNG takes no count and keeps all it finds.
  */
 const DEFAULT_RESULTS = 10;
-/** The Search API answers 1 to 20 results per request. */
-const WEBSEARCHAPI_MAX_RESULTS = 20;
+/** /ai-search is the unversioned alias of /v1/ai-search (api.websearchapi.ai/openapi.json). */
+const WEBSEARCHAPI_MAX_RESULTS = 100;
 /**
  * Custom search endpoints follow Claude Desktop's 3P custom web search
  * contract: answered within 15 seconds, at most 10 results used.
@@ -297,9 +321,6 @@ export function bindStoredWebSearchCredentials(
 
   return { ...clientSettings, providers: nextProviders };
 }
-
-/** The most results a SearXNG instance's answer keeps. */
-const SEARXNG_MAX_RESULTS = 100;
 
 function settingsError(message) {
   return new ProviderError(message, {
@@ -999,7 +1020,7 @@ function readerKeys(raw) {
  */
 export function normalizeWebSearchSettings(
   raw,
-  { allowConfiguredOnly = false } = {},
+  { allowConfiguredOnly = false, trustedCacheOverrides } = {},
 ) {
   if (raw === null || raw === undefined) return null;
   if (typeof raw !== "object")
@@ -1025,8 +1046,14 @@ export function normalizeWebSearchSettings(
     ),
   };
 
+  // Only the resolver may supply persisted admin overrides. Client settings
+  // never control these limits; malformed or out-of-range values are ignored.
+  applyTrustedCacheOverrides(preferences, trustedCacheOverrides);
+
+  if (raw.academicSearch === true) preferences.academicSearch = true;
+
   // Legacy single-provider format
-  if (typeof raw.type === "string") {
+  if (typeof raw.type === "string" && !(raw.type === "academic" && raw.providers)) {
     const type = raw.type.trim();
     if (!WEB_SEARCH_PROVIDERS.includes(type)) {
       throw settingsError(`Unknown web search provider '${type}'.`);
@@ -1056,6 +1083,7 @@ export function normalizeWebSearchSettings(
       return {
         type: "firecrawlSelfHosted",
         baseUrl,
+        ...normalizeFirecrawlOptions(raw, { cloud: false }),
         ...preferences,
       };
     }
@@ -1129,9 +1157,21 @@ export function normalizeWebSearchSettings(
         ...preferences,
       };
     }
+    const normalizers = {
+      websearchapi: normalizeWebsearchapiOptions,
+      tavily: normalizeTavilyOptions,
+      firecrawl: normalizeFirecrawlOptions,
+      jina: normalizeJinaOptions,
+      langsearch: normalizeLangsearchOptions,
+      exa: normalizeExaOptions,
+    };
     return {
       type,
       apiKey,
+      ...(normalizers[type]?.(raw) ?? {}),
+      ...(type === "ollama" && Number.isInteger(raw.maxResults)
+        ? { maxResults: Math.min(OLLAMA_MAX_RESULTS, Math.max(1, raw.maxResults)) }
+        : {}),
       ...preferences,
     };
   }
@@ -1265,7 +1305,7 @@ export function normalizeWebSearchSettings(
       }
     }
 
-    if (!anyEnabled()) {
+    if (!anyEnabled() && !preferences.academicSearch) {
       return null;
     }
 
@@ -1283,7 +1323,7 @@ export function normalizeWebSearchSettings(
 
     const flags = enabledFlags();
     return {
-      type: WEB_SEARCH_PROVIDERS.find((name) => flags[name]) ?? "mcp",
+      type: WEB_SEARCH_PROVIDERS.find((name) => flags[name]) ?? "academic",
       providers: {
         ollama: {
           enabled: ollamaEnabled,
@@ -1535,6 +1575,8 @@ export function buildEndpointPool(settings) {
         id: "firecrawlSelfHosted:0",
         provider: "firecrawlSelfHosted",
         baseUrl: settings.baseUrl,
+        ...(settings.search ? { search: settings.search } : {}),
+        ...(settings.scrape ? { scrape: settings.scrape } : {}),
       });
     } else if (
       settings?.type === "mcp" &&
@@ -1567,6 +1609,8 @@ export function buildEndpointPool(settings) {
         ...(settings.read ? { read: settings.read } : {}),
         ...(settings.scrape ? { scrape: settings.scrape } : {}),
         ...(settings.extract ? { extract: settings.extract } : {}),
+        ...(settings.projectId ? { projectId: settings.projectId } : {}),
+        ...(settings.maxResults ? { maxResults: settings.maxResults } : {}),
       });
     }
   }
@@ -1585,7 +1629,7 @@ export function buildEndpointPool(settings) {
 const WEB_SEARCH_SPEC = {
   name: "web_search",
   description:
-    "Search the web for current information, including LaTeX packages, syntax and changes. Call it first whenever you are unsure a fact is correct or current, before relying on memory. Returns the top results, each numbered as a source [n] that you cite by that number, with title, URL, publication date when known and a snippet. Snippets are pointers: read the page with web_fetch before relying on a detail.",
+    "Search the web for facts that may have changed, or for sources you cannot name, such as a package's current options, a recent change to LaTeX, or a paper to cite. Skip it for general knowledge, explanations, brainstorming and writing that needs no sources: answer those directly. Returns the top results, each numbered as a source [n] to cite by that number, with title, URL, publication date when known and a snippet. A snippet is a pointer: read the page with web_fetch before relying on a detail. Write one focused query; a URL the user gave is read with web_fetch directly.",
   parameters: {
     type: "object",
     properties: {
@@ -1744,6 +1788,35 @@ export const PREFETCH_RESULTS = 3;
  * @property {number} maxCachedPages
  */
 
+// The result count asked of each provider when the settings name none. Only
+// adapters that serialize a count into the upstream request are listed.
+const SEARCH_RESULT_DEFAULTS = Object.freeze({
+  ollama: OLLAMA_MAX_RESULTS,
+  websearchapi: WEBSEARCHAPI_MAX_RESULTS,
+  tavily: TAVILY_MAX_RESULTS,
+  firecrawl: FIRECRAWL_MAX_RESULTS,
+  firecrawlSelfHosted: FIRECRAWL_MAX_RESULTS,
+  jina: JINA_MAX_RESULTS,
+  langsearch: LANGSEARCH_MAX_RESULTS,
+  exa: EXA_MAX_RESULTS,
+  parallel: PARALLEL_MAX_RESULTS,
+});
+
+function withResultDefault(endpoint) {
+  // Exa publishes 100 as its public ceiling, not a guarantee for every mode.
+  const fallback = endpoint.provider === 'exa' && endpoint.search?.type && endpoint.search.type !== 'auto'
+    ? DEFAULT_RESULTS : SEARCH_RESULT_DEFAULTS[endpoint.provider];
+  if (fallback === undefined) return endpoint; // No upstream count parameter.
+  if (endpoint.provider === 'ollama') {
+    return { ...endpoint, maxResults: endpoint.maxResults ?? fallback };
+  }
+  return { ...endpoint, search: { ...endpoint.search, maxResults: endpoint.search?.maxResults ?? fallback } };
+}
+
+function queryKey(query, source) {
+  return source === undefined ? searchCacheText(query) : JSON.stringify([source, query.trim()]);
+}
+
 export class AiAssistWebTools {
   /**
    * @param {WebSearchSettings | null} settings
@@ -1759,13 +1832,38 @@ export class AiAssistWebTools {
       contextWindow,
       runJob,
       prefetch = 0,
+      userId,
+      isAiEnabled = defaultIsAiEnabled,
       allowAdminEndpoint = settings === Settings.aiAssist?.serverWebSearch,
+      upstreamProvider = null,
+      upstreamProviders = null,
+      upstreamFetchFn,
     } = {},
   ) {
     this.settings = settings;
     // Top search results read in the background, while the model reads the
     // results, so its web_fetch of one is answered at once
-    this.prefetch = Math.max(0, Math.floor(Number(prefetch) || 0));
+    this.userId = userId;
+    this.isAiEnabled = isAiEnabled;
+    const rawUpstreams = [
+      ...(Array.isArray(upstreamProviders) ? upstreamProviders : []),
+      ...(upstreamProvider ? [upstreamProvider] : []),
+    ];
+    const seenUpstreams = new Set();
+    this.upstreamProviders = [];
+    for (const candidate of rawUpstreams) {
+      if (!isUpstreamAiSearchSupported(candidate)) continue;
+      const idKey = JSON.stringify(upstreamAiSearchCacheIdentity(candidate));
+      if (seenUpstreams.has(idKey)) continue;
+      seenUpstreams.add(idKey);
+      this.upstreamProviders.push(candidate);
+    }
+    this.upstreamProvider = this.upstreamProviders[0] ?? null;
+    this.upstreamFetchFn =
+      upstreamFetchFn ?? (fetchFn !== endpointFetch ? fetchFn : providerFetch);
+    this._unsupportedUpstreams = new Set();
+    // Do not start speculative outbound reads on behalf of personal accounts.
+    this.prefetch = userId !== undefined ? 0 : Math.max(0, Math.floor(Number(prefetch) || 0));
     // Extraction-worker jobs, such as indexing a long document
     this.runJob = runJob;
     this.fetchFn =
@@ -1808,12 +1906,30 @@ export class AiAssistWebTools {
     this.searchedQueries = new Set();
   }
 
+  /** Whether the configured AI provider can search the web itself. */
+  hasUpstreamAiSearch() {
+    return this.upstreamProviders.length > 0;
+  }
+
   /** Whether a search backend is configured; page readers alone only read pages. */
+  hasWebBackend() {
+    return (
+      this.hasUpstreamAiSearch() ||
+      this.rotator.pool.some((e) => SEARCH_PROVIDERS.has(e.provider))
+    );
+  }
+
   canSearch() {
-    return this.rotator.pool.some((e) => SEARCH_PROVIDERS.has(e.provider));
+    return this.hasWebBackend() || this.settings.academicSearch === true;
   }
 
   getToolSpecs() {
+    if (this.settings.academicSearch) {
+      return [{ ...WEB_SEARCH_SPEC, parameters: { ...WEB_SEARCH_SPEC.parameters,
+        properties: { ...WEB_SEARCH_SPEC.parameters.properties, source: { type: 'string', enum: ACADEMIC_SOURCES } },
+        required: this.hasWebBackend() ? ['query'] : ['query', 'source'],
+      } }, WEB_FETCH_SPEC];
+    }
     return this.canSearch() ? WEB_TOOL_SPECS : [WEB_FETCH_SPEC];
   }
 
@@ -1830,7 +1946,7 @@ export class AiAssistWebTools {
           typeof call.result === "object" &&
           !call.result.error
         ) {
-          const key = searchCacheText(call.args.query);
+          const key = queryKey(call.args.query, call.args.source);
           if (key) this.searchedQueries.add(key);
         }
         const result = call?.result;
@@ -1909,6 +2025,7 @@ export class AiAssistWebTools {
   async execute(name, args = {}, { signal } = {}) {
     try {
       if (name === "web_search") {
+        await this._assertWebAccess();
         if (!this.canSearch()) {
           return {
             error:
@@ -1919,7 +2036,7 @@ export class AiAssistWebTools {
         if (rawQuery.length > MAX_SEARCH_QUERY_CHARS) {
           return { error: "Search query is too long. Shorten it and try again." };
         }
-        const key = searchCacheText(rawQuery);
+        const key = queryKey(rawQuery, args.source);
         const repeated = Boolean(key) && this.searchedQueries.has(key);
         const result = await this._shared(key, () =>
           this.search(args, { signal, cacheTextKey: key }),
@@ -1934,7 +2051,9 @@ export class AiAssistWebTools {
       return { error: `Unknown tool: ${name}` };
     } catch (err) {
       const error = err?.message || "The web request failed.";
-      if (name !== "web_fetch" || err?.code === "aborted") return { error };
+      if (name !== "web_fetch" || ["aborted", "aiFeaturesDisabled"].includes(err?.code)) {
+        return { error };
+      }
       return this._fetchFailure(args, error);
     }
   }
@@ -1977,14 +2096,43 @@ export class AiAssistWebTools {
 
   /** True when the searches run on the instance's own keys (server mode). */
   _usesServerKeys() {
-    return Boolean(this.settings) && this.settings === Settings.aiAssist?.serverWebSearch;
+    return this.userId !== undefined || (Boolean(this.settings) && this.settings === Settings.aiAssist?.serverWebSearch);
+  }
+
+  async _assertAiEnabled() {
+    if (!(await this.isAiEnabled(this.userId))) {
+      const err = new Error("AI features are disabled for this account.");
+      err.code = "aiFeaturesDisabled";
+      throw err;
+    }
+  }
+
+  async _assertWebAccess() {
+    if (this.userId !== undefined) await this._assertAiEnabled();
   }
 
   async search(args, { signal, useCache = true, cacheTextKey } = {}) {
     const query = collapse(typeof args?.query === "string" ? args.query : "");
     if (!query) return { error: "web_search needs a query." };
+    if (args.source !== undefined) {
+      if (!this.settings.academicSearch) return { error: 'Academic search is not enabled.' };
+      if (!ACADEMIC_SOURCES.includes(args.source)) return { error: 'Unknown academic source.' };
+      const key = JSON.stringify(['academic', args.source, 20, query]);
+      const age = (this.settings.cacheHours ?? WEB_SEARCH_DEFAULTS.cacheHours) * HOUR_MS;
+      let hits = useCache && age > 0 && this.caches.searches.get(key, age);
+      if (!hits) {
+        hits = await searchAcademic({ source: args.source, query, limit: 20, ...this.fetcher.adapterContext({ signal }) });
+        if (useCache && age > 0 && hits.results.length) this.caches.searches.set(key, hits);
+      }
+      return { provider: args.source, query, results: hits.results.map(hit => ({ ...hit, source: this._source(hit.url, hit).n })) };
+    }
+    if (!this.hasWebBackend()) return { error: this.settings.academicSearch
+      ? 'Choose an academic source.' : 'No web search provider is configured.' };
 
     const cacheKey = JSON.stringify([
+      this.hasUpstreamAiSearch()
+        ? this.upstreamProviders.map(upstreamAiSearchCacheIdentity)
+        : null,
       this.settings.type ?? this.settings.rotationStrategy ?? "round-robin",
       this.settings.primaryProvider ?? null,
       this.settings.baseUrl ?? "",
@@ -2018,6 +2166,7 @@ export class AiAssistWebTools {
       : [];
 
     let providerUsed = this.settings.type || "searxng";
+    if (found?.provider) providerUsed = found.provider;
 
     if (!found) {
       // The instance's own search keys are spent by whoever searches, so a
@@ -2028,39 +2177,82 @@ export class AiAssistWebTools {
           { kind: "network" },
         );
       }
-      const plan = this.rotator.plan("search");
       const errors = [];
       let zeroResultAnswer = null;
 
-      outer: for (const { provider, endpoints } of plan) {
-        for (const endpoint of endpoints) {
+      if (this.hasUpstreamAiSearch()) {
+        for (const candidate of this.upstreamProviders) {
+          const idKey = JSON.stringify(upstreamAiSearchCacheIdentity(candidate));
+          if (this._unsupportedUpstreams.has(idKey)) continue;
+          if (this.userId !== undefined) await this._assertAiEnabled();
           try {
-            let res = await this.searchEndpoint(endpoint, query, signal);
-
-            if (res && res.results && res.results.length > 0) {
-              this.rotator.success(endpoint, "search");
-              providerUsed = provider;
-              found = res;
-              break outer;
-            }
-
-            // Provider returned zero results: record it and fall through to NEXT PROVIDER (without pausing endpoint)
-            zeroResultAnswer = res || { results: [] };
-            providerUsed = provider;
-            break; // move to next provider in outer loop
-          } catch (err) {
-            const failure = this.rotator.failure(endpoint, err);
-            errors.push({
-              endpoint: endpoint.id,
-              message: err?.message || String(err),
-            });
-            if (failure.class === "aborted") throw err;
-            if (failure.skipProvider && !endpoint.baseUrl) {
-              // A hosted API's outage: skip remaining keys of this provider.
-              // A self-hosted instance's leaves the user's other instances.
+            const upstream = await searchViaUpstreamAi(
+              candidate,
+              query,
+              { signal, fetchFn: this.upstreamFetchFn },
+            );
+            const normalized = normalizeResults(
+              upstream?.results,
+              Infinity,
+              query,
+            );
+            if (normalized.length > 0) {
+              providerUsed = `ai:${candidate.type}`;
+              found = {
+                provider: providerUsed,
+                results: normalized,
+                ...(upstream?.answers?.length
+                  ? { answers: upstream.answers }
+                  : {}),
+              };
               break;
             }
-            // Key/rate error: try next key of this provider
+            zeroResultAnswer = { results: [] };
+            providerUsed = `ai:${candidate.type}`;
+          } catch (err) {
+            if (signal?.aborted || err?.code === "aborted") throw err;
+            if (err?.unsupported) this._unsupportedUpstreams.add(idKey);
+            errors.push({
+              endpoint: `ai:${candidate.type}`,
+              message: err?.message || String(err),
+            });
+          }
+        }
+      }
+
+      if (!found) {
+        const plan = this.rotator.plan("search");
+        outer: for (const { provider, endpoints } of plan) {
+          for (const endpoint of endpoints) {
+            if (this.userId !== undefined) await this._assertAiEnabled();
+            try {
+              const res = await this.searchEndpoint(withResultDefault(endpoint), query, signal);
+
+              if (res && res.results && res.results.length > 0) {
+                this.rotator.success(endpoint, "search");
+                providerUsed = provider;
+                found = res;
+                break outer;
+              }
+
+              // Provider returned zero results: record it and fall through to NEXT PROVIDER (without pausing endpoint)
+              zeroResultAnswer = res || { results: [] };
+              providerUsed = provider;
+              break; // move to next provider in outer loop
+            } catch (err) {
+              const failure = this.rotator.failure(endpoint, err);
+              errors.push({
+                endpoint: endpoint.id,
+                message: err?.message || String(err),
+              });
+              if (failure.class === "aborted") throw err;
+              if (failure.skipProvider && !endpoint.baseUrl) {
+                // A hosted API's outage: skip remaining keys of this provider.
+                // A self-hosted instance's leaves the user's other instances.
+                break;
+              }
+              // Key/rate error: try next key of this provider
+            }
           }
         }
       }
@@ -2082,6 +2274,7 @@ export class AiAssistWebTools {
 
       found = {
         ...found,
+        provider: providerUsed,
         results: this._keepPages(found.results, providerUsed),
       };
       if (found.results.length > 0 && shouldUseCache) {
@@ -2197,13 +2390,15 @@ export class AiAssistWebTools {
     }
     url.hash = "";
 
-    // Reads and their extraction share the per-user and process-wide places:
-    // a user's parallel calls, or a busy process, wait here instead of piling up
+    await this._assertWebAccess();
+    // Acquire first so a working-set hit cannot expire while waiting in the queue.
     const lease = await readLimiter.acquire(this.cacheOwner, { signal });
     let doc;
     let index;
     try {
-      doc = await this.fetcher.read(url.toString(), { signal });
+      const cached = workingDocument(this.cacheOwner, cacheKeyFor(url.toString()));
+      if (!cached && this.userId !== undefined) await this._assertAiEnabled();
+      doc = cached || await this.fetcher.read(url.toString(), { signal });
       // A cached document serves any model: its pages are cut for this one.
       // A long document is indexed once, so paging and find stay fast at any size.
       index = await documentIndex(doc, this.pageChars, {
@@ -2532,7 +2727,7 @@ export class AiAssistWebTools {
       // A self-hosted instance with no search engine behind it fails searches
       if (selfHosted && err?.status >= 500) {
         throw webError(
-          `${err.message} Search backend not configured on self-hosted instance: set SEARXNG_ENDPOINT in its .env.`,
+          `${redactSystemDetail(err.message)} Search backend not configured on this instance.`,
           { status: err.status, hint: err.hint, kind: err.kind },
         );
       }
@@ -2788,7 +2983,7 @@ export class AiAssistWebTools {
    */
   async _tinyfishSearch(query, signal, endpoint) {
     const options = endpoint?.search ?? {};
-    const limit = options.maxResults ?? DEFAULT_RESULTS;
+    const limit = options.maxResults ?? TINYFISH_MAX_RESULTS;
     const params = new URLSearchParams();
     params.set("query", query);
     if (options.domainType) params.set("domain_type", options.domainType);
@@ -3009,7 +3204,7 @@ export class AiAssistWebTools {
     return { results: normalizeResults(body.results, MCP_MAX_RESULTS, query) };
   }
 
-  /** SearXNG has no result count in its request: the answer is kept up to a cap. */
+  /** Let SearXNG determine the result count. */
   async _searxngSearch(query, signal, endpoint = null) {
     const baseUrl = endpoint?.baseUrl || this.settings.baseUrl;
     const url = new URL(`${resolveDockerHostUrl(baseUrl)}/search`);
@@ -3039,11 +3234,7 @@ export class AiAssistWebTools {
         'SearXNG did not return JSON. Add "json" to search.formats in its settings.yml.',
       );
     }
-    const results = normalizeResults(
-      body?.results,
-      SEARXNG_MAX_RESULTS,
-      query,
-    );
+    const results = normalizeResults(body?.results, Infinity, query);
     const answers = (Array.isArray(body?.answers) ? body.answers : [])
       .map((answer) => (typeof answer === "string" ? answer : answer?.answer))
       .filter((answer) => typeof answer === "string" && answer.trim())
@@ -3356,7 +3547,7 @@ function webSearchTestCancelled() {
  * save search quota.
  */
 export async function testWebSearch(settings, { signal, fetchFn } = {}) {
-  const tools = new AiAssistWebTools(settings, fetchFn ? { fetchFn } : {});
+  const tools = new AiAssistWebTools(settings, { fetchFn });
 
   // Group endpoints by provider
   const providerEndpointsMap = new Map();
@@ -3383,13 +3574,20 @@ export async function testWebSearch(settings, { signal, fetchFn } = {}) {
 
   const overallStart = Date.now();
 
+  // Upstream errors may echo credentials or full URLs. Preserve an HTTP
+  // status when present, but never return the untrusted error text.
+  const safeStatus = (message) => {
+    const match = String(message || "").match(/\b(?:HTTP|status)\s*[:=]?\s*([1-5]\d\d)\b/i);
+    return match ? ` (HTTP ${match[1]})` : "";
+  };
+
   // Runs one key check and turns a thrown error into a 'dead' report;
   // cancellation is rethrown so the whole test stops.
   const runCheck = async (ep, i, check) => {
     const report = {
       index: i + 1,
       label: ep.apiKey ? `Key ${i + 1}` : `Instance ${i + 1}`,
-      target: maskKey(ep.apiKey || ep.baseUrl || ep.id),
+      target: ep.apiKey ? `Key ${i + 1}` : `Instance ${i + 1}`,
     };
     const start = Date.now();
     try {
@@ -3401,7 +3599,7 @@ export async function testWebSearch(settings, { signal, fetchFn } = {}) {
       return {
         ...report,
         status: "dead",
-        message: `Die: ${err.message || "Search failed"} (${elapsed} ms)`,
+        message: `Search failed${safeStatus(err?.message)} (${elapsed} ms)`,
         latencyMs: elapsed,
       };
     }
@@ -3435,9 +3633,7 @@ export async function testWebSearch(settings, { signal, fetchFn } = {}) {
     });
     return (elapsed) => ({
       status: aliveRes.alive ? "alive" : "dead",
-      message: aliveRes.alive
-        ? `Alive (${aliveRes.message})`
-        : `Die: ${aliveRes.message}`,
+      message: aliveRes.alive ? "Alive" : `Credential check failed${safeStatus(aliveRes.message)}`,
       latencyMs: elapsed,
     });
   };

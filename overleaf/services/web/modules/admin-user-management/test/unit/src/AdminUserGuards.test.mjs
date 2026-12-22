@@ -2,6 +2,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import {
   ensureCanModifyAdmin,
   ensureCanDeleteUser,
+  isObjectIdString,
+  countActiveAdmins,
   BadRequestError,
   ForbiddenError,
 } from '../../../app/src/AdminUserGuards.mjs'
@@ -130,6 +132,32 @@ describe('AdminUserGuards', () => {
         ensureCanDeleteUser('admin-1', regularUser)
       ).resolves.not.toThrow()
       expect(db.users.countDocuments).not.toHaveBeenCalled()
+    })
+  })
+})
+
+describe('isObjectIdString', () => {
+  it('accepts exactly 24 hex characters', () => {
+    expect(isObjectIdString('507f1f77bcf86cd799439011')).toBe(true)
+    expect(isObjectIdString('507F1F77BCF86CD799439011')).toBe(true)
+  })
+
+  it('rejects 12-character strings, non-hex and non-strings', () => {
+    expect(isObjectIdString('abcdefabcdef')).toBe(false)
+    expect(isObjectIdString('507f1f77bcf86cd79943901x')).toBe(false)
+    expect(isObjectIdString('507f1f77bcf86cd7994390111')).toBe(false)
+    expect(isObjectIdString(undefined)).toBe(false)
+    expect(isObjectIdString(['507f1f77bcf86cd799439011'])).toBe(false)
+  })
+})
+
+describe('countActiveAdmins', () => {
+  it('counts unsuspended admins', async () => {
+    db.users.countDocuments = vi.fn().mockResolvedValue(3)
+    expect(await countActiveAdmins()).toBe(3)
+    expect(db.users.countDocuments).toHaveBeenCalledWith({
+      isAdmin: true,
+      suspended: { $ne: true },
     })
   })
 })

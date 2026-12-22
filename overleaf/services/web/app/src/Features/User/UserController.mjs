@@ -396,6 +396,8 @@ const updateUserSettingsSchema = z.object({
     fontSize: z.number().optional(),
     autoComplete: z.boolean().optional(),
     autoPairDelimiters: z.boolean().optional(),
+    symbolPaletteAutoImport: z.boolean().optional(),
+    symbolPaletteMathDelimiters: z.enum(['auto', 'dollar', 'paren', 'none']).optional(),
     spellCheckLanguage: z.string().optional(),
     pdfViewer: z.string().optional(),
     syntaxValidation: z.boolean().optional(),
@@ -412,6 +414,7 @@ const updateUserSettingsSchema = z.object({
     referencesSearchMode: z.string().optional(),
     darkModePdf: z.coerce.boolean().optional(),
     floatingMenu: z.coerce.boolean().optional(),
+    aiFeatures: z.strictObject({ enabled: z.boolean() }).optional(),
     zotero: refProviderSettingsSchema,
     mendeley: refProviderSettingsSchema,
     papers: refProviderSettingsSchema,
@@ -438,6 +441,15 @@ const updateUserSettingsFallbackSchema = z.object({
 })
 
 async function updateUserSettings(req, res, next) {
+  // Enforce this preference even when request validation runs in log-only mode.
+  if (
+    Object.hasOwn(req.body ?? {}, 'aiFeatures') &&
+    (typeof req.body.aiFeatures !== 'object' ||
+      req.body.aiFeatures === null ||
+      typeof req.body.aiFeatures.enabled !== 'boolean')
+  ) {
+    return res.sendStatus(400)
+  }
   const { body } = parseReq(req, updateUserSettingsSchema, {
     fallbackSchema: updateUserSettingsFallbackSchema,
   })
@@ -484,6 +496,12 @@ async function updateUserSettings(req, res, next) {
   }
   if (body.autoPairDelimiters != null) {
     user.ace.autoPairDelimiters = body.autoPairDelimiters
+  }
+  if (body.symbolPaletteAutoImport != null) {
+    user.ace.symbolPaletteAutoImport = body.symbolPaletteAutoImport
+  }
+  if (body.symbolPaletteMathDelimiters != null) {
+    user.ace.symbolPaletteMathDelimiters = body.symbolPaletteMathDelimiters
   }
   if (body.spellCheckLanguage != null) {
     user.ace.spellCheckLanguage = body.spellCheckLanguage

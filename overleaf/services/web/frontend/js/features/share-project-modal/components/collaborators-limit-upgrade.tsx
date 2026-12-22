@@ -5,10 +5,19 @@ import { useUserContext } from '@/shared/context/user-context'
 import StartFreeTrialButton from '@/shared/components/start-free-trial-button'
 import OLButton from '@/shared/components/ol/ol-button'
 import addMoreEditorsImage from '../images/add-more-editors.svg'
+import { useProjectContext } from '@/shared/context/project-context'
+import CollaboratorsLimitAdminNotice from './collaborators-limit-admin-notice'
 
 export default function CollaboratorsLimitUpgrade() {
   const { t } = useTranslation()
   const user = useUserContext()
+  const { features } = useProjectContext()
+
+  if (features.collaboratorsSetByAdmin) {
+    return (
+      <CollaboratorsLimitAdminNotice className="invite-warning" type="info" />
+    )
+  }
 
   return (
     <div className="invite-warning">

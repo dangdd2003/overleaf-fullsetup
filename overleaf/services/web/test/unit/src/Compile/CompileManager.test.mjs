@@ -553,4 +553,21 @@ describe('CompileManager', function () {
       expect(result).to.equal(wordCount)
     })
   })
+
+  describe('template compile timeout', function () {
+    it('does not apply the template minimum when both template identifiers are absent', async function (ctx) {
+      ctx.settings.defaultFeatures = {
+        compileTimeout: 60,
+        compileGroup: 'standard',
+      }
+      delete ctx.settings.overrideCompileTimeForTemplate
+      delete ctx.project.fromV1TemplateId
+      ctx.user.features = { compileTimeout: 10, compileGroup: 'standard' }
+      const limits =
+        await ctx.CompileManager.promises.getProjectCompileLimits(
+          ctx.project._id
+        )
+      expect(limits.timeout).to.equal(10)
+    })
+  })
 })

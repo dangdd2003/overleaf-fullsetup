@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import sinon from 'sinon'
+import { createHash } from 'node:crypto'
 import Errors from '../../../../app/src/Features/Errors/Errors.js'
 import mongodb from 'mongodb-legacy'
 
@@ -866,6 +867,67 @@ describe('ProjectEntityUpdateHandler', function () {
       ctx.ProjectGetter.promises.getProject.resolves(ctx.project)
     })
 
+    describe('conditional uploads', function () {
+      const upload = (ctx, expectedHash) =>
+        ctx.ProjectEntityUpdateHandler.promises.upsertDoc(
+          projectId,
+          folderId,
+          ctx.docName,
+          ctx.docLines,
+          'upload',
+          userId,
+          expectedHash
+        )
+      const expected =
+        'doc:' + createHash('sha1').update('one\ntwo').digest('hex')
+
+      beforeEach(function (ctx) {
+        ctx.ProjectLocator.promises.findElement.resolves({
+          element: { docs: [{ _id: docId, name: ctx.docName }], fileRefs: [] },
+        })
+      })
+
+      it('refuses a new or binary target that became a doc', async function (ctx) {
+        for (const hash of ['new', 'file:' + 'a'.repeat(40)]) {
+          await expect(upload(ctx, hash)).to.be.rejectedWith(
+            Errors.UploadConflictError
+          )
+        }
+        expect(ctx.DocumentUpdaterHandler.promises.setDocument.called).to.be
+          .false
+      })
+
+      it('sends the snapshot in one conditional write without a separate read', async function (ctx) {
+        const { getDocument, setDocument } = ctx.DocumentUpdaterHandler.promises
+        setDocument.resolves({ versionConflict: true })
+        await expect(upload(ctx, expected)).to.be.rejectedWith(
+          Errors.UploadConflictError
+        )
+        expect(getDocument.called).to.be.false
+        expect(setDocument.calledOnce).to.be.true
+        expect(setDocument.firstCall.args[6]).to.equal(expected)
+      })
+    })
+
+    for (const kind of ['doc', 'file']) {
+      it(`refuses an AI create when a ${kind} already exists under the lock`, async function (ctx) {
+        const existing = { _id: kind === 'doc' ? docId : fileId, name: ctx.docName }
+        ctx.ProjectLocator.promises.findElement.resolves({
+          element: {
+            _id: folderId,
+            docs: kind === 'doc' ? [existing] : [],
+            fileRefs: kind === 'file' ? [existing] : [],
+          },
+        })
+        await expect(
+          ctx.ProjectEntityUpdateHandler.promises.upsertDoc(
+            projectId, folderId, ctx.docName, ctx.docLines, 'ai-assist-create', userId
+          )
+        ).to.be.rejectedWith('AI create target already exists')
+        expect(ctx.DocumentUpdaterHandler.promises.setDocument.called).to.equal(false)
+      })
+    }
+
     describe('upserting into an invalid folder', function () {
       beforeEach(function (ctx) {
         ctx.ProjectLocator.promises.findElement.resolves({ element: null })
@@ -1204,6 +1266,30 @@ describe('ProjectEntityUpdateHandler', function () {
         fileRef: ctx.file,
         createdBlob: true,
       })
+    })
+
+    it('does not replace a modified binary upload', async function (ctx) {
+      ctx.ProjectLocator.promises.findElement.resolves({
+        element: {
+          docs: [],
+          fileRefs: [{ name: ctx.fileName, hash: 'a'.repeat(40) }],
+        },
+      })
+      await expect(
+        ctx.ProjectEntityUpdateHandler.promises.upsertFile(
+          projectId,
+          folderId,
+          ctx.fileName,
+          ctx.fileSystemPath,
+          null,
+          userId,
+          'upload',
+          'file:' + 'b'.repeat(40)
+        )
+      ).to.be.rejectedWith(Errors.UploadConflictError)
+      expect(
+        ctx.ProjectEntityMongoUpdateHandler.promises.replaceFileWithNew.called
+      ).to.be.false
     })
 
     describe('upserting into an invalid folder', function () {
@@ -1903,6 +1989,52 @@ describe('ProjectEntityUpdateHandler', function () {
 
     it('retuns the entity_id', function () {
       expect(deleteEntityResult).to.equal(docId)
+    })
+  })
+
+  describe('conditional document deletion', function () {
+    const hash = 'doc:' + createHash('sha1').update('original').digest('hex')
+    beforeEach(function (ctx) {
+      ctx.ProjectLocator.promises.findElementByPath.resolves({
+        element: { _id: docId }, type: 'doc',
+      })
+      ctx.release = sinon.stub().resolves()
+      ctx.reserve = sinon.stub().resolves(ctx.release)
+      ctx.DocumentUpdaterHandler.promises.reserveDocDeletion = ctx.reserve
+      ctx.remove = sinon.stub().resolves(docId)
+      ctx.ProjectEntityUpdateHandler.promises.deleteEntity = { withoutLock: ctx.remove }
+      ctx.syncDelete = () => ctx.ProjectEntityUpdateHandler.promises.deleteEntityWithPath(
+        projectId, '/main.tex', userId, 'google-drive', { id: docId, hash }
+      )
+    })
+
+    it('holds the reservation through cleanup without a separate editor read', async function (ctx) {
+      expect(await ctx.syncDelete()).to.equal(docId)
+      sinon.assert.calledWithExactly(ctx.reserve, projectId, docId, hash)
+      sinon.assert.callOrder(ctx.reserve, ctx.remove, ctx.release)
+      sinon.assert.notCalled(ctx.DocumentUpdaterHandler.promises.getDocument)
+    })
+
+    it('preserves the project on a concurrent edit', async function (ctx) {
+      ctx.reserve.rejects(new Errors.UploadConflictError())
+      await expect(ctx.syncDelete()).to.be.rejectedWith(Errors.UploadConflictError)
+      sinon.assert.notCalled(ctx.remove)
+      sinon.assert.notCalled(ctx.release)
+    })
+
+    it('does not reserve a replacement at the same path', async function (ctx) {
+      ctx.ProjectLocator.promises.findElementByPath.resolves({
+        element: { _id: 'replacement' }, type: 'doc',
+      })
+      await expect(ctx.syncDelete()).to.be.rejectedWith(Errors.UploadConflictError)
+      sinon.assert.notCalled(ctx.reserve)
+      sinon.assert.notCalled(ctx.remove)
+    })
+
+    it('releases on a failed project mutation', async function (ctx) {
+      ctx.remove.rejects(new Error('failed mutation'))
+      await expect(ctx.syncDelete()).to.be.rejectedWith('failed mutation')
+      sinon.assert.calledOnce(ctx.release)
     })
   })
 

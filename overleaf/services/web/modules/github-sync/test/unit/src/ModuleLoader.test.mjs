@@ -30,6 +30,7 @@ describe('github-sync module', function () {
       promises: {
         markProjectModified: vi.fn().mockResolvedValue(undefined),
         onUserRemoved: vi.fn().mockResolvedValue(undefined),
+        unlinkAccount: vi.fn().mockResolvedValue(undefined),
         onProjectInactive: vi.fn().mockResolvedValue(undefined),
         onProjectExpired: vi.fn().mockResolvedValue(undefined),
       },
@@ -169,7 +170,7 @@ describe('github-sync module', function () {
       await hooks.deactivateProject('project-1')
       await hooks.projectExpired('project-2')
 
-      expect(syncManager.promises.onUserRemoved).toHaveBeenCalledWith('user-1')
+      expect(syncManager.promises.unlinkAccount).toHaveBeenCalledWith('user-1')
       expect(syncManager.promises.onProjectInactive).toHaveBeenCalledWith(
         'project-1'
       )

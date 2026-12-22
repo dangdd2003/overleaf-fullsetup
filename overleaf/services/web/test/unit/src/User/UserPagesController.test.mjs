@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import assert from 'node:assert'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import pug from 'pug'
 import sinon from 'sinon'
 import {
   InvalidRequestError,
@@ -229,6 +232,154 @@ describe('UserPagesController', function () {
           ctx.rejectOnError(reject)
         )
       })
+    })
+
+    it('should set postLoginRedirect when redir query param is passed and mark noindex', async function (ctx) {
+      ctx.req.query = { redir: '/project' }
+      await new Promise((resolve, reject) => {
+        ctx.res.callback = () => {
+          ctx.AuthenticationController.setRedirectInSession.calledWithExactly(
+            ctx.req,
+            '/project'
+          ).should.equal(true)
+          ctx.res.renderedVariables.metadata.robotsNoindexNofollow.should.equal(
+            true
+          )
+          resolve()
+        }
+        ctx.UserPagesController.registerPage(
+          ctx.req,
+          ctx.res,
+          ctx.rejectOnError(reject)
+        )
+      })
+    })
+  })
+
+  describe('registerPage template', function () {
+    const registerTemplatePath = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      '../../../../app/views/user/register.pug'
+    )
+
+    function renderRegisterTemplate(ctx, { publicRegistration, settings = {} }) {
+      ctx.UserPagesController.registerPage(ctx.req, ctx.res)
+      const mergedSettings = {
+        appName: 'Overleaf',
+        adminEmail: 'admin@example.com',
+        i18n: { subdomainLang: {} },
+        nav: {},
+        devToolbar: { enabled: false },
+        ...settings,
+      }
+      return pug.renderFile(registerTemplatePath, {
+        ...ctx.res.renderedVariables,
+        hasFeature: name =>
+          name === 'public-registration' ? publicRegistration : false,
+        settings: mergedSettings,
+        translate: (key, opts) =>
+          opts?.adminEmail ? `${key}:${opts.adminEmail}` : key,
+        csrfToken: 'test-csrf-token',
+        scriptNonce: 'test-nonce',
+        currentLngCode: 'en',
+        currentUrl: '/register',
+        buildCssPath: () => '/app.css',
+        buildJsPath: () => '/app.js',
+        buildBaseAssetPath: () => '/',
+        buildImgPath: () => '/img.png',
+        entrypointStyles: () => [],
+        entrypointScripts: () => [],
+        mathJaxPath: '/mathjax',
+        dictionariesRoot: '/dicts',
+        ExposedSettings: {},
+        getUserEmail: () => '',
+        getLoggedInUserId: () => '',
+        getSessionUser: () => null,
+        getSessionAnalyticsId: () => '',
+        hasAdminAccess: () => false,
+        canRedirectToAdminDomain: () => false,
+        hasAdminCapability: () => false,
+        hasNonAdminDomainCapability: () => false,
+        nav: { header_extras: [], left_footer: [], right_footer: [] },
+        showThinFooter: true,
+        moduleIncludes: () => '',
+        customerIoEnabled: false,
+        deferScripts: true,
+        shouldLoadHotjar: false,
+        isManagedAccount: false,
+        userRestrictions: [],
+        projectDashboardReact: false,
+        usersBestSubscription: null,
+        websiteRedesignOverride: false,
+        fixedSizeDocument: false,
+        initialTheme: 'light',
+      })
+    }
+
+    it('renders the contact-admin message when public-registration is disabled', function (ctx) {
+      const html = renderRegisterTemplate(ctx, { publicRegistration: false })
+      expect(html).to.include('contact_admin_to_create_account')
+      expect(html).to.include('admin@example.com')
+      expect(html).to.not.include('name="registerForm"')
+      expect(html).to.not.include('action="/register"')
+      expect(html).to.not.include('recaptcha.net')
+    })
+
+    it('renders the signup form when public-registration is enabled', function (ctx) {
+      const html = renderRegisterTemplate(ctx, { publicRegistration: true })
+      expect(html).to.include('name="registerForm"')
+      expect(html).to.include('action="/register"')
+      expect(html).to.include('method="POST"')
+      expect(html).to.include('data-ol-async-form')
+      expect(html).to.include('name="email"')
+      expect(html).to.include('type="email"')
+      expect(html).to.include('name="password"')
+      expect(html).to.include('type="password"')
+      expect(html).to.not.include('contact_admin_to_create_account')
+      expect(html).to.not.include('recaptcha.net')
+    })
+
+    it('renders the reCAPTCHA widget when public-registration and siteKey are enabled', function (ctx) {
+      const html = renderRegisterTemplate(ctx, {
+        publicRegistration: true,
+        settings: {
+          recaptcha: { siteKey: 'test-site-key', disabled: {} },
+        },
+      })
+      expect(html).to.include('g-recaptcha')
+      expect(html).to.include('recaptcha.net')
+      expect(html).to.include('data-sitekey="test-site-key"')
+      expect(html).to.include('captcha-action-name="register"')
+    })
+  })
+
+  describe('registerConfirmEmailPage', function () {
+    it('redirects to /project without a pending code', function (ctx) {
+      ctx.UserPagesController.registerConfirmEmailPage(ctx.req, ctx.res)
+      ctx.res.redirectedTo.should.equal('/project')
+    })
+
+    it('renders the confirm page', function (ctx) {
+      ctx.req.session.pendingRegistration = { email: 'ada@example.com' }
+      ctx.UserPagesController.registerConfirmEmailPage(ctx.req, ctx.res)
+      ctx.res.renderedTemplate.should.equal('user/registerConfirmEmail')
+      ctx.res.renderedVariables.email.should.equal('ada@example.com')
+    })
+  })
+
+  describe('signupRedirect', function () {
+    it('should redirect /signup to /register', function (ctx) {
+      ctx.req.query = {}
+      ctx.UserPagesController.signupRedirect(ctx.req, ctx.res)
+      ctx.res.redirectedTo.should.equal('/register')
+    })
+
+    it('should preserve query string when redirecting /signup to /register', function (ctx) {
+      ctx.req.query = { redir: '/project', utm_source: 'test' }
+      ctx.UserPagesController.signupRedirect(ctx.req, ctx.res)
+      ctx.res.redirectedTo.should.equal(
+        '/register?redir=%2Fproject&utm_source=test'
+      )
     })
   })
 

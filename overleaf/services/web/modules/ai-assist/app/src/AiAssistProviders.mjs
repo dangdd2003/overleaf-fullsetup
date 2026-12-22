@@ -1,12 +1,12 @@
 import crypto from 'node:crypto'
 import Settings from '@overleaf/settings'
 import './ModuleSettings.mjs'
+import { REASONING_EFFORTS } from '../../shared/reasoning-effort.mjs'
 import { sanitizeToolSchema } from './AiAssistToolSchema.mjs'
 import { dockerHostGateway, isRunningInDocker } from './DockerHost.mjs'
 import {
   abortableSleep,
   planRetry,
-  resolveRetryPolicy,
   retryHeaders,
 } from './AiAssistRetry.mjs'
 import { cancelledError, ProviderError } from './AiAssistErrors.mjs'
@@ -209,14 +209,13 @@ export function normalizeProviderBaseUrl(
     return url || fallbackUrl || DEFAULT_BASE_URLS.ollama
   }
 
-  // Default is openai - hard fix the ending /v1
+  // OpenAI and compatible servers: the base URL is used as entered, as the
+  // OpenAI SDKs use base_url, since not every server lives under /v1 (Gemini's
+  // /v1beta/openai, gateway prefixes). Only a pasted endpoint path is removed.
   url = url
-    .replace(/\/(chat\/completions|models)$/, '')
+    .replace(/\/(chat\/completions|responses|models)$/, '')
     .replace(/\/+$/, '')
-  if (!url.endsWith('/v1')) {
-    url = `${url}/v1`
-  }
-  return url
+  return url || fallbackUrl || DEFAULT_BASE_URLS.openai
 }
 
 export function validateSafeProviderBaseUrl(rawUrl) {
@@ -652,11 +651,9 @@ function anthropicImageBlock(image) {
 /** The chat-completions image part for one image, as a data URL. */
 function openAiImagePart(image) {
   return {
-    type: 'image_url',
-    image_url: {
-      url: `data:${image.mediaType};base64,${image.data}`,
-      detail: image.detail ?? 'high',
-    },
+    type: 'input_image',
+    image_url: `data:${image.mediaType};base64,${image.data}`,
+    detail: image.detail ?? 'high',
   }
 }
 
@@ -816,6 +813,8 @@ function* usageChunks({
   outputTokens,
   cacheReadTokens,
   cacheCreationTokens,
+  // Informational: already counted in outputTokens by every provider
+  reasoningTokens,
   partialInput = false,
 }) {
   const count = value => {
@@ -829,6 +828,8 @@ function* usageChunks({
     cacheCreationTokens: count(cacheCreationTokens),
   }
   if (Object.values(usage).some(n => n > 0)) {
+    const reasoning = count(reasoningTokens)
+    if (reasoning > 0) usage.reasoningTokens = Math.min(reasoning, usage.outputTokens)
     yield {
       type: 'usage',
       usage: partialInput ? { ...usage, partialInput: true } : usage,
@@ -837,33 +838,66 @@ function* usageChunks({
 }
 
 /**
- * Mirrors the browser-side limit parsing: gateways that report per-model limits
- * on their models listing use these field names.
+ * OpenAI-compatible usage. prompt_tokens includes the cached and cache-written
+ * parts, which gateways report under different names: OpenAI and most
+ * gateways use prompt_tokens_details, DeepSeek prompt_cache_hit_tokens, and
+ * Anthropic-backed gateways may pass Anthropic's own field names through.
  */
-function parseModelLimits(entry) {
-  const contextWindow =
-    entry?.max_input_tokens ??
-    entry?.context_window ??
-    entry?.details?.context_length
-  let maxOutputTokens =
-    entry?.max_tokens ??
-    entry?.max_output_tokens ??
-    entry?.details?.max_output_tokens
-  if (
-    typeof contextWindow === 'number' &&
-    contextWindow >= 128000 &&
-    !maxOutputTokens
-  ) {
-    maxOutputTokens = 65536
+export function openAiUsage(reported) {
+  const num = value => {
+    const n = Number(value)
+    return Number.isFinite(n) && n > 0 ? n : 0
   }
+  const details = reported.input_tokens_details ?? reported.prompt_tokens_details ?? {}
+  const prompt = num(reported.input_tokens ?? reported.prompt_tokens)
+  const cached = Math.min(prompt, num(
+    details.cached_tokens ??
+      reported.prompt_cache_hit_tokens ??
+      reported.cache_read_input_tokens
+  ))
+  const written = Math.min(prompt - cached, num(
+    details.cache_write_tokens ??
+      details.cache_creation_tokens ??
+      details.cached_creation_tokens ??
+      reported.cache_creation_input_tokens
+  ))
   return {
-    ...(typeof contextWindow === 'number' && contextWindow > 0
-      ? { contextWindow }
-      : {}),
-    ...(typeof maxOutputTokens === 'number' && maxOutputTokens > 0
-      ? { maxOutputTokens }
-      : {}),
+    inputTokens: prompt - cached - written,
+    outputTokens: reported.output_tokens ?? reported.completion_tokens,
+    cacheReadTokens: cached,
+    cacheCreationTokens: written,
+    reasoningTokens:
+      reported.output_tokens_details?.reasoning_tokens ??
+      reported.completion_tokens_details?.reasoning_tokens ??
+      reported.reasoning_tokens,
   }
+}
+
+// A gateway can advertise both a model-family limit and a smaller deployed
+// limit. Do not ignore the tighter one or invent an output cap from input.
+function reportedLimit(...values) {
+  const limits = values.map(v => typeof v === 'string' && /^\d+$/.test(v) ? Number(v) : v)
+    .filter(v => Number.isSafeInteger(v) && v > 0)
+  return limits.length ? Math.min(...limits) : undefined
+}
+
+function parseModelLimits(entry) {
+  const contextWindow = reportedLimit(
+    entry?.max_input_tokens, entry?.context_window, entry?.details?.context_length,
+    entry?.context_length, entry?.max_context_length, entry?.max_model_len,
+    entry?.top_provider?.context_length, entry?.input_token_limit, entry?.inputTokenLimit,
+    entry?.contextWindow, entry?.limits?.context, entry?.limits?.max_context_window_tokens,
+  )
+  const maxOutputTokens = reportedLimit(
+    entry?.max_tokens, entry?.max_output_tokens, entry?.details?.max_output_tokens,
+    entry?.max_completion_tokens, entry?.top_provider?.max_completion_tokens,
+    entry?.output_token_limit, entry?.outputTokenLimit, entry?.maxOutputTokens,
+    entry?.limits?.max_output_tokens, entry?.limits?.output,
+  )
+  const inputs = entry?.architecture?.input_modalities ?? entry?.input_modalities
+  const supportsImages = (Array.isArray(inputs) && inputs.includes('image')) ||
+    (Array.isArray(entry?.capabilities) && entry.capabilities.includes('vision'))
+  return { ...(contextWindow && { contextWindow }), ...(maxOutputTokens && { maxOutputTokens }), ...(supportsImages && { supportsImages: true }) }
 }
 
 async function fetchModelList(fetchFn, url, headers, signal) {
@@ -969,24 +1003,13 @@ export function markMessageCacheBreakpoints(wire) {
   if (previous >= 0 && previous !== newest) mark(previous)
 }
 
-/**
- * The reasoning effort levels each provider documents, as the composer offers
- * them. Anything else is dropped rather than sent upstream; no level at all
- * leaves the provider's default. Thinking on or off is a separate switch,
- * except on OpenAI, which has effort levels only ("none" among them).
- */
-export const REASONING_EFFORTS = {
-  openai: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
-  anthropic: ['low', 'medium', 'high', 'xhigh', 'max'],
-  google: ['minimal', 'low', 'medium', 'high'],
-  ollama: ['low', 'medium', 'high'],
-}
+export { REASONING_EFFORTS }
 
 function reasoningEffortFor(type, effort) {
   return REASONING_EFFORTS[type].includes(effort) ? effort : null
 }
 
-/** true or false from the composer's switch; anything else is left unset. */
+/** Editor tools and older clients can still send an explicit boolean. */
 function thinkingFor(thinking) {
   return typeof thinking === 'boolean' ? thinking : null
 }
@@ -1057,7 +1080,16 @@ export function toolWireSpec(type, tool) {
       ...(parameters ? { parameters } : {}),
     }
   }
-  // OpenAI, OpenAI-compatible servers and Ollama
+  if (type === 'openai') {
+    return {
+      type: 'function',
+      name: tool.name,
+      description: tool.description,
+      parameters: sanitizeToolSchema(tool.parameters),
+      strict: false,
+    }
+  }
+  // Ollama
   return {
     type: 'function',
     function: {
@@ -1067,6 +1099,9 @@ export function toolWireSpec(type, tool) {
     },
   }
 }
+
+/** The one-word user turn a count of the fixed parts alone is sent with. */
+const COUNT_BASE_MESSAGES = [{ role: 'user', content: 'x' }]
 
 /**
  * The error of a count request that failed. The provider's own message is kept
@@ -1132,6 +1167,88 @@ function anthropicThinkingBlocks(message) {
   )
 }
 
+/** The agent messages in the Anthropic Messages API shape, for a request or its count. */
+function anthropicWireMessages(messages) {
+  const wire = []
+
+  for (const message of messages) {
+    if (message.role === 'tool') {
+      const safeContent = toolResultText(message.content)
+      // Anthropic takes images inside the tool result itself
+      const images = toolImages(message)
+      const block = {
+        type: 'tool_result',
+        tool_use_id: message.toolCallId,
+        content:
+          images.length > 0
+            ? [
+                { type: 'text', text: safeContent },
+                ...images.map(anthropicImageBlock),
+              ]
+            : safeContent,
+        is_error: Boolean(message.isError),
+      }
+      const previous = wire.at(-1)
+      if (
+        previous?.role === 'user' &&
+        Array.isArray(previous.content) &&
+        previous.content[0]?.type === 'tool_result'
+      ) {
+        previous.content.push(block)
+      } else {
+        wire.push({ role: 'user', content: [block] })
+      }
+      continue
+    }
+
+    if (message.role === 'assistant' && message.toolCalls?.length) {
+      // With extended thinking, the API rejects a tool-use turn whose thinking
+      // blocks (signed, unchanged) are missing, so they go back first
+      const content = anthropicThinkingBlocks(message)
+      if (message.content)
+        content.push({ type: 'text', text: message.content })
+      for (const call of message.toolCalls) {
+        content.push({
+          type: 'tool_use',
+          id: call.id,
+          name: call.name,
+          input: parseCallArgs(call.args),
+        })
+      }
+      wire.push({ role: 'assistant', content })
+      continue
+    }
+
+    // A message the user sent while tools ran shares the turn of their
+    // results, after them, as Claude Code sends it. The API merges
+    // consecutive user turns anyway; some gateways reject them instead.
+    const imageBlocks =
+      message.role === 'user' && Array.isArray(message.images)
+        ? message.images.map(anthropicImageBlock)
+        : []
+    const lastTurn = wire.at(-1)
+    if (message.role === 'user' && lastTurn?.role === 'user') {
+      if (typeof lastTurn.content === 'string') {
+        lastTurn.content = [{ type: 'text', text: lastTurn.content }]
+      }
+      lastTurn.content.push(...imageBlocks, {
+        type: 'text',
+        text: message.content || ' ',
+      })
+      continue
+    }
+
+    wire.push({
+      role: message.role,
+      content:
+        imageBlocks.length > 0
+          ? [...imageBlocks, { type: 'text', text: message.content || ' ' }]
+          : message.content || ' ',
+    })
+  }
+  return wire
+}
+
 class AnthropicServerClient {
   constructor({
     apiKey,
@@ -1187,13 +1304,15 @@ class AnthropicServerClient {
   }
 
   /**
-   * The input tokens the API counts for these parts, sent with a one-word user
-   * turn so the caller can take that base count away.
+   * The input tokens the API counts for a request: the messages as streamChat
+   * sends them, or a one-word user turn when there are none, so the caller
+   * can take that base count away. One request, no retry (see
+   * AiAssistContextUsage for the fallback to the local count).
    */
-  async countTokens({ system = '', tools = [], signal } = {}) {
+  async countTokens({ system = '', messages, tools = [], signal } = {}) {
     const body = {
       model: this.model,
-      messages: [{ role: 'user', content: 'x' }],
+      messages: anthropicWireMessages(messages?.length ? messages : COUNT_BASE_MESSAGES),
     }
     if (system) body.system = system
     if (tools.length) body.tools = tools.map(t => toolWireSpec('anthropic', t))
@@ -1206,7 +1325,7 @@ class AnthropicServerClient {
         signal,
         providerRequest: true,
       },
-      { fetchFn: this.fetch, policy: resolveRetryPolicy('inline') }
+      { fetchFn: this.fetch, maxRetries: 0 }
     )
     if (!res.ok) throw await countReplyError('Anthropic count API', res)
     const count = Number((await readJsonReply(res))?.input_tokens)
@@ -1255,6 +1374,7 @@ class AnthropicServerClient {
     maxTokens = 8192,
     tools = [],
     cacheHints,
+    toolChoice,
     signal,
   }) {
     const timeouts = withRequestTimeouts(signal, {
@@ -1265,83 +1385,7 @@ class AnthropicServerClient {
     const ephemeral = cacheControlValue()
     const systemField = anthropicSystemField(system, cacheHints)
 
-    const wire = []
-
-    for (const message of messages) {
-      if (message.role === 'tool') {
-        const safeContent = toolResultText(message.content)
-        // Anthropic takes images inside the tool result itself
-        const images = toolImages(message)
-        const block = {
-          type: 'tool_result',
-          tool_use_id: message.toolCallId,
-          content:
-            images.length > 0
-              ? [
-                  { type: 'text', text: safeContent },
-                  ...images.map(anthropicImageBlock),
-                ]
-              : safeContent,
-          is_error: Boolean(message.isError),
-        }
-        const previous = wire.at(-1)
-        if (
-          previous?.role === 'user' &&
-          Array.isArray(previous.content) &&
-          previous.content[0]?.type === 'tool_result'
-        ) {
-          previous.content.push(block)
-        } else {
-          wire.push({ role: 'user', content: [block] })
-        }
-        continue
-      }
-
-      if (message.role === 'assistant' && message.toolCalls?.length) {
-        // With extended thinking, the API rejects a tool-use turn whose thinking
-        // blocks (signed, unchanged) are missing, so they go back first
-        const content = anthropicThinkingBlocks(message)
-        if (message.content)
-          content.push({ type: 'text', text: message.content })
-        for (const call of message.toolCalls) {
-          content.push({
-            type: 'tool_use',
-            id: call.id,
-            name: call.name,
-            input: parseCallArgs(call.args),
-          })
-        }
-        wire.push({ role: 'assistant', content })
-        continue
-      }
-
-      // A message the user sent while tools ran shares the turn of their
-      // results, after them, as Claude Code sends it. The API merges
-      // consecutive user turns anyway; some gateways reject them instead.
-      const imageBlocks =
-        message.role === 'user' && Array.isArray(message.images)
-          ? message.images.map(anthropicImageBlock)
-          : []
-      const lastTurn = wire.at(-1)
-      if (message.role === 'user' && lastTurn?.role === 'user') {
-        if (typeof lastTurn.content === 'string') {
-          lastTurn.content = [{ type: 'text', text: lastTurn.content }]
-        }
-        lastTurn.content.push(...imageBlocks, {
-          type: 'text',
-          text: message.content || ' ',
-        })
-        continue
-      }
-
-      wire.push({
-        role: message.role,
-        content:
-          imageBlocks.length > 0
-            ? [...imageBlocks, { type: 'text', text: message.content || ' ' }]
-            : message.content || ' ',
-      })
-    }
+    const wire = anthropicWireMessages(messages)
 
     // `cacheHints.lastStableMessage` is an index into the agent messages and
     // is not valid on `wire`; the breakpoints are placed on `wire` directly.
@@ -1353,24 +1397,19 @@ class AnthropicServerClient {
       this.model.includes('claude-3-7') ||
       this.model.includes('claude-3.7') ||
       (this.model.includes('claude') && this.model.includes('thinking'))
-    let effectiveMaxTokens = maxTokens
+    const effectiveMaxTokens = maxTokens
     let thinkingPayload = null
-    // Extended thinking is opt-in: with the switch off no thinking field goes
-    if (this.thinking === false) {
-      thinkingPayload = null
-    } else if (isClaude37) {
-      const budget = Math.min(Math.max(1024, maxTokens - 1024), 4096)
-      thinkingPayload = {
-        type: 'enabled',
-        budget_tokens: budget,
+    // None is a switch on this API, not a valid output_config.effort.
+    const disabled = this.reasoningEffort === 'none'
+    const effort = disabled || this.thinking === false ? null : this.reasoningEffort
+    if (disabled) {
+      thinkingPayload = { type: 'disabled' }
+    } else if (this.thinking || effort) {
+      if (!isClaude37) {
+        thinkingPayload = { type: 'adaptive' }
+      } else if (maxTokens > 1024) {
+        thinkingPayload = { type: 'enabled', budget_tokens: Math.min(4096, maxTokens - 1) }
       }
-      if (effectiveMaxTokens <= budget) {
-        effectiveMaxTokens = budget + 2048
-      }
-    } else if (this.thinking || this.reasoningEffort) {
-      // Effort sets thinking depth only in adaptive mode; without it the
-      // model does not think and gateways ignore output_config.effort.
-      thinkingPayload = { type: 'adaptive' }
     }
 
     let wireTools = undefined
@@ -1390,10 +1429,13 @@ class AnthropicServerClient {
       max_tokens: effectiveMaxTokens,
       stream: true,
       ...(thinkingPayload ? { thinking: thinkingPayload } : {}),
-      ...(this.reasoningEffort
-        ? { output_config: { effort: this.reasoningEffort } }
-        : {}),
+      ...(effort ? { output_config: { effort } } : {}),
       ...(wireTools ? { tools: wireTools } : {}),
+      // Tools stay in the request so the cached prefix is unchanged; 'none'
+      // only forbids calling them on this request
+      ...(wireTools && toolChoice === 'none'
+        ? { tool_choice: { type: 'none' } }
+        : {}),
     }
 
     let res
@@ -1587,6 +1629,70 @@ export function promptCacheKey(key) {
     .slice(0, 32)
 }
 
+/**
+ * The agent messages as Responses API input items, for a request or its count.
+ * Reasoning items go back only to OpenAI itself (`official`).
+ */
+function responsesInput(messages, official) {
+  const imageTurns = toolImageTurns(messages)
+  return messages.flatMap((m, index) => {
+    if (m.role === 'tool') {
+      const output =
+        typeof m.content === 'string'
+          ? m.content
+          : JSON.stringify(m.content ?? {})
+      const result = {
+        type: 'function_call_output',
+        call_id: m.toolCallId,
+        output: toolResultText(output),
+      }
+      const shown = imageTurns.get(index)
+      return shown
+        ? [
+            result,
+            {
+              role: 'user',
+              content: [
+                { type: 'input_text', text: imageTurnLabel(shown) },
+                ...shown.map(({ image }) => openAiImagePart(image)),
+              ],
+            },
+          ]
+        : [result]
+    }
+    if (m.toolCalls?.length) {
+      return [
+        ...(official && Array.isArray(m.providerState?.openAiReasoning)
+          ? m.providerState.openAiReasoning.filter(
+              item =>
+                item?.type === 'reasoning' &&
+                typeof item.encrypted_content === 'string',
+            )
+          : []),
+        ...(m.content ? [{ role: 'assistant', content: m.content }] : []),
+        ...m.toolCalls.map(tc => ({
+          type: 'function_call',
+          call_id: tc.id,
+          name: tc.name,
+          arguments: JSON.stringify(parseCallArgs(tc.args)),
+        })),
+      ]
+    }
+    if (m.role === 'user' && m.images?.length) {
+      return [
+        {
+          role: 'user',
+          content: [
+            ...m.images.map(openAiImagePart),
+            { type: 'input_text', text: m.content || '' },
+          ],
+        },
+      ]
+    }
+    return [{ role: m.role, content: m.content || '' }]
+  })
+}
+
 export class OpenAiServerClient {
   constructor({
     apiKey,
@@ -1603,12 +1709,8 @@ export class OpenAiServerClient {
     const url = normalizeProviderBaseUrl('openai', baseURL || baseUrl)
     this.baseURL = resolveDockerHostUrl(url)
     this.fetch = fetchFn
-    this.connectTimeoutMs =
-      connectTimeoutMs ??
-      defaultConnectMs()
-    this.streamIdleTimeoutMs =
-      streamIdleTimeoutMs ??
-      defaultIdleMs()
+    this.connectTimeoutMs = connectTimeoutMs ?? defaultConnectMs()
+    this.streamIdleTimeoutMs = streamIdleTimeoutMs ?? defaultIdleMs()
     this.reasoningEffort = reasoningEffortFor('openai', reasoningEffort)
   }
 
@@ -1619,13 +1721,53 @@ export class OpenAiServerClient {
     }
   }
 
-  // baseURL is normalized in the constructor: it always ends in /v1
+  // baseURL is the configured base URL (see normalizeProviderBaseUrl)
   _getChatEndpoint() {
-    return `${this.baseURL}/chat/completions`
+    return `${this.baseURL}/responses`
   }
 
   _getModelsEndpoint() {
     return `${this.baseURL}/models`
+  }
+
+  /** Exact counts are asked on any base URL of this type but Ollama's (see the Anthropic client). */
+  get exactCountsSupported() {
+    return !isOllamaHost(this.baseURL)
+  }
+
+  /**
+   * The input tokens the Responses API counts for a request
+   * (POST /responses/input_tokens; see the Anthropic client).
+   */
+  async countTokens({ system = '', messages, tools = [], signal } = {}) {
+    const body = {
+      model: this.model,
+      input: responsesInput(
+        messages?.length ? messages : COUNT_BASE_MESSAGES,
+        isOfficialOpenAiUrl(this.baseURL)
+      ),
+      ...(system ? { instructions: system } : {}),
+      ...(tools.length ? { tools: tools.map(t => toolWireSpec('openai', t)) } : {}),
+    }
+    const res = await fetchWithRetry(
+      `${this.baseURL}/responses/input_tokens`,
+      {
+        method: 'POST',
+        headers: this._getHeaders(),
+        body: JSON.stringify(body),
+        signal,
+        providerRequest: true,
+      },
+      { fetchFn: this.fetch, maxRetries: 0 }
+    )
+    if (!res.ok) throw await countReplyError('OpenAI count API', res)
+    const count = Number((await readJsonReply(res))?.input_tokens)
+    if (!Number.isFinite(count)) {
+      throw new ProviderError('OpenAI count API gave no count', {
+        code: 'providerError',
+      })
+    }
+    return count
   }
 
   async listModels({ signal } = {}) {
@@ -1633,7 +1775,7 @@ export class OpenAiServerClient {
       this.fetch,
       this._getModelsEndpoint(),
       this._getHeaders(),
-      signal
+      signal,
     )
     return (Array.isArray(payload?.data) ? payload.data : [])
       .filter(entry => entry && typeof entry.id === 'string')
@@ -1656,101 +1798,42 @@ export class OpenAiServerClient {
     maxTokens = 8192,
     tools = [],
     cacheHints,
+    toolChoice,
     signal,
   }) {
     const timeouts = withRequestTimeouts(signal, {
       connectMs: this.connectTimeoutMs,
       idleMs: this.streamIdleTimeoutMs,
     })
-    const imageTurns = toolImageTurns(messages)
-    const formattedMessages = [
-      ...(system ? [{ role: 'system', content: system }] : []),
-      ...messages.flatMap((m, index) => {
-        if (m.role === 'tool') {
-          const safeContent =
-            typeof m.content === 'string'
-              ? m.content
-              : JSON.stringify(m.content ?? {})
-          const toolMessage = {
-            role: 'tool',
-            tool_call_id: m.toolCallId || 'call_0',
-            content: safeContent.trim() ? safeContent : '(empty result)',
-          }
-          const shown = imageTurns.get(index)
-          if (!shown) return [toolMessage]
-          return [
-            toolMessage,
-            {
-              role: 'user',
-              content: [
-                { type: 'text', text: imageTurnLabel(shown) },
-                ...shown.map(({ image }) => openAiImagePart(image)),
-              ],
-            },
-          ]
-        }
-        if (m.toolCalls?.length) {
-          return {
-            role: 'assistant',
-            content: m.content || '',
-            tool_calls: m.toolCalls.map(tc => {
-              let argsStr = '{}'
-              if (typeof tc.args === 'string') {
-                try {
-                  JSON.parse(tc.args)
-                  argsStr = tc.args
-                } catch {
-                  argsStr = JSON.stringify({ raw: tc.args })
-                }
-              } else if (tc.args && typeof tc.args === 'object') {
-                argsStr = JSON.stringify(tc.args)
-              }
-              return {
-                id: tc.id || `call_${Math.random().toString(36).slice(2, 10)}`,
-                type: 'function',
-                function: { name: tc.name, arguments: argsStr },
-              }
-            }),
-          }
-        }
-        if (m.role === 'user' && Array.isArray(m.images) && m.images.length > 0) {
-          return {
-            role: 'user',
-            content: [
-              ...m.images.map(openAiImagePart),
-              { type: 'text', text: m.content || '' },
-            ],
-          }
-        }
-        return { role: m.role, content: m.content || '' }
-      }),
-    ]
-
     const official = isOfficialOpenAiUrl(this.baseURL)
+    const input = responsesInput(messages, official)
     const payload = {
       model: this.model,
-      messages: formattedMessages,
-      // OpenAI's reasoning models reject max_tokens; compatible servers often
-      // do not know max_completion_tokens.
-      ...(official
-        ? { max_completion_tokens: maxTokens }
-        : { max_tokens: maxTokens }),
+      input,
       stream: true,
-      // The usage arrives in a chunk after the finish reason. Compatible
-      // servers may not know the field, so only OpenAI itself gets it.
-      ...(official ? { stream_options: { include_usage: true } } : {}),
+      store: false,
+      max_output_tokens: maxTokens,
+      ...(system ? { instructions: system } : {}),
+      // Stateless OpenAI tool continuations need the preceding reasoning items.
+      ...(official && tools.length
+        ? { include: ['reasoning.encrypted_content'] }
+        : {}),
       ...(this.reasoningEffort
-        ? { reasoning_effort: this.reasoningEffort }
+        ? {
+            reasoning:
+              this.reasoningEffort === 'none' && !official
+                ? { enabled: false }
+                : { effort: this.reasoningEffort },
+          }
         : {}),
       ...(official && cacheHints?.cacheKey
         ? { prompt_cache_key: promptCacheKey(cacheHints.cacheKey) }
         : {}),
+      ...(tools.length
+        ? { tools: tools.map(t => toolWireSpec('openai', t)) }
+        : {}),
+      ...(tools.length && toolChoice === 'none' ? { tool_choice: 'none' } : {}),
     }
-
-    if (tools?.length) {
-      payload.tools = tools.map(t => toolWireSpec('openai', t))
-    }
-
     let res
     try {
       res = await fetchWithRetry(
@@ -1762,116 +1845,70 @@ export class OpenAiServerClient {
           signal: timeouts.signal,
           providerRequest: true,
         },
-        { fetchFn: this.fetch, maxRetries: 0 }
+        { fetchFn: this.fetch, maxRetries: 0 },
       )
+      if (!res.ok) throw await openAiError(res)
     } catch (err) {
+      timeouts.clearAllTimeouts()
       timeouts.checkAbortReason()
       throw err
     } finally {
       timeouts.clearConnectTimeout()
     }
 
-    if (!res.ok) {
-      try {
-        timeouts.resetIdleTimer()
-        throw await openAiError(res)
-      } catch (err) {
-        timeouts.checkAbortReason()
-        throw err
-      } finally {
-        timeouts.clearAllTimeouts()
-      }
-    }
-
-    const pendingToolCalls = []
-    // wire index -> the call in pendingToolCalls open at that index
-    const openToolCalls = new Map()
     const thinkParser = new StreamingThinkParser()
-    let truncated = false
-    let finished = false
-    let reported = null
-
+    const calls = new Map()
+    let terminal
     try {
       timeouts.resetIdleTimer()
       for await (const data of parseSseLines(res.body, () =>
-        timeouts.resetIdleTimer()
+        timeouts.resetIdleTimer(),
       )) {
-        timeouts.resetIdleTimer()
-        if (data === '[DONE]') {
-          finished = true
-          break
-        }
-        let parsed
+        if (data === '[DONE]') break
+        let event
         try {
-          parsed = JSON.parse(data)
+          event = JSON.parse(data)
         } catch {
           continue
         }
-
-        // Some gateways send a failure inside a 200 stream, as a data event
-        if (parsed.error) {
+        if (
+          event.type === 'response.failed' ||
+          event.type === 'error' ||
+          event.error
+        ) {
+          const error = event.response?.error ?? event.error ?? event
           throw new ProviderError(
-            typeof parsed.error === 'string'
-              ? providerErrorText(parsed.error)
-              : providerErrorText(parsed.error.message) || 'OpenAI stream error',
+            providerErrorText(error.message ?? error) || 'OpenAI stream error',
             {
               code: 'providerError',
               status:
-                typeof parsed.error?.code === 'number'
-                  ? parsed.error.code
-                  : streamErrorStatus(parsed.error?.type),
-            }
+                typeof error.code === 'number'
+                  ? error.code
+                  : streamErrorStatus(error.code ?? error.type),
+            },
           )
         }
-
-        if (parsed.usage) reported = parsed.usage
-
-        const choice = parsed.choices?.[0]
-        const delta = choice?.delta
-
-        const thinkingDelta =
-          delta?.reasoning_content ??
-          delta?.reasoning ??
-          delta?.thinking ??
-          delta?.reasoning_text
-        if (thinkingDelta) {
-          yield { type: 'thinking', text: thinkingDelta }
-        }
-
-        if (delta?.content) {
-          for (const item of thinkParser.feed(delta.content)) {
-            yield item
-          }
-        }
-
-        if (delta?.tool_calls) {
-          for (const tc of delta.tool_calls) {
-            // Ollama's /v1 gives every parallel call index 0, told apart only
-            // by id: a new id at a used index is a new call, not more of it
-            const index = tc.index ?? 0
-            let curr = openToolCalls.get(index)
-            if (!curr || (tc.id && curr.id && tc.id !== curr.id)) {
-              curr = { id: tc.id, name: tc.function?.name || '', rawArgs: '' }
-              openToolCalls.set(index, curr)
-              pendingToolCalls.push(curr)
-            }
-            if (tc.id) curr.id = tc.id
-            if (tc.function?.name) curr.name = tc.function.name
-            if (tc.function?.arguments) curr.rawArgs += tc.function.arguments
-          }
-        }
-
-        if (choice?.finish_reason) {
-          if (choice.finish_reason === 'length') truncated = true
-          if (choice.finish_reason === 'content_filter') {
-            throw new ProviderError('The provider blocked this reply.', {
-              code: 'providerBlocked',
-              shouldRetry: false,
-            })
-          }
-          finished = true
-          // Read on to [DONE] when usage was asked for: it follows this chunk
-          if (!official) break
+        if (
+          event.type === 'response.output_text.delta' ||
+          event.type === 'response.refusal.delta'
+        ) {
+          yield* thinkParser.feed(event.delta || '')
+        } else if (
+          event.type === 'response.reasoning_text.delta' ||
+          event.type === 'response.reasoning_summary_text.delta'
+        ) {
+          if (event.delta) yield { type: 'thinking', text: event.delta }
+        } else if (
+          event.type === 'response.output_item.done' &&
+          event.item?.type === 'function_call'
+        ) {
+          calls.set(event.item.call_id, event.item)
+        } else if (
+          event.type === 'response.completed' ||
+          event.type === 'response.incomplete'
+        ) {
+          terminal = event
+          break
         }
       }
     } catch (err) {
@@ -1880,35 +1917,41 @@ export class OpenAiServerClient {
     } finally {
       timeouts.clearAllTimeouts()
     }
-
-    if (!finished) throw truncatedStreamError('OpenAI')
-
-    for (const item of thinkParser.flush()) {
-      yield item
-    }
-
-    for (const tool of pendingToolCalls) {
-      const args = safeParseToolArgs(tool.rawArgs)
-      yield {
-        type: 'tool_call',
-        id: tool.id,
-        name: tool.name,
-        args,
-      }
-    }
-
-    if (reported) {
-      // prompt_tokens includes the cached part, which is reported on its own
-      const cached = Number(reported.prompt_tokens_details?.cached_tokens) || 0
-      yield* usageChunks({
-        inputTokens: Math.max(0, (Number(reported.prompt_tokens) || 0) - cached),
-        outputTokens: reported.completion_tokens,
-        cacheReadTokens: cached,
-        cacheCreationTokens: 0,
+    if (!terminal) throw truncatedStreamError('OpenAI')
+    const response = terminal.response
+    if (response?.incomplete_details?.reason === 'content_filter') {
+      throw new ProviderError('The provider blocked this reply.', {
+        code: 'providerBlocked',
+        shouldRetry: false,
       })
     }
-
-    if (truncated) yield { type: 'stop', reason: 'max_tokens' }
+    yield* thinkParser.flush()
+    for (const item of response?.output ?? []) {
+      if (item.type === 'function_call') calls.set(item.call_id, item)
+    }
+    if (official && calls.size) {
+      const items = response?.output?.filter(
+        item => item.type === 'reasoning' && item.encrypted_content,
+      )
+      if (items?.length)
+        yield {
+          type: 'providerState',
+          provider: 'openai',
+          openAiReasoning: items,
+        }
+    }
+    for (const call of calls.values()) {
+      if (call.status !== 'incomplete')
+        yield {
+          type: 'tool_call',
+          id: call.call_id,
+          name: call.name,
+          args: safeParseToolArgs(call.arguments),
+        }
+    }
+    if (response?.usage) yield* usageChunks(openAiUsage(response.usage))
+    if (terminal.type === 'response.incomplete')
+      yield { type: 'stop', reason: 'max_tokens' }
   }
 }
 
@@ -2066,14 +2109,13 @@ export class GoogleServerClient {
   }
 
   /**
-   * The total tokens the API counts for these parts, sent with a one-word user
-   * turn so the caller can take that base count away.
+   * The total tokens the API counts for a request (see the Anthropic client).
    */
-  async countTokens({ system = '', tools = [], signal } = {}) {
+  async countTokens({ system = '', messages, tools = [], signal } = {}) {
     const model = this.model.replace(/^models\//, '')
     const generateContentRequest = {
       model: `models/${model}`,
-      contents: [{ role: 'user', parts: [{ text: 'x' }] }],
+      contents: toGeminiContents(messages?.length ? messages : COUNT_BASE_MESSAGES),
     }
     if (system) {
       generateContentRequest.systemInstruction = { parts: [{ text: system }] }
@@ -2095,7 +2137,7 @@ export class GoogleServerClient {
         signal,
         providerRequest: true,
       },
-      { fetchFn: this.fetch, policy: resolveRetryPolicy('inline') }
+      { fetchFn: this.fetch, maxRetries: 0 }
     )
     if (!res.ok) throw await countReplyError('Google count API', res)
     const count = Number((await readJsonReply(res))?.totalTokens)
@@ -2107,14 +2149,33 @@ export class GoogleServerClient {
     return count
   }
 
+  async getModelLimits({ signal } = {}) {
+    // The selected model may not be on the first page of the catalog.
+    const id = this.model.replace(/^models\//, '')
+    const row = await fetchModelList(this.fetch, `${this.baseURL}/models/${encodeURIComponent(id)}`,
+      { 'x-goog-api-key': this.apiKey }, signal)
+    return row?.name === `models/${id}` ? parseModelLimits(row) : undefined
+  }
+
   async listModels({ signal } = {}) {
-    const payload = await fetchModelList(
-      this.fetch,
-      `${this.baseURL}/models`,
-      { 'x-goog-api-key': this.apiKey },
-      signal
-    )
-    return (Array.isArray(payload?.models) ? payload.models : [])
+    // Gemini returns 50 models per page unless asked for more (max 1000).
+    const rows = []
+    let pageToken = null
+    for (let page = 0; page < 10; page++) {
+      const url = new URL(`${this.baseURL}/models`)
+      url.searchParams.set('pageSize', '1000')
+      if (pageToken) url.searchParams.set('pageToken', pageToken)
+      const payload = await fetchModelList(
+        this.fetch,
+        url.toString(),
+        { 'x-goog-api-key': this.apiKey },
+        signal
+      )
+      if (Array.isArray(payload?.models)) rows.push(...payload.models)
+      pageToken = payload?.nextPageToken
+      if (!pageToken) break
+    }
+    return rows
       .filter(
         m =>
           m &&
@@ -2126,8 +2187,7 @@ export class GoogleServerClient {
         return {
           id,
           label: m.displayName || id,
-          contextWindow: m.inputTokenLimit || 1048576,
-          maxOutputTokens: m.outputTokenLimit || 8192,
+          ...parseModelLimits(m),
         }
       })
       .sort((a, b) => a.id.localeCompare(b.id))
@@ -2138,6 +2198,7 @@ export class GoogleServerClient {
     messages,
     maxTokens = 8192,
     tools = [],
+    toolChoice,
     signal,
   }) {
     const timeouts = withRequestTimeouts(signal, {
@@ -2154,17 +2215,17 @@ export class GoogleServerClient {
       cleanModel.includes('2.5') ||
       cleanModel.includes('pro')
 
-    // Gemini 3 has no off switch; "minimal" is its lowest level
-    const off = this.thinking === false
+    // Gemini 3 Pro bottoms out at low; Flash supports minimal.
+    const off = this.reasoningEffort === 'none' || this.thinking === false
     const effort = off ? 'minimal' : this.reasoningEffort
     const thinkingConfig = effort
       ? {
           includeThoughts: !off,
           ...(cleanModel.includes('2.5')
             ? { thinkingBudget: geminiThinkingBudget(effort, cleanModel) }
-            : { thinkingLevel: effort }),
+            : { thinkingLevel: off && cleanModel.includes('pro') ? 'low' : effort }),
         }
-      : isThinkingModel
+      : this.thinking && isThinkingModel
         ? { includeThoughts: true }
         : null
 
@@ -2189,6 +2250,9 @@ export class GoogleServerClient {
           functionDeclarations: tools.map(t => toolWireSpec('google', t)),
         },
       ]
+      if (toolChoice === 'none') {
+        payload.toolConfig = { functionCallingConfig: { mode: 'NONE' } }
+      }
     }
 
     const headers = {
@@ -2362,6 +2426,7 @@ export class GoogleServerClient {
           (Number(reported.candidatesTokenCount) || 0) +
           (Number(reported.thoughtsTokenCount) || 0),
         cacheReadTokens: cached,
+        reasoningTokens: reported.thoughtsTokenCount,
       })
     }
 
@@ -2421,6 +2486,32 @@ export class OllamaServerClient {
     this.thinking = thinkingFor(thinking)
   }
 
+  // /api/tags usually returns names, not the context length. Ask about
+  // the selected model, not the first model loaded by the daemon.
+  async getModelLimits({ signal } = {}) {
+    const res = await this.fetch(`${this.baseURL}/api/show`, {
+      method: 'POST', redirect: 'error', signal,
+      headers: { 'content-type': 'application/json', ...(this.apiKey && { authorization: `Bearer ${this.apiKey}` }) },
+      body: JSON.stringify({ model: this.model }),
+    })
+    if (!res.ok && ![404, 405, 501].includes(res.status)) throw await countReplyError('Ollama model metadata', res)
+    if (res.ok) {
+      const data = await readJsonReply(res)
+      const info = data?.model_info
+      const architecture = info?.['general.architecture']
+      const contextWindow = reportedLimit(
+        typeof architecture === 'string' ? info[`${architecture}.context_length`] : undefined,
+        typeof data?.parameters === 'string' ? /^\s*num_ctx\s+(\d+)\s*$/m.exec(data.parameters)?.[1] : undefined,
+        parseModelLimits(data).contextWindow,
+      )
+      const limits = parseModelLimits(data)
+      if (contextWindow || limits.supportsImages) return { ...limits, ...(contextWindow && { contextWindow }) }
+    } else {
+      await res.body?.cancel?.()
+    }
+    return (await this.listModels({ signal })).find(row => row.id === this.model)
+  }
+
   async listModels({ signal } = {}) {
     const headers = {}
     if (this.apiKey) headers.authorization = `Bearer ${this.apiKey}`
@@ -2467,18 +2558,16 @@ export class OllamaServerClient {
     const wireTools = tools?.map(tool => toolWireSpec('ollama', tool))
 
     const thinkKey = `${this.baseURL}|${this.model}`
+    const think = this.reasoningEffort === 'none' || this.thinking === false
+      ? false
+      : (this.reasoningEffort ?? this.thinking)
     const numCtx =
       Number(contextWindow) > 0 ? Math.floor(Number(contextWindow)) : null
     const body = {
       model: this.model,
       messages: wireMessages,
       stream: true,
-      ...(ollamaThinkUnsupported.has(thinkKey)
-        ? {}
-        : {
-            think:
-              this.thinking === false ? false : (this.reasoningEffort ?? true),
-          }),
+      ...(think != null && !ollamaThinkUnsupported.has(thinkKey) ? { think } : {}),
       options: {
         num_predict: maxTokens,
         // Without num_ctx Ollama uses its small default window and silently
@@ -2693,6 +2782,7 @@ export function createProviderClient(settings) {
   }
   const normalizedSettings = {
     ...settings,
+    fetchFn: settings.fetchFn ?? ((url, init) => providerFetch(url, { ...init, aiModel: settings.model })),
     baseUrl: normalizedUrl,
     baseURL: normalizedUrl,
   }

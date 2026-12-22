@@ -1,6 +1,6 @@
+import HoverHint from '@/shared/components/hover-hint'
 import { FC, memo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import moment from 'moment'
 import {
   Copy,
   Check,
@@ -19,20 +19,45 @@ import { SubresultGroup, SubresultItem } from './subresult-group'
 import { copyToClipboard } from '../../utils/copy-to-clipboard'
 import { EditedCodeBadge, getFileEditCalls } from './edited-code-badge'
 import { MessageActionButton, useCopyFeedback } from './message-action-button'
+import { UsingFastBadge } from '../retry-status'
 import OLTooltip from '@/shared/components/ol/ol-tooltip'
 import { ImageLightbox } from './image-lightbox'
 import { suggestCaptureTitle } from '../../pdf/crop'
 
 export { EditedCodeBadge }
 
-function formatMessageTime(createdAt?: number, id?: string): string {
+function formatMessageTime(
+  locale: string,
+  createdAt?: number,
+  id?: string,
+): string {
   let ts = createdAt
   if (!ts && id && id.startsWith('q')) {
     const match = id.match(/^q(\d+)_/)
     if (match) ts = Number(match[1])
   }
   if (!ts) return ''
-  return moment(ts).fromNow()
+  const diffSeconds = Math.round((ts - Date.now()) / 1000)
+  const units: Array<[Intl.RelativeTimeFormatUnit, number]> = [
+    ['year', 31536000],
+    ['month', 2592000],
+    ['day', 86400],
+    ['hour', 3600],
+    ['minute', 60],
+    ['second', 1],
+  ]
+  let rtf: Intl.RelativeTimeFormat
+  try {
+    rtf = new Intl.RelativeTimeFormat(locale || 'en', { numeric: 'auto' })
+  } catch {
+    rtf = new Intl.RelativeTimeFormat('en', { numeric: 'auto' })
+  }
+  for (const [unit, secondsInUnit] of units) {
+    if (Math.abs(diffSeconds) >= secondsInUnit || unit === 'second') {
+      return rtf.format(Math.round(diffSeconds / secondsInUnit), unit)
+    }
+  }
+  return rtf.format(0, 'second')
 }
 
 type MessageSegment =
@@ -144,7 +169,7 @@ export const AgentMessageView: FC<AgentMessageViewProps> = memo(
     compacted = false,
     read = false,
   }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const { copied, copy } = useCopyFeedback()
   const copyLabel = copied ? t('copied', 'Copied') : t('copy', 'Copy')
   const copyIcon = copied ? (
@@ -165,7 +190,7 @@ export const AgentMessageView: FC<AgentMessageViewProps> = memo(
   }
 
   if (entry.role === 'user') {
-    const timeText = formatMessageTime(entry.createdAt, entry.id)
+    const timeText = formatMessageTime(i18n.language, entry.createdAt, entry.id)
 
     const handleCopyPrompt = () => {
       copy(entry.text)
@@ -234,19 +259,19 @@ export const AgentMessageView: FC<AgentMessageViewProps> = memo(
                     mediaType: img.mediaType,
                   })
                 return (
-                  <a
-                    key={idx}
-                    href={src}
-                    download={title}
-                    className="ai-assist-user-image-thumb"
-                    title={title}
-                    onClick={e => {
-                      e.preventDefault()
-                      setPreviewImage({ src, title })
-                    }}
-                  >
-                    <img src={src} alt={altText} title={title} />
-                  </a>
+                  <HoverHint key={idx} description={title}>
+                    <a
+                      href={src}
+                      download={title}
+                      className="ai-assist-user-image-thumb"
+                      onClick={e => {
+                        e.preventDefault()
+                        setPreviewImage({ src, title })
+                      }}
+                    >
+                      <img src={src} alt={altText} />
+                    </a>
+                  </HoverHint>
                 )
               })}
             </div>
@@ -280,34 +305,40 @@ export const AgentMessageView: FC<AgentMessageViewProps> = memo(
                   : t('ai_assist_queued', 'Queued')}
               </span>
               {onSendNow && !sendingNow && (
-                <button
-                  type="button"
-                  className="ai-assist-queued-send-now"
-                  onClick={() => {
-                    setSendingNow(true)
-                    onSendNow(entry.id)
-                  }}
-                  title={t(
+                <HoverHint
+                  description={t(
                     'ai_assist_queued_send_now_hint',
                     'Stop the current reply and have the assistant read this message now'
                   )}
                 >
-                  <ArrowUp size={12} weight="bold" aria-hidden="true" />
-                  {t('ai_assist_queued_send_now', 'Send now')}
-                </button>
+                  <button
+                    type="button"
+                    className="ai-assist-queued-send-now"
+                    onClick={() => {
+                      setSendingNow(true)
+                      onSendNow(entry.id)
+                    }}
+                  >
+                    <ArrowUp size={12} weight="bold" aria-hidden="true" />
+                    {t('ai_assist_queued_send_now', 'Send now')}
+                  </button>
+                </HoverHint>
               )}
               {onTakeBack && !sendingNow && (
-                <button
-                  type="button"
-                  className="ai-assist-queued-take-back"
-                  onClick={() => onTakeBack(entry.id)}
-                  title={t(
+                <HoverHint
+                  description={t(
                     'ai_assist_queued_take_back_hint',
                     'Take this message back to edit it before the assistant reads it'
                   )}
                 >
-                  {t('edit', 'Edit')}
-                </button>
+                  <button
+                    type="button"
+                    className="ai-assist-queued-take-back"
+                    onClick={() => onTakeBack(entry.id)}
+                  >
+                    {t('edit', 'Edit')}
+                  </button>
+                </HoverHint>
               )}
             </div>
           )}
@@ -405,6 +436,11 @@ export const AgentMessageView: FC<AgentMessageViewProps> = memo(
     <div
       className={`ai-assist-message ai-assist-message-assistant${compacted ? ' is-compacted' : ''}`}
     >
+      {entry.fallbackFrom === 'advanced' && (
+        <div className="ai-assist-message-model-meta">
+          <UsingFastBadge />
+        </div>
+      )}
       {segments.map((segment, idx) => {
         const isLastSegment = idx === segments.length - 1
         const isSegmentLive = isRunning && isLastSegment

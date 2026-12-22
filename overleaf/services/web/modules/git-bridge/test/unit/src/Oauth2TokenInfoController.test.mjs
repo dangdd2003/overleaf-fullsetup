@@ -1,12 +1,16 @@
-import { describe, it, beforeEach, afterEach, expect } from 'vitest'
+import { describe, it, beforeEach, afterEach, expect, vi } from 'vitest'
 import sinon from 'sinon'
 import Oauth2TokenInfoController from '../../../app/src/Oauth2TokenInfoController.mjs'
 import PersonalAccessTokenManager from '../../../../../app/src/Features/PersonalAccessToken/PersonalAccessTokenManager.mjs'
+
+const adminSwitch = vi.hoisted(() => vi.fn(async () => undefined))
+vi.mock('../../../../../app/src/Features/Subscription/AdminFeatureOverride.mjs', () => ({ getAdminFeatureOverride: adminSwitch }))
 
 describe('Oauth2TokenInfoController', () => {
   let req, res
 
   beforeEach(() => {
+    adminSwitch.mockReset().mockResolvedValue(undefined)
     req = { headers: {} }
     res = {
       json: sinon.stub(),
@@ -63,6 +67,23 @@ describe('Oauth2TokenInfoController', () => {
       res.json.calledWith({
         error: 'invalid_token',
         error_description: 'Authorization header is missing or malformed.',
+      })
+    ).toBe(true)
+  })
+
+  it('returns 401 when Git integration is turned off for the token owner', async () => {
+    adminSwitch.mockResolvedValue(false)
+    req.headers.authorization = 'Bearer olp_turnedoff'
+    sinon
+      .stub(PersonalAccessTokenManager, 'validateToken')
+      .resolves({ userId: 'user-9', scopes: ['git_bridge'] })
+
+    await Oauth2TokenInfoController.getTokenInfo(req, res)
+    expect(res.status.calledWith(401)).toBe(true)
+    expect(
+      res.json.calledWith({
+        error: 'invalid_token',
+        error_description: 'Git integration is turned off for this account.',
       })
     ).toBe(true)
   })

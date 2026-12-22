@@ -8,7 +8,7 @@ import { useFeatureFlag } from '@/shared/context/split-test-context'
 
 function SendInvitesNotice() {
   const isSharingUpdatesEnabled = useFeatureFlag('sharing-updates')
-  const { project } = useProjectContext()
+  const { project, features } = useProjectContext()
   const { publicAccessLevel } = project || {}
   const { isPendingEditor } = useEditorContext()
   const { t } = useTranslation()
@@ -29,14 +29,18 @@ function SendInvitesNotice() {
             type="info"
             title={t('youve_lost_collaboration_access')}
             content={
-              <div>
-                <p>{t('this_project_already_has_maximum_collaborators')}</p>
-                <p>
-                  {t(
-                    'please_ask_the_project_owner_to_upgrade_more_collaborators'
-                  )}
-                </p>
-              </div>
+              features.collaboratorsSetByAdmin ? (
+                <p>{t('project_collaborator_limit_set_by_admin')}</p>
+              ) : (
+                <div>
+                  <p>{t('this_project_already_has_maximum_collaborators')}</p>
+                  <p>
+                    {t(
+                      'please_ask_the_project_owner_to_upgrade_more_collaborators'
+                    )}
+                  </p>
+                </div>
+              )
             }
           />
         </div>

@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next'
 import DropdownSetting from '@/features/ide-settings/components/dropdown-setting'
 import { ApiHeading, SettingsGroup, TextSetting } from './web-search-settings'
 import {
@@ -115,6 +116,7 @@ export default function TinyfishOptions({
   draft: TinyfishDraft
   onChange: (next: TinyfishDraft) => void
 }) {
+  const { t } = useTranslation()
   const set = <K extends keyof TinyfishDraft>(
     key: K,
     value: TinyfishDraft[K]
@@ -167,93 +169,144 @@ export default function TinyfishOptions({
   return (
     <>
       <ApiHeading
-        title="Search API"
-        description="Used for every web_search. Blank fields use the default each one names."
+        title={t('ai_assist_ws_api_search', 'Search API')}
+        description={t(
+          'ai_assist_ws_api_search_desc',
+          'Used for every web_search. Blank fields use the default each one names.'
+        )}
       />
-      <SettingsGroup title="Search parameters">
+      <SettingsGroup
+        title={t('ai_assist_ws_group_search_parameters', 'Search parameters')}
+      >
         {text(
           'maxResults',
-          'Results per search',
-          'Number of results to keep, from 1 to 20. Default 10.',
+          t('ai_assist_ws_results_per_search', 'Results per search'),
+          t(
+            'ai_assist_ws_tinyfish_max_results_desc',
+            'Number of results to keep, from 1 to 20. Default 10.'
+          ),
           '10',
           { type: 'number', min: 1, max: 20 }
         )}
         {dropdown(
           'domainType',
-          'Content type',
-          'Web, news articles with publisher and date, or research papers with authors and citations.',
+          t('ai_assist_ws_tinyfish_content_type', 'Content type'),
+          t(
+            'ai_assist_ws_tinyfish_content_type_desc',
+            'Web, news articles with publisher and date, or research papers with authors and citations.'
+          ),
           [
-            { value: '', label: 'Web (default)' },
-            { value: 'web', label: 'Web' },
-            { value: 'news', label: 'News' },
-            { value: 'research_paper', label: 'Research papers' },
+            { value: '', label: t('ai_assist_ws_opt_web_default', 'Web (default)') },
+            { value: 'web', label: t('ai_assist_ws_opt_web', 'Web') },
+            { value: 'news', label: t('ai_assist_ws_opt_news', 'News') },
+            {
+              value: 'research_paper',
+              label: t('ai_assist_ws_opt_research_papers', 'Research papers'),
+            },
           ]
         )}
         {text(
           'location',
-          'Country',
-          'Two-letter country code for geo-targeting, e.g. US. Blank uses API default.',
+          t('ai_assist_ws_country', 'Country'),
+          t(
+            'ai_assist_ws_tinyfish_country_desc',
+            'Two-letter country code for geo-targeting, e.g. US. Blank uses API default.'
+          ),
           'US'
         )}
         {text(
           'language',
-          'Language',
-          'Result language code, e.g. en. Blank uses API default.',
+          t('ai_assist_ws_language', 'Language'),
+          t(
+            'ai_assist_ws_tinyfish_language_desc',
+            'Result language code, e.g. en. Blank uses API default.'
+          ),
           'en'
         )}
         {text(
           'includeDomains',
-          'Include domains',
-          'Only return results from these domains, separated by commas.',
+          t('ai_assist_ws_include_domains', 'Include domains'),
+          t(
+            'ai_assist_ws_include_domains_desc',
+            'Only return results from these domains, separated by commas.'
+          ),
           'arxiv.org, nature.com',
           { wide: true }
         )}
         {text(
           'excludeDomains',
-          'Exclude domains',
-          'Exclude results from these domains, separated by commas.',
+          t('ai_assist_ws_exclude_domains', 'Exclude domains'),
+          t(
+            'ai_assist_ws_exclude_domains_desc',
+            'Exclude results from these domains, separated by commas.'
+          ),
           'pinterest.com',
           { wide: true }
         )}
       </SettingsGroup>
 
       {isPaper ? (
-        <SettingsGroup title="Publication years (research papers only)">
+        <SettingsGroup
+          title={t(
+            'ai_assist_ws_tinyfish_pub_years',
+            'Publication years (research papers only)'
+          )}
+        >
           {text(
             'pubYearMin',
-            'Earliest year',
-            'Only papers from this year on (0–9999).',
+            t('ai_assist_ws_tinyfish_earliest_year', 'Earliest year'),
+            t(
+              'ai_assist_ws_tinyfish_earliest_year_desc',
+              'Only papers from this year on (0–9999).'
+            ),
             '2019',
             { type: 'number', min: 0, max: 9999 }
           )}
           {text(
             'pubYearMax',
-            'Latest year',
-            'Only papers up to this year (0–9999).',
+            t('ai_assist_ws_tinyfish_latest_year', 'Latest year'),
+            t(
+              'ai_assist_ws_tinyfish_latest_year_desc',
+              'Only papers up to this year (0–9999).'
+            ),
             '2026',
             { type: 'number', min: 0, max: 9999 }
           )}
         </SettingsGroup>
       ) : (
-        <SettingsGroup title="Freshness (web and news only)">
+        <SettingsGroup
+          title={t(
+            'ai_assist_ws_tinyfish_freshness_group',
+            'Freshness (web and news only)'
+          )}
+        >
           {text(
             'recencyMinutes',
-            'Freshness (minutes)',
-            'Only results from the last N minutes (1–5256000). Takes precedence over dates below.',
+            t('ai_assist_ws_tinyfish_freshness_minutes', 'Freshness (minutes)'),
+            t(
+              'ai_assist_ws_tinyfish_freshness_minutes_desc',
+              'Only results from the last N minutes (1–5256000). Takes precedence over dates below.'
+            ),
             '60',
             { type: 'number', min: 1, max: 5256000 }
           )}
           {text(
             'afterDate',
-            'After date',
-            'Only results after this date (YYYY-MM-DD). Ignored when freshness is set.',
+            t('ai_assist_ws_tinyfish_after_date', 'After date'),
+            t(
+              'ai_assist_ws_tinyfish_after_date_desc',
+              'Only results after this date (YYYY-MM-DD). Ignored when freshness is set.'
+            ),
             '2026-01-01',
             { wide: true }
           )}
           {text(
             'beforeDate',
-            'Before date',
-            'Only results before this date (YYYY-MM-DD). Ignored when freshness is set.',
+            t('ai_assist_ws_tinyfish_before_date', 'Before date'),
+            t(
+              'ai_assist_ws_tinyfish_before_date_desc',
+              'Only results before this date (YYYY-MM-DD). Ignored when freshness is set.'
+            ),
             '2026-10-09',
             { wide: true }
           )}

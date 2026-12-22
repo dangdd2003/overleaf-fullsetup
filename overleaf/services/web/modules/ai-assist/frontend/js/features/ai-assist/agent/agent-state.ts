@@ -63,6 +63,10 @@ export type AgentState = {
     message: string
     status?: number
     hint?: string
+    limit?: number | null
+    modelRole?: 'fast' | 'advanced'
+    fallbackFrom?: 'advanced'
+    fastSupportsRequest?: boolean
   } | null
 }
 
@@ -251,6 +255,7 @@ export function deliverUserMessage(
   message: {
     id: string
     text: string
+    webSearchEnabled?: boolean
     contextText?: string
     commandText?: string
     command?: SlashCommandInvocation
@@ -267,6 +272,7 @@ export function deliverUserMessage(
       : { id: message.id, role: 'user' as const, text: message.text }
   const delivered: TranscriptEntry = {
     ...entry,
+    ...(typeof message.webSearchEnabled === 'boolean' ? { webSearchEnabled: message.webSearchEnabled } : {}),
     ...(message.contextText !== undefined
       ? { contextText: message.contextText }
       : {}),
@@ -310,6 +316,13 @@ export function appendToolCall(
         ? { ...b, call: { ...b.call, ...call } }
         : b
     )
+    // A partially restored transcript may have the call in toolCalls but not
+    // in its ordered blocks, which are what the panel renders.
+    if (updatedBlocks?.length && !updatedBlocks.some(
+      b => b.type === 'tool_call' && b.call.id === call.id
+    )) {
+      updatedBlocks.push({ type: 'tool_call', call: updatedCalls.find(c => c.id === call.id)! })
+    }
     const updated = [...opened]
     updated[targetIndex] = {
       ...last,
@@ -339,8 +352,15 @@ export function finishToolCall(
   result: unknown,
   isError: boolean
 ) {
-  return transcript.map(entry => {
-    if (entry.role !== 'assistant') return entry
+  // Provider ids may repeat across chat turns. A live result belongs to
+  // the most recent matching call, never to every receipt in chat history.
+  const index = transcript.findLastIndex(entry =>
+    entry.role === 'assistant' && (entry.toolCalls.some(call => call.id === id) ||
+      entry.blocks?.some(block => block.type === 'tool_call' && block.call.id === id))
+  )
+  if (index < 0) return transcript
+  return transcript.map((entry, i) => {
+    if (i !== index || entry.role !== 'assistant') return entry
     const toolCalls = (entry.toolCalls || []).map(call =>
       call?.id === id ? { ...call, result, isError } : call
     )
@@ -580,7 +600,12 @@ export function reduceAgentEvent(
             entry.usageBreakdown?.exactFixed === true &&
             breakdown.exactFixed !== true
           return withUsageBreakdown(
-            { ...entry, contextBreakdown: breakdown },
+            {
+              ...entry,
+              contextBreakdown: breakdown,
+              ...(breakdown.modelRole ? { modelRole: breakdown.modelRole } : {}),
+              ...(breakdown.fallbackFrom ? { fallbackFrom: breakdown.fallbackFrom } : {}),
+            },
             paired ? (keepExact ? entry.usageBreakdown : breakdown) : entry.usageBreakdown
           )
         }),
@@ -595,6 +620,8 @@ export function reduceAgentEvent(
         transcript: updateAssistantTurn(state.transcript, entry => ({
           ...entry,
           contextUsage: record,
+          ...(record.modelRole ? { modelRole: record.modelRole } : {}),
+          ...(record.fallbackFrom ? { fallbackFrom: record.fallbackFrom } : {}),
         })),
       }
     }
@@ -604,9 +631,23 @@ export function reduceAgentEvent(
       return withoutRetry({ ...state, compacting: null })
     case 'chatTitle':
       return { ...state, chatTitle: event.title, isTitleGenerated: true }
-    case 'awaitingApproval':
+    case 'awaitingApproval': {
+      // A resumed stream need not replay toolCallStarted. Restore the row
+      // from the proposal itself; never attach it to an older turn by ID.
+      const current = state.transcript.at(-1 - countTrailingPendingUserEntries(state.transcript))
+      const hasCall = current?.role === 'assistant' && (current.blocks?.length
+        ? current.blocks.some(b => b.type === 'tool_call' && b.call.id === event.id)
+        : current.toolCalls.some(call => call.id === event.id))
+      const name = event.connector?.toolName ?? event.settings?.toolName ??
+        (event.kind === 'plan' ? 'present_plan' : event.edit?.toolName ??
+          (event.edit ? (event.edit.action === 'create' ? 'create_file' : 'edit_file') : undefined))
+      const transcript = !hasCall && name ? appendToolCall(state.transcript, {
+        id: event.id, name,
+        args: event.connector?.args ?? event.settings?.args ?? event.edit ?? { plan: event.plan },
+      }) : state.transcript
       return {
         ...state,
+        transcript,
         pendingApproval: {
           id: event.id,
           kind: event.kind || 'edit',
@@ -616,6 +657,7 @@ export function reduceAgentEvent(
           connector: event.connector,
         },
       }
+    }
     case 'compactStarted':
       return {
         ...state,
@@ -688,6 +730,12 @@ export function reduceAgentEvent(
           message: event.message,
           ...(event.status != null ? { status: event.status } : {}),
           ...(event.hint != null ? { hint: event.hint } : {}),
+          ...(event.limit != null ? { limit: event.limit } : {}),
+          ...(event.modelRole != null ? { modelRole: event.modelRole } : {}),
+          ...(event.fallbackFrom != null ? { fallbackFrom: event.fallbackFrom } : {}),
+          ...(event.fastSupportsRequest !== undefined
+            ? { fastSupportsRequest: event.fastSupportsRequest }
+            : {}),
         },
       }
     default:

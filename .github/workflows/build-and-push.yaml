@@ -3,527 +3,1260 @@ name: Docker Image Builder
 on:
   schedule:
     - cron: "0 0 1 * *"
-  workflow_dispatch:
   push:
     branches:
       - main
+  workflow_dispatch:
+    inputs:
+      no_cache:
+        description: Build without cache (picks up new OS security updates)
+        type: boolean
+        default: false
+      rebuild_base:
+        description: Force rebuilding sharelatex-base and texlive-base images
+        type: boolean
+        default: false
+      texlive_years:
+        description: TeX Live years to build, as JSON ([] for none, ["2026"] for one, or "all" for all)
+        type: string
+        default: '[]'
 
 concurrency:
-  group: ${{ github.workflow }}
-  cancel-in-progress: false
+  # A new manual run can cancel a running retry, but not vice versa.
+  group: image-publish-${{ github.ref }}
+  cancel-in-progress: ${{ github.run_attempt == 1 }}
+
+permissions:
+  contents: read
 
 env:
-  # Defined registries
-  REGISTRY1: ghcr.io
-  REGISTRY2: docker.io
-  # Image names
-  BASE_IMAGE_NAME: sharelatex-base
-  FULL_IMAGE_NAME: sharelatex
-  SLIM_IMAGE_NAME: sharelatex-slim
-  TEXLIVE_FULL_IMAGE_NAME: texlive-full
-  GIT_BRIDGE_IMAGE_NAME: git-bridge
-  OVERLEAF_BROWSER_IMAGE_NAME: overleaf-browser
+  BASE_IMAGE_NAME: &base-image sharelatex-base
+  NODE_VERSION: ${{ vars.NODE_VERSION || '24.20.0' }}
+  # Dated snapshot, so a rebuild installs the same packages. Move the date to
+  # update TeX Live. Earlier years install from their frozen archives.
+  TEXLIVE_MIRROR: ${{ vars.TEXLIVE_MIRROR || 'https://texlive.info/tlnet-archive/2026/12/19/tlnet' }}
+  TEXLIVE_YEARS: '["2026", "2025", "2024", "2023", "2022", "2021", "2020", "2019"]'
+  # Image labels link each GHCR package to this repository
+  SOURCE_URL: https://github.com/dangdd2003/overleaf-fullsetup
 
 jobs:
-  detect-changes:
-    name: Detect Changed Paths
-    if: github.event_name == 'push'
-    runs-on: ubuntu-latest
-    outputs:
-      base: ${{ steps.filter.outputs.base }}
-      app: ${{ steps.filter.outputs.app }}
-      gitbridge: ${{ steps.filter.outputs.gitbridge }}
-      overleafbrowser: ${{ steps.filter.outputs.overleafbrowser }}
-      texlive: ${{ steps.filter.outputs.texlive }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7.0.1
-
-      - name: Filter changed paths
-        id: filter
-        uses: dorny/paths-filter@v4.0.3
-        with:
-          filters: |
-            base:
-              - 'overleaf/server-ce/Dockerfile-base'
-            app:
-              - 'overleaf/libraries/**'
-              - 'overleaf/services/**'
-              - '!overleaf/services/git-bridge/**'
-              - '!overleaf/services/overleaf-browser/**'
-              - 'overleaf/tools/migrations/**'
-              - 'overleaf/server-ce/Dockerfile'
-              - 'overleaf/server-ce/Dockerfile.slim'
-              - 'overleaf/server-ce/genScript.js'
-              - 'overleaf/server-ce/services.js'
-              - 'overleaf/package.json'
-              - 'overleaf/yarn.lock'
-              - 'overleaf/.yarnrc.yml'
-            gitbridge:
-              - 'overleaf/services/git-bridge/**'
-            overleafbrowser:
-              - 'overleaf/services/overleaf-browser/Dockerfile'
-              - 'overleaf/services/overleaf-browser/.dockerignore'
-              - 'overleaf/services/overleaf-browser/package.json'
-              - 'overleaf/services/overleaf-browser/package-lock.json'
-              - 'overleaf/services/overleaf-browser/*.mjs'
-              - 'overleaf/services/overleaf-browser/test/**'
-            texlive:
-              - 'overleaf/server-ce/Dockerfile.texlive-full'
-
-  build-base:
-    name: Build Sharelatex Base Image
-    needs: detect-changes
-    if: always() && (github.event_name != 'push' || needs.detect-changes.outputs.base == 'true')
+  prepare:
+    name: Select images and prepare tags
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: read
-      packages: write
-      id-token: write
+      packages: read
     outputs:
-      date: ${{ steps.build_env.outputs.date }}
-      monorepo_revision: ${{ steps.build_env.outputs.MONOREPO_REVISION }}
-
+      base: ${{ steps.meta.outputs.base }}
+      full: ${{ steps.meta.outputs.full }}
+      slim: ${{ steps.meta.outputs.slim }}
+      browser: ${{ steps.meta.outputs.browser }}
+      git_bridge: ${{ steps.meta.outputs.git_bridge }}
+      pandoc: ${{ steps.meta.outputs.pandoc }}
+      texlive_years: ${{ steps.meta.outputs.texlive_years }}
+      texlive_ubuntus: ${{ steps.meta.outputs.texlive_ubuntus }}
+      texlive_base: ${{ steps.texlive-base.outputs.build }}
+      build_base: ${{ steps.sharelatex-base.outputs.build }}
+      base_digest: ${{ steps.sharelatex-base.outputs.digest }}
+      node_version: ${{ steps.meta.outputs.node_version }}
+      pandoc_version: ${{ steps.meta.outputs.pandoc_version }}
+      ghcr: ${{ steps.start.outputs.ghcr }}
+      date: ${{ steps.start.outputs.date }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7.0.1
-
-      - name: Set build env
-        id: build_env
+      - id: start
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          echo "date=$(TZ=Asia/Ho_Chi_Minh date +"%Y-%m-%d")" >> "$GITHUB_OUTPUT"
-          echo "MONOREPO_REVISION=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          NODE_VER="${{ vars.NODE_VERSION || '24.20.0' }}"
-          echo "NODE_VERSION=${NODE_VER#v}" >> "$GITHUB_OUTPUT"
-        shell: bash
+          DATE_TAG=$(TZ=Asia/Ho_Chi_Minh date +%F)
+          echo "date=$DATE_TAG" >> "$GITHUB_OUTPUT"
+          echo "ghcr=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$GITHUB_REF_NAME" --jq .object.sha)
+          [[ $head == "$GITHUB_SHA" ]] || { echo 'Superseded build'; exit 1; }
+          if [[ $GITHUB_EVENT_NAME == push || $GITHUB_EVENT_NAME == workflow_dispatch ]]; then
+            # A cancelled/failed run never advances this checkpoint.
+            runs="repos/$GITHUB_REPOSITORY/actions/workflows/build-and-push.yaml/runs"
+            previous=$(gh api "$runs?branch=$GITHUB_REF_NAME&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // empty')
+            echo "previous=$previous" >> "$GITHUB_OUTPUT"
+          fi
 
-      - name: Check build env
+      - id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS: ${{ steps.start.outputs.previous }}
+          REBUILD_BASE: ${{ inputs.rebuild_base || false }}
+          NO_CACHE: ${{ (inputs.no_cache || github.event_name == 'schedule') || false }}
+          INPUT_YEARS: ${{ inputs.texlive_years }}
+          NODE_VERSION: ${{ env.NODE_VERSION }}
         run: |
-          echo "Current build date: ${{ steps.build_env.outputs.date }}"
-          echo "Current repo commit hash: ${{ steps.build_env.outputs.MONOREPO_REVISION }}"
+          tmp=''
+          trap '[[ -n $tmp ]] && rm -rf "$tmp"' EXIT
+          node_version=${NODE_VERSION#v}
+          pandoc_dockerfile=$(gh api "repos/$GITHUB_REPOSITORY/contents/overleaf/server-ce/Dockerfile.pandoc?ref=$GITHUB_SHA" --jq .content | base64 -d)
+          pandoc_version=$(awk '/^FROM pandoc\/core:/ { sub(/^[^:]+:/, ""); sub(/-.*/, ""); print; exit }' <<< "$pandoc_dockerfile")
+          [[ $pandoc_version =~ ^[0-9]+(\.[0-9]+)*$ ]] || { echo "Invalid pandoc version: $pandoc_version" >&2; exit 1; }
+          previous=$PREVIOUS
+          if [[ -n $previous ]]; then
+            tmp=$(mktemp -d)
+            git -C "$tmp" init -q
+            git -C "$tmp" remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+            auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
+            unset GH_TOKEN
+            remote_git() {
+              git -C "$tmp" -c "http.https://github.com/.extraheader=Authorization: Basic $auth" "$@"
+            }
+            if ! remote_git fetch --filter=blob:none --no-tags --depth=1 origin "$GITHUB_SHA" "$previous"; then
+              echo 'Checkpoint unavailable; rebuilding everything.'
+              previous=''
+            fi
+          fi
+          changed() {
+            [[ -z $previous ]] && return 0
+            if git -C "$tmp" diff --quiet "$previous" "$GITHUB_SHA" -- "$@"; then
+              return 1
+            else
+              local rc=$?
+              [[ $rc -eq 1 ]] || exit "$rc"
+              return 0
+            fi
+          }
 
-      - name: Docker Setup Buildx
-        uses: docker/setup-buildx-action@v4.3.0
+          workflow_changed=false
+          if [[ $GITHUB_EVENT_NAME == push ]] && changed .github/workflows/build-and-push.yaml; then
+            workflow_changed=true
+          fi
 
-      - name: Docker login registry ${{ env.REGISTRY1 }}
-        uses: docker/login-action@v4.6.0
+          full=false slim=false browser=false git_bridge=false pandoc=false texlive=false base=false
+          if [[ $GITHUB_EVENT_NAME == workflow_dispatch || -z $previous || $workflow_changed == true ]]; then
+            full=true slim=true browser=true git_bridge=true pandoc=true
+            if [[ $INPUT_YEARS == all || $GITHUB_EVENT_NAME != workflow_dispatch ]]; then
+              years=$TEXLIVE_YEARS
+            else
+              years=${INPUT_YEARS:-'[]'}
+            fi
+          else
+            if changed overleaf/libraries overleaf/services ':(exclude)overleaf/services/git-bridge' \
+                ':(exclude)overleaf/services/browser' overleaf/tools/migrations \
+                overleaf/server-ce/Dockerfile-base overleaf/server-ce/bin overleaf/server-ce/config \
+                overleaf/server-ce/cron overleaf/server-ce/init_scripts overleaf/server-ce/init_preshutdown_scripts \
+                overleaf/server-ce/logrotate overleaf/server-ce/nginx overleaf/server-ce/runit \
+                overleaf/server-ce/genScript.js overleaf/server-ce/services.js \
+                overleaf/package.json overleaf/yarn.lock overleaf/.yarnrc.yml overleaf/.pnp.register.mjs overleaf/.yarn/patches; then
+              full=true slim=true
+            fi
+            if changed overleaf/server-ce/Dockerfile overleaf/server-ce/Dockerfile.dockerignore overleaf/server-ce/texlive; then
+              full=true
+            fi
+            if changed overleaf/server-ce/Dockerfile.slim overleaf/server-ce/Dockerfile.slim.dockerignore; then
+              slim=true
+            fi
+            if changed overleaf/services/browser; then browser=true; fi
+            if changed overleaf/services/git-bridge; then git_bridge=true; fi
+            if changed overleaf/server-ce/Dockerfile.pandoc; then pandoc=true; fi
+            if changed overleaf/server-ce/Dockerfile.texlive-base overleaf/server-ce/Dockerfile.texlive-base.dockerignore \
+                overleaf/server-ce/Dockerfile.texlive-full overleaf/server-ce/Dockerfile.texlive-full.dockerignore \
+                overleaf/server-ce/texlive; then
+              texlive=true
+            fi
+            if [[ $texlive == true ]]; then
+              years=$TEXLIVE_YEARS
+            else
+              years='[]'
+            fi
+          fi
+
+          if [[ $REBUILD_BASE == true || $NO_CACHE == true || -z $previous || $workflow_changed == true ]] ||
+              changed overleaf/server-ce/Dockerfile-base; then
+            base=true
+          fi
+
+          years_json=$(jq -c . <<< "$years") || { echo "Invalid texlive_years JSON: $years" >&2; exit 1; }
+          jq -e 'type == "array" and all(.[]; tostring | IN("2019","2020","2021","2022","2023","2024","2025","2026"))' <<< "$years_json" >/dev/null || {
+            echo "texlive_years must be a JSON array of supported years (2019-2026): $years_json" >&2
+            exit 1
+          }
+          ubuntus_json=$(jq -c '[.[] | tostring | {
+            "2019": "18.04",
+            "2020": "20.04",
+            "2021": "20.04",
+            "2022": "22.04",
+            "2023": "22.04",
+            "2024": "24.04",
+            "2025": "24.04",
+            "2026": "26.04"
+          }[.] // empty] | unique' <<< "$years_json")
+
+          if [[ $ubuntus_json == '[]' ]]; then
+            force_texlive_base=false
+          elif [[ $REBUILD_BASE == true || $NO_CACHE == true || -z $previous ]] ||
+              changed overleaf/server-ce/Dockerfile.texlive-base \
+                overleaf/server-ce/Dockerfile.texlive-base.dockerignore \
+                overleaf/server-ce/texlive/make-static-fonts.py; then
+            force_texlive_base=true
+          else
+            force_texlive_base=false
+          fi
+
+          echo "full=$full" >> "$GITHUB_OUTPUT"
+          echo "slim=$slim" >> "$GITHUB_OUTPUT"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          echo "browser=$browser" >> "$GITHUB_OUTPUT"
+          echo "git_bridge=$git_bridge" >> "$GITHUB_OUTPUT"
+          echo "pandoc=$pandoc" >> "$GITHUB_OUTPUT"
+          echo "texlive_years=$years_json" >> "$GITHUB_OUTPUT"
+          echo "texlive_ubuntus=$ubuntus_json" >> "$GITHUB_OUTPUT"
+          echo "force_texlive_base=$force_texlive_base" >> "$GITHUB_OUTPUT"
+          echo "node_version=$node_version" >> "$GITHUB_OUTPUT"
+          echo "pandoc_version=$pandoc_version" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/login-action@v4.6.0
+        if: (steps.meta.outputs.base != 'true' && !(inputs.no_cache || github.event_name == 'schedule') && (steps.meta.outputs.full == 'true' || steps.meta.outputs.slim == 'true')) || (steps.meta.outputs.texlive_ubuntus != '[]' && steps.meta.outputs.force_texlive_base != 'true')
         with:
-          registry: ${{ env.REGISTRY1 }}
+          registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Docker login registry ${{ env.REGISTRY2 }}
+      - id: sharelatex-base
+        env:
+          GHCR: ${{ steps.start.outputs.ghcr }}
+          BASE_CHANGED: ${{ steps.meta.outputs.base }}
+          FULL: ${{ steps.meta.outputs.full }}
+          SLIM: ${{ steps.meta.outputs.slim }}
+          NO_CACHE: ${{ (inputs.no_cache || github.event_name == 'schedule') || false }}
+        run: |
+          if [[ $BASE_CHANGED != true && $FULL != true && $SLIM != true ]]; then
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            echo "digest=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ $BASE_CHANGED == true || $NO_CACHE == true ]]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            echo "digest=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          ref="$GHCR/$BASE_IMAGE_NAME:latest"
+          if info=$(docker buildx imagetools inspect "$ref" 2>&1); then
+            if grep -q linux/amd64 <<< "$info" && grep -q linux/arm64 <<< "$info"; then
+              digest=$(awk '$1 == "Digest:" {print $2; exit}' <<< "$info")
+              [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
+              echo "Reusing unchanged $ref ($digest)"
+              echo "build=false" >> "$GITHUB_OUTPUT"
+              echo "digest=$digest" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "$ref is missing linux/amd64 or linux/arm64; will rebuild sharelatex-base."
+          elif grep -Eiq 'not found|manifest unknown|404' <<< "$info"; then
+            echo "$ref not found; will build sharelatex-base."
+          else
+            echo "$info" >&2
+            exit 1
+          fi
+          echo "build=true" >> "$GITHUB_OUTPUT"
+          echo "digest=" >> "$GITHUB_OUTPUT"
+
+      - id: texlive-base
+        env:
+          GHCR: ${{ steps.start.outputs.ghcr }}
+          UBUNTUS: ${{ steps.meta.outputs.texlive_ubuntus }}
+          FORCE: ${{ steps.meta.outputs.force_texlive_base }}
+        run: |
+          if [[ $UBUNTUS == '[]' ]]; then
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ $FORCE == true ]]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          build=false
+          for ubuntu in $(jq -r '.[]' <<< "$UBUNTUS"); do
+            if info=$(docker buildx imagetools inspect "$GHCR/texlive-base:$ubuntu" 2>&1); then
+              if ! grep -q linux/amd64 <<< "$info" || ! grep -q linux/arm64 <<< "$info"; then
+                echo "$GHCR/texlive-base:$ubuntu is missing linux/amd64 or linux/arm64; will rebuild TeX Live bases."
+                build=true
+                break
+              fi
+              echo "Reusing existing $GHCR/texlive-base:$ubuntu"
+            elif grep -Eiq 'not found|manifest unknown|404' <<< "$info"; then
+              echo "$GHCR/texlive-base:$ubuntu not found; will rebuild TeX Live bases."
+              build=true
+              break
+            else
+              echo "$info" >&2
+              exit 1
+            fi
+          done
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+
+  # Each architecture builds on its own runner, promote joins them.
+  build-base:
+    name: Build Overleaf Base (${{ matrix.arch }})
+    needs: prepare
+    if: needs.prepare.outputs.build_base == 'true'
+    strategy: &arches
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    runs-on: &native-runner ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    permissions: &publish
+      contents: read
+      packages: write
+    env:
+      IMAGE: *base-image
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - &ghcr-login
         uses: docker/login-action@v4.6.0
         with:
-          username: ${{ vars.DOCKER_USERNAME }}
-          password: ${{ secrets.DOCKER_TOKEN }}
-
-      - name: Build base image
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Free disk space on the hosted runner
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/boost /usr/local/share/powershell
+          sudo apt-get clean
+          docker system prune --all --force
+          df -h /
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /overleaf/server-ce/Dockerfile-base
+      - id: buildx
+        uses: docker/setup-buildx-action@v4.3.0
+      - name: Reuse a revision already published before a retry
+        id: existing
+        if: ${{ !(inputs.no_cache || github.event_name == 'schedule') && !inputs.rebuild_base }}
+        env:
+          GHCR: ${{ needs.prepare.outputs.ghcr }}
+        run: |
+          ref="$GHCR/$IMAGE:sha-$GITHUB_SHA"
+          if info=$(docker buildx imagetools inspect "$ref" 2>&1); then
+            raw=$(docker buildx imagetools inspect --raw "$ref")
+            digest=$(jq -r --arg arch "$ARCH" 'if .manifests then (.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch) | .digest) else empty end' <<< "$raw")
+            if [[ -z $digest ]] && grep -q "linux/$ARCH" <<< "$info"; then
+              digest=$(awk '$1 == "Digest:" {print $2; exit}' <<< "$info")
+            fi
+            if [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "digest=$digest" >> "$GITHUB_OUTPUT"
+            fi
+          elif ! grep -Eiq 'not found|manifest unknown|404' <<< "$info"; then
+            echo "$info" >&2
+            exit 1
+          fi
+      - name: Prepare empty build context
+        if: steps.existing.outputs.digest == ''
+        run: mkdir -p empty-ctx
+      - id: build
+        if: steps.existing.outputs.digest == ''
         uses: docker/build-push-action@v7.3.0
         with:
-          context: ./overleaf
+          context: ./empty-ctx
           file: ./overleaf/server-ce/Dockerfile-base
-          build-args: |
-            BUILDKIT_INLINE_CACHE=1
-            TEXLIVE_MIRROR=${{ vars.TEXLIVE_MIRROR || 'https://mirror.ctan.org/systems/texlive/tlnet' }}
-          no-cache: ${{ github.event_name != 'push' }}
-          cache-from: type=gha,scope=sharelatex-base
-          cache-to: type=gha,mode=max,scope=sharelatex-base
-          tags: |
-            ${{ env.REGISTRY1 }}/${{ github.actor }}/${{ env.BASE_IMAGE_NAME }}:latest
-            ${{ env.REGISTRY1 }}/${{ github.actor }}/${{ env.BASE_IMAGE_NAME }}:${{ steps.build_env.outputs.date }}
-            ${{ vars.DOCKER_USERNAME }}/${{ env.BASE_IMAGE_NAME }}:latest
-            ${{ vars.DOCKER_USERNAME }}/${{ env.BASE_IMAGE_NAME }}:${{ steps.build_env.outputs.date }}
-          push: true
+          pull: true
+          no-cache: ${{ (inputs.no_cache || github.event_name == 'schedule') || inputs.rebuild_base }}
+          provenance: false
+          build-args: TEXLIVE_MIRROR=${{ env.TEXLIVE_MIRROR }}
+          cache-from: &cache-from |
+            type=registry,ref=${{ needs.prepare.outputs.ghcr }}/${{ env.IMAGE }}:buildcache-${{ env.ARCH }}
+            type=registry,ref=${{ needs.prepare.outputs.ghcr }}/${{ env.IMAGE }}:latest
+          cache-to: &cache-to type=registry,ref=${{ needs.prepare.outputs.ghcr }}/${{ env.IMAGE }}:buildcache-${{ env.ARCH }},mode=max,compression=zstd
+          labels: &labels |
+            org.opencontainers.image.title=${{ env.IMAGE }}
+            org.opencontainers.image.source=${{ env.SOURCE_URL }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          outputs: &push-by-digest type=image,name=${{ needs.prepare.outputs.ghcr }}/${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+      - name: Save pushed digest
+        env:
+          DIGEST: ${{ steps.existing.outputs.digest || steps.build.outputs.digest }}
+        run: |
+          [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "Missing digest for $IMAGE ($ARCH)" >&2; exit 1; }
+          mkdir -p digests
+          printf '%s\n' "$DIGEST" > "digests/${IMAGE}_${ARCH}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digest-${{ env.IMAGE }}-${{ env.ARCH }}
+          path: digests/${{ env.IMAGE }}_${{ env.ARCH }}
+          retention-days: 1
+          overwrite: true
 
   build-full:
-    name: Build Sharelatex Full Image
-    needs: [detect-changes, build-base]
-    if: always() && needs.build-base.result != 'failure' && (github.event_name != 'push' || needs.detect-changes.outputs.base == 'true' || needs.detect-changes.outputs.app == 'true')
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
-      id-token: write
-
+    name: Build Overleaf Full (${{ matrix.arch }})
+    needs: [prepare, build-base]
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' &&
+      needs.prepare.outputs.full == 'true' &&
+      (needs.build-base.result == 'success' || needs.build-base.result == 'skipped')
+    strategy: *arches
+    runs-on: *native-runner
+    permissions: *publish
+    env:
+      IMAGE: sharelatex
+      ARCH: ${{ matrix.arch }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7.0.1
-
-      - name: Set build env
-        id: build_env
+      - *ghcr-login
+      - name: Reuse a revision already published before a retry
+        id: existing
+        if: ${{ !(inputs.no_cache || github.event_name == 'schedule') && !inputs.rebuild_base }}
+        env:
+          GHCR: ${{ needs.prepare.outputs.ghcr }}
         run: |
-          echo "date=$(TZ=Asia/Ho_Chi_Minh date +"%Y-%m-%d")" >> "$GITHUB_OUTPUT"
-          echo "MONOREPO_REVISION=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          NODE_VER="${{ vars.NODE_VERSION || '24.20.0' }}"
-          echo "NODE_VERSION=${NODE_VER#v}" >> "$GITHUB_OUTPUT"
-        shell: bash
-
-      - name: Docker Setup Buildx
+          ref="$GHCR/$IMAGE:sha-$GITHUB_SHA"
+          if info=$(docker buildx imagetools inspect "$ref" 2>&1); then
+            raw=$(docker buildx imagetools inspect --raw "$ref")
+            digest=$(jq -r --arg arch "$ARCH" 'if .manifests then (.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch) | .digest) else empty end' <<< "$raw")
+            if [[ -z $digest ]] && grep -q "linux/$ARCH" <<< "$info"; then
+              digest=$(awk '$1 == "Digest:" {print $2; exit}' <<< "$info")
+            fi
+            if [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "digest=$digest" >> "$GITHUB_OUTPUT"
+            fi
+          elif ! grep -Eiq 'not found|manifest unknown|404' <<< "$info"; then
+            echo "$info" >&2
+            exit 1
+          fi
+      - name: Free disk space on the hosted runner
+        if: steps.existing.outputs.digest == ''
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/boost /usr/local/share/powershell
+          sudo apt-get clean
+          docker system prune --all --force
+          df -h /
+      - uses: actions/checkout@v7.0.1
+        if: steps.existing.outputs.digest == ''
+        with:
+          persist-credentials: false
+          sparse-checkout: overleaf
+      - id: buildx
+        if: steps.existing.outputs.digest == ''
         uses: docker/setup-buildx-action@v4.3.0
-
-      - name: Docker login registry ${{ env.REGISTRY1 }}
-        uses: docker/login-action@v4.6.0
+      - uses: actions/download-artifact@v4
+        if: steps.existing.outputs.digest == '' && needs.prepare.outputs.build_base == 'true'
         with:
-          registry: ${{ env.REGISTRY1 }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Docker login registry ${{ env.REGISTRY2 }}
-        uses: docker/login-action@v4.6.0
+          name: digest-${{ env.BASE_IMAGE_NAME }}-${{ env.ARCH }}
+          path: base-digest
+      # A missing digest must fail, never fall back to a floating base.
+      - name: Resolve base digest
+        id: base
+        if: steps.existing.outputs.digest == ''
+        env:
+          BUILD_BASE: ${{ needs.prepare.outputs.build_base }}
+          BASE_DIGEST: ${{ needs.prepare.outputs.base_digest }}
+        run: |
+          if [[ $BUILD_BASE == true ]]; then
+            digest=$(cat "base-digest/${BASE_IMAGE_NAME}_${ARCH}")
+          else
+            digest=$BASE_DIGEST
+          fi
+          [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "Invalid base digest: $digest" >&2; exit 1; }
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      # The webpack cache mount does not outlive the runner, so keep it in the
+      # Actions cache and webpack starts warm
+      - uses: actions/cache@v6
+        if: steps.existing.outputs.digest == '' && !(inputs.no_cache || github.event_name == 'schedule')
         with:
-          username: ${{ vars.DOCKER_USERNAME }}
-          password: ${{ secrets.DOCKER_TOKEN }}
-
-      - name: Build full image
+          path: webpack-cache
+          key: webpack-cache-${{ env.ARCH }}-${{ github.run_id }}
+          restore-keys: webpack-cache-${{ env.ARCH }}-
+      - uses: reproducible-containers/buildkit-cache-dance@v3
+        if: steps.existing.outputs.digest == '' && !(inputs.no_cache || github.event_name == 'schedule')
+        with:
+          builder: ${{ steps.buildx.outputs.name }}
+          cache-map: |
+            {
+              "webpack-cache": {
+                "target": "/overleaf/services/web/.cache",
+                "id": "server-ce-webpack-cache"
+              }
+            }
+      - id: build
+        if: steps.existing.outputs.digest == ''
         uses: docker/build-push-action@v7.3.0
         with:
           context: ./overleaf
           file: ./overleaf/server-ce/Dockerfile
           build-args: |
-            BUILDKIT_INLINE_CACHE=1
-            OVERLEAF_BASE_TAG=${{ vars.DOCKER_USERNAME }}/${{ env.BASE_IMAGE_NAME }}:latest
-            MONOREPO_REVISION=${{ steps.build_env.outputs.MONOREPO_REVISION }}
-            TEXLIVE_MIRROR=${{ vars.TEXLIVE_MIRROR || 'https://mirror.ctan.org/systems/texlive/tlnet' }}
-            NODE_VERSION=${{ vars.NODE_VERSION || 'v24.20.0' }}
-          no-cache: ${{ github.event_name != 'push' }}
-          # gha is the main cache; inline cache in the pushed :latest (GHCR + Docker Hub) keeps the tlmgr layer past gha eviction
-          cache-from: |
-            type=gha,scope=sharelatex-full
-            type=registry,ref=${{ env.REGISTRY1 }}/${{ github.actor }}/${{ env.FULL_IMAGE_NAME }}:latest
-            type=registry,ref=${{ vars.DOCKER_USERNAME }}/${{ env.FULL_IMAGE_NAME }}:latest
-          cache-to: |
-            type=gha,mode=max,scope=sharelatex-full
-            type=inline
-          tags: |
-            ${{ env.REGISTRY1 }}/${{ github.actor }}/${{ env.FULL_IMAGE_NAME }}:latest
-            ${{ env.REGISTRY1 }}/${{ github.actor }}/${{ env.FULL_IMAGE_NAME }}:${{ steps.build_env.outputs.date }}
-            ${{ vars.DOCKER_USERNAME }}/${{ env.FULL_IMAGE_NAME }}:latest
-            ${{ vars.DOCKER_USERNAME }}/${{ env.FULL_IMAGE_NAME }}:${{ steps.build_env.outputs.date }}
-          push: true
+            OVERLEAF_BASE_TAG=${{ needs.prepare.outputs.ghcr }}/${{ env.BASE_IMAGE_NAME }}@${{ steps.base.outputs.digest }}
+            NODE_VERSION=${{ needs.prepare.outputs.node_version }}
+            TEXLIVE_MIRROR=${{ env.TEXLIVE_MIRROR }}
+          no-cache: &no-cache ${{ (inputs.no_cache || github.event_name == 'schedule') }}
+          provenance: false
+          cache-from: *cache-from
+          cache-to: *cache-to
+          labels: *labels
+          outputs: *push-by-digest
+      - name: Save pushed digest
+        env:
+          DIGEST: ${{ steps.existing.outputs.digest || steps.build.outputs.digest }}
+        run: |
+          [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "Missing digest for $IMAGE ($ARCH)" >&2; exit 1; }
+          mkdir -p digests
+          printf '%s\n' "$DIGEST" > "digests/${IMAGE}_${ARCH}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digest-${{ env.IMAGE }}-${{ env.ARCH }}
+          path: digests/${{ env.IMAGE }}_${{ env.ARCH }}
+          retention-days: 1
+          overwrite: true
 
   build-slim:
-    name: Build Sharelatex Slim Image
-    needs: [detect-changes, build-base]
-    if: always() && needs.build-base.result != 'failure' && (github.event_name != 'push' || needs.detect-changes.outputs.base == 'true' || needs.detect-changes.outputs.app == 'true')
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
-      id-token: write
-
+    name: Build Overleaf Slim (${{ matrix.arch }})
+    needs: [prepare, build-base]
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' &&
+      needs.prepare.outputs.slim == 'true' &&
+      (needs.build-base.result == 'success' || needs.build-base.result == 'skipped')
+    strategy: *arches
+    runs-on: *native-runner
+    permissions: *publish
+    env:
+      IMAGE: sharelatex-slim
+      ARCH: ${{ matrix.arch }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7.0.1
-
-      - name: Set build env
-        id: build_env
+      - *ghcr-login
+      - name: Reuse a revision already published before a retry
+        id: existing
+        if: ${{ !(inputs.no_cache || github.event_name == 'schedule') && !inputs.rebuild_base }}
+        env:
+          GHCR: ${{ needs.prepare.outputs.ghcr }}
         run: |
-          echo "date=$(TZ=Asia/Ho_Chi_Minh date +"%Y-%m-%d")" >> "$GITHUB_OUTPUT"
-          echo "MONOREPO_REVISION=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          NODE_VER="${{ vars.NODE_VERSION || '24.20.0' }}"
-          echo "NODE_VERSION=${NODE_VER#v}" >> "$GITHUB_OUTPUT"
-        shell: bash
-
-      - name: Docker Setup Buildx
+          ref="$GHCR/$IMAGE:sha-$GITHUB_SHA"
+          if info=$(docker buildx imagetools inspect "$ref" 2>&1); then
+            raw=$(docker buildx imagetools inspect --raw "$ref")
+            digest=$(jq -r --arg arch "$ARCH" 'if .manifests then (.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch) | .digest) else empty end' <<< "$raw")
+            if [[ -z $digest ]] && grep -q "linux/$ARCH" <<< "$info"; then
+              digest=$(awk '$1 == "Digest:" {print $2; exit}' <<< "$info")
+            fi
+            if [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "digest=$digest" >> "$GITHUB_OUTPUT"
+            fi
+          elif ! grep -Eiq 'not found|manifest unknown|404' <<< "$info"; then
+            echo "$info" >&2
+            exit 1
+          fi
+      - name: Free disk space on the hosted runner
+        if: steps.existing.outputs.digest == ''
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/boost /usr/local/share/powershell
+          sudo apt-get clean
+          docker system prune --all --force
+          df -h /
+      - uses: actions/checkout@v7.0.1
+        if: steps.existing.outputs.digest == ''
+        with:
+          persist-credentials: false
+          sparse-checkout: overleaf
+      - id: buildx
+        if: steps.existing.outputs.digest == ''
         uses: docker/setup-buildx-action@v4.3.0
-
-      - name: Docker login registry ${{ env.REGISTRY1 }}
-        uses: docker/login-action@v4.6.0
+      - uses: actions/download-artifact@v4
+        if: steps.existing.outputs.digest == '' && needs.prepare.outputs.build_base == 'true'
         with:
-          registry: ${{ env.REGISTRY1 }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Docker login registry ${{ env.REGISTRY2 }}
-        uses: docker/login-action@v4.6.0
+          name: digest-${{ env.BASE_IMAGE_NAME }}-${{ env.ARCH }}
+          path: base-digest
+      # A missing digest must fail, never fall back to a floating base.
+      - name: Resolve base digest
+        id: base
+        if: steps.existing.outputs.digest == ''
+        env:
+          BUILD_BASE: ${{ needs.prepare.outputs.build_base }}
+          BASE_DIGEST: ${{ needs.prepare.outputs.base_digest }}
+        run: |
+          if [[ $BUILD_BASE == true ]]; then
+            digest=$(cat "base-digest/${BASE_IMAGE_NAME}_${ARCH}")
+          else
+            digest=$BASE_DIGEST
+          fi
+          [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "Invalid base digest: $digest" >&2; exit 1; }
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      # The webpack cache mount does not outlive the runner, so keep it in the
+      # Actions cache and webpack starts warm
+      - uses: actions/cache@v6
+        if: steps.existing.outputs.digest == '' && !(inputs.no_cache || github.event_name == 'schedule')
         with:
-          username: ${{ vars.DOCKER_USERNAME }}
-          password: ${{ secrets.DOCKER_TOKEN }}
-
-      - name: Build slim control plane image
+          path: webpack-cache
+          key: webpack-cache-${{ env.ARCH }}-${{ github.run_id }}
+          restore-keys: webpack-cache-${{ env.ARCH }}-
+      - uses: reproducible-containers/buildkit-cache-dance@v3
+        if: steps.existing.outputs.digest == '' && !(inputs.no_cache || github.event_name == 'schedule')
+        with:
+          builder: ${{ steps.buildx.outputs.name }}
+          cache-map: |
+            {
+              "webpack-cache": {
+                "target": "/overleaf/services/web/.cache",
+                "id": "server-ce-webpack-cache"
+              }
+            }
+      - id: build
+        if: steps.existing.outputs.digest == ''
         uses: docker/build-push-action@v7.3.0
         with:
           context: ./overleaf
           file: ./overleaf/server-ce/Dockerfile.slim
           build-args: |
-            BUILDKIT_INLINE_CACHE=1
-            OVERLEAF_BASE_TAG=${{ vars.DOCKER_USERNAME }}/${{ env.BASE_IMAGE_NAME }}:latest
-            MONOREPO_REVISION=${{ steps.build_env.outputs.MONOREPO_REVISION }}
-            NODE_VERSION=${{ vars.NODE_VERSION || 'v24.20.0' }}
-          no-cache: ${{ github.event_name != 'push' }}
-          cache-from: type=gha,scope=sharelatex-slim
-          cache-to: type=gha,mode=max,scope=sharelatex-slim
-          tags: |
-            ${{ env.REGISTRY1 }}/${{ github.actor }}/${{ env.SLIM_IMAGE_NAME }}:latest
-            ${{ env.REGISTRY1 }}/${{ github.actor }}/${{ env.SLIM_IMAGE_NAME }}:${{ steps.build_env.outputs.date }}
-            ${{ vars.DOCKER_USERNAME }}/${{ env.SLIM_IMAGE_NAME }}:latest
-            ${{ vars.DOCKER_USERNAME }}/${{ env.SLIM_IMAGE_NAME }}:${{ steps.build_env.outputs.date }}
-          push: true
+            OVERLEAF_BASE_TAG=${{ needs.prepare.outputs.ghcr }}/${{ env.BASE_IMAGE_NAME }}@${{ steps.base.outputs.digest }}
+            NODE_VERSION=${{ needs.prepare.outputs.node_version }}
+          no-cache: *no-cache
+          provenance: false
+          cache-from: *cache-from
+          cache-to: *cache-to
+          labels: *labels
+          outputs: *push-by-digest
+      - name: Save pushed digest
+        env:
+          DIGEST: ${{ steps.existing.outputs.digest || steps.build.outputs.digest }}
+        run: |
+          [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "Missing digest for $IMAGE ($ARCH)" >&2; exit 1; }
+          mkdir -p digests
+          printf '%s\n' "$DIGEST" > "digests/${IMAGE}_${ARCH}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digest-${{ env.IMAGE }}-${{ env.ARCH }}
+          path: digests/${{ env.IMAGE }}_${{ env.ARCH }}
+          retention-days: 1
+          overwrite: true
 
-  build-texlive-full:
-    name: Build TeX Live Full (${{ matrix.year }})
-    needs: detect-changes
-    if: always() && (github.event_name != 'push' || needs.detect-changes.outputs.texlive == 'true')
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
-      id-token: write
+  build-browser:
+    name: Build AI Browser (${{ matrix.arch }})
+    needs: prepare
+    if: needs.prepare.outputs.browser == 'true'
+    strategy: *arches
+    runs-on: *native-runner
+    permissions: *publish
+    env:
+      IMAGE: ai-browser
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - *ghcr-login
+      - name: Reuse a revision already published before a retry
+        id: existing
+        if: ${{ !(inputs.no_cache || github.event_name == 'schedule') }}
+        env:
+          GHCR: ${{ needs.prepare.outputs.ghcr }}
+        run: |
+          ref="$GHCR/$IMAGE:sha-$GITHUB_SHA"
+          if info=$(docker buildx imagetools inspect "$ref" 2>&1); then
+            raw=$(docker buildx imagetools inspect --raw "$ref")
+            digest=$(jq -r --arg arch "$ARCH" 'if .manifests then (.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch) | .digest) else empty end' <<< "$raw")
+            if [[ -z $digest ]] && grep -q "linux/$ARCH" <<< "$info"; then
+              digest=$(awk '$1 == "Digest:" {print $2; exit}' <<< "$info")
+            fi
+            if [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "digest=$digest" >> "$GITHUB_OUTPUT"
+            fi
+          elif ! grep -Eiq 'not found|manifest unknown|404' <<< "$info"; then
+            echo "$info" >&2
+            exit 1
+          fi
+      - uses: actions/checkout@v7.0.1
+        if: steps.existing.outputs.digest == ''
+        with:
+          persist-credentials: false
+          sparse-checkout: overleaf/services/browser
+      - name: Free disk space on the hosted runner
+        if: steps.existing.outputs.digest == ''
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/boost /usr/local/share/powershell
+          sudo apt-get clean
+          docker system prune --all --force
+          df -h /
+      - uses: actions/setup-node@v5
+        if: steps.existing.outputs.digest == ''
+        with:
+          node-version: ${{ needs.prepare.outputs.node_version }}
+          package-manager-cache: false
+      - name: Test AI Browser
+        if: steps.existing.outputs.digest == ''
+        working-directory: ./overleaf/services/browser
+        run: |
+          npm ci --ignore-scripts
+          npm test
+      - id: buildx
+        if: steps.existing.outputs.digest == ''
+        uses: docker/setup-buildx-action@v4.3.0
+      # Build once with registry cache, load for smoke test, and push the exact
+      # cached build by digest.
+      - name: Build AI Browser
+        if: steps.existing.outputs.digest == ''
+        uses: docker/build-push-action@v7.3.0
+        with:
+          context: ./overleaf/services/browser
+          pull: true
+          build-args: NODE_VERSION=${{ needs.prepare.outputs.node_version }}
+          no-cache: *no-cache
+          provenance: false
+          cache-from: *cache-from
+          cache-to: *cache-to
+          labels: *labels
+          tags: ai-browser:smoke
+          load: true
+      - name: Smoke-test AI Browser
+        if: steps.existing.outputs.digest == ''
+        working-directory: ./overleaf/services/browser
+        run: |
+          trap 'docker rm -fv ai-browser-smoke || true' EXIT
+          docker run -d --name ai-browser-smoke \
+            -e BROWSER_TOKEN="$(openssl rand -hex 32)" \
+            --security-opt seccomp=./seccomp.json --security-opt no-new-privileges:true \
+            --cap-drop ALL --read-only --tmpfs /tmp --shm-size 1g \
+            -p 127.0.0.1:3000:3000 ai-browser:smoke
+          ready=false
+          for i in $(seq 1 120); do
+            if curl -fsS http://127.0.0.1:3000/v1/health | grep -q '"ok":true'; then
+              ready=true
+              break
+            fi
+            [[ $(docker inspect -f '{{.State.Running}}' ai-browser-smoke) == true ]] || break
+            sleep 1
+          done
+          if [[ $ready != true ]]; then
+            docker logs ai-browser-smoke
+            exit 1
+          fi
+      - name: Push AI Browser by digest
+        id: build
+        if: steps.existing.outputs.digest == ''
+        uses: docker/build-push-action@v7.3.0
+        with:
+          context: ./overleaf/services/browser
+          build-args: NODE_VERSION=${{ needs.prepare.outputs.node_version }}
+          provenance: false
+          cache-from: *cache-from
+          labels: *labels
+          outputs: *push-by-digest
+      - name: Save pushed digest
+        env:
+          DIGEST: ${{ steps.existing.outputs.digest || steps.build.outputs.digest }}
+        run: |
+          [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "Missing digest for $IMAGE ($ARCH)" >&2; exit 1; }
+          mkdir -p digests
+          printf '%s\n' "$DIGEST" > "digests/${IMAGE}_${ARCH}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digest-${{ env.IMAGE }}-${{ env.ARCH }}
+          path: digests/${{ env.IMAGE }}_${{ env.ARCH }}
+          retention-days: 1
+          overwrite: true
+
+  build-git-bridge:
+    name: Build Overleaf Git Bridge (${{ matrix.arch }})
+    needs: prepare
+    if: needs.prepare.outputs.git_bridge == 'true'
+    strategy: *arches
+    runs-on: *native-runner
+    permissions: *publish
+    env:
+      IMAGE: git-bridge
+      ARCH: ${{ matrix.arch }}
+      CONTEXT: overleaf/services/git-bridge
+      DOCKERFILE: Dockerfile
+    steps:
+      - *ghcr-login
+      - name: Reuse a revision already published before a retry
+        id: existing
+        if: ${{ !(inputs.no_cache || github.event_name == 'schedule') }}
+        env:
+          GHCR: ${{ needs.prepare.outputs.ghcr }}
+        run: |
+          ref="$GHCR/$IMAGE:sha-$GITHUB_SHA"
+          if info=$(docker buildx imagetools inspect "$ref" 2>&1); then
+            raw=$(docker buildx imagetools inspect --raw "$ref")
+            digest=$(jq -r --arg arch "$ARCH" 'if .manifests then (.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch) | .digest) else empty end' <<< "$raw")
+            if [[ -z $digest ]] && grep -q "linux/$ARCH" <<< "$info"; then
+              digest=$(awk '$1 == "Digest:" {print $2; exit}' <<< "$info")
+            fi
+            if [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "digest=$digest" >> "$GITHUB_OUTPUT"
+            fi
+          elif ! grep -Eiq 'not found|manifest unknown|404' <<< "$info"; then
+            echo "$info" >&2
+            exit 1
+          fi
+      - uses: actions/checkout@v7.0.1
+        if: steps.existing.outputs.digest == ''
+        with:
+          persist-credentials: false
+          sparse-checkout: ${{ env.CONTEXT }}
+      - id: buildx
+        if: steps.existing.outputs.digest == ''
+        uses: docker/setup-buildx-action@v4.3.0
+      - id: build
+        if: steps.existing.outputs.digest == ''
+        uses: docker/build-push-action@v7.3.0
+        with:
+          context: ./${{ env.CONTEXT }}
+          file: ./${{ env.CONTEXT }}/${{ env.DOCKERFILE }}
+          pull: true
+          no-cache: *no-cache
+          provenance: false
+          cache-from: *cache-from
+          cache-to: *cache-to
+          labels: *labels
+          outputs: *push-by-digest
+      - name: Save pushed digest
+        env:
+          DIGEST: ${{ steps.existing.outputs.digest || steps.build.outputs.digest }}
+        run: |
+          [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "Missing digest for $IMAGE ($ARCH)" >&2; exit 1; }
+          mkdir -p digests
+          printf '%s\n' "$DIGEST" > "digests/${IMAGE}_${ARCH}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digest-${{ env.IMAGE }}-${{ env.ARCH }}
+          path: digests/${{ env.IMAGE }}_${{ env.ARCH }}
+          retention-days: 1
+          overwrite: true
+
+  build-pandoc:
+    name: Build Overleaf Pandoc (${{ matrix.arch }})
+    needs: prepare
+    if: needs.prepare.outputs.pandoc == 'true'
+    strategy: *arches
+    runs-on: *native-runner
+    permissions: *publish
+    env:
+      IMAGE: pandoc
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - *ghcr-login
+      - name: Reuse a revision already published before a retry
+        id: existing
+        if: ${{ !(inputs.no_cache || github.event_name == 'schedule') }}
+        env:
+          GHCR: ${{ needs.prepare.outputs.ghcr }}
+        run: |
+          ref="$GHCR/$IMAGE:sha-$GITHUB_SHA"
+          if info=$(docker buildx imagetools inspect "$ref" 2>&1); then
+            raw=$(docker buildx imagetools inspect --raw "$ref")
+            digest=$(jq -r --arg arch "$ARCH" 'if .manifests then (.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch) | .digest) else empty end' <<< "$raw")
+            if [[ -z $digest ]] && grep -q "linux/$ARCH" <<< "$info"; then
+              digest=$(awk '$1 == "Digest:" {print $2; exit}' <<< "$info")
+            fi
+            if [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "digest=$digest" >> "$GITHUB_OUTPUT"
+            fi
+          elif ! grep -Eiq 'not found|manifest unknown|404' <<< "$info"; then
+            echo "$info" >&2
+            exit 1
+          fi
+      - uses: actions/checkout@v7.0.1
+        if: steps.existing.outputs.digest == ''
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /overleaf/server-ce/Dockerfile.pandoc
+            /overleaf/server-ce/test/pandoc-image.sh
+            /overleaf/services/clsi/seccomp/clsi-profile.json
+      - name: Prepare empty build context
+        if: steps.existing.outputs.digest == ''
+        run: mkdir -p empty-ctx
+      - id: buildx
+        if: steps.existing.outputs.digest == ''
+        uses: docker/setup-buildx-action@v4.3.0
+      - name: Build Overleaf Pandoc
+        if: steps.existing.outputs.digest == ''
+        uses: docker/build-push-action@v7.3.0
+        with:
+          context: ./empty-ctx
+          file: ./overleaf/server-ce/Dockerfile.pandoc
+          pull: true
+          no-cache: *no-cache
+          provenance: false
+          cache-from: *cache-from
+          cache-to: *cache-to
+          labels: *labels
+          tags: pandoc:smoke
+          load: true
+      - name: Smoke-test Overleaf Pandoc
+        if: steps.existing.outputs.digest == ''
+        run: ./overleaf/server-ce/test/pandoc-image.sh pandoc:smoke
+      - name: Push Overleaf Pandoc by digest
+        id: build
+        if: steps.existing.outputs.digest == ''
+        uses: docker/build-push-action@v7.3.0
+        with:
+          context: ./empty-ctx
+          file: ./overleaf/server-ce/Dockerfile.pandoc
+          provenance: false
+          cache-from: *cache-from
+          labels: *labels
+          outputs: *push-by-digest
+      - name: Save pushed digest
+        env:
+          DIGEST: ${{ steps.existing.outputs.digest || steps.build.outputs.digest }}
+        run: |
+          [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "Missing digest for $IMAGE ($ARCH)" >&2; exit 1; }
+          mkdir -p digests
+          printf '%s\n' "$DIGEST" > "digests/${IMAGE}_${ARCH}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digest-${{ env.IMAGE }}-${{ env.ARCH }}
+          path: digests/${{ env.IMAGE }}_${{ env.ARCH }}
+          retention-days: 1
+          overwrite: true
+
+  # One TeX Live base per needed Ubuntu LTS (Dockerfile.texlive-full maps each year
+  # to one); publish-texlive-base joins both arches under :UBUNTU and :UBUNTU-sha-<sha>.
+  build-texlive-base:
+    name: Build TeX Live base ${{ matrix.ubuntu }} (${{ matrix.arch }})
+    needs: prepare
+    if: needs.prepare.outputs.texlive_base == 'true' && needs.prepare.outputs.texlive_ubuntus != '[]'
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - year: "2026"
-            is_latest: true
-          - year: "2025"
-            is_latest: false
-          - year: "2024"
-            is_latest: false
-          - year: "2023"
-            is_latest: false
-          - year: "2022"
-            is_latest: false
-
+        ubuntu: ${{ fromJson(needs.prepare.outputs.texlive_ubuntus) }}
+        arch: [amd64, arm64]
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    permissions: *publish
+    env:
+      IMAGE: texlive-base
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7.0.1
-
-      - name: Set build env
-        id: build_env
+      - *ghcr-login
+      - name: Reuse a revision already published before a retry
+        id: existing
+        if: ${{ !(inputs.no_cache || github.event_name == 'schedule') && !inputs.rebuild_base }}
+        env:
+          GHCR: ${{ needs.prepare.outputs.ghcr }}
+          UBUNTU: ${{ matrix.ubuntu }}
+          ARCH: ${{ matrix.arch }}
         run: |
-          echo "date=$(TZ=Asia/Ho_Chi_Minh date +"%Y-%m-%d")" >> "$GITHUB_OUTPUT"
-          
-          # Dynamic mirror URLs with verified HTTPS archives
-          DEFAULT_ACTIVE_MIRROR="${{ vars.TEXLIVE_MIRROR || 'https://mirror.ctan.org/systems/texlive/tlnet' }}"
-          DEFAULT_HISTORIC_MIRROR="${{ vars.TEXLIVE_HISTORIC_MIRROR || 'https://ftp.math.utah.edu/pub/tex/historic/systems/texlive' }}"
-          
-          if [ "${{ matrix.is_latest }}" = "true" ]; then
-            echo "mirror=${DEFAULT_ACTIVE_MIRROR}" >> "$GITHUB_OUTPUT"
-            echo "installer=${DEFAULT_ACTIVE_MIRROR}/install-tl-unx.tar.gz" >> "$GITHUB_OUTPUT"
-          else
-            echo "mirror=${DEFAULT_HISTORIC_MIRROR}/${{ matrix.year }}/tlnet-final" >> "$GITHUB_OUTPUT"
-            echo "installer=${DEFAULT_HISTORIC_MIRROR}/${{ matrix.year }}/install-tl-unx.tar.gz" >> "$GITHUB_OUTPUT"
+          ref="$GHCR/$IMAGE:$UBUNTU-sha-$GITHUB_SHA"
+          if info=$(docker buildx imagetools inspect "$ref" 2>&1); then
+            raw=$(docker buildx imagetools inspect --raw "$ref")
+            digest=$(jq -r --arg arch "$ARCH" 'if .manifests then (.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch) | .digest) else empty end' <<< "$raw")
+            if [[ -z $digest ]] && grep -q "linux/$ARCH" <<< "$info"; then
+              digest=$(awk '$1 == "Digest:" {print $2; exit}' <<< "$info")
+            fi
+            if [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "digest=$digest" >> "$GITHUB_OUTPUT"
+            fi
+          elif ! grep -Eiq 'not found|manifest unknown|404' <<< "$info"; then
+            echo "$info" >&2
+            exit 1
           fi
-        shell: bash
-
-      - name: Check build env
+      - name: Free disk space on the hosted runner
+        if: steps.existing.outputs.digest == ''
         run: |
-          echo "Current build date: ${{ steps.build_env.outputs.date }}"
-          echo "Building TeX Live version: ${{ matrix.year }}"
-          echo "Using TeX Live mirror: ${{ steps.build_env.outputs.mirror }}"
-          echo "Dated tag will be: ${{ matrix.year }}_${{ steps.build_env.outputs.date }}"
-
-      - name: Docker Setup Buildx
-        uses: docker/setup-buildx-action@v4.3.0
-
-      - name: Docker login registry ${{ env.REGISTRY1 }}
-        uses: docker/login-action@v4.6.0
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/boost /usr/local/share/powershell
+          sudo apt-get clean
+          docker system prune --all --force
+          df -h /
+      - uses: actions/checkout@v7.0.1
+        if: steps.existing.outputs.digest == ''
         with:
-          registry: ${{ env.REGISTRY1 }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Docker login registry ${{ env.REGISTRY2 }}
-        uses: docker/login-action@v4.6.0
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /overleaf/server-ce/Dockerfile.texlive-base
+            /overleaf/server-ce/Dockerfile.texlive-base.dockerignore
+            /overleaf/server-ce/texlive/make-static-fonts.py
+      - uses: docker/setup-buildx-action@v4.3.0
+        if: steps.existing.outputs.digest == ''
+      - id: build
+        if: steps.existing.outputs.digest == ''
+        uses: docker/build-push-action@v7.3.0
         with:
-          username: ${{ vars.DOCKER_USERNAME }}
-          password: ${{ secrets.DOCKER_TOKEN }}
+          context: ./overleaf
+          file: ./overleaf/server-ce/Dockerfile.texlive-base
+          pull: true
+          no-cache: ${{ (inputs.no_cache || github.event_name == 'schedule') || inputs.rebuild_base }}
+          build-args: UBUNTU=${{ matrix.ubuntu }}
+          cache-from: |
+            type=registry,ref=${{ needs.prepare.outputs.ghcr }}/${{ env.IMAGE }}:buildcache-${{ matrix.ubuntu }}-${{ matrix.arch }}
+            type=registry,ref=${{ needs.prepare.outputs.ghcr }}/${{ env.IMAGE }}:${{ matrix.ubuntu }}
+          cache-to: type=registry,ref=${{ needs.prepare.outputs.ghcr }}/${{ env.IMAGE }}:buildcache-${{ matrix.ubuntu }}-${{ matrix.arch }},mode=max,compression=zstd
+          provenance: false
+          labels: *labels
+          outputs: type=image,name=${{ needs.prepare.outputs.ghcr }}/${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+      - name: Save pushed digest
+        env:
+          UBUNTU: ${{ matrix.ubuntu }}
+          ARCH: ${{ matrix.arch }}
+          DIGEST: ${{ steps.existing.outputs.digest || steps.build.outputs.digest }}
+        run: |
+          [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "Missing digest for $IMAGE:$UBUNTU ($ARCH)" >&2; exit 1; }
+          mkdir -p digests
+          printf '%s\n' "$DIGEST" > "digests/${IMAGE}_${UBUNTU}_${ARCH}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digest-${{ env.IMAGE }}-${{ matrix.ubuntu }}-${{ matrix.arch }}
+          path: digests/${{ env.IMAGE }}_${{ matrix.ubuntu }}_${{ matrix.arch }}
+          retention-days: 1
+          overwrite: true
 
-      - name: Build and push texlive-full (${{ matrix.year }})
+  # Multi-arch :UBUNTU and :UBUNTU-sha-<sha> tags
+  publish-texlive-base:
+    name: Publish TeX Live base ${{ matrix.ubuntu }}
+    needs: [prepare, build-texlive-base]
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' &&
+      needs.prepare.outputs.texlive_base == 'true' &&
+      needs.prepare.outputs.texlive_ubuntus != '[]' &&
+      needs.build-texlive-base.result == 'success'
+    strategy:
+      fail-fast: false
+      matrix:
+        ubuntu: ${{ fromJson(needs.prepare.outputs.texlive_ubuntus) }}
+    runs-on: ubuntu-latest
+    permissions: *publish
+    concurrency: image-publish-texlive-base-${{ matrix.ubuntu }}-${{ github.ref }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: digest-texlive-base-${{ matrix.ubuntu }}-*
+          merge-multiple: true
+          path: digests
+      - uses: docker/setup-buildx-action@v4.3.0
+      - *ghcr-login
+      - name: Join both architectures on GHCR, without rebuilding
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ needs.prepare.outputs.ghcr }}/texlive-base
+          UBUNTU: ${{ matrix.ubuntu }}
+        run: |
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$GITHUB_REF_NAME" --jq .object.sha)
+          [[ $head == "$GITHUB_SHA" ]] || { echo 'Superseded build'; exit 1; }
+          amd64=$(cat "digests/texlive-base_${UBUNTU}_amd64")
+          arm64=$(cat "digests/texlive-base_${UBUNTU}_arm64")
+          [[ $amd64 =~ ^sha256:[0-9a-f]{64}$ && $arm64 =~ ^sha256:[0-9a-f]{64}$ ]]
+          docker buildx imagetools create \
+            -t "$REF:$UBUNTU" -t "$REF:$UBUNTU-sha-$GITHUB_SHA" \
+            "$REF@$amd64" "$REF@$arm64"
+
+  # Each architecture builds on its own runner, publish-texlive joins them.
+  build-texlive:
+    name: Build TeX Live ${{ matrix.year }} (${{ matrix.arch }})
+    needs: [prepare, publish-texlive-base]
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' &&
+      needs.prepare.outputs.texlive_years != '[]' &&
+      (needs.publish-texlive-base.result == 'success' || needs.publish-texlive-base.result == 'skipped')
+    strategy:
+      fail-fast: false
+      matrix:
+        year: ${{ fromJson(needs.prepare.outputs.texlive_years) }}
+        arch: [amd64, arm64]
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    permissions: *publish
+    env:
+      IMAGE: texlive-full
+    steps:
+      - *ghcr-login
+      - name: Reuse a revision already published before a retry
+        id: existing
+        if: ${{ !(inputs.no_cache || github.event_name == 'schedule') && !inputs.rebuild_base }}
+        env:
+          GHCR: ${{ needs.prepare.outputs.ghcr }}
+          YEAR: ${{ matrix.year }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          ref="$GHCR/$IMAGE:$YEAR-sha-$GITHUB_SHA"
+          if info=$(docker buildx imagetools inspect "$ref" 2>&1); then
+            raw=$(docker buildx imagetools inspect --raw "$ref")
+            digest=$(jq -r --arg arch "$ARCH" 'if .manifests then (.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch) | .digest) else empty end' <<< "$raw")
+            if [[ -z $digest ]] && grep -q "linux/$ARCH" <<< "$info"; then
+              digest=$(awk '$1 == "Digest:" {print $2; exit}' <<< "$info")
+            fi
+            if [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "digest=$digest" >> "$GITHUB_OUTPUT"
+            fi
+          elif ! grep -Eiq 'not found|manifest unknown|404' <<< "$info"; then
+            echo "$info" >&2
+            exit 1
+          fi
+      - name: Free disk space on the hosted runner
+        if: steps.existing.outputs.digest == ''
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/boost /usr/local/share/powershell
+          sudo apt-get clean
+          docker system prune --all --force
+          df -h /
+      - uses: actions/checkout@v7.0.1
+        if: steps.existing.outputs.digest == ''
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /overleaf/server-ce/Dockerfile.texlive-full
+            /overleaf/server-ce/Dockerfile.texlive-full.dockerignore
+            /overleaf/server-ce/texlive/
+      - uses: docker/setup-buildx-action@v4.3.0
+        if: steps.existing.outputs.digest == ''
+      - id: build
+        if: steps.existing.outputs.digest == ''
         uses: docker/build-push-action@v7.3.0
         with:
           context: ./overleaf
           file: ./overleaf/server-ce/Dockerfile.texlive-full
+          pull: true
+          no-cache: *no-cache
           build-args: |
-            BUILDKIT_INLINE_CACHE=1
             TEXLIVE_YEAR=${{ matrix.year }}
-            TEXLIVE_MIRROR=${{ steps.build_env.outputs.mirror }}
-            TEXLIVE_INSTALLER_URL=${{ steps.build_env.outputs.installer }}
-          tags: |
-            ${{ env.REGISTRY1 }}/${{ github.actor }}/${{ env.TEXLIVE_FULL_IMAGE_NAME }}:${{ matrix.year }}
-            ${{ env.REGISTRY1 }}/${{ github.actor }}/${{ env.TEXLIVE_FULL_IMAGE_NAME }}:${{ matrix.year }}_${{ steps.build_env.outputs.date }}
-            ${{ vars.DOCKER_USERNAME }}/${{ env.TEXLIVE_FULL_IMAGE_NAME }}:${{ matrix.year }}
-            ${{ vars.DOCKER_USERNAME }}/${{ env.TEXLIVE_FULL_IMAGE_NAME }}:${{ matrix.year }}_${{ steps.build_env.outputs.date }}
-            ${{ matrix.is_latest && format('{0}/{1}/{2}:latest', env.REGISTRY1, github.actor, env.TEXLIVE_FULL_IMAGE_NAME) || '' }}
-            ${{ matrix.is_latest && format('{0}/{1}:latest', vars.DOCKER_USERNAME, env.TEXLIVE_FULL_IMAGE_NAME) || '' }}
-          push: true
-
-  build-git-bridge:
-    name: Build Git Bridge Image
-    needs: detect-changes
-    if: always() && (github.event_name != 'push' || needs.detect-changes.outputs.gitbridge == 'true')
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
-      id-token: write
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7.0.1
-
-      - name: Set build env
-        id: build_env
+            TEXLIVE_MIRROR=${{ env.TEXLIVE_MIRROR }}
+            TEXLIVE_BASE=${{ needs.prepare.outputs.ghcr }}/texlive-base
+            TEXLIVE_BASE_SUFFIX=${{ needs.prepare.outputs.texlive_base == 'true' && format('-sha-{0}', github.sha) || '' }}
+          cache-from: |
+            type=registry,ref=${{ needs.prepare.outputs.ghcr }}/${{ env.IMAGE }}:buildcache-${{ matrix.year }}-${{ matrix.arch }}
+            type=registry,ref=${{ needs.prepare.outputs.ghcr }}/${{ env.IMAGE }}:${{ matrix.year }}
+          cache-to: type=registry,ref=${{ needs.prepare.outputs.ghcr }}/${{ env.IMAGE }}:buildcache-${{ matrix.year }}-${{ matrix.arch }},mode=max,compression=zstd
+          provenance: false
+          labels: *labels
+          outputs: type=image,name=${{ needs.prepare.outputs.ghcr }}/${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+      - name: Save pushed digest
+        env:
+          YEAR: ${{ matrix.year }}
+          ARCH: ${{ matrix.arch }}
+          DIGEST: ${{ steps.existing.outputs.digest || steps.build.outputs.digest }}
         run: |
-          echo "date=$(TZ=Asia/Ho_Chi_Minh date +"%Y-%m-%d")" >> "$GITHUB_OUTPUT"
-          echo "MONOREPO_REVISION=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          NODE_VER="${{ vars.NODE_VERSION || '24.20.0' }}"
-          echo "NODE_VERSION=${NODE_VER#v}" >> "$GITHUB_OUTPUT"
-        shell: bash
-
-      - name: Check build env
-        run: |
-          echo "Current build date: ${{ steps.build_env.outputs.date }}"
-          echo "Current repo commit hash: ${{ steps.build_env.outputs.MONOREPO_REVISION }}"
-
-      - name: Docker Setup Buildx
-        uses: docker/setup-buildx-action@v4.3.0
-
-      - name: Docker login registry ${{ env.REGISTRY1 }}
-        uses: docker/login-action@v4.6.0
+          [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "Missing digest for $IMAGE:$YEAR ($ARCH)" >&2; exit 1; }
+          mkdir -p digests
+          printf '%s\n' "$DIGEST" > "digests/${IMAGE}_${YEAR}_${ARCH}"
+      - uses: actions/upload-artifact@v4
         with:
-          registry: ${{ env.REGISTRY1 }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          name: digest-${{ env.IMAGE }}-${{ matrix.year }}-${{ matrix.arch }}
+          path: digests/${{ env.IMAGE }}_${{ matrix.year }}_${{ matrix.arch }}
+          retention-days: 1
+          overwrite: true
 
-      - name: Docker login registry ${{ env.REGISTRY2 }}
+  publish-texlive:
+    name: Publish TeX Live ${{ matrix.year }}
+    needs: [prepare, build-texlive]
+    # A year whose build failed has no images to join and fails here alone
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' &&
+      needs.build-texlive.result != 'skipped'
+    strategy:
+      fail-fast: false
+      matrix:
+        year: ${{ fromJson(needs.prepare.outputs.texlive_years) }}
+    runs-on: ubuntu-latest
+    permissions: *publish
+    concurrency: image-publish-texlive-${{ matrix.year }}-${{ github.ref }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: digest-texlive-full-${{ matrix.year }}-*
+          merge-multiple: true
+          path: digests
+      - uses: docker/setup-buildx-action@v4.3.0
+      - *ghcr-login
+      - name: Join both architectures on GHCR, without rebuilding
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GHCR: ${{ needs.prepare.outputs.ghcr }}
+          DATE_TAG: ${{ needs.prepare.outputs.date }}
+          YEAR: ${{ matrix.year }}
+        run: |
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$GITHUB_REF_NAME" --jq .object.sha)
+          [[ $head == "$GITHUB_SHA" ]] || { echo 'Superseded build'; exit 1; }
+          amd64=$(cat "digests/texlive-full_${YEAR}_amd64")
+          arm64=$(cat "digests/texlive-full_${YEAR}_arm64")
+          [[ $amd64 =~ ^sha256:[0-9a-f]{64}$ && $arm64 =~ ^sha256:[0-9a-f]{64}$ ]]
+          ref="$GHCR/texlive-full"
+          tags=(-t "$ref:$YEAR" -t "$ref:${YEAR}_$DATE_TAG" -t "$ref:$YEAR-sha-$GITHUB_SHA")
+          if [[ $YEAR == 2026 ]]; then tags+=(-t "$ref:latest"); fi
+          docker buildx imagetools create "${tags[@]}" \
+            "$ref@$amd64" "$ref@$arm64"
+      - name: Log in to Docker Hub
+        if: vars.DOCKER_USERNAME != ''
         uses: docker/login-action@v4.6.0
         with:
           username: ${{ vars.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_TOKEN }}
+      - name: Join both architectures on Docker Hub, without rebuilding
+        if: vars.DOCKER_USERNAME != ''
+        env:
+          GHCR: ${{ needs.prepare.outputs.ghcr }}
+          DOCKER_USERNAME: ${{ vars.DOCKER_USERNAME }}
+          DATE_TAG: ${{ needs.prepare.outputs.date }}
+          YEAR: ${{ matrix.year }}
+        run: |
+          amd64=$(cat "digests/texlive-full_${YEAR}_amd64")
+          arm64=$(cat "digests/texlive-full_${YEAR}_arm64")
+          [[ $amd64 =~ ^sha256:[0-9a-f]{64}$ && $arm64 =~ ^sha256:[0-9a-f]{64}$ ]]
+          ref="$DOCKER_USERNAME/texlive-full"
+          tags=(-t "$ref:$YEAR" -t "$ref:${YEAR}_$DATE_TAG")
+          if [[ $YEAR == 2026 ]]; then tags+=(-t "$ref:latest"); fi
+          docker buildx imagetools create "${tags[@]}" \
+            "$GHCR/texlive-full@$amd64" "$GHCR/texlive-full@$arm64"
 
-      - name: Build and push git-bridge
-        uses: docker/build-push-action@v7.3.0
-        with:
-          context: ./overleaf/services/git-bridge
-          file: ./overleaf/services/git-bridge/Dockerfile
-          no-cache: ${{ github.event_name != 'push' }}
-          cache-from: type=gha,scope=git-bridge
-          cache-to: type=gha,mode=max,scope=git-bridge
-          tags: |
-            ${{ env.REGISTRY1 }}/${{ github.actor }}/${{ env.GIT_BRIDGE_IMAGE_NAME }}:latest
-            ${{ env.REGISTRY1 }}/${{ github.actor }}/${{ env.GIT_BRIDGE_IMAGE_NAME }}:${{ steps.build_env.outputs.date }}
-            ${{ vars.DOCKER_USERNAME }}/${{ env.GIT_BRIDGE_IMAGE_NAME }}:latest
-            ${{ vars.DOCKER_USERNAME }}/${{ env.GIT_BRIDGE_IMAGE_NAME }}:${{ steps.build_env.outputs.date }}
-          push: true
-
-  build-overleaf-browser:
-    name: Build Overleaf Browser Image
-    needs: detect-changes
-    if: always() && (github.event_name != 'push' || needs.detect-changes.outputs.overleafbrowser == 'true')
+  promote:
+    needs: [prepare, build-base, build-full, build-slim, build-browser, build-git-bridge, build-pandoc]
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' &&
+      !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') &&
+      (needs.prepare.outputs.build_base == 'true' || needs.prepare.outputs.full == 'true' ||
+      needs.prepare.outputs.slim == 'true' || needs.prepare.outputs.browser == 'true' ||
+      needs.prepare.outputs.git_bridge == 'true' || needs.prepare.outputs.pandoc == 'true')
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
-      id-token: write
-    defaults:
-      run:
-        working-directory: ./overleaf/services/overleaf-browser
-
+    permissions: *publish
+    concurrency: image-promote-${{ github.ref }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7.0.1
-
-      - name: Set build env
-        id: build_env
-        run: |
-          echo "date=$(TZ=Asia/Ho_Chi_Minh date +"%Y-%m-%d")" >> "$GITHUB_OUTPUT"
-          echo "MONOREPO_REVISION=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          NODE_VER="${{ vars.NODE_VERSION || '24.20.0' }}"
-          echo "NODE_VERSION=${NODE_VER#v}" >> "$GITHUB_OUTPUT"
-        shell: bash
-
-      - name: Check build env
-        run: |
-          echo "Current build date: ${{ steps.build_env.outputs.date }}"
-          echo "Current repo commit hash: ${{ steps.build_env.outputs.MONOREPO_REVISION }}"
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v5
+      - uses: actions/download-artifact@v4
         with:
-          node-version: ${{ steps.build_env.outputs.NODE_VERSION }}
-
-      - name: Run unit tests
-        run: |
-          npm ci --ignore-scripts
-          npm test
-
-      - name: Docker Setup Buildx
-        uses: docker/setup-buildx-action@v4.3.0
-
-      # Google Chrome has no Linux arm64 build, so the image is amd64 only
-      - name: Build overleaf-browser for smoke test
-        uses: docker/build-push-action@v7.3.0
+          pattern: digest-*
+          merge-multiple: true
+          path: digests
+      - uses: docker/setup-buildx-action@v4.3.0
+      - *ghcr-login
+      - name: Log in to Docker Hub
+        if: vars.DOCKER_USERNAME != ''
+        uses: docker/login-action@v4.6.0
         with:
-          context: ./overleaf/services/overleaf-browser
-          file: ./overleaf/services/overleaf-browser/Dockerfile
-          build-args: |
-            NODE_VERSION=${{ steps.build_env.outputs.NODE_VERSION }}
-          platforms: linux/amd64
-          no-cache: ${{ github.event_name != 'push' }}
-          cache-from: type=gha,scope=overleaf-browser
-          cache-to: type=gha,mode=max,scope=overleaf-browser
-          tags: overleaf-browser:smoke
-          load: true
-
-      # Same hardening as docker-compose.yaml; Chrome must launch under it
-      - name: Smoke test overleaf-browser
+          username: ${{ vars.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_TOKEN }}
+      - name: Join both architectures and promote only the current branch head, without rebuilding
+        env:
+          DOCKER_USERNAME: ${{ vars.DOCKER_USERNAME }}
+          GH_TOKEN: ${{ github.token }}
+          GHCR: ${{ needs.prepare.outputs.ghcr }}
+          DATE_TAG: ${{ needs.prepare.outputs.date }}
+          BASE_BUILT: ${{ needs.prepare.outputs.build_base }}
+          FULL: ${{ needs.prepare.outputs.full }}
+          SLIM: ${{ needs.prepare.outputs.slim }}
+          BROWSER: ${{ needs.prepare.outputs.browser }}
+          GIT_BRIDGE: ${{ needs.prepare.outputs.git_bridge }}
+          PANDOC: ${{ needs.prepare.outputs.pandoc }}
+          PANDOC_VERSION: ${{ needs.prepare.outputs.pandoc_version }}
         run: |
-          docker run -d --name overleaf-browser-smoke \
-            -e BROWSER_TOKEN="$(openssl rand -hex 32)" \
-            --security-opt seccomp=./seccomp.json \
-            --security-opt no-new-privileges:true \
-            --cap-drop ALL \
-            --read-only --tmpfs /tmp \
-            --shm-size 1g \
-            -p 127.0.0.1:3000:3000 \
-            overleaf-browser:smoke
-          for i in $(seq 1 60); do
-            if body=$(curl -fsS http://127.0.0.1:3000/v1/health); then
-              echo "$body"
-              echo "$body" | grep -q '"ok":true' && exit 0
-            fi
-            if [ "$(docker inspect -f '{{.State.Running}}' overleaf-browser-smoke)" != "true" ]; then
-              break
-            fi
-            sleep 2
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$GITHUB_REF_NAME" --jq .object.sha)
+          [[ $head == "$GITHUB_SHA" ]] || { echo 'Superseded build'; exit 1; }
+          pids=()
+          promote() {
+            local ref="$GHCR/$1" amd64 arm64
+            amd64=$(cat "digests/${1}_amd64")
+            arm64=$(cat "digests/${1}_arm64")
+            [[ $amd64 =~ ^sha256:[0-9a-f]{64}$ && $arm64 =~ ^sha256:[0-9a-f]{64}$ ]]
+            {
+              docker buildx imagetools create \
+                -t "$ref:sha-$GITHUB_SHA" -t "$ref:$DATE_TAG" ${2:+-t "$ref:$2"} -t "$ref:latest" \
+                "$ref@$amd64" "$ref@$arm64"
+              if [[ -n $DOCKER_USERNAME ]]; then
+                hub="$DOCKER_USERNAME/$1"
+                docker buildx imagetools create \
+                  -t "$hub:$DATE_TAG" ${2:+-t "$hub:$2"} -t "$hub:latest" \
+                  "$ref@$amd64" "$ref@$arm64"
+              fi
+            } &
+            pids+=($!)
+          }
+          if [[ $BASE_BUILT == true ]]; then promote sharelatex-base; fi
+          if [[ $FULL == true ]]; then promote sharelatex; fi
+          if [[ $SLIM == true ]]; then promote sharelatex-slim; fi
+          if [[ $BROWSER == true ]]; then promote ai-browser; fi
+          if [[ $GIT_BRIDGE == true ]]; then promote git-bridge; fi
+          if [[ $PANDOC == true ]]; then promote pandoc "$PANDOC_VERSION"; fi
+          failed=0
+          for pid in "${pids[@]}"; do
+            wait "$pid" || failed=1
           done
-          echo "overleaf-browser did not become healthy"
-          docker logs overleaf-browser-smoke
-          exit 1
-
-      - name: Stop smoke test container
-        if: always()
-        run: docker rm -f overleaf-browser-smoke || true
-
-      - name: Docker login registry ${{ env.REGISTRY1 }}
-        uses: docker/login-action@v4.6.0
-        with:
-          registry: ${{ env.REGISTRY1 }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Docker login registry ${{ env.REGISTRY2 }}
-        uses: docker/login-action@v4.6.0
-        with:
-          username: ${{ vars.DOCKER_USERNAME }}
-          password: ${{ secrets.DOCKER_TOKEN }}
-
-      - name: Build and push overleaf-browser
-        uses: docker/build-push-action@v7.3.0
-        with:
-          context: ./overleaf/services/overleaf-browser
-          file: ./overleaf/services/overleaf-browser/Dockerfile
-          build-args: |
-            NODE_VERSION=${{ steps.build_env.outputs.NODE_VERSION }}
-          platforms: linux/amd64
-          cache-from: type=gha,scope=overleaf-browser
-          labels: |
-            org.opencontainers.image.revision=${{ steps.build_env.outputs.MONOREPO_REVISION }}
-          tags: |
-            ${{ env.REGISTRY1 }}/${{ github.actor }}/${{ env.OVERLEAF_BROWSER_IMAGE_NAME }}:latest
-            ${{ env.REGISTRY1 }}/${{ github.actor }}/${{ env.OVERLEAF_BROWSER_IMAGE_NAME }}:${{ steps.build_env.outputs.date }}
-            ${{ vars.DOCKER_USERNAME }}/${{ env.OVERLEAF_BROWSER_IMAGE_NAME }}:latest
-            ${{ vars.DOCKER_USERNAME }}/${{ env.OVERLEAF_BROWSER_IMAGE_NAME }}:${{ steps.build_env.outputs.date }}
-          push: true
+          exit "$failed"

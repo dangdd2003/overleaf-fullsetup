@@ -18,9 +18,37 @@ describe('GitHubApiManager', function () {
     vi.unstubAllGlobals()
   })
 
-  function jsonResponse(body, status = 200) {
-    return { ok: status < 400, status, json: async () => body }
+  function jsonResponse(body, status = 200, headers = {}) {
+    return {
+      ok: status < 400,
+      status,
+      json: async () => body,
+      headers: { get: name => headers[name.toLowerCase()] ?? null },
+    }
   }
+
+  it('maps a 429 or an exhausted 403 to rate_limited with the reset time', async function () {
+    fetchStub.mockResolvedValueOnce(jsonResponse({}, 429, { 'retry-after': '120' }))
+    const before = Date.now()
+    const err = await manager.promises.getUser('tok').catch(e => e)
+    expect(err.code).to.equal('rate_limited')
+    expect(err.status).to.equal(429)
+    expect(new Date(err.retryAt).getTime()).to.be.greaterThan(before + 100 * 1000)
+
+    const reset = Math.floor(Date.now() / 1000) + 300
+    fetchStub.mockResolvedValueOnce(
+      jsonResponse({}, 403, { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(reset) })
+    )
+    const err2 = await manager.promises.getUser('tok').catch(e => e)
+    expect(err2.code).to.equal('rate_limited')
+    expect(err2.retryAt).to.equal(new Date(reset * 1000).toISOString())
+  })
+
+  it('sends the pinned API version header', async function () {
+    fetchStub.mockResolvedValueOnce(jsonResponse({ id: 1, login: 'x' }))
+    await manager.promises.getUser('tok')
+    expect(fetchStub.mock.calls[0][1].headers['X-GitHub-Api-Version']).to.equal('2026-03-10')
+  })
 
   it('gets the authenticated user', async function () {
     fetchStub.mockResolvedValueOnce(jsonResponse({ id: 42, login: 'octocat' }))
@@ -71,14 +99,13 @@ describe('GitHubApiManager', function () {
     expect(await manager.promises.getPrimaryEmail('tok')).to.equal(null)
   })
 
-  it('maps 401 and 403 to github_credentials_expired', async function () {
+  it('maps 401 to reconnect_required and a plain 403 to permission_denied', async function () {
     fetchStub.mockResolvedValueOnce(jsonResponse({ message: 'bad' }, 401))
     try {
       await manager.promises.getUser('tok')
       expect.fail('should have thrown')
     } catch (err) {
-      expect(err.message).to.equal('GitHub authorization failed')
-      expect(err.code).to.equal('github_credentials_expired')
+      expect(err.code).to.equal('reconnect_required')
       expect(err.status).to.equal(401)
     }
 
@@ -87,9 +114,9 @@ describe('GitHubApiManager', function () {
       await manager.promises.getUser('tok')
       expect.fail('should have thrown')
     } catch (err) {
-      expect(err.message).to.equal('GitHub authorization failed')
-      expect(err.code).to.equal('github_credentials_expired')
+      expect(err.code).to.equal('permission_denied')
       expect(err.status).to.equal(403)
+      expect(err.retryAt).to.equal(undefined)
     }
   })
 
@@ -110,45 +137,60 @@ describe('GitHubApiManager', function () {
     expect(res).to.equal(null)
   })
 
-  it('lists repos across pages up to 5 pages and maps fields', async function () {
+  it('lists one page of repos and says whether more follow', async function () {
     const page1 = Array.from({ length: 100 }, (_, i) => ({
       name: `repo-${i}`,
       owner: { login: 'octocat' },
       private: false,
       default_branch: 'main',
-      size: i === 0 ? 0 : 100,
+      size: 0,
     }))
-    const page2 = [
-      {
-        name: 'repo-100',
-        owner: { login: 'octocat' },
-        private: true,
-        default_branch: 'master',
-        size: 50,
-      },
-    ]
+    fetchStub.mockResolvedValueOnce(jsonResponse(page1))
 
-    fetchStub
-      .mockResolvedValueOnce(jsonResponse(page1))
-      .mockResolvedValueOnce(jsonResponse(page2))
-
-    const repos = await manager.promises.listRepos('tok')
-    expect(repos).to.have.lengthOf(101)
-    expect(repos[0]).to.deep.equal({
+    const result = await manager.promises.listRepos('tok', { page: 1 })
+    expect(result.repos).to.have.lengthOf(100)
+    expect(result.repos[0]).to.deep.equal({
       name: 'repo-0',
       owner: { login: 'octocat' },
       private: false,
       default_branch: 'main',
       empty: true,
     })
-    expect(repos[100]).to.deep.equal({
-      name: 'repo-100',
-      owner: { login: 'octocat' },
-      private: true,
-      default_branch: 'master',
-      empty: false,
-    })
-    expect(fetchStub).toHaveBeenCalledTimes(2)
+    expect(result.hasMore).to.equal(true)
+    expect(result.nextPage).to.equal(2)
+    expect(fetchStub).toHaveBeenCalledTimes(1)
+  })
+
+  it('searches past the first 500 repos by scanning pages on request', async function () {
+    const pageOf = (start, names) =>
+      names.map((name, i) => ({
+        name,
+        owner: { login: 'octocat' },
+        private: false,
+        default_branch: 'main',
+        size: 1,
+        id: start + i,
+      }))
+    const filler = Array.from({ length: 100 }, (_, i) => `other-${i}`)
+    for (let p = 0; p < 6; p++) {
+      fetchStub.mockResolvedValueOnce(
+        jsonResponse(p === 5 ? pageOf(0, ['thesis-final', ...filler.slice(0, 29)]) : pageOf(0, filler))
+      )
+    }
+    const result = await manager.promises.listRepos('tok', { search: 'THESIS', page: 1 })
+    expect(result.repos.map(r => r.name)).to.deep.equal(['thesis-final'])
+    expect(fetchStub.mock.calls[5][0]).to.contain('page=6')
+  })
+
+  it('lists branches one page at a time', async function () {
+    fetchStub.mockResolvedValueOnce(
+      jsonResponse([{ name: 'main' }, { name: 'draft' }])
+    )
+    const result = await manager.promises.listBranches('tok', { owner: 'octocat', name: 'paper' }, 1)
+    expect(result).to.deep.equal({ branches: ['main', 'draft'], hasMore: false })
+    expect(fetchStub.mock.calls[0][0]).to.equal(
+      'https://api.github.test/repos/octocat/paper/branches?per_page=100&page=1'
+    )
   })
 
   it('lists orgs for authenticated user', async function () {
@@ -205,6 +247,25 @@ describe('GitHubApiManager', function () {
     )
   })
 
+  it('maps a 422 to repo_exists only when the repository exists', async function () {
+    fetchStub.mockResolvedValueOnce(jsonResponse({}, 422))
+    fetchStub.mockResolvedValueOnce(jsonResponse({ name: 'paper' }))
+    const existing = await manager.promises.createRepo('tok', { name: 'paper', orgLogin: 'org' }).catch(e => e)
+    expect(existing.code).to.equal('repo_exists')
+    expect(existing.status).to.equal(409)
+
+    fetchStub.mockResolvedValueOnce(jsonResponse({}, 422))
+    fetchStub.mockResolvedValueOnce(jsonResponse({}, 404))
+    const invalid = await manager.promises.createRepo('tok', { name: 'invalid', orgLogin: 'org' }).catch(e => e)
+    expect(invalid.status).to.equal(422)
+    expect(invalid.code).to.equal(undefined)
+
+    fetchStub.mockResolvedValueOnce(jsonResponse({}, 422))
+    fetchStub.mockResolvedValueOnce(jsonResponse({}, 403))
+    const denied = await manager.promises.createRepo('tok', { name: 'paper', orgLogin: 'org' }).catch(e => e)
+    expect(denied.code).to.equal('permission_denied')
+  })
+
   it('compares commits and returns ahead/behind counts', async function () {
     fetchStub.mockResolvedValueOnce(
       jsonResponse({ status: 'ahead', ahead_by: 3, behind_by: 0 })
@@ -212,7 +273,21 @@ describe('GitHubApiManager', function () {
     const cmp = await manager.promises.compareCommits('tok', 'octocat', 'paper', 'abc123', 'main')
     expect(cmp.ahead_by).to.equal(3)
     expect(fetchStub.mock.calls[0][0]).to.equal(
-      'https://api.github.test/repos/octocat/paper/compare/abc123...main'
+      'https://api.github.test/repos/octocat/paper/compare/abc123...main?per_page=1'
     )
+  })
+  it('a search makes at most 10 page requests and returns the next page to continue from', async function () {
+    const full = Array.from({ length: 100 }, (_, i) => ({
+      name: `repo-${i}`,
+      owner: { login: 'octocat' },
+      private: false,
+      default_branch: 'main',
+    }))
+    for (let i = 0; i < 12; i++) fetchStub.mockResolvedValueOnce(jsonResponse(full))
+    const result = await manager.promises.listRepos('tok', { search: 'missing-name', page: 1 })
+    expect(result.repos).to.deep.equal([])
+    expect(fetchStub.mock.calls).to.have.length(10)
+    expect(result.hasMore).to.equal(true)
+    expect(result.nextPage).to.equal(11)
   })
 })

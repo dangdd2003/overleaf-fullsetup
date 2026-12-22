@@ -114,26 +114,17 @@ export async function imageExists(imageName) {
 }
 
 /**
- * Checks all configured TeX Live images and pulls missing ones sequentially in background.
+ * Checks all configured TeX Live images: pulls them when auto-pull is on,
+ * otherwise only reports the ones missing from the Docker host.
  */
 export async function checkAndPullImages() {
-  const rawLegacyList = process.env.ALL_TEX_LIVE_DOCKER_IMAGES || ''
-  const rawAllowedList = process.env.ALLOWED_IMAGES || ''
-  const defaultLegacyImage = process.env.TEX_LIVE_DOCKER_IMAGE || ''
-  const defaultImage = process.env.TEXLIVE_IMAGE || ''
-
-  // also the images compiles are validated against (ALLOWED_IMAGES), and
-  // under the registry override compiles actually run
+  // the images compiles run, under the registry override
   const images = [
     ...new Set(
       [
-        defaultLegacyImage,
-        defaultImage,
-        ...rawLegacyList.split(/[ ,]+/),
-        ...rawAllowedList.split(/[ ,]+/),
+        Settings.clsi?.docker?.image,
         ...(Settings.clsi?.docker?.allowedImages || []),
       ]
-        .map(s => s.trim())
         .filter(Boolean)
         .map(resolveImageName)
     ),
@@ -141,6 +132,18 @@ export async function checkAndPullImages() {
 
   if (images.length === 0) {
     logger.info('[AutoPull] No TeX Live images configured to pull.')
+    return
+  }
+
+  if (!Settings.clsi?.docker?.autoPullImages) {
+    for (const imageName of images) {
+      if (!(await imageExists(imageName))) {
+        logger.warn(
+          { imageName },
+          '[AutoPull] TeX Live image is not on the Docker host: compiles with it fail until it is pulled (or set TEX_LIVE_AUTO_PULL_ENABLED=true)'
+        )
+      }
+    }
     return
   }
 

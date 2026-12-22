@@ -1,3 +1,5 @@
+import { hasGoogleDriveAccess } from './GoogleDriveAccess.mjs'
+import AccessTokenEncryptor from '@overleaf/access-token-encryptor'
 import crypto from 'node:crypto'
 import Settings from '@overleaf/settings'
 import logger from '@overleaf/logger'
@@ -6,6 +8,16 @@ import { fetchJson, fetchNothing } from '@overleaf/fetch-utils'
 import { db, ObjectId } from '../../../../app/src/infrastructure/mongodb.mjs'
 import GoogleDriveWatchManager from './GoogleDriveWatchManager.mjs'
 import GoogleDriveBulkSyncManager from './GoogleDriveBulkSyncManager.mjs'
+
+async function assertAccess(userId) {
+  if (await hasGoogleDriveAccess(userId)) return
+  const err = new OError('Google Drive sync is disabled by an administrator', {
+    userId,
+  })
+  err.code = 'disabled_by_admin'
+  err.status = 403
+  throw err
+}
 
 const GOOGLE_AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth'
 const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token'
@@ -23,63 +35,62 @@ const OAUTH_FETCH_TIMEOUT_MS = 30_000
 
 const _inFlightRefreshes = new Map()
 
-/**
- * Derives a 32-byte key for AES-256-GCM from the sessionSecret or provided secret.
- *
- * @param {string} [customSecret]
- * @returns {Buffer} 32-byte Buffer
- */
 class GoogleDriveDecryptionError extends OError {
   constructor(message, info) {
-    super(
-      message ||
-        'Failed to decrypt token: authentication tag verification failed',
-      info
-    )
+    super(message || 'Failed to decrypt token', info)
     this.name = 'GoogleDriveDecryptionError'
     this.code = 'token_decryption_failed'
   }
 }
 
-/**
- * Resolves candidate secrets in priority order for token encryption/decryption.
- *
- * @param {string} [customSecret]
- * @returns {string[]} Non-empty list of unique secret strings
- */
-function _getCandidateSecrets(customSecret) {
-  if (customSecret) return [customSecret]
+function _encryptor() {
+  if (!Settings.googleDriveEncryptorOptions) {
+    throw new OError(
+      'Google Drive token encryption unavailable: GOOGLE_DRIVE_TOKEN_ENCRYPTION_SECRET is not configured'
+    )
+  }
+  return new AccessTokenEncryptor(Settings.googleDriveEncryptorOptions)
+}
 
-  const candidates = [
+// Tokens stored before the switch to @overleaf/access-token-encryptor are
+// `<ivHex>:<authTagHex>:<ciphertextHex>` (AES-256-GCM, key = sha256(secret)).
+// They are only read, then rewritten in the current format on next use.
+function _isLegacyToken(encryptedText) {
+  return encryptedText.split(':').length === 3
+}
+
+function _decryptLegacyToken(encryptedText) {
+  const [ivHex, authTagHex, encryptedHex] = encryptedText.split(':')
+  const iv = Buffer.from(ivHex, 'hex')
+  const authTag = Buffer.from(authTagHex, 'hex')
+  if (iv.length !== 12 || authTag.length !== 16) {
+    throw new GoogleDriveDecryptionError('Invalid legacy encrypted token')
+  }
+  // Tokens linked before the module had its own secret used the session secret
+  const secrets = [
     Settings.googleDrive?.tokenEncryptionSecret,
-    Settings.encryption?.userOAuthTokensSecret,
     Settings.security?.sessionSecret,
     Settings.security?.sessionSecretUpcoming,
     Settings.security?.sessionSecretFallback,
   ].filter(Boolean)
-
-  if (candidates.length === 0) {
-    throw new OError(
-      'Google Drive token encryption unavailable: no security.sessionSecret configured'
-    )
+  let lastErr = null
+  for (const secret of new Set(secrets)) {
+    try {
+      const key = crypto.createHash('sha256').update(secret).digest()
+      const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv)
+      decipher.setAuthTag(authTag)
+      return Buffer.concat([
+        decipher.update(Buffer.from(encryptedHex, 'hex')),
+        decipher.final(),
+      ]).toString('utf8')
+    } catch (err) {
+      lastErr = err
+    }
   }
-
-  return [...new Set(candidates)]
-}
-
-function _deriveKey(secret) {
-  return crypto.createHash('sha256').update(secret).digest()
-}
-
-/**
- * Derives a 32-byte key for AES-256-GCM from the primary configured secret.
- *
- * @param {string} [customSecret]
- * @returns {Buffer} 32-byte Buffer
- */
-function _getSecretKey(customSecret) {
-  const candidates = _getCandidateSecrets(customSecret)
-  return _deriveKey(candidates[0])
+  throw new GoogleDriveDecryptionError(
+    'Failed to decrypt legacy token: authentication tag verification failed',
+    { cause: lastErr }
+  )
 }
 
 /**
@@ -104,74 +115,63 @@ function _toObjectId(id) {
 }
 
 /**
- * Encrypts a plaintext string using AES-256-GCM with a random 12-byte IV and 16-byte auth tag.
- * Output format: `<ivHex>:<authTagHex>:<ciphertextHex>`
+ * Encrypts a token with @overleaf/access-token-encryptor.
  *
  * @param {string} text Plaintext to encrypt
- * @param {string} [secret] Optional custom secret
- * @returns {string|null} Encrypted string or null if text is falsy
+ * @returns {Promise<string|null>} Encrypted string or null if text is falsy
  */
-function encryptToken(text, secret) {
+async function encryptToken(text) {
   if (!text) return null
-  const key = _getSecretKey(secret)
-  const iv = crypto.randomBytes(12)
-  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv)
-  const encrypted = Buffer.concat([cipher.update(text, 'utf8'), cipher.final()])
-  const authTag = cipher.getAuthTag()
-
-  return `${iv.toString('hex')}:${authTag.toString('hex')}:${encrypted.toString('hex')}`
+  return await _encryptor().promises.encryptJson({ token: text })
 }
 
 /**
- * Decrypts an AES-256-GCM encrypted token string formatted as `<ivHex>:<authTagHex>:<ciphertextHex>`.
+ * Decrypts a token in the current format, or in the legacy format.
  *
  * @param {string} encryptedText Encrypted string
- * @param {string} [secret] Optional custom secret
- * @returns {string|null} Decrypted UTF-8 string or null if encryptedText is falsy
+ * @returns {Promise<string|null>} Decrypted string or null if encryptedText is falsy
  */
-function decryptToken(encryptedText, secret) {
+async function decryptToken(encryptedText) {
   if (!encryptedText) return null
-
-  const parts = encryptedText.split(':')
-  if (parts.length !== 3) {
-    throw new OError(
-      'Invalid encrypted token format: expected iv:authTag:ciphertext'
-    )
+  if (_isLegacyToken(encryptedText)) return _decryptLegacyToken(encryptedText)
+  const { promises } = _encryptor()
+  try {
+    const { token } = await promises.decryptToJson(encryptedText)
+    return token
+  } catch (err) {
+    throw new GoogleDriveDecryptionError('Failed to decrypt token', {
+      cause: err,
+    })
   }
+}
 
-  const [ivHex, authTagHex, encryptedHex] = parts
-  const iv = Buffer.from(ivHex, 'hex')
-  const authTag = Buffer.from(authTagHex, 'hex')
-  const encrypted = Buffer.from(encryptedHex, 'hex')
-
-  if (iv.length !== 12 || authTag.length !== 16) {
-    throw new OError('Invalid IV or auth tag length for AES-256-GCM')
-  }
-
-  const candidates = _getCandidateSecrets(secret)
-  let lastErr = null
-
-  for (const candidateSecret of candidates) {
+/**
+ * Rewrites legacy-format tokens in the current format. Best effort: a token
+ * that cannot be read is left for the caller to report. Each write only
+ * applies if the stored value is unchanged, so it never overwrites a token a
+ * concurrent refresh just stored.
+ *
+ * @param {ObjectId|string} userObjectId
+ * @param {Object} creds Credentials document, updated in place
+ */
+async function _upgradeLegacyTokens(userObjectId, creds) {
+  for (const field of ['encryptedAccessToken', 'encryptedRefreshToken']) {
+    const stored = creds[field]
+    if (!stored || !_isLegacyToken(stored)) continue
     try {
-      const key = _deriveKey(candidateSecret)
-      const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv)
-      decipher.setAuthTag(authTag)
-      const decrypted = Buffer.concat([
-        decipher.update(encrypted),
-        decipher.final(),
-      ])
-      return decrypted.toString('utf8')
+      const upgraded = await encryptToken(_decryptLegacyToken(stored))
+      await db.googleDriveUserCredentials.updateOne(
+        { user_id: userObjectId, [field]: stored },
+        { $set: { [field]: upgraded } }
+      )
+      creds[field] = upgraded
     } catch (err) {
-      lastErr = err
+      logger.warn(
+        { err, userId: userObjectId, field },
+        'Failed to re-encrypt legacy Google Drive token'
+      )
     }
   }
-
-  throw new GoogleDriveDecryptionError(
-    'Failed to decrypt token: authentication tag verification failed',
-    {
-      cause: lastErr,
-    }
-  )
 }
 
 /**
@@ -180,13 +180,13 @@ function decryptToken(encryptedText, secret) {
  *
  * @param {Array<string|null|undefined>} encryptedValues
  * @param {string} userId
- * @returns {string|null}
+ * @returns {Promise<string|null>}
  */
-function _decryptFirstAvailable(encryptedValues, userId) {
+async function _decryptFirstAvailable(encryptedValues, userId) {
   for (const encrypted of encryptedValues) {
     if (!encrypted) continue
     try {
-      return decryptToken(encrypted)
+      return await decryptToken(encrypted)
     } catch (err) {
       logger.warn(
         { err, userId },
@@ -316,6 +316,8 @@ async function handleOAuthCallback(userId, code, state) {
     throw new OError('Missing OAuth authorization code')
   }
 
+  await assertAccess(userId)
+
   const clientId = Settings.googleDrive?.clientId
   const clientSecret = Settings.googleDrive?.clientSecret
   const redirectUri = Settings.googleDrive?.redirectUri
@@ -348,9 +350,9 @@ async function handleOAuthCallback(userId, code, state) {
     signal: AbortSignal.timeout(OAUTH_FETCH_TIMEOUT_MS),
   })
 
-  const encryptedAccessToken = encryptToken(tokenData.access_token)
+  const encryptedAccessToken = await encryptToken(tokenData.access_token)
   let encryptedRefreshToken = tokenData.refresh_token
-    ? encryptToken(tokenData.refresh_token)
+    ? await encryptToken(tokenData.refresh_token)
     : null
 
   const userObjectId = _toObjectId(userId)
@@ -422,7 +424,7 @@ async function _refreshAccessToken(userId, userObjectId, creds) {
     )
   }
 
-  const refreshToken = decryptToken(creds.encryptedRefreshToken)
+  const refreshToken = await decryptToken(creds.encryptedRefreshToken)
   const clientId = Settings.googleDrive?.clientId
   const clientSecret = Settings.googleDrive?.clientSecret
 
@@ -440,7 +442,7 @@ async function _refreshAccessToken(userId, userObjectId, creds) {
     signal: AbortSignal.timeout(OAUTH_FETCH_TIMEOUT_MS),
   })
 
-  const newEncryptedAccessToken = encryptToken(refreshData.access_token)
+  const newEncryptedAccessToken = await encryptToken(refreshData.access_token)
   const expiresIn = refreshData.expires_in || 3600
   const newTokenExpiry = new Date(Date.now() + expiresIn * 1000)
 
@@ -453,7 +455,9 @@ async function _refreshAccessToken(userId, userObjectId, creds) {
   }
 
   if (refreshData.refresh_token) {
-    update.$set.encryptedRefreshToken = encryptToken(refreshData.refresh_token)
+    update.$set.encryptedRefreshToken = await encryptToken(
+      refreshData.refresh_token
+    )
   }
 
   await db.googleDriveUserCredentials.updateOne(
@@ -472,6 +476,12 @@ async function _refreshAccessToken(userId, userObjectId, creds) {
  * @returns {Promise<string>} Decrypted access token
  */
 async function getValidAccessToken(userId) {
+  await assertAccess(userId)
+  return getCleanupAccessToken(userId)
+}
+
+// Only channel cleanup may use credentials after access was turned off.
+async function getCleanupAccessToken(userId) {
   const userKey = String(userId)
   if (_inFlightRefreshes.has(userKey)) {
     return _inFlightRefreshes.get(userKey)
@@ -486,6 +496,8 @@ async function getValidAccessToken(userId) {
     throw new OError('Google Drive account not linked for user', { userId })
   }
 
+  await _upgradeLegacyTokens(userObjectId, creds)
+
   const now = Date.now()
   const expiryTime = creds.tokenExpiry
     ? new Date(creds.tokenExpiry).getTime()
@@ -493,7 +505,7 @@ async function getValidAccessToken(userId) {
   const isExpiring = !creds.tokenExpiry || expiryTime - now < REFRESH_BUFFER_MS
 
   if (!isExpiring) {
-    return decryptToken(creds.encryptedAccessToken)
+    return await decryptToken(creds.encryptedAccessToken)
   }
 
   if (_inFlightRefreshes.has(userKey)) {
@@ -523,6 +535,16 @@ async function getValidAccessToken(userId) {
 async function unlinkAccount(userId) {
   _inFlightRefreshes.delete(String(userId))
   const userObjectId = _toObjectId(userId)
+  try {
+    await GoogleDriveWatchManager.stopChannel(userId)
+  } catch (chanErr) {
+    logger.warn(
+      { err: chanErr, userId },
+      'failed to stop push notification channel during unlink'
+    )
+  }
+
+  // Stopping the channel may refresh and rotate the stored grant.
   const creds = await db.googleDriveUserCredentials.findOne({
     user_id: userObjectId,
   })
@@ -531,7 +553,7 @@ async function unlinkAccount(userId) {
     // Revoking a refresh token revokes the whole grant, including every access
     // token minted from it. Revoking only the access token would leave the
     // refresh token usable at Google after unlink, so it is preferred.
-    const tokenToRevoke = _decryptFirstAvailable(
+    const tokenToRevoke = await _decryptFirstAvailable(
       [creds.encryptedRefreshToken, creds.encryptedAccessToken],
       userId
     )
@@ -555,14 +577,7 @@ async function unlinkAccount(userId) {
     }
   }
 
-  try {
-    await GoogleDriveWatchManager.stopChannel(userId)
-  } catch (chanErr) {
-    logger.warn(
-      { err: chanErr, userId },
-      'failed to stop push notification channel during unlink'
-    )
-  }
+
 
   await db.googleDriveUserCredentials.deleteOne({ user_id: userObjectId })
   await db.googleDriveProjectStates?.deleteMany?.({ userId: userObjectId })
@@ -592,6 +607,7 @@ async function unlinkAccount(userId) {
  */
 async function isLinked(userId) {
   const userObjectId = _toObjectId(userId)
+  const turnedOff = !(await hasGoogleDriveAccess(userId))
   const creds = await db.googleDriveUserCredentials.findOne({
     user_id: userObjectId,
   })
@@ -599,13 +615,16 @@ async function isLinked(userId) {
   if (!creds || !creds.encryptedAccessToken) {
     return {
       isLinked: false,
+      turnedOff,
     }
   }
 
   try {
-    decryptToken(creds.encryptedAccessToken)
+    await decryptToken(creds.encryptedAccessToken)
     return {
       isLinked: true,
+      turnedOff,
+      ...(creds.skippedFolders?.length ? { skippedFolders: creds.skippedFolders } : {}),
       googleEmail: creds.googleEmail,
       googleUserId: creds.googleUserId,
       linkedAt: creds.linkedAt,
@@ -617,6 +636,7 @@ async function isLinked(userId) {
     )
     return {
       isLinked: false,
+      turnedOff,
       needsReauth: true,
       error: 'token_decryption_failed',
       googleEmail: creds.googleEmail,
@@ -635,6 +655,7 @@ const GoogleDriveOAuthManager = {
   getAuthorizationUrl,
   handleOAuthCallback,
   getValidAccessToken,
+  getCleanupAccessToken,
   unlinkAccount,
   isLinked,
 }
@@ -649,6 +670,7 @@ export {
   getAuthorizationUrl,
   handleOAuthCallback,
   getValidAccessToken,
+  getCleanupAccessToken,
   unlinkAccount,
   isLinked,
 }

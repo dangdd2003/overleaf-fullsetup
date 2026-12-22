@@ -34,6 +34,7 @@ export type RailModalKey =
   | 'labs'
   | 'git-bridge'
   | 'google-drive'
+  | 'reference-search'
 
 export function dispatchOpenRailModal(key: RailModalKey) {
   window.dispatchEvent(new CustomEvent('ui:open-rail-modal', { detail: key }))

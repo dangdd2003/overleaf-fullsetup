@@ -1,5 +1,6 @@
 // @ts-check
 import minimist from 'minimist'
+import Settings from '@overleaf/settings'
 import { batchedUpdateWithResultHandling } from '@overleaf/mongo-utils/batchedUpdate.js'
 import { db } from '../app/src/infrastructure/mongodb.mjs'
 
@@ -19,8 +20,8 @@ function usage() {
   )
 }
 
-if (!imageName && process.env.TEX_LIVE_DOCKER_IMAGE) {
-  imageName = process.env.TEX_LIVE_DOCKER_IMAGE
+if (!imageName && Settings.currentImageName) {
+  imageName = Settings.currentImageName
 }
 
 if (!imageName) {
@@ -28,7 +29,7 @@ if (!imageName) {
   process.exit(1)
 }
 
-if (!process.env.ALL_TEX_LIVE_DOCKER_IMAGES) {
+if (!Settings.allowedImageNames?.length) {
   console.error(
     'Error: environment variable ALL_TEX_LIVE_DOCKER_IMAGES is not defined.'
   )
@@ -36,7 +37,12 @@ if (!process.env.ALL_TEX_LIVE_DOCKER_IMAGES) {
   process.exit(1)
 }
 
-if (!process.env.ALL_TEX_LIVE_DOCKER_IMAGES.split(',').includes(imageName)) {
+// The full names projects store, as resolved by the settings
+const allTexLiveImages = Settings.allowedImageNames.map(({ imageName }) =>
+  Settings.imageRoot ? `${Settings.imageRoot}/${imageName}` : imageName
+)
+
+if (!allTexLiveImages.includes(imageName)) {
   console.error(
     `Error: ALL_TEX_LIVE_DOCKER_IMAGES doesn't contain ${imageName}`
   )

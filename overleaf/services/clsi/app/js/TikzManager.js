@@ -18,8 +18,8 @@ import SafeReader from './SafeReader.js'
 import logger from '@overleaf/logger'
 let TikzManager
 
-// for \tikzexternalize or pstool to work the main file needs to match the
-// jobname.  Since we set the -jobname to output, we have to create a
+// for \tikzexternalize, pstool or auto-pst-pdf to work the main file needs to
+// match the jobname.  Since we set the -jobname to output, we have to create a
 // copy of the main file as 'output.tex'.
 
 export default TikzManager = {
@@ -30,7 +30,11 @@ export default TikzManager = {
    * @return {boolean}
    */
   usesTikzExternalize(content) {
-    return content.includes('\\tikzexternalize') || content.includes('{pstool}')
+    return (
+      content.includes('\\tikzexternalize') ||
+      content.includes('{pstool}') ||
+      content.includes('{auto-pst-pdf}')
+    )
   },
 
   /**

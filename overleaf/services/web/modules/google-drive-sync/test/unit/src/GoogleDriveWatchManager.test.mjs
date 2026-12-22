@@ -32,11 +32,15 @@ describe('GoogleDriveWatchManager', () => {
   const Features = { hasFeature: vi.fn() }
 
   const db = {
+    googleDriveProjectStates: { find: vi.fn() },
     googleDriveUserCredentials: {
       findOne: vi.fn(),
       updateOne: vi.fn(),
     },
   }
+
+  const SyncManager = { pollUserChanges: vi.fn() }
+  vi.doMock('../../../app/src/GoogleDriveSyncManager.mjs', () => ({ default: SyncManager }))
 
   const GoogleDriveClient = {
     getStartPageToken: vi.fn(),
@@ -57,6 +61,9 @@ describe('GoogleDriveWatchManager', () => {
     }
   }
 
+  const ProjectGetter = { promises: { getProject: vi.fn() } }
+  vi.doMock('../../../../../app/src/Features/Project/ProjectGetter.mjs', () => ({ default: ProjectGetter }))
+
   vi.doMock('@overleaf/settings', () => ({ default: Settings }))
   vi.doMock('@overleaf/logger', () => ({ default: logger }))
   vi.doMock('../../../../../app/src/infrastructure/Features.mjs', () => ({
@@ -73,6 +80,7 @@ describe('GoogleDriveWatchManager', () => {
 
   beforeEach(async () => {
     vi.clearAllMocks()
+    db.googleDriveProjectStates.find.mockReturnValue({ toArray: vi.fn().mockResolvedValue([]) })
     Features.hasFeature.mockReturnValue(true)
     Settings.googleDrive.webhookUrl =
       'https://overleaf.example.com/google-drive/webhook'
@@ -80,6 +88,15 @@ describe('GoogleDriveWatchManager', () => {
 
     const mod = await import(modulePath)
     GoogleDriveWatchManager = mod.default
+  })
+
+  it('uses leased initialization before creating a channel', async () => {
+    db.googleDriveUserCredentials.findOne.mockResolvedValue({ startPageToken: null })
+    SyncManager.pollUserChanges.mockResolvedValue({ skipped: 'poll-in-progress' })
+    const result = await GoogleDriveWatchManager.ensureChannel(userId)
+    expect(result.skipped).toBe('poll-in-progress')
+    expect(SyncManager.pollUserChanges).toHaveBeenCalledWith(userId)
+    expect(GoogleDriveClient.watchChanges).not.toHaveBeenCalled()
   })
 
   describe('deriveChannelToken', () => {

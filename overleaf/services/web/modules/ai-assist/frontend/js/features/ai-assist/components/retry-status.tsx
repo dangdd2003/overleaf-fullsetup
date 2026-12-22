@@ -1,5 +1,7 @@
 import { FC } from 'react'
 import { useTranslation } from 'react-i18next'
+import classNames from 'classnames'
+import OLButton from '@/shared/components/ol/ol-button'
 import type { RetryingState } from '../agent/agent-state'
 import type { ProviderRetry } from '../providers/types'
 import { useRetryCountdown } from '../hooks/use-retry-countdown'
@@ -22,47 +24,115 @@ export function retryingState(
 }
 
 /**
- * "Retrying in 7s · attempt 2/10", and "Retrying now · …" once the countdown
- * reaches 0. `seconds` is what useRetryCountdown returned.
+ * "Retrying in 8s…", and "Retrying now…" once the countdown reaches 0.
+ * `seconds` is what useRetryCountdown returned.
  */
 export function retryLabel(
   t: Translate,
-  retry: RetryingState,
+  _retry: RetryingState,
   seconds: number
 ): string {
-  const attempt = String(retry.attempt)
-  const max = String(retry.maxRetries)
   if (seconds > 0) {
     return t('ai_assist_retrying_in', {
       seconds: String(seconds),
-      attempt,
-      max,
-      defaultValue: `Retrying in ${seconds}s · attempt ${attempt}/${max}`,
+      defaultValue: `Retrying in ${seconds}s…`,
     })
   }
   return t('ai_assist_retrying_now', {
-    attempt,
-    max,
-    defaultValue: `Retrying now · attempt ${attempt}/${max}`,
+    defaultValue: 'Retrying now…',
   })
 }
 
 /**
- * The reason, in red, once retries have gone on a while or the provider is
- * rate limiting. Nothing before that: a first blip is not worth alarming over.
+ * Inline badge shown next to a response when an Advanced-preferring feature
+ * fell back to Fast (or ran on Fast for this request).
  */
-export const RetryError: FC<{ retry: RetryingState }> = ({ retry }) => {
-  const showError =
-    retry.attempt >= Math.min(3, retry.maxRetries) || retry.status === 429
-  if (!showError) return null
-  return <span className="ai-assist-retry-error">{retry.message}</span>
+export const UsingFastBadge: FC<{ className?: string }> = ({ className }) => {
+  const { t } = useTranslation()
+  return (
+    <span
+      className={classNames(
+        'ai-assist-model-badge',
+        'ai-assist-using-fast-badge',
+        className
+      )}
+    >
+      {t('ai_assist_using_fast', 'Using Fast')}
+    </span>
+  )
 }
 
 /**
- * The retry notice for an editor feature's loading line, in the status line's
- * shape: a counting label and, when it matters, the reason under it.
+ * Inline failure actions placed where the answer would have appeared:
+ * - Advanced failed & Fast available/supported: Try with Fast + Retry Advanced
+ * - Fast failed (or Fast unavailable/unsupported): Retry only
  */
-export const RetryNotice: FC<{ retry: RetryingState }> = ({ retry }) => {
+export const RequestFailureActions: FC<{
+  isAdvanced: boolean
+  canTryWithFast: boolean
+  onTryWithFast?: () => void
+  onRetryAdvanced?: () => void
+  onRetry?: () => void
+  className?: string
+}> = ({
+  isAdvanced,
+  canTryWithFast,
+  onTryWithFast,
+  onRetryAdvanced,
+  onRetry,
+  className,
+}) => {
+  const { t } = useTranslation()
+  if (isAdvanced && canTryWithFast && onTryWithFast) {
+    return (
+      <div className={classNames('ai-assist-error-actions', className)}>
+        <OLButton
+          type="button"
+          variant="primary"
+          size="sm"
+          onClick={onTryWithFast}
+        >
+          {t('ai_assist_try_with_fast', 'Try with Fast')}
+        </OLButton>
+        {(onRetryAdvanced || onRetry) && (
+          <OLButton
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={onRetryAdvanced ?? onRetry}
+          >
+            {t('ai_assist_retry_advanced', 'Retry Advanced')}
+          </OLButton>
+        )}
+      </div>
+    )
+  }
+
+  const handleRetry = isAdvanced ? (onRetryAdvanced ?? onRetry) : onRetry
+  if (!handleRetry) return null
+  return (
+    <div className={classNames('ai-assist-error-actions', className)}>
+      <OLButton
+        type="button"
+        variant="secondary"
+        size="sm"
+        onClick={handleRetry}
+      >
+        {isAdvanced
+          ? t('ai_assist_retry_advanced', 'Retry Advanced')
+          : t('ai_assist_retry', 'Retry')}
+      </OLButton>
+    </div>
+  )
+}
+
+/**
+ * The retry notice for an editor feature's loading line, with an inline Cancel button.
+ */
+export const RetryNotice: FC<{
+  retry: RetryingState
+  onCancel?: () => void
+}> = ({ retry, onCancel }) => {
   const { t } = useTranslation()
   const seconds = useRetryCountdown(retry.deadline) ?? 0
   return (
@@ -70,7 +140,15 @@ export const RetryNotice: FC<{ retry: RetryingState }> = ({ retry }) => {
       <span className="ai-assist-retry-label">
         {retryLabel(t, retry, seconds)}
       </span>
-      <RetryError retry={retry} />
+      {onCancel && (
+        <button
+          type="button"
+          className="ai-assist-retry-cancel"
+          onClick={onCancel}
+        >
+          {t('cancel', 'Cancel')}
+        </button>
+      )}
     </span>
   )
 }

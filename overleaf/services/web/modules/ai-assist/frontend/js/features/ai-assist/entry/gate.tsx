@@ -7,7 +7,8 @@ import getMeta from '@/utils/meta'
 // code with import(), so a disabled instance never fetches the module chunks.
 // The meta is rendered in the page head before the editor bundle runs.
 export const aiAssistEnabled = (): boolean =>
-  Boolean(getMeta('ol-aiAssistEnabled'))
+  Boolean(getMeta('ol-aiAssistEnabled')) &&
+  getMeta('ol-showAiFeatures') === true
 
 class AiAssistErrorBoundary extends Component<
   { children: ReactNode },
@@ -35,11 +36,17 @@ class AiAssistErrorBoundary extends Component<
  * contracts of their own.
  */
 export function lazyComponent(
-  load: () => Promise<{ default: ComponentType<any> }>
+  load: () => Promise<{ default: ComponentType<any> }>,
+  allowWhenUserDisabled = false
 ): ComponentType<any> {
   const Impl = lazy(load)
   function GatedComponent(props: Record<string, unknown>) {
-    if (!aiAssistEnabled()) return null
+    if (
+      allowWhenUserDisabled
+        ? !getMeta('ol-aiAssistEnabled')
+        : !aiAssistEnabled()
+    )
+      return null
     return (
       <AiAssistErrorBoundary>
         <Suspense fallback={null}>
@@ -63,7 +70,7 @@ export function preloaded<T>(load: () => Promise<T>): () => T | null {
   const ensureLoaded = () => {
     if (value !== null || pending || !aiAssistEnabled()) return
     pending = load()
-      .then(loaded => {
+      .then((loaded) => {
         value = loaded
       })
       .catch(() => {

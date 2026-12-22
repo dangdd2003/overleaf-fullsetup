@@ -99,6 +99,17 @@ describe('texgpt: generate', function () {
     ).to.deep.equal({ kind: 'empty' })
   })
 
+  it('sends a list-only system instruction for title and keyword requests', async function () {
+    for (const expectFormat of ['titles', 'keywords'] as const) {
+      const { client, requests } = scripted('<answer>No suggestions available.</answer>')
+      const { outcome } = await run(client, { expect: expectFormat })
+      expect(requests).to.have.length(1)
+      expect(requests[0].system).to.include(`<${expectFormat}>`)
+      expect(requests[0].system).not.to.include('<answer>')
+      expect(outcome.kind).to.equal('empty')
+    }
+  })
+
   it('repairs broken structure once and keeps the better version', async function () {
     const { client, requests } = scripted(
       '<latex>\\begin{table}x</latex>',

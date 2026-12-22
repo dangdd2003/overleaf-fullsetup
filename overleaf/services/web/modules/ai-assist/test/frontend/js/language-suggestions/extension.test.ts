@@ -10,13 +10,16 @@ import {
 } from '../../../../frontend/js/features/ai-assist/language-suggestions/extension'
 import { suggestionCache } from '../../../../frontend/js/features/ai-assist/language-suggestions/cache'
 import { forgetLanguageSuggestionsPreferences } from '../../../../frontend/js/features/ai-assist/language-suggestions/preferences'
+import {
+  _resetCachedSettings,
+  initServerSettings,
+} from '../../../../frontend/js/features/ai-assist/provider-store'
 
 const CHAT = '/ai-assist/providers/editor'
 
 const FAST = {
+  slot: 'fast',
   type: 'ollama',
-  baseUrl: 'http://ollama:11434/v1',
-  apiKey: '',
   model: 'qwen3:4b',
 }
 
@@ -35,20 +38,27 @@ function ndjson(...chunks: object[]) {
 }
 
 describe('language suggestions: editor extension', function () {
-  beforeEach(function () {
+  beforeEach(async function () {
     setMeta()
     document.body.innerHTML = ''
     customLocalStorage.clear()
     forgetLanguageSuggestionsPreferences()
     suggestionCache.clear()
+    _resetCachedSettings()
     fetchMock.removeRoutes().clearHistory()
+    fetchMock.get('/ai-assist/settings', {
+      provider: { type: 'anthropic', model: 'claude' },
+      editorProvider: FAST,
+    })
     fetchMock.get('/ai-assist/preferences', { preferences: null })
     fetchMock.put('/ai-assist/preferences', { preferences: null })
+    await initServerSettings()
   })
 
   afterEach(function () {
     fetchMock.removeRoutes().clearHistory()
     customLocalStorage.clear()
+    _resetCachedSettings()
     forgetLanguageSuggestionsPreferences()
     suggestionCache.clear()
   })
@@ -59,8 +69,6 @@ describe('language suggestions: editor extension', function () {
   })
 
   it('underlines what the fast model suggests, end to end', async function () {
-    customLocalStorage.setItem('ai-assist:provider', { type: 'anthropic', baseUrl: 'https://api.anthropic.com', apiKey: 'k', model: 'claude' })
-    customLocalStorage.setItem('ai-assist:fast-provider', FAST)
     customLocalStorage.setItem('ai-assist:consent', true)
     customLocalStorage.setItem('ai-assist:language-suggestions', { enabled: true })
     fetchMock.post(CHAT, ndjson({ type: 'text', text: '<s id="s1">The results show a gain.</s>' }))
@@ -80,16 +88,13 @@ describe('language suggestions: editor extension', function () {
       })
       const [call] = fetchMock.callHistory.calls(CHAT)
       const body = JSON.parse(call.options.body as string)
-      // Ollama is reached on its native API: a /v1 suffix is dropped
-      expect(body.providerSettings).to.include({ type: 'ollama', baseUrl: 'http://ollama:11434' })
+      expect(body.providerSettings).to.include({ type: FAST.type, model: FAST.model })
     } finally {
       view.destroy()
     }
   })
 
   it('sends nothing until the user turns suggestions on', async function () {
-    customLocalStorage.setItem('ai-assist:provider', { type: 'anthropic', baseUrl: 'https://api.anthropic.com', apiKey: 'k', model: 'claude' })
-    customLocalStorage.setItem('ai-assist:fast-provider', FAST)
     customLocalStorage.setItem('ai-assist:consent', true)
     const parent = document.createElement('div')
     document.body.appendChild(parent)

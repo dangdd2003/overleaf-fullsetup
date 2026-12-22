@@ -9,17 +9,17 @@ block content
 					.card
 						.card-body
 							.page-header
-								h1 Admin Panel
+								h1= translate('admin_panel')
 							.ol-tabs(data-ol-bookmarkable-tabset)
 								.nav-tabs-container
 									ul.nav.nav-tabs.align-left(role='tablist')
-										+bookmarkable-tabset-header('system-messages', 'System Messages', true)
-										+bookmarkable-tabset-header('open-sockets', 'Open Sockets')
-										+bookmarkable-tabset-header('open-close-editor', 'Open/Close Editor')
+										+bookmarkable-tabset-header('system-messages', translate('admin_tab_system_messages'), true)
+										+bookmarkable-tabset-header('open-sockets', translate('admin_tab_open_sockets'))
+										+bookmarkable-tabset-header('open-close-editor', translate('admin_tab_open_close_editor'))
 										if hasFeature('saas')
-											+bookmarkable-tabset-header('privileges-matrix', 'Privileges Matrix')
-											+bookmarkable-tabset-header('tpds', 'TPDS/Dropbox Management')
-											+bookmarkable-tabset-header('debug-projects', 'Debug Projects')
+											+bookmarkable-tabset-header('privileges-matrix', translate('admin_tab_privileges_matrix'))
+											+bookmarkable-tabset-header('tpds', translate('admin_tab_tpds'))
+											+bookmarkable-tabset-header('debug-projects', translate('admin_tab_debug_projects'))
 
 								.tab-content
 									.tab-pane.active(role='tabpanel' id='system-messages')
@@ -30,59 +30,77 @@ block content
 										form(method='post' action='/admin/messages')
 											input(name='_csrf' type='hidden' value=csrfToken)
 											.form-group
-												label.form-label(for='system-message') Message
+												label.form-label(for='system-message')= translate('admin_message_label')
 												input#system-message.form-control(
 													name='content'
 													type='text'
 													required
 												)
-											button.btn.btn-primary(type='submit') Post Message
+											button.btn.btn-primary(type='submit') #{translate('admin_post_message')}
 										hr
 										form(method='post' action='/admin/messages/clear')
 											input(name='_csrf' type='hidden' value=csrfToken)
-											button.btn.btn-danger(type='submit') Clear all messages
+											button.btn.btn-danger(type='submit') #{translate('admin_clear_all_messages')}
 
 									.tab-pane(role='tabpanel' id='open-sockets')
-										.row-spaced
-											ul
-												each agents, url in openSockets
-													li #{url} - total : #{agents.length}
-														ul
-															each agent in agents
-																li #{agent}
+										if liveSocketMonitor
+											#admin-socket-monitor(data-ai-available=aiRequestsAvailable ? 'true' : 'false' data-socket-available='true')
+										else
+											if aiRequestsAvailable
+												#admin-ai-monitor(data-ai-available='true' data-socket-available='false')
+											.row-spaced
+												ul
+													each agents, url in openSockets
+														li #{url} - total : #{agents.length}
+															ul
+																each agent in agents
+																	li #{agent}
 
 									.tab-pane(role='tabpanel' id='open-close-editor')
 										if hasFeature('saas')
-											| The "Open/Close Editor" feature is not available in SAAS.
+											| #{translate('admin_open_close_editor_unavailable_saas')}
 										else
 											.row-spaced
 												form(method='post' action='/admin/closeEditor')
 													input(name='_csrf' type='hidden' value=csrfToken)
-													button.btn.btn-danger(type='submit') Close Editor
-												p.small Will stop anyone opening the editor. Will NOT disconnect already connected users.
+													button.btn.btn-danger(type='submit') #{translate('admin_close_editor')}
+												p.small #{translate('admin_close_editor_help')}
 
 											.row-spaced
 												form(method='post' action='/admin/disconnectAllUsers')
 													input(name='_csrf' type='hidden' value=csrfToken)
-													button.btn.btn-danger(type='submit') Disconnect all users
-												p.small Will force disconnect all users with the editor open. Make sure to close the editor first to avoid them reconnecting.
+													button.btn.btn-danger(type='submit') #{translate('admin_disconnect_all_users')}
+												p.small #{translate('admin_disconnect_all_users_help')}
 
 											.row-spaced
 												form(method='post' action='/admin/openEditor')
 													input(name='_csrf' type='hidden' value=csrfToken)
-													button.btn.btn-danger(type='submit') Reopen Editor
-												p.small Will reopen the editor after closing.
+													button.btn.btn-danger(type='submit') #{translate('admin_reopen_editor')}
+												p.small #{translate('admin_reopen_editor_help')}
+
+											if aiRequestsAvailable
+												.row-spaced
+													form(method='post' action='/admin/close-ai')
+														input(name='_csrf' type='hidden' value=csrfToken)
+														button.btn.btn-danger(type='submit' disabled=aiRequestsClosed) #{translate('admin_stop_ai_requests')}
+													p.small #{translate('admin_stop_ai_requests_help')}
+
+												.row-spaced
+													form(method='post' action='/admin/open-ai')
+														input(name='_csrf' type='hidden' value=csrfToken)
+														button.btn.btn-danger(type='submit' disabled=!aiRequestsClosed) #{translate('admin_reopen_ai_requests')}
+													p.small #{translate('admin_reopen_ai_requests_help')}
 
 									if hasFeature('saas')
 										.tab-pane(role='tabpanel' id='privileges-matrix')
-											p This matrix shows the access levels for different admin roles across various user management privileges. The matrix is automatically generated from the code-defined roles and capabilities.
+											p= translate('admin_privileges_matrix_description')
 											if privilegesMatrix
 												.privileges-matrix-container
 													table.table.table-bordered.table-striped.privileges-matrix-table
 														thead
 															tr
-																th Webpage and privilege
-																th(colspan=privilegesMatrix.roles.length) Access Level Needed For Team
+																th= translate('admin_webpage_and_privilege')
+																th(colspan=privilegesMatrix.roles.length)= translate('admin_access_level_needed_for_team')
 															tr
 																th
 																each role in privilegesMatrix.roles
@@ -103,14 +121,14 @@ block content
 																		td.access-cell(class=`access-${accessLevel}`)
 																			span.access-badge(class=`badge-${accessLevel}`)
 																				if accessLevel === 'yes'
-																					| Yes
+																					| #{translate('admin_access_yes')}
 																				else
-																					| No
+																					| #{translate('admin_access_no')}
 											else
-												p The privileges matrix is not available in this environment.
+												p= translate('admin_privileges_matrix_unavailable')
 
 										.tab-pane(role='tabpanel' id='tpds')
-											h3 Flush project to TPDS
+											h3= translate('admin_flush_project_to_tpds')
 											.row
 												form.col-xs-6(method='post' action='/admin/flushProjectToTpds')
 													input(name='_csrf' type='hidden' value=csrfToken)
@@ -123,9 +141,9 @@ block content
 															required
 														)
 													.form-group
-														button.btn-primary.btn(type='submit') Flush
+														button.btn-primary.btn(type='submit')= translate('admin_flush')
 											hr
-											h3 Poll Dropbox for user
+											h3= translate('admin_poll_dropbox_for_user')
 											.row
 												form.col-xs-6(method='post' action='/admin/pollDropboxForUser')
 													input(name='_csrf' type='hidden' value=csrfToken)
@@ -133,16 +151,16 @@ block content
 														label.form-label(for='user-id') user_id
 														input.form-control(name='user_id' id='user-id' type='text' required)
 													.form-group
-														button.btn-primary.btn(type='submit') Poll
+														button.btn-primary.btn(type='submit')= translate('admin_poll')
 
 										.tab-pane(role='tabpanel' id='debug-projects')
 											if debugProjects.length
 												table.table.table-striped
 													thead
 														tr
-															th Owner
-															th Project Name
-															th Last updated
+															th= translate('owner')
+															th= translate('project_name')
+															th= translate('last_updated')
 													tbody
 														each project in debugProjects
 															tr
@@ -150,4 +168,4 @@ block content
 																td= project.name
 																td= moment(project.lastUpdated.toUTCString()).format('Do MMM YYYY, h:mm a') + ' UTC'
 											else
-												p.text-muted No debug projects found
+												p.text-muted= translate('admin_no_debug_projects_found')

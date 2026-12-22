@@ -1,5 +1,6 @@
 import { Project } from '../../../../app/src/models/Project.mjs'
 import ProjectGetter from '../../../../app/src/Features/Project/ProjectGetter.mjs'
+import { getAdminFeatureOverride } from '../../../../app/src/Features/Subscription/AdminFeatureOverride.mjs'
 import CollaboratorsGetter from '../../../../app/src/Features/Collaborators/CollaboratorsGetter.mjs'
 import CollaboratorsHandler from '../../../../app/src/Features/Collaborators/CollaboratorsHandler.mjs'
 import PrivilegeLevels from '../../../../app/src/Features/Authorization/PrivilegeLevels.mjs'
@@ -126,6 +127,26 @@ export async function setTrackChangesState(projectId, actorId, body) {
       actorId != null && project.owner_ref.toString() === actorId.toString(),
     body,
   })
+
+  // A site admin can turn reviewing off for the owner's projects: tracking can
+  // then only be switched off (reviewers stay tracked, as always).
+  if (
+    (await getAdminFeatureOverride(project.owner_ref, 'trackChanges')) === false
+  ) {
+    const reviewers = new Set(
+      members
+        .filter(m => m.privilegeLevel === PrivilegeLevels.REVIEW)
+        .map(m => m.id.toString())
+    )
+    const turnedOn = Object.keys(newState).some(
+      id => currentState[id] !== true && !reviewers.has(id)
+    )
+    if (turnedOn) {
+      throw new Errors.ForbiddenError(
+        'track changes is not available for this project'
+      )
+    }
+  }
 
   await Project.updateOne(
     { _id: projectId },

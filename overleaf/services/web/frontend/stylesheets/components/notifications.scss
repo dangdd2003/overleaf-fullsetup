@@ -64,8 +64,17 @@
       @include light-buttons;
     }
 
+    // Same for links: light notifications need the light-surface link colours
+    .notification {
+      --link-color: var(--link-ui);
+      --link-hover-color: var(--link-ui-hover);
+      --link-visited-color: var(--link-ui-visited);
+    }
+
     .project-ds-nav-page,
-    .modal-themed {
+    .modal-themed,
+    .ai-assist-panel,
+    .ai-suggest-fix-panel {
       .notification {
         @include dark-notification;
         @include dark-bg;
@@ -353,4 +362,29 @@
   border: 2px solid var(--notification-ai-paywall-border-color) !important;
   background-color: var(--notification-ai-paywall-background) !important;
   color: var(--notification-ai-paywall-color) !important;
+}
+
+.notification.ai-consent {
+  font-size: var(--font-size-02);
+  line-height: 1.45;
+  margin-top: $spacing-04;
+
+  .ai-consent-title {
+    font-weight: 700;
+    margin-bottom: $spacing-03;
+  }
+
+  ul {
+    list-style: disc;
+    padding-left: $spacing-07;
+    margin-bottom: $spacing-03;
+  }
+
+  li {
+    margin-bottom: $spacing-02;
+  }
+
+  li:last-child {
+    margin-bottom: 0;
+  }
 }

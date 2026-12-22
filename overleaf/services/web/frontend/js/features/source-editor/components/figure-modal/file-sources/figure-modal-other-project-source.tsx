@@ -169,7 +169,7 @@ export const FigureModalOtherProjectSource: FC = () => {
         />
         {hasLinkedProjectFileFeature && hasLinkedProjectOutputFileFeature && (
           <div>
-            or{' '}
+            {t('or')}{' '}
             <OLButton
               variant="link"
               onClick={() => setUsingOutputFiles(value => !value)}

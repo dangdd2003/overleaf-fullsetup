@@ -940,7 +940,7 @@ describe('ConnectorsWidget', function () {
       expect(open.called).to.be.false
     })
 
-    it('Reconnect keeps a failure on screen until a later check succeeds', async function () {
+    it('Reconnect dismisses a failure and a later check can succeed', async function () {
       fetchMock.get('/ai-assist/connectors', {
         connectors: [MOCK_CONNECTOR_ERROR],
         meta: MOCK_META,
@@ -982,9 +982,9 @@ describe('ConnectorsWidget', function () {
       )
       expectNoDismiss('Upstream returned 503')
 
-      // Well past the success delay, the failure is still there
+      // The action failure is dismissed after the feedback delay
       await advance(clock, 7000)
-      expect(screen.getByText('Upstream returned 503')).to.exist
+      expect(screen.queryByText('Upstream returned 503')).to.be.null
 
       fireEvent.click(
         screen.getByRole('button', { name: /Reconnect Broken Server/i })
@@ -1057,14 +1057,14 @@ describe('ConnectorsWidget', function () {
       popup.closed = true
       await until(clock, () =>
         !!screen.queryByText(
-          'Sign-in was not completed. Click Sign in to try again.'
+          'Sign-in was not completed. Click Connect to try again.'
         )
       )
-      expect(bannerType('Sign-in was not completed. Click Sign in to try again.')).to.contain(
+      expect(bannerType('Sign-in was not completed. Click Connect to try again.')).to.contain(
         'notification-type-warning'
       )
       expectNoDismiss(
-        'Sign-in was not completed. Click Sign in to try again.'
+        'Sign-in was not completed. Click Connect to try again.'
       )
 
       const button = screen.getByRole('button', {
@@ -1104,7 +1104,7 @@ describe('ConnectorsWidget', function () {
       ).to.be.null
     })
 
-    it('keeps a failed Test connection result until a later test succeeds', async function () {
+    it('dismisses a failed Test connection result and allows a later test', async function () {
       fetchMock.get('/ai-assist/connectors', {
         connectors: [MOCK_CONNECTOR_CONNECTED],
         meta: MOCK_META,
@@ -1148,7 +1148,7 @@ describe('ConnectorsWidget', function () {
       expectNoDismiss('Upstream returned 503')
 
       await advance(clock, 7000)
-      expect(screen.getByText('Upstream returned 503')).to.exist
+      expect(screen.queryByText('Upstream returned 503')).to.be.null
 
       // Run the test again; a pass replaces the failure
       fireEvent.click(

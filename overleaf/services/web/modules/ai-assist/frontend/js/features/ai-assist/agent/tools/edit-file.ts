@@ -131,7 +131,10 @@ export const editFileTool: AgentTool = {
           return {
             status: 'rejected',
             note: outcome.note,
-            message: rejectedMessage(path, outcome.note),
+            ...(outcome.revise ? { revise: true } : {}),
+            message: outcome.revise
+              ? `The user declined this edit; ${path} is unchanged. Revise the proposal using their instruction: ${outcome.note}`
+              : rejectedMessage(path, outcome.note),
           }
         }
         case 'drifted':
@@ -262,7 +265,10 @@ export const editFileTool: AgentTool = {
         return {
           status: 'rejected',
           note: outcome.note,
-          message: rejectedMessage(path, outcome.note),
+          ...(outcome.revise ? { revise: true } : {}),
+          message: outcome.revise
+            ? `The user declined this edit; ${path} is unchanged. Revise the proposal using their instruction: ${outcome.note}`
+            : rejectedMessage(path, outcome.note),
         }
       }
       case 'drifted':

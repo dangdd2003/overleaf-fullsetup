@@ -1,5 +1,6 @@
 import _ from 'lodash'
 import { beforeEach, describe, expect, it } from 'vitest'
+import Settings from '@overleaf/settings'
 
 const modulePath = '../../../../app/src/Features/Project/ProjectEditorHandler'
 
@@ -96,6 +97,76 @@ describe('ProjectEditorHandler', function () {
   })
 
   describe('buildProjectModelView', function () {
+    for (const [enabled, stored, expected] of [
+      [true, false, true],
+      [true, undefined, true],
+      [false, false, false],
+      [false, true, true],
+    ]) {
+      it(`reports tracking=${expected} for collaboration=${enabled} and owner tracking=${stored}`, function (ctx) {
+        const previous = Settings.enableCollaboration
+        Settings.enableCollaboration = enabled
+        ctx.owner.features.trackChanges = stored
+        ctx.project.track_changes = { 'owner-id': true }
+        try {
+          const result = ctx.handler.buildProjectModelView(
+            ctx.project,
+            ctx.ownerMember,
+            ctx.members,
+            ctx.invites,
+            false
+          )
+          expect(result.features.trackChanges).to.equal(expected)
+          expect(result.trackChangesState).to.deep.equal(
+            expected ? ctx.project.track_changes : undefined
+          )
+          expect(ctx.owner.features.trackChanges).to.equal(stored)
+        } finally {
+          Settings.enableCollaboration = previous
+        }
+      })
+    }
+
+    it('reports tracking=false when a site admin turned reviewing off for the owner', function (ctx) {
+      const previous = Settings.enableCollaboration
+      Settings.enableCollaboration = true
+      ctx.owner.featuresOverrides = [
+        { note: 'admin-panel', features: { trackChanges: false } },
+      ]
+      ctx.project.track_changes = { 'owner-id': true }
+      try {
+        const result = ctx.handler.buildProjectModelView(
+          ctx.project,
+          ctx.ownerMember,
+          ctx.members,
+          ctx.invites,
+          false
+        )
+        expect(result.features.trackChanges).to.equal(false)
+        expect(result.trackChangesState).to.equal(undefined)
+      } finally {
+        Settings.enableCollaboration = previous
+        delete ctx.owner.featuresOverrides
+      }
+    })
+
+    it("reports a site admin's collaborator limit without mutating stored features", function (ctx) {
+      ctx.owner.features.collaborators = 5
+      ctx.owner.featuresOverrides = [
+        { note: 'admin-panel', features: { collaborators: 2 } },
+      ]
+      try {
+        const result = ctx.handler.buildProjectModelView(
+          ctx.project, ctx.ownerMember, ctx.members, ctx.invites, false
+        )
+        expect(result.features.collaborators).to.equal(2)
+        expect(result.features.collaboratorsSetByAdmin).to.equal(true)
+        expect(ctx.owner.features.collaborators).to.equal(5)
+      } finally {
+        delete ctx.owner.featuresOverrides
+      }
+    })
+
     describe('with owner, members and invites included', function () {
       beforeEach(function (ctx) {
         ctx.result = ctx.handler.buildProjectModelView(

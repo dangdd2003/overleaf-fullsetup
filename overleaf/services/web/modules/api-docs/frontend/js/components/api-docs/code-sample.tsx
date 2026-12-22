@@ -1,5 +1,6 @@
 import { KeyboardEvent, useId, useState } from 'react'
 import classNames from 'classnames'
+import { useTranslation } from 'react-i18next'
 import { CopyToClipboard } from '@/shared/components/copy-to-clipboard'
 import { SAMPLE_LANGUAGES, SampleLanguage, Samples } from './samples'
 
@@ -31,6 +32,7 @@ export function CodeSamples({
   samples: Samples
   title?: string
 }) {
+  const { t } = useTranslation()
   const [active, setActive] = useState<SampleLanguage>('curl')
   const id = useId()
   const tabId = (language: SampleLanguage) => `${id}-tab-${language}`
@@ -66,7 +68,10 @@ export function CodeSamples({
         {title && <span className="api-docs-code-label">{title}</span>}
         <div
           role="tablist"
-          aria-label="Code sample language"
+          aria-label={t(
+            'api_docs_code_sample_language',
+            'Code sample language'
+          )}
           className="api-docs-tablist"
         >
           {SAMPLE_LANGUAGES.map((language) => {

@@ -1,4 +1,10 @@
-import { AgentMessage, ProviderRetry, ProviderSettings } from '../providers/types'
+import {
+  AgentMessage,
+  ModelRole,
+  ProviderRetry,
+  ProviderSettings,
+  RequestMeta,
+} from '../providers/types'
 import { runWritingTool, StreamingClient } from '../writing-tools/run-writing-tool'
 import { packageWarning } from '../texgpt/checks'
 import { uniqueLabel } from '../generator/labels'
@@ -238,6 +244,8 @@ export async function generateTable({
   onProgress,
   client,
   onRetry,
+  modelOverride,
+  onMeta,
 }: {
   messages: AgentMessage[]
   facts: TableFacts
@@ -247,11 +255,14 @@ export async function generateTable({
   client?: StreamingClient
   /** Each scheduled retry of the model call, and null once output flows again. */
   onRetry?: (retry: ProviderRetry | null) => void
+  modelOverride?: ModelRole
+  onMeta?: (meta: RequestMeta) => void
 }): Promise<TableOutcome> {
   const call = (conversation: AgentMessage[], onText: (text: string) => void) =>
     runWritingTool({
       settings,
       system: TABLE_SYSTEM,
+      editorFeature: 'table',
       messages: conversation,
       maxTokens: TABLE_MAX_TOKENS,
       signal,
@@ -259,6 +270,8 @@ export async function generateTable({
       onRetry,
       client,
       retryPolicy: 'interactive',
+      modelOverride,
+      onMeta,
     })
 
   const raw = await call(messages, text =>

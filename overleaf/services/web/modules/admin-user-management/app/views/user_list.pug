@@ -1,7 +1,13 @@
 extends ../../../../app/views/layout-react
 
+block vars
+	- title = 'admin_user_management'
+
 block entrypointVar
 	- entrypoint = 'modules/admin-user-management/pages/admin-user-list'
+
+block append meta
+	meta(name='ol-admin-initial-users' data-type='json' content=initialUsers)
 
 block content
 	#main-content.content.content-alt

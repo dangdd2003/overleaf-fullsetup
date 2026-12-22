@@ -56,6 +56,8 @@ export interface ProjectMetadata extends ProjectSettings {
   myAccessRequest?: MyAccessRequest
   features: {
     collaborators?: number
+    // the collaborator limit was set by a site admin
+    collaboratorsSetByAdmin?: boolean
     compileGroup?: 'alpha' | 'standard' | 'priority'
     trackChanges?: boolean
     trackChangesVisible?: boolean

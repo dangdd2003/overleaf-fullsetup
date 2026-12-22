@@ -6,6 +6,7 @@ import { LanguageSupport } from '@codemirror/language'
 import { EditorSelection, EditorState } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import customLocalStorage from '@/infrastructure/local-storage'
+import { writeSettings } from '../../../../frontend/js/features/ai-assist/provider-store'
 import { LaTeXLanguage } from '@/features/source-editor/languages/latex/latex-language'
 import {
   CodeMirrorStateContext,
@@ -51,7 +52,7 @@ const WRAPPED = [
 function setMeta({ enabled = true } = {}) {
   window.metaAttributesCache?.clear()
   document.head.innerHTML = enabled
-    ? '<meta name="ol-aiAssistEnabled" data-type="boolean" content="">'
+    ? '<meta name="ol-aiAssistEnabled" data-type="boolean" content=""><meta name="ol-showAiFeatures" data-type="boolean" content="">'
     : ''
 }
 
@@ -123,15 +124,16 @@ describe('table: host', function () {
     setMeta()
     document.body.innerHTML = ''
     customLocalStorage.clear()
-    customLocalStorage.setItem('ai-assist:provider', {
+    fetchMock.removeRoutes().clearHistory()
+    fetchMock.put('/ai-assist/settings', {})
+    fetchMock.put('/ai-assist/preferences', { preferences: null })
+    writeSettings({
       type: 'anthropic',
       baseUrl: 'https://api.anthropic.com',
       apiKey: 'k',
       model: 'claude',
     })
     customLocalStorage.setItem('ai-assist:consent', true)
-    fetchMock.removeRoutes().clearHistory()
-    fetchMock.put('/ai-assist/preferences', { preferences: null })
   })
 
   afterEach(function () {
@@ -159,6 +161,7 @@ describe('table: host', function () {
     expect(body.request.messages[0].content).to.include('<request>\naccuracy of the two models\n</request>')
     expect(body.request.system).to.include('Keep every given value exactly')
     expect(body.providerSettings.thinking).to.equal(false)
+    expect(body.editorFeature).to.equal('table')
     fireEvent.click(insert)
     expect(view.state.doc.toString()).to.equal(`We trained two models.\n${WRAPPED}\nThe results follow.`)
     expect(view.state.field(tableField)).to.equal(null)
@@ -228,7 +231,7 @@ describe('table: host', function () {
     generate('all 300 rows')
     expect(
       await screen.findByText(
-        'The table is too long for one reply. Ask for part of it, or choose a model with a larger output limit.'
+        'The table is too long for one reply. Please ask for part of it.'
       )
     ).to.exist
   })

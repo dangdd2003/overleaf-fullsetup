@@ -1,3 +1,5 @@
+import UserGetter from '../../../../app/src/Features/User/UserGetter.mjs'
+import { getAdminFeatureOverride } from '../../../../app/src/Features/Subscription/AdminFeatureOverride.mjs'
 import GitBridgeSnapshotManager from './GitBridgeSnapshotManager.mjs'
 import GitBridgeFileTokenManager from './GitBridgeFileTokenManager.mjs'
 import PersonalAccessTokenManager from '../../../../app/src/Features/PersonalAccessToken/PersonalAccessTokenManager.mjs'
@@ -7,6 +9,11 @@ import HistoryManager from '../../../../app/src/Features/History/HistoryManager.
 import crypto from 'node:crypto'
 import { pipeline } from 'node:stream/promises'
 import logger from '@overleaf/logger'
+
+// A site admin can turn Git integration off for one account
+export async function hasGitBridgeAccess(userId) {
+  return (await getAdminFeatureOverride(userId, 'gitBridge')) !== false
+}
 
 // Generic 500 body. The error stays server-side, under the id the client gets.
 function internalError(res, err) {
@@ -131,6 +138,13 @@ async function requireGitBridgeAuth(req, res, next) {
       message: 'token is missing the required git_bridge scope',
     })
   }
+  try {
+    if (!(await hasGitBridgeAccess(userId))) {
+      return res.status(403).json({ code: 'disabled_by_admin', message: 'Git integration is turned off for this account' })
+    }
+  } catch (err) {
+    return next(err)
+  }
   req.gitBridgeUserId = userId
   return next()
 }
@@ -249,6 +263,18 @@ async function requireAuthenticatedRead(req, res, next) {
   }
 }
 
+async function requireSignedRead(req, res, next, userId) {
+  try {
+    const user = await UserGetter.promises.getUser(userId, { suspended: 1 })
+    if (!user || user.suspended) return res.status(401).json({ code: 'unauthorized', message: 'Valid authentication required' })
+    if (!(await hasGitBridgeAccess(userId))) return res.status(403).json({ code: 'disabled_by_admin', message: 'Git integration is turned off for this account' })
+    req.gitBridgeUserId = userId
+    return requireProjectRead(req, res, next)
+  } catch (err) {
+    return next(err)
+  }
+}
+
 /**
  * Auth for the git-bridge binary file endpoint.
  *
@@ -263,12 +289,8 @@ async function requireFileAccess(req, res, next) {
   const token = req.query?.token
   redactFileToken(req)
 
-  if (
-    typeof token === 'string' &&
-    GitBridgeFileTokenManager.verifyFileToken(token, projectId, fileId)
-  ) {
-    return next()
-  }
+  const userId = GitBridgeFileTokenManager.verifySubjectToken(token, projectId, fileId)
+  if (userId) return requireSignedRead(req, res, next, userId)
 
   return requireAuthenticatedRead(req, res, next)
 }
@@ -282,12 +304,8 @@ async function requireBlobAccess(req, res, next) {
   const token = req.query?.token
   redactFileToken(req)
 
-  if (
-    typeof token === 'string' &&
-    GitBridgeFileTokenManager.verifyBlobToken(token, projectId, hash)
-  ) {
-    return next()
-  }
+  const userId = GitBridgeFileTokenManager.verifySubjectToken(token, projectId, `blob:${hash}`)
+  if (userId) return requireSignedRead(req, res, next, userId)
 
   return requireAuthenticatedRead(req, res, next)
 }
@@ -356,7 +374,8 @@ const GitBridgeApiController = {
       const snapshot = await GitBridgeSnapshotManager.getSnapshotForVersion(
         projectId,
         parseInt(versionId, 10),
-        baseUrl
+        baseUrl,
+        req.gitBridgeUserId
       )
       if (!snapshot) {
         return res

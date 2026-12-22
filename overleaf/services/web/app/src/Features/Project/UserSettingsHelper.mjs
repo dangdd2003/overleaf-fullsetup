@@ -55,6 +55,8 @@ async function buildUserSettings(_req, _res, user) {
     fontSize: user.ace.fontSize,
     autoComplete: user.ace.autoComplete,
     autoPairDelimiters: user.ace.autoPairDelimiters,
+    symbolPaletteAutoImport: user.ace.symbolPaletteAutoImport ?? false,
+    symbolPaletteMathDelimiters: user.ace.symbolPaletteMathDelimiters ?? 'none',
     pdfViewer: user.ace.pdfViewer,
     syntaxValidation: user.ace.syntaxValidation,
     previewTabs: user.ace.previewTabs ?? false,

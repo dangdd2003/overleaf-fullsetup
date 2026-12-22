@@ -13,8 +13,6 @@ const trackChangesModuleAvailable =
 /**
  * @typedef {Object} Settings
  * @property {Object | undefined}  apis
- * @property {Object | undefined}  apis.linkedUrlProxy
- * @property {string | undefined}  apis.linkedUrlProxy.url
  * @property {boolean | undefined} enableGithubSync
  * @property {boolean | undefined} enableGitBridge
  * @property {boolean | undefined} enableHomepage
@@ -48,8 +46,19 @@ const Features = {
     switch (feature) {
       case 'saas':
         return Boolean(Settings.overleaf)
+      case 'ai-assist':
+        return Boolean(Settings.aiAssist?.enabled)
       case 'homepage':
         return Boolean(Settings.enableHomepage)
+      // Signing up takes a code sent by email, to prove who owns the address.
+      // Registration requests additionally check the actual CLSI runner.
+      case 'public-registration':
+        return (
+          Boolean(Settings.enablePublicRegistration) &&
+          !Features.externalAuthenticationSystemUsed() &&
+          !Settings.emailConfirmationDisabled &&
+          Boolean(Settings.email?.parameters)
+        )
       case 'registration-page':
         return (
           !Features.externalAuthenticationSystemUsed() ||
@@ -63,6 +72,14 @@ const Features = {
         return Boolean(Settings.disableLinkSharing) === false
       case 'github-sync':
         return Boolean(Settings.enableGithubSync)
+      case 'gitlab-sync':
+        return Boolean(Settings.enableGitlabSync)
+      case 'gitea-sync':
+        return Boolean(Settings.enableGiteaSync)
+      case 'dropbox-sync':
+        return Boolean(Settings.enableDropboxSync)
+      case 'nextcloud-sync':
+        return Boolean(Settings.enableNextcloudSync)
       case 'google-drive-sync':
         return Boolean(Settings.enableGoogleDriveSync)
       case 'git-bridge':
@@ -103,10 +120,9 @@ const Features = {
           Settings.enabledLinkedFileTypes.includes('project_output_file')
         )
       case 'link-url':
-        return Boolean(
-          _.get(Settings, ['apis', 'linkedUrlProxy', 'url']) &&
-          Settings.enabledLinkedFileTypes.includes('url')
-        )
+        // Off unless the operator lists 'url'. Without a linkedUrlProxy,
+        // UrlAgent downloads the URL from this server.
+        return Boolean(Settings.enabledLinkedFileTypes.includes('url'))
       case 'support':
         return supportModuleAvailable
       case 'symbol-palette':

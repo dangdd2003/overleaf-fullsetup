@@ -71,13 +71,29 @@ const COMPILE_DEADLINE_MARGIN_MS = 60 * 1000
 // unwinding after the kill (output save) is bounded by the output dir queue
 const COMPILE_UNWIND_MS = 11 * 60 * 1000
 
+function compileCancelled() {
+  const error = new Error('compile cancelled')
+  error.terminated = true
+  return error
+}
+
 async function doCompileWithLock(request, stats, timings) {
   const compileDir = getCompileDir(request.project_id, request.user_id)
-  request.isInitialCompile =
-    (await fsPromises.mkdir(compileDir, { recursive: true })) === compileDir
-  // prevent simultaneous compiles
+  // A refused request must not create the directory: its creation triggers cache restore.
   const lock = LockManager.acquire(compileDir)
-  const compile = doCompile(request, stats, timings)
+  try {
+    request.isInitialCompile =
+      (await fsPromises.mkdir(compileDir, { recursive: true })) !== undefined
+    if (lock.stopRequested) {
+      // Undo only our empty directory, never an existing project's files.
+      if (request.isInitialCompile) await fsPromises.rmdir(compileDir)
+      throw compileCancelled()
+    }
+  } catch (error) {
+    lock.release()
+    throw error
+  }
+  const compile = doCompile(request, stats, timings, lock)
   // the lock follows the work in compileDir, not the caller: it is released
   // once doCompile settles, even when the caller gave up at the deadline
   const release = () => lock.release()
@@ -94,7 +110,10 @@ async function doCompileWithLock(request, stats, timings) {
       timer = setTimeout(() => {
         request.compileDeadlineExceeded = true
         lock.extend(COMPILE_UNWIND_MS)
-        logger.warn({ compileName }, 'compile exceeded its deadline, killing it')
+        logger.warn(
+          { compileName },
+          'compile exceeded its deadline, killing it'
+        )
         LatexRunner.promises.killLatex(compileName).catch(err => {
           logger.warn({ err, compileName }, 'failed to kill compile')
         })
@@ -114,7 +133,7 @@ async function doCompileWithLock(request, stats, timings) {
   }
 }
 
-async function doCompile(request, stats, timings) {
+async function doCompile(request, stats, timings, lock) {
   const { project_id: projectId, user_id: userId } = request
   const compileDir = getCompileDir(request.project_id, request.user_id)
 
@@ -254,6 +273,9 @@ async function doCompile(request, stats, timings) {
   // to collect latexmk -time stats.
   enableLatexMkMetrics(stats)
 
+  // Stop may arrive during resource sync, before there is a process to kill.
+  if (lock.stopRequested) throw compileCancelled()
+
   try {
     if (request.compileDeadlineExceeded) {
       // the deadline fired while syncing: do not start latexmk after the kill
@@ -320,7 +342,9 @@ async function doCompile(request, stats, timings) {
         ? 'timeout'
         : error.terminated
           ? 'terminated'
-          : 'failure'
+          : error.oomKilled
+            ? 'resource-limit'
+            : 'failure'
       timings.compile = Date.now() - compileStart
       _emitMetrics(request, status, stats, timings)
     }
@@ -457,9 +481,11 @@ async function _readFdbFile(compileDir) {
 
 async function stopCompile(projectId, userId) {
   const compileName = getCompileName(projectId, userId)
-  const lock = LockManager.getExistingLock(getCompileDir(projectId, userId))
+  const compileDir = getCompileDir(projectId, userId)
+  const lock = LockManager.getExistingLock(compileDir)
   let lockReleased
   if (lock) {
+    lock.stopRequested = true
     lockReleased = lock.waitForRelease()
   } else {
     if (!LatexRunner.isRunning(compileName)) return

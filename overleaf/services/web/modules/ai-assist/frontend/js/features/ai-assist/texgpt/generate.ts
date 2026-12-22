@@ -1,8 +1,14 @@
-import { AgentMessage, ProviderRetry, ProviderSettings } from '../providers/types'
+import {
+  AgentMessage,
+  ModelRole,
+  ProviderRetry,
+  ProviderSettings,
+  RequestMeta,
+} from '../providers/types'
 import { runWritingTool, StreamingClient } from '../writing-tools/run-writing-tool'
 import { splitWhitespace } from '../writing-tools/prompt'
 import { Expect, parseReply, ParsedReply } from './parse-output'
-import { buildRepairMessage, TEXGPT_SYSTEM } from './prompt'
+import { buildRepairMessage, TEXGPT_SYSTEM, listGeneratorSystem } from './prompt'
 import {
   editWarnings,
   missingPackages,
@@ -58,6 +64,8 @@ export async function generateTexGpt({
   onProgress,
   client,
   onRetry,
+  modelOverride,
+  onMeta,
 }: {
   messages: AgentMessage[]
   expect?: Expect
@@ -70,11 +78,13 @@ export async function generateTexGpt({
   client?: StreamingClient
   /** Each scheduled retry of the model call, and null once output flows again. */
   onRetry?: (retry: ProviderRetry | null) => void
+  modelOverride?: ModelRole
+  onMeta?: (meta: RequestMeta) => void
 }): Promise<TexGptOutcome> {
   const call = (conversation: AgentMessage[], onText: (text: string) => void) =>
     runWritingTool({
       settings,
-      system: TEXGPT_SYSTEM,
+      system: expect === 'latex' ? TEXGPT_SYSTEM : listGeneratorSystem(expect),
       messages: conversation,
       maxTokens: TEXGPT_MAX_TOKENS,
       signal,
@@ -82,6 +92,9 @@ export async function generateTexGpt({
       onRetry,
       client,
       retryPolicy: 'interactive',
+      editorFeature: 'texgpt',
+      modelOverride,
+      onMeta,
     })
 
   const raw = await call(messages, text =>

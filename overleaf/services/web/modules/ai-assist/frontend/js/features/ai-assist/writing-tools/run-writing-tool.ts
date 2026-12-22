@@ -2,9 +2,11 @@ import { EditorTextClient, EditorTextRequest } from '../providers/server-client'
 import {
   AgentMessage,
   ChatChunk,
+  ModelRole,
   ProviderError,
   ProviderRetry,
   ProviderSettings,
+  RequestMeta,
   resolveLimits,
   RetryPolicy,
 } from '../providers/types'
@@ -34,7 +36,10 @@ export async function runWritingTool({
   onRetry,
   client,
   cacheKey,
+  editorFeature,
   retryPolicy = 'background',
+  modelOverride,
+  onMeta,
 }: {
   settings: ProviderSettings
   system: string
@@ -46,8 +51,11 @@ export async function runWritingTool({
   client?: StreamingClient
   /** Routes requests with the same instructions to one prompt cache (OpenAI). */
   cacheKey?: string
+  editorFeature?: EditorTextRequest['editorFeature']
   /** How the server retries the request; see RetryPolicy. */
   retryPolicy?: RetryPolicy
+  modelOverride?: ModelRole
+  onMeta?: (meta: RequestMeta) => void
 }): Promise<string> {
   const limits = resolveLimits(settings)
   const chat = client ?? new EditorTextClient(settings)
@@ -67,6 +75,9 @@ export async function runWritingTool({
       },
       signal,
       retryPolicy,
+      ...(editorFeature ? { editorFeature } : {}),
+      ...(modelOverride ? { modelOverride } : {}),
+      ...(onMeta ? { onMeta } : {}),
     })) {
       if (chunk.type === 'retrying') {
         const { type: _type, ...retry } = chunk

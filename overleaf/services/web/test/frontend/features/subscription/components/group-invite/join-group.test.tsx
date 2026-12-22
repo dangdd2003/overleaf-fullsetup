@@ -5,6 +5,9 @@ import fetchMock from 'fetch-mock'
 import sinon from 'sinon'
 
 describe('join group', function () {
+  beforeEach(function () {
+    window.metaAttributesCache.clear()
+  })
   const inviteToken = 'token123'
   beforeEach(function () {
     window.metaAttributesCache.set('ol-inviteToken', inviteToken)

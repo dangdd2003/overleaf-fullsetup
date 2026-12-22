@@ -1,11 +1,13 @@
 import {
   ChatChunk,
   ChatRequest,
+  ModelRole,
   ProviderClient,
   ProviderError,
   ProviderErrorCode,
   ProviderModel,
   ProviderSettings,
+  RequestMeta,
   RetryPolicy,
   WebSearchProviderType,
   WebSearchSettings,
@@ -163,16 +165,20 @@ export class ServerProviderClient implements ProviderClient {
     return await response.json();
   }
 
-  async *streamChat(request: ChatRequest): AsyncGenerator<ChatChunk> {
-    const { signal, ...rest } = request;
+  async *streamChat(
+    request: ChatRequest & { modelOverride?: ModelRole },
+  ): AsyncGenerator<ChatChunk> {
+    const { signal, onMeta, modelOverride, ...rest } = request;
     yield* this.streamNdjson(
       "/ai-assist/providers/chat",
       {
         providerSettings: this.settings,
         request: rest,
+        ...(modelOverride ? { modelOverride } : {}),
         ...(this.retryPolicy ? { retryPolicy: this.retryPolicy } : {}),
       },
       signal,
+      onMeta,
     );
   }
 
@@ -181,11 +187,29 @@ export class ServerProviderClient implements ProviderClient {
     path: string,
     body: unknown,
     signal?: AbortSignal,
+    onMeta?: (meta: RequestMeta) => void,
   ): AsyncGenerator<ChatChunk> {
     const response = await post(path, body, signal);
     if (!response.body) {
       throw new ProviderError("providerError", "The server sent no response.");
     }
+
+    const rawSlot = response.headers?.get?.("X-AI-Model-Slot");
+    const modelSlot: ModelRole | undefined =
+      rawSlot === "fast" || rawSlot === "advanced" ? rawSlot : undefined;
+    const rawFallback = response.headers?.get?.("X-AI-Fallback-From");
+    const fallbackFrom = rawFallback === "advanced" ? "advanced" : undefined;
+    if (modelSlot) {
+      onMeta?.({ modelSlot, ...(fallbackFrom ? { fallbackFrom } : {}) });
+    }
+
+    const attachMeta = (err: unknown): never => {
+      if (err instanceof ProviderError) {
+        if (modelSlot && !err.modelRole) err.modelRole = modelSlot;
+        if (fallbackFrom && !err.fallbackFrom) err.fallbackFrom = fallbackFrom;
+      }
+      throw err;
+    };
 
     const decoder = new TextDecoder();
     let buffer = "";
@@ -234,6 +258,8 @@ export class ServerProviderClient implements ProviderClient {
         buffer = buffer.slice(start);
       }
       yield* parse(buffer + decoder.decode());
+    } catch (err) {
+      attachMeta(err);
     } finally {
       // Releases the connection when the caller stops reading early.
       await chunks.return(undefined);
@@ -243,9 +269,11 @@ export class ServerProviderClient implements ProviderClient {
       if (signal?.aborted) {
         throw new ProviderError("aborted", "The request was cancelled.");
       }
-      throw new ProviderError(
-        "network",
-        "The provider stream ended unexpectedly.",
+      attachMeta(
+        new ProviderError(
+          "network",
+          "The provider stream ended unexpectedly.",
+        ),
       );
     }
   }
@@ -255,8 +283,12 @@ export class ServerProviderClient implements ProviderClient {
  * A model call from the AI inside the editor: text in, text out, never tools.
  * `retryPolicy` is how the server retries it; the relay defaults to background.
  */
+export type EditorFeature = 'completion' | 'language' | 'writing' | 'texgpt' | 'equation' | 'table';
+
 export type EditorTextRequest = Omit<ChatRequest, "tools"> & {
   retryPolicy?: RetryPolicy;
+  editorFeature?: EditorFeature;
+  modelOverride?: ModelRole;
 };
 
 /**
@@ -273,6 +305,7 @@ export class EditorTextClient {
   constructor(
     private readonly settings: ProviderSettings,
     private readonly fallbackSettings?: ProviderSettings | null,
+    private readonly chatModel?: 'advanced',
   ) {
     this.relay = new ServerProviderClient(settings);
   }
@@ -283,6 +316,9 @@ export class EditorTextClient {
       signal,
       tools: _tools,
       retryPolicy,
+      editorFeature,
+      modelOverride,
+      onMeta,
       ...text
     } = request as ChatRequest & EditorTextRequest;
     yield* this.relay.streamNdjson(
@@ -293,9 +329,13 @@ export class EditorTextClient {
           ? { fallbackProviderSettings: this.fallbackSettings }
           : {}),
         request: text,
+        ...(editorFeature ? { editorFeature } : {}),
+        ...(this.chatModel ? { chatModel: this.chatModel } : {}),
+        ...(modelOverride ? { modelOverride } : {}),
         ...(retryPolicy ? { retryPolicy } : {}),
       },
       signal,
+      onMeta,
     );
   }
 }

@@ -1,5 +1,7 @@
 import _ from 'lodash'
 import Path from 'node:path'
+import Settings from '@overleaf/settings'
+import { ADMIN_OVERRIDE_NOTE } from '../Subscription/AdminFeatureOverride.mjs'
 let ProjectEditorHandler
 
 export default ProjectEditorHandler = {
@@ -50,20 +52,40 @@ export default ProjectEditorHandler = {
       result.myAccessRequest = accessRequestData.myAccessRequest
     }
 
-    result.features = _.defaults(ownerMember?.user?.features || {}, {
-      collaborators: -1, // Infinite
-      versioning: false,
-      dropbox: false,
-      compileTimeout: 60,
-      compileGroup: 'standard',
-      templates: false,
-      references: false,
-      referencesSearch: false,
-      mendeley: false,
-      trackChanges: false,
-      trackChangesVisible: ProjectEditorHandler.trackChangesAvailable,
-      symbolPalette: false,
-    })
+    const ownerFeatures = ownerMember?.user?.features
+    result.features = _.defaults(
+      { ...(ownerFeatures?.toObject?.() ?? ownerFeatures) },
+      {
+        collaborators: -1, // Infinite
+        versioning: false,
+        dropbox: false,
+        compileTimeout: 60,
+        compileGroup: 'standard',
+        templates: false,
+        references: false,
+        referencesSearch: false,
+        mendeley: false,
+        trackChanges: false,
+        trackChangesVisible: ProjectEditorHandler.trackChangesAvailable,
+        symbolPalette: false,
+      }
+    )
+
+    const adminOverride = ownerMember?.user?.featuresOverrides?.find(
+      entry => entry.note === ADMIN_OVERRIDE_NOTE
+    )?.features
+
+    // A site admin's collaborator limit applies first
+    if (typeof adminOverride?.collaborators === 'number') {
+      result.features.collaborators = adminOverride.collaborators
+      result.features.collaboratorsSetByAdmin = true
+    }
+
+    // The self-hosted collaboration module includes reviewing, unless a site
+    // admin turned it off for the owner.
+    if (Settings.enableCollaboration) {
+      result.features.trackChanges = adminOverride?.trackChanges !== false
+    }
 
     if (result.features.trackChanges) {
       result.trackChangesState = project.track_changes || false

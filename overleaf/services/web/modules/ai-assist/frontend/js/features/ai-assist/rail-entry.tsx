@@ -1,4 +1,6 @@
 import { forwardRef } from 'react'
+import i18next from 'i18next'
+import { useTranslation } from 'react-i18next'
 import RailTab from '@/features/ide-react/components/rail/rail-tab'
 import { AiRailIcon } from './components/ai-rail-icon'
 import getMeta from '@/utils/meta'
@@ -12,6 +14,7 @@ const AgentPanel = lazyComponent(() =>
 )
 
 const AiRailTab = forwardRef<HTMLButtonElement, any>((props, ref) => {
+  const { t } = useTranslation()
   const { dock, isRightOpen, toggleRightOpen } = useAiDock()
 
   const handleClick = (e: React.MouseEvent) => {
@@ -30,7 +33,7 @@ const AiRailTab = forwardRef<HTMLButtonElement, any>((props, ref) => {
     <RailTab
       {...props}
       icon={props.icon ?? AiRailIcon}
-      title={props.title ?? 'AI assistant'}
+      title={t('ai_assistant', 'AI assistant')}
       ref={ref}
       eventKey={dock === 'right' ? undefined : props.eventKey}
       open={isActuallyOpen}
@@ -59,7 +62,9 @@ function LeftRailAgentPanel() {
 export default {
   key: 'ai-assist',
   icon: AiRailIcon,
-  title: 'AI assistant',
+  get title() {
+    return i18next.t('ai_assistant', 'AI assistant')
+  },
   tab: AiRailTab,
   component: <LeftRailAgentPanel />,
   hide: () =>

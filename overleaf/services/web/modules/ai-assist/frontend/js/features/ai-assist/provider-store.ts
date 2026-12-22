@@ -1,12 +1,12 @@
 import customLocalStorage from "@/infrastructure/local-storage";
 import { getJSON, putJSON } from "@/infrastructure/fetch-json";
 import getMeta from "@/utils/meta";
+import { normalizeReasoningEfforts } from "../../../../shared/reasoning-effort.mjs";
 import {
   DEFAULT_BASE_URLS,
   MultiWebSearchSettings,
   ProviderSettings,
   ProviderType,
-  REASONING_EFFORTS,
   ReasoningEffort,
   WEB_SEARCH_DEFAULTS,
   WebSearchPreferences,
@@ -19,7 +19,7 @@ const WEB_SEARCH_KEY = "ai-assist:web-search";
 const CONSENT_KEY = "ai-assist:consent";
 const AI_ENABLED_KEY = "ai-assist:enabled";
 const REASONING_EFFORT_KEY = "ai-assist:reasoning-effort";
-const THINKING_KEY = "ai-assist:thinking";
+const LEGACY_THINKING_KEY = "ai-assist:thinking";
 /** The writing tools' remembered choices (see writing-tools/preferences.ts). */
 export const WRITING_TOOLS_KEY = "ai-assist:writing-tools";
 /** Language suggestions' settings and blocked list (see language-suggestions/preferences.ts). */
@@ -28,6 +28,10 @@ export const LANGUAGE_SUGGESTIONS_KEY = "ai-assist:language-suggestions";
 export const LANGUAGE_SUGGESTIONS_CHANGED_EVENT =
   "ai-assist:language-suggestions-changed";
 
+/** Fired on `window` whenever reasoning effort changes. */
+export const COMPOSER_PREFERENCES_CHANGED_EVENT =
+  "ai-assist:preferencesChanged";
+
 /** The editor's AI shortcut switches (see inline-suggestion/preferences.ts). */
 export const INLINE_SUGGESTIONS_KEY = "ai-assist:inline-suggestions";
 /** Fired on `window` whenever those switches change in this tab. */
@@ -35,8 +39,12 @@ export const INLINE_SUGGESTIONS_CHANGED_EVENT =
   "ai-assist:inline-suggestions-changed";
 
 // Cached server settings in memory for the current session
+type EditorProviderSettings = Omit<ProviderSettings, "slot"> & {
+  slot: "main" | "fast";
+};
 let cachedProvider: ProviderSettings | null = null;
 let cachedFastProvider: ProviderSettings | null = null;
+let cachedEditorProvider: EditorProviderSettings | null | undefined;
 let cachedWebSearch: MultiWebSearchSettings | null = null;
 let isInitialized = false;
 let syncPromise: Promise<void> | null = null;
@@ -44,6 +52,7 @@ let syncPromise: Promise<void> | null = null;
 export function _resetCachedSettings() {
   cachedProvider = null;
   cachedFastProvider = null;
+  cachedEditorProvider = undefined;
   cachedWebSearch = null;
   isInitialized = false;
   syncPromise = null;
@@ -71,6 +80,7 @@ function normalizeProviderSettings(parsed: any): ProviderSettings | null {
   if (parsed.modelName) {
     result.modelName = parsed.modelName;
   }
+  if (parsed.supportsImages === true) result.supportsImages = true;
   const contextWindow = positiveNumber(parsed.contextWindow);
   if (contextWindow) result.contextWindow = contextWindow;
   const maxOutputTokens = positiveNumber(parsed.maxOutputTokens);
@@ -91,48 +101,54 @@ const origClear = customLocalStorage.clear;
 customLocalStorage.clear = () => {
   cachedProvider = null;
   cachedFastProvider = null;
+  cachedEditorProvider = undefined;
   cachedWebSearch = null;
   return origClear();
 };
 
-export async function initServerSettings(): Promise<void> {
+export async function initServerSettings({ refresh = false } = {}): Promise<void> {
   if (syncPromise) return syncPromise;
+  if (isInitialized && !refresh) return;
   syncPromise = (async () => {
     try {
-      // 1. One-time migration: check if any legacy settings exist in customLocalStorage
-      const localProvider = customLocalStorage.getItem(SETTINGS_KEY);
-      const localFast = customLocalStorage.getItem(FAST_SETTINGS_KEY);
-      const localWeb = customLocalStorage.getItem(WEB_SEARCH_KEY);
-
-      if (localProvider || localFast || localWeb) {
-        const toSave: any = {};
-        if (localProvider) toSave.provider = normalizeProviderSettings(localProvider);
-        if (localFast) toSave.fastProvider = normalizeProviderSettings(localFast);
-        if (localWeb) toSave.webSearch = migrateLegacyWebSearchSettings(localWeb);
-
-        await putJSON("/ai-assist/settings", { body: toSave }).catch(() => {});
-
-        // Delete from localStorage permanently
+      // Models are managed by the server. Do not upload or use old per-browser
+      // provider credentials when initializing an account.
+      if (!isInitialized) {
         customLocalStorage.removeItem(SETTINGS_KEY);
         customLocalStorage.removeItem(FAST_SETTINGS_KEY);
         customLocalStorage.removeItem(WEB_SEARCH_KEY);
       }
 
-      // 2. Fetch current settings from server
+      // Fetch the managed model metadata from the server.
       const res = await getJSON<{
         provider: ProviderSettings | null;
-        fastProvider: ProviderSettings | null;
+        fastProvider?: ProviderSettings | null;
+        editorProvider?: Omit<EditorProviderSettings, "apiKey" | "baseUrl"> | null;
         webSearch: MultiWebSearchSettings | null;
-      }>("/ai-assist/settings").catch(() => null);
+      }>("/ai-assist/settings", { cache: 'no-store' }).catch(() => null);
 
       if (res) {
-        if (res.provider) cachedProvider = normalizeProviderSettings(res.provider);
-        if (res.fastProvider) cachedFastProvider = normalizeProviderSettings(res.fastProvider);
+        cachedProvider = normalizeProviderSettings(res.provider);
+        cachedFastProvider = normalizeProviderSettings(res.fastProvider ?? null);
+        cachedEditorProvider = undefined;
+        if (res.editorProvider !== undefined) {
+          // The resolved slot is authoritative (also for a legacy fastModel).
+          // An editor fallback to Main is not a configured Fast chat model.
+          cachedEditorProvider = null;
+          if (res.fastProvider === undefined) cachedFastProvider = null;
+          const slot = res.editorProvider?.slot;
+          const settings = normalizeProviderSettings(res.editorProvider);
+          if (settings?.model && (slot === "main" || slot === "fast")) {
+            cachedEditorProvider = { ...settings, slot };
+            if (slot === "fast" && res.fastProvider === undefined) cachedFastProvider = settings;
+          }
+        }
         if (res.webSearch) cachedWebSearch = res.webSearch;
       }
     } catch {
       // Ignore network errors on init
     } finally {
+      syncPromise = null;
       isInitialized = true;
       notify("aiAssist:providerChanged");
       notify("aiAssist:fastProviderChanged");
@@ -157,11 +173,36 @@ if (
  * the backend loads and decrypts keys from the database.
  */
 export function readSettings(): ProviderSettings | null {
-  const legacy = customLocalStorage.getItem(SETTINGS_KEY);
-  if (legacy) {
-    return normalizeProviderSettings(legacy);
-  }
   return cachedProvider;
+}
+
+/** Undefined until the server reports its editor routing; null if no model is configured. */
+export function readEditorSettings(): EditorProviderSettings | null | undefined {
+  return cachedEditorProvider;
+}
+
+/**
+ * The model slot chat runs on. The chosen slot wins when it is configured;
+ * otherwise Advanced, or Fast when only Fast is set up.
+ */
+export function resolveChatModel(
+  chatModel?: "fast" | "advanced",
+): "fast" | "advanced" {
+  if (chatModel === "fast" && readFastSettings()?.model) return "fast";
+  if (chatModel === "advanced" && readSettings()?.model) return "advanced";
+  return !readSettings()?.model && readFastSettings()?.model ? "fast" : "advanced";
+}
+
+/** Provider metadata for the chat's model slot. */
+export function readChatProviderSettings(
+  chatModel?: "fast" | "advanced",
+): ProviderSettings | null {
+  return resolveChatModel(chatModel) === "fast" ? readFastSettings() : readSettings();
+}
+
+/** Whether the Fast chat model is configured. */
+export function isFastChatModelAvailable(): boolean {
+  return Boolean(readFastSettings()?.model);
 }
 
 function notify(eventName: string) {
@@ -190,7 +231,7 @@ export function clearSettings() {
 }
 
 function positiveNumber(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) && value > 0
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0
     ? value
     : undefined;
 }
@@ -199,10 +240,6 @@ function positiveNumber(value: unknown): number | undefined {
  * The fast model, stored like the main provider on the server.
  */
 export function readFastSettings(): ProviderSettings | null {
-  const legacy = customLocalStorage.getItem(FAST_SETTINGS_KEY);
-  if (legacy) {
-    return normalizeProviderSettings(legacy);
-  }
   return cachedFastProvider;
 }
 
@@ -509,7 +546,7 @@ export function migrateLegacyWebSearchSettings(
       parallelKeys.length > 0 ||
       mcpUrls.length > 0;
 
-    if (!hasAnyConfigured) return null;
+    if (!hasAnyConfigured && !preferences.academicSearch) return null;
 
     return {
       sourceMode: "custom",
@@ -690,8 +727,9 @@ export function readWebSearchSettings(): MultiWebSearchSettings | null {
 /** The stored cache and result-count choices that are whole numbers in range. */
 function readWebSearchPreferences(parsed: any): WebSearchPreferences {
   const preferences: WebSearchPreferences = {};
+  if (parsed?.academicSearch === true) preferences.academicSearch = true;
   for (const key of Object.keys(WEB_SEARCH_DEFAULTS) as Array<
-    keyof WebSearchPreferences
+    keyof typeof WEB_SEARCH_DEFAULTS
   >) {
     const value = parsed?.[key];
     const { min, max } = WEB_SEARCH_DEFAULTS[key];
@@ -751,42 +789,38 @@ export function setAiAssistEnabled(enabled: boolean) {
   customLocalStorage.setItem(AI_ENABLED_KEY, enabled);
 }
 
-/** The reasoning effort picked for this provider type, if one was picked. */
-export function readReasoningEffort(
-  type: ProviderType,
-): ReasoningEffort | undefined {
-  const stored = customLocalStorage.getItem(REASONING_EFFORT_KEY);
-  const effort =
-    stored && typeof stored === "object" ? stored[type] : undefined;
-  return REASONING_EFFORTS[type]?.includes(effort) ? effort : undefined;
+// An account load must not undo a selection made while it was in flight.
+let effortRevision = 0;
+
+function localEfforts(): ComposerPreferences["reasoningEffort"] {
+  return normalizeReasoningEfforts(
+    customLocalStorage.getItem(REASONING_EFFORT_KEY),
+    customLocalStorage.getItem(LEGACY_THINKING_KEY),
+  );
+}
+
+function storeEfforts(efforts: ComposerPreferences["reasoningEffort"]) {
+  customLocalStorage.setItem(REASONING_EFFORT_KEY, efforts);
+  customLocalStorage.removeItem(LEGACY_THINKING_KEY);
+  notify(COMPOSER_PREFERENCES_CHANGED_EVENT);
+}
+
+export function readReasoningEffort(type: ProviderType): ReasoningEffort | undefined {
+  return localEfforts()[type];
 }
 
 export function writeReasoningEffort(
   type: ProviderType,
   effort: ReasoningEffort | undefined,
 ) {
-  const stored = customLocalStorage.getItem(REASONING_EFFORT_KEY);
-  const efforts = stored && typeof stored === "object" ? { ...stored } : {};
+  const efforts = localEfforts();
   if (effort) {
     efforts[type] = effort;
   } else {
     delete efforts[type];
   }
-  customLocalStorage.setItem(REASONING_EFFORT_KEY, efforts);
-  saveComposerPreferences();
-}
-
-/** Whether thinking is on for this provider type; off until switched on. */
-export function readThinking(type: ProviderType): boolean {
-  const stored = customLocalStorage.getItem(THINKING_KEY);
-  return Boolean(stored && typeof stored === "object" && stored[type] === true);
-}
-
-export function writeThinking(type: ProviderType, enabled: boolean) {
-  const stored = customLocalStorage.getItem(THINKING_KEY);
-  const thinking = stored && typeof stored === "object" ? { ...stored } : {};
-  thinking[type] = enabled;
-  customLocalStorage.setItem(THINKING_KEY, thinking);
+  effortRevision++;
+  storeEfforts(efforts);
   saveComposerPreferences();
 }
 
@@ -794,7 +828,6 @@ const PREFERENCES_URL = "/ai-assist/preferences";
 
 type ComposerPreferences = {
   reasoningEffort: Partial<Record<ProviderType, ReasoningEffort>>;
-  thinking: Partial<Record<ProviderType, boolean>>;
   writingTools?: object;
   languageSuggestions?: object;
   inlineSuggestions?: object;
@@ -816,24 +849,18 @@ const OBJECT_PREFERENCES = [
 ] as const;
 
 function localComposerPreferences(): ComposerPreferences {
-  const efforts = customLocalStorage.getItem(REASONING_EFFORT_KEY);
-  const thinking = customLocalStorage.getItem(THINKING_KEY);
   const objects: Partial<ComposerPreferences> = {};
   for (const [name, key] of OBJECT_PREFERENCES) {
     const value = customLocalStorage.getItem(key);
     if (value && typeof value === "object") objects[name] = value;
   }
   return {
-    reasoningEffort: efforts && typeof efforts === "object" ? efforts : {},
-    thinking: thinking && typeof thinking === "object" ? thinking : {},
+    reasoningEffort: localEfforts(),
     ...objects,
   };
 }
 
-/**
- * Saves the effort levels, thinking switches and writing tools choices to the
- * user's account.
- */
+/** Saves the effort levels and writing tools choices to the user's account. */
 export function saveComposerPreferences() {
   putJSON(PREFERENCES_URL, {
     body: { preferences: localComposerPreferences() },
@@ -845,6 +872,7 @@ export function saveComposerPreferences() {
  * account with nothing saved yet takes what this browser has.
  */
 export async function loadComposerPreferences() {
+  const revision = effortRevision;
   try {
     const res = await getJSON<{
       preferences: ComposerPreferences | null;
@@ -853,14 +881,8 @@ export async function loadComposerPreferences() {
       saveComposerPreferences();
       return;
     }
-    if (res.preferences.reasoningEffort !== undefined) {
-      customLocalStorage.setItem(
-        REASONING_EFFORT_KEY,
-        res.preferences.reasoningEffort,
-      );
-    }
-    if (res.preferences.thinking !== undefined) {
-      customLocalStorage.setItem(THINKING_KEY, res.preferences.thinking);
+    if (revision === effortRevision && res.preferences.reasoningEffort !== undefined) {
+      storeEfforts(res.preferences.reasoningEffort);
     }
     for (const [name, key, event] of OBJECT_PREFERENCES) {
       const value = res.preferences[name];

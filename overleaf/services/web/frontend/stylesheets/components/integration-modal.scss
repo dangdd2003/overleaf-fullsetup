@@ -1,0 +1,61 @@
+// The modal opened by every Integrations panel row. Colours come from the
+// themed variables, so the light, dark and themed modal variants all stay legible.
+.integration-modal {
+  --bs-code-color: var(--content-secondary-themed);
+
+  .integration-modal-title {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-04);
+  }
+
+  .integration-modal-icon {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .integration-modal-description {
+    color: var(--content-secondary-themed);
+  }
+
+  .integration-modal-status {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-03);
+    margin-bottom: var(--spacing-05);
+    color: var(--content-primary-themed);
+  }
+
+  .integration-modal-section + .integration-modal-section {
+    margin-top: var(--spacing-07);
+  }
+
+  .integration-modal-section-title {
+    @include heading-xs;
+
+    color: var(--content-primary-themed);
+    margin-bottom: var(--spacing-03);
+  }
+
+  .integration-modal-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--spacing-04);
+  }
+
+  .notification {
+    margin-bottom: var(--spacing-05);
+  }
+
+  // $form-label-color is the light palette grey, unreadable in a dark themed modal
+  .form-label {
+    color: var(--content-secondary-themed);
+  }
+
+  // Keeps the token box visible inside the token panel, which shares its background
+  .git-bridge-optional-tokens .git-bridge-copy {
+    background: var(--bg-primary-themed);
+  }
+}

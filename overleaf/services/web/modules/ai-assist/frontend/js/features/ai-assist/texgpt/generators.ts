@@ -1,4 +1,4 @@
-import { Expect } from './parse-output'
+import type { Expect } from './parse-output'
 import {
   findCommandArgument,
   findEnvironmentBody,
@@ -112,6 +112,12 @@ function keywordList(value: string | string[]): string[] {
         .filter(Boolean)
 }
 
+/** Some providers return the formatted keyword block rather than the items. */
+export function keywordsFromBlock(text: string): string[] {
+  const block = findExisting('keywords', text, null)
+  return block ? keywordList(text.slice(block.from, block.to)) : []
+}
+
 function single(value: string | string[]): string {
   return (Array.isArray(value) ? (value[0] ?? '') : value).trim()
 }
@@ -171,7 +177,7 @@ export function generatorTask(id: GeneratorId): string {
     case 'title':
       return [
         'Suggest 5 titles for the paper in <paper>, best first.',
-        'Each title is specific and informative: it names the main contribution or finding, avoids unexplained acronyms and filler such as "A study of", "Towards" or "Novel", and is in the language of the paper. Use LaTeX markup only where it is needed, for math or special characters.',
+        'Each title is specific and informative: it names the main topic, contribution or finding, avoids unexplained acronyms and filler such as "A study of", "Towards" or "Novel", and is in the language of the paper. Use LaTeX markup only where it is needed, for math or special characters.',
         'Make them real alternatives in style: for example one that states the main finding, one that names the method with a subtitle after a colon, and one short descriptive title.',
         'Reply with <titles><t>title</t><t>title</t>…</titles> only.',
       ].join('\n')

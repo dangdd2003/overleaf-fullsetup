@@ -40,7 +40,10 @@ const AREA: PdfAreaContext = {
 
 describe('AgentComposer PDF context', function () {
   beforeEach(function () {
-    window.metaAttributesCache = new Map([['ol-aiAssistEnabled', true]])
+    window.metaAttributesCache = new Map([
+      ['ol-aiAssistEnabled', true],
+      ['ol-showAiFeatures', true],
+    ])
     // A viewer on screen; the composer reads only that it is there
     publishPdfViewer({} as never)
   })
@@ -61,11 +64,20 @@ describe('AgentComposer PDF context', function () {
       fireEvent.click(screen.getByRole('button', { name: /add files or actions/i }))
     const item = () => screen.queryByRole('menuitem', { name: /pdf area/i })
 
-    it('is hidden when the PDF viewer is not available', function () {
+    it('stays visible before the PDF viewer mounts and enables in the open menu when it mounts', async function () {
       publishPdfViewer(null)
       renderComposer()
       openMenu()
-      expect(item()).to.be.null
+      const control = item() as HTMLButtonElement
+      expect(control.disabled).to.equal(true)
+      fireEvent.mouseOver(control.parentElement!)
+      expect((await screen.findByRole('tooltip')).textContent).to.include('Open the built-in PDF preview')
+      fireEvent.mouseOut(control.parentElement!)
+      fireEvent.click(control)
+      expect(screen.queryByRole('status')).to.be.null
+      act(() => publishPdfViewer({} as never))
+      expect(item()).to.equal(control)
+      expect(control.disabled).to.equal(false)
     })
 
     it('is hidden when the AI assistant is disabled', function () {
@@ -83,10 +95,11 @@ describe('AgentComposer PDF context', function () {
       expect(items[1]).to.equal('Select PDF area')
     })
 
-    it('starts and cancels a box selection', function () {
+    it('starts and cancels a box selection', async function () {
       renderComposer()
       openMenu()
-      expect(item()!.getAttribute('title')).to.equal(
+      fireEvent.mouseOver(item()!.parentElement!)
+      expect((await screen.findByRole('tooltip')).textContent).to.equal(
         'Draw a box on the PDF to send that part to the AI'
       )
       fireEvent.click(item()!)

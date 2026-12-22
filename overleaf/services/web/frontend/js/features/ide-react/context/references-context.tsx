@@ -152,6 +152,8 @@ export const ReferencesProvider: FC<React.PropsWithChildren> = ({
   useEventListener(
     'reference:added',
     useCallback(() => {
+      // A .bib file changed, and may be changed back to what was cached
+      setExistingIndexHash({})
       indexAllReferences(true)
     }, [indexAllReferences])
   )
@@ -175,6 +177,7 @@ export const ReferencesProvider: FC<React.PropsWithChildren> = ({
           // We asked for this broadcast, so we must have already done the indexing
           return
         }
+        setExistingIndexHash({})
         indexAllReferences(false)
       }
 

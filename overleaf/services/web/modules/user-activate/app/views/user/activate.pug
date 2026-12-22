@@ -1,72 +1,98 @@
 extends ../../../../../app/views/layout-website-redesign
+include ../../../../../app/views/_mixins/ciam_mixins
 
 block vars
+	- var suppressNavbar = true
+	- var suppressFooter = true
+	- var suppressSkipToContent = true
 	- isWebsiteRedesign = true
 
-include ../../../../../app/views/_mixins/material_symbol
-
 block content
-	main#main-content.content.content-alt
-		.container
-			.col-lg-6.col-xl-4.m-auto
-				.notification-list
-					.notification.notification-type-success(aria-live='off' role='alert')
-						.notification-content-and-cta
-							.notification-icon
-								+material-symbol('check_circle')
-							.notification-content
-								p
-									| #{translate("nearly_activated")}
-
-				h1.h3 #{translate("please_set_a_password")}
-
+	.ciam-enabled.ciam-layout.ciam-password-set
+		+ciamLogo
+		.ciam-container
+			main#main-content.ciam-card
 				form(
 					name='activationForm'
+					data-ciam-form
 					data-ol-async-form
 					action='/user/password/set'
 					method='POST'
 				)
-					+formMessages
+					h1 #{translate("please_set_a_password")}
+					+formMessagesNewStyle
 
-					+customFormMessage('token-expired', 'danger')
-						| #{translate("activation_token_expired")}
+					+ciamCustomFormDangerMessage('password-contains-email')
+						| #{translate('invalid_password_contains_email')}
+						| #{translate('use_a_different_password')}.
 
-					+customFormMessage('invalid-password', 'danger')
-						| #{translate('invalid_password')}
+					+ciamCustomFormDangerMessage('password-too-similar')
+						| #{translate('invalid_password_too_similar')}
+						| #{translate('use_a_different_password')}.
+
+					+ciamCustomFormDangerMessage('token-expired')
+						| #{translate('activation_token_expired')}
+
+					+ciamCustomFormDangerMessage('invalid-password')
+						| #{translate('invalid_password')}.
+
+					+ciamCustomFormDangerMessage('password-must-be-different')
+						| #{translate('password_cant_be_the_same_as_current_one')}
+
+					+ciamCustomFormDangerMessage('password-must-be-strong')
+						| !{translate('password_was_detected_on_a_public_list_of_known_compromised_passwords', {}, [{name: 'a', attrs: {href: 'https://haveibeenpwned.com/passwords', rel: 'noopener noreferrer', target: '_blank'}}])}
+						| #{translate('use_a_different_password')}.
+
+					p.intro-p #{translate("nearly_activated")}
 
 					input(name='_csrf' type='hidden' value=csrfToken)
 					input(name='passwordResetToken' type='hidden' value=token)
 
-					.form-group
-						label(for='emailField') #{translate("email")}
-						input#emailField.form-control(
+					.form-group.form-group-ds.mb-3
+						label.form-label(for='emailField') #{translate("email")}
+						input#emailField.form-control.form-control-ds.form-control-lg(
 							name='email'
-							aria-label='email'
 							type='email'
-							placeholder='email@example.com'
 							autocomplete='username'
 							value=email
 							required
 							disabled
 						)
-					.form-group
-						label(for='passwordField') #{translate("password")}
-						input#passwordField.form-control(
-							name='password'
-							type='password'
-							placeholder='********'
-							autocomplete='new-password'
-							autofocus
-							required
-							minlength=settings.passwordStrengthOptions.length.min
-						)
+					.form-group.form-group-ds
+						label.form-label(for='passwordField') #{translate("password")}
+						.form-group-password
+							.form-group-password-input
+								.form-complex-input-container
+									input#passwordField.form-control.form-control-ds.form-control-lg(
+										name='password'
+										type='password'
+										autocomplete='new-password'
+										autofocus
+										required
+										minlength=settings.passwordStrengthOptions.length.min
+										data-ol-password-visibility-target
+									)
+									button.visibility-toggle(
+										type='button'
+										data-ol-password-visibility-toggle='visibilityOn'
+										aria-controls='passwordField'
+										aria-label=translate('turn_on_password_visibility')
+									)
+										ph-eye.form-input-icon-ds
+									button.visibility-toggle(
+										type='button'
+										data-ol-password-visibility-toggle='visibilityOff'
+										aria-controls='passwordField'
+										aria-label=translate('turn_off_password_visibility')
+										hidden
+									)
+										ph-eye-slash.form-input-icon-ds
+					p.password-policy #{translate('must_be_at_least_n_characters', {n: settings.passwordStrengthOptions.length.min})}
 					.actions
-						button.btn.btn-primary(
+						button.btn.btn-ds.btn-lg.btn-primary.w-100(
 							type='submit'
 							data-ol-disabled-inflight
+							data-ol-spinner-inflight
 							aria-label=translate('activate')
 						)
-							span(data-ol-inflight='idle')
-								| #{translate('activate')}
-							span(hidden data-ol-inflight='pending')
-								| #{translate('activating')}…
+							+ciamButtonContentLoading(`${translate('activating')}…`)= translate('activate')

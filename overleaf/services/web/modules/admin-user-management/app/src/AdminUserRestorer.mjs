@@ -7,7 +7,14 @@ import { DeletedUser } from '../../../../app/src/models/DeletedUser.mjs'
 import { DeletedProject } from '../../../../app/src/models/DeletedProject.mjs'
 import { User } from '../../../../app/src/models/User.mjs'
 import { UserAuditLogEntry } from '../../../../app/src/models/UserAuditLogEntry.mjs'
+import { DeletedProjectReasons } from '../../../../app/src/Features/Project/DeletedProjectReasons.mjs'
 import { NotFoundError, ConflictError } from './AdminUserGuards.mjs'
+
+// Projects that went with the account. Records from before core stored a
+// reason have none, and are included like they are for account deletion.
+const ACCOUNT_DELETION_REASON = {
+  $in: [DeletedProjectReasons.ACCOUNT_DELETION, null],
+}
 
 async function restoreArchivedProject(deletedProject, ownerId) {
   const projectId = deletedProject.deleterData.deletedProjectId
@@ -48,7 +55,7 @@ async function restoreArchivedProject(deletedProject, ownerId) {
     _id: deletedProject._id,
     'deleterData.deletedProjectId': projectId,
     'deleterData.deletedProjectOwnerId': ownerId,
-    'deleterData.deletedReason': 'account-deletion',
+    'deleterData.deletedReason': ACCOUNT_DELETION_REASON,
     'project._id': archivedProject._id,
   }).exec()
 }
@@ -105,20 +112,26 @@ export async function restoreUserAndProjects(userId, callerUserId, ipAddress) {
   await db.deletedProjects.updateMany(
     {
       'deleterData.deletedProjectOwnerId': userObjectId,
-      'deleterData.deletedReason': 'account-deletion',
+      'deleterData.deletedReason': ACCOUNT_DELETION_REASON,
       project: { $type: 'object' },
     },
     { $unset: { 'deleterData.deletedAt': '' } }
   )
 
   // Re-insert user directly using native MongoDB driver to preserve _id and hashes
-  const restoredUser = activeUser || new User(deletedUser.user)
+  // Accounts deleted before the analyticsId back-fill have none, and User requires it
+  const restoredUser =
+    activeUser ||
+    new User({
+      ...deletedUser.user,
+      analyticsId: deletedUser.user.analyticsId ?? String(userObjectId),
+    })
   if (!activeUser) await db.users.insertOne(restoredUser)
 
   // Find all soft-deleted projects for this user
   const deletedProjects = await DeletedProject.find({
     'deleterData.deletedProjectOwnerId': userObjectId,
-    'deleterData.deletedReason': 'account-deletion',
+    'deleterData.deletedReason': ACCOUNT_DELETION_REASON,
     project: { $type: 'object' },
   }).exec()
 
@@ -180,7 +193,11 @@ export async function purgeDeletedUser(userId, callerUserId, ipAddress) {
     )
   }
   // Native expiry cleans backing stores/hooks before tombstones are removed.
-  await UserDeleter.promises.expireDeletedUser(actualDeletedUserId)
+  // It finds the tombstone by deletedUserId, so a legacy record without one
+  // is removed below instead.
+  if (deletedUser.deleterData?.deletedUserId) {
+    await UserDeleter.promises.expireDeletedUser(actualDeletedUserId)
+  }
   await UserAuditLogEntry.deleteMany({ userId: actualDeletedUserId }).exec()
 
   // Remove archived projects associated with this deleted user
@@ -190,6 +207,18 @@ export async function purgeDeletedUser(userId, callerUserId, ipAddress) {
 
   // Remove the deleted user record completely
   await DeletedUser.deleteOne({ _id: deletedUser._id }).exec()
+
+  // The account's own log is gone, so the purge goes on the admin's log
+  await UserAuditLogHandler.promises.addEntry(
+    callerUserId,
+    'admin-purge-deleted-user',
+    callerUserId,
+    ipAddress || '0.0.0.0',
+    {
+      userId: actualDeletedUserId.toString(),
+      email: deletedUser.user?.email,
+    }
+  )
 
   return {
     success: true,

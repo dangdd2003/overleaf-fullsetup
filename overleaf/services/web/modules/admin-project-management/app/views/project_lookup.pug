@@ -1,6 +1,15 @@
 extends ../../../../app/views/layout-marketing
 
+block entrypointVar
+	- entrypoint = 'pages/marketing/action-notices'
+
 block content
+	- const formatDate = date => date ? moment(date).utc().format('Do MMM YYYY, h:mm a') + ' UTC' : ''
+	//- Shown in the page language and the browser's time zone once the page loads
+	mixin localDate(date)
+		if date
+			time(datetime=new Date(date).toISOString() data-ol-local-date)= formatDate(date)
+	- const pageHref = n => '/admin/project?' + new URLSearchParams(Object.assign(search ? { search } : {}, { page: String(n) })).toString()
 	#main-content.content.content-alt
 		.container
 			.row
@@ -8,19 +17,16 @@ block content
 					.card
 						.card-body
 							.page-header
-								h1 Project URL Lookup
+								h1= translate('admin_project_url_lookup')
 
 							if error === 'not_found'
-								.alert.alert-danger(role='alert') Could not find a project matching that ID or URL.
+								.alert.alert-danger(role='alert' data-ol-action-notice) #{translate('admin_project_not_found')}
 
-							p.small.text-muted.
-								Paste a project's URL (for example, one ending in
-								/project/ followed by its id) or just its bare
-								project id to jump straight to its admin page.
+							p.small.text-muted #{translate('admin_project_lookup_help')}
 
 							form(method='GET' action='/admin/project/lookup')
 								.form-group
-									label(for='admin-project-lookup-query') Project URL or ID
+									label(for='admin-project-lookup-query')= translate('admin_project_url_or_id')
 									input#admin-project-lookup-query.form-control(
 										type='text'
 										name='query'
@@ -28,4 +34,60 @@ block content
 										required
 										autofocus
 									)
-								button.btn.btn-primary(type='submit') Go to project
+								button.btn.btn-primary(type='submit')= translate('admin_go_to_project')
+
+			.row
+				.col-sm-12
+					.card
+						.card-body
+							.page-header
+								h2= translate('all_projects')
+
+							form(method='GET' action='/admin/project')
+								.form-group
+									label.visually-hidden(for='admin-project-search')= translate('search_projects')
+									input#admin-project-search.form-control(
+										type='search'
+										name='search'
+										value=search
+										placeholder=translate('search_projects')
+									)
+								button.btn.btn-secondary(type='submit')= translate('search')
+
+							p.small.text-muted= translate('showing_x_out_of_n_projects', { x: projects.length, n: total })
+
+							if projects.length
+								table.table.table-striped
+									thead
+										tr
+											th= translate('project_name')
+											th= translate('owner')
+											th= translate('last_updated')
+											th= translate('status')
+									tbody
+										each project in projects
+											tr
+												td
+													a(href=`/admin/project/${project.id}`)= project.name
+												td= project.ownerEmail || translate('admin_unknown_owner')
+												td
+													+localDate(project.lastUpdated)
+												td
+													if project.trashed
+														span.badge.bg-secondary= translate('trashed')
+													else if project.archived
+														span.badge.bg-secondary= translate('archived')
+													else
+														= translate('active')
+							else
+								p.text-muted= translate('no_projects')
+
+							if pageCount > 1
+								nav(aria-label=translate('pagination_navigation'))
+									ul.pagination
+										li.page-item(class=page <= 1 ? 'disabled' : '')
+											a.page-link(href=page > 1 ? pageHref(page - 1) : undefined rel='prev')= translate('prev')
+										li.page-item.active
+											span.page-link(aria-current='page') #{page} / #{pageCount}
+										li.page-item(class=page >= pageCount ? 'disabled' : '')
+											a.page-link(href=page < pageCount ? pageHref(page + 1) : undefined rel='next')= translate('next')

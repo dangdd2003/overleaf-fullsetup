@@ -31,8 +31,12 @@ vi.mock('../../../app/src/storage/CatalogSync.mjs', () => ({
 }))
 
 vi.mock('../../../app/src/persistence/Indexes.mjs', () => ({
-  ensureAll: vi.fn(async () => {
-    calls.push('ensureAll')
+  ensureUploads: vi.fn(async () => {
+    calls.push('ensureUploads')
+    return { essentialOk: true }
+  }),
+  ensureMirror: vi.fn(async () => {
+    calls.push('ensureMirror')
     return { essentialOk: true, migration: {} }
   }),
 }))
@@ -73,10 +77,11 @@ describe('Lifecycle boot order and shutdown (S-P1)', () => {
     const state = await Lifecycle.start(cfg)
 
     expect(calls).toEqual([
+      'ensureUploads',
       'probe',
       'ensureStoreIdentity',
       'restoreIfNeeded',
-      'ensureAll',
+      'ensureMirror',
       'Runner.start',
       'CatalogSync.start',
     ])
@@ -120,13 +125,24 @@ describe('Lifecycle boot order and shutdown (S-P1)', () => {
 
     expect(state.ready).toBe(false)
     expect(state.error).toBe('snapshot_restore_failed')
+    expect(state.uploadIndexesOk).toBe(true)
+    expect(state.indexesOk).toBe(false)
     expect(state.snapshot).toEqual({
       action: 'error',
       error: 'connection reset',
     })
     expect(calls).not.toContain('Runner.start')
     expect(calls).not.toContain('CatalogSync.start')
-    expect(calls).not.toContain('ensureAll')
+    expect(calls).not.toContain('ensureMirror')
+  })
+
+  it('disables publishing when the upload uniqueness checks fail', async () => {
+    vi.mocked(Lifecycle.Indexes.ensureUploads).mockResolvedValueOnce({ essentialOk: false })
+    const state = await Lifecycle.start(cfg)
+    expect(state.uploadIndexesOk).toBe(false)
+    expect(state.indexesOk).toBe(true)
+    expect(state.ready).toBe(false)
+    expect(calls).not.toContain('Runner.start')
   })
 
   it('skips the store identity and restore when storage is unusable', async () => {

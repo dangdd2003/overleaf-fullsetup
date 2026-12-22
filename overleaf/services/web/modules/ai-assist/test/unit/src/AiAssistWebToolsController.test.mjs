@@ -36,7 +36,7 @@ describe('AiAssistWebToolsController', function () {
       execute: sinon.stub().resolves({ query: 'q', results: [] }),
     }
     factory = sinon.stub().returns(tools)
-    controller = new AiAssistWebToolsController({ webToolsFactory: factory })
+    controller = new AiAssistWebToolsController({ webToolsFactory: factory, providerStore: { getInternalWebSearch: sinon.stub().resolves(null) } })
   })
 
   afterEach(function () {
@@ -48,6 +48,33 @@ describe('AiAssistWebToolsController', function () {
     body,
     session: { user: { _id: 'aaaaaaaaaaaaaaaaaaaaaaaa' } },
     on: () => {},
+  })
+
+  it('reads the current server configuration again before a direct tool call', async function () {
+    controller.providerStore.getInternalWebSearch.resolves({ sourceMode: 'custom', providers: {
+      exa: { enabled: true, apiKeys: ['server-key'] },
+    } })
+    await controller.specs(req({}, {}), res())
+    expect(factory.firstCall.args[0].providers.exa.apiKeys).to.deep.equal(['server-key'])
+    controller.providerStore.getInternalWebSearch.resolves({ sourceMode: 'disabled', providers: {} })
+    const r = res()
+    await controller.execute(req({ name: 'web_fetch' }, { webSearchSettings: { sourceMode: 'server' } }), r)
+    expect(r.statusCode).to.equal(403)
+    expect(tools.execute.called).to.equal(false)
+  })
+
+  it('reports search availability without executing tools', async function () {
+    for (const available of [true, false]) {
+      tools.getToolSpecs = () => [{ name: 'web_fetch' }, ...(available ? [{ name: 'web_search' }] : [])]
+      const r = res()
+      await controller.searchAvailability(req({}, {}), r)
+      expect(r.body).to.deep.equal({ available })
+      expect(tools.execute.called).to.equal(false)
+    }
+    controller.providerStore.getInternalWebSearch.resolves({ sourceMode: 'disabled' })
+    const r = res()
+    await controller.searchAvailability(req({}, {}), r)
+    expect(r.body).to.deep.equal({ available: false })
   })
 
   it('lists the specs the user settings offer', async function () {
@@ -90,6 +117,13 @@ describe('AiAssistWebToolsController', function () {
     ])
     expect(r.body.result).to.deep.equal({ query: 'q', results: [] })
     expect(r.body.text).to.be.a('string').and.not.be.empty
+  })
+
+  it('offers every web tool of the server configuration', async function () {
+    controller = new AiAssistWebToolsController({ providerStore: controller.providerStore })
+    const r = res()
+    await controller.specs(req({}, { webSearchSettings: { sourceMode: 'server' } }), r)
+    expect(r.body.specs.map(spec => spec.name)).to.deep.equal(['web_search', 'web_fetch'])
   })
 
   it('refuses unknown tool names', async function () {
@@ -145,7 +179,7 @@ describe('AiAssistWebToolsController', function () {
     )
   })
 
-  it('reuses stored webSearch secrets only when provider origins match', async function () {
+  it('ignores legacy web credentials and uses only the server configuration', async function () {
     const userSettingsStore = {
       getInternalUserSettings: sinon.stub().resolves({
         webSearch: {
@@ -166,6 +200,7 @@ describe('AiAssistWebToolsController', function () {
     }
     controller = new AiAssistWebToolsController({
       webToolsFactory: factory,
+      providerStore: { getInternalWebSearch: sinon.stub().resolves(null) },
       userSettingsStore,
     })
 
@@ -187,9 +222,8 @@ describe('AiAssistWebToolsController', function () {
       ),
       res()
     )
-    expect(factory.firstCall.args[0].providers.mcp.bearerToken).to.equal(
-      'mcp-secret'
-    )
+    expect(factory.firstCall.args[0]).to.equal(Settings.aiAssist.serverWebSearch)
+    expect(userSettingsStore.getInternalUserSettings.called).to.equal(false)
 
     factory.resetHistory()
     await controller.specs(
@@ -214,9 +248,34 @@ describe('AiAssistWebToolsController', function () {
       ),
       res()
     )
-    expect(factory.firstCall.args[0].providers.mcp.bearerToken).to.be.undefined
-    expect(factory.firstCall.args[0].providers.tavily.apiKeys).to.deep.equal([
-      'tvly-secret',
-    ])
+    expect(factory.firstCall.args[0]).to.equal(Settings.aiAssist.serverWebSearch)
+    Settings.aiAssist.serverWebSearch = { enabled: false }
+    factory.resetHistory()
+    await controller.specs(req({}, { webSearchSettings: { sourceMode: 'custom', type: 'tavily', apiKey: 'key' } }), res())
+    expect(factory.firstCall.args[0].providers).to.deep.equal({})
+  })
+
+  it('passes upstreamProvider when providerStore.getInternal returns a supported provider', async function () {
+    const getInternal = sinon.stub().resolves({
+      type: 'openai',
+      baseUrl: 'https://api.example.com/v1',
+      apiKey: 'k',
+      model: 'gpt-6-luna',
+    })
+    controller = new AiAssistWebToolsController({
+      webToolsFactory: factory,
+      providerStore: {
+        getInternalWebSearch: sinon.stub().resolves(null),
+        getInternal,
+      },
+    })
+
+    await controller.specs(req({}, { webSearchSettings: { sourceMode: 'server' } }), res())
+    expect(factory.lastCall.args[1].upstreamProvider).to.deep.equal({
+      type: 'openai',
+      baseUrl: 'https://api.example.com/v1',
+      apiKey: 'k',
+      model: 'gpt-6-luna',
+    })
   })
 })

@@ -35,6 +35,10 @@ const memberships: Institution[] = [
 ]
 
 describe('<InstitutionMemberships />', function () {
+  beforeEach(function () {
+    window.metaAttributesCache.clear()
+  })
+
   afterEach(function () {
     cleanUpContext()
   })

@@ -60,7 +60,7 @@ $editor-toggler-bg-dark-color: color.adjust(
   --editor-resizer-bg-color: var(--bg-dark-tertiary);
 
   .ide-panel-group-resizing {
-    background-color: var(--white);
+    background-color: var(--bg-primary-themed);
 
     // Hide panel contents while resizing
     .ide-redesign-editor-content,
@@ -116,7 +116,7 @@ $editor-toggler-bg-dark-color: color.adjust(
 .ide-react-editor-sidebar {
   background-color: var(--file-tree-bg);
   height: 100%;
-  color: var(--content-secondary-dark);
+  color: var(--content-secondary-themed);
   position: relative;
 }
 
@@ -152,7 +152,7 @@ $editor-toggler-bg-dark-color: color.adjust(
 }
 
 .ide-panel-group-resizing {
-  background-color: var(--white);
+  background-color: var(--bg-primary-themed);
 
   // Hide panel contents while resizing
   .ide-react-editor-content,
@@ -202,9 +202,10 @@ $editor-toggler-bg-dark-color: color.adjust(
 
     max-height: 400px;
     width: 100%;
-    background-color: var(--bg-info-03);
+    color: var(--content-primary-themed);
+    background-color: var(--bg-primary-themed);
     overflow-y: auto;
-    border: 1px solid var(--border-divider);
+    border: 1px solid var(--border-divider-themed);
     border-radius: var(--border-radius-base);
     padding: var(--spacing-04) var(--spacing-05);
     text-align: left;
@@ -223,7 +224,7 @@ $editor-toggler-bg-dark-color: color.adjust(
 
     .diff-separator {
       text-align: center;
-      color: var(--content-secondary);
+      color: var(--content-secondary-themed);
       padding: var(--spacing-01) 0;
       user-select: none;
     }

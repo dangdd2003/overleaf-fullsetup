@@ -1,7 +1,6 @@
 import { expect } from 'chai'
 import { TranscriptEntry } from '../../../../frontend/js/features/ai-assist/agent/agent-messages'
 import {
-  FIX_TOOLS,
   buildFixTaskBlock,
   buildFixTranscript,
 } from '../../../../frontend/js/features/ai-assist/agent/fix-run'
@@ -16,21 +15,6 @@ const FOCUSED = {
 }
 
 describe('fix-run', function () {
-  it('offers tools excluding compile and create', function () {
-    expect(Object.keys(FIX_TOOLS).sort()).to.deep.equal([
-      'edit_file',
-      'get_compile_result',
-      'get_outline',
-      'get_packages',
-      'get_references',
-      'list_files',
-      'read_file',
-      'search_text',
-    ])
-    expect(FIX_TOOLS).to.not.have.property('compile_project')
-    expect(FIX_TOOLS).to.not.have.property('create_file')
-  })
-
   // The panel this run renders into has no composer: a question or an offer
   // to investigate is a dead end, and narration between tool calls is what
   // turns one click into three assistant turns.

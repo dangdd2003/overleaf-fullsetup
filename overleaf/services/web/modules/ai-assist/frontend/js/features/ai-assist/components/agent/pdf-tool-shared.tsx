@@ -1,4 +1,6 @@
 import { FC, ReactNode, useState } from 'react'
+import i18next from 'i18next'
+import { useTranslation } from 'react-i18next'
 
 export type TranslateFn = (key: string, opts?: any) => string
 
@@ -72,6 +74,7 @@ export function CompileLogEntry({
   level: 'error' | 'warning'
   openFile: (path: string, line?: number) => void
 }) {
+  const { t } = useTranslation()
   const [expanded, setExpanded] = useState(false)
   const hasExcerpt = Boolean(entry.excerpt)
 
@@ -93,8 +96,8 @@ export function CompileLogEntry({
           {entry.file
             ? `${entry.file}:${entry.line ?? '?'}`
             : level === 'error'
-              ? 'Error'
-              : 'Warning'}
+              ? t('error', 'Error')
+              : t('warning', 'Warning')}
         </span>
         {hasExcerpt ? (
           <button
@@ -164,7 +167,12 @@ export function getPdfImages(result: any): Array<{ src: string; alt: string }> {
           : '')
     }
     if (typeof src === 'string' && INLINE_RASTER_IMAGE.test(src)) {
-      items.push({ src, alt: `PDF preview ${i + 1}` })
+      items.push({
+        src,
+        alt: i18next.t('ai_assist_pdf_preview', 'PDF preview __index__', {
+          index: i + 1,
+        }),
+      })
     }
   }
   return items

@@ -1,3 +1,4 @@
+import { ACTION_NOTICE_MS, useAutoDismiss } from '@/shared/hooks/use-auto-dismiss'
 import { ChangeEvent, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import Notification from '@/shared/components/notification'
@@ -41,6 +42,7 @@ const LAST_RUN_KEYS: Record<Exclude<SyncRun['state'], 'running'>, string> = {
 }
 
 type CrawlerCardProps = {
+  ready: boolean
   overview: SyncOverview
   run: SyncRun | null
   onChanged(): void
@@ -49,6 +51,7 @@ type CrawlerCardProps = {
 
 // Starts and stops sync runs, and shows the phases of the running one
 export default function CrawlerCard({
+  ready,
   overview,
   run,
   onChanged,
@@ -57,6 +60,7 @@ export default function CrawlerCard({
   const { t } = useTranslation()
   const id = useId()
   const action = useAsyncAction()
+  useAutoDismiss(Boolean(action.error), action.clearError, ACTION_NOTICE_MS, action.error)
   const [rescan, setRescan] = useState(false)
   const running = run?.state === 'running'
 
@@ -196,7 +200,7 @@ export default function CrawlerCard({
             id={`${id}-rescan`}
             label={t('template_gallery_admin_sync_rescan_option')}
             checked={rescan}
-            disabled={action.busy}
+            disabled={action.busy || !ready}
             onChange={(event: ChangeEvent<HTMLInputElement>) =>
               setRescan(event.target.checked)
             }
@@ -205,7 +209,7 @@ export default function CrawlerCard({
             variant="primary"
             size="sm"
             className="mt-3"
-            disabled={action.busy}
+            disabled={action.busy || !ready}
             onClick={startSync}
           >
             {t('template_gallery_admin_sync_now')}

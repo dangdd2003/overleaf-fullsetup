@@ -118,6 +118,7 @@ export default function MonitorTab({
         <OLRow className="g-4">
           <OLCol xs={12} lg={6}>
             <CrawlerCard
+              ready={status.ready}
               overview={status.sync}
               run={summary?.run ?? null}
               onChanged={reloadAll}

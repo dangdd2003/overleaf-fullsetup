@@ -103,6 +103,7 @@ const createLinkedFileSchema = z.object({
       provider: z.literal('mendeley'),
       data: z.strictObject({
         group_id: zz.routeSegment().optional(),
+        collection_id: zz.routeSegment().optional(),
       }),
     }),
     z.strictObject({
@@ -112,6 +113,7 @@ const createLinkedFileSchema = z.object({
       data: z.strictObject({
         format: z.enum(['bibtex', 'biblatex']).optional(),
         group_id: zz.routeSegment().optional(),
+        collection_id: zz.routeSegment().optional(),
       }),
     }),
     z.strictObject({
@@ -173,6 +175,8 @@ const LINKED_FILE_DATA_ALLOW_LIST = [
   'source_output_file_path',
   'format',
   'group_id',
+  'collection_id',
+  'library_version',
   'clsiServerId',
 ]
 
@@ -403,11 +407,12 @@ export default LinkedFilesController = {
       if (error.cause instanceof FileTooLargeError) {
         plainTextResponse(res, 'File too large')
       } else {
+        const status = error.info?.status || error.cause?.info?.status
         plainTextResponse(
           res,
-          `Your URL could not be reached (${
-            error.info?.status || error.cause?.info?.status
-          } status code). Please check it and try again.`
+          `Your URL could not be reached${
+            status ? ` (${status} status code)` : ''
+          }. Please check it and try again.`
         )
       }
     } else if (error instanceof InvalidUrlError) {
@@ -427,7 +432,7 @@ export default LinkedFilesController = {
       plainTextResponse(res, 'This feature is not enabled on your account')
     } else if (error instanceof RemoteServiceError) {
       if (error.info?.statusCode === 403) {
-        res.status(400).json({ relink: true })
+        res.status(400).json({ relink: true, message: 'relink' })
       } else if (error.info?.statusCode === 429) {
         res.status(429).json({ message: 'rate_limited' })
       } else {

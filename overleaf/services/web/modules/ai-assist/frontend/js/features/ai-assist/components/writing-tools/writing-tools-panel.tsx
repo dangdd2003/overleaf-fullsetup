@@ -8,11 +8,13 @@ import {
   useRef,
   useState,
 } from 'react'
+import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { Warning } from '@phosphor-icons/react'
 import classNames from 'classnames'
 import OLButton from '@/shared/components/ol/ol-button'
 import OLIconButton from '@/shared/components/ol/ol-icon-button'
+import AiConsentNotice from '../ai-consent-notice'
 import {
   useCodeMirrorStateContext,
   useCodeMirrorViewContext,
@@ -43,6 +45,12 @@ import { documentClassOf } from '../../texgpt/latex-text'
 import { scanPackages } from '../../agent/context/project-index'
 import { cursorContext } from '../../inline-context/cursor-context'
 import { writingToolsSettings } from '../../writing-tools/model-settings'
+import {
+  failedEditorRole,
+  canOfferTryWithFast,
+  resolvePreferredEditorModel,
+} from '../../providers/model-fallback'
+import type { ModelRole } from '../../providers/types'
 import { useStickToBottom } from '../../hooks/use-stick-to-bottom'
 import {
   readWritingToolsPreferences,
@@ -52,17 +60,20 @@ import {
 import {
   hasConsented,
   readReasoningEffort,
-  readSettings,
   recordConsent,
 } from '../../provider-store'
 import { ACTION_ICONS, useActionLabel } from './action-labels'
 import { DiffText } from './diff-text'
 import { RephraseSettingsPanel } from './rephrase-settings'
 import { PopupStatusLine, StreamingText } from '../generator/streaming-text'
-import { retryingState } from '../retry-status'
+import {
+  RequestFailureActions,
+  retryingState,
+  UsingFastBadge,
+} from '../retry-status'
 import type { RetryingState } from '../../agent/agent-state'
 import { aiEdit } from '../../ai-edit-glow/extension'
-import { FLOATING_MARGIN } from '../../floating/editor-card'
+import { placementSide, useFloatingBox } from '../../floating/use-floating-box'
 import { RevealBox } from '../reveal-box'
 import {
   getWritingToolHistory,
@@ -72,13 +83,14 @@ import {
 
 type Version = { text: string; warnings: WritingWarning[]; unit: EditUnit }
 
-/** The message and hint of a thrown error, when they are strings. */
-function failureOf(error: unknown): { message?: string; hint?: string } {
+/** The message, hint and code of a thrown error, when they are strings. */
+function failureOf(error: unknown): { message?: string; hint?: string; code?: string } {
   if (typeof error !== 'object' || error === null) return {}
-  const { message, hint } = error as { message?: unknown; hint?: unknown }
+  const { message, hint, code } = error as { message?: unknown; hint?: unknown; code?: unknown }
   return {
     message: typeof message === 'string' ? message : undefined,
     hint: typeof hint === 'string' ? hint : undefined,
+    code: typeof code === 'string' ? code : undefined,
   }
 }
 
@@ -95,10 +107,12 @@ type Phase =
   | { name: 'ready' }
   | { name: 'unchanged' }
   | { name: 'cannot'; reason: string }
-  | { name: 'error'; message: string; hint?: string }
-
-// The settings card's offset from the card (--spacing-02)
-const SETTINGS_GAP = 8
+  | {
+      name: 'error'
+      message: string
+      isAdvanced?: boolean
+      canTryWithFast?: boolean
+    }
 
 /** Shown inside the TeXGPT popup instead of at the selection. */
 export type EmbeddedWritingTools = {
@@ -262,36 +276,17 @@ export function WritingToolsPanel({
   const stale = state.sliceDoc(session.from, session.to) !== session.original
   const streaming = phase.name === 'streaming'
   const [providerRetry, setProviderRetry] = useState<RetryingState | null>(null)
-  // The settings card opens to the right of the card, or to its left when the
-  // window has no room on the right for it
-  const [flipSide, setFlipSide] = useState(false)
+  const [usedFallbackFast, setUsedFallbackFast] = useState(false)
+  const { refs, floatingStyles, placement, isPositioned } = useFloatingBox({
+    open: settingsOpen,
+    placement: 'right-start',
+    fallbackPlacements: ['left-start', 'bottom-start', 'top-start'],
+    gap: 8,
+  })
 
   useLayoutEffect(() => {
-    const card = cardRef.current
-    const panel = card?.querySelector<HTMLElement>('.ai-writing-tools-settings-card')
-    if (!card || !panel) return
-    const measure = () => {
-      const room = window.innerWidth - card.getBoundingClientRect().right
-      setFlipSide(room < SETTINGS_GAP + panel.offsetWidth + FLOATING_MARGIN)
-    }
-    measure()
-    // The card moves when the editor pane or the window is resized. Measure on
-    // the next frame, once CodeMirror has placed the card again
-    let frame = 0
-    const measureSoon = () => {
-      cancelAnimationFrame(frame)
-      frame = requestAnimationFrame(measure)
-    }
-    const observer =
-      typeof ResizeObserver === 'function' ? new ResizeObserver(measureSoon) : null
-    observer?.observe(view.scrollDOM)
-    window.addEventListener('resize', measureSoon)
-    return () => {
-      cancelAnimationFrame(frame)
-      observer?.disconnect()
-      window.removeEventListener('resize', measureSoon)
-    }
-  }, [settingsOpen, settingsClosing, view])
+    refs.setReference(cardRef.current)
+  }, [refs])
 
   const close = useCallback(() => {
     abortRef.current?.abort()
@@ -303,9 +298,14 @@ export function WritingToolsPanel({
     async ({
       retry = false,
       rephrase,
-    }: { retry?: boolean; rephrase?: RephraseSettings } = {}) => {
-      const base = readSettings()
-      if (!base?.type || !base.model) {
+      modelOverride,
+    }: {
+      retry?: boolean
+      rephrase?: RephraseSettings
+      modelOverride?: ModelRole
+    } = {}) => {
+      const resolved = resolvePreferredEditorModel({ modelOverride })
+      if (!resolved) {
         setPhase({ name: 'noProvider' })
         return
       }
@@ -317,6 +317,10 @@ export function WritingToolsPanel({
       abortRef.current?.abort()
       const controller = new AbortController()
       abortRef.current = controller
+
+      const base = resolved.settings
+      let activeModelRole: ModelRole = resolved.modelRole
+      setUsedFallbackFast(resolved.usedFallbackFast)
 
       const doc = view.state.doc.toString()
       const { before, after } = contextAround(doc, session.from, session.to)
@@ -352,6 +356,14 @@ export function WritingToolsPanel({
           doc,
           settings: writingToolsSettings(base, readReasoningEffort(base.type)),
           signal: controller.signal,
+          modelOverride,
+          onMeta: meta => {
+            if (controller.signal.aborted) return
+            activeModelRole = meta.modelSlot
+            if (meta.fallbackFrom === 'advanced') {
+              setUsedFallbackFast(true)
+            }
+          },
           onRetry: next => setProviderRetry(retryingState(next)),
           onProgress: progress => {
             if (controller.signal.aborted) return
@@ -444,10 +456,21 @@ export function WritingToolsPanel({
       } catch (error) {
         if (controller.signal.aborted) return
         const failure = failureOf(error)
+        const errorRole =
+          (error as { modelRole?: ModelRole } | null)?.modelRole ??
+          activeModelRole
+        const isAdvanced = errorRole === 'advanced'
         setPhase({
           name: 'error',
-          message: failure.message || 'The request failed.',
-          hint: failure.hint,
+          message: t(
+            'ai_assist_request_failed',
+            'Couldn’t finish this request.'
+          ),
+          isAdvanced,
+          canTryWithFast: canOfferTryWithFast({
+            modelRole: errorRole,
+            errorCode: failure.code,
+          }),
         })
       }
     },
@@ -462,17 +485,18 @@ export function WritingToolsPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // Any mousedown outside the card closes it, as clicking back into the text.
+  // A mousedown outside both cards closes the writing session.
   // In TeXGPT the popup decides.
   useEffect(() => {
     if (embedded) return
     const onMouseDown = (event: MouseEvent) => {
-      if (cardRef.current?.contains(event.target as Node)) return
+      const node = event.target as Node
+      if (cardRef.current?.contains(node) || refs.floating.current?.contains(node)) return
       close()
     }
     document.addEventListener('mousedown', onMouseDown)
     return () => document.removeEventListener('mousedown', onMouseDown)
-  }, [close, embedded])
+  }, [close, embedded, refs])
 
   const replace = useCallback(
     (text: string) => {
@@ -514,26 +538,52 @@ export function WritingToolsPanel({
     view.focus()
   }, [view, session, embedded])
 
-  const retry = useCallback(() => {
-    if (stale) {
-      // The text under the card changed: start over on what is there now
-      if (embedded) {
-        embedded.onRestart()
+  const stop = useCallback(() => {
+    abortRef.current?.abort()
+    setProviderRetry(null)
+    if (history.versions.length > 0 || synonyms.length > 0) {
+      setPhase({ name: 'ready' })
+    } else {
+      close()
+    }
+  }, [close, history.versions.length, synonyms.length])
+
+  const retryWithModel = useCallback(
+    (modelOverride?: ModelRole) => {
+      if (stale) {
+        // The text under the card changed: start over on what is there now
+        if (embedded) {
+          embedded.onRestart()
+          return
+        }
+        view.dispatch({
+          effects: openWritingSession.of({
+            from: session.from,
+            to: session.to,
+            backward: session.backward,
+            action: session.action,
+            targetLanguage: session.targetLanguage,
+          }),
+        })
         return
       }
-      view.dispatch({
-        effects: openWritingSession.of({
-          from: session.from,
-          to: session.to,
-          backward: session.backward,
-          action: session.action,
-          targetLanguage: session.targetLanguage,
-        }),
+      run({
+        retry: history.versions.length > 0 || synonyms.length > 0,
+        modelOverride,
       })
-      return
-    }
-    run({ retry: history.versions.length > 0 || synonyms.length > 0 })
-  }, [stale, view, session, run, history.versions.length, synonyms.length, embedded])
+    },
+    [
+      stale,
+      view,
+      session,
+      run,
+      history.versions.length,
+      synonyms.length,
+      embedded,
+    ]
+  )
+
+  const retry = useCallback(() => retryWithModel(failedEditorRole(phase)), [retryWithModel, phase])
 
   const copy = useCallback(() => {
     if (!current) return
@@ -587,13 +637,13 @@ export function WritingToolsPanel({
   const blocked =
     phase.name === 'consent' ||
     phase.name === 'noProvider' ||
-    phase.name === 'tooLong'
+    phase.name === 'tooLong' ||
+    phase.name === 'error'
 
   return (
     <div
       ref={cardRef}
       className={classNames('ai-writing-tools-popup-wrapper', {
-        'ai-writing-tools-popup-wrapper-reverse': flipSide,
         'is-embedded': Boolean(embedded),
       })}
       tabIndex={-1}
@@ -606,6 +656,10 @@ export function WritingToolsPanel({
           <span className="ai-writing-tools-card-title">
             <ActionIcon aria-hidden="true" size={16} weight="bold" />
             {title}
+            {usedFallbackFast &&
+              (phase.name === 'streaming' || phase.name === 'ready') && (
+                <UsingFastBadge />
+              )}
           </span>
           <span className="ai-writing-tools-card-tools">
             {history.versions.length > 1 && (
@@ -692,6 +746,7 @@ export function WritingToolsPanel({
                 size="sm"
                 icon="tune"
                 active={settingsOpen && !settingsClosing}
+                aria-expanded={settingsOpen && !settingsClosing}
                 accessibilityLabel={t('ai_assist_writing_tools_settings', 'Settings')}
                 onClick={toggleSettings}
               />
@@ -716,24 +771,13 @@ export function WritingToolsPanel({
           aria-live="polite"
         >
           {phase.name === 'consent' && (
-            <div className="ai-writing-tools-notice">
-              <p>
-                {t(
-                  'ai_assist_consent_prompt',
-                  'Using the assistant will send project contents and queries to your configured AI provider.'
-                )}
-              </p>
-              <OLButton
-                variant="primary"
-                size="sm"
-                onClick={() => {
-                  recordConsent()
-                  run()
-                }}
-              >
-                {t('allow_and_continue', 'Allow and continue')}
-              </OLButton>
-            </div>
+            <AiConsentNotice
+              variant="warning"
+              onConsent={() => {
+                recordConsent()
+                run()
+              }}
+            />
           )}
 
           {phase.name === 'noProvider' && (
@@ -741,12 +785,9 @@ export function WritingToolsPanel({
               <p>
                 {t(
                   'ai_assist_writing_tools_no_provider',
-                  'Writing tools use your AI provider. Set one up in your account settings.'
+                  'AI is currently unavailable. Please contact your administrator.'
                 )}
               </p>
-              <a href="/user/settings" target="_blank" rel="noopener noreferrer">
-                {t('ai_assist_writing_tools_set_up_provider', 'Set up an AI provider')}
-              </a>
             </div>
           )}
 
@@ -764,6 +805,7 @@ export function WritingToolsPanel({
               {phase.text ? <StreamingText text={phase.text} isLive /> : null}
               <PopupStatusLine
                 retry={providerRetry}
+                onCancel={stop}
                 text={
                   phase.repairing
                     ? t(
@@ -798,9 +840,10 @@ export function WritingToolsPanel({
                   {option}
                 </OLButton>
               ))}
-              {phase.name === 'streaming' && phase.options.length === 0 && (
+              {phase.name === 'streaming' && (
                 <PopupStatusLine
                   retry={providerRetry}
+                  onCancel={stop}
                   text={t('ai_assist_writing_tools_finding', 'Finding alternatives…')}
                 />
               )}
@@ -862,7 +905,7 @@ export function WritingToolsPanel({
               {session.action === 'translate' && session.targetLanguage
                 ? t(
                     'ai_assist_writing_tools_already_in_language',
-                    'The text is already in {{language}}.',
+                    'The text is already in __language__.',
                     { language: session.targetLanguage }
                   )
                 : t(
@@ -885,7 +928,13 @@ export function WritingToolsPanel({
           {phase.name === 'error' && (
             <div className="ai-writing-tools-notice ai-writing-tools-error" role="alert">
               <p>{phase.message}</p>
-              {phase.hint && <p>{phase.hint}</p>}
+              <RequestFailureActions
+                isAdvanced={Boolean(phase.isAdvanced)}
+                canTryWithFast={Boolean(phase.canTryWithFast)}
+                onTryWithFast={() => retryWithModel('fast')}
+                onRetryAdvanced={() => retryWithModel('advanced')}
+                onRetry={retry}
+              />
             </div>
           )}
 
@@ -948,23 +997,31 @@ export function WritingToolsPanel({
         )}
       </div>
 
-      {(settingsOpen || settingsClosing) && session.action === 'rephrase' && (
+      {settingsOpen && session.action === 'rephrase' && createPortal(
         <div
-          className={classNames('ai-writing-tools-settings-card', {
-            'ai-writing-tools-settings-card-closing': settingsClosing,
-          })}
-          onAnimationEnd={onSettingsAnimationEnd}
+          ref={refs.setFloating}
+          className="ai-writing-tools-settings-layer"
+          data-placement={placementSide(placement)}
+          style={{ ...floatingStyles, visibility: isPositioned ? undefined : 'hidden' }}
         >
-          <RephraseSettingsPanel
-            settings={preferences.rephrase}
-            prompt={prompt}
-            onChange={rephrase => {
-              savePreferences({ ...preferences, rephrase })
-            }}
-            onPromptChange={setPrompt}
-            onSubmitPrompt={retry}
-          />
-        </div>
+          <div
+            className={classNames('ai-writing-tools-settings-card', {
+              'ai-writing-tools-settings-card-closing': settingsClosing,
+            })}
+            onAnimationEnd={onSettingsAnimationEnd}
+          >
+            <RephraseSettingsPanel
+              settings={preferences.rephrase}
+              prompt={prompt}
+              onChange={rephrase => {
+                savePreferences({ ...preferences, rephrase })
+              }}
+              onPromptChange={setPrompt}
+              onSubmitPrompt={retry}
+            />
+          </div>
+        </div>,
+        document.body
       )}
     </div>
   )

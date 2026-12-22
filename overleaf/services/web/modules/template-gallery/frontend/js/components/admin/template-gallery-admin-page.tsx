@@ -1,3 +1,4 @@
+import { ACTION_NOTICE_MS, useAutoDismiss } from '@/shared/hooks/use-auto-dismiss'
 import { useCallback, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -8,6 +9,7 @@ import { NestedSectionContext } from '../shared/section-card'
 import ItemsTab from './items-tab'
 import MonitorTab from './monitor-tab'
 import SettingsTab from './settings-tab'
+import SubmissionsTab from './submissions-tab'
 import {
   ADMIN_TABS,
   adminTabUrl,
@@ -18,6 +20,7 @@ import {
 const TAB_LABEL_KEYS: Record<AdminTab, string> = {
   sync: 'template_gallery_admin_tab_sync',
   templates: 'template_gallery_admin_tab_templates',
+  submissions: 'template_gallery_admin_tab_submissions',
   settings: 'template_gallery_admin_tab_settings',
 }
 
@@ -35,6 +38,7 @@ export default function TemplateGalleryAdminPage() {
     parseAdminTab(window.location.search)
   )
   const [flash, setFlash] = useState<Flash | null>(null)
+  useAutoDismiss(Boolean(flash), () => setFlash(null), ACTION_NOTICE_MS, flash)
   // Filter the Templates tab opens with, e.g. after clicking a count
   const [templatesFilter, setTemplatesFilter] = useState<SyncFilter>('all')
 
@@ -95,6 +99,8 @@ export default function TemplateGalleryAdminPage() {
             onFlash={setFlash}
           />
         )
+      case 'submissions':
+        return <SubmissionsTab onFlash={setFlash} />
       case 'settings':
         return <SettingsTab onFlash={setFlash} />
     }
@@ -147,9 +153,12 @@ export default function TemplateGalleryAdminPage() {
                 aria-labelledby={tabId(tab)}
                 tabIndex={0}
               >
-                <p className="text-muted mb-4">
-                  {t('template_gallery_admin_subtitle')}
-                </p>
+                {/* The subtitle describes the mirror, not published templates */}
+                {tab !== 'submissions' && (
+                  <p className="text-muted mb-4">
+                    {t('template_gallery_admin_subtitle')}
+                  </p>
+                )}
                 <NestedSectionContext.Provider value>
                   {renderPanel()}
                 </NestedSectionContext.Provider>

@@ -32,7 +32,12 @@
   background-color: var(--integrations-panel-card-button-background);
   width: 100%;
 
-  &:hover {
+  &:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  &:hover:not(:disabled) {
     background-color: var(
       --integrations-panel-card-button-hover-background
     ) !important;

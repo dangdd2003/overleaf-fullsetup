@@ -188,6 +188,8 @@ async function _processJobProjects(job) {
       await _syncOneProject(job, entry)
       update = { $set: { [`projects.${i}.status`]: 'synced' } }
     } catch (err) {
+      // Keep the entry active and let the lease expire, so it can resume when access is back.
+      if (err?.code === 'disabled_by_admin') return
       logger.warn(
         { err, jobId: job._id, projectId: entry.projectId },
         'GoogleDriveBulkSyncWorker: project sync failed'

@@ -4,6 +4,11 @@ import AccessTokenEncryptor from '../../../../../../../libraries/access-token-en
 const TEST_SECRET = 'a-32-char-test-secret-for-cipher'
 
 const inMemory = new Map()
+let override
+const settings = { enableGithubSync: true }
+vi.doMock('../../../../admin-user-management/app/src/AdminUserFeatures.mjs', () => ({
+  getAdminOverride: async () => ({ githubSync: override }),
+}))
 
 const mockModel = {
   GithubSyncUserCredentials: {
@@ -32,6 +37,8 @@ describe('GitHubCredentialsManager', function () {
 
   beforeEach(async function () {
     inMemory.clear()
+    override = undefined
+    settings.enableGithubSync = true
     vi.resetModules()
     vi.doMock('@overleaf/access-token-encryptor', () => ({
       default: AccessTokenEncryptor,
@@ -48,6 +55,7 @@ describe('GitHubCredentialsManager', function () {
     }))
     vi.doMock('@overleaf/settings', () => ({
       default: {
+        ...settings,
         githubSyncEncryptorOptions: {
           cipherLabel: '2026.1-v3',
           cipherPasswords: { '2026.1-v3': TEST_SECRET },
@@ -96,12 +104,42 @@ describe('GitHubCredentialsManager', function () {
     )
   })
 
+  it('blocks linking and token use when an admin turned it off, without deleting credentials', async function () {
+    await manager.promises.storeCredentials('user-1', {
+      githubUserId: 42, githubUsername: 'octocat', accessToken: 'secret', scope: [],
+    })
+    override = false
+    await expect(manager.promises.getAccessToken('user-1')).to.be.rejectedWith('GitHub sync is disabled by an administrator')
+    await expect(manager.promises.storeCredentials('user-1', { accessToken: 'replacement' })).to.be.rejectedWith('GitHub sync is disabled by an administrator')
+    expect(await manager.promises.getCredentials('user-1')).to.exist
+    await manager.promises.deleteCredentials('user-1')
+    expect(await manager.promises.getCredentials('user-1')).to.equal(null)
+  })
+
+  it('enforces overrides and allows access by default', async function () {
+    expect(await manager.promises.hasAccess('user-1')).to.equal(true)
+    override = true
+    expect(await manager.promises.hasAccess('user-1')).to.equal(true)
+    override = false
+    await expect(manager.promises.requireAccess('user-1')).to.be.rejected
+    override = undefined
+    expect(await manager.promises.hasAccess('user-1')).to.equal(true)
+  })
+
+  it('never grants access while the integration is globally disabled', async function () {
+    override = true
+    const settingsModule = await import('@overleaf/settings')
+    settingsModule.default.enableGithubSync = false
+    expect(await manager.promises.hasAccess('user-1')).to.equal(false)
+  })
+
   it('getAccessToken throws when no credentials exist', async function () {
     try {
       await manager.promises.getAccessToken('missing')
       expect.fail('should have thrown')
     } catch (err) {
-      expect(err.message).to.contain('not linked')
+      expect(err.code).to.equal('reconnect_required')
+      expect(err.message).to.contain('linked again')
     }
   })
 

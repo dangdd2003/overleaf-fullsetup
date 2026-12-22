@@ -1,3 +1,6 @@
+vi.mock('../../../../../app/src/Features/Project/ProjectGetter.mjs', () => ({ default: { promises: { findAllUsersProjects: async () => ({}) } } }))
+vi.mock('../../../../../app/src/Features/Editor/EditorRealTimeController.mjs', () => ({ default: { emitToRoom: () => {} } }))
+vi.mock('../../../../../app/src/Features/Tags/TagsHandler.mjs', () => ({ default: { promises: { createTag: async () => ({ _id: 'tag-1' }), addProjectToTag: async () => {} } } }))
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import SessionManager from '../../../../../app/src/Features/Authentication/SessionManager.mjs'
 import UserSessionsManager from '../../../../../app/src/Features/User/UserSessionsManager.mjs'
@@ -196,6 +199,9 @@ vi.mock('../../../app/src/AdminUserQuery.mjs', () => ({
 }))
 
 vi.mock('../../../app/src/AdminUserGuards.mjs', () => ({
+  withAdminChangeLock: (_userId, task) => task(),
+  ensureOtherAdminAvailable: vi.fn(),
+  restoreActiveAdmin: vi.fn(),
   ensureCanDeleteUser: vi.fn(),
   ensureCanModifyAdmin: vi.fn(),
 }))

@@ -256,7 +256,11 @@ describe('ApiDocsPageRoot', function () {
       name: /^GET \/api\/v0\/mcp\/projects\/\{projectId\}\/doc: Read a document$/,
     })
     expect(endpointLink.getAttribute('href')).to.equal('#mcpReadDoc')
-    expect(endpointLink.getAttribute('title')).to.equal('Read a document')
+    expect(endpointLink.hasAttribute('title')).to.equal(false)
+    fireEvent.focus(endpointLink)
+    expect((await screen.findByRole('tooltip')).textContent).to.equal(
+      'Read a document'
+    )
   })
 
   it('renders each tag as a level-2 heading with its description', async function () {
@@ -487,6 +491,11 @@ describe('ApiDocsPageRoot', function () {
         onNavigate={onNavigate}
       />
     )
+    const endpointLink = screen.getByRole('link', {
+      name: 'GET /test: Get test',
+    })
+    expect(endpointLink.hasAttribute('title')).to.equal(false)
+
     const list = document.querySelector('.api-docs-nav-list.api-docs-nav')!
     fireEvent.click(list)
     expect(onNavigate).to.not.have.been.called

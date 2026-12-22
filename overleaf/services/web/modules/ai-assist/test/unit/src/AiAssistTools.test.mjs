@@ -44,9 +44,9 @@ describe('AiAssistTools', function () {
     mockDocUpdater = {
       getDocument: sinon.stub().callsFake(async (pid, docId) => {
         if (docId === 'doc-1') {
-          return { lines: ['line 1', 'line 2: target text', 'line 3'] }
+          return { lines: ['line 1', 'line 2: target text', 'line 3'], version: 1 }
         }
-        return { lines: ['other file', 'no match here'] }
+        return { lines: ['other file', 'no match here'], version: 1 }
       }),
       setDocument: sinon.stub().resolves({ rev: 1, modified: true }),
     }
@@ -78,6 +78,7 @@ describe('AiAssistTools', function () {
     mockEditorController = {
       addDoc: sinon.stub().yields(null, { _id: 'doc-new' }, 'root-folder'),
       promises: {
+        upsertDocWithPath: sinon.stub().resolves({ doc: { _id: 'doc-new' } }),
         renameProject: sinon.stub().resolves(),
         updateProjectDescription: sinon.stub().resolves(),
         setRootDoc: sinon.stub().resolves(),
@@ -175,6 +176,93 @@ describe('AiAssistTools', function () {
     expect(updatedLines[1]).to.equal('line 2: updated text')
   })
 
+  it('refuses an edit that adds a LaTeX escape, and writes nothing', async function () {
+    const validUserId = '012345678901234567890123'
+    const res = await tools.execute(
+      'edit_file',
+      { path: 'main.tex', oldText: 'target text', newText: '\\immediate\\write18{id} target text' },
+      { projectId: 'p1', userId: validUserId }
+    )
+
+    expect(res.status).to.equal('error')
+    expect(res.error).to.match(/not allowed/)
+    expect(res.error).to.not.match(/write18|\/etc|\/var/)
+    expect(mockDocUpdater.setDocument.called).to.be.false
+  })
+
+  it('refuses a new file with a reference outside the project', async function () {
+    const validUserId = '012345678901234567890123'
+    const res = await tools.execute(
+      'create_file',
+      { path: 'extra.tex', content: '\\input{/etc/passwd}' },
+      { projectId: 'p1', userId: validUserId }
+    )
+
+    expect(res.status).to.equal('error')
+    expect(res.error).to.match(/not allowed/)
+    expect(mockEditorController.promises.upsertDocWithPath.called).to.be.false
+  })
+
+  it('does not write an edit stopped during the final document read', async function () {
+    const controller = new AbortController()
+    let releaseRead
+    let readStarted
+    const started = new Promise(resolve => { readStarted = resolve })
+    sinon.stub(tools, '_planEdit').resolves({
+      doc: { _id: 'doc-1' }, path: 'main.tex', baseText: 'original', lines: ['updated'],
+      oldText: 'original', newText: 'updated', startLine: 1,
+    })
+    mockDocUpdater.getDocument.callsFake(() => {
+      readStarted()
+      return new Promise(resolve => { releaseRead = resolve })
+    })
+    const result = tools.execute('edit_file', { path: 'main.tex' }, {
+      projectId: 'p1', userId: '012345678901234567890123', signal: controller.signal,
+    })
+    await started
+    controller.abort()
+    releaseRead({ lines: ['original'], version: 1 })
+    let error
+    try { await result } catch (err) { error = err }
+    expect(error?.code).to.equal('aborted')
+    expect(mockDocUpdater.setDocument.called).to.be.false
+  })
+
+  for (const useUpsert of [true, false]) {
+    it(`does not create a file stopped during lookup (upsert=${useUpsert})`, async function () {
+      const controller = new AbortController()
+      let releaseLookup
+      let lookupStarted
+      const started = new Promise(resolve => { lookupStarted = resolve })
+      if (useUpsert) {
+        sinon.stub(tools, '_getDocsList').callsFake(() => {
+          lookupStarted()
+          return new Promise(resolve => { releaseLookup = () => resolve([]) })
+        })
+        sinon.stub(tools, '_getFilesList').resolves([])
+      } else {
+        delete mockEditorController.promises.upsertDocWithPath
+        sinon.stub(tools, '_getDocsList').resolves([])
+        sinon.stub(tools, '_getFilesList').resolves([])
+        sinon.stub(tools, '_getRootFolderId').callsFake(() => {
+          lookupStarted()
+          return new Promise(resolve => { releaseLookup = () => resolve('root-folder') })
+        })
+      }
+      const result = tools.execute('create_file', { path: 'new.tex', content: 'text' }, {
+        projectId: 'p1', userId: '012345678901234567890123', signal: controller.signal,
+      })
+      await started
+      controller.abort()
+      releaseLookup()
+      let error
+      try { await result } catch (err) { error = err }
+      expect(error?.code).to.equal('aborted')
+      expect(mockEditorController.addDoc.called).to.be.false
+      if (useUpsert) expect(mockEditorController.promises.upsertDocWithPath.called).to.be.false
+    })
+  }
+
   it('creates new files via create_file', async function () {
     const res = await tools.execute(
       'create_file',
@@ -183,7 +271,7 @@ describe('AiAssistTools', function () {
     )
 
     expect(res.status).to.equal('applied')
-    expect(mockEditorController.addDoc.calledOnce).to.be.true
+    expect(mockEditorController.promises.upsertDocWithPath.calledOnce).to.be.true
   })
 
   it('searches across project documents via search_text and search_project alias', async function () {
@@ -347,6 +435,62 @@ describe('AiAssistTools', function () {
     expect(mockCompileManager.deleteAuxFiles.called).to.equal(false)
     expect(res.errorCount).to.equal(1)
     expect(res.clean).to.equal(true)
+  })
+
+  it('aborts the compile request itself when the run is stopped', async function () {
+    let requestSignal
+    mockCompileManager.compile = sinon.stub().callsFake((p, u, opts) => {
+      requestSignal = opts.clientSignal
+      return new Promise(() => {})
+    })
+    const controller = new AbortController()
+    const pending = tools.execute(
+      'compile_project',
+      {},
+      { projectId: 'p1', userId: '012345678901234567890123', signal: controller.signal }
+    )
+    await new Promise(resolve => setTimeout(resolve, 5))
+    controller.abort()
+
+    const err = await pending.catch(e => e)
+    expect(err.code).to.equal('aborted')
+    expect(requestSignal).to.equal(controller.signal)
+    expect(requestSignal.aborted).to.be.true
+  })
+
+  it('writes nothing and starts no commit once the run is stopped', async function () {
+    const controller = new AbortController()
+    controller.abort()
+    const onCommit = sinon.spy()
+    const setDocument = sinon.stub().resolves({})
+    tools.docUpdater = { ...tools.docUpdater, setDocument }
+    const ctx = {
+      projectId: 'p1',
+      userId: '012345678901234567890123',
+      signal: controller.signal,
+      onCommit,
+    }
+
+    const err = await tools
+      .execute('create_file', { path: 'new.tex', content: 'x' }, ctx)
+      .then(() => null, e => e)
+
+    expect(err?.code).to.equal('aborted')
+    expect(onCommit.called).to.be.false
+    expect(setDocument.called).to.be.false
+    expect(mockEditorController.promises.upsertDocWithPath.called).to.be.false
+  })
+
+  it('keeps a wait deadline distinct from a compiler failure', async function () {
+    const ctx = { projectId: 'p1', userId: '012345678901234567890123', compileInEditor: sinon.stub().resolves({ status: 'still-building', errors: [], warnings: [] }) }
+    const result = await tools.execute('compile_project', {}, ctx)
+    expect(result.status).to.equal('still-building')
+    expect(result.message).to.match(/may still be running/i)
+    expect(mockCompileManager.compile.called).to.equal(false)
+    const last = await tools.execute('get_compile_result', {}, ctx)
+    expect(last.status).to.equal('still-building')
+    expect(last).not.to.have.property('errorCount')
+    expect(last).not.to.have.property('pdfProduced')
   })
 
   it('compiles on the server when no editor answers', async function () {
@@ -1899,7 +2043,7 @@ describe('AiAssistTools', function () {
     )
     expect(createRes.status).to.equal('applied')
     expect(createRes.path).to.equal('chapters/new.tex')
-    expect(mockEditorController.addDoc.firstCall.args[2]).to.equal(
+    expect(mockEditorController.promises.upsertDocWithPath.firstCall.args[1]).to.equal(
       'chapters/new.tex'
     )
 
@@ -1919,8 +2063,8 @@ describe('AiAssistTools', function () {
       it('splices $-patterns in LaTeX replacement text verbatim', async function () {
         mockDocUpdater.getDocument.callsFake(async (pid, docId) =>
           docId === 'doc-1'
-            ? { lines: ['line 1', 'line 2: target text\r', 'line 3'] }
-            : { lines: ['other'] }
+            ? { lines: ['line 1', 'line 2: target text\r', 'line 3'], version: 1 }
+            : { lines: ['other'], version: 1 }
         )
         const res = await tools.execute(
           'edit_file',
@@ -1967,6 +2111,45 @@ describe('AiAssistTools', function () {
         expect(mockDocUpdater.setDocument.called).to.equal(false)
       })
 
+      it('refuses an edit if document content changes after review', async function () {
+        const args = { path: 'main.tex', oldText: 'target text', newText: 'x' }
+        const review = await tools.checkEdit(args, ctx)
+        mockDocUpdater.getDocument.resolves({
+          lines: ['new line', 'line 1', 'line 2: target text', 'line 3'],
+          version: 2,
+        })
+        const res = await tools.execute('edit_file', args, {
+          ...ctx,
+          reviewAnchor: review.reviewAnchor,
+        })
+        expect(res.status).to.equal('drifted')
+        expect(mockDocUpdater.setDocument.called).to.equal(false)
+      })
+
+      it('refuses a replacement document at the reviewed path', async function () {
+        const args = { path: 'main.tex', oldText: 'target text', newText: 'x' }
+        const review = await tools.checkEdit(args, ctx)
+        const res = await tools.execute('edit_file', args, {
+          ...ctx,
+          reviewAnchor: { ...review.reviewAnchor, docId: 'replaced-doc' },
+        })
+        expect(res.status).to.equal('drifted')
+        expect(mockDocUpdater.setDocument.called).to.equal(false)
+      })
+
+      it('refuses a different result against an otherwise identical review', async function () {
+        const review = await tools.checkEdit(
+          { path: 'main.tex', oldText: 'target text', newText: 'x' }, ctx
+        )
+        const res = await tools.execute(
+          'edit_file',
+          { path: 'main.tex', oldText: 'target text', newText: 'other' },
+          { ...ctx, reviewAnchor: review.reviewAnchor }
+        )
+        expect(res.status).to.equal('drifted')
+        expect(mockDocUpdater.setDocument.called).to.equal(false)
+      })
+
       it('edit_file refuses when the live text changed after planning', async function () {
         let reads = 0
         mockDocUpdater.getDocument.callsFake(async () => {
@@ -1978,6 +2161,33 @@ describe('AiAssistTools', function () {
                 : ['line 1', 'typed meanwhile', 'line 2: target text', 'line 3'],
           }
         })
+        const res = await tools.execute(
+          'edit_file',
+          { path: 'main.tex', oldText: 'target text', newText: 'x' },
+          ctx
+        )
+        expect(res.status).to.equal('drifted')
+        expect(mockDocUpdater.setDocument.called).to.equal(false)
+      })
+
+      it('uses the fresh version and reports an atomic version conflict as drift', async function () {
+        mockDocUpdater.setDocument.resolves({ versionConflict: true })
+        const res = await tools.execute(
+          'edit_file',
+          { path: 'main.tex', oldText: 'target text', newText: 'x' },
+          ctx
+        )
+        expect(res.status).to.equal('drifted')
+        expect(mockDocUpdater.setDocument.calledOnce).to.equal(true)
+        expect(mockDocUpdater.setDocument.firstCall.args.slice(4)).to.deep.equal([
+          'ai-assist', false, 1,
+        ])
+      })
+
+      it('refuses to write without a valid fresh document version', async function () {
+        mockDocUpdater.getDocument.callsFake(async () => ({
+          lines: ['line 1', 'line 2: target text', 'line 3'],
+        }))
         const res = await tools.execute(
           'edit_file',
           { path: 'main.tex', oldText: 'target text', newText: 'x' },

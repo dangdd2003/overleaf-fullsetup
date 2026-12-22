@@ -38,6 +38,9 @@ import {
 } from '@/features/subscription/util/payment-dates'
 
 describe('<ActiveSubscription />', function () {
+  beforeEach(function () {
+    window.metaAttributesCache.clear()
+  })
   let sendMBSpy: sinon.SinonSpy
 
   beforeEach(function () {

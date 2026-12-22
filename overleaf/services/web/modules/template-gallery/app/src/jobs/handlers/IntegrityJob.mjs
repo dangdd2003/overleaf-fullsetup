@@ -73,6 +73,13 @@ export async function run(job, ctx = {}) {
       }
       broken.push(ref.path)
       guard[ref.path] = ref.sha
+      if (ref.kind === 'source') {
+        // All three aliases are cleared together. An absent alias may have
+        // received a fresh ZIP while the old blob was being verified.
+        guard.sourceBlobStoreKey = item.sourceBlobStoreKey ?? null
+        guard.sourcePackageHash = item.sourcePackageHash ?? null
+        guard['zip.sha256'] = item.zip?.sha256 ?? null
+      }
       for (const field of ref.clears) $unset[field] = ''
     }
 

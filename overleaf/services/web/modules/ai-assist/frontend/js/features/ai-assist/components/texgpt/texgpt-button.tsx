@@ -1,4 +1,11 @@
-import { useCallback, useRef } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { language } from '@codemirror/language'
+import { useCommandProvider } from '@/features/ide-react/hooks/use-command-provider'
+import { usePermissionsContext } from '@/features/ide-react/context/permissions-context'
+import { useLayoutContext } from '@/shared/context/layout-context'
+import sparkle from '@/shared/svgs/ai-sparkle-text.svg'
+import getMeta from '@/utils/meta'
+import type { GeneratorId } from '../../texgpt/generators'
 import { useTranslation } from 'react-i18next'
 import classNames from 'classnames'
 import MaterialIcon from '@/shared/components/material-icon'
@@ -25,7 +32,42 @@ function TexGptToolbarButton() {
   const { t } = useTranslation()
   const view = useCodeMirrorViewContext()
   const state = useCodeMirrorStateContext()
-  const open = Boolean(state.field(texGptField, false))
+  const field = state.field(texGptField, false)
+  const open = Boolean(field)
+  const { view: layoutView } = useLayoutContext()
+  const { trackedWrite } = usePermissionsContext()
+  const canGenerate =
+    layoutView === 'editor' &&
+    trackedWrite &&
+    !state.readOnly &&
+    state.facet(language)?.name === 'latex' &&
+    field !== undefined &&
+    !getMeta('ol-showAiFeaturesDisabled')
+  const [launch, setLaunch] = useState<{ id: GeneratorId; key: number } | null>(null)
+  useEffect(() => {
+    if (!open) setLaunch(null)
+  }, [open])
+
+  useCommandProvider(() => {
+    if (!canGenerate) return
+    const command = (id: GeneratorId, label: string) => ({
+      id: `generate-${id}`,
+      label,
+      leadingIcon: <img src={sparkle} alt="" />,
+      handler: () => {
+        // Document generators use the cursor, never the selected text's history.
+        const pos = view.state.selection.main.head
+        setLaunch(previous => ({ id, key: (previous?.key ?? 0) + 1 }))
+        view.dispatch({ effects: openTexGpt.of({ from: pos, to: pos }) })
+      },
+    })
+    return [
+      command('abstract', t('abstract')),
+      command('keywords', t('keywords')),
+      command('title', t('title')),
+    ]
+  }, [canGenerate, t, view])
+
   const groupRef = useRef<HTMLDivElement>(null)
 
   const toggle = useCallback(() => {
@@ -64,7 +106,13 @@ function TexGptToolbarButton() {
           <MaterialIcon type="smart_toy" unfilled />
         </button>
       </OLTooltip>
-      {open && <TexGptPopup anchorRef={groupRef} />}
+      {open && (
+        <TexGptPopup
+          key={launch?.key}
+          anchorRef={groupRef}
+          initialGenerator={launch?.id}
+        />
+      )}
     </div>
   )
 }

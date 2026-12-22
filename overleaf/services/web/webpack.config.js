@@ -429,38 +429,34 @@ module.exports = {
           toType: 'dir',
           context: `${dictionariesDir}/dictionaries`,
         },
-        // Copy Pyodide runtime assets from the npm package so the loader is
-        // always available. Python package wheels are fetched separately by
-        // scripts/fetch-pyodide-packages.mjs into the same directory on disk.
-        {
-          from: 'pyodide.mjs',
-          to: 'js/libs/pyodide',
+        // Version every URL, including the loader, so a returning editor
+        // never mixes a cached runtime with a newer set of wheels.
+        ...[
+          'pyodide.mjs',
+          'pyodide.asm.js',
+          'pyodide.asm.wasm',
+          'python_stdlib.zip',
+        ].map(from => ({
+          from,
+          to: `js/libs/pyodide/core/${require('pyodide/package.json').version}`,
           toType: 'dir',
           context: pyodideDir,
-        },
-        {
-          from: 'pyodide.asm.js',
-          to: 'js/libs/pyodide',
-          toType: 'dir',
-          context: pyodideDir,
-        },
-        {
-          from: 'pyodide.asm.wasm',
-          to: 'js/libs/pyodide',
-          toType: 'dir',
-          context: pyodideDir,
-        },
-        {
-          from: 'python_stdlib.zip',
-          to: 'js/libs/pyodide',
-          toType: 'dir',
-          context: pyodideDir,
-        },
+        })),
+        // The lock file with our extra packages. It has a name of its own because
+        // browsers keep the original one for a year.
         {
           from: 'pyodide-lock.json',
-          to: 'js/libs/pyodide',
-          toType: 'dir',
+          to: `js/libs/pyodide/core/${require('pyodide/package.json').version}/pyodide-lock-extra.json`,
+          toType: 'file',
           context: pyodideDir,
+          transform(content) {
+            const lock = JSON.parse(content)
+            Object.assign(
+              lock.packages,
+              require('./scripts/pyodide-extra-packages.json')
+            )
+            return JSON.stringify(lock)
+          },
         },
         // Copy highlight.js stylesheet for the Open in Overleaf documentation page
         {

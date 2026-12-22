@@ -1,0 +1,116 @@
+.bibtex-entry-form {
+  .form-label,
+  .form-text {
+    color: var(--content-secondary-themed);
+  }
+
+  .form-control[readonly] {
+    &,
+    &:focus,
+    &:focus-visible {
+      background-color: var(--bg-disabled-themed);
+      border-color: var(--border-disabled-themed);
+    }
+  }
+}
+
+.entry-type-selector-btn {
+  height: var(--spacing-09);
+  padding: var(--spacing-02) var(--spacing-04);
+  color: var(--input-field-color);
+  background-color: var(--input-field-bg);
+  cursor: pointer;
+
+  &:hover {
+    border-color: var(--input-border-hover);
+  }
+
+  &:focus,
+  &:focus-visible {
+    color: var(--input-field-color);
+    background-color: var(--input-field-bg);
+  }
+
+  &.form-control:disabled {
+    background-color: var(--bg-disabled-themed);
+    border-color: var(--border-disabled-themed);
+    cursor: default;
+  }
+
+  .material-symbols {
+    color: var(--content-secondary-themed);
+  }
+}
+
+.button-autocomplete-container {
+  top: 100%;
+  left: 0;
+  z-index: 1000;
+  margin-top: var(--spacing-02);
+  background-color: var(--bg-primary-themed);
+  border: 1px solid var(--border-divider-themed);
+
+  &:not(.expand-up) {
+    .form-control {
+      margin-bottom: var(--spacing-03);
+    }
+  }
+
+  &.expand-up {
+    top: auto;
+    bottom: 100%;
+    margin-top: 0;
+    margin-bottom: var(--spacing-02);
+  }
+
+  .dropdown-item {
+    padding: var(--spacing-02) var(--spacing-04);
+    border-radius: var(--border-radius-base);
+
+    &:hover,
+    &:focus {
+      background-color: var(--bg-secondary-themed);
+    }
+  }
+
+  .dropdown-menu {
+    max-height: 300px;
+    overflow-y: auto;
+    padding: 0;
+    margin: 0;
+    border: none;
+    box-shadow: none;
+  }
+}
+
+.bibtex-collapsible-heading {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-02);
+  padding: var(--spacing-02) 0;
+  margin-bottom: var(--spacing-04);
+  background: transparent;
+  border: none;
+  cursor: pointer;
+
+  &:hover {
+    opacity: 0.8;
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--border-active-themed);
+    outline-offset: 2px;
+  }
+}
+
+.bibtex-collapsible-heading-icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  margin-left: var(--spacing-01);
+  color: var(--content-secondary-themed);
+}
+
+.btn.btn-ghost.bibtex-add-field-button {
+  --btn-ghost-color: var(--content-secondary-themed);
+}

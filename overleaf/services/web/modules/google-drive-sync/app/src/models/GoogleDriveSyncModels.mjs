@@ -47,6 +47,8 @@ export const GoogleDriveProjectStatesSchema = new Schema(
     lastSyncedAt: { type: Date },
     lastSyncedMtime: { type: Schema.Types.Mixed },
     lockToken: { type: String },
+    deferredPageToken: { type: String },
+    reconciliationRequired: { type: Boolean },
     unlinked: { type: Boolean },
     unlinkReason: { type: String },
     unlinkedAt: { type: Date },

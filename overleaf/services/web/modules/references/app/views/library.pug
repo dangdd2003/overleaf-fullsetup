@@ -1,0 +1,21 @@
+extends ../../../../app/views/layout-react
+
+block entrypointVar
+	- entrypoint = 'modules/references/pages/library'
+
+block vars
+	- const suppressNavContentLinks = true
+	- const suppressNavbar = true
+	- const suppressSkipToContent = false
+	- const suppressFooter = true
+	- const suppressPugCookieBanner = true
+	- isWebsiteRedesign = true
+
+block append meta
+	meta(name='ol-libraryView' data-type='string' content=trashed ? 'trashed' : 'library')
+	meta(name='ol-user' data-type='json' content=user)
+	meta(name='ol-userSettings' data-type='json' content=userSettings)
+	meta(name='ol-tags' data-type='json' content=tags)
+
+block content
+	#library-root

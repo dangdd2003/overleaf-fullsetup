@@ -1,4 +1,6 @@
+import HoverHint from '@/shared/components/hover-hint'
 import { FC, useMemo, useState } from 'react'
+import i18next from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { ToolCallRecord } from '../../agent/agent-messages'
 import { cleanStoredResult } from '../../agent/conversation-store'
@@ -7,7 +9,7 @@ import DiffView from './diff-view'
 import CodeView from './code-view'
 import { MarkdownContent } from './markdown-content'
 import { hostOf, safeHttpHref } from '../../agent/web-sources'
-import { describeWebFailure } from '../../agent/web-errors'
+import { describeWebFailure, webPermissionOutcome } from '../../agent/web-errors'
 import { isConnectorToolName } from '../../agent/mcp-tool-output'
 import { McpToolDetail } from './mcp-tool-detail'
 import { WebPageRow } from './web-page-row'
@@ -29,11 +31,13 @@ function DiffFileHeader({
   call,
   line,
   isRejected,
+  isFeedback,
   isCancelled,
 }: {
   call: ToolCallRecord
   line: number
   isRejected: boolean
+  isFeedback: boolean
   isCancelled: boolean
 }) {
   const { t } = useTranslation()
@@ -42,19 +46,27 @@ function DiffFileHeader({
 
   return (
     <div className="ai-assist-tool-detail-header">
-      <span
-        role="button"
-        tabIndex={0}
-        className="ai-assist-tool-detail-path"
-        title={t('ai_assist_open_file', {
+      <HoverHint
+        description={t('ai_assist_open_file', {
           path,
           defaultValue: `Open ${path}`,
         })}
-        onClick={() => openFile(path, line)}
-        onKeyDown={e => e.key === 'Enter' && openFile(path, line)}
       >
-        {path}
-      </span>
+        <span
+          role="button"
+          tabIndex={0}
+          className="ai-assist-tool-detail-path"
+          onClick={() => openFile(path, line)}
+          onKeyDown={e => e.key === 'Enter' && openFile(path, line)}
+        >
+          {path}
+        </span>
+      </HoverHint>
+      {isFeedback && (
+        <span className="ai-assist-tool-detail-badge feedback">
+          {t('ai_assist_plan_decision_feedback', 'Feedback sent')}
+        </span>
+      )}
       {isRejected && (
         <span className="ai-assist-tool-detail-badge rejected">
           {t('ai_assist_rejected_badge', 'Rejected')}
@@ -93,7 +105,8 @@ function DiffResultView({
 }) {
   const { t } = useTranslation()
   const openFile = useOpenFileInEditor()
-  const isRejected = result?.status === 'rejected'
+  const isFeedback = result?.status === 'rejected' && result.revise === true
+  const isRejected = result?.status === 'rejected' && !isFeedback
   const isCancelled = result?.status === 'stopped'
 
   return (
@@ -104,6 +117,7 @@ function DiffResultView({
         call={call}
         line={startLine}
         isRejected={isRejected}
+        isFeedback={isFeedback}
         isCancelled={isCancelled}
       />
       <DiffView
@@ -114,12 +128,12 @@ function DiffResultView({
         onLineClick={line => args.path && openFile(args.path, line)}
       />
       {result?.note && (
-        <div className="ai-assist-tool-detail-note ai-assist-tool-detail-rejection">
+        <div className={isRejected ? "ai-assist-tool-detail-note ai-assist-tool-detail-rejection" : "ai-assist-tool-detail-note"}>
           <strong>{t('ai_assist_user_reason', 'User note:')}</strong>{' '}
           {result.note}
         </div>
       )}
-      {result?.message && (
+      {!isFeedback && result?.message && (
         <div className="ai-assist-tool-detail-note">{result.message}</div>
       )}
     </div>
@@ -135,21 +149,22 @@ function PageAddress({ url }: { url: string }) {
   const href = safeHttpHref(url)
   if (!href) {
     return (
-      <span className="ai-assist-web-fetch-url" title={url}>
-        {url}
-      </span>
+      <HoverHint description={url}>
+          <span className="ai-assist-web-fetch-url">{url}</span>
+      </HoverHint>
     )
   }
   return (
-    <a
-      className="ai-assist-web-fetch-url"
-      href={href}
-      target="_blank"
-      rel="noopener noreferrer"
-      title={url}
-    >
-      {url}
-    </a>
+    <HoverHint description={url}>
+        <a
+          className="ai-assist-web-fetch-url"
+          href={href}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          {url}
+        </a>
+    </HoverHint>
   )
 }
 
@@ -164,7 +179,10 @@ function WebToolError({ call, result }: { call: ToolCallRecord; result: any }) {
       ? result.error
       : typeof result === 'string'
         ? result
-        : 'The request failed.',
+        : t(
+          'ai_assist_web_request_failed',
+          'The request failed.'
+        ),
     url
   )
   return (
@@ -200,7 +218,7 @@ function WebToolError({ call, result }: { call: ToolCallRecord; result: any }) {
             ))}
           </ul>
         )}
-        <details className="ai-assist-web-error-details">
+        {(failure.attempts.length > 0 || failure.raw !== failure.explanation) && <details className="ai-assist-web-error-details">
           <summary>
             {failure.attempts.length > 0
               ? t('ai_assist_web_error_tried', {
@@ -223,13 +241,12 @@ function WebToolError({ call, result }: { call: ToolCallRecord; result: any }) {
                     <span className="ai-assist-web-attempt-route">
                       {attempt.label}
                     </span>
-                    <span
-                      className="ai-assist-web-attempt-why"
-                      title={attempt.raw}
-                    >
-                      {attempt.summary}
-                      {httpCode && <code>{httpCode}</code>}
-                    </span>
+                    <HoverHint description={attempt.raw}>
+                        <span className="ai-assist-web-attempt-why">
+                          {attempt.summary}
+                          {httpCode && <code>{httpCode}</code>}
+                        </span>
+                    </HoverHint>
                   </li>
                 )
               })}
@@ -237,7 +254,7 @@ function WebToolError({ call, result }: { call: ToolCallRecord; result: any }) {
           ) : (
             <pre className="ai-assist-tool-detail-text">{failure.raw}</pre>
           )}
-        </details>
+        </details>}
       </div>
     </div>
   )
@@ -277,26 +294,59 @@ export function webFetchNotes(result: any): WebFetchNote[] {
     const pages = Array.isArray(result.matchPages)
       ? result.matchPages.length
       : new Set(result.matches.map((match: any) => match.page)).size
-    const matches = `${total} match${total === 1 ? '' : 'es'}`
+    const matches = i18next.t('ai_assist_web_fetch_matches', {
+      count: total,
+      defaultValue: total === 1 ? '__count__ match' : '__count__ matches',
+    })
     notes.push(
       total > 0
         ? {
-            label: pages > 1 ? `${matches} · ${pages} pp.` : matches,
-            title: `${matches} on ${pages} page${pages === 1 ? '' : 's'}`,
+            label:
+              pages > 1
+                ? i18next.t('ai_assist_web_fetch_matches_pages_short', {
+                    matches,
+                    pages,
+                    defaultValue: '__matches__ · __pages__ pp.',
+                  })
+                : matches,
+            title: i18next.t('ai_assist_web_fetch_matches_on_pages', {
+              count: pages,
+              matches,
+              defaultValue:
+                pages === 1
+                  ? '__matches__ on __count__ page'
+                  : '__matches__ on __count__ pages',
+            }),
           }
-        : { label: 'No matches', title: 'No matches' }
+        : {
+            label: i18next.t('ai_assist_web_fetch_no_matches', 'No matches'),
+            title: i18next.t('ai_assist_web_fetch_no_matches', 'No matches'),
+          }
     )
   } else if (result.totalPages > 1) {
     const page = result.page ?? 1
     notes.push({
-      label: `p. ${page}/${result.totalPages}`,
-      title: `Page ${page} of ${result.totalPages}`,
+      label: i18next.t('ai_assist_web_fetch_page_short', 'p. __page__/__total__', {
+        page,
+        total: result.totalPages,
+      }),
+      title: i18next.t(
+        'ai_assist_web_fetch_page_full',
+        'Page __page__ of __total__',
+        { page, total: result.totalPages }
+      ),
     })
   }
   if (result.published) {
     notes.push({
-      label: `Pub. ${result.published}`,
-      title: `Published ${result.published}`,
+      label: i18next.t('ai_assist_web_fetch_published_short', 'Pub. __date__', {
+        date: result.published,
+      }),
+      title: i18next.t(
+        'ai_assist_web_fetch_published_full',
+        'Published __date__',
+        { date: result.published }
+      ),
     })
   }
   if (result.archived || result.archiveUrl) {
@@ -305,20 +355,38 @@ export function webFetchNotes(result: any): WebFetchNote[] {
       result.archived
         ? {
             label: `${short} ${result.archived}`,
-            title: `Read from the ${full} copy of ${result.archived}`,
+            title: i18next.t(
+              'ai_assist_web_fetch_archived_date',
+              'Read from the __source__ copy of __date__',
+              { source: full, date: result.archived }
+            ),
           }
-        : { label: short, title: `Read from the ${full} copy` }
+        : {
+            label: short,
+            title: i18next.t(
+              'ai_assist_web_fetch_archived',
+              'Read from the __source__ copy',
+              { source: full }
+            ),
+          }
     )
   } else if (VIA_LABELS[result.via]) {
     notes.push({
-      label: `via ${VIA_LABELS[result.via]}`,
-      title: `Read via ${VIA_LABELS[result.via]}`,
+      label: i18next.t('ai_assist_web_fetch_via_short', 'via __via__', {
+        via: VIA_LABELS[result.via],
+      }),
+      title: i18next.t('ai_assist_web_fetch_via_full', 'Read via __via__', {
+        via: VIA_LABELS[result.via],
+      }),
     })
   }
   if (result.partial) {
     notes.push({
-      label: 'Partial',
-      title: 'Only part of this page could be read',
+      label: i18next.t('ai_assist_web_fetch_partial', 'Partial'),
+      title: i18next.t(
+        'ai_assist_web_fetch_partial_title',
+        'Only part of this page could be read'
+      ),
     })
   }
   return notes
@@ -340,6 +408,7 @@ export function overviewFindings(page: any, t: TranslateFn): string[] {
   if (typeof page.endsAt === 'number') {
     findings.push(
       t('ai_assist_tool_pdf_ends_at', {
+        endsAt: page.endsAt,
         defaultValue: `ends ${page.endsAt}% down`,
       })
     )
@@ -349,6 +418,8 @@ export function overviewFindings(page: any, t: TranslateFn): string[] {
     if (typeof gap?.top === 'number' && typeof gap?.bottom === 'number') {
       findings.push(
         t('ai_assist_tool_pdf_gap', {
+          top: gap.top,
+          bottom: gap.bottom,
           defaultValue: `empty ${gap.top}–${gap.bottom}%`,
         })
       )
@@ -360,6 +431,8 @@ export function overviewFindings(page: any, t: TranslateFn): string[] {
       const side = overflow.side === 'left' ? 'left' : 'right'
       findings.push(
         t('ai_assist_tool_pdf_overflow', {
+          mm: Math.round(overflow.mm),
+          side,
           defaultValue: `${Math.round(overflow.mm)} mm past ${side} margin`,
         })
       )
@@ -488,27 +561,30 @@ function PdfPreviewThumbs({
     <>
       <div className="ai-assist-pdf-image-container">
         {images.map((img, idx) => (
-          <div
+          <HoverHint
             key={idx}
-            className="ai-assist-pdf-image-thumb"
-            role="button"
-            tabIndex={0}
-            title={t('ai_assist_click_to_zoom', 'Click to enlarge preview')}
-            onClick={() => setPreviewImage({ src: img.src, title })}
-            onKeyDown={e => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                setPreviewImage({ src: img.src, title })
-              }
-            }}
+            description={t('ai_assist_click_to_zoom', 'Click to enlarge preview')}
           >
-            <img
-              src={img.src}
-              alt={t('ai_assist_tool_pdf_preview_alt', {
-                count: idx + 1,
-                defaultValue: `PDF preview ${idx + 1}`,
-              })}
-            />
-          </div>
+            <div
+              className="ai-assist-pdf-image-thumb"
+              role="button"
+              tabIndex={0}
+              onClick={() => setPreviewImage({ src: img.src, title })}
+              onKeyDown={e => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  setPreviewImage({ src: img.src, title })
+                }
+              }}
+            >
+              <img
+                src={img.src}
+                alt={t('ai_assist_tool_pdf_preview_alt', {
+                  count: idx + 1,
+                  defaultValue: `PDF preview ${idx + 1}`,
+                })}
+              />
+            </div>
+          </HoverHint>
         ))}
       </div>
       {previewImage && (
@@ -608,6 +684,8 @@ function PdfPageDetail({
               {' · '}
               {t('ai_assist_tool_pdf_continues_on', {
                 count: continuesOn.length,
+                pagesWord,
+                pages: continuesOn.join(', '),
                 defaultValue: `continues on ${pagesWord} ${continuesOn.join(', ')}`,
               })}
             </>
@@ -763,6 +841,7 @@ function PdfOverviewDetail({
       {notEmbedded.length > 0 && (
         <div className="ai-assist-pdf-warning">
           {t('ai_assist_tool_pdf_fonts_not_embedded', {
+            fonts: notEmbedded.join(', '),
             defaultValue: `Fonts not embedded: ${notEmbedded.join(', ')}`,
           })}
         </div>
@@ -770,6 +849,7 @@ function PdfOverviewDetail({
       {type3.length > 0 && (
         <div className="ai-assist-pdf-warning">
           {t('ai_assist_tool_pdf_fonts_type3', {
+            fonts: type3.join(', '),
             defaultValue: `Type 3 fonts: ${type3.join(', ')}`,
           })}
         </div>
@@ -805,6 +885,25 @@ export const ToolCallDetailView: FC<{ call: ToolCallRecord }> = ({ call }) => {
   const result = rawResult as any
   const openFile = useOpenFileInEditor()
 
+  if (result?.status === 'rejected' && result.revise === true &&
+      call.name !== 'edit_file' && call.name !== 'create_file') {
+    return <div className="ai-assist-tool-detail-note">
+      <strong>{t('ai_assist_user_reason', 'User note:')}</strong>{' '}{result.note}
+    </div>
+  }
+
+  if (call.name === 'web_fetch') {
+    const outcome = webPermissionOutcome(result)
+    if (outcome) return (
+      <div className="ai-assist-web-detail">
+        {args.url && <PageAddress url={args.url} />}
+        <div>{outcome === 'stopped'
+          ? t('ai_assist_web_fetch_stopped_detail', 'The run stopped before the page was opened.')
+          : t('ai_assist_web_fetch_declined_detail', 'Permission to open this page was declined.')}</div>
+      </div>
+    )
+  }
+
   if (
     (call.name === 'web_search' || call.name === 'web_fetch') &&
     (call.isError || result?.error)
@@ -820,7 +919,9 @@ export const ToolCallDetailView: FC<{ call: ToolCallRecord }> = ({ call }) => {
   if (call.isError || result?.error) {
     const errorMsg =
       result?.error ||
-      (typeof result === 'string' ? result : 'The tool execution failed.')
+      (typeof result === 'string'
+        ? result
+        : t('ai_assist_tool_execution_failed', 'The tool execution failed.'))
     return (
       <div className="ai-assist-tool-detail-error" role="alert">
         ✗ {errorMsg}
@@ -852,8 +953,11 @@ export const ToolCallDetailView: FC<{ call: ToolCallRecord }> = ({ call }) => {
           />
           {result?.truncated && (
             <div className="ai-assist-tool-detail-note">
-              (lines {result.from ?? 1}-{result.to ?? ''} of{' '}
-              {result.totalLines ?? ''})
+              {t('ai_assist_tool_read_lines_of', {
+                from: result.from ?? 1,
+                to: result.to ?? '',
+                total: result.totalLines ?? '',
+              })}
             </div>
           )}
         </div>
@@ -864,7 +968,7 @@ export const ToolCallDetailView: FC<{ call: ToolCallRecord }> = ({ call }) => {
       return (
         <div className="ai-assist-tool-detail-code">
           <div className="ai-assist-tool-detail-note">
-            File:{' '}
+            {t('ai_assist_tool_file_label')}{' '}
             <span
               role="button"
               tabIndex={0}
@@ -962,7 +1066,8 @@ export const ToolCallDetailView: FC<{ call: ToolCallRecord }> = ({ call }) => {
         <div className="ai-assist-tool-detail-outline">
           {result?.documentClass && (
             <div className="ai-assist-outline-class">
-              Document class: <code>{result.documentClass}</code>
+              {t('ai_assist_tool_document_class', 'Document class:')}{' '}
+              <code>{result.documentClass}</code>
             </div>
           )}
           {sections.map((sec: any, idx: number) => (
@@ -973,7 +1078,11 @@ export const ToolCallDetailView: FC<{ call: ToolCallRecord }> = ({ call }) => {
                 paddingLeft: `${Math.max(0, (sec.level ?? 1) - 1) * 12}px`,
               }}
             >
-              <span className="ai-assist-outline-line">Line {sec.line}:</span>
+              <span className="ai-assist-outline-line">
+                {t('ai_assist_tool_line_prefix', 'Line __line__:', {
+                  line: sec.line,
+                })}
+              </span>
               <span
                 role="button"
                 tabIndex={0}
@@ -990,8 +1099,13 @@ export const ToolCallDetailView: FC<{ call: ToolCallRecord }> = ({ call }) => {
           ))}
           {packages.length > 0 && (
             <div className="ai-assist-outline-packages">
-              Packages: {packages.slice(0, 10).join(', ')}
-              {packages.length > 10 ? ` +${packages.length - 10} more` : ''}
+              {t('ai_assist_tool_packages_prefix', 'Packages:')}{' '}
+              {packages.slice(0, 10).join(', ')}
+              {packages.length > 10
+                ? ` ${t('ai_assist_tool_more_count', '+__count__ more', {
+                    count: packages.length - 10,
+                  })}`
+                : ''}
             </div>
           )}
         </div>
@@ -1031,10 +1145,22 @@ export const ToolCallDetailView: FC<{ call: ToolCallRecord }> = ({ call }) => {
       )
     }
 
+    if (result?.status === 'still-building') {
+      return (
+        <div className="ai-assist-tool-detail-note">
+          {t('ai_assist_tool_build_wait_ended', 'Stopped waiting; the build may still be running. Check the editor later.')}
+        </div>
+      )
+    }
+
     if (result?.status === 'success') {
       return (
         <div className="ai-assist-tool-detail-success">
-          ✓ Compiled successfully with 0 errors and 0 warnings.
+          ✓{' '}
+          {t(
+            'ai_assist_tool_compiled_cleanly',
+            'Compiled successfully with 0 errors and 0 warnings.'
+          )}
         </div>
       )
     }
@@ -1042,7 +1168,10 @@ export const ToolCallDetailView: FC<{ call: ToolCallRecord }> = ({ call }) => {
     if (result?.status === 'none') {
       return (
         <div className="ai-assist-tool-detail-note">
-          No previous compile log available.
+          {t(
+            'ai_assist_tool_no_compile_log',
+            'No previous compile log available.'
+          )}
         </div>
       )
     }
@@ -1253,7 +1382,11 @@ export const ToolCallDetailView: FC<{ call: ToolCallRecord }> = ({ call }) => {
     }
     return (
       <div className="ai-assist-tool-detail-note">
-        No matches found for &quot;{args.query}&quot;.
+        {t(
+          'ai_assist_tool_no_matches_for_query',
+          'No matches found for "__query__".',
+          { query: args.query }
+        )}
       </div>
     )
   }
@@ -1333,16 +1466,15 @@ export const ToolCallDetailView: FC<{ call: ToolCallRecord }> = ({ call }) => {
             </span>
           )}
           {notes.length > 0 && (
-            <span
-              className="ai-assist-web-fetch-notes"
-              title={notes.map(note => note.title).join('\n')}
-            >
-              {notes.map(note => (
-                <span key={note.label} className="ai-assist-web-fetch-note">
-                  {note.label}
-                </span>
-              ))}
-            </span>
+            <HoverHint description={notes.map(note => note.title).join('\n')}>
+              <span className="ai-assist-web-fetch-notes">
+                {notes.map(note => (
+                  <span key={note.label} className="ai-assist-web-fetch-note">
+                    {note.label}
+                  </span>
+                ))}
+              </span>
+            </HoverHint>
           )}
         </div>
         <div className="ai-assist-web-fetch-box">
@@ -1367,14 +1499,20 @@ export const ToolCallDetailView: FC<{ call: ToolCallRecord }> = ({ call }) => {
             </div>
           ) : typeof result?.find === 'string' ? (
             <div className="ai-assist-web-note">
-              No passages found mentioning &quot;{result.find}&quot;.
+              {t(
+                'ai_assist_tool_no_passages_mentioning',
+                'No passages found mentioning "__query__".',
+                { query: result.find }
+              )}
             </div>
           ) : outputText ? (
             <div className="ai-assist-web-fetch-content">
               <MarkdownContent content={outputText} baseUrl={url} />
             </div>
           ) : (
-            <div className="ai-assist-web-note">No content available.</div>
+            <div className="ai-assist-web-note">
+              {t('ai_assist_web_no_content', 'No content available.')}
+            </div>
           )}
         </div>
       </div>
@@ -1418,6 +1556,7 @@ function ReferencesDetail({
   result: any
   openFile: (path: string, line?: number) => void
 }) {
+  const { t } = useTranslation()
   if (!result || typeof result !== 'object') return null
   const labels = Array.isArray(result.labels) ? result.labels : []
   const duplicateLabels = Array.isArray(result.duplicateLabels)
@@ -1445,7 +1584,10 @@ function ReferencesDetail({
   if (totalItems === 0) {
     return (
       <div className="ai-assist-tool-detail-note">
-        No labels, references, or citations found in project.
+        {t(
+          'ai_assist_tool_no_refs_found',
+          'No labels, references, or citations found in project.'
+        )}
       </div>
     )
   }
@@ -1454,20 +1596,28 @@ function ReferencesDetail({
     <div className="ai-assist-tool-detail-refs">
       {duplicateLabels.length > 0 && (
         <div className="ai-assist-refs-warning">
-          <strong>Duplicate labels:</strong> {duplicateLabels.join(', ')}
+          <strong>{t('ai_assist_tool_duplicate_labels', 'Duplicate labels:')}</strong>{' '}
+          {duplicateLabels.join(', ')}
         </div>
       )}
 
       {duplicateBibKeys.length > 0 && (
         <div className="ai-assist-refs-warning">
-          <strong>Duplicate bib keys:</strong> {duplicateBibKeys.join(', ')}
+          <strong>
+            {t('ai_assist_tool_duplicate_bib_keys', 'Duplicate bib keys:')}
+          </strong>{' '}
+          {duplicateBibKeys.join(', ')}
         </div>
       )}
 
       {incompleteBibEntries.length > 0 && (
         <div className="ai-assist-refs-section">
           <div className="ai-assist-refs-section-title">
-            Incomplete Bib Entries ({incompleteBibEntries.length})
+            {t(
+              'ai_assist_tool_incomplete_bib_entries',
+              'Incomplete Bib Entries (__count__)',
+              { count: incompleteBibEntries.length }
+            )}
           </div>
           <div className="ai-assist-refs-list">
             {incompleteBibEntries.map((entry: any, idx: number) => (
@@ -1488,7 +1638,9 @@ function ReferencesDetail({
                 </span>
                 {Array.isArray(entry.missing) && entry.missing.length > 0 && (
                   <span className="ai-assist-ref-badge unresolved">
-                    missing {entry.missing.join(', ')}
+                    {t('ai_assist_tool_missing_refs', {
+                      refs: entry.missing.join(', '),
+                    })}
                   </span>
                 )}
               </div>
@@ -1500,7 +1652,11 @@ function ReferencesDetail({
       {refs.length > 0 && (
         <div className="ai-assist-refs-section">
           <div className="ai-assist-refs-section-title">
-            Cross-References ({refs.length})
+            {t(
+              'ai_assist_tool_cross_references',
+              'Cross-References (__count__)',
+              { count: refs.length }
+            )}
           </div>
           <div className="ai-assist-refs-list">
             {refs.map((r: any, idx: number) => (
@@ -1525,7 +1681,9 @@ function ReferencesDetail({
                 <span
                   className={`ai-assist-ref-badge ${r.resolved ? 'resolved' : 'unresolved'}`}
                 >
-                  {r.resolved ? '✓ OK' : '✗ Unresolved'}
+                  {r.resolved
+                    ? t('ai_assist_tool_ref_ok', '✓ OK')
+                    : t('ai_assist_tool_ref_unresolved', '✗ Unresolved')}
                 </span>
               </div>
             ))}
@@ -1536,7 +1694,9 @@ function ReferencesDetail({
       {citations.length > 0 && (
         <div className="ai-assist-refs-section">
           <div className="ai-assist-refs-section-title">
-            Citations ({citations.length})
+            {t('ai_assist_tool_citations', 'Citations (__count__)', {
+              count: citations.length,
+            })}
           </div>
           <div className="ai-assist-refs-list">
             {citations.map((c: any, idx: number) => (
@@ -1561,7 +1721,9 @@ function ReferencesDetail({
                 <span
                   className={`ai-assist-ref-badge ${c.resolved ? 'resolved' : 'unresolved'}`}
                 >
-                  {c.resolved ? '✓ OK' : '✗ Missing'}
+                  {c.resolved
+                    ? t('ai_assist_tool_ref_ok', '✓ OK')
+                    : t('ai_assist_tool_ref_missing', '✗ Missing')}
                 </span>
               </div>
             ))}
@@ -1572,7 +1734,9 @@ function ReferencesDetail({
       {labels.length > 0 && (
         <div className="ai-assist-refs-section">
           <div className="ai-assist-refs-section-title">
-            Labels ({labels.length})
+            {t('ai_assist_tool_labels', 'Labels (__count__)', {
+              count: labels.length,
+            })}
           </div>
           <div className="ai-assist-refs-list">
             {labels.slice(0, 30).map((l: any, idx: number) => (
@@ -1595,7 +1759,11 @@ function ReferencesDetail({
             ))}
             {labels.length > 30 && (
               <div className="ai-assist-tool-detail-note">
-                +{labels.length - 30} more labels
+                {t(
+                  'ai_assist_tool_more_labels',
+                  '+__count__ more labels',
+                  { count: labels.length - 30 }
+                )}
               </div>
             )}
           </div>
@@ -1605,7 +1773,11 @@ function ReferencesDetail({
       {bibKeys.length > 0 && (
         <div className="ai-assist-refs-section">
           <div className="ai-assist-refs-section-title">
-            Bibliography Entries ({bibKeys.length})
+            {t(
+              'ai_assist_tool_bibliography_entries',
+              'Bibliography Entries (__count__)',
+              { count: bibKeys.length }
+            )}
           </div>
           <div className="ai-assist-refs-list">
             {bibKeys.slice(0, 30).map((b: any, idx: number) => (
@@ -1626,7 +1798,9 @@ function ReferencesDetail({
             ))}
             {bibKeys.length > 30 && (
               <div className="ai-assist-tool-detail-note">
-                +{bibKeys.length - 30} more entries
+                {t('ai_assist_tool_more_entries', {
+                  count: bibKeys.length - 30,
+                })}
               </div>
             )}
           </div>
@@ -1636,30 +1810,57 @@ function ReferencesDetail({
   )
 }
 
-const SETTING_LABELS: Record<string, string> = {
-  overallTheme: 'Overall Theme',
-  editorTheme: 'Editor Theme',
-  editorLightTheme: 'Editor Light Theme',
-  editorDarkTheme: 'Editor Dark Theme',
-  darkModePdf: 'Dark Mode PDF',
-  fontSize: 'Font Size',
-  fontFamily: 'Font Family',
-  lineHeight: 'Line Spacing',
-  compiler: 'Compiler Engine',
-  imageName: 'TeX Live Version',
-  rootDocPath: 'Root Document',
-  rootDocId: 'Root Doc ID',
-  draft: 'Draft Mode',
-  stopOnFirstError: 'Stop on Error',
-  mode: 'Keybinding Mode',
-  autoComplete: 'Auto-complete',
-  autoPairDelimiters: 'Auto-close Brackets',
-  syntaxValidation: 'Syntax Validation',
-  pdfViewer: 'PDF Viewer',
-  mathPreview: 'Math Preview',
-  breadcrumbs: 'Breadcrumbs Bar',
-  editorTabs: 'Editor Tabs',
-  spellCheckLanguage: 'Spell-check Language',
+function getSettingLabel(key: string, t: TranslateFn): string {
+  switch (key) {
+    case 'overallTheme':
+      return t('ai_assist_setting_overall_theme', 'Overall Theme')
+    case 'editorTheme':
+      return t('ai_assist_setting_editor_theme', 'Editor Theme')
+    case 'editorLightTheme':
+      return t('ai_assist_setting_editor_light_theme', 'Editor Light Theme')
+    case 'editorDarkTheme':
+      return t('ai_assist_setting_editor_dark_theme', 'Editor Dark Theme')
+    case 'darkModePdf':
+      return t('ai_assist_setting_dark_mode_pdf', 'Dark Mode PDF')
+    case 'fontSize':
+      return t('ai_assist_setting_font_size', 'Font Size')
+    case 'fontFamily':
+      return t('ai_assist_setting_font_family', 'Font Family')
+    case 'lineHeight':
+      return t('ai_assist_setting_line_spacing', 'Line Spacing')
+    case 'compiler':
+      return t('ai_assist_setting_compiler_engine', 'Compiler Engine')
+    case 'imageName':
+      return t('ai_assist_setting_tex_live_version', 'TeX Live Version')
+    case 'rootDocPath':
+      return t('ai_assist_setting_root_document', 'Root Document')
+    case 'rootDocId':
+      return t('ai_assist_setting_root_doc_id', 'Root Doc ID')
+    case 'draft':
+      return t('ai_assist_setting_draft_mode', 'Draft Mode')
+    case 'stopOnFirstError':
+      return t('ai_assist_setting_stop_on_error', 'Stop on Error')
+    case 'mode':
+      return t('ai_assist_setting_keybinding_mode', 'Keybinding Mode')
+    case 'autoComplete':
+      return t('ai_assist_setting_auto_complete', 'Auto-complete')
+    case 'autoPairDelimiters':
+      return t('ai_assist_setting_auto_close_brackets', 'Auto-close Brackets')
+    case 'syntaxValidation':
+      return t('ai_assist_setting_syntax_validation', 'Syntax Validation')
+    case 'pdfViewer':
+      return t('ai_assist_setting_pdf_viewer', 'PDF Viewer')
+    case 'mathPreview':
+      return t('ai_assist_setting_math_preview', 'Math Preview')
+    case 'breadcrumbs':
+      return t('ai_assist_setting_breadcrumbs_bar', 'Breadcrumbs Bar')
+    case 'editorTabs':
+      return t('ai_assist_setting_editor_tabs', 'Editor Tabs')
+    case 'spellCheckLanguage':
+      return t('ai_assist_setting_spell_check_language', 'Spell-check Language')
+    default:
+      return key
+  }
 }
 
 function list<T = any>(val: unknown): T[] {
@@ -1667,6 +1868,7 @@ function list<T = any>(val: unknown): T[] {
 }
 
 function ListAvailableSettingsDetail({ options }: { options: any }) {
+  const { t } = useTranslation()
   if (!options || typeof options !== 'object') return null
   const compilers: string[] = list(options.compilers)
   const imageNames: any[] = list(options.imageNames)
@@ -1687,7 +1889,7 @@ function ListAvailableSettingsDetail({ options }: { options: any }) {
       {compilers.length > 0 && (
         <div className="ai-assist-settings-group">
           <span className="ai-assist-settings-group-label">
-            LaTeX Compilers
+            {t('ai_assist_settings_latex_compilers', 'LaTeX Compilers')}
           </span>
           <div className="ai-assist-settings-chips">
             {compilers.map(c => (
@@ -1702,17 +1904,15 @@ function ListAvailableSettingsDetail({ options }: { options: any }) {
       {imageNames.length > 0 && (
         <div className="ai-assist-settings-group">
           <span className="ai-assist-settings-group-label">
-            TeX Live Versions
+            {t('ai_assist_settings_tex_live_versions', 'TeX Live Versions')}
           </span>
           <div className="ai-assist-settings-chips">
             {imageNames.map((img: any) => (
-              <span
-                key={img.imageName || img}
-                className="ai-assist-settings-chip"
-                title={img.imageDesc}
-              >
-                {img.imageDesc || img.imageName || img}
-              </span>
+              <HoverHint key={img.imageName || img} description={img.imageDesc}>
+                  <span className="ai-assist-settings-chip">
+                    {img.imageDesc || img.imageName || img}
+                  </span>
+              </HoverHint>
             ))}
           </div>
         </div>
@@ -1721,7 +1921,7 @@ function ListAvailableSettingsDetail({ options }: { options: any }) {
       {editorThemes.length > 0 && (
         <div className="ai-assist-settings-group">
           <span className="ai-assist-settings-group-label">
-            Editor Syntax Themes
+            {t('ai_assist_settings_editor_syntax_themes', 'Editor Syntax Themes')}
           </span>
           <div className="ai-assist-settings-chips">
             {editorThemes.map(theme => (
@@ -1735,7 +1935,9 @@ function ListAvailableSettingsDetail({ options }: { options: any }) {
 
       {overallThemes.length > 0 && (
         <div className="ai-assist-settings-group">
-          <span className="ai-assist-settings-group-label">Overall Themes</span>
+          <span className="ai-assist-settings-group-label">
+            {t('ai_assist_settings_overall_themes', 'Overall Themes')}
+          </span>
           <div className="ai-assist-settings-chips">
             {overallThemes.map(t => (
               <span key={t} className="ai-assist-settings-chip">
@@ -1749,7 +1951,7 @@ function ListAvailableSettingsDetail({ options }: { options: any }) {
       {editorModes.length > 0 && (
         <div className="ai-assist-settings-group">
           <span className="ai-assist-settings-group-label">
-            Keybinding Modes
+            {t('ai_assist_settings_keybinding_modes', 'Keybinding Modes')}
           </span>
           <div className="ai-assist-settings-chips">
             {editorModes.map(m => (
@@ -1763,16 +1965,16 @@ function ListAvailableSettingsDetail({ options }: { options: any }) {
 
       {fontFamilies.length > 0 && (
         <div className="ai-assist-settings-group">
-          <span className="ai-assist-settings-group-label">Code Fonts</span>
+          <span className="ai-assist-settings-group-label">
+            {t('ai_assist_settings_code_fonts', 'Code Fonts')}
+          </span>
           <div className="ai-assist-settings-chips">
             {fontFamilies.map((f: any) => (
-              <span
-                key={f.name || f}
-                className="ai-assist-settings-chip"
-                title={f.label}
-              >
-                {f.label ? `${f.name} (${f.label})` : f.name || f}
-              </span>
+              <HoverHint key={f.name || f} description={f.label}>
+                  <span className="ai-assist-settings-chip">
+                    {f.label ? `${f.name} (${f.label})` : f.name || f}
+                  </span>
+              </HoverHint>
             ))}
           </div>
         </div>
@@ -1780,7 +1982,9 @@ function ListAvailableSettingsDetail({ options }: { options: any }) {
 
       {lineHeights.length > 0 && (
         <div className="ai-assist-settings-group">
-          <span className="ai-assist-settings-group-label">Line Spacing</span>
+          <span className="ai-assist-settings-group-label">
+            {t('ai_assist_settings_line_spacing', 'Line Spacing')}
+          </span>
           <div className="ai-assist-settings-chips">
             {lineHeights.map(lh => (
               <span key={lh} className="ai-assist-settings-chip">
@@ -1794,7 +1998,7 @@ function ListAvailableSettingsDetail({ options }: { options: any }) {
       {spellCheckLanguages.length > 0 && (
         <div className="ai-assist-settings-group">
           <span className="ai-assist-settings-group-label">
-            Spellcheck Languages
+            {t('ai_assist_settings_spellcheck_languages', 'Spellcheck Languages')}
           </span>
           <div className="ai-assist-settings-chips">
             {spellCheckLanguages.slice(0, 14).map((lang: any) => (
@@ -1809,7 +2013,9 @@ function ListAvailableSettingsDetail({ options }: { options: any }) {
             ))}
             {spellCheckLanguages.length > 14 && (
               <span className="ai-assist-settings-chip-more">
-                +{spellCheckLanguages.length - 14} more
+                {t('ai_assist_tool_more_count', '+__count__ more', {
+                  count: spellCheckLanguages.length - 14,
+                })}
               </span>
             )}
           </div>
@@ -1818,7 +2024,9 @@ function ListAvailableSettingsDetail({ options }: { options: any }) {
 
       {pdfViewers.length > 0 && (
         <div className="ai-assist-settings-group">
-          <span className="ai-assist-settings-group-label">PDF Viewer</span>
+          <span className="ai-assist-settings-group-label">
+            {t('ai_assist_setting_pdf_viewer', 'PDF Viewer')}
+          </span>
           <div className="ai-assist-settings-chips">
             {pdfViewers.map(v => (
               <span key={v} className="ai-assist-settings-chip">
@@ -1839,6 +2047,7 @@ function GetProjectSettingsDetail({
   settings: any
   openFile: (path: string) => void
 }) {
+  const { t } = useTranslation()
   if (!settings || typeof settings !== 'object') return null
   const { compiler, appearance, editor, spelling, name, description } =
     settings
@@ -1847,30 +2056,39 @@ function GetProjectSettingsDetail({
     <div className="ai-assist-settings-detail">
       {name && (
         <div className="ai-assist-settings-section-header">
-          <strong>Project:</strong> {name}
+          <strong>{t('ai_assist_settings_project_label', 'Project:')}</strong>{' '}
+          {name}
           {description ? ` — ${description}` : ''}
         </div>
       )}
 
       {compiler && (
         <div className="ai-assist-settings-group">
-          <span className="ai-assist-settings-group-label">Compiler</span>
+          <span className="ai-assist-settings-group-label">
+            {t('compiler', 'Compiler')}
+          </span>
           <div className="ai-assist-settings-rows">
             <div className="ai-assist-settings-row">
-              <span className="ai-assist-settings-key">Compiler:</span>
+              <span className="ai-assist-settings-key">
+                {t('ai_assist_settings_compiler_label', 'Compiler:')}
+              </span>
               <span className="ai-assist-settings-val">
                 {compiler.compiler || 'pdflatex'}
               </span>
             </div>
             <div className="ai-assist-settings-row">
-              <span className="ai-assist-settings-key">TeX Live:</span>
+              <span className="ai-assist-settings-key">
+                {t('ai_assist_settings_tex_live_label', 'TeX Live:')}
+              </span>
               <span className="ai-assist-settings-val">
                 {compiler.imageName || 'default'}
               </span>
             </div>
             {compiler.rootDocPath && (
               <div className="ai-assist-settings-row">
-                <span className="ai-assist-settings-key">Root Doc:</span>
+                <span className="ai-assist-settings-key">
+                  {t('ai_assist_settings_root_doc_label', 'Root Doc:')}
+                </span>
                 <span
                   role="button"
                   tabIndex={0}
@@ -1885,15 +2103,23 @@ function GetProjectSettingsDetail({
               </div>
             )}
             <div className="ai-assist-settings-row">
-              <span className="ai-assist-settings-key">Draft Mode:</span>
+              <span className="ai-assist-settings-key">
+                {t('ai_assist_settings_draft_mode_label', 'Draft Mode:')}
+              </span>
               <span className="ai-assist-settings-val">
-                {compiler.draft ? 'Enabled' : 'Disabled'}
+                {compiler.draft
+                  ? t('enabled', 'Enabled')
+                  : t('disabled', 'Disabled')}
               </span>
             </div>
             <div className="ai-assist-settings-row">
-              <span className="ai-assist-settings-key">Stop on Error:</span>
+              <span className="ai-assist-settings-key">
+                {t('ai_assist_settings_stop_on_error_label', 'Stop on Error:')}
+              </span>
               <span className="ai-assist-settings-val">
-                {compiler.stopOnFirstError ? 'Enabled' : 'Disabled'}
+                {compiler.stopOnFirstError
+                  ? t('enabled', 'Enabled')
+                  : t('disabled', 'Disabled')}
               </span>
             </div>
           </div>
@@ -1902,29 +2128,39 @@ function GetProjectSettingsDetail({
 
       {appearance && (
         <div className="ai-assist-settings-group">
-          <span className="ai-assist-settings-group-label">Appearance</span>
+          <span className="ai-assist-settings-group-label">
+            {t('appearance', 'Appearance')}
+          </span>
           <div className="ai-assist-settings-rows">
             <div className="ai-assist-settings-row">
-              <span className="ai-assist-settings-key">Overall Theme:</span>
+              <span className="ai-assist-settings-key">
+                {t('ai_assist_settings_overall_theme_label', 'Overall Theme:')}
+              </span>
               <span className="ai-assist-settings-val">
                 {appearance.overallTheme || 'system'}
               </span>
             </div>
             <div className="ai-assist-settings-row">
-              <span className="ai-assist-settings-key">Editor Theme:</span>
+              <span className="ai-assist-settings-key">
+                {t('ai_assist_settings_editor_theme_label', 'Editor Theme:')}
+              </span>
               <span className="ai-assist-settings-val">
                 {appearance.editorTheme || 'textmate'}
               </span>
             </div>
             <div className="ai-assist-settings-row">
-              <span className="ai-assist-settings-key">Font Size:</span>
+              <span className="ai-assist-settings-key">
+                {t('ai_assist_settings_font_size_label', 'Font Size:')}
+              </span>
               <span className="ai-assist-settings-val">
                 {appearance.fontSize ?? 12}px
               </span>
             </div>
             {appearance.fontFamily && (
               <div className="ai-assist-settings-row">
-                <span className="ai-assist-settings-key">Font Family:</span>
+                <span className="ai-assist-settings-key">
+                  {t('ai_assist_settings_font_family_label', 'Font Family:')}
+                </span>
                 <span className="ai-assist-settings-val">
                   {appearance.fontFamily}
                 </span>
@@ -1932,16 +2168,22 @@ function GetProjectSettingsDetail({
             )}
             {appearance.lineHeight && (
               <div className="ai-assist-settings-row">
-                <span className="ai-assist-settings-key">Line Spacing:</span>
+                <span className="ai-assist-settings-key">
+                  {t('ai_assist_settings_line_spacing_label', 'Line Spacing:')}
+                </span>
                 <span className="ai-assist-settings-val">
                   {appearance.lineHeight}
                 </span>
               </div>
             )}
             <div className="ai-assist-settings-row">
-              <span className="ai-assist-settings-key">Dark Mode PDF:</span>
+              <span className="ai-assist-settings-key">
+                {t('ai_assist_settings_dark_mode_pdf_label', 'Dark Mode PDF:')}
+              </span>
               <span className="ai-assist-settings-val">
-                {appearance.darkModePdf ? 'Enabled' : 'Disabled'}
+                {appearance.darkModePdf
+                  ? t('enabled', 'Enabled')
+                  : t('disabled', 'Disabled')}
               </span>
             </div>
           </div>
@@ -1951,47 +2193,61 @@ function GetProjectSettingsDetail({
       {editor && (
         <div className="ai-assist-settings-group">
           <span className="ai-assist-settings-group-label">
-            Editor Behavior
+            {t('ai_assist_settings_editor_behavior', 'Editor Behavior')}
           </span>
           <div className="ai-assist-settings-rows">
             <div className="ai-assist-settings-row">
-              <span className="ai-assist-settings-key">Keybindings:</span>
+              <span className="ai-assist-settings-key">
+                {t('ai_assist_settings_keybindings_label', 'Keybindings:')}
+              </span>
               <span className="ai-assist-settings-val">
                 {editor.mode || 'none'}
               </span>
             </div>
             <div className="ai-assist-settings-row">
-              <span className="ai-assist-settings-key">Auto-complete:</span>
+              <span className="ai-assist-settings-key">
+                {t('ai_assist_settings_auto_complete_label', 'Auto-complete:')}
+              </span>
               <span className="ai-assist-settings-val">
-                {editor.autoComplete ? 'On' : 'Off'}
+                {editor.autoComplete ? t('on', 'On') : t('off', 'Off')}
               </span>
             </div>
             <div className="ai-assist-settings-row">
               <span className="ai-assist-settings-key">
-                Auto-close Brackets:
+                {t(
+                  'ai_assist_settings_auto_close_brackets_label',
+                  'Auto-close Brackets:'
+                )}
               </span>
               <span className="ai-assist-settings-val">
-                {editor.autoPairDelimiters ? 'On' : 'Off'}
+                {editor.autoPairDelimiters ? t('on', 'On') : t('off', 'Off')}
               </span>
             </div>
             <div className="ai-assist-settings-row">
               <span className="ai-assist-settings-key">
-                Syntax Validation:
+                {t(
+                  'ai_assist_settings_syntax_validation_label',
+                  'Syntax Validation:'
+                )}
               </span>
               <span className="ai-assist-settings-val">
-                {editor.syntaxValidation ? 'On' : 'Off'}
+                {editor.syntaxValidation ? t('on', 'On') : t('off', 'Off')}
               </span>
             </div>
             <div className="ai-assist-settings-row">
-              <span className="ai-assist-settings-key">PDF Viewer:</span>
+              <span className="ai-assist-settings-key">
+                {t('ai_assist_settings_pdf_viewer_label', 'PDF Viewer:')}
+              </span>
               <span className="ai-assist-settings-val">
                 {editor.pdfViewer || 'pdfjs'}
               </span>
             </div>
             <div className="ai-assist-settings-row">
-              <span className="ai-assist-settings-key">Math Preview:</span>
+              <span className="ai-assist-settings-key">
+                {t('ai_assist_settings_math_preview_label', 'Math Preview:')}
+              </span>
               <span className="ai-assist-settings-val">
-                {editor.mathPreview ? 'On' : 'Off'}
+                {editor.mathPreview ? t('on', 'On') : t('off', 'Off')}
               </span>
             </div>
           </div>
@@ -2000,10 +2256,14 @@ function GetProjectSettingsDetail({
 
       {spelling?.spellCheckLanguage && (
         <div className="ai-assist-settings-group">
-          <span className="ai-assist-settings-group-label">Spelling</span>
+          <span className="ai-assist-settings-group-label">
+            {t('ai_assist_settings_spelling', 'Spelling')}
+          </span>
           <div className="ai-assist-settings-rows">
             <div className="ai-assist-settings-row">
-              <span className="ai-assist-settings-key">Language:</span>
+              <span className="ai-assist-settings-key">
+                {t('ai_assist_settings_language_label', 'Language:')}
+              </span>
               <span className="ai-assist-settings-val">
                 {spelling.spellCheckLanguage}
               </span>
@@ -2022,15 +2282,19 @@ function ConfigureSettingsDetail({
   call: ToolCallRecord
   result: any
 }) {
+  const { t } = useTranslation()
   const args = (call.args ?? {}) as Record<string, any>
   const updated = (result?.updatedSettings ?? args) as Record<string, any>
   const keys = Object.keys(updated).filter(
     k => k !== 'status' && k !== 'message'
   )
-  const message = result?.message || 'Settings updated successfully.'
+  const message =
+    result?.message ||
+    t('ai_assist_settings_updated', 'Settings updated successfully.')
 
   const formatValue = (key: string, val: any) => {
-    if (typeof val === 'boolean') return val ? 'Enabled' : 'Disabled'
+    if (typeof val === 'boolean')
+      return val ? t('enabled', 'Enabled') : t('disabled', 'Disabled')
     if (key === 'fontSize' && typeof val === 'number') return `${val}px`
     return String(val ?? '')
   }
@@ -2043,7 +2307,7 @@ function ConfigureSettingsDetail({
           {keys.map(key => (
             <div key={key} className="ai-assist-settings-row">
               <span className="ai-assist-settings-key">
-                {SETTING_LABELS[key] || key}:
+                {getSettingLabel(key, t)}:
               </span>
               <span className="ai-assist-settings-val">
                 {formatValue(key, updated[key])}
@@ -2063,6 +2327,7 @@ function GenericToolDetail({
   call: ToolCallRecord
   result: any
 }) {
+  const { t } = useTranslation()
   const callArgsObj =
     call.args && typeof call.args === 'object' && !Array.isArray(call.args)
       ? (call.args as Record<string, unknown>)
@@ -2080,7 +2345,7 @@ function GenericToolDetail({
     }
     return (
       <div className="ai-assist-tool-detail-note">
-        No additional parameters.
+        {t('ai_assist_tool_no_additional_params', 'No additional parameters.')}
       </div>
     )
   }

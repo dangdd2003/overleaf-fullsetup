@@ -1,4 +1,5 @@
 import classNames from 'classnames'
+import { useTranslation } from 'react-i18next'
 import OLBadge from '@/shared/components/ol/ol-badge'
 import OLTable from '@/shared/components/ol/ol-table'
 import Description from './description'
@@ -74,6 +75,7 @@ function Field({
   example?: unknown
   nested?: boolean
 }) {
+  const { t } = useTranslation()
   return (
     <tr className={classNames('api-docs-field', { 'is-nested': nested })}>
       <td className="api-docs-field-name-cell">
@@ -85,17 +87,17 @@ function Field({
               bg="light"
               className="badge-themed api-docs-badge-neutral api-docs-field-badge"
             >
-              in {location}
+              {t('api_docs_in_location', 'in __location__', { location })}
             </OLBadge>
           )}
           {required && (
             <OLBadge bg="danger" className="api-docs-field-badge">
-              required
+              {t('api_docs_required', 'required')}
             </OLBadge>
           )}
           {deprecated && (
             <OLBadge bg="warning" className="api-docs-field-badge">
-              deprecated
+              {t('api_docs_deprecated_lowercase', 'deprecated')}
             </OLBadge>
           )}
         </div>
@@ -104,7 +106,8 @@ function Field({
         <Description text={description} />
         {example !== undefined && (
           <div className="api-docs-example">
-            Example: <code>{exampleText(example)}</code>
+            {t('api_docs_example_label', 'Example:')}{' '}
+            <code>{exampleText(example)}</code>
           </div>
         )}
       </td>
@@ -121,13 +124,14 @@ function FieldTable({
   rows: FieldRow[]
   label: string
 }) {
+  const { t } = useTranslation()
   return (
     <OLTable responsive borderless size="sm" className="api-docs-fields">
       <caption className="visually-hidden">{label}</caption>
       <thead>
         <tr>
-          <th scope="col">Name</th>
-          <th scope="col">Description</th>
+          <th scope="col">{t('api_docs_column_name', 'Name')}</th>
+          <th scope="col">{t('api_docs_column_description', 'Description')}</th>
         </tr>
       </thead>
       <tbody>
@@ -163,12 +167,13 @@ export function SchemaTable({
   spec: OpenApiSpec
   schema?: SchemaObject
 }) {
+  const { t } = useTranslation()
   const resolved = resolveSchema(spec, schema)
   const variants = resolved.oneOf || resolved.anyOf
   if (variants?.length) {
     return (
       <div className="api-docs-variants">
-        <p className="api-docs-muted">One of:</p>
+        <p className="api-docs-muted">{t('api_docs_one_of', 'One of:')}</p>
         {variants.map((variant, index) => {
           const rows = fieldRows(spec, variant)
           return (
@@ -201,7 +206,8 @@ export function SchemaTable({
         />
       ) : (
         <p className="api-docs-type">
-          Type: <code>{schemaLabel(spec, schema)}</code>
+          {t('api_docs_type_label', 'Type:')}{' '}
+          <code>{schemaLabel(spec, schema)}</code>
         </p>
       )}
     </div>
@@ -215,13 +221,16 @@ export function ParameterTable({
   spec: OpenApiSpec
   parameters: ParameterObject[]
 }) {
+  const { t } = useTranslation()
   return (
     <OLTable responsive borderless size="sm" className="api-docs-fields">
-      <caption className="visually-hidden">Parameters</caption>
+      <caption className="visually-hidden">
+        {t('api_docs_parameters', 'Parameters')}
+      </caption>
       <thead>
         <tr>
-          <th scope="col">Name</th>
-          <th scope="col">Description</th>
+          <th scope="col">{t('api_docs_column_name', 'Name')}</th>
+          <th scope="col">{t('api_docs_column_description', 'Description')}</th>
         </tr>
       </thead>
       <tbody>

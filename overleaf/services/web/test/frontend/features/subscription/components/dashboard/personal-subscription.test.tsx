@@ -25,6 +25,9 @@ import { location } from '@/shared/components/location'
 import { formatPaymentDateTime } from '@/features/subscription/util/payment-dates'
 
 describe('<PersonalSubscription />', function () {
+  beforeEach(function () {
+    window.metaAttributesCache.clear()
+  })
   afterEach(function () {
     cleanUpContext()
   })

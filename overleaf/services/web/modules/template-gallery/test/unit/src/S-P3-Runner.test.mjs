@@ -329,6 +329,21 @@ describe('S-P3 Runner tick, heartbeat and leadership', () => {
     )
   })
 
+  it('does not release the crawler lease before active maintenance ends', async () => {
+    const cfg = cfgWith()
+    await startRunner(cfg)
+    blockGcJob()
+    mocked(JobStore.claimNext).mockResolvedValueOnce({ _id: 'gc-stop', kind: 'gc', attempt: 1 })
+    const tick = Runner.tick(cfg)
+    await flush()
+    const stopped = Runner.stop()
+    await flush()
+    expect(Lock.release).not.toHaveBeenCalled()
+    releaseGc({ ok: true })
+    await Promise.all([stopped, tick])
+    expect(Lock.release).toHaveBeenCalledWith('crawler', expect.any(String))
+  })
+
   it('claims nothing after stop, even when a tick is called', async () => {
     const cfg = cfgWith()
     await startRunner(cfg)

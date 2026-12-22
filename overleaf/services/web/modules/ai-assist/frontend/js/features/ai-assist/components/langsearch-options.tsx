@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next'
 import ToggleSetting from '@/features/ide-settings/components/toggle-setting'
 import DropdownSetting from '@/features/ide-settings/components/dropdown-setting'
 import { ApiHeading, SettingsGroup, TextSetting } from './web-search-settings'
@@ -96,6 +97,7 @@ export default function LangsearchOptions({
   draft: LangsearchDraft
   onChange: (next: LangsearchDraft) => void
 }) {
+  const { t } = useTranslation()
   const setFlag = (key: FlagKey, value: boolean) =>
     onChange({ ...draft, [key]: value })
   const setText = (key: StringKey<LangsearchDraft>, value: string) =>
@@ -156,54 +158,95 @@ export default function LangsearchOptions({
   return (
     <>
       <ApiHeading
-        title="Search API"
-        description="Used for every web_search. Blank fields use the default each one names."
+        title={t('ai_assist_ws_api_search', 'Search API')}
+        description={t(
+          'ai_assist_ws_api_search_desc',
+          'Used for every web_search. Blank fields use the default each one names.'
+        )}
       />
-      <SettingsGroup title="Search parameters">
+      <SettingsGroup
+        title={t('ai_assist_ws_group_search_parameters', 'Search parameters')}
+      >
         {text(
           'maxResults',
-          'Results per search',
-          'Number of results to return, from 1 to 50. Default 10.',
+          t('ai_assist_ws_results_per_search', 'Results per search'),
+          t(
+            'ai_assist_ws_langsearch_max_results_desc',
+            'Number of results to return, from 1 to 50. Default 10.'
+          ),
           '10',
           { type: 'number', min: 1, max: 50 }
         )}
         {dropdown(
           'freshness',
-          'Freshness',
-          'Filter search results by publication date.',
+          t('ai_assist_ws_freshness', 'Freshness'),
+          t(
+            'ai_assist_ws_langsearch_freshness_desc',
+            'Filter search results by publication date.'
+          ),
           [
-            { value: '', label: 'No limit (default)' },
-            { value: 'oneDay', label: 'Past 24 hours' },
-            { value: 'oneWeek', label: 'Past week' },
-            { value: 'oneMonth', label: 'Past month' },
-            { value: 'oneYear', label: 'Past year' },
+            {
+              value: '',
+              label: t('ai_assist_ws_opt_no_limit_default', 'No limit (default)'),
+            },
+            {
+              value: 'oneDay',
+              label: t('ai_assist_ws_opt_past_24h', 'Past 24 hours'),
+            },
+            {
+              value: 'oneWeek',
+              label: t('ai_assist_ws_opt_past_week', 'Past week'),
+            },
+            {
+              value: 'oneMonth',
+              label: t('ai_assist_ws_opt_past_month', 'Past month'),
+            },
+            {
+              value: 'oneYear',
+              label: t('ai_assist_ws_opt_past_year', 'Past year'),
+            },
           ]
         )}
         {text(
           'includeDomains',
-          'Include domains',
-          'Only return results from these domains, separated by commas.',
+          t('ai_assist_ws_include_domains', 'Include domains'),
+          t(
+            'ai_assist_ws_include_domains_desc',
+            'Only return results from these domains, separated by commas.'
+          ),
           'arxiv.org, nature.com',
           { wide: true }
         )}
         {text(
           'excludeDomains',
-          'Exclude domains',
-          'Exclude results from these domains, separated by commas.',
+          t('ai_assist_ws_exclude_domains', 'Exclude domains'),
+          t(
+            'ai_assist_ws_exclude_domains_desc',
+            'Exclude results from these domains, separated by commas.'
+          ),
           'pinterest.com',
           { wide: true }
         )}
         {toggle(
           'includeContent',
-          'Extract full webpage content',
-          'Retrieve full webpage text directly with search results.'
+          t(
+            'ai_assist_ws_extract_full_webpage',
+            'Extract full webpage content'
+          ),
+          t(
+            'ai_assist_ws_extract_full_webpage_desc',
+            'Retrieve full webpage text directly with search results.'
+          )
         )}
         {draft.includeContent &&
           text(
             'maxCharacters',
-            'Max characters per page',
-            'Maximum characters of page text to extract per result (100–100,000).',
-            'Unlimited',
+            t('ai_assist_ws_max_chars_per_page', 'Max characters per page'),
+            t(
+              'ai_assist_ws_max_chars_per_page_desc',
+              'Maximum characters of page text to extract per result (100–100,000).'
+            ),
+            t('ai_assist_ws_unlimited', 'Unlimited'),
             { type: 'number', min: 100, max: 100000 }
           )}
       </SettingsGroup>

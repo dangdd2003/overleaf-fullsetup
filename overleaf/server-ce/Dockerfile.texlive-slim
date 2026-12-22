@@ -4,7 +4,7 @@
 # Fast build (~1-2 mins), small footprint (~350MB-500MB) for testing
 # -----------------------------------------------------------
 
-FROM phusion/baseimage:noble-1.0.3
+FROM phusion/baseimage:resolute-1.0.30
 
 ENV DEBIAN_FRONTEND=noninteractive
 ENV TEXMFVAR=/tmp/texmf-var
@@ -12,81 +12,74 @@ ENV HOME=/tmp
 
 ARG TEXLIVE_YEAR=2026
 ARG TEXLIVE_MIRROR=https://mirror.ctan.org/systems/texlive/tlnet
-ARG TEXLIVE_INSTALLER_URL=""
 
-# 1. Install essential system dependencies, fonts, and utilities
+# install-texlive.sh links the year's binaries for this architecture here
+ENV PATH=/usr/local/texlive/bin:/usr/local/bin:$PATH
+
+# 1. Install what installing TeX Live and compiling need, and base fonts
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
-      build-essential \
-      wget \
-      unzip \
       time \
-      poppler-utils \
-      optipng \
-      git \
+      perl \
       python3 \
       python-is-python3 \
       python3-pygments \
-      libwww-perl \
       ca-certificates \
       curl \
       gnupg \
+      xz-utils \
       qpdf \
-      make \
       fontconfig \
       ghostscript \
       chktex \
       fonts-liberation && \
-    fc-cache -f -v && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
-# 2. Install official basic TeX Live scheme + essential packages
-RUN mkdir -p /install-tl-unx && \
-    if [ -n "$TEXLIVE_INSTALLER_URL" ]; then \
-      echo "Downloading installer from specified URL: $TEXLIVE_INSTALLER_URL" && \
-      wget --quiet "$TEXLIVE_INSTALLER_URL" -O /install-tl-unx.tar.gz; \
-    else \
-      echo "Downloading installer for TeX Live ${TEXLIVE_YEAR}..." && \
-      (wget --quiet "${TEXLIVE_MIRROR}/install-tl-unx.tar.gz" -O /install-tl-unx.tar.gz || \
-       wget --quiet "https://ftp.math.utah.edu/pub/tex/historic/systems/texlive/${TEXLIVE_YEAR}/install-tl-unx.tar.gz" -O /install-tl-unx.tar.gz || \
-       wget --quiet "https://ftp.tu-chemnitz.de/pub/tug/historic/systems/texlive/${TEXLIVE_YEAR}/install-tl-unx.tar.gz" -O /install-tl-unx.tar.gz); \
-    fi && \
-    tar -xz -C /install-tl-unx --strip-components=1 -f /install-tl-unx.tar.gz && \
-    rm -f /install-tl-unx.tar.gz && \
-    echo "tlpdbopt_autobackup 0" >> /install-tl-unx/texlive.profile && \
-    echo "tlpdbopt_install_docfiles 0" >> /install-tl-unx/texlive.profile && \
-    echo "tlpdbopt_install_srcfiles 0" >> /install-tl-unx/texlive.profile && \
-    echo "selected_scheme scheme-basic" >> /install-tl-unx/texlive.profile && \
-    /install-tl-unx/install-tl \
-      -profile /install-tl-unx/texlive.profile \
-      -repository "${TEXLIVE_MIRROR}" && \
-    $(find /usr/local/texlive -name tlmgr) path add && \
-    tlmgr install --repository "${TEXLIVE_MIRROR}" \
+# 2. Install official basic TeX Live scheme + essential packages, verified
+COPY server-ce/texlive/install-texlive.sh /tmp/install-texlive.sh
+RUN sh /tmp/install-texlive.sh "$TEXLIVE_YEAR" "$TEXLIVE_MIRROR" scheme-basic \
       latexmk \
       texcount \
       synctex \
       etoolbox \
-      xetex && \
-    tlmgr path add && \
-    echo "shell_escape = t" >> /usr/local/texlive/${TEXLIVE_YEAR}/texmf.cnf && \
-    rm -rf /install-tl-unx && \
+      xetex \
+      fontspec \
+      unicode-math \
+      minted \
+      biblatex \
+      biber \
+      pygmentex && \
+    rm /tmp/install-texlive.sh && \
     command -v latexmk && \
     command -v pdflatex && \
     command -v xelatex && \
     command -v lualatex && \
     command -v synctex && \
     command -v texcount && \
-    kpsewhich article.cls amsmath.sty graphicx.sty hyperref.sty
+    command -v pygmentex && \
+    kpsewhich article.cls amsmath.sty graphicx.sty hyperref.sty \
+      fontspec.sty unicode-math.sty minted.sty biblatex.sty
 
-# 3. Copy custom Latexmk configuration ($go_mode = 3;)
-COPY server-ce/config/latexmkrc /usr/local/share/latexmk/LatexMk
+# 3. Overleaf's latexmk setup: chktex, glossaries, qpdf post-processing
+COPY server-ce/texlive/LatexMk /usr/local/share/latexmk/LatexMk
+COPY server-ce/texlive/run-chktex.sh server-ce/texlive/patchSynctex.R /usr/local/bin/
+COPY server-ce/texlive/09-texlive.conf /etc/fonts/conf.d/09-texlive.conf
+# Global minted config read from $HOME (/tmp). Project-level .latexminted_config
+# overrides in the compile directory are disabled (security.enable_cwd_config)
+COPY server-ce/texlive/.latexminted_config /tmp/.latexminted_config
 
-# 4. User and workspace isolation (handle pre-existing UID 1000 in Ubuntu Noble)
+# 4. Prebuild the font caches, so no compile rebuilds them on first use
+RUN fc-cache -f && \
+    TEXMFCACHE=/tmp/texmf-var luaotfload-tool --update && \
+    chmod -R a+rwX /tmp/texmf-var
+
+# 5. User and workspace isolation (handle pre-existing UID 1000 in Ubuntu)
 RUN (userdel -r ubuntu 2>/dev/null || true) && \
     (userdel -r tex 2>/dev/null || true) && \
     useradd -u 1000 -d /tmp -s /bin/bash tex && \
     mkdir -p /compile /tmp/texmf-var && \
-    chown -R tex:tex /compile /tmp
+    chown -R tex:tex /compile /tmp && \
+    chmod 1777 /tmp
 
 USER tex
 WORKDIR /compile

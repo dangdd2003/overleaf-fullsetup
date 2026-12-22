@@ -1,3 +1,5 @@
+import { redactSystemDetail } from './AiAssistRedact.mjs'
+import { PROSE_CHARS_PER_TOKEN } from './AiAssistContextUsage.mjs'
 import {
   CONNECTOR_SEARCH_TOOL,
   READ_CONNECTOR_RESULT_TOOL,
@@ -824,6 +826,7 @@ const RENDERERS = {
   },
 
   get_compile_result(result) {
+    if (result.status === 'still-building') return result.message || 'Stopped waiting; the build may still be running. Its result is not yet known. Check the editor later.'
     if (result.status === 'none' && result.message) return result.message
     if (typeof result.errorCount !== 'number') return JSON.stringify(result)
     const lines = [
@@ -1114,8 +1117,22 @@ export function withNotice(result, notice) {
   }
 }
 
-// Model-facing text is capped: a result is re-sent on every later step.
+// Model-facing text is capped: a result is re-sent on every later step. The cap
+// is a share of the run's context window, never above MAX_TOOL_RESULT_CHARS.
 export const MAX_TOOL_RESULT_CHARS = 60_000
+const MIN_TOOL_RESULT_CHARS = 8_000
+const TOOL_RESULT_WINDOW_SHARE = 0.25
+
+/**
+ * The cap on one model-facing result for a run's context window. It depends
+ * on the window only, so a run renders every result the same way each time.
+ */
+export function toolResultCharCap(contextWindow) {
+  const tokens = Number(contextWindow)
+  if (!Number.isFinite(tokens) || tokens <= 0) return MAX_TOOL_RESULT_CHARS
+  const chars = Math.round(tokens * PROSE_CHARS_PER_TOKEN * TOOL_RESULT_WINDOW_SHARE)
+  return Math.min(MAX_TOOL_RESULT_CHARS, Math.max(MIN_TOOL_RESULT_CHARS, chars))
+}
 
 // Where the text of a tool's result came from. Its text is written by someone
 // other than the user or the harness, so the model is told it is data.
@@ -1158,10 +1175,10 @@ export function frameUntrusted(source, text) {
   return `<tool_output source="${source}" trust="untrusted">\n${body}\n</tool_output>`
 }
 
-function capResultText(text) {
-  if (text.length <= MAX_TOOL_RESULT_CHARS) return text
-  const cut = text.length - MAX_TOOL_RESULT_CHARS
-  return `${text.slice(0, MAX_TOOL_RESULT_CHARS)}\n... [truncated: ${cut} more characters not shown]`
+function capResultText(text, cap) {
+  if (text.length <= cap) return text
+  const cut = text.length - cap
+  return `${text.slice(0, cap)}\n... [result truncated: the first ${cap} of ${text.length} characters are shown, ${cut} are not. A narrower request returns less text.]`
 }
 
 /**
@@ -1169,9 +1186,9 @@ function capResultText(text) {
  * frontend's own tool cards pass forUi, and get the plain text with no cap and
  * no frame. A notice is the harness talking, not the tool: it goes after the
  * result, outside the frame, and lives in the result object so a rebuilt
- * transcript renders the same.
+ * transcript renders the same. `contextWindow` (the run's) sets the cap.
  */
-export function renderToolResult(name, result, { forUi = false } = {}) {
+export function renderToolResult(name, result, { forUi = false, contextWindow } = {}) {
   if (
     result &&
     typeof result === 'object' &&
@@ -1180,16 +1197,50 @@ export function renderToolResult(name, result, { forUi = false } = {}) {
     result.notice
   ) {
     const { notice, ...rest } = result
-    return `${renderToolResult(name, rest, { forUi })}\n\n${notice}`
+    return `${renderToolResult(name, rest, { forUi, contextWindow })}\n\n${notice}`
   }
-  const body = renderToolBody(name, result)
+  // Server detail (compile paths, internal hosts, stack frames) never reaches
+  // the model or the run's UI. Project text, web pages and connector data are
+  // passed as they are: the model copies oldText from them, so they must match
+  // the source byte for byte. Their errors are server text, so are redacted.
+  const rendered = renderToolBody(name, result)
+  const body =
+    result?.error || !passesVerbatim(name) ? redactSystemDetail(rendered) : rendered
   if (forUi) return body
-  const capped = capResultText(body)
+  const capped = capResultText(body, toolResultCharCap(contextWindow))
   const source = untrustedSourceOf(name)
   return source ? frameUntrusted(source, capped) : capped
 }
 
+/** Tools whose output is the user's own content or external data, not server text. */
+const VERBATIM_TOOLS = new Set([
+  'read_file',
+  'search_text',
+  'search_project',
+  'get_outline',
+  'project_map',
+  'get_references',
+  'get_packages',
+  'list_files',
+  'edit_file',
+  'create_file',
+  'web_search',
+  'web_fetch',
+  'present_plan',
+  CONNECTOR_SEARCH_TOOL,
+  READ_CONNECTOR_RESULT_TOOL,
+])
+
+function passesVerbatim(name) {
+  return VERBATIM_TOOLS.has(name) || isConnectorTool(name)
+}
+
 function renderToolBody(name, result) {
+  // No tool ran. In particular a rejected web_fetch is not an empty page:
+  // pass back the user's instruction instead of rendering a search result.
+  if (result?.revise === true && result.status === 'rejected') {
+    return `${result.message}\n${result.note}`
+  }
   if (name === 'web_fetch' && result?.error && result.snippet && result.url) {
     return renderFetchFailure(result)
   }

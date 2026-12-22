@@ -6,6 +6,45 @@ import {
 } from '../../../../frontend/js/features/ai-assist/agent/agent-state'
 
 describe('reduceAgentEvent', function () {
+  it('restores a pending web fetch on reconnect without duplicating a live call', function () {
+    const approval = {
+      type: 'awaitingApproval' as const,
+      id: 'web1',
+      kind: 'connector' as const,
+      connector: { connectorId: 'web', connectorName: 'Web', toolName: 'web_fetch', args: { url: 'https://example.org' } },
+    }
+    const start = { type: 'toolCallStarted' as const, id: 'web1', name: 'web_fetch', args: approval.connector.args }
+    for (const started of [false, true]) {
+      let state = emptyAgentState([{ id: 'u1', role: 'user', text: 'hi' }])
+      if (started) state = reduceAgentEvent(state, start)
+      state = reduceAgentEvent(state, approval)
+      state = reduceAgentEvent(state, approval)
+      state = reduceAgentEvent(state, start)
+      const entry = state.transcript.at(-1) as any
+      expect(entry.toolCalls).to.have.length(1)
+      expect(entry.blocks.filter((b: any) => b.type === 'tool_call')).to.have.length(1)
+      expect(entry.toolCalls[0].args).to.deep.equal(approval.connector.args)
+      state = reduceAgentEvent(state, { type: 'toolCallFinished', id: 'web1', result: {}, isError: false })
+      expect(state.pendingApproval).to.equal(null)
+    }
+  })
+  it('restores a replayed edit onto its own turn without overwriting a past decision', function () {
+    let state = emptyAgentState([
+      { id: 'u1', role: 'user', text: 'first' },
+      { id: 'a1', role: 'assistant', text: '', toolCalls: [{
+        id: 'same', name: 'edit_file', args: {}, result: { status: 'rejected' },
+      }] },
+      { id: 'u2', role: 'user', text: 'second' },
+    ])
+    state = reduceAgentEvent(state, { type: 'awaitingApproval', id: 'same', kind: 'edit',
+      edit: { path: 'file.tex', oldText: 'a', newText: 'b' },
+    })
+    expect((state.transcript.at(-1) as any).toolCalls[0].args.path).to.equal('file.tex')
+    state = reduceAgentEvent(state, { type: 'toolCallFinished', id: 'same', result: { status: 'applied' }, isError: false })
+    expect((state.transcript[1] as any).toolCalls[0].result.status).to.equal('rejected')
+    expect((state.transcript.at(-1) as any).toolCalls[0].result.status).to.equal('applied')
+  })
+
   it('accumulates streamed text into the open assistant turn', function () {
     let state = emptyAgentState([{ id: '1', role: 'user', text: 'hi' }])
     state = reduceAgentEvent(state, { type: 'text', text: 'Hel' })
@@ -276,6 +315,7 @@ describe('reduceAgentEvent', function () {
       type: 'userMessage',
       id: 'q1',
       text: 'sent from another tab',
+      webSearchEnabled: true,
     })
 
     expect(next.transcript).to.have.length(2)
@@ -283,6 +323,7 @@ describe('reduceAgentEvent', function () {
       id: 'q1',
       role: 'user',
       text: 'sent from another tab',
+      webSearchEnabled: true,
       sentDuringRun: true,
     })
   })

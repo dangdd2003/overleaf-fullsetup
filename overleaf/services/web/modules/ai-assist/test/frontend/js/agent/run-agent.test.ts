@@ -482,6 +482,33 @@ describe('runAgent', function () {
     )
   })
 
+  it('does not execute a suspending tool if stopped while showing its approval', async function () {
+    const controller = new AbortController()
+    let executed = false
+    const editTool: AgentTool = {
+      suspends: true,
+      mutates: true,
+      spec: { name: 'edit_file', description: 'edit', parameters: { type: 'object', properties: {} } },
+      async execute() {
+        executed = true
+        return { status: 'applied' }
+      },
+    }
+    const { client } = fakeClient([[{ type: 'tool_call', id: 'c1', name: 'edit_file', args: {} }, { type: 'done', stopReason: 'tool_calls' }]])
+    const { handle } = createFakeHandle()
+    const events = []
+    for await (const event of runAgent({
+      client, handle, tools: { edit_file: editTool },
+      transcript: [{ id: '1', role: 'user', text: 'go' }],
+      signal: controller.signal,
+    })) {
+      events.push(event)
+      if (event.type === 'awaitingApproval') controller.abort()
+    }
+    expect(executed).to.equal(false)
+    expect(events.at(-1)).to.deep.equal({ type: 'turnFinished', reason: 'aborted' })
+  })
+
   it('blocks a second suspending edit until the first one is decided, never batch-approving', async function () {
     // Models can return several edit_file calls in one turn (as happened in
     // practice — 8 edits from a single response). Each one must independently
@@ -650,7 +677,7 @@ describe('runAgent', function () {
 
     const request = client.requests[0]
     expect(request.system).to.include(
-      'You are an AI assistant embedded in the Overleaf'
+      'You are TeXGPT, an AI assistant embedded in the Overleaf'
     )
     expect(request.system).to.not.include('<project-context turn=')
     expect(request.system).to.not.include('main.tex')
@@ -1032,6 +1059,127 @@ describe('runAgent', function () {
 
     beforeEach(function () {
       proposals = 0
+    })
+
+    it('blocks stale batch edits but allows a fresh proposal after revision feedback', async function () {
+      const revisingTool: AgentTool = {
+        ...rejectingEditTool,
+        async execute() {
+          proposals++
+          return proposals === 1
+            ? { status: 'rejected', revise: true, note: 'Keep the table' }
+            : { status: 'applied' }
+        },
+      }
+      const { client, requests } = fakeClient([
+        [
+          ...editTurn('c1').slice(0, 1),
+          ...editTurn('stale'),
+        ],
+        editTurn('c1'),
+        [
+          { type: 'text', text: 'Revised.' },
+          { type: 'done', stopReason: 'stop' },
+        ],
+      ])
+      const { handle } = createFakeHandle()
+      const events = await collect(runAgent({
+        client,
+        handle,
+        tools: { edit_file: revisingTool },
+        transcript: [{ id: '1', role: 'user', text: 'fix it' }],
+      }))
+
+      expect(proposals).to.equal(2)
+      const approvals = events.filter(e => e.type === 'awaitingApproval') as any[]
+      expect(approvals).to.have.length(2)
+      expect(approvals[0].id).not.to.equal(approvals[1].id)
+      const assistant = requests[2].messages.filter((m: any) => m.role === 'assistant').at(-1)
+      const result = requests[2].messages.filter((m: any) => m.role === 'tool').at(-1)
+      expect(assistant.toolCalls[0].id).to.equal(approvals[1].id)
+      expect(result.toolCallId).to.equal(approvals[1].id)
+      const toolMessages = requests[1].messages.filter((m: any) => m.role === 'tool')
+      expect(JSON.stringify(toolMessages)).to.include('Keep the table')
+      expect(JSON.stringify(toolMessages)).to.include('generated before the revision feedback')
+      expect(requests[1].messages.at(-1)).to.include({ role: 'user' })
+      expect(requests[1].messages.at(-1).content).to.include('Keep the table')
+    })
+
+    it('nudges a prose-only revision once and accepts a fresh proposal', async function () {
+      const revisingTool: AgentTool = {
+        ...rejectingEditTool,
+        async execute() {
+          proposals++
+          return proposals === 1
+            ? { status: 'rejected', revise: true, note: 'another change' }
+            : { status: 'applied' }
+        },
+      }
+      const { client, requests } = fakeClient([
+        [...editTurn('first').slice(0, 1), ...editTurn('stale')],
+        [{ type: 'text', text: 'What change would you like?' }],
+        editTurn('fresh'),
+        [{ type: 'text', text: 'Done.' }],
+      ])
+      const { handle } = createFakeHandle()
+      const events = await collect(runAgent({
+        client, handle, tools: { edit_file: revisingTool },
+        transcript: [{ id: '1', role: 'user', text: 'fix it' }],
+      }))
+
+      expect(proposals).to.equal(2)
+      expect(events.filter(e => e.type === 'awaitingApproval')).to.have.length(2)
+      expect(requests).to.have.length(4)
+      const messages = requests[1].messages
+      expect(messages.slice(-3).map((m: any) => m.role)).to.deep.equal(['tool', 'tool', 'user'])
+      expect(messages.at(-1).content).to.include('another change')
+      expect(requests[2].messages.at(-1).content).to.match(/fresh edit proposal/i)
+    })
+
+    it('does not treat a nonmatching replacement as a reviewed diff', async function () {
+      const revisingTool: AgentTool = {
+        ...rejectingEditTool,
+        async execute() {
+          return ++proposals === 1
+            ? { status: 'rejected', revise: true, note: 'another change' }
+            : { status: 'noMatch' }
+        },
+      }
+      const { client, requests } = fakeClient([
+        editTurn('first'), editTurn('invalid'),
+        [{ type: 'text', text: 'Applied.' }],
+        [{ type: 'text', text: 'Applied.' }],
+      ])
+      const { handle } = createFakeHandle()
+      const events = await collect(runAgent({
+        client, handle, tools: { edit_file: revisingTool },
+        transcript: [{ id: '1', role: 'user', text: 'fix it' }],
+      }))
+      expect(requests).to.have.length(4)
+      expect(events.filter(e => e.type === 'text')).to.be.empty
+      expect(events.some(e => e.type === 'error' && e.code === 'revisionNotProposed')).to.equal(true)
+    })
+
+    it('stops without claiming success after one unanswered revision nudge', async function () {
+      const revisingTool: AgentTool = {
+        ...rejectingEditTool,
+        async execute() {
+          return { status: 'rejected', revise: true, note: 'another change' }
+        },
+      }
+      const { client, requests } = fakeClient([
+        editTurn('first'),
+        [{ type: 'text', text: 'What do you mean?' }],
+        [{ type: 'text', text: 'Which data should I use?' }],
+      ])
+      const { handle } = createFakeHandle()
+      const events = await collect(runAgent({
+        client, handle, tools: { edit_file: revisingTool },
+        transcript: [{ id: '1', role: 'user', text: 'fix it' }],
+      }))
+      expect(requests).to.have.length(3)
+      expect(events.some(e => e.type === 'error' && e.code === 'revisionNotProposed')).to.equal(true)
+      expect(events.filter(e => e.type === 'text')).to.be.empty
     })
 
     it('does not put a second edit in front of the user', async function () {

@@ -43,6 +43,9 @@ const CLSI_COOKIES_ENABLED = (Settings.clsiCookie?.key ?? '') !== ''
 
 // The timeout in services/clsi/app.js is 10 minutes, so we'll be on the safe side with 12 minutes
 const COMPILE_REQUEST_TIMEOUT_MS = 12 * 60 * 1000
+// Unlimited compiles without a client to abort them (agent, download) still
+// need a ceiling so a stalled clsi cannot hold the request forever.
+const UNLIMITED_COMPILE_FALLBACK_TIMEOUT_MS = 2 * 60 * 60 * 1000
 
 // Number of times to attempt each project-history operation (flush, chunk
 // fetch) when compiling from history before giving up.
@@ -204,7 +207,23 @@ async function sendExternalRequest(submissionId, clsiRequest, options) {
   if (options == null) {
     options = {}
   }
-  return await _sendBuiltRequest(submissionId, null, clsiRequest, options)
+  // An external job specification must not select an unlimited compile.
+  const defaultTimeout = Settings.defaultFeatures?.compileTimeout
+  const safeTimeout =
+    Number.isFinite(defaultTimeout) && defaultTimeout > 0 ? defaultTimeout : 60
+  if (clsiRequest?.compile?.options?.timeout === -1) {
+    clsiRequest = {
+      ...clsiRequest,
+      compile: {
+        ...clsiRequest.compile,
+        options: { ...clsiRequest.compile.options, timeout: safeTimeout },
+      },
+    }
+  }
+  return await _sendBuiltRequest(submissionId, null, clsiRequest, {
+    ...options,
+    timeout: options.timeout === -1 ? safeTimeout : options.timeout,
+  })
 }
 
 async function stopCompile(projectId, userId, options) {
@@ -312,7 +331,9 @@ async function _sendBuiltRequest(projectId, userId, req, options) {
     userId,
     req,
     options.compileBackendClass,
-    options.compileGroup
+    options.compileGroup,
+    options.timeout === -1,
+    options.clientSignal
   )
 
   const outputFiles = _parseOutputFiles(
@@ -647,7 +668,9 @@ async function _postToClsi(
   userId,
   req,
   compileBackendClass,
-  compileGroup
+  compileGroup,
+  unlimited,
+  clientSignal
 ) {
   const url = _getCompilerUrl(
     compileBackendClass,
@@ -659,7 +682,11 @@ async function _postToClsi(
   const opts = {
     json: req,
     method: 'POST',
-    signal: AbortSignal.timeout(COMPILE_REQUEST_TIMEOUT_MS),
+    signal: unlimited
+      ? clientSignal || AbortSignal.timeout(UNLIMITED_COMPILE_FALLBACK_TIMEOUT_MS)
+      : clientSignal
+        ? AbortSignal.any([clientSignal, AbortSignal.timeout(COMPILE_REQUEST_TIMEOUT_MS)])
+        : AbortSignal.timeout(COMPILE_REQUEST_TIMEOUT_MS),
   }
   try {
     const { body, clsiServerId } = await _makeRequest(
@@ -1194,6 +1221,11 @@ function _finaliseRequest(projectId, options, project, docs, files) {
   if (options.fileLineErrors) {
     flags = ['-file-line-error']
   }
+  // A caller archiving this full compile must use the same inputs, even on a retry.
+  options.onCompileSnapshot?.({
+    docs, files, historyId, rootResourcePath,
+    compiler: project.compiler, imageName: project.imageName,
+  })
   const hasPremiumCompiles = ['alpha', 'priority'].includes(
     options.compileGroup
   )

@@ -206,20 +206,9 @@ describe('AiAssistChatHistoryStore', function () {
     expect(updated.titleGenerated).to.be.true
   })
 
-  it('generates chat title using provider client', async function () {
-    const mockClient = {
-      async *streamChat() {
-        yield { type: 'text', text: 'Optimized ' }
-        yield { type: 'text', text: 'Agent Harness' }
-      },
-    }
-
-    const title = await generateChatTitle({
-      client: mockClient,
-      firstMessageText: 'Can you please reoptimize the agent harness?',
-    })
-
-    expect(title).to.equal('Optimized Agent Harness')
+  it('names blank or short prompts without a model call', function () {
+    expect(generateChatTitle(null)).to.equal('New chat')
+    expect(generateChatTitle('inspect build warnings')).to.equal('Resolve Build Warnings')
   })
 
   it('drops a message stored twice in a row, as a chat reopened mid-run saved it', async function () {

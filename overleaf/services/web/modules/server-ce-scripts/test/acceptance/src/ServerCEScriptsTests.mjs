@@ -1,5 +1,7 @@
 import { exec } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
+import Path from 'node:path'
 import Settings from '@overleaf/settings'
 import { expect } from 'chai'
 import { db } from '../../../../../app/src/infrastructure/mongodb.mjs'
@@ -517,19 +519,56 @@ describe('ServerCEScripts', function () {
 
     let output
 
+    // The script reads the settings, so it gets a settings file holding what
+    // server-ce's settings.js resolves from these variables
     function buildCheckTexLiveCmd({
       SANDBOXED_COMPILES,
       TEX_LIVE_DOCKER_IMAGE,
       ALL_TEX_LIVE_DOCKER_IMAGES,
       OVERLEAF_IS_SERVER_PRO = true,
     }) {
-      let cmd = `SANDBOXED_COMPILES=${SANDBOXED_COMPILES ? 'true' : 'false'}`
-      if (TEX_LIVE_DOCKER_IMAGE) {
-        cmd += ` TEX_LIVE_DOCKER_IMAGE='${TEX_LIVE_DOCKER_IMAGE}'`
+      const images = (ALL_TEX_LIVE_DOCKER_IMAGES || '')
+        .split(/[ ,]+/)
+        .filter(Boolean)
+      const defaultImage = TEX_LIVE_DOCKER_IMAGE || 'quay.io/default:2017.1'
+      const overrides = {
+        currentImageName: TEX_LIVE_DOCKER_IMAGE,
+        imageRoot: TEX_LIVE_DOCKER_IMAGE?.includes('/')
+          ? Path.dirname(TEX_LIVE_DOCKER_IMAGE)
+          : '',
+        allowedImageNames: images.length
+          ? images.map(image => ({
+              imageName: Path.basename(image),
+              imageDesc: Path.basename(image),
+            }))
+          : undefined,
+        dockerRunner: Boolean(SANDBOXED_COMPILES),
+        allowedImages: images.includes(defaultImage)
+          ? images
+          : [defaultImage, ...images],
       }
-      if (ALL_TEX_LIVE_DOCKER_IMAGES) {
-        cmd += ` ALL_TEX_LIVE_DOCKER_IMAGES='${ALL_TEX_LIVE_DOCKER_IMAGES}'`
-      }
+      const configPath = Path.join(
+        os.tmpdir(),
+        `check-texlive-images-${process.pid}.cjs`
+      )
+      fs.writeFileSync(
+        configPath,
+        `const base = require(${JSON.stringify(Path.resolve(process.env.OVERLEAF_CONFIG))})
+const o = ${JSON.stringify(overrides)}
+module.exports = {
+  ...base,
+  currentImageName: o.currentImageName,
+  imageRoot: o.imageRoot,
+  allowedImageNames: o.allowedImageNames,
+  clsi: {
+    ...base.clsi,
+    dockerRunner: o.dockerRunner,
+    docker: { ...base.clsi?.docker, allowedImages: o.allowedImages },
+  },
+}
+`
+      )
+      let cmd = `OVERLEAF_CONFIG='${configPath}'`
       if (OVERLEAF_IS_SERVER_PRO === true) {
         cmd += ` OVERLEAF_IS_SERVER_PRO=${OVERLEAF_IS_SERVER_PRO}`
       }
@@ -545,16 +584,17 @@ describe('ServerCEScripts', function () {
       await user.createProject('test-project')
     })
 
-    describe('when running in CE', function () {
-      beforeEach('run script', async function () {
-        output = await run(
-          buildCheckTexLiveCmd({ OVERLEAF_IS_SERVER_PRO: false })
-        )
-      })
-
-      it('should skip checks', function () {
-        expect(output).to.include(
-          'Running Overleaf Community Edition, skipping TexLive checks'
+    describe('when OVERLEAF_IS_SERVER_PRO is not set', function () {
+      it('should still run the checks', async function () {
+        await runAndExpectError(
+          buildCheckTexLiveCmd({
+            SANDBOXED_COMPILES: true,
+            ALL_TEX_LIVE_DOCKER_IMAGES: TEST_TL_IMAGE_LIST,
+            OVERLEAF_IS_SERVER_PRO: false,
+          }),
+          [
+            'Sandboxed compiles require TEX_LIVE_DOCKER_IMAGE and ALL_TEX_LIVE_DOCKER_IMAGES being set',
+          ]
         )
       })
     })
@@ -605,6 +645,21 @@ describe('ServerCEScripts', function () {
           }),
           [
             'TEX_LIVE_DOCKER_IMAGE must be included in ALL_TEX_LIVE_DOCKER_IMAGES',
+          ]
+        )
+      })
+    })
+
+    describe('when the images do not share one registry', function () {
+      it('should fail', async function () {
+        await runAndExpectError(
+          buildCheckTexLiveCmd({
+            SANDBOXED_COMPILES: true,
+            TEX_LIVE_DOCKER_IMAGE: TEST_TL_IMAGE,
+            ALL_TEX_LIVE_DOCKER_IMAGES: TEST_TL_IMAGE_LIST + ',other/texlive:2024',
+          }),
+          [
+            'All images in ALL_TEX_LIVE_DOCKER_IMAGES must share the registry and namespace of TEX_LIVE_DOCKER_IMAGE (sharelatex)',
           ]
         )
       })
@@ -686,8 +741,9 @@ describe('ServerCEScripts', function () {
         const output = await run(
           buildCheckTexLiveCmd({
             SANDBOXED_COMPILES: true,
-            TEX_LIVE_DOCKER_IMAGE: 'new-image',
-            ALL_TEX_LIVE_DOCKER_IMAGES: TEST_TL_IMAGE_LIST + ',new-image',
+            TEX_LIVE_DOCKER_IMAGE: 'sharelatex/new-image',
+            ALL_TEX_LIVE_DOCKER_IMAGES:
+              TEST_TL_IMAGE_LIST + ', sharelatex/new-image',
           })
         )
         expect(output).to.include('Done.')

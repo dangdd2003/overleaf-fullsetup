@@ -1,4 +1,6 @@
 import getMeta from '@/utils/meta'
+import i18next from 'i18next'
+import { Tooltip } from 'bootstrap'
 import type { DiagnosticAction } from '@/features/source-editor/extensions/annotations'
 import { isFixableLogEntry } from './log-entry-levels'
 import { AiAssistant } from './assistant'
@@ -10,6 +12,36 @@ const SPARKLE_PATH =
 // The logs pane may not be mounted yet when the tooltip button is clicked, so
 // wait a bounded time for the entry's own suggest-fix button to appear.
 const WAIT_FOR_BUTTON_MS = 3000
+
+// The editor owns this DOM node rather than a React tree. Tie the tooltip's
+// lifetime to the node so closing the lint tooltip disposes its overlay.
+const HINT_ELEMENT = 'ai-diagnostic-hint'
+if (!window.customElements.get(HINT_ELEMENT)) {
+  window.customElements.define(HINT_ELEMENT, class extends HTMLElement {
+    private tooltip?: Tooltip
+    private onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && this.getAttribute('aria-describedby')) {
+        this.tooltip?.hide()
+        event.stopPropagation()
+      }
+    }
+
+    connectedCallback() {
+      this.tooltip = new Tooltip(this, {
+        trigger: 'hover focus',
+        delay: { show: 300, hide: 290 },
+        container: 'body',
+      })
+      document.addEventListener('keydown', this.onKeyDown, true)
+    }
+
+    disconnectedCallback() {
+      document.removeEventListener('keydown', this.onKeyDown, true)
+      this.tooltip?.dispose()
+      this.tooltip = undefined
+    }
+  })
+}
 
 function clickLogEntrySuggestFix(id: string) {
   const deadline = Date.now() + WAIT_FOR_BUTTON_MS
@@ -35,7 +67,7 @@ function clickLogEntrySuggestFix(id: string) {
 const suggestFixDiagnosticAction: DiagnosticAction = diagnostic => {
   const enabled =
     Boolean(getMeta('ol-aiAssistEnabled')) &&
-    getMeta('ol-showAiFeatures') !== false
+    getMeta('ol-showAiFeatures') === true
 
   const { id, compile } = diagnostic
   // Only where the logs pane itself offers "Suggest fix": the entry's real level
@@ -52,8 +84,7 @@ const suggestFixDiagnosticAction: DiagnosticAction = diagnostic => {
   if (!hasProvider) {
     button.disabled = true
     button.setAttribute('aria-disabled', 'true')
-    button.title =
-      'Configure an AI provider in Account Settings to suggest fixes'
+    button.style.pointerEvents = 'none'
   }
 
   const svgNS = 'http://www.w3.org/2000/svg'
@@ -67,7 +98,10 @@ const suggestFixDiagnosticAction: DiagnosticAction = diagnostic => {
   path.setAttribute('d', SPARKLE_PATH)
   svg.append(path)
 
-  button.append(svg, document.createTextNode('Suggest fix'))
+  button.append(
+    svg,
+    document.createTextNode(i18next.t('ai_assist_suggest_fix', 'Suggest fix'))
+  )
 
   button.addEventListener('click', event => {
     event.preventDefault()
@@ -82,7 +116,17 @@ const suggestFixDiagnosticAction: DiagnosticAction = diagnostic => {
     clickLogEntrySuggestFix(id)
   })
 
-  return button
+  if (hasProvider) return button
+
+  const wrapper = document.createElement(HINT_ELEMENT)
+  wrapper.className = 'd-inline-block'
+  wrapper.tabIndex = 0
+  wrapper.setAttribute('data-bs-title', i18next.t(
+    'ai_assist_error_no_provider',
+    'AI is currently unavailable. Please contact your administrator.'
+  ))
+  wrapper.append(button)
+  return wrapper
 }
 
 export default suggestFixDiagnosticAction

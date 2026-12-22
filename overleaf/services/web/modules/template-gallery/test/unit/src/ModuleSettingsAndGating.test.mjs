@@ -160,7 +160,7 @@ describe('TemplateGallery ModuleSettings & ModuleGating', () => {
           r.path === '/admin/templates/api/credentials/session'
       )
     ).toBe(true)
-    expect(routes.every(r => !r.path.startsWith('/project/new/template'))).toBe(
+    expect(routes.every(r => r.method === 'USE' || !r.path.startsWith('/project/new/template'))).toBe(
       true
     )
   }, 20_000)

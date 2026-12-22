@@ -1,3 +1,5 @@
+import HoverHint from '@/shared/components/hover-hint'
+import { useAutoDismiss, ACTION_NOTICE_MS } from '@/shared/hooks/use-auto-dismiss'
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import OLButton from '@/shared/components/ol/ol-button'
@@ -120,6 +122,8 @@ export function GoogleDriveImportPanel({
   const [folders, setFolders] = useState<DriveFolder[] | null>(null)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [error, setError] = useState('')
+  const [loadError, setLoadError] = useState('')
+  useAutoDismiss(Boolean(error), () => setError(''), ACTION_NOTICE_MS, error)
   const [starting, setStarting] = useState(false)
   const [cancelling, setCancelling] = useState(false)
 
@@ -131,6 +135,7 @@ export function GoogleDriveImportPanel({
       const data = await getJSON<{ folders: DriveFolder[] }>(
         '/auth/google-drive/import-folders'
       )
+      setLoadError('')
       setFolders(data.folders)
       // Pre-select all folders that are not yet imported
       const initialSelected = new Set(
@@ -139,7 +144,7 @@ export function GoogleDriveImportPanel({
       setSelected(initialSelected)
     } catch (err: any) {
       setFolders([])
-      setError(
+      setLoadError(
         err?.data?.message ||
           t(
             'google_drive_scan_folders_failed',
@@ -266,13 +271,15 @@ export function GoogleDriveImportPanel({
         )
       case 'failed':
         return (
-          <span
-            className="google-drive-bulk-sync-status text-danger"
-            title={entry.error || undefined}
-          >
-            <MaterialIcon type="error" />
-            {t('failed', 'Failed')}
-          </span>
+          <HoverHint description={entry.error || undefined}>
+            <span
+              className="google-drive-bulk-sync-status text-danger"
+              tabIndex={entry.error ? 0 : undefined}
+            >
+              <MaterialIcon type="error" />
+              {t('failed', 'Failed')}
+            </span>
+          </HoverHint>
         )
     }
     if (folder.linked) {
@@ -295,6 +302,12 @@ export function GoogleDriveImportPanel({
       className="google-drive-bulk-sync"
       data-testid="google-drive-import-panel"
     >
+      {loadError ? (
+        <div className="mb-2">
+          <LinkingStatus status="error" description={loadError} />
+        </div>
+      ) : null}
+
       {error ? (
         <div className="mb-2">
           <LinkingStatus status="error" description={error} />
@@ -306,7 +319,7 @@ export function GoogleDriveImportPanel({
           <OLSpinner size="sm" />
           <span>{t('scanning_drive_folders', 'Scanning Google Drive folders…')}</span>
         </div>
-      ) : folders.length === 0 ? (
+      ) : loadError ? null : folders.length === 0 ? (
         <p className="small text-muted py-2 mb-0">
           {t(
             'google_drive_no_folders_found',

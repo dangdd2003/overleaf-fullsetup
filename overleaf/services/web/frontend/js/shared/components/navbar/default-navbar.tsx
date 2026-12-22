@@ -27,6 +27,7 @@ function DefaultNavbar(
     canDisplayAdminMenu,
     canDisplayAdminUserManagement,
     canDisplayAdminTemplates,
+    canDisplayAdminAi,
     canDisplayAdminRedirect,
     canDisplayProjectUrlLookup,
     canDisplaySplitTestMenu,
@@ -116,6 +117,7 @@ function DefaultNavbar(
                       canDisplayAdminMenu={canDisplayAdminMenu}
                       canDisplayAdminUserManagement={canDisplayAdminUserManagement}
                       canDisplayAdminTemplates={canDisplayAdminTemplates}
+                      canDisplayAdminAi={canDisplayAdminAi}
                       canDisplayAdminRedirect={canDisplayAdminRedirect}
                       canDisplayProjectUrlLookup={canDisplayProjectUrlLookup}
                       canDisplaySplitTestMenu={canDisplaySplitTestMenu}

@@ -12,6 +12,10 @@ import { UserProvider } from '@/shared/context/user-context'
 import { formatPaymentDateTime } from '@/features/subscription/util/payment-dates'
 
 describe('successful subscription page', function () {
+  beforeEach(function () {
+    window.metaAttributesCache.clear()
+  })
+
   it('renders the invoices link', function () {
     const adminEmail = 'foo@example.com'
     renderWithSubscriptionDashContext(

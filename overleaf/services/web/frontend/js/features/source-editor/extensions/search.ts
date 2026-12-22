@@ -396,7 +396,7 @@ const searchFormTheme = EditorView.theme({
     border: 'none',
   },
   '.ol-cm-search-input-button': {
-    background: '#fff',
+    background: 'var(--bg-secondary-themed)',
     color: 'inherit',
     border: 'none',
   },

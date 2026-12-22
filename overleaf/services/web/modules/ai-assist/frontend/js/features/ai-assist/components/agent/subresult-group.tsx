@@ -1,9 +1,10 @@
-import { FC, useState } from 'react'
+import i18next from 'i18next'
+import { FC, ReactNode, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AssistantBlock, ToolCallRecord } from '../../agent/agent-messages'
 import { ApprovalContext, ApprovalDecision, ConnectorApproval } from '../../agent/agent-events'
 import { EditRequest } from '../../agent/project-handle'
-import { ToolCallCard, summarise } from './tool-call-card'
+import { ToolCallCard } from './tool-call-card'
 import { ThinkingBlock } from './thinking-block'
 import { EditApprovalCard } from './edit-approval-card'
 import { SettingsApprovalCard } from './settings-approval-card'
@@ -47,7 +48,43 @@ function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value !== ''
 }
 
-type DecisionHandler = (decision: ApprovalDecision) => void
+type DecisionHandler = (decision: ApprovalDecision) => void | Promise<void>
+
+export function ApprovalSubmission({
+  onDecision,
+  children,
+}: {
+  onDecision: DecisionHandler
+  children: (decide: DecisionHandler) => ReactNode
+}) {
+  const { t } = useTranslation()
+  const [submitting, setSubmitting] = useState(false)
+  const [error, setError] = useState(false)
+  const submittingRef = useRef(false)
+  const decide: DecisionHandler = async decision => {
+    if (submittingRef.current) return
+    submittingRef.current = true
+    setSubmitting(true)
+    setError(false)
+    try {
+      await onDecision(decision)
+    } catch {
+      submittingRef.current = false
+      setSubmitting(false)
+      setError(true)
+    }
+  }
+  return (
+    <>
+      {error && (
+        <div role="alert" className="text-danger">
+          {t('ai_assist_connector_approve_error', 'Could not submit your decision. Please try again.')}
+        </div>
+      )}
+      <fieldset disabled={submitting}>{children(decide)}</fieldset>
+    </>
+  )
+}
 
 function renderApprovalCard(
   pendingCall: ToolCallRecord | null | undefined,
@@ -56,26 +93,25 @@ function renderApprovalCard(
 ) {
   if (!pendingCall) return null
   const args = toArgs(pendingCall.args)
+  const decide = (decision: ApprovalDecision) =>
+    onDecision({ ...decision, id: pendingCall.id })
   // A context left from an earlier call never describes this one.
   const approvalContext =
     context?.callId && context.callId !== pendingCall.id ? null : context
   if (pendingCall.name === 'present_plan') {
     return (
-      <PlanApprovalCard
-        key={pendingCall.id}
-        plan={firstText(args.plan)}
-        onDecision={onDecision}
-      />
+      <ApprovalSubmission key={pendingCall.id} onDecision={decide}>
+        {submit => <PlanApprovalCard plan={firstText(args.plan)} onDecision={submit} />}
+      </ApprovalSubmission>
     )
   }
   if (pendingCall.name && pendingCall.name.startsWith('configure_')) {
     return (
-      <SettingsApprovalCard
-        key={pendingCall.id}
-        toolName={pendingCall.name}
-        args={args}
-        onDecision={onDecision}
-      />
+      <ApprovalSubmission key={pendingCall.id} onDecision={decide}>
+        {submit => (
+          <SettingsApprovalCard toolName={pendingCall.name} args={args} onDecision={submit} />
+        )}
+      </ApprovalSubmission>
     )
   }
   // A page the model fetched that no message or result gave: the same
@@ -89,12 +125,11 @@ function renderApprovalCard(
     return (
       <ConnectorApprovalCard
         key={pendingCall.id}
-        connectorName={approvalContext?.connector?.connectorName || 'Web'}
+        connectorName={i18next.t('ai_assist_ws_opt_web', 'Web')}
         toolName={pendingCall.name || 'web_fetch'}
-        toolTitle={approvalContext?.connector?.toolTitle}
         args={args}
         allowAlways={false}
-        onDecision={onDecision}
+        onDecision={decide}
       />
     )
   }
@@ -102,50 +137,48 @@ function renderApprovalCard(
     const connector: Partial<ConnectorApproval> = approvalContext?.connector ?? {}
     if (approvalContext?.kind === 'connectorAuth') {
       return (
-        <ConnectorAuthCard
-          key={pendingCall.id}
-          connectorId={connector.connectorId ?? ''}
-          connectorName={connector.connectorName || 'MCP Connector'}
-          toolName={pendingCall.name}
-          onDecision={onDecision}
-        />
+        <ApprovalSubmission key={pendingCall.id} onDecision={decide}>
+          {submit => (
+            <ConnectorAuthCard
+              connectorId={connector.connectorId ?? ''}
+              connectorName={connector.connectorName || i18next.t('ai_assist_connector_generic_name', 'MCP Connector')}
+              toolName={pendingCall.name}
+              onDecision={submit}
+            />
+          )}
+        </ApprovalSubmission>
       )
     }
     return (
       <ConnectorApprovalCard
         key={pendingCall.id}
-        connectorName={connector.connectorName || 'MCP Connector'}
+        connectorName={connector.connectorName || i18next.t('ai_assist_connector_generic_name', 'MCP Connector')}
         toolName={pendingCall.name}
         toolTitle={connector.toolTitle}
         args={args}
-        onDecision={onDecision}
+        onDecision={decide}
       />
     )
   }
   const startLine =
-    typeof args.startLine === 'number'
-      ? args.startLine
-      : (approvalContext?.startLine ?? 1)
+    approvalContext?.startLine ??
+    (typeof args.startLine === 'number' ? args.startLine : 1)
   return (
-    <EditApprovalCard
-      key={pendingCall.id}
-      edit={getSafeEdit(pendingCall)}
-      startLine={startLine}
-      onDecision={onDecision}
-    />
+    <ApprovalSubmission key={pendingCall.id} onDecision={decide}>
+      {submit => (
+        <EditApprovalCard
+          edit={approvalContext?.edit ?? getSafeEdit(pendingCall)}
+          startLine={startLine}
+          onDecision={submit}
+        />
+      )}
+    </ApprovalSubmission>
   )
 }
 
 export type SubresultItem =
   | Extract<AssistantBlock, { type: 'thinking' }>
   | Extract<AssistantBlock, { type: 'tool_call' }>
-
-/** The trailing "s" of a noun counted more than once. */
-const plural = (n: number) => (n > 1 ? 's' : '')
-
-/** "1 edit rejected", "2 edits rejected": the noun takes an "s" by count. */
-const outcomePhrase = (n: number, noun: string, outcome: string) =>
-  `${n === 1 ? `1 ${noun}` : `${n} ${noun}s`} ${outcome}`
 
 /** Calls whose result has come back; the rest are still in flight. */
 const settledCalls = (calls: ToolCallRecord[]) =>
@@ -168,6 +201,7 @@ export function summariseToolCallActions(
     edit_file: { rejected: 0, cancelled: 0 },
     create_file: { rejected: 0, cancelled: 0 },
   }
+  let feedbackSent = false
   let cancelledTools = 0
   let validCount = 0
   for (const call of toolCalls) {
@@ -175,6 +209,10 @@ export function summariseToolCallActions(
     validCount++
     const status = isRecord(call.result) ? call.result.status : undefined
     const isRejected = status === 'rejected'
+    if (isRejected && isRecord(call.result) && call.result.revise === true) {
+      feedbackSent = true
+      continue
+    }
     const isCancelled = status === 'stopped'
     if (call.name === 'edit_file' || call.name === 'create_file') {
       const tally = writes[call.name]
@@ -199,79 +237,102 @@ export function summariseToolCallActions(
   const parts: string[] = []
   if (counts['read_file']) {
     const n = counts['read_file']
-    parts.push(`Read ${n} file${plural(n)}`)
+    parts.push(n === 1
+      ? i18next.t('ai_assist_recap_read_one', 'Read __n__ file', { n })
+      : i18next.t('ai_assist_recap_read_many', 'Read __n__ files', { n }))
   }
   if (counts['get_references'] || counts['list_references']) {
-    parts.push('checked references')
+    parts.push(i18next.t('ai_assist_recap_references', 'checked references'))
   }
   if (counts['get_outline'] || counts['project_map'] || counts['outline_project']) {
-    parts.push('outlined project')
+    parts.push(i18next.t('ai_assist_recap_outline', 'outlined project'))
   }
   if (counts['list_files']) {
-    parts.push('listed files')
+    parts.push(i18next.t('ai_assist_recap_list_files', 'listed files'))
   }
   if (counts['get_packages']) {
-    parts.push('checked packages')
+    parts.push(i18next.t('ai_assist_recap_packages', 'checked packages'))
   }
   const searchCount = (counts['search_text'] ?? 0) + (counts['search_project'] ?? 0)
   if (searchCount > 0) {
-    parts.push(`searched project${searchCount > 1 ? ` (${searchCount})` : ''}`)
+    parts.push(i18next.t('ai_assist_recap_search_project', 'searched project__suffix__', { suffix: searchCount > 1 ? ` (${searchCount})` : '' }))
   }
   if (counts['web_search']) {
     const n = counts['web_search']
-    parts.push(`searched the web${n > 1 ? ` (${n})` : ''}`)
+    parts.push(i18next.t('ai_assist_recap_search_web', 'searched the web__suffix__', { suffix: n > 1 ? ` (${n})` : '' }))
   }
   if (counts['web_fetch']) {
     const n = counts['web_fetch']
-    parts.push(`fetched ${n} page${plural(n)}`)
+    parts.push(n === 1
+      ? i18next.t('ai_assist_recap_fetch_one', 'fetched __n__ page', { n })
+      : i18next.t('ai_assist_recap_fetch_many', 'fetched __n__ pages', { n }))
   }
   const compileCount =
     (counts['compile_project'] ?? 0) +
     (counts['get_compile_result'] ?? 0) +
     (counts['get_compile_log'] ?? 0)
   if (compileCount > 0) {
-    parts.push(`compiled project${compileCount > 1 ? ` (${compileCount})` : ''}`)
+    parts.push(i18next.t('ai_assist_recap_compile', 'compiled project__suffix__', { suffix: compileCount > 1 ? ` (${compileCount})` : '' }))
   }
   if (counts['edit_file']) {
     const n = counts['edit_file']
-    parts.push(`edited ${n} file${plural(n)}`)
+    parts.push(n === 1
+      ? i18next.t('ai_assist_recap_edit_one', 'edited __n__ file', { n })
+      : i18next.t('ai_assist_recap_edit_many', 'edited __n__ files', { n }))
   }
   if (counts['create_file']) {
     const n = counts['create_file']
-    parts.push(`created ${n} file${plural(n)}`)
+    parts.push(n === 1
+      ? i18next.t('ai_assist_recap_create_one', 'created __n__ file', { n })
+      : i18next.t('ai_assist_recap_create_many', 'created __n__ files', { n }))
   }
   if (counts['present_plan']) {
-    parts.push('presented plan')
+    parts.push(i18next.t('ai_assist_recap_plan', 'presented plan'))
   }
   // Connector calls, by connector: "used Github (3)"
   const connectorCounts = new Map<string, number>()
   for (const [name, n] of Object.entries(counts)) {
     if (!isMcpToolName(name)) continue
-    const server = humanizeServer(mcpServerSegment(name)) || 'connector'
+    const server = humanizeServer(mcpServerSegment(name)) || i18next.t('ai_assist_recap_connector', 'connector')
     connectorCounts.set(server, (connectorCounts.get(server) ?? 0) + n)
   }
   for (const [server, n] of connectorCounts) {
-    parts.push(`used ${server}${n > 1 ? ` (${n})` : ''}`)
+    parts.push(i18next.t('ai_assist_recap_use_connector', 'used __server____suffix__', { server, suffix: n > 1 ? ` (${n})` : '' }))
   }
   const connectorReads =
     (counts['read_connector_result'] ?? 0) + (counts['search_connector_tools'] ?? 0)
   if (connectorReads > 0 && connectorCounts.size === 0) {
-    parts.push('used connectors')
+    parts.push(i18next.t('ai_assist_recap_connectors', 'used connectors'))
   }
-  for (const [tool, noun] of [
-    ['edit_file', 'edit'],
-    ['create_file', 'file creation'],
-  ] as const) {
-    const tally = writes[tool]
-    if (tally.rejected > 0) {
-      parts.push(outcomePhrase(tally.rejected, noun, 'rejected'))
-    }
-    if (tally.cancelled > 0) {
-      parts.push(outcomePhrase(tally.cancelled, noun, 'cancelled'))
-    }
+  if (feedbackSent) parts.push(i18next.t('ai_assist_plan_decision_feedback', 'Feedback sent'))
+  const editRejected = writes.edit_file.rejected
+  if (editRejected) {
+    parts.push(editRejected === 1
+      ? i18next.t('ai_assist_recap_edit_rejected_one', '__n__ edit rejected', { n: editRejected })
+      : i18next.t('ai_assist_recap_edit_rejected_many', '__n__ edits rejected', { n: editRejected }))
+  }
+  const editCancelled = writes.edit_file.cancelled
+  if (editCancelled) {
+    parts.push(editCancelled === 1
+      ? i18next.t('ai_assist_recap_edit_cancelled_one', '__n__ edit cancelled', { n: editCancelled })
+      : i18next.t('ai_assist_recap_edit_cancelled_many', '__n__ edits cancelled', { n: editCancelled }))
+  }
+  const creationRejected = writes.create_file.rejected
+  if (creationRejected) {
+    parts.push(creationRejected === 1
+      ? i18next.t('ai_assist_recap_creation_rejected_one', '__n__ file creation rejected', { n: creationRejected })
+      : i18next.t('ai_assist_recap_creation_rejected_many', '__n__ file creations rejected', { n: creationRejected }))
+  }
+  const creationCancelled = writes.create_file.cancelled
+  if (creationCancelled) {
+    parts.push(creationCancelled === 1
+      ? i18next.t('ai_assist_recap_creation_cancelled_one', '__n__ file creation cancelled', { n: creationCancelled })
+      : i18next.t('ai_assist_recap_creation_cancelled_many', '__n__ file creations cancelled', { n: creationCancelled }))
   }
   if (cancelledTools > 0 && parts.length === 0) {
-    parts.push(cancelledTools === 1 ? '1 tool cancelled' : `${cancelledTools} tools cancelled`)
+    parts.push(cancelledTools === 1
+      ? i18next.t('ai_assist_recap_tool_cancelled_one', '__n__ tool cancelled', { n: cancelledTools })
+      : i18next.t('ai_assist_recap_tool_cancelled_many', '__n__ tools cancelled', { n: cancelledTools }))
   }
   const configuredSettingsCount =
     (counts['configure_project_settings'] ?? 0) +
@@ -279,22 +340,24 @@ export function summariseToolCallActions(
     (counts['configure_appearance_settings'] ?? 0) +
     (counts['configure_compiler_settings'] ?? 0)
   if (configuredSettingsCount > 0) {
-    parts.push(`configured settings${configuredSettingsCount > 1 ? ` (${configuredSettingsCount})` : ''}`)
+    parts.push(i18next.t('ai_assist_recap_configured_settings', 'configured settings__suffix__', { suffix: configuredSettingsCount > 1 ? ` (${configuredSettingsCount})` : '' }))
   }
   const checkedSettingsCount =
     (counts['get_project_settings'] ?? 0) +
     (counts['get_editor_settings'] ?? 0) +
     (counts['list_available_settings'] ?? 0)
   if (checkedSettingsCount > 0) {
-    parts.push(`checked settings${checkedSettingsCount > 1 ? ` (${checkedSettingsCount})` : ''}`)
+    parts.push(i18next.t('ai_assist_recap_checked_settings', 'checked settings__suffix__', { suffix: checkedSettingsCount > 1 ? ` (${checkedSettingsCount})` : '' }))
   }
 
   if (parts.length > 0 && parts.length <= 2) {
     return parts
       .map((p, idx) => (idx === 0 ? p.charAt(0).toUpperCase() + p.slice(1) : p))
-      .join(', ')
+      .join(i18next.t('ai_assist_recap_separator', ', '))
   }
-  return `Used ${toolCalls.length} tool${toolCalls.length > 1 ? 's' : ''}`
+  return validCount === 1
+    ? i18next.t('ai_assist_recap_fallback_one', 'Used __n__ tool', { n: validCount })
+    : i18next.t('ai_assist_recap_fallback_many', 'Used __n__ tools', { n: validCount })
 }
 
 export function formatSubresultsSummary(
@@ -321,7 +384,9 @@ export function formatSubresultsSummary(
     0
   )
   const totalSec = Math.max(1, Math.round(totalThinkingMs / 1000))
-  const thoughtTimeStr = totalThinkingMs > 0 ? `Thought for ${totalSec}s` : null
+  const thoughtTimeStr = totalThinkingMs > 0
+    ? i18next.t('ai_assist_thought_duration', 'Thought for __count__s', { count: totalSec })
+    : null
 
   if (callsToTally.length === 0) {
     if (!isLive && thoughtTimeStr) {
@@ -531,43 +596,52 @@ export const SubresultGroup: FC<{
           ) ?? ''
         switch (inFlightCall.name) {
           case 'read_file':
-            return target ? `Read ${target}…` : 'Reading file…'
+            return target
+              ? t('ai_assist_inflight_read_target', 'Read __target__…', { target })
+              : t('ai_assist_inflight_read_file', 'Reading file…')
           case 'edit_file':
           case 'create_file': {
-            const verb = inFlightCall.name === 'edit_file' ? 'Edit' : 'Create'
+            const isEdit = inFlightCall.name === 'edit_file'
             if (!target) {
-              return verb === 'Edit' ? 'Editing file…' : 'Creating file…'
+              return isEdit
+                ? t('ai_assist_inflight_edit_file', 'Editing file…')
+                : t('ai_assist_inflight_create_file', 'Creating file…')
             }
-            const range =
-              verb === 'Edit'
-                ? editLineRange(inFlightCall, approvalContext)
-                : null
-            return `${verb} ${target}${range ? ` (${range})` : ''}…`
+            const range = isEdit ? editLineRange(inFlightCall, approvalContext) : null
+            return isEdit
+              ? t('ai_assist_inflight_edit_target', 'Edit __target__…', { target: range ? `${target} (${range})` : target })
+              : t('ai_assist_inflight_create_target', 'Create __target__…', { target })
           }
           case 'search_text':
           case 'search_project':
-            return target ? `Search "${target}"…` : 'Searching project…'
+            return target
+              ? t('ai_assist_inflight_search_target', 'Search "__target__"…', { target })
+              : t('ai_assist_inflight_search_project', 'Searching project…')
           case 'compile_project':
-            return 'Compiling project…'
+            return t('ai_assist_inflight_compile', 'Compiling project…')
           case 'web_search':
-            return target ? `Search web: ${target}…` : 'Searching web…'
+            return target
+              ? t('ai_assist_inflight_search_web_target', 'Search web: __target__…', { target })
+              : t('ai_assist_web_search_running', 'Searching the web…')
           case 'web_fetch':
-            return target ? `Fetch ${target}…` : 'Fetching…'
+            return target
+              ? t('ai_assist_inflight_fetch_target', 'Fetch __target__…', { target })
+              : t('ai_assist_inflight_fetch', 'Fetching…')
           default: {
             if (isMcpToolName(inFlightCall.name)) {
               const server = humanizeServer(mcpServerSegment(inFlightCall.name))
               const tool = mcpToolLabel(inFlightCall.name)
-              return `${tool}${server ? ` · ${server}` : ''}…`
+              return `${tool}${server ? ` · ${server}` : ''}${target ? ` · ${target}` : ''}…`
             }
-            const s = summarise(inFlightCall, t)
-            const act = s.action && !s.action.startsWith('Running') ? s.action : inFlightCall.name
-            return `${act}${target ? ` ${target}` : ''}…`
+            return target
+              ? t('ai_assist_inflight_action', 'Running: __action__…', { action: target })
+              : `${t('ai_assist_status_running_tools', 'Running tools')}…`
           }
         }
       })()
     : inFlightThinking
-      ? 'Thinking…'
-      : 'Running tools…'
+      ? t('ai_assist_thinking_live', 'Thinking…')
+      : `${t('ai_assist_status_running_tools', 'Running tools')}…`
 
   const title = isGroupActive
     ? rawTitle && rawTitle.trim()
@@ -576,7 +650,7 @@ export const SubresultGroup: FC<{
     : rawTitle && rawTitle.trim()
       ? rawTitle
       : expanded && toolCalls.length > 0
-        ? (summariseToolCallActions(callsForSummary) || 'Running tools')
+        ? (summariseToolCallActions(callsForSummary) || t('ai_assist_status_running_tools', 'Running tools'))
         : rawTitle
 
   const hasTitle = Boolean(title && title.trim())

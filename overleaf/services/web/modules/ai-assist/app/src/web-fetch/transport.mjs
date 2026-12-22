@@ -3,7 +3,9 @@ import http from 'node:http'
 import https from 'node:https'
 import net from 'node:net'
 import zlib from 'node:zlib'
+import Settings from '@overleaf/settings'
 import { ProviderError } from '../AiAssistErrors.mjs'
+import registry from '../AiAssistRequestRegistry.mjs'
 import { httpStatusError, isPdfType, webError } from './util.mjs'
 import { curlFetch, isCurlImpersonateAvailable } from './curl.mjs'
 
@@ -122,6 +124,53 @@ export function isPublicAddress(address) {
 }
 
 /**
+ * Hosts of this Overleaf instance and of its internal services (Settings: the
+ * site URL and every API URL). The model never reaches them through a fetch.
+ */
+function instanceHosts() {
+  const hosts = new Set()
+  const add = value => {
+    try {
+      const host = new URL(String(value)).hostname
+      if (host) hosts.add(host.replace(/^\[|\]$/g, '').toLowerCase())
+    } catch {
+      // not a URL
+    }
+  }
+  add(Settings.siteUrl)
+  const walk = (node, depth) => {
+    if (depth > 4 || node == null) return
+    if (typeof node === 'string') return add(node)
+    if (typeof node === 'object') {
+      for (const value of Object.values(node)) walk(value, depth + 1)
+    }
+  }
+  walk(Settings.apis, 0)
+  return hosts
+}
+
+/**
+ * True for a host that is not a public web host: a loopback, private or
+ * reserved address, a single-label name (a service on the docker network such
+ * as mongo or clsi), localhost and its subdomains, an internal or local name,
+ * or this instance's own host. Expects a host already lower-cased with no
+ * trailing dot; a URL parser has already written IPv4 numeric forms as dotted.
+ */
+export function isInternalHost(host) {
+  const name = String(host ?? '')
+  if (!name) return true
+  if (net.isIP(name)) return !isPublicAddress(name)
+  if (instanceHosts().has(name)) return true
+  return (
+    !name.includes('.') ||
+    name === 'localhost' ||
+    name.endsWith('.localhost') ||
+    name.endsWith('.internal') ||
+    name.endsWith('.local')
+  )
+}
+
+/**
  * A `dns.lookup` replacement that refuses to hand back a private address.
  * Used as the socket's own lookup, so the address it vets is the one dialled.
  */
@@ -184,13 +233,7 @@ export function parseFetchUrl(raw) {
     .replace(/^\[|\]$/g, '')
     .replace(/\.+$/, '')
     .toLowerCase()
-  if (
-    (net.isIP(host) && !isPublicAddress(host)) ||
-    host === 'localhost' ||
-    host.endsWith('.localhost') ||
-    host.endsWith('.internal') ||
-    host.endsWith('.local')
-  ) {
+  if (isInternalHost(host)) {
     throw webError(
       `${host} is not a public address. Only public web pages can be fetched.`
     )
@@ -334,11 +377,13 @@ export async function fetchPublicUrl(
   const useCurl = impersonate && isCurlAvailable()
 
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    const call = registry.openCall(current, {})
+    const requestSignal = call ? AbortSignal.any([combined, call.signal]) : combined
     let response
     try {
       if (useCurl) {
         response = await curlFn(current, {
-          signal: combined,
+          signal: requestSignal,
           maxBytes,
           pdfMaxBytes,
           timeoutMs,
@@ -346,7 +391,7 @@ export async function fetchPublicUrl(
         })
       } else {
         response = await requestOnceFn(current, {
-          signal: combined,
+          signal: requestSignal,
           maxBytes,
           pdfMaxBytes,
           lookup,
@@ -354,7 +399,7 @@ export async function fetchPublicUrl(
         })
       }
     } catch (err) {
-      if (signal?.aborted)
+      if (signal?.aborted || call?.signal.aborted)
         throw new ProviderError('Request was cancelled', { code: 'aborted' })
       if (timeout.aborted) {
         throw webError(
@@ -377,6 +422,8 @@ export async function fetchPublicUrl(
           kind: 'network',
         }
       )
+    } finally {
+      call?.finish()
     }
     if (response.redirect) {
       current = parseFetchUrl(new URL(response.redirect, current).toString())

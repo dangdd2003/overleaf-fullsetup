@@ -24,20 +24,12 @@ function mergeFeatures(featuresA, featuresB) {
       } else {
         features.compileGroup = 'standard'
       }
-    } else if (key === 'collaborators') {
-      if (features.collaborators === -1 || featuresB.collaborators === -1) {
-        features.collaborators = -1
-      } else {
-        features.collaborators = Math.max(
-          features.collaborators || 0,
-          featuresB.collaborators || 0
-        )
-      }
-    } else if (key === 'compileTimeout') {
-      features.compileTimeout = Math.max(
-        features.compileTimeout || 0,
-        featuresB.compileTimeout || 0
-      )
+    } else if (key === 'collaborators' || key === 'compileTimeout') {
+      // Both limits use -1 for unlimited, which outranks any finite grant.
+      features[key] =
+        features[key] === -1 || featuresB[key] === -1
+          ? -1
+          : Math.max(features[key] || 0, featuresB[key] || 0)
     } else if (key === 'aiUsageQuota') {
       // later entries have higher precedence
       const QUOTA_TIER_LIST = ['free', 'basic', 'standard', 'unlimited']
@@ -89,8 +81,12 @@ function compareFeatures(currentFeatures, expectedFeatures) {
     }
   })
 
-  if (mismatchReasons.compileTimeout) {
-    // store the compile timeout difference instead of the new compile timeout
+  if (
+    mismatchReasons.compileTimeout &&
+    expectedFeatures.compileTimeout !== -1 &&
+    currentFeatures.compileTimeout !== -1
+  ) {
+    // For finite limits, store the difference instead of the new timeout.
     mismatchReasons.compileTimeout =
       expectedFeatures.compileTimeout - currentFeatures.compileTimeout
   }

@@ -278,17 +278,21 @@ function AddEmailViaSSO({
   userInstitutions: string[]
   isDomainCaptured: boolean
 }) {
+  const { t } = useTranslation()
+
   if (isDomainCaptured && domainInfo.group?.managedUsersEnabled) {
     return (
       <Notification
         type="error"
         ariaLive="polite"
         content={
-          <>
-            Your company email address has been registered under a verified
-            domain, and cannot be added as a secondary email. Please create a
-            new <strong>Overleaf</strong> account linked to this email address.
-          </>
+          <Trans
+            i18nKey="email_registered_under_verified_domain"
+            values={{ appName: 'Overleaf' }}
+            shouldUnescape
+            tOptions={{ interpolation: { escapeValue: true } }}
+            components={[<strong key="strong" />]}
+          />
         }
       />
     )
@@ -300,10 +304,7 @@ function AddEmailViaSSO({
           type="error"
           ariaLive="polite"
           content={
-            <>
-              This institution is already linked with your account via another
-              email address.
-            </>
+            <>{t('institution_already_linked_via_another_email')}</>
           }
         />
       )

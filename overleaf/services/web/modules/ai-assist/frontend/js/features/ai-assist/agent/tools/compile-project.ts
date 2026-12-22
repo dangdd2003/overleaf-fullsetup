@@ -45,7 +45,7 @@ export const compileProjectTool: AgentTool = {
   spec: {
     name: 'compile_project',
     description:
-      'Build the project and report errors and warnings. Use after edits that could affect the build. Not to see what already failed — get_compile_result shows the last result without rebuilding. Set clean to true to clear the cached build first (the .aux/.fls/.fdb_latexmk files and the previous output), which forces a full rebuild from scratch. Clean when a build returned no output, reported no-output, timed out, or behaved inconsistently with the source, or after changing the root document, bibliography or a package that caches state.',
+      'Build the project and report errors and warnings. Use after edits that could affect the build. Not to see what already failed — get_compile_result shows the last result without rebuilding. Set clean to true to clear the cached build first (the .aux/.fls/.fdb_latexmk files and the previous output), which forces a full rebuild from scratch. Clean when a build returned no output, reported no-output or behaved inconsistently with the source, or after changing the root document, bibliography or a package that caches state.',
     parameters: {
       type: 'object',
       properties: {
@@ -83,7 +83,7 @@ export const compileProjectTool: AgentTool = {
 
       let message: string
       if (
-        ['no-output', 'skipped', 'timedout'].includes(outcome.status) ||
+        ['no-output', 'skipped', 'timedout', 'still-building'].includes(outcome.status) ||
         (currentErrors.length === 0 && outcome.status !== 'success')
       ) {
         message = describe(outcome, clean)
@@ -152,8 +152,12 @@ function describe(
         : 'The compile produced no parsable output. Call compile_project with clean set to true to clear the cached build and rebuild from scratch.'
     case 'skipped':
       return 'No compile ran: another build was still in progress and did not finish in time. Try again.'
+    case 'still-building':
+      return 'Stopped waiting for the build. It may still be running; the result is not yet known. Check the editor later rather than starting another build or clearing the cache.'
     case 'timedout':
-      return 'The compile timed out. Call compile_project with clean set to true to clear the cached build and rebuild from scratch.'
+      return 'The compiler reported a timeout. The build was not verified.'
+    case 'resource-limit':
+      return 'The compiler stopped the build because it ran out of memory. The build was not verified. Do not retry the same build.'
   }
 
   if (outcome.errors.length > 0) {

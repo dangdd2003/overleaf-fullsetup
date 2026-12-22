@@ -6,6 +6,7 @@ import { LanguageSupport } from '@codemirror/language'
 import { EditorSelection, EditorState } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import customLocalStorage from '@/infrastructure/local-storage'
+import { clearFastSettings, clearSettings, writeFastSettings, writeSettings } from '../../../../frontend/js/features/ai-assist/provider-store'
 import { LaTeXLanguage } from '@/features/source-editor/languages/latex/latex-language'
 import {
   CodeMirrorStateContext,
@@ -37,7 +38,7 @@ const WRAPPED = '\\begin{equation}\n  E = mc^2\n  \\label{eq:energy}\n\\end{equa
 function setMeta({ enabled = true } = {}) {
   window.metaAttributesCache?.clear()
   document.head.innerHTML = enabled
-    ? '<meta name="ol-aiAssistEnabled" data-type="boolean" content="">'
+    ? '<meta name="ol-aiAssistEnabled" data-type="boolean" content=""><meta name="ol-showAiFeatures" data-type="boolean" content="">'
     : ''
 }
 
@@ -113,15 +114,16 @@ describe('equation: host', function () {
     setMeta()
     document.body.innerHTML = ''
     customLocalStorage.clear()
-    customLocalStorage.setItem('ai-assist:provider', {
+    fetchMock.removeRoutes().clearHistory()
+    fetchMock.put('/ai-assist/settings', {})
+    fetchMock.put('/ai-assist/preferences', { preferences: null })
+    writeSettings({
       type: 'anthropic',
       baseUrl: 'https://api.anthropic.com',
       apiKey: 'k',
       model: 'claude',
     })
     customLocalStorage.setItem('ai-assist:consent', true)
-    fetchMock.removeRoutes().clearHistory()
-    fetchMock.put('/ai-assist/preferences', { preferences: null })
   })
 
   afterEach(function () {
@@ -160,12 +162,28 @@ describe('equation: host', function () {
     )
     expect(content).to.include('<request>\nmass-energy\n</request>')
     expect(requestBody().providerSettings.thinking).to.equal(false)
+    expect(requestBody().editorFeature).to.equal('equation')
     expect(screen.getByLabelText('Also apply 1 small edit around it')).to.exist
     fireEvent.click(insert)
     expect(view.state.doc.toString()).to.equal(
       `The energy of a body at rest is given by\n${WRAPPED}\nwhere $m$ is its mass.`
     )
     expect(view.state.field(equationField)).to.equal(null)
+  })
+
+  it('generates with the Fast provider when no primary is configured', async function () {
+    clearSettings()
+    writeFastSettings({ type: 'anthropic', baseUrl: 'https://api.anthropic.com', apiKey: 'k', model: 'fast-model' })
+    try {
+      fetchMock.post(CHAT, reply(REPLY))
+      const view = renderEditor(DOC, { from: CURSOR, to: CURSOR }, <EquationHost />)
+      openDialog(view)
+      generate('mass-energy')
+      await enabled(/^Insert/)
+      expect(requestBody().providerSettings.model).to.equal('fast-model')
+    } finally {
+      clearFastSettings()
+    }
   })
 
   it('inserts the equation alone when the edits are unticked', async function () {
@@ -197,7 +215,7 @@ describe('equation: host', function () {
     const view = renderEditor(DOC, { from: CURSOR, to: CURSOR }, <EquationHost />)
     openDialog(view)
     generate('mass-energy')
-    fireEvent.click(await screen.findByRole('button', { name: 'Allow and continue' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'OK' }))
     await enabled(/^Insert/)
     expect(fetchMock.callHistory.calls(CHAT)).to.have.length(1)
   })
@@ -254,15 +272,16 @@ describe('equation: host with images', function () {
     setMeta()
     document.body.innerHTML = ''
     customLocalStorage.clear()
-    customLocalStorage.setItem('ai-assist:provider', {
+    fetchMock.removeRoutes().clearHistory()
+    fetchMock.put('/ai-assist/settings', {})
+    fetchMock.put('/ai-assist/preferences', { preferences: null })
+    writeSettings({
       type: 'anthropic',
       baseUrl: 'https://api.anthropic.com',
       apiKey: 'k',
       model: 'claude',
     })
     customLocalStorage.setItem('ai-assist:consent', true)
-    fetchMock.removeRoutes().clearHistory()
-    fetchMock.put('/ai-assist/preferences', { preferences: null })
   })
 
   afterEach(function () {
@@ -327,7 +346,7 @@ describe('equation: host with images', function () {
     fireEvent.click(screen.getByRole('button', { name: /^Generate$/ }))
     expect(
       await screen.findByText(
-        "This model can't read images. Choose a vision-capable model in AI settings, or describe the equation in words."
+        "AI cannot read images here. Please describe the equation in words."
       )
     ).to.exist
   })
@@ -342,6 +361,6 @@ describe('equation: host with images', function () {
     openDialog(view)
     await dropImage()
     fireEvent.click(screen.getByRole('button', { name: /^Generate$/ }))
-    expect(await screen.findByText(/This model can't read images/)).to.exist
+    expect(await screen.findByText('AI cannot read images here. Please describe the equation in words.')).to.exist
   })
 })

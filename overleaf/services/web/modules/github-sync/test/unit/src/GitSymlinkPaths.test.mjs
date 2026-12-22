@@ -14,7 +14,7 @@ describe('Git symlink index modes', function () {
     execFile = vi.fn()
     vi.doMock('node:child_process', () => ({ execFile }))
     vi.doMock('@overleaf/logger', () => ({ default: { warn: vi.fn() } }))
-    ;({ default: SyncEngine } = await import('../../../app/src/SyncEngine.mjs'))
+    ;({ default: SyncEngine } = await import('../../../../git-sync/app/src/SyncEngine.mjs'))
   })
 
   afterEach(async function () {

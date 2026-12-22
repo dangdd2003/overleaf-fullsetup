@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next'
 import ToggleSetting from '@/features/ide-settings/components/toggle-setting'
 import DropdownSetting from '@/features/ide-settings/components/dropdown-setting'
 import { ApiHeading, SettingsGroup, TextSetting } from './web-search-settings'
@@ -224,6 +225,25 @@ export default function ExaOptions({
   draft: ExaDraft
   onChange: (next: ExaDraft) => void
 }) {
+  const { t } = useTranslation()
+  const livecrawlOptions: Choice[] = [
+    { value: '', label: t('ai_assist_ws_opt_auto_default', 'Auto (default)') },
+    {
+      value: 'always',
+      label: t('ai_assist_ws_exa_livecrawl_always', 'Always crawl live'),
+    },
+    {
+      value: 'fallback',
+      label: t('ai_assist_ws_exa_livecrawl_fallback', 'Fallback to live crawl'),
+    },
+    {
+      value: 'never',
+      label: t(
+        'ai_assist_ws_exa_livecrawl_never',
+        'Never crawl live (cache only)'
+      ),
+    },
+  ]
   const setFlag = (key: FlagKey, value: boolean) =>
     onChange({ ...draft, [key]: value })
   const setText = (key: StringKey<ExaDraft>, value: string) =>
@@ -284,279 +304,473 @@ export default function ExaOptions({
   return (
     <>
       <ApiHeading
-        title="Search API"
-        description="Used for every web_search. Blank fields use the default each one names."
+        title={t('ai_assist_ws_api_search', 'Search API')}
+        description={t(
+          'ai_assist_ws_api_search_desc',
+          'Used for every web_search. Blank fields use the default each one names.'
+        )}
       />
-      <SettingsGroup title="Search parameters">
+      <SettingsGroup
+        title={t('ai_assist_ws_group_search_parameters', 'Search parameters')}
+      >
         {text(
           'maxResults',
-          'Results per search',
-          'Number of results to return, from 1 to 100. Default 10.',
+          t('ai_assist_ws_results_per_search', 'Results per search'),
+          t(
+            'ai_assist_ws_exa_max_results_desc',
+            'Number of results to return, from 1 to 100. Default 10.'
+          ),
           '10',
           { type: 'number', min: 1, max: 100 }
         )}
         {dropdown(
           'type',
-          'Search type',
-          'Neural (embeddings-based), keyword (exact lexical), auto, fast, or deep.',
+          t('ai_assist_ws_exa_search_type', 'Search type'),
+          t(
+            'ai_assist_ws_exa_search_type_desc',
+            'Neural (embeddings-based), keyword (exact lexical), auto, fast, or deep.'
+          ),
           [
-            { value: '', label: 'Auto (default)' },
-            { value: 'neural', label: 'Neural (Semantic)' },
-            { value: 'keyword', label: 'Keyword (Lexical)' },
-            { value: 'fast', label: 'Fast' },
-            { value: 'deep', label: 'Deep' },
+            {
+              value: '',
+              label: t('ai_assist_ws_opt_auto_default', 'Auto (default)'),
+            },
+            {
+              value: 'neural',
+              label: t('ai_assist_ws_opt_neural', 'Neural (Semantic)'),
+            },
+            {
+              value: 'keyword',
+              label: t('ai_assist_ws_opt_keyword', 'Keyword (Lexical)'),
+            },
+            { value: 'fast', label: t('ai_assist_ws_opt_fast', 'Fast') },
+            { value: 'deep', label: t('ai_assist_ws_opt_deep', 'Deep') },
           ]
         )}
         {dropdown(
           'category',
-          'Category filter',
-          'Narrow results to specific categories of web pages.',
+          t('ai_assist_ws_exa_category_filter', 'Category filter'),
+          t(
+            'ai_assist_ws_exa_category_filter_desc',
+            'Narrow results to specific categories of web pages.'
+          ),
           [
-            { value: '', label: 'All categories (default)' },
-            { value: 'research paper', label: 'Research papers' },
-            { value: 'company', label: 'Companies' },
-            { value: 'news', label: 'News articles' },
-            { value: 'pdf', label: 'PDF documents' },
-            { value: 'github', label: 'GitHub repositories' },
-            { value: 'tweet', label: 'Tweets' },
-            { value: 'personal site', label: 'Personal sites' },
-            { value: 'linkedin profile', label: 'LinkedIn profiles' },
-            { value: 'financial report', label: 'Financial reports' },
+            {
+              value: '',
+              label: t(
+                'ai_assist_ws_opt_all_categories_default',
+                'All categories (default)'
+              ),
+            },
+            {
+              value: 'research paper',
+              label: t('ai_assist_ws_opt_research_papers', 'Research papers'),
+            },
+            {
+              value: 'company',
+              label: t('ai_assist_ws_opt_companies', 'Companies'),
+            },
+            {
+              value: 'news',
+              label: t('ai_assist_ws_opt_news_articles', 'News articles'),
+            },
+            {
+              value: 'pdf',
+              label: t('ai_assist_ws_opt_pdf_documents', 'PDF documents'),
+            },
+            {
+              value: 'github',
+              label: t('ai_assist_ws_opt_github_repos', 'GitHub repositories'),
+            },
+            { value: 'tweet', label: t('ai_assist_ws_opt_tweets', 'Tweets') },
+            {
+              value: 'personal site',
+              label: t('ai_assist_ws_opt_personal_sites', 'Personal sites'),
+            },
+            {
+              value: 'linkedin profile',
+              label: t(
+                'ai_assist_ws_opt_linkedin_profiles',
+                'LinkedIn profiles'
+              ),
+            },
+            {
+              value: 'financial report',
+              label: t(
+                'ai_assist_ws_opt_financial_reports',
+                'Financial reports'
+              ),
+            },
           ]
         )}
         {toggle(
           'moderation',
-          'Content moderation',
-          'Filter out unsafe or adult content from search results.'
+          t('ai_assist_ws_exa_content_moderation', 'Content moderation'),
+          t(
+            'ai_assist_ws_exa_content_moderation_desc',
+            'Filter out unsafe or adult content from search results.'
+          )
         )}
       </SettingsGroup>
 
-      <SettingsGroup title="Date filters">
+      <SettingsGroup title={t('ai_assist_ws_group_date_filters', 'Date filters')}>
         {text(
           'startPublishedDate',
-          'Start published date',
-          'Only results published after this date (ISO 8601 format, e.g. 2025-01-01T00:00:00.000Z).',
+          t('ai_assist_ws_exa_start_published_date', 'Start published date'),
+          t(
+            'ai_assist_ws_exa_start_published_date_desc',
+            'Only results published after this date (ISO 8601 format, e.g. 2025-01-01T00:00:00.000Z).'
+          ),
           'YYYY-MM-DD',
           { wide: true }
         )}
         {text(
           'endPublishedDate',
-          'End published date',
-          'Only results published before this date (ISO 8601 format).',
+          t('ai_assist_ws_exa_end_published_date', 'End published date'),
+          t(
+            'ai_assist_ws_exa_end_published_date_desc',
+            'Only results published before this date (ISO 8601 format).'
+          ),
           'YYYY-MM-DD',
           { wide: true }
         )}
       </SettingsGroup>
 
-      <SettingsGroup title="Domain and text filters">
+      <SettingsGroup
+        title={t(
+          'ai_assist_ws_group_domain_text_filters',
+          'Domain and text filters'
+        )}
+      >
         {text(
           'includeDomains',
-          'Include domains',
-          'Only return results from these domains, separated by commas.',
+          t('ai_assist_ws_include_domains', 'Include domains'),
+          t(
+            'ai_assist_ws_include_domains_desc',
+            'Only return results from these domains, separated by commas.'
+          ),
           'arxiv.org, nature.com',
           { wide: true }
         )}
         {text(
           'excludeDomains',
-          'Exclude domains',
-          'Exclude results from these domains, separated by commas.',
+          t('ai_assist_ws_exclude_domains', 'Exclude domains'),
+          t(
+            'ai_assist_ws_exclude_domains_desc',
+            'Exclude results from these domains, separated by commas.'
+          ),
           'pinterest.com',
           { wide: true }
         )}
         {text(
           'includeText',
-          'Include text phrases',
-          'Must contain these text strings, separated by commas.',
+          t('ai_assist_ws_exa_include_text', 'Include text phrases'),
+          t(
+            'ai_assist_ws_exa_include_text_desc',
+            'Must contain these text strings, separated by commas.'
+          ),
           'siunitx, latex',
           { wide: true }
         )}
         {text(
           'excludeText',
-          'Exclude text phrases',
-          'Must not contain these text strings, separated by commas.',
+          t('ai_assist_ws_exa_exclude_text', 'Exclude text phrases'),
+          t(
+            'ai_assist_ws_exa_exclude_text_desc',
+            'Must not contain these text strings, separated by commas.'
+          ),
           'advertisement',
           { wide: true }
         )}
       </SettingsGroup>
 
-      <SettingsGroup title="Content extraction">
+      <SettingsGroup
+        title={t('ai_assist_ws_group_content_extraction', 'Content extraction')}
+      >
         {toggle(
           'includeContent',
-          'Extract webpage text',
-          'Retrieve webpage text directly with search results.'
+          t('ai_assist_ws_exa_extract_webpage_text', 'Extract webpage text'),
+          t(
+            'ai_assist_ws_exa_extract_webpage_text_desc',
+            'Retrieve webpage text directly with search results.'
+          )
         )}
         {draft.includeContent &&
           text(
             'maxCharacters',
-            'Max characters per page',
-            'Maximum characters of page text to extract per result (100–100,000).',
-            'Unlimited',
+            t('ai_assist_ws_max_chars_per_page', 'Max characters per page'),
+            t(
+              'ai_assist_ws_max_chars_per_page_desc',
+              'Maximum characters of page text to extract per result (100–100,000).'
+            ),
+            t('ai_assist_ws_unlimited', 'Unlimited'),
             { type: 'number', min: 100, max: 100000 }
           )}
         {draft.includeContent &&
           toggle(
             'includeHtmlTags',
-            'Include HTML tags',
-            'Preserve HTML tags in the extracted text.'
+            t('ai_assist_ws_exa_include_html_tags', 'Include HTML tags'),
+            t(
+              'ai_assist_ws_exa_include_html_tags_desc',
+              'Preserve HTML tags in the extracted text.'
+            )
           )}
         {toggle(
           'highlights',
-          'Extract sentence highlights',
-          'Extract the most relevant sentences matching the search query.'
+          t(
+            'ai_assist_ws_exa_extract_sentence_highlights',
+            'Extract sentence highlights'
+          ),
+          t(
+            'ai_assist_ws_exa_extract_sentence_highlights_desc',
+            'Extract the most relevant sentences matching the search query.'
+          )
         )}
         {draft.highlights &&
           text(
             'numSentences',
-            'Sentences per highlight',
-            'Number of sentences in each highlight (1–10). Default 1.',
+            t('ai_assist_ws_exa_sentences_per_highlight', 'Sentences per highlight'),
+            t(
+              'ai_assist_ws_exa_sentences_per_highlight_desc',
+              'Number of sentences in each highlight (1–10). Default 1.'
+            ),
             '1',
             { type: 'number', min: 1, max: 10 }
           )}
         {draft.highlights &&
           text(
             'highlightsPerUrl',
-            'Highlights per URL',
-            'Number of highlights to extract per result (1–10). Default 1.',
+            t('ai_assist_ws_exa_highlights_per_url', 'Highlights per URL'),
+            t(
+              'ai_assist_ws_exa_highlights_per_url_desc',
+              'Number of highlights to extract per result (1–10). Default 1.'
+            ),
             '1',
             { type: 'number', min: 1, max: 10 }
           )}
         {draft.highlights &&
           text(
             'highlightsQuery',
-            'Highlights query override',
-            'Optional custom query to guide sentence highlight extraction.',
-            'Custom highlights focus',
+            t(
+              'ai_assist_ws_exa_highlights_query_override',
+              'Highlights query override'
+            ),
+            t(
+              'ai_assist_ws_exa_highlights_query_override_desc',
+              'Optional custom query to guide sentence highlight extraction.'
+            ),
+            t(
+              'ai_assist_ws_exa_highlights_query_placeholder',
+              'Custom highlights focus'
+            ),
             { wide: true }
           )}
         {toggle(
           'summary',
-          'Generate summary',
-          'Generate an AI summary for each result.'
+          t('ai_assist_ws_exa_generate_summary', 'Generate summary'),
+          t(
+            'ai_assist_ws_exa_generate_summary_desc',
+            'Generate an AI summary for each result.'
+          )
         )}
         {draft.summary &&
           text(
             'summaryQuery',
-            'Summary query override',
-            'Optional custom query to guide summary generation.',
-            'Custom summary prompt',
+            t(
+              'ai_assist_ws_exa_summary_query_override',
+              'Summary query override'
+            ),
+            t(
+              'ai_assist_ws_exa_summary_query_override_desc',
+              'Optional custom query to guide summary generation.'
+            ),
+            t(
+              'ai_assist_ws_exa_summary_query_placeholder',
+              'Custom summary prompt'
+            ),
             { wide: true }
           )}
         {dropdown(
           'livecrawl',
-          'Livecrawl mode',
-          'Fetch live web pages rather than Exa cache.',
-          LIVECRAWL_OPTIONS
+          t('ai_assist_ws_exa_livecrawl_mode', 'Livecrawl mode'),
+          t(
+            'ai_assist_ws_exa_livecrawl_mode_desc',
+            'Fetch live web pages rather than Exa cache.'
+          ),
+          livecrawlOptions
         )}
         {draft.livecrawl &&
           text(
             'livecrawlTimeout',
-            'Livecrawl timeout (ms)',
-            'Maximum time in milliseconds for live crawling (1,000–60,000).',
+            t('ai_assist_ws_exa_livecrawl_timeout', 'Livecrawl timeout (ms)'),
+            t(
+              'ai_assist_ws_exa_livecrawl_timeout_desc',
+              'Maximum time in milliseconds for live crawling (1,000–60,000).'
+            ),
             '10000',
             { type: 'number', min: 1000, max: 60000 }
           )}
         {text(
           'subpages',
-          'Subpages per result',
-          'Crawl and extract subpages linked from each result (1–10).',
-          'None',
+          t('ai_assist_ws_exa_subpages_per_result', 'Subpages per result'),
+          t(
+            'ai_assist_ws_exa_subpages_per_result_desc',
+            'Crawl and extract subpages linked from each result (1–10).'
+          ),
+          t('ai_assist_ws_none', 'None'),
           { type: 'number', min: 1, max: 10 }
         )}
         {draft.subpages &&
           text(
             'subpageTarget',
-            'Subpage target keyword',
-            'Keyword guiding which subpages to crawl (e.g. docs, pricing).',
+            t(
+              'ai_assist_ws_exa_subpage_target_keyword',
+              'Subpage target keyword'
+            ),
+            t(
+              'ai_assist_ws_exa_subpage_target_keyword_desc',
+              'Keyword guiding which subpages to crawl (e.g. docs, pricing).'
+            ),
             'docs',
             { wide: true }
           )}
       </SettingsGroup>
 
       <ApiHeading
-        title="Reader (Contents) API"
-        description="Used when web_fetch reads a page via Exa."
+        title={t('ai_assist_ws_api_exa_reader', 'Reader (Contents) API')}
+        description={t(
+          'ai_assist_ws_exa_reader_desc',
+          'Used when web_fetch reads a page via Exa.'
+        )}
       />
-      <SettingsGroup title="Extraction settings">
+      <SettingsGroup
+        title={t(
+          'ai_assist_ws_group_extraction_settings',
+          'Extraction settings'
+        )}
+      >
         {text(
           'readMaxCharacters',
-          'Max characters',
-          'Maximum characters of page text to extract (100–100,000).',
-          'Unlimited',
+          t('ai_assist_ws_exa_max_characters', 'Max characters'),
+          t(
+            'ai_assist_ws_exa_read_max_chars_desc',
+            'Maximum characters of page text to extract (100–100,000).'
+          ),
+          t('ai_assist_ws_unlimited', 'Unlimited'),
           { type: 'number', min: 100, max: 100000 }
         )}
         {toggle(
           'readIncludeHtmlTags',
-          'Include HTML tags',
-          'Preserve HTML tags in the extracted page text.'
+          t('ai_assist_ws_exa_include_html_tags', 'Include HTML tags'),
+          t(
+            'ai_assist_ws_exa_read_html_tags_desc',
+            'Preserve HTML tags in the extracted page text.'
+          )
         )}
         {toggle(
           'readHighlights',
-          'Extract sentence highlights',
-          'Extract key sentence highlights from the page.'
+          t(
+            'ai_assist_ws_exa_extract_sentence_highlights',
+            'Extract sentence highlights'
+          ),
+          t(
+            'ai_assist_ws_exa_read_highlights_desc',
+            'Extract key sentence highlights from the page.'
+          )
         )}
         {draft.readHighlights &&
           text(
             'readNumSentences',
-            'Sentences per highlight',
-            'Number of sentences in each highlight (1–10). Default 1.',
+            t('ai_assist_ws_exa_sentences_per_highlight', 'Sentences per highlight'),
+            t(
+              'ai_assist_ws_exa_sentences_per_highlight_desc',
+              'Number of sentences in each highlight (1–10). Default 1.'
+            ),
             '1',
             { type: 'number', min: 1, max: 10 }
           )}
         {draft.readHighlights &&
           text(
             'readHighlightsPerUrl',
-            'Highlights count',
-            'Number of highlights to return (1–10). Default 1.',
+            t('ai_assist_ws_exa_highlights_count', 'Highlights count'),
+            t(
+              'ai_assist_ws_exa_highlights_count_desc',
+              'Number of highlights to return (1–10). Default 1.'
+            ),
             '1',
             { type: 'number', min: 1, max: 10 }
           )}
         {draft.readHighlights &&
           text(
             'readHighlightsQuery',
-            'Highlights query',
-            'Query guiding sentence highlight selection.',
-            'Key points',
+            t('ai_assist_ws_exa_highlights_query', 'Highlights query'),
+            t(
+              'ai_assist_ws_exa_highlights_query_desc',
+              'Query guiding sentence highlight selection.'
+            ),
+            t('ai_assist_ws_exa_key_points_placeholder', 'Key points'),
             { wide: true }
           )}
         {toggle(
           'readSummary',
-          'Generate summary',
-          'Generate an AI summary of the read page.'
+          t('ai_assist_ws_exa_generate_summary', 'Generate summary'),
+          t(
+            'ai_assist_ws_exa_read_summary_desc',
+            'Generate an AI summary of the read page.'
+          )
         )}
         {draft.readSummary &&
           text(
             'readSummaryQuery',
-            'Summary query',
-            'Custom prompt or question to guide page summary.',
-            'Summary focus',
+            t('ai_assist_ws_exa_summary_query', 'Summary query'),
+            t(
+              'ai_assist_ws_exa_summary_query_desc',
+              'Custom prompt or question to guide page summary.'
+            ),
+            t('ai_assist_ws_exa_summary_focus_placeholder', 'Summary focus'),
             { wide: true }
           )}
         {dropdown(
           'readLivecrawl',
-          'Livecrawl mode',
-          'Fetch live web pages rather than Exa cache.',
-          LIVECRAWL_OPTIONS
+          t('ai_assist_ws_exa_livecrawl_mode', 'Livecrawl mode'),
+          t(
+            'ai_assist_ws_exa_livecrawl_mode_desc',
+            'Fetch live web pages rather than Exa cache.'
+          ),
+          livecrawlOptions
         )}
         {draft.readLivecrawl &&
           text(
             'readLivecrawlTimeout',
-            'Livecrawl timeout (ms)',
-            'Maximum time in milliseconds for live crawling (1,000–60,000).',
+            t('ai_assist_ws_exa_livecrawl_timeout', 'Livecrawl timeout (ms)'),
+            t(
+              'ai_assist_ws_exa_livecrawl_timeout_desc',
+              'Maximum time in milliseconds for live crawling (1,000–60,000).'
+            ),
             '10000',
             { type: 'number', min: 1000, max: 60000 }
           )}
         {text(
           'readSubpages',
-          'Subpages',
-          'Crawl and extract subpages linked from the URL (1–10).',
-          'None',
+          t('ai_assist_ws_exa_subpages', 'Subpages'),
+          t(
+            'ai_assist_ws_exa_read_subpages_desc',
+            'Crawl and extract subpages linked from the URL (1–10).'
+          ),
+          t('ai_assist_ws_none', 'None'),
           { type: 'number', min: 1, max: 10 }
         )}
         {draft.readSubpages &&
           text(
             'readSubpageTarget',
-            'Subpage target keyword',
-            'Keyword guiding which subpages to crawl (e.g. docs, api).',
+            t(
+              'ai_assist_ws_exa_subpage_target_keyword',
+              'Subpage target keyword'
+            ),
+            t(
+              'ai_assist_ws_exa_read_subpage_target_desc',
+              'Keyword guiding which subpages to crawl (e.g. docs, api).'
+            ),
             'docs',
             { wide: true }
           )}

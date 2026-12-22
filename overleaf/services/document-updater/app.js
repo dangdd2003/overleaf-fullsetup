@@ -143,6 +143,14 @@ app.post(
   '/project/:project_id/doc/:doc_id/flush',
   HttpController.flushDocIfLoaded
 )
+app.post(
+  '/project/:project_id/doc/:doc_id/reserve-deletion',
+  HttpController.reserveDocDeletion
+)
+app.post(
+  '/project/:project_id/doc/:doc_id/release-deletion',
+  HttpController.releaseDocDeletion
+)
 app.delete('/project/:project_id/doc/:doc_id', HttpController.deleteDoc)
 app.delete('/project/:project_id', HttpController.deleteProject)
 app.delete('/project', HttpController.deleteMultipleProjects)

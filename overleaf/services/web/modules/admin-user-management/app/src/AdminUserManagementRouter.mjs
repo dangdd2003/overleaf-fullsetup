@@ -6,6 +6,11 @@ import Features from '../../../../app/src/infrastructure/Features.mjs'
 import AuthenticationController from '../../../../app/src/Features/Authentication/AuthenticationController.mjs'
 import AdminUserManagementController from './AdminUserManagementController.mjs'
 import AdminUserSelfServiceEmailsController from './AdminUserSelfServiceEmailsController.mjs'
+import AdminUserAccountRoutes from './AdminUserAccountRoutes.mjs'
+import AdminUserCredentialsRoutes from './AdminUserCredentialsRoutes.mjs'
+import AdminUserIntegrationsRoutes from './AdminUserIntegrationsRoutes.mjs'
+import AdminUserProjectsRoutes from './AdminUserProjectsRoutes.mjs'
+import { isObjectIdString } from './AdminUserGuards.mjs'
 
 // Self-service secondary email code flow (per user, hard-coded)
 const SECONDARY_EMAIL_SEND_RATE_LIMIT = { points: 5, duration: 10 * 60 }
@@ -40,6 +45,29 @@ export default {
       )
     )
 
+    // Every admin API call is checked here, before any route's rate limit, so
+    // a signed-out or non-admin request gets 401 or the admin redirect and
+    // never spends the bucket. Responses are never cached.
+    const adminApiPaths = ['/admin/users/api']
+    webRouter.use(adminApiPaths, (req, res, next) => {
+      res.set('Cache-Control', 'no-store')
+      next()
+    })
+    webRouter.use(
+      adminApiPaths,
+      AuthenticationController.requireLogin(),
+      AuthorizationMiddleware.ensureUserIsSiteAdmin
+    )
+
+    // Route ids are checked once, strictly, before any handler reads them
+    const requireIdParam = (errorCode) => (req, res, next, id) => {
+      if (!req.path.startsWith('/admin/users/')) return next()
+      if (isObjectIdString(id)) return next()
+      res.status(400).json({ error: errorCode })
+    }
+    webRouter.param('userId', requireIdParam('invalid_user_id'))
+    webRouter.param('projectId', requireIdParam('invalid_project_id'))
+
     // Legacy redirect /admin/user -> /admin/users
     webRouter.get(
       '/admin/user',
@@ -52,6 +80,17 @@ export default {
       '/admin/users',
       AuthorizationMiddleware.ensureUserIsSiteAdmin,
       AdminUserManagementController.renderUserListPage
+    )
+
+    webRouter.get(
+      '/admin/users/overview',
+      AuthorizationMiddleware.ensureUserIsSiteAdmin,
+      AdminUserManagementController.renderOverviewPage
+    )
+    webRouter.get(
+      '/admin/users/api/overview',
+      AuthorizationMiddleware.ensureUserIsSiteAdmin,
+      AdminUserManagementController.getOverview
     )
 
     // API endpoints
@@ -203,18 +242,16 @@ export default {
     )
 
     webRouter.post(
-      '/admin/users/api/users/:userId/projects/:projectId/transfer',
-      rateLimit,
-      AuthorizationMiddleware.ensureUserIsSiteAdmin,
-      AdminUserManagementController.transferProject
-    )
-
-    webRouter.post(
       '/admin/users/api/users/:userId/projects/transfer-all',
       rateLimit,
       AuthorizationMiddleware.ensureUserIsSiteAdmin,
       AdminUserManagementController.transferAllProjects
     )
+
+    AdminUserAccountRoutes.apply(webRouter, { rateLimit })
+    AdminUserCredentialsRoutes.apply(webRouter, { rateLimit })
+    AdminUserIntegrationsRoutes.apply(webRouter, { rateLimit })
+    AdminUserProjectsRoutes.apply(webRouter, { rateLimit })
 
     // User Detail View (must be after /admin/users/api/* routes)
     webRouter.get(

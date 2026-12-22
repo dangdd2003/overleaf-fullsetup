@@ -14,6 +14,7 @@ import { InvalidZipFileError } from './ArchiveErrors.mjs'
 import { expressify } from '@overleaf/promise-utils'
 import {
   DuplicateNameError,
+  UploadConflictError,
   FileTooLargeError,
   DocumentConversionError,
   TooManyFilesError,
@@ -57,6 +58,10 @@ const uploadFileSchema = z.object({
     relativePath: zz.filepath().or(z.literal('')).optional(),
     type: uploadMetaTypeSchema,
     targetFolderId: zz.objectId().optional(),
+    expectedHash: z
+      .string()
+      .regex(/^(new|(doc|file):[a-f0-9]{40})$/)
+      .optional(),
   }),
   file: zz.uploadedFile().strip().omit({ originalname: true }),
 })
@@ -125,6 +130,23 @@ function uploadProject(req, res) {
   )
 }
 
+async function _findExistingFolderId(projectId, folderPath) {
+  let found
+  try {
+    found = await ProjectLocator.promises.findElementByPath({
+      project_id: projectId,
+      path: folderPath,
+      exactCaseMatch: true,
+    })
+  } catch {
+    throw new UploadConflictError()
+  }
+  if (found?.type !== 'folder' || !found.element) {
+    throw new UploadConflictError()
+  }
+  return found.element._id
+}
+
 /**
  * @param {Request} req
  * @param {Response} res
@@ -162,14 +184,26 @@ async function uploadFile(req, res) {
         element_id: folderId,
         type: 'folder',
       })
-      const { lastFolder } = await EditorController.promises.mkdirp(
-        projectId,
-        Path.dirname(Path.join('/', path.fileSystem, relativePath)),
-        userId
+      const folderPath = Path.dirname(
+        Path.join('/', path.fileSystem, relativePath)
       )
-      folderId = lastFolder._id
+      if (body.expectedHash === undefined || body.expectedHash === 'new') {
+        const { lastFolder } = await EditorController.promises.mkdirp(
+          projectId,
+          folderPath,
+          userId
+        )
+        folderId = lastFolder._id
+      } else if (folderPath !== Path.join('/', path.fileSystem)) {
+        // A replacement must not recreate a folder that was moved or deleted
+        folderId = await _findExistingFolderId(projectId, folderPath)
+      }
     }
   } catch (error) {
+    if (error instanceof UploadConflictError) {
+      await fsPromises.unlink(path).catch(() => {})
+      return res.status(409).json({ success: false, error: 'upload_conflict' })
+    }
     await fsPromises.unlink(path).catch(unlinkErr => {
       logger.warn({ err: unlinkErr, path }, 'error unlinking uploaded file')
     })
@@ -183,6 +217,7 @@ async function uploadFile(req, res) {
     name,
     path,
     true,
+    ...(body.expectedHash === undefined ? [] : [body.expectedHash]),
     function (error, entity) {
       fs.unlink(path, function () {})
       timer.done()
@@ -192,6 +227,10 @@ async function uploadFile(req, res) {
             success: false,
             error: 'invalid_filename',
           })
+        } else if (error instanceof UploadConflictError) {
+          return res
+            .status(409)
+            .json({ success: false, error: 'upload_conflict' })
         } else if (error instanceof DuplicateNameError) {
           return res.status(422).json({
             success: false,

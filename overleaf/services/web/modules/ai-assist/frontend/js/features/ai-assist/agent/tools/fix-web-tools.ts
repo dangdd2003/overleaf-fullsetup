@@ -1,5 +1,5 @@
-import { ToolSpec, WebSearchSettings } from '../../providers/types'
-import { isWebToolsAvailable, readWebSearchSettings } from '../../provider-store'
+import { ToolSpec } from '../../providers/types'
+import { isWebToolsAvailable } from '../../provider-store'
 import { csrfHeaders } from '../../utils/csrf'
 import { AgentTool } from './registry'
 
@@ -56,13 +56,11 @@ async function postJson(
 export function createFixWebTools({
   projectId,
   specs,
-  webSearchSettings,
   contextWindow,
   fetchImpl = fetch,
 }: {
   projectId: string
   specs: ToolSpec[]
-  webSearchSettings: WebSearchSettings | null
   contextWindow: number
   fetchImpl?: typeof fetch
 }): Record<string, AgentTool> {
@@ -81,7 +79,7 @@ export function createFixWebTools({
         const payload = await postJson(
           fetchImpl,
           `/ai-assist/projects/${encodeURIComponent(projectId)}/web-tools/${spec.name}`,
-          { args, webSearchSettings, contextWindow, knownCalls },
+          { args, contextWindow, knownCalls },
           options?.signal
         )
         const result = payload?.result ?? { error: 'The web request failed.' }
@@ -112,25 +110,25 @@ export async function prepareFixWebTools({
   projectId,
   contextWindow,
   fetchImpl = fetch,
+  signal,
 }: {
   projectId: string
   contextWindow: number
+  signal?: AbortSignal
   fetchImpl?: typeof fetch
 }): Promise<{ tools: Record<string, AgentTool>; search: boolean } | null> {
   if (!isWebToolsAvailable()) return null
-  const webSearchSettings = readWebSearchSettings()
-  if (webSearchSettings?.sourceMode === 'disabled') return null
   try {
     const payload = await postJson(
       fetchImpl,
       `/ai-assist/projects/${encodeURIComponent(projectId)}/web-tools`,
-      { webSearchSettings }
+      {},
+      signal
     )
     const specs: ToolSpec[] = Array.isArray(payload?.specs) ? payload.specs : []
     const tools = createFixWebTools({
       projectId,
       specs,
-      webSearchSettings,
       contextWindow,
       fetchImpl,
     })

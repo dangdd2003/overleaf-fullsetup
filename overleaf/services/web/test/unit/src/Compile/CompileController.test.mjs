@@ -11,6 +11,10 @@ import { asZodError } from '@overleaf/validation-tools/testUtils.js'
 const modulePath = '../../../../app/src/Features/Compile/CompileController.mjs'
 
 describe('CompileController', function () {
+  afterEach(function () {
+    setReqValidationModeForTests(null)
+  })
+
   beforeEach(async function (ctx) {
     ctx.user_id = 'aaaaaaaaaaaaaaaaaaaaaaaa'
     ctx.user = {
@@ -209,6 +213,68 @@ describe('CompileController', function () {
       })
     })
 
+    describe('compile heartbeat', function () {
+      beforeEach(function (ctx) {
+        ctx.clock = sinon.useFakeTimers()
+        ctx.res.once = sinon.stub()
+        ctx.res.write = sinon.stub().callsFake(() => { ctx.res.headersSent = true })
+        ctx.res.end = sinon.stub()
+        ctx.res.setTimeout = sinon.stub()
+      })
+
+      afterEach(function (ctx) {
+        ctx.clock.restore()
+      })
+
+      it('streams whitespace for an unlimited compile and stops after completion', async function (ctx) {
+        let finish
+        ctx.CompileManager.promises.compile.callsFake((project, user, options) => {
+          options.onCompileLimits({ timeout: -1 })
+          return new Promise(resolve => { finish = resolve })
+        })
+        const pending = ctx.CompileController.compile(ctx.req, ctx.res, ctx.next)
+        for (let i = 0; i < 20 && !finish; i++) await Promise.resolve()
+        expect(finish).to.be.a('function')
+        expect(ctx.res.setTimeout.calledWith(0)).to.equal(true)
+        ctx.clock.tick(30_000)
+        expect(ctx.res.write.calledOnceWith('\n')).to.equal(true)
+        expect(ctx.res.headers['X-Accel-Buffering']).to.equal('no')
+        finish({ status: 'success', outputFiles: [] })
+        await pending
+        expect(JSON.parse(ctx.res.end.firstCall.args[0]).status).to.equal('success')
+        ctx.clock.tick(60_000)
+        expect(ctx.res.write.calledOnce).to.equal(true)
+      })
+
+      it('does not start a heartbeat for finite limits', async function (ctx) {
+        ctx.CompileManager.promises.compile.callsFake(async (project, user, options) => {
+          options.onCompileLimits({ timeout: 60 })
+          return { status: 'success', outputFiles: [] }
+        })
+        await ctx.CompileController.compile(ctx.req, ctx.res, ctx.next)
+        ctx.clock.tick(60_000)
+        expect(ctx.res.write.called).to.equal(false)
+        expect(ctx.res.setTimeout.calledWith(0)).to.equal(false)
+        expect(ctx.res.json).toHaveBeenCalled()
+      })
+
+      it('stops the heartbeat when the response closes', async function (ctx) {
+        let finish
+        ctx.CompileManager.promises.compile.callsFake((project, user, options) => {
+          options.onCompileLimits({ timeout: -1 })
+          return new Promise(resolve => { finish = resolve })
+        })
+        const pending = ctx.CompileController.compile(ctx.req, ctx.res, ctx.next)
+        for (let i = 0; i < 20 && !finish; i++) await Promise.resolve()
+        expect(finish).to.be.a('function')
+        ctx.res.once.firstCall.args[1]()
+        ctx.clock.tick(60_000)
+        expect(ctx.res.write.called).to.equal(false)
+        finish({ status: 'success', outputFiles: [] })
+        await pending
+      })
+    })
+
     describe('pdfDownloadDomain', function () {
       beforeEach(function (ctx) {
         ctx.settings.pdfDownloadDomain = 'https://compiles.overleaf.test'
@@ -305,6 +371,7 @@ describe('CompileController', function () {
           ctx.projectId,
           ctx.user_id,
           {
+            onCompileLimits: sinon.match.func,
             isAutoCompile: false,
             compileFromClsiCache: true,
             populateClsiCache: true,
@@ -349,6 +416,7 @@ describe('CompileController', function () {
           ctx.projectId,
           ctx.user_id,
           {
+            onCompileLimits: sinon.match.func,
             isAutoCompile: true,
             compileFromClsiCache: true,
             populateClsiCache: true,
@@ -374,6 +442,7 @@ describe('CompileController', function () {
           ctx.projectId,
           ctx.user_id,
           {
+            onCompileLimits: sinon.match.func,
             isAutoCompile: false,
             compileFromClsiCache: true,
             populateClsiCache: true,
@@ -400,6 +469,7 @@ describe('CompileController', function () {
           ctx.projectId,
           ctx.user_id,
           {
+            onCompileLimits: sinon.match.func,
             isAutoCompile: false,
             compileFromClsiCache: true,
             populateClsiCache: true,
@@ -424,6 +494,7 @@ describe('CompileController', function () {
           ctx.projectId,
           ctx.user_id,
           {
+            onCompileLimits: sinon.match.func,
             isAutoCompile: false,
             compileFromClsiCache: true,
             populateClsiCache: true,
@@ -707,6 +778,14 @@ describe('CompileController', function () {
           validationProblems: null,
         })
       )
+    })
+
+    it('keeps a finite response timeout for an external unlimited sentinel', async function (ctx) {
+      ctx.req.body = { timeout: -1, compile: { options: { timeout: -1 } } }
+      ctx.res.setTimeout = sinon.stub()
+      await ctx.CompileController.compileSubmission(ctx.req, ctx.res, ctx.next)
+      expect(ctx.res.setTimeout.calledOnce).to.equal(true)
+      expect(ctx.res.setTimeout.firstCall.args[0]).to.be.greaterThan(0)
     })
 
     describe('with compileGroup and timeout', function () {
@@ -1080,7 +1159,8 @@ describe('CompileController', function () {
       )
     })
 
-    it('should reject a buildId that does not match the hex-hyphen-hex shape', async function (ctx) {
+    it('should reject a buildId that does not match the hex-hyphen-hex shape in enforce mode', async function (ctx) {
+      setReqValidationModeForTests('enforce')
       ctx.req.query.buildId = 'not-a-valid-build-id'
       ctx.next = sinon.stub()
       await ctx.CompileController.proxySyncCode(ctx.req, ctx.res, ctx.next)
@@ -1103,8 +1183,12 @@ describe('CompileController', function () {
         setReqValidationModeForTests('log')
       })
 
-      afterEach(function () {
-        setReqValidationModeForTests(null)
+      it('should still reject an invalid buildId via the manual guard', async function (ctx) {
+        ctx.req.query.buildId = 'not-a-valid-build-id'
+        ctx.next = sinon.stub()
+        await ctx.CompileController.proxySyncCode(ctx.req, ctx.res, ctx.next)
+        ctx.next.should.have.been.calledWithMatch({ message: 'invalid ?buildId' })
+        ctx.CompileManager.promises.syncTeX.should.have.been.calledOnce
       })
 
       it('should still reject a non-numeric line via the manual guard', async function (ctx) {
@@ -1178,7 +1262,8 @@ describe('CompileController', function () {
       )
     })
 
-    it('should reject a buildId that does not match the hex-hyphen-hex shape', async function (ctx) {
+    it('should reject a buildId that does not match the hex-hyphen-hex shape in enforce mode', async function (ctx) {
+      setReqValidationModeForTests('enforce')
       ctx.req.query.buildId = 'not-a-valid-build-id'
       ctx.next = sinon.stub()
       await ctx.CompileController.proxySyncPdf(ctx.req, ctx.res, ctx.next)
@@ -1211,7 +1296,8 @@ describe('CompileController', function () {
       )
     })
 
-    it('should reject a non-numeric h value', async function (ctx) {
+    it('should reject a non-numeric h value in enforce mode', async function (ctx) {
+      setReqValidationModeForTests('enforce')
       ctx.req.query.h = 'not-a-number'
       ctx.next = sinon.stub()
       await ctx.CompileController.proxySyncPdf(ctx.req, ctx.res, ctx.next)
@@ -1229,7 +1315,8 @@ describe('CompileController', function () {
       ctx.CompileManager.promises.syncTeX.should.have.been.calledOnce
     })
 
-    it('should reject a non-numeric v value', async function (ctx) {
+    it('should reject a non-numeric v value in enforce mode', async function (ctx) {
+      setReqValidationModeForTests('enforce')
       ctx.req.query.v = 'not-a-number'
       ctx.next = sinon.stub()
       await ctx.CompileController.proxySyncPdf(ctx.req, ctx.res, ctx.next)
@@ -1252,8 +1339,12 @@ describe('CompileController', function () {
         setReqValidationModeForTests('log')
       })
 
-      afterEach(function () {
-        setReqValidationModeForTests(null)
+      it('should still reject an invalid buildId via the manual guard', async function (ctx) {
+        ctx.req.query.buildId = 'not-a-valid-build-id'
+        ctx.next = sinon.stub()
+        await ctx.CompileController.proxySyncPdf(ctx.req, ctx.res, ctx.next)
+        ctx.next.should.have.been.calledWithMatch({ message: 'invalid ?buildId' })
+        ctx.CompileManager.promises.syncTeX.should.have.been.calledOnce
       })
 
       it('should still reject a non-numeric page via the manual guard', async function (ctx) {
@@ -1482,7 +1573,15 @@ describe('CompileController', function () {
         ctx.next = sinon.stub()
       })
 
-      it('should reject the request', async function (ctx) {
+      it('should proxy the file using the legacy string flag in log mode', async function (ctx) {
+        setReqValidationModeForTests('log')
+        await ctx.CompileController.getFileFromClsi(ctx.req, ctx.res, ctx.next)
+        ctx.next.should.not.have.been.called
+        ctx.fetchUtils.fetchStreamWithResponse.should.have.been.calledOnce
+      })
+
+      it('should reject the request in enforce mode', async function (ctx) {
+        setReqValidationModeForTests('enforce')
         await ctx.CompileController.getFileFromClsi(ctx.req, ctx.res, ctx.next)
         ctx.next.should.have.been.calledWithMatch({
           name: 'InvalidRequestError',
@@ -1510,7 +1609,8 @@ describe('CompileController', function () {
         })
       })
 
-      it('should not open a request to CLSI', async function (ctx) {
+      it('should not open a request to CLSI in enforce mode', async function (ctx) {
+        setReqValidationModeForTests('enforce')
         await ctx.CompileController.getFileFromClsi(ctx.req, ctx.res, ctx.next)
         ctx.fetchUtils.fetchStreamWithResponse.should.not.have.been.called
       })

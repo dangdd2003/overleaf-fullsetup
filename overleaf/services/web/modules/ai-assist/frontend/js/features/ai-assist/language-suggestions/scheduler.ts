@@ -3,7 +3,7 @@ import { documentClassOf, maskComments, matchingBrace } from '../texgpt/latex-te
 import { documentHints } from '../writing-tools/prompt'
 import { cacheKey, CacheEntry, SuggestionCache, suggestionCache } from './cache'
 import { checkBatch, CheckTarget } from './check-batch'
-import type { MaskedEdit } from './edits'
+import { editIsSafe, type MaskedEdit } from './edits'
 import type { KeyContext, ResolvedModel } from './model-choice'
 import type { EnglishVariant } from './preferences'
 import type { PromptParagraph, PromptRequest, PromptSentence } from './prompt'
@@ -233,7 +233,7 @@ export class Scheduler {
     }
     const visible = this.cache.visible(key) ?? []
     const edits = entry.text ? moveEdits(visible, entry.text, unit.masked.text) : visible
-    return edits ? { entry, edits } : null
+    return edits ? { entry, edits: edits.filter(edit => editIsSafe(unit.masked, edit)) } : null
   }
 
   /** Shows every sentence of the current text the cache knows, for this model. */
@@ -488,6 +488,7 @@ export class Scheduler {
       request,
       targets,
       settings: resolved.model.settings,
+      slot: resolved.model.slot,
       signal: controller.signal,
       onResult: result => {
         if (generation !== this.generation) return
@@ -569,15 +570,13 @@ export class Scheduler {
       this.retryOrGiveUp(rest, context)
       return
     }
-    const message =
-      (error instanceof Error && error.message) || 'The language check failed.'
     if (code === 'providerAuth' || code === 'modelsUnsupported') {
-      this.stoppedMessage = message
-      this.setStatus({ kind: 'stopped', message })
+      this.stoppedMessage = 'Language suggestions are currently unavailable.'
+      this.setStatus({ kind: 'stopped', message: this.stoppedMessage })
       return
     }
-    // No retry on a timer: the next edit tries again
-    this.failed = `${message} Checking again after your next edit.`
+    // No retry on a timer: the next edit tries again quietly
+    this.failed = 'Couldn’t finish checking. It will try again after your next edit.'
     this.setStatus({ kind: 'error', message: this.failed })
   }
 }

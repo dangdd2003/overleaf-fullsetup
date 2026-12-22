@@ -100,6 +100,7 @@ describe('S-P6 Transient Transport Errors', () => {
       let backoffWritten = false
       const fakeConfig = {
         findOne: async ({ _id }) => {
+          if (_id === 'syncSettings') return { autoSync: true }
           if (_id === 'credentials') {
             return {
               _id: 'credentials',
@@ -153,6 +154,7 @@ describe('S-P6 Transient Transport Errors', () => {
     it('OpenService openTemplate throws upstream_busy when acquisition is transient', async () => {
       const fakeConfig = {
         findOne: async ({ _id }) => {
+          if (_id === 'syncSettings') return { autoSync: true }
           if (_id === 'credentials') {
             return {
               _id: 'credentials',

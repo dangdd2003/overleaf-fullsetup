@@ -10,6 +10,7 @@ import DocumentConversionManager from '../Uploads/DocumentConversionManager.mjs'
 import AnalyticsManager from '../Analytics/AnalyticsManager.mjs'
 import Validation from '../../infrastructure/Validation.mjs'
 import { expressify } from '@overleaf/promise-utils'
+import { createHmac, timingSafeEqual } from 'node:crypto'
 import { pipeline } from 'node:stream/promises'
 import SplitTestHandler from '../SplitTests/SplitTestHandler.mjs'
 import { DocumentConversionError } from '../Errors/Errors.js'
@@ -43,6 +44,7 @@ const downloadPreparedProjectExportSchema = z.object({
   }),
   query: z.object({
     clsiserverid: zz.clsiServerId().optional(),
+    signature: z.string().regex(/^[a-f0-9]{64}$/),
   }),
 })
 
@@ -106,6 +108,27 @@ async function _streamConvertedDocumentToResponse(
   await pipeline(stream, res)
 }
 
+// CLSI indexes exports by conversion ID, not by the project authorized by
+// the route. Bind the entire prepared output to that project before download.
+function signExport(
+  projectId,
+  type,
+  { conversionId, buildId, file, clsiServerId }
+) {
+  const fields = [
+    projectId,
+    type,
+    conversionId,
+    buildId,
+    file,
+    clsiServerId || null,
+  ]
+  return createHmac('sha256', Settings.security.sessionSecret)
+    .update('pandoc-export-v1:')
+    .update(JSON.stringify(fields))
+    .digest()
+}
+
 async function exportProjectConversion(req, res) {
   const { params, query } = parseReq(req, exportProjectConversionSchema)
   const { Project_id: projectId, type } = params
@@ -165,6 +188,10 @@ async function exportProjectConversion(req, res) {
     if (clsiServerId) {
       downloadUrl.searchParams.set('clsiserverid', clsiServerId)
     }
+    downloadUrl.searchParams.set(
+      'signature',
+      signExport(projectId, type, conversionResult).toString('hex')
+    )
     return res.json({
       downloadUrl: downloadUrl.pathname + downloadUrl.search,
     })
@@ -182,17 +209,15 @@ async function exportProjectConversion(req, res) {
 
 async function downloadPreparedProjectExport(req, res) {
   const { params, query } = parseReq(req, downloadPreparedProjectExportSchema)
-  const { Project_id: projectId, conversionId, buildId, file, type } = params
-  const { clsiserverid: clsiServerId } = query
+  const { Project_id: projectId, type, ...output } = params
+  const { clsiserverid: clsiServerId, signature } = query
+  const result = { ...output, clsiServerId }
+  const expected = signExport(projectId, type, result)
+  if (!timingSafeEqual(expected, Buffer.from(signature, 'hex'))) {
+    return res.sendStatus(403)
+  }
 
-  await _streamConvertedDocumentToResponse(res, {
-    projectId,
-    type,
-    conversionId,
-    buildId,
-    clsiServerId,
-    file,
-  })
+  await _streamConvertedDocumentToResponse(res, { projectId, type, ...result })
 }
 
 export default {

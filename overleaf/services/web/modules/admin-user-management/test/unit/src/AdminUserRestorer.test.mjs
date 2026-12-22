@@ -122,6 +122,25 @@ describe('AdminUserRestorer', () => {
     ).to.be.rejectedWith(NotFoundError)
   })
 
+  it('gives a restored account that has no analyticsId one from its _id', async () => {
+    const validId = '507f1f77bcf86cd799439011'
+    DeletedUser.findOne.mockReturnValue({
+      exec: vi.fn().mockResolvedValue({
+        _id: 'del-doc-1',
+        user: { _id: validId, email: 'legacy@example.com' },
+      }),
+    })
+    DeletedUser.deleteOne.mockReturnValue({
+      exec: vi.fn().mockResolvedValue({ deletedCount: 1 }),
+    })
+    UserGetter.promises.getUserByAnyEmail.mockResolvedValue(null)
+    UserAuditLogHandler.promises.addEntry.mockResolvedValue(true)
+
+    await restoreUserAndProjects(validId, 'admin-1', '127.0.0.1')
+
+    expect(db.users.insertOne.mock.calls[0][0].analyticsId).toBe(validId)
+  })
+
   it('throws ConflictError if the primary email is already registered to an active user', async () => {
     const validId = '507f1f77bcf86cd799439011'
     DeletedUser.findOne.mockReturnValue({
@@ -219,7 +238,9 @@ describe('AdminUserRestorer', () => {
     )
     expect(db.deletedProjects.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        'deleterData.deletedReason': 'account-deletion',
+        'deleterData.deletedReason': {
+          $in: ['account-deletion', null],
+        },
       }),
       { $unset: { 'deleterData.deletedAt': '' } }
     )
@@ -291,6 +312,26 @@ describe('AdminUserRestorer', () => {
     expect(db.deletedUsers.updateOne).not.toHaveBeenCalled()
   })
 
+  it('selects account-deletion projects and those recorded without a reason, never user-deleted ones', async () => {
+    const userId = '507f1f77bcf86cd799439011'
+    DeletedUser.findOne.mockReturnValue({
+      exec: vi.fn().mockResolvedValue({
+        _id: 'archive',
+        user: { _id: userId, email: 'a@example.com', emails: [] },
+      }),
+    })
+    db.users.findOne.mockResolvedValue({ _id: userId })
+    DeletedUser.deleteOne.mockReturnValue({ exec: vi.fn().mockResolvedValue({}) })
+
+    await restoreUserAndProjects(userId, 'admin', 'ip')
+
+    expect(DeletedProject.find).toHaveBeenCalledWith({
+      'deleterData.deletedProjectOwnerId': expect.any(ObjectId),
+      'deleterData.deletedReason': { $in: ['account-deletion', null] },
+      project: { $type: 'object' },
+    })
+  })
+
   it('reconciles native insert success followed by failed archive deletion without reinserting the project', async () => {
     const userId = '507f1f77bcf86cd799439011'
     const projectId = '507f1f77bcf86cd799439012'
@@ -360,7 +401,7 @@ describe('AdminUserRestorer', () => {
       _id: 'project-archive',
       'deleterData.deletedProjectId': projectId,
       'deleterData.deletedProjectOwnerId': expect.any(ObjectId),
-      'deleterData.deletedReason': 'account-deletion',
+      'deleterData.deletedReason': { $in: ['account-deletion', null] },
       'project._id': projectId,
     })
     expect(insertedProject.name).toBe('Original (Restored)')
@@ -420,6 +461,28 @@ describe('AdminUserRestorer', () => {
       ).to.be.rejectedWith(NotFoundError)
     })
 
+    it('removes a legacy archive without a deletedUserId without core expiry, which cannot find it', async () => {
+      const legacyId = '507f1f77bcf86cd799439011'
+      DeletedUser.findOne.mockReturnValue({
+        exec: vi.fn().mockResolvedValue({
+          _id: legacyId,
+          user: { email: 'old@example.com' },
+        }),
+      })
+      DeletedProject.deleteMany.mockReturnValue({
+        exec: vi.fn().mockResolvedValue({ deletedCount: 0 }),
+      })
+      DeletedUser.deleteOne.mockReturnValue({
+        exec: vi.fn().mockResolvedValue({ deletedCount: 1 }),
+      })
+
+      const result = await purgeDeletedUser(legacyId, 'admin-1', '127.0.0.1')
+
+      expect(UserDeleter.promises.expireDeletedUser).not.toHaveBeenCalled()
+      expect(DeletedUser.deleteOne).toHaveBeenCalledWith({ _id: legacyId })
+      expect(result).toEqual({ success: true, purgedUserId: legacyId })
+    })
+
     it('permanently deletes user and associated archived projects', async () => {
       const validId = '507f1f77bcf86cd799439011'
       const mockDeletedUser = {
@@ -447,6 +510,14 @@ describe('AdminUserRestorer', () => {
       })
 
       const result = await purgeDeletedUser(validId, 'admin-1', '127.0.0.1')
+
+      expect(UserAuditLogHandler.promises.addEntry).toHaveBeenCalledWith(
+        'admin-1',
+        'admin-purge-deleted-user',
+        'admin-1',
+        '127.0.0.1',
+        expect.objectContaining({ userId: validId })
+      )
 
       expect(ProjectDeleter.promises.expireDeletedProject).toHaveBeenCalledWith(
         'project'

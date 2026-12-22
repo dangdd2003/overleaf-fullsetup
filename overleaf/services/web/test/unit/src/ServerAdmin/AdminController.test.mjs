@@ -1,5 +1,7 @@
 import { beforeEach, describe, it, vi } from 'vitest'
 import sinon from 'sinon'
+import http from 'node:http'
+import { httpsAgent } from '@overleaf/fetch-utils'
 import MockRequest from '../helpers/MockRequest.mjs'
 import MockResponse from '../helpers/MockResponse.mjs'
 
@@ -63,10 +65,90 @@ describe('AdminController', function () {
     ctx.next = sinon.stub()
   })
 
+  it('returns the same sanitized socket snapshot for the API and admin page', async function (ctx) {
+    ctx.Settings.enableLiveSocketMonitor = true
+    const httpKey = 'socket-test.example:8080:'
+    const httpsKey = 'socket-test.example:443::::::::::::::::secret-tls-data'
+    http.globalAgent.sockets[httpKey] = [
+      { _httpMessage: { path: '/first?token=secret#fragment' } },
+      { _httpMessage: { path: 'http://user:password@example.com/second?token=secret#fragment' } },
+      { _httpMessage: { path: '//user:password@example.com/path' } },
+      {},
+    ]
+    httpsAgent.sockets[httpsKey] = [{ _httpMessage: { path: '/secure#secret' } }]
+    ctx.res.set = sinon.stub()
+    ctx.res.json = sinon.stub()
+    try {
+      ctx.controller.openSockets(ctx.req, ctx.res)
+      const snapshot = ctx.res.json.firstCall.args[0].openSockets
+      snapshot['http://socket-test.example:8080'].should.deep.equal(['/first', '/second', '', ''])
+      snapshot['https://socket-test.example:443'].should.deep.equal(['/secure'])
+      ctx.res.set.calledOnceWithExactly('Cache-Control', 'private, no-store').should.equal(true)
+      await ctx.controller.index(ctx.req, ctx.res, ctx.next)
+      ctx.res.render.calledWithMatch('admin/index', { openSockets: snapshot }).should.equal(true)
+    } finally {
+      delete http.globalAgent.sockets[httpKey]
+      delete httpsAgent.sockets[httpsKey]
+    }
+  })
+
+  it('disables live inspection by default and preserves the static snapshot', async function (ctx) {
+    const key = 'static-test.example:8080:'
+    const customKey = 'custom-test.example:8080:'
+    http.globalAgent.sockets[key] = [{ _httpMessage: { path: '/static?token=example' } }]
+    httpsAgent.sockets[customKey] = [{ _httpMessage: { path: '/custom' } }]
+    try {
+      ctx.controller.openSockets(ctx.req, ctx.res)
+      ctx.res.sendStatus.calledOnceWithExactly(404).should.equal(true)
+      ctx.Settings.enableLiveSocketMonitor = 'true'
+      await ctx.controller.index(ctx.req, ctx.res, ctx.next)
+      const data = ctx.res.render.firstCall.args[1]
+      data.liveSocketMonitor.should.equal(false)
+      data.openSockets['http://static-test.example:8080:'].should.deep.equal(['/static?token=example'])
+      ;('https://custom-test.example:8080' in data.openSockets).should.equal(false)
+    } finally {
+      delete http.globalAgent.sockets[key]
+      delete httpsAgent.sockets[customKey]
+    }
+  })
+
   describe('index', function () {
     it('should render the admin page', async function (ctx) {
       await ctx.controller.index(ctx.req, ctx.res, ctx.next)
       ctx.res.render.calledWith('admin/index').should.equal(true)
+    })
+
+    it('shows the shared AI switch only for enabled installations', async function (ctx) {
+      const requestsClosed = sinon.stub().resolves(true)
+      vi.doMock('../../../../modules/ai-assist/app/src/AiAssistRunControl.mjs', () => ({
+        default: { requestsClosed },
+      }))
+      ctx.Settings.moduleImportSequence = ['ai-assist']
+      await ctx.controller.index(ctx.req, ctx.res, ctx.next)
+      requestsClosed.called.should.equal(false)
+      ctx.Features.hasFeature.withArgs('ai-assist').returns(true)
+      await ctx.controller.index(ctx.req, ctx.res, ctx.next)
+      ctx.res.render.calledWithMatch('admin/index', {
+        aiRequestsAvailable: true,
+        aiRequestsClosed: true,
+      }).should.equal(true)
+    })
+
+    it('includes active fetch-utils HTTP and HTTPS paths without query strings', async function (ctx) {
+      ctx.Settings.enableLiveSocketMonitor = true
+      const { httpAgent, httpsAgent } = await import('@overleaf/fetch-utils')
+      sinon.stub(httpAgent, 'sockets').value({
+        'clsi:3013:': [{ _httpMessage: { path: '/compile?token=private' } }],
+      })
+      sinon.stub(httpsAgent, 'sockets').value({
+        'example.org:443:': [{ _httpMessage: { path: '/file' } }],
+      })
+
+      await ctx.controller.index(ctx.req, ctx.res, ctx.next)
+
+      const { openSockets } = ctx.res.render.firstCall.args[1]
+      openSockets['http://clsi:3013'].should.deep.equal(['/compile'])
+      openSockets['https://example.org:443'].should.deep.equal(['/file'])
     })
 
     it('should include debug projects when saas is enabled', async function (ctx) {

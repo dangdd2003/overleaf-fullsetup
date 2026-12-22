@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next'
 import ToggleSetting from '@/features/ide-settings/components/toggle-setting'
 import DropdownSetting from '@/features/ide-settings/components/dropdown-setting'
 import { ApiHeading, SettingsGroup, TextSetting } from './web-search-settings'
@@ -156,6 +157,7 @@ export default function JinaOptions({
   draft: JinaDraft
   onChange: (next: JinaDraft) => void
 }) {
+  const { t } = useTranslation()
   const setFlag = (key: FlagKey, value: boolean) =>
     onChange({ ...draft, [key]: value })
   const setText = (key: StringKey<JinaDraft>, value: string) =>
@@ -211,184 +213,282 @@ export default function JinaOptions({
   return (
     <>
       <ApiHeading
-        title="Search API"
-        description="Used for every web_search. Blank fields use the default each one names."
+        title={t('ai_assist_ws_api_search', 'Search API')}
+        description={t(
+          'ai_assist_ws_api_search_desc',
+          'Used for every web_search. Blank fields use the default each one names.'
+        )}
       />
-      <SettingsGroup title="Essentials">
+      <SettingsGroup title={t('ai_assist_ws_group_essentials', 'Essentials')}>
         {text(
           'maxResults',
-          'Max results',
-          'Results per search, from 1 to 20. Default 10.',
+          t('ai_assist_ws_max_results', 'Max results'),
+          t(
+            'ai_assist_ws_jina_max_results_desc',
+            'Results per search, from 1 to 20. Default 10.'
+          ),
           '10',
           { type: 'number', min: 1, max: 20 }
         )}
         {toggle(
           'includeContent',
-          'Include page content',
-          "Read each result's page and choose snippets from it. Slower and uses more tokens."
+          t('ai_assist_ws_include_page_content', 'Include page content'),
+          t(
+            'ai_assist_ws_jina_include_content_desc',
+            "Read each result's page and choose snippets from it. Slower and uses more tokens."
+          )
         )}
         {dropdown(
           'type',
-          'Result type',
-          'News returns only news articles and uses more tokens.',
+          t('ai_assist_ws_jina_result_type', 'Result type'),
+          t(
+            'ai_assist_ws_jina_result_type_desc',
+            'News returns only news articles and uses more tokens.'
+          ),
           [
-            { value: '', label: 'Web (default)' },
-            { value: 'news', label: 'News' },
+            {
+              value: '',
+              label: t('ai_assist_ws_opt_web_default', 'Web (default)'),
+            },
+            { value: 'news', label: t('ai_assist_ws_opt_news', 'News') },
           ]
         )}
       </SettingsGroup>
-      <SettingsGroup title="Region">
+      <SettingsGroup title={t('ai_assist_ws_group_region', 'Region')}>
         {text(
           'country',
-          'Country',
-          'Two-letter country code for results, such as us or gb.',
+          t('ai_assist_ws_country', 'Country'),
+          t(
+            'ai_assist_ws_jina_country_desc',
+            'Two-letter country code for results, such as us or gb.'
+          ),
           'us'
         )}
         {text(
           'language',
-          'Language',
-          'Language code for results, such as en or zh-cn.',
+          t('ai_assist_ws_language', 'Language'),
+          t(
+            'ai_assist_ws_jina_language_desc',
+            'Language code for results, such as en or zh-cn.'
+          ),
           'en'
         )}
         {text(
           'location',
-          'Location',
-          'Search as if from this place, such as Berlin.',
+          t('ai_assist_ws_location', 'Location'),
+          t(
+            'ai_assist_ws_jina_location_desc',
+            'Search as if from this place, such as Berlin.'
+          ),
           'Berlin',
           { wide: true }
         )}
       </SettingsGroup>
-      <SettingsGroup title="Domains">
+      <SettingsGroup title={t('ai_assist_ws_group_domains', 'Domains')}>
         {text(
           'includeDomains',
-          'Only these domains',
-          'Return results from these domains only, separated by commas.',
+          t('ai_assist_ws_only_these_domains', 'Only these domains'),
+          t(
+            'ai_assist_ws_jina_domains_desc',
+            'Return results from these domains only, separated by commas.'
+          ),
           'arxiv.org, ctan.org',
           { wide: true }
         )}
       </SettingsGroup>
 
       <ApiHeading
-        title="Reader API"
-        description="Used when web_fetch reads a page."
+        title={t('ai_assist_ws_api_reader', 'Reader API')}
+        description={t(
+          'ai_assist_ws_api_read_page_desc',
+          'Used when web_fetch reads a page.'
+        )}
       />
-      <SettingsGroup title="Essentials">
+      <SettingsGroup title={t('ai_assist_ws_group_essentials', 'Essentials')}>
         {dropdown(
           'engine',
-          'Engine',
-          "Browser runs the page's JavaScript first. Direct reads the HTML only and is faster.",
+          t('ai_assist_ws_engine', 'Engine'),
+          t(
+            'ai_assist_ws_jina_engine_desc',
+            "Browser runs the page's JavaScript first. Direct reads the HTML only and is faster."
+          ),
           [
-            { value: '', label: 'Auto (default)' },
-            { value: 'browser', label: 'Browser' },
-            { value: 'direct', label: 'Direct' },
-            { value: 'cf-browser-rendering', label: 'Cloudflare' },
+            {
+              value: '',
+              label: t('ai_assist_ws_opt_auto_default', 'Auto (default)'),
+            },
+            {
+              value: 'browser',
+              label: t('ai_assist_ws_opt_browser', 'Browser'),
+            },
+            { value: 'direct', label: t('ai_assist_ws_opt_direct', 'Direct') },
+            {
+              value: 'cf-browser-rendering',
+              label: t('ai_assist_ws_opt_cloudflare', 'Cloudflare'),
+            },
           ]
         )}
         {text(
           'timeout',
-          'Timeout',
-          'Seconds to wait for the page to load, from 1 to 180.',
-          'Auto',
+          t('ai_assist_ws_timeout', 'Timeout'),
+          t(
+            'ai_assist_ws_jina_timeout_desc',
+            'Seconds to wait for the page to load, from 1 to 180.'
+          ),
+          t('ai_assist_ws_auto', 'Auto'),
           { type: 'number', min: 1, max: 180 }
         )}
         {text(
           'tokenBudget',
-          'Token budget',
-          'Most tokens a page may use; longer pages fail.',
-          'None',
+          t('ai_assist_ws_token_budget', 'Token budget'),
+          t(
+            'ai_assist_ws_jina_token_budget_desc',
+            'Most tokens a page may use; longer pages fail.'
+          ),
+          t('ai_assist_ws_none', 'None'),
           { type: 'number', min: 1 }
         )}
       </SettingsGroup>
-      <SettingsGroup title="Content selection">
+      <SettingsGroup
+        title={t('ai_assist_ws_group_content_selection', 'Content selection')}
+      >
         {text(
           'targetSelector',
-          'Read only',
-          'CSS selectors of the parts to extract, such as main or article.',
+          t('ai_assist_ws_read_only', 'Read only'),
+          t(
+            'ai_assist_ws_read_only_desc',
+            'CSS selectors of the parts to extract, such as main or article.'
+          ),
           'main, article',
           { wide: true }
         )}
         {text(
           'removeSelector',
-          'Remove',
-          'CSS selectors of the parts to strip, such as nav or footer.',
+          t('ai_assist_remove', 'Remove'),
+          t(
+            'ai_assist_ws_jina_remove_selector_desc',
+            'CSS selectors of the parts to strip, such as nav or footer.'
+          ),
           'nav, footer, .sidebar',
           { wide: true }
         )}
         {text(
           'waitForSelector',
-          'Wait for',
-          'CSS selectors to wait for before reading the page.',
+          t('ai_assist_ws_wait_for', 'Wait for'),
+          t(
+            'ai_assist_ws_jina_wait_for_desc',
+            'CSS selectors to wait for before reading the page.'
+          ),
           '#content',
           { wide: true }
         )}
       </SettingsGroup>
-      <SettingsGroup title="Media">
+      <SettingsGroup title={t('ai_assist_ws_group_media', 'Media')}>
         {dropdown(
           'retainImages',
-          'Images',
-          'Keep images in the page text, keep only their alt text, or remove them.',
+          t('ai_assist_ws_images', 'Images'),
+          t(
+            'ai_assist_ws_jina_images_desc',
+            'Keep images in the page text, keep only their alt text, or remove them.'
+          ),
           [
-            { value: '', label: 'Keep (default)' },
-            { value: 'alt', label: 'Alt text only' },
-            { value: 'none', label: 'Remove' },
+            {
+              value: '',
+              label: t('ai_assist_ws_opt_keep_default', 'Keep (default)'),
+            },
+            {
+              value: 'alt',
+              label: t('ai_assist_ws_opt_alt_text_only', 'Alt text only'),
+            },
+            { value: 'none', label: t('ai_assist_remove', 'Remove') },
           ]
         )}
         {!draft.respondWith &&
           toggle(
             'withGeneratedAlt',
-            'Generate image descriptions',
-            'Describe images that have no alt text.'
+            t(
+              'ai_assist_ws_generate_image_descriptions',
+              'Generate image descriptions'
+            ),
+            t(
+              'ai_assist_ws_jina_generated_alt_desc',
+              'Describe images that have no alt text.'
+            )
           )}
       </SettingsGroup>
-      <SettingsGroup title="Advanced">
+      <SettingsGroup title={t('ai_assist_ws_group_advanced', 'Advanced')}>
         {toggle(
           'noCache',
-          'Bypass cache',
-          "Always read a fresh copy instead of Jina's cached one."
+          t('ai_assist_ws_bypass_cache', 'Bypass cache'),
+          t(
+            'ai_assist_ws_jina_bypass_cache_desc',
+            "Always read a fresh copy instead of Jina's cached one."
+          )
         )}
         {!draft.noCache &&
           text(
             'cacheTolerance',
-            'Max cache age',
-            'Seconds a cached copy may be old.',
+            t('ai_assist_ws_max_cache_age', 'Max cache age'),
+            t(
+              'ai_assist_ws_jina_cache_age_desc',
+              'Seconds a cached copy may be old.'
+            ),
             '3600',
             { type: 'number', min: 0 }
           )}
         {toggle(
           'withIframe',
-          'Include iframes',
-          'Also extract content inside iframes.'
+          t('ai_assist_ws_include_iframes', 'Include iframes'),
+          t(
+            'ai_assist_ws_include_iframes_desc',
+            'Also extract content inside iframes.'
+          )
         )}
         {toggle(
           'withShadowDom',
-          'Include Shadow DOM',
-          'Also extract content inside Shadow DOM.'
+          t('ai_assist_ws_include_shadow_dom', 'Include Shadow DOM'),
+          t(
+            'ai_assist_ws_include_shadow_dom_desc',
+            'Also extract content inside Shadow DOM.'
+          )
         )}
         {dropdown(
           'respondWith',
-          'Processing',
-          'ReaderLM-v2 converts pages to Markdown with a language model.',
+          t('ai_assist_ws_processing', 'Processing'),
+          t(
+            'ai_assist_ws_jina_processing_desc',
+            'ReaderLM-v2 converts pages to Markdown with a language model.'
+          ),
           [
-            { value: '', label: 'Default' },
+            { value: '', label: t('ai_assist_ws_opt_default', 'Default') },
             { value: 'readerlm-v2', label: 'ReaderLM-v2' },
           ]
         )}
         {text(
           'proxy',
-          'Proxy location',
-          'auto, none, or a two-letter country code such as us.',
+          t('ai_assist_ws_proxy_location', 'Proxy location'),
+          t(
+            'ai_assist_ws_proxy_location_desc',
+            'auto, none, or a two-letter country code such as us.'
+          ),
           'auto'
         )}
         {text(
           'locale',
-          'Browser locale',
-          'The locale the page is read in, such as en-US.',
+          t('ai_assist_ws_browser_locale', 'Browser locale'),
+          t(
+            'ai_assist_ws_browser_locale_desc',
+            'The locale the page is read in, such as en-US.'
+          ),
           'en-US'
         )}
         {toggle(
           'dnt',
-          'Do Not Track',
-          'Ask Jina not to cache or log the request.'
+          t('ai_assist_ws_do_not_track', 'Do Not Track'),
+          t(
+            'ai_assist_ws_jina_dnt_desc',
+            'Ask Jina not to cache or log the request.'
+          )
         )}
       </SettingsGroup>
     </>

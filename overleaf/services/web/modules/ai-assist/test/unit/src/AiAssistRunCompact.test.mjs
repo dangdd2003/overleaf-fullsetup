@@ -301,6 +301,11 @@ describe('AiAssist compaction on the server', function () {
       }
       controller = new AiAssistRunController({
         manager: mockManager,
+        providerStore: {
+          getInternal: sinon.stub().resolves({ type: 'openai', model: 'gpt-4o' }),
+          getInternalWebSearch: sinon.stub().resolves(null),
+        },
+        chatHistoryStore: { getChat: sinon.stub().resolves({ transcript: body().transcript }) },
         store: {
           getActiveRuns: sinon.stub().resolves([]),
           getActiveRunsForUser: sinon.stub().resolves([]),
@@ -496,7 +501,8 @@ describe('AiAssist compaction on the server', function () {
     it('runs the compactor with the chat provider, no thinking, and the run signal', async function () {
       await start()
       const opts = compactor.firstCall.args[0]
-      expect(opts.client).to.equal(mockClient)
+      expect(opts.client.streamChat).to.be.a('function')
+      expect(clientFactory.called).to.be.true
       expect(opts.transcript).to.deep.equal(transcript)
       expect(opts.instructions).to.equal('keep the bib')
       expect(opts.trigger).to.equal('manual')

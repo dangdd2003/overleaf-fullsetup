@@ -1,6 +1,7 @@
 import AdminController from './Features/ServerAdmin/AdminController.mjs'
 import ErrorController from './Features/Errors/ErrorController.mjs'
 import Features from './infrastructure/Features.mjs'
+import { requireIsolatedCompiler } from './infrastructure/RegistrationCompilerGate.mjs'
 import ProjectController from './Features/Project/ProjectController.mjs'
 import ProjectApiController from './Features/Project/ProjectApiController.mjs'
 import ProjectListController from './Features/Project/ProjectListController.mjs'
@@ -20,6 +21,7 @@ import NotificationsController from './Features/Notifications/NotificationsContr
 import CollaboratorsRouter from './Features/Collaborators/CollaboratorsRouter.mjs'
 import UserInfoController from './Features/User/UserInfoController.mjs'
 import UserController from './Features/User/UserController.mjs'
+import UserRegistrationController from './Features/User/UserRegistrationController.mjs'
 import UserEmailsController from './Features/User/UserEmailsController.mjs'
 import UserPagesController from './Features/User/UserPagesController.mjs'
 import TutorialController from './Features/Tutorial/TutorialController.mjs'
@@ -167,6 +169,10 @@ const rateLimiters = {
     points: 15,
     duration: 60,
   }),
+  register: new RateLimiter('register', {
+    points: 10,
+    duration: 60,
+  }),
   removeProjectFromTag: new RateLimiter('remove-project-from-tag', {
     points: 30,
     duration: 60,
@@ -301,6 +307,36 @@ async function initialize(webRouter, privateApiRouter, publicApiRouter) {
   if (Features.hasFeature('registration-page')) {
     webRouter.get('/register', UserPagesController.registerPage)
     AuthenticationController.addEndpointToLoginWhitelist('/register')
+  }
+
+  if (Features.hasFeature('public-registration')) {
+    webRouter.post(
+      '/register',
+      RateLimiterMiddleware.rateLimit(rateLimiters.register),
+      requireIsolatedCompiler,
+      CaptchaMiddleware.validateCaptcha('register'),
+      UserRegistrationController.register
+    )
+    webRouter.get(
+      '/register/confirm-email',
+      UserPagesController.registerConfirmEmailPage
+    )
+    webRouter.post(
+      '/register/confirm-code',
+      RateLimiterMiddleware.rateLimit(rateLimiters.confirmEmail),
+      requireIsolatedCompiler,
+      UserRegistrationController.confirmCode
+    )
+    webRouter.post(
+      '/register/resend-code',
+      RateLimiterMiddleware.rateLimit(rateLimiters.resendConfirmation),
+      UserRegistrationController.resendCode
+    )
+    for (const path of ['confirm-email', 'confirm-code', 'resend-code']) {
+      AuthenticationController.addEndpointToLoginWhitelist(`/register/${path}`)
+    }
+    webRouter.get('/signup', UserPagesController.signupRedirect)
+    AuthenticationController.addEndpointToLoginWhitelist('/signup')
   }
 
   EditorRouter.apply(webRouter, privateApiRouter)
@@ -1118,6 +1154,14 @@ async function initialize(webRouter, privateApiRouter, publicApiRouter) {
     AuthorizationMiddleware.ensureUserIsSiteAdmin,
     AdminController.index
   )
+
+  if (Settings.enableLiveSocketMonitor === true) {
+    webRouter.get(
+      '/admin/api/open-sockets',
+      AuthorizationMiddleware.ensureUserIsSiteAdmin,
+      AdminController.openSockets
+    )
+  }
 
   if (!Features.hasFeature('saas')) {
     webRouter.post(

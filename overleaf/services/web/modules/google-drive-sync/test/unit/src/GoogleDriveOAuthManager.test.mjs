@@ -1,3 +1,4 @@
+import crypto from 'node:crypto'
 import { describe, it, beforeEach, vi, expect } from 'vitest'
 
 const modulePath =
@@ -11,6 +12,23 @@ describe('GoogleDriveOAuthManager', function () {
   const clientId = 'test-google-client-id.apps.googleusercontent.com'
   const clientSecret = 'test-google-client-secret-xyz'
   const redirectUri = 'https://overleaf.example.com/user/google-drive/callback'
+  const driveSecret = 'test-drive-token-encryption-secret-123'
+
+  function encryptorOptions(secret) {
+    return {
+      cipherLabel: '2026.12-v3',
+      cipherPasswords: { '2026.12-v3': secret },
+    }
+  }
+
+  // Format used before the switch to @overleaf/access-token-encryptor
+  function legacyEncrypt(text, secret) {
+    const key = crypto.createHash('sha256').update(secret).digest()
+    const iv = crypto.randomBytes(12)
+    const cipher = crypto.createCipheriv('aes-256-gcm', key, iv)
+    const encrypted = Buffer.concat([cipher.update(text, 'utf8'), cipher.final()])
+    return `${iv.toString('hex')}:${cipher.getAuthTag().toString('hex')}:${encrypted.toString('hex')}`
+  }
 
   const Settings = {
     security: {
@@ -42,6 +60,9 @@ describe('GoogleDriveOAuthManager', function () {
       findOne: vi.fn(),
       updateOne: vi.fn(),
       deleteOne: vi.fn(),
+    },
+    users: {
+      findOne: vi.fn(),
     },
   }
 
@@ -80,6 +101,9 @@ describe('GoogleDriveOAuthManager', function () {
     })
   )
   vi.doMock('@overleaf/settings', () => ({ default: Settings }))
+  vi.doMock('../../../../../app/src/infrastructure/Features.mjs', () => ({
+    default: { hasFeature: () => true },
+  }))
   vi.doMock('@overleaf/logger', () => ({ default: logger }))
   vi.doMock('@overleaf/fetch-utils', () => fetchUtils)
   vi.doMock('../../../../../app/src/infrastructure/mongodb.mjs', () => ({
@@ -103,12 +127,16 @@ describe('GoogleDriveOAuthManager', function () {
       clientSecret,
       redirectUri,
       folderName: 'Overleaf',
+      tokenEncryptionSecret: driveSecret,
     }
+    Settings.googleDriveEncryptorOptions = encryptorOptions(driveSecret)
 
     vi.clearAllMocks()
     db.googleDriveUserCredentials.findOne.mockReset()
     db.googleDriveUserCredentials.updateOne.mockReset()
     db.googleDriveUserCredentials.deleteOne.mockReset()
+    db.users.findOne.mockReset()
+    db.users.findOne.mockResolvedValue({ featuresOverrides: [] })
     fetchUtils.fetchJson.mockReset()
     fetchUtils.fetchNothing.mockReset()
     GoogleDriveWatchManager.ensureChannel.mockReset()
@@ -119,84 +147,107 @@ describe('GoogleDriveOAuthManager', function () {
     GoogleDriveOAuthManager = (await import(modulePath)).default
   })
 
-  describe('Token Encryption & Decryption (AES-256-GCM)', function () {
-    it('encrypts and decrypts token successfully with configured sessionSecret', function () {
+  it('reaches the credentials lookup for an account an administrator granted access', async () => {
+    db.users.findOne.mockResolvedValue({
+      featuresOverrides: [
+        { note: 'admin-panel', features: { googleDrive: true } },
+      ],
+    })
+    db.googleDriveUserCredentials.findOne.mockResolvedValue(null)
+    let error
+    try {
+      await GoogleDriveOAuthManager.getValidAccessToken(userId)
+    } catch (err) {
+      error = err
+    }
+    expect(error?.code).not.toBe('disabled_by_admin')
+    expect(db.googleDriveUserCredentials.findOne).toHaveBeenCalled()
+  })
+
+  it('denies token use when an administrator disabled Google Drive for the account', async () => {
+    db.users.findOne.mockResolvedValue({
+      featuresOverrides: [
+        { note: 'admin-panel', features: { googleDrive: false } },
+      ],
+    })
+    let error
+    try {
+      await GoogleDriveOAuthManager.getValidAccessToken(userId)
+    } catch (err) {
+      error = err
+    }
+    expect(error).toMatchObject({ code: 'disabled_by_admin' })
+    expect(db.googleDriveUserCredentials.findOne).not.toHaveBeenCalled()
+    expect(db.googleDriveUserCredentials.deleteOne).not.toHaveBeenCalled()
+  })
+
+  describe('Token Encryption & Decryption', function () {
+    it('encrypts in the upstream access-token-encryptor format and decrypts', async function () {
       const plaintext = 'ya29.a0AfH6SMD_SampleGoogleAccessToken_123456789'
-      const encrypted = GoogleDriveOAuthManager.encryptToken(plaintext)
+      const encrypted = await GoogleDriveOAuthManager.encryptToken(plaintext)
 
-      expect(encrypted).toBeDefined()
-      expect(typeof encrypted).toBe('string')
-      const parts = encrypted.split(':')
-      expect(parts.length).toBe(3) // iv:authTag:ciphertext
-
-      const decrypted = GoogleDriveOAuthManager.decryptToken(encrypted)
-      expect(decrypted).toBe(plaintext)
+      expect(encrypted.startsWith('2026.12-v3:')).toBe(true)
+      expect(encrypted.split(':').length).toBe(4) // label:salt:ciphertext:iv
+      expect(encrypted).not.toContain(plaintext)
+      expect(await GoogleDriveOAuthManager.decryptToken(encrypted)).toBe(plaintext)
     })
 
-    it('generates different ciphertexts for the same plaintext due to random IV', function () {
+    it('generates different ciphertexts for the same plaintext', async function () {
       const plaintext = 'refresh_token_secret_value'
-      const enc1 = GoogleDriveOAuthManager.encryptToken(plaintext)
-      const enc2 = GoogleDriveOAuthManager.encryptToken(plaintext)
+      const enc1 = await GoogleDriveOAuthManager.encryptToken(plaintext)
+      const enc2 = await GoogleDriveOAuthManager.encryptToken(plaintext)
 
       expect(enc1).not.toBe(enc2)
-      expect(GoogleDriveOAuthManager.decryptToken(enc1)).toBe(plaintext)
-      expect(GoogleDriveOAuthManager.decryptToken(enc2)).toBe(plaintext)
+      expect(await GoogleDriveOAuthManager.decryptToken(enc1)).toBe(plaintext)
+      expect(await GoogleDriveOAuthManager.decryptToken(enc2)).toBe(plaintext)
     })
 
-    it('supports custom secret passed explicitly', function () {
-      const customSecret = 'another-custom-secret-key-987654321'
-      const plaintext = 'custom-secret-token'
-      const encrypted = GoogleDriveOAuthManager.encryptToken(
-        plaintext,
-        customSecret
+    it('fails with token_decryption_failed under another secret', async function () {
+      const encrypted = await GoogleDriveOAuthManager.encryptToken('super-secret-token')
+      Settings.googleDriveEncryptorOptions = encryptorOptions(
+        'another-drive-secret-987654321'
       )
-      const decrypted = GoogleDriveOAuthManager.decryptToken(
-        encrypted,
-        customSecret
+      expect(await GoogleDriveOAuthManager.decryptToken(encrypted).catch(err => err)).toMatchObject({ code: 'token_decryption_failed' })
+    })
+
+    it('still reads legacy tokens encrypted with the Drive secret', async function () {
+      const legacy = legacyEncrypt('legacy-drive-token', driveSecret)
+      expect(await GoogleDriveOAuthManager.decryptToken(legacy)).toBe(
+        'legacy-drive-token'
       )
-      expect(decrypted).toBe(plaintext)
     })
 
-    it('throws error when decrypting with wrong secret', function () {
-      const plaintext = 'super-secret-token'
-      const encrypted = GoogleDriveOAuthManager.encryptToken(
-        plaintext,
-        'secret-one'
+    it('still reads legacy tokens encrypted with a session secret', async function () {
+      const oldSecret = 'old-session-secret-that-was-rotated-123'
+      Settings.security.sessionSecretFallback = oldSecret
+      const legacy = legacyEncrypt('token-encrypted-under-old-secret', oldSecret)
+      expect(await GoogleDriveOAuthManager.decryptToken(legacy)).toBe(
+        'token-encrypted-under-old-secret'
       )
-      expect(() => {
-        GoogleDriveOAuthManager.decryptToken(encrypted, 'secret-two')
-      }).toThrow()
     })
 
-    it('throws error on tampered ciphertext or auth tag', function () {
-      const plaintext = 'valid-token'
-      const encrypted = GoogleDriveOAuthManager.encryptToken(plaintext)
-      const parts = encrypted.split(':')
-      // Tamper ciphertext
-      const tampered = `${parts[0]}:${parts[1]}:ff${parts[2].slice(2)}`
-      expect(() => {
-        GoogleDriveOAuthManager.decryptToken(tampered)
-      }).toThrow()
+    it('rejects a tampered legacy token', async function () {
+      const parts = legacyEncrypt('valid-token', driveSecret).split(':')
+      const replacement = parts[2].startsWith('ff') ? '00' : 'ff'
+      const tampered = `${parts[0]}:${parts[1]}:${replacement}${parts[2].slice(2)}`
+      expect(await GoogleDriveOAuthManager.decryptToken(tampered).catch(err => err)).toMatchObject({ code: 'token_decryption_failed' })
     })
 
-    it('throws error on malformed encrypted string format', function () {
-      expect(() => {
-        GoogleDriveOAuthManager.decryptToken('invalid-format-without-colons')
-      }).toThrow()
+    it('rejects a malformed encrypted string', async function () {
+      expect(await GoogleDriveOAuthManager.decryptToken('invalid-format-without-colons').catch(err => err)).toBeInstanceOf(Error)
     })
 
-    it('returns null when encrypting or decrypting null/empty value', function () {
-      expect(GoogleDriveOAuthManager.encryptToken(null)).toBeNull()
-      expect(GoogleDriveOAuthManager.encryptToken('')).toBeNull()
-      expect(GoogleDriveOAuthManager.decryptToken(null)).toBeNull()
-      expect(GoogleDriveOAuthManager.decryptToken('')).toBeNull()
+    it('returns null when encrypting or decrypting null/empty value', async function () {
+      expect(await GoogleDriveOAuthManager.encryptToken(null)).toBeNull()
+      expect(await GoogleDriveOAuthManager.encryptToken('')).toBeNull()
+      expect(await GoogleDriveOAuthManager.decryptToken(null)).toBeNull()
+      expect(await GoogleDriveOAuthManager.decryptToken('')).toBeNull()
     })
 
-    it('throws error if sessionSecret is missing from settings and no secret passed', function () {
-      Settings.security = {}
-      expect(() => {
-        GoogleDriveOAuthManager.encryptToken('some-token')
-      }).toThrow(/sessionSecret/)
+    it('refuses to encrypt without the Drive secret, even with a session secret', async function () {
+      delete Settings.googleDriveEncryptorOptions
+      const err = await GoogleDriveOAuthManager.encryptToken('some-token').catch(e => e)
+      expect(err.message).toMatch(/GOOGLE_DRIVE_TOKEN_ENCRYPTION_SECRET/)
     })
   })
 
@@ -353,10 +404,10 @@ describe('GoogleDriveOAuthManager', function () {
       expect(update.$set.encryptedRefreshToken).toBeDefined()
 
       // Verify encrypted tokens decrypt properly
-      const decryptedAccess = GoogleDriveOAuthManager.decryptToken(
+      const decryptedAccess = await GoogleDriveOAuthManager.decryptToken(
         update.$set.encryptedAccessToken
       )
-      const decryptedRefresh = GoogleDriveOAuthManager.decryptToken(
+      const decryptedRefresh = await GoogleDriveOAuthManager.decryptToken(
         update.$set.encryptedRefreshToken
       )
       expect(decryptedAccess).toBe(mockAccessToken)
@@ -424,7 +475,7 @@ describe('GoogleDriveOAuthManager', function () {
       const code = 'auth-code-no-refresh'
       const existingRefreshToken = 'existing-refresh-token-123'
       const encryptedExistingRefresh =
-        GoogleDriveOAuthManager.encryptToken(existingRefreshToken)
+        await GoogleDriveOAuthManager.encryptToken(existingRefreshToken)
 
       fetchUtils.fetchJson.mockImplementation(async (url, opts) => {
         if (url === 'https://oauth2.googleapis.com/token') {
@@ -488,7 +539,7 @@ describe('GoogleDriveOAuthManager', function () {
     it('returns decrypted access token directly if token is valid and not expiring soon', async function () {
       const validAccessToken = 'ya29.valid-access-token-123'
       const encryptedAccessToken =
-        GoogleDriveOAuthManager.encryptToken(validAccessToken)
+        await GoogleDriveOAuthManager.encryptToken(validAccessToken)
       const tokenExpiry = new Date(Date.now() + 30 * 60 * 1000) // 30 minutes in future
 
       db.googleDriveUserCredentials.findOne.mockResolvedValue({
@@ -504,14 +555,91 @@ describe('GoogleDriveOAuthManager', function () {
       expect(db.googleDriveUserCredentials.updateOne).not.toHaveBeenCalled()
     })
 
+    it('re-encrypts legacy tokens in the current format on use, without relinking', async function () {
+      const legacyAccess = legacyEncrypt('ya29.legacy-access', driveSecret)
+      const legacyRefresh = legacyEncrypt('1//legacy-refresh', sessionSecret)
+      db.googleDriveUserCredentials.findOne.mockResolvedValue({
+        user_id: userId,
+        encryptedAccessToken: legacyAccess,
+        encryptedRefreshToken: legacyRefresh,
+        tokenExpiry: new Date(Date.now() + 30 * 60 * 1000),
+      })
+
+      const token = await GoogleDriveOAuthManager.getValidAccessToken(userId)
+
+      expect(token).toBe('ya29.legacy-access')
+      expect(fetchUtils.fetchJson).not.toHaveBeenCalled()
+      const calls = db.googleDriveUserCredentials.updateOne.mock.calls
+      expect(calls).toHaveLength(2)
+      const [accessFilter, accessUpdate] = calls[0]
+      const [refreshFilter, refreshUpdate] = calls[1]
+      // Only replaces the value it read, so a concurrent refresh is not undone
+      expect(accessFilter.encryptedAccessToken).toBe(legacyAccess)
+      expect(refreshFilter.encryptedRefreshToken).toBe(legacyRefresh)
+      const newAccess = accessUpdate.$set.encryptedAccessToken
+      const newRefresh = refreshUpdate.$set.encryptedRefreshToken
+      expect(newAccess.startsWith('2026.12-v3:')).toBe(true)
+      expect(newRefresh.startsWith('2026.12-v3:')).toBe(true)
+      expect(await GoogleDriveOAuthManager.decryptToken(newAccess)).toBe(
+        'ya29.legacy-access'
+      )
+      expect(await GoogleDriveOAuthManager.decryptToken(newRefresh)).toBe(
+        '1//legacy-refresh'
+      )
+    })
+
+    it('refreshes with a legacy refresh token and stores both tokens in the current format', async function () {
+      const legacyRefresh = legacyEncrypt('1//legacy-refresh', driveSecret)
+      db.googleDriveUserCredentials.findOne.mockResolvedValue({
+        user_id: userId,
+        encryptedAccessToken: legacyEncrypt('ya29.expired', driveSecret),
+        encryptedRefreshToken: legacyRefresh,
+        tokenExpiry: new Date(Date.now() - 60 * 1000),
+      })
+      fetchUtils.fetchJson.mockResolvedValue({
+        access_token: 'ya29.fresh',
+        expires_in: 3600,
+      })
+
+      expect(await GoogleDriveOAuthManager.getValidAccessToken(userId)).toBe(
+        'ya29.fresh'
+      )
+      expect(fetchUtils.fetchJson.mock.calls[0][1].body).toContain(
+        `refresh_token=${encodeURIComponent('1//legacy-refresh')}`
+      )
+      const sets = db.googleDriveUserCredentials.updateOne.mock.calls.map(
+        call => call[1].$set
+      )
+      const storedRefresh = sets.find(set => set.encryptedRefreshToken)
+      expect(storedRefresh.encryptedRefreshToken.startsWith('2026.12-v3:')).toBe(
+        true
+      )
+      const lastAccess = sets.filter(set => set.encryptedAccessToken).at(-1)
+      expect(
+        await GoogleDriveOAuthManager.decryptToken(lastAccess.encryptedAccessToken)
+      ).toBe('ya29.fresh')
+    })
+
+    it('leaves an unreadable legacy token in place and reports it as undecryptable', async function () {
+      const foreign = legacyEncrypt('ya29.foreign', 'unknown-secret-1234567890')
+      db.googleDriveUserCredentials.findOne.mockResolvedValue({
+        user_id: userId,
+        encryptedAccessToken: foreign,
+        tokenExpiry: new Date(Date.now() + 30 * 60 * 1000),
+      })
+
+      expect(await GoogleDriveOAuthManager.getValidAccessToken(userId).catch(err => err)).toMatchObject({ code: 'token_decryption_failed' })
+      expect(db.googleDriveUserCredentials.updateOne).not.toHaveBeenCalled()
+    })
+
     it('refreshes token automatically when tokenExpiry is within 5 minutes', async function () {
       const oldAccessToken = 'ya29.old-access-token'
       const refreshToken = '1//refresh-token-xyz'
       const newAccessToken = 'ya29.new-refreshed-access-token-456'
       const encryptedAccessToken =
-        GoogleDriveOAuthManager.encryptToken(oldAccessToken)
+        await GoogleDriveOAuthManager.encryptToken(oldAccessToken)
       const encryptedRefreshToken =
-        GoogleDriveOAuthManager.encryptToken(refreshToken)
+        await GoogleDriveOAuthManager.encryptToken(refreshToken)
       const tokenExpiry = new Date(Date.now() + 2 * 60 * 1000) // 2 minutes (within 5 min buffer)
 
       db.googleDriveUserCredentials.findOne.mockResolvedValue({
@@ -544,7 +672,7 @@ describe('GoogleDriveOAuthManager', function () {
 
       expect(db.googleDriveUserCredentials.updateOne).toHaveBeenCalledTimes(1)
       const update = db.googleDriveUserCredentials.updateOne.mock.calls[0][1]
-      const decryptedNew = GoogleDriveOAuthManager.decryptToken(
+      const decryptedNew = await GoogleDriveOAuthManager.decryptToken(
         update.$set.encryptedAccessToken
       )
       expect(decryptedNew).toBe(newAccessToken)
@@ -554,7 +682,7 @@ describe('GoogleDriveOAuthManager', function () {
       const refreshToken = '1//refresh-token-xyz'
       const newAccessToken = 'ya29.fresh-token'
       const encryptedRefreshToken =
-        GoogleDriveOAuthManager.encryptToken(refreshToken)
+        await GoogleDriveOAuthManager.encryptToken(refreshToken)
       const tokenExpiry = new Date(Date.now() - 10 * 60 * 1000) // 10 minutes in the past
 
       db.googleDriveUserCredentials.findOne.mockResolvedValue({
@@ -610,7 +738,7 @@ describe('GoogleDriveOAuthManager', function () {
       const refreshToken = '1//refresh-token-concurrent'
       const newAccessToken = 'ya29.coalesced-token'
       const encryptedRefreshToken =
-        GoogleDriveOAuthManager.encryptToken(refreshToken)
+        await GoogleDriveOAuthManager.encryptToken(refreshToken)
       const tokenExpiry = new Date(Date.now() - 10 * 60 * 1000)
 
       db.googleDriveUserCredentials.findOne.mockResolvedValue({
@@ -656,7 +784,7 @@ describe('GoogleDriveOAuthManager', function () {
     it('revokes token and deletes credentials from database and stops watch channel', async function () {
       const accessToken = 'ya29.token-to-revoke'
       const encryptedAccessToken =
-        GoogleDriveOAuthManager.encryptToken(accessToken)
+        await GoogleDriveOAuthManager.encryptToken(accessToken)
 
       db.googleDriveUserCredentials.findOne.mockResolvedValue({
         user_id: userId,
@@ -679,6 +807,9 @@ describe('GoogleDriveOAuthManager', function () {
       )
       expect(revokeOpts.signal).toBeInstanceOf(AbortSignal)
 
+      expect(GoogleDriveWatchManager.stopChannel.mock.invocationCallOrder[0]).toBeLessThan(
+        fetchUtils.fetchNothing.mock.invocationCallOrder[0]
+      )
       expect(GoogleDriveWatchManager.stopChannel).toHaveBeenCalledTimes(1)
       expect(GoogleDriveWatchManager.stopChannel).toHaveBeenCalledWith(userId)
 
@@ -703,7 +834,7 @@ describe('GoogleDriveOAuthManager', function () {
     it('completes unlink even if GoogleDriveWatchManager.stopChannel fails', async function () {
       const accessToken = 'ya29.token-to-revoke'
       const encryptedAccessToken =
-        GoogleDriveOAuthManager.encryptToken(accessToken)
+        await GoogleDriveOAuthManager.encryptToken(accessToken)
 
       db.googleDriveUserCredentials.findOne.mockResolvedValue({
         user_id: userId,
@@ -731,7 +862,7 @@ describe('GoogleDriveOAuthManager', function () {
     it('completes database deletion even if token revocation call fails', async function () {
       const accessToken = 'ya29.token-revoke-fail'
       const encryptedAccessToken =
-        GoogleDriveOAuthManager.encryptToken(accessToken)
+        await GoogleDriveOAuthManager.encryptToken(accessToken)
 
       db.googleDriveUserCredentials.findOne.mockResolvedValue({
         user_id: userId,
@@ -771,7 +902,7 @@ describe('GoogleDriveOAuthManager', function () {
         user_id: userId,
         googleEmail: 'user@example.com',
         googleUserId: 'google-uid-123',
-        encryptedAccessToken: GoogleDriveOAuthManager.encryptToken('valid-token'),
+        encryptedAccessToken: await GoogleDriveOAuthManager.encryptToken('valid-token'),
         linkedAt,
       })
 
@@ -779,6 +910,7 @@ describe('GoogleDriveOAuthManager', function () {
 
       expect(status).toEqual({
         isLinked: true,
+        turnedOff: false,
         googleEmail: 'user@example.com',
         googleUserId: 'google-uid-123',
         linkedAt,
@@ -792,6 +924,7 @@ describe('GoogleDriveOAuthManager', function () {
 
       expect(status).toEqual({
         isLinked: false,
+        turnedOff: false,
       })
     })
 
@@ -805,6 +938,7 @@ describe('GoogleDriveOAuthManager', function () {
 
       expect(status).toEqual({
         isLinked: false,
+        turnedOff: false,
       })
     })
 
@@ -815,7 +949,7 @@ describe('GoogleDriveOAuthManager', function () {
         user_id: objId,
         googleEmail: 'user@example.com',
         googleUserId: 'google-uid-123',
-        encryptedAccessToken: GoogleDriveOAuthManager.encryptToken('valid-token'),
+        encryptedAccessToken: await GoogleDriveOAuthManager.encryptToken('valid-token'),
         linkedAt,
       })
 
@@ -823,6 +957,7 @@ describe('GoogleDriveOAuthManager', function () {
 
       expect(status).toEqual({
         isLinked: true,
+        turnedOff: false,
         googleEmail: 'user@example.com',
         googleUserId: 'google-uid-123',
         linkedAt,
@@ -832,7 +967,7 @@ describe('GoogleDriveOAuthManager', function () {
     it('returns isLinked: false and needsReauth: true when token cannot be decrypted', async function () {
       const linkedAt = new Date('2026-08-30T10:00:00Z')
       // Token encrypted with a different secret that is not configured
-      const foreignEncryptedToken = GoogleDriveOAuthManager.encryptToken(
+      const foreignEncryptedToken = legacyEncrypt(
         'some-token',
         'completely-different-unknown-secret-123456'
       )
@@ -848,6 +983,7 @@ describe('GoogleDriveOAuthManager', function () {
 
       expect(status).toEqual({
         isLinked: false,
+        turnedOff: false,
         needsReauth: true,
         error: 'token_decryption_failed',
         googleEmail: 'user@example.com',
@@ -856,30 +992,18 @@ describe('GoogleDriveOAuthManager', function () {
       })
     })
 
-    it('decrypts token successfully using fallback session secret', async function () {
-      const oldSecret = 'old-session-secret-that-was-rotated-123'
-      const encryptedWithOldSecret = GoogleDriveOAuthManager.encryptToken(
-        'token-encrypted-under-old-secret',
-        oldSecret
-      )
-      // Configure oldSecret as fallback
-      Settings.security.sessionSecretFallback = oldSecret
-
-      const decrypted = GoogleDriveOAuthManager.decryptToken(encryptedWithOldSecret)
-      expect(decrypted).toBe('token-encrypted-under-old-secret')
-    })
   })
 
   describe('Additional Edge Cases', function () {
-    it('encrypts and decrypts complex unicode, JSON strings, and long tokens', function () {
+    it('encrypts and decrypts complex unicode, JSON strings, and long tokens', async function () {
       const complexString = JSON.stringify({
         sub: '1234567890',
         name: 'Đặng Đình Đô',
         special: '🔑 🔐 🛡️ 🚀 \n \t \r \\ " \' !@#$%^&*()_+',
         nested: { array: [1, 2, 3, 'hello'], bool: true },
       })
-      const encrypted = GoogleDriveOAuthManager.encryptToken(complexString)
-      const decrypted = GoogleDriveOAuthManager.decryptToken(encrypted)
+      const encrypted = await GoogleDriveOAuthManager.encryptToken(complexString)
+      const decrypted = await GoogleDriveOAuthManager.decryptToken(encrypted)
       expect(decrypted).toBe(complexString)
     })
 
@@ -888,7 +1012,7 @@ describe('GoogleDriveOAuthManager', function () {
       const newRefreshToken = 'new-refresh-token-from-google'
       const newAccessToken = 'new-access-token'
       const encryptedOldRefresh =
-        GoogleDriveOAuthManager.encryptToken(oldRefreshToken)
+        await GoogleDriveOAuthManager.encryptToken(oldRefreshToken)
 
       db.googleDriveUserCredentials.findOne.mockResolvedValue({
         user_id: userId,
@@ -911,7 +1035,7 @@ describe('GoogleDriveOAuthManager', function () {
       expect(token).toBe(newAccessToken)
       const update = db.googleDriveUserCredentials.updateOne.mock.calls[0][1]
       expect(update.$set.encryptedRefreshToken).toBeDefined()
-      const decryptedNewRefresh = GoogleDriveOAuthManager.decryptToken(
+      const decryptedNewRefresh = await GoogleDriveOAuthManager.decryptToken(
         update.$set.encryptedRefreshToken
       )
       expect(decryptedNewRefresh).toBe(newRefreshToken)
@@ -920,7 +1044,7 @@ describe('GoogleDriveOAuthManager', function () {
     it('unlinks account revoking refreshToken if accessToken is missing', async function () {
       const refreshToken = '1//refresh-token-alone'
       const encryptedRefreshToken =
-        GoogleDriveOAuthManager.encryptToken(refreshToken)
+        await GoogleDriveOAuthManager.encryptToken(refreshToken)
 
       db.googleDriveUserCredentials.findOne.mockResolvedValue({
         user_id: userId,
@@ -949,9 +1073,9 @@ describe('GoogleDriveOAuthManager', function () {
       const refreshToken = '1//refresh'
       db.googleDriveUserCredentials.findOne.mockResolvedValue({
         user_id: userId,
-        encryptedAccessToken: GoogleDriveOAuthManager.encryptToken(accessToken),
+        encryptedAccessToken: await GoogleDriveOAuthManager.encryptToken(accessToken),
         encryptedRefreshToken:
-          GoogleDriveOAuthManager.encryptToken(refreshToken),
+          await GoogleDriveOAuthManager.encryptToken(refreshToken),
       })
       fetchUtils.fetchNothing.mockResolvedValue({})
       db.googleDriveUserCredentials.deleteOne.mockResolvedValue({

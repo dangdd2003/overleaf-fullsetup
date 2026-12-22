@@ -3,6 +3,9 @@ import { useEditorOpenDocContext } from '@/features/ide-react/context/editor-ope
 import { useFileTreeOpenContext } from '@/features/ide-react/context/file-tree-open-context'
 import classNames from 'classnames'
 import SourceEditor from '@/features/source-editor/components/source-editor'
+import { languages } from '@/features/source-editor/languages'
+import { LanguageDescription } from '@codemirror/language'
+import { usePermissionsContext } from '@/features/ide-react/context/permissions-context'
 import { Panel, PanelGroup } from 'react-resizable-panels'
 import { VerticalResizeHandle } from '@/features/ide-react/components/resize/vertical-resize-handle'
 import { FC, Suspense } from 'react'
@@ -23,6 +26,7 @@ export const Editor = () => {
   const { selectedEntityCount, openEntity } = useFileTreeOpenContext()
   const { currentDocumentId, currentDocument } = useEditorOpenDocContext()
 
+  const { trackedWrite } = usePermissionsContext()
   const drawEnabled = useFeatureFlag('symbol-recognition')
 
   if (!currentDocumentId) {
@@ -32,6 +36,11 @@ export const Editor = () => {
   const isLoading = Boolean(
     (!currentDocument || opening) && !errorState && currentDocumentId
   )
+
+  const canShowPalette =
+    showSymbolPalette && trackedWrite && !opening && !errorState &&
+    openEntity?.type === 'doc' && openEntity.entity._id === currentDocumentId &&
+    LanguageDescription.matchFilename(languages, openEntity.entity.name)?.name === 'latex'
 
   const isPythonDocument =
     openEntity?.type === 'doc' &&
@@ -61,7 +70,7 @@ export const Editor = () => {
           )}
           {isLoading && <EditorLoadingPane />}
         </Panel>
-        {showSymbolPalette && (
+        {canShowPalette && (
           <>
             <VerticalResizeHandle id="ide-redesign-editor-symbol-palette" />
             <Panel

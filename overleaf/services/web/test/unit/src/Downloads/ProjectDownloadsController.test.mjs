@@ -94,6 +94,7 @@ describe('ProjectDownloadsController', function () {
     vi.doMock('@overleaf/settings', () => ({
       default: (ctx.Settings = {
         siteUrl: 'https://overleaf.example.com',
+        security: { sessionSecret: 'test-secret' },
       }),
     }))
 
@@ -565,8 +566,35 @@ describe('ProjectDownloadsController', function () {
       it('should respond with a download URL pointing at the prepared output route', function (ctx) {
         sinon.assert.calledOnce(ctx.res.json)
         const arg = ctx.res.json.firstCall.args[0]
-        expect(arg.downloadUrl).to.equal(
+        const url = new URL(arg.downloadUrl, ctx.Settings.siteUrl)
+        expect(url.searchParams.get('signature')).to.match(/^[a-f0-9]{64}$/)
+        url.searchParams.delete('signature')
+        expect(url.pathname + url.search).to.equal(
           '/project/5e9b1c2a3b4c5d6e7f8a9b0c/download/conversion/12345678-1234-4234-8234-123456789012/docx/build/0123456789a-0123456789abcdef/output/output.docx?clsiserverid=clsi-server-1'
+        )
+      })
+
+      it('rejects a signed download URL used with another project', async function (ctx) {
+        const url = new URL(
+          ctx.res.json.firstCall.args[0].downloadUrl,
+          ctx.Settings.siteUrl
+        )
+        ctx.req.query = Object.fromEntries(url.searchParams)
+        ctx.req.params = {
+          Project_id: ctx.project_id,
+          type: 'docx',
+          conversionId: '12345678-1234-4234-8234-123456789012',
+          buildId: '0123456789a-0123456789abcdef',
+          file: 'output.docx',
+        }
+        await ctx.ProjectDownloadsController.downloadPreparedProjectExport(
+          ctx.req,
+          ctx.res,
+          ctx.next
+        )
+        expect(ctx.res.statusCode).to.equal(403)
+        sinon.assert.notCalled(
+          ctx.DocumentConversionManager.promises.streamConvertedProjectDocument
         )
       })
 
@@ -791,16 +819,31 @@ describe('ProjectDownloadsController', function () {
         ctx.exportStream = { pipe: sinon.stub() }
         ctx.contentLength = 9876
 
-        ctx.req.params = {
-          Project_id: ctx.projectId,
-          type: 'docx',
+        const result = {
           conversionId: '12345678-1234-4234-8234-123456789012',
           buildId: '0123456789a-0123456789abcdef',
           file: 'output.docx',
         }
-        ctx.req.query = {
-          clsiserverid: 'clsi-server-1',
-        }
+        ctx.req.params = { Project_id: ctx.projectId, type: 'docx' }
+        ctx.req.query = { responseFormat: 'json' }
+        ctx.DocumentConversionManager.promises.convertProjectToDocument.resolves(
+          {
+            ...result,
+            clsiServerId: 'clsi-server-1',
+          }
+        )
+        await ctx.ProjectDownloadsController.exportProjectConversion(
+          ctx.req,
+          ctx.res,
+          ctx.next
+        )
+        const url = new URL(
+          JSON.parse(ctx.res.body).downloadUrl,
+          ctx.Settings.siteUrl
+        )
+        ctx.ProjectAuditLogHandler.addEntryInBackground.resetHistory()
+        Object.assign(ctx.req.params, result)
+        ctx.req.query = Object.fromEntries(url.searchParams)
 
         ctx.res.attachment = sinon.stub().returns(ctx.res)
 

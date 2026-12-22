@@ -41,13 +41,14 @@ mixin gallery-card(card)
 				span.caption-title= card.title
 				span.badge-container
 					if card.badge === 'official'
-						span.badge.bg-info(title=translate('template_approved_by_publisher'))
+						span.badge.bg-info(data-bs-toggle='tooltip' data-bs-placement='bottom' data-bs-title=translate('template_approved_by_publisher') tabindex='0')
 							span.badge-content= translate('official')
 					else if card.badge === 'top-pick'
 						span.badge.bg-primary(
 							data-bs-toggle='tooltip'
 							data-bs-placement='bottom'
-							title=translate('template_top_pick_by_overleaf')
+							data-bs-title=translate('template_top_pick_by_overleaf')
+							tabindex='0'
 						)
 							span.badge-content= translate('top_pick')
 		.caption

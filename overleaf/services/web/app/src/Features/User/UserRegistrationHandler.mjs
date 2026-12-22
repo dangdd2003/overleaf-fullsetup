@@ -32,6 +32,7 @@ const UserRegistrationHandler = {
           first_name: userDetails.first_name,
           last_name: userDetails.last_name,
           analyticsId: userDetails.analyticsId,
+          ...(userDetails.mustReconfirm ? { must_reconfirm: true } : {}),
         },
         {}
       )
@@ -53,7 +54,7 @@ const UserRegistrationHandler = {
     userDetails.email = EmailHelper.parseEmail(userDetails.email)
 
     let user = await UserGetter.promises.getUserByAnyEmail(userDetails.email)
-    if (user && user.holdingAccount === false) {
+    if (user && (user.holdingAccount !== true || userDetails.mustReconfirm)) {
       // We add userId to the error object so that the calling function can access
       // the id of the already existing user account.
       throw new OError('EmailAlreadyRegistered', { userId: user._id })

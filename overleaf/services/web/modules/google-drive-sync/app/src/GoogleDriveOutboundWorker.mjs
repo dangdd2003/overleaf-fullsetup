@@ -68,8 +68,28 @@ async function _docIsUnchanged(projectId, filePath, entry, state) {
  */
 async function _applyChange(projectId, filePath, entry, state) {
   if (entry.op === 'delete') {
-    await GoogleDriveSyncManager.handleOutboundDelete(projectId, filePath)
+    if (entry.dependsOnPath) {
+      const current = await db.googleDriveProjectStates.findOne({ projectId })
+      if (!current?.fileMap?.[entry.dependsOnPath]) return { diverged: true }
+    }
+    const result = await GoogleDriveSyncManager.handleOutboundDelete(projectId, filePath)
+    if (result?.skipped) return { diverged: true }
     return
+  }
+
+  // A project rename keeps the same entity ID. Move its mapped Drive file
+  // before deciding whether content also needs to be sent.
+  if (entry.entityId && !state.fileMap?.[filePath]) {
+    const old = Object.entries(state.fileMap || {}).find(
+      ([, mapped]) => mapped.entityId && String(mapped.entityId) === String(entry.entityId)
+    )
+    if (old) {
+      const [oldPath] = old
+      const result = await GoogleDriveSyncManager.handleOutboundMove(projectId, oldPath, filePath, entry.entityId)
+      if (!result?.success) return { diverged: true }
+      state.fileMap[filePath] = result.entry
+      delete state.fileMap[oldPath]
+    }
   }
 
   // For updates to existing files, verify remote has not diverged
@@ -82,8 +102,7 @@ async function _applyChange(projectId, filePath, entry, state) {
         'id,name,md5Checksum,trashed'
       )
       if (
-        meta &&
-        meta.md5Checksum &&
+        meta?.md5Checksum &&
         mapped.md5Checksum &&
         meta.md5Checksum !== mapped.md5Checksum
       ) {
@@ -145,6 +164,16 @@ const GoogleDriveOutboundWorker = {
       return
     }
 
+    // Catch up an independently tracked project before sending local edits.
+    // Do this before the project lock, which replay itself must acquire.
+    const beforeLock = await db.googleDriveProjectStates.findOne?.({ projectId }) || state
+    if (beforeLock.reconciliationRequired) return
+    if (!(await GoogleDriveSyncManager.hasProjectAccess(projectId, beforeLock.userId))) return
+    if (beforeLock.deferredPageToken) {
+      const result = await GoogleDriveSyncManager.pollUserChanges(beforeLock.userId)
+      if (!result.success || result.replayFailures?.includes(String(projectId))) return
+    }
+
     const lockToken =
       await GoogleDriveSyncManager.acquireProjectLock(projectId)
     if (!lockToken) {
@@ -170,6 +199,10 @@ const GoogleDriveOutboundWorker = {
         projectId,
       })
       const activeState = freshState || state
+      if (activeState.reconciliationRequired) return
+      if (!(await GoogleDriveSyncManager.hasProjectAccess(projectId, activeState.userId))) {
+        return
+      }
       const activePending = activeState.pendingChanges || {}
       const activeKeys = Object.keys(activePending)
       if (activeKeys.length === 0) {
@@ -192,7 +225,9 @@ const GoogleDriveOutboundWorker = {
             : { projectId }
 
         try {
+          if (!(await GoogleDriveSyncManager.hasProjectAccess(projectId, activeState.userId))) return
           const res = await _applyChange(projectId, filePath, entry, activeState)
+          if (!(await GoogleDriveSyncManager.hasProjectAccess(projectId, activeState.userId))) return
           if (res?.diverged) {
             allSucceeded = false
             continue
@@ -207,6 +242,7 @@ const GoogleDriveOutboundWorker = {
             allSucceeded = false
           }
         } catch (err) {
+          if (err?.code === 'forbidden' || err?.code === 'disabled_by_admin' || !(await GoogleDriveSyncManager.hasProjectAccess(projectId, activeState.userId))) return
           allSucceeded = false
           const attempts = (entry.attempts || 0) + 1
 

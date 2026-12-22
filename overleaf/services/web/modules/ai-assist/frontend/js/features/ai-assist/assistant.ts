@@ -1,9 +1,8 @@
 import { ServerProviderClient } from './providers/server-client'
 import { ProviderModel, ProviderSettings } from './providers/types'
 import {
+  readChatProviderSettings,
   readReasoningEffort,
-  readSettings,
-  readThinking,
 } from './provider-store'
 
 /**
@@ -24,14 +23,13 @@ export class AiAssistant {
   }
 
   /** Builds an assistant from the provider saved in this browser, if any. */
-  static fromStoredSettings(): AiAssistant | null {
-    const settings = readSettings()
+  static fromStoredSettings(chatModel?: 'fast' | 'advanced'): AiAssistant | null {
+    const settings = readChatProviderSettings(chatModel)
     if (!settings?.type || !settings.model) return null
     const reasoningEffort = readReasoningEffort(settings.type)
     return new AiAssistant({
       ...settings,
       ...(reasoningEffort ? { reasoningEffort } : {}),
-      thinking: readThinking(settings.type),
     })
   }
 

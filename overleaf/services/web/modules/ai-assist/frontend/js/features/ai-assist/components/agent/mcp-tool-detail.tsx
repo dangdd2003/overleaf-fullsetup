@@ -1,3 +1,4 @@
+import HoverHint from '@/shared/components/hover-hint'
 import { ReactNode, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ToolCallRecord } from '../../agent/agent-messages'
@@ -148,6 +149,7 @@ function pagingLabel(outcome: ConnectorOutcome, t: TranslateFn): string {
     parts.push(
       t('ai_assist_mcp_characters', {
         count: outcome.chars,
+        chars,
         defaultValue: `${chars} characters`,
       })
     )
@@ -157,9 +159,13 @@ function pagingLabel(outcome: ConnectorOutcome, t: TranslateFn): string {
     parts.push(
       more
         ? t('ai_assist_mcp_page_more', {
+            page,
+            pages,
             defaultValue: `showing page ${page} of ${pages} — the assistant can read more`,
           })
         : t('ai_assist_mcp_page_end', {
+            page,
+            pages,
             defaultValue: `page ${page} of ${pages}, the end`,
           })
     )
@@ -356,9 +362,9 @@ export function McpToolDetail({
           <div className="ai-assist-mcp-rows">
             {argEntries.map(([name, value]) => (
               <div key={name} className="ai-assist-mcp-row">
-                <span className="ai-assist-mcp-key" title={name}>
-                  {name}
-                </span>
+                <HoverHint description={name}>
+                  <span className="ai-assist-mcp-key">{name}</span>
+                </HoverHint>
                 <div className="ai-assist-mcp-val">
                   <InputValue value={value} />
                 </div>

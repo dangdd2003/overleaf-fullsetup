@@ -14,7 +14,7 @@ export type BlockedSuggestion = { from: string; to: string; at: number }
 export type LanguageSuggestionsPreferences = {
   enabled: boolean
   englishVariant: EnglishVariant
-  /** null: the fast model when one is set up, otherwise the main one. */
+  /** null: use the fast model. */
   model: ModelSlot | null
   /** Newest first. */
   blocked: BlockedSuggestion[]

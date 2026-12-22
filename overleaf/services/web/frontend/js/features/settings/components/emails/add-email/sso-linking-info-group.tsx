@@ -1,11 +1,13 @@
 import { DomainInfo } from './input'
-import { Trans } from 'react-i18next'
+import { Trans, useTranslation } from 'react-i18next'
 
 type SSOLinkingInfoProps = {
   domainInfo: DomainInfo
 }
 
 function SsoLinkingInfoGroup({ domainInfo }: SSOLinkingInfoProps) {
+  const { t } = useTranslation()
+
   if (!domainInfo.group.ssoConfig) {
     return
   }
@@ -25,7 +27,7 @@ function SsoLinkingInfoGroup({ domainInfo }: SSOLinkingInfoProps) {
         />
       </p>
 
-      <p>This feature is currently unavailable.</p>
+      <p>{t('feature_currently_unavailable')}</p>
     </>
   )
 }

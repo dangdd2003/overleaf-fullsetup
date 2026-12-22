@@ -17,7 +17,8 @@ export default {
   },
 }
 
-const client = getClient()
+// Development and tests can inherit real SMTP or SES settings. Never open a transport there.
+const client = process.env.NODE_ENV === 'production' ? getClient() : null
 
 const rateLimiter = new RateLimiter('send_email', {
   points: 100,
@@ -77,6 +78,10 @@ function getClient() {
 }
 
 async function sendEmail(options, emailType) {
+  if (!client) {
+    logger.debug({ emailType }, 'Skipping outbound email outside production')
+    return
+  }
   try {
     const canContinue = await checkCanSendEmail(options)
     metrics.inc('email_status', {

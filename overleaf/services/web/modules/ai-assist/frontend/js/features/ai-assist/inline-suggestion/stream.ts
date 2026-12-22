@@ -1,8 +1,10 @@
 import { EditorTextClient } from '../providers/server-client'
 import {
   AgentMessage,
+  ModelRole,
   ProviderRetry,
   ProviderSettings,
+  RequestMeta,
   resolveLimits,
   RetryPolicy,
 } from '../providers/types'
@@ -22,7 +24,10 @@ export function chatTextStream({
   maxTokens,
   client,
   onRetry,
+  editorFeature = 'completion',
   retryPolicy = 'inline',
+  modelOverride,
+  onMeta,
 }: {
   settings: ProviderSettings
   fallbackSettings?: ProviderSettings | null
@@ -31,8 +36,11 @@ export function chatTextStream({
   maxTokens: number
   client?: StreamingClient
   onRetry?: (retry: ProviderRetry | null) => void
+  editorFeature?: 'completion' | 'texgpt'
   /** Ghost text retries once, quickly, unless a caller shows the wait. */
   retryPolicy?: RetryPolicy
+  modelOverride?: ModelRole
+  onMeta?: (meta: RequestMeta) => void
 }): (signal: AbortSignal) => AsyncIterable<string> {
   return async function* (signal: AbortSignal) {
     const limits = resolveLimits(settings)
@@ -48,6 +56,9 @@ export function chatTextStream({
         cacheHints: { cacheSystem: true, cacheTools: false, lastStableMessage: null },
         signal,
         retryPolicy,
+        editorFeature,
+        ...(modelOverride ? { modelOverride } : {}),
+        ...(onMeta ? { onMeta } : {}),
       })) {
         if (chunk.type === 'retrying') {
           const { type: _type, ...retry } = chunk

@@ -150,7 +150,17 @@ function parse(body, callback) {
       { type: 'string' }
     )
 
-    if (response.timeout > MAX_TIMEOUT) {
+    if (
+      !Number.isFinite(response.timeout) ||
+      (response.timeout < 0 && response.timeout !== -1)
+    ) {
+      throw new Errors.InvalidParameter(
+        'timeout must be finite and non-negative or -1'
+      )
+    }
+
+    // -1 asks for no limit: use the longest one allowed
+    if (response.timeout === -1 || response.timeout > MAX_TIMEOUT) {
       response.timeout = MAX_TIMEOUT
     }
     response.timeout = response.timeout * 1000 // milliseconds

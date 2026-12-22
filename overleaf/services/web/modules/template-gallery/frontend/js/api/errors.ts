@@ -106,6 +106,8 @@ export function errorMessage(t: TFunction, err: unknown): string {
   if (!(err instanceof TemplateAdminApiError)) {
     return generic
   }
+  if (err.code === 'mirror_not_ready') return t('template_gallery_admin_monitor_not_ready_notice')
+  if (err.code === 'submission_changed') return t('template_gallery_submission_changed')
   const key =
     err.status === 401
       ? LOGIN_REQUIRED_KEY

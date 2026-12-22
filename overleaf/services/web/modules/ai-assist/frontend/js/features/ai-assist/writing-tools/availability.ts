@@ -10,7 +10,7 @@ export function isWritingToolsAvailable(): boolean {
   // run ghost text, the language suggestions scheduler or auto completion
   return (
     Boolean(getMeta('ol-aiAssistEnabled')) &&
-    getMeta('ol-showAiFeatures') !== false &&
+    getMeta('ol-showAiFeatures') === true &&
     !getMeta('ol-cannot-use-ai')
   )
 }

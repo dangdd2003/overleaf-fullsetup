@@ -73,6 +73,10 @@ export const ConnectorController = {
   ),
 
   async oauthCallback(req, res, _next) {
+    const t = (key, defaultValue) => {
+      const translated = req.i18n?.translate?.(key, { defaultValue })
+      return !translated || translated === key ? defaultValue : translated
+    }
     const { code, state, iss, error, error_description } = req.query
     // Read before the callback consumes the sign-in, so failures name it too
     let connectorId = ''
@@ -86,7 +90,10 @@ export const ConnectorController = {
       type: 'ai-assist:connector-oauth',
       connectorId,
       status: 'error',
-      error: 'Unknown authorization error',
+      error: t(
+        'ai_assist_connector_oauth_unknown_error',
+        'Unknown authorization error'
+      ),
     }
 
     try {
@@ -112,8 +119,14 @@ export const ConnectorController = {
           error:
             result.connector?.lastError?.message ||
             (result.next === 'authorize'
-              ? 'Signed in, but the server still asks for sign-in. Try again, or check the connector in settings.'
-              : 'The connection failed after sign-in.'),
+              ? t(
+                  'ai_assist_connector_oauth_still_asks_sign_in',
+                  'Signed in, but the server still asks for sign-in. Try again, or check the connector in settings.'
+                )
+              : t(
+                  'ai_assist_connector_oauth_failed_after_sign_in',
+                  'The connection failed after sign-in.'
+                )),
         }
       }
     } catch (err) {
@@ -121,7 +134,12 @@ export const ConnectorController = {
         type: 'ai-assist:connector-oauth',
         connectorId,
         status: 'error',
-        error: err.message || 'Authorization failed',
+        error:
+          err.message ||
+          t(
+            'ai_assist_connector_oauth_authorization_failed',
+            'Authorization failed'
+          ),
       }
     }
 
@@ -130,10 +148,12 @@ export const ConnectorController = {
     const isSuccess = outcome.status === 'connected'
 
     const html = `<!DOCTYPE html>
-<html>
+<html lang="${escapeHtml(req.language || 'en')}">
 <head>
   <meta charset="utf-8">
-  <title>MCP Server Authorization</title>
+  <title>${escapeHtml(
+    t('ai_assist_connector_oauth_page_title', 'MCP Server Authorization')
+  )}</title>
   <style>
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; background: #f8f9fa; color: #333; }
     .card { background: white; padding: 2rem; border-radius: 8px; box-shadow: 0 4px 12px rgba(0,0,0,0.1); text-align: center; max-width: 420px; margin: 1rem; }
@@ -143,9 +163,33 @@ export const ConnectorController = {
 </head>
 <body>
   <div class="card">
-    <h2>${isSuccess ? 'Authorization Complete' : 'Authorization Failed'}</h2>
-    <p>${isSuccess ? 'Your MCP connector has been connected successfully. This window will close automatically.' : escapeHtml(outcome.error || 'Failed to authorize MCP connector.')}</p>
-    <p><a href="/user/settings#ai-connectors">Return to Settings</a></p>
+    <h2>${escapeHtml(
+      isSuccess
+        ? t(
+            'ai_assist_connector_oauth_complete_heading',
+            'Authorization Complete'
+          )
+        : t('ai_assist_connector_oauth_failed_heading', 'Authorization Failed')
+    )}</h2>
+    <p>${
+      isSuccess
+        ? escapeHtml(
+            t(
+              'ai_assist_connector_oauth_complete_body',
+              'Your MCP connector has been connected successfully. This window will close automatically.'
+            )
+          )
+        : escapeHtml(
+            outcome.error ||
+              t(
+                'ai_assist_connector_oauth_failed_body',
+                'Failed to authorize MCP connector.'
+              )
+          )
+    }</p>
+    <p><a href="/user/settings#ai-connectors">${escapeHtml(
+      t('ai_assist_connector_oauth_return_to_settings', 'Return to Settings')
+    )}</a></p>
   </div>
   <script${nonceAttr}>
     const payload = ${scriptJson(outcome)};

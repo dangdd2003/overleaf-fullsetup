@@ -12,7 +12,7 @@ export type FixHandoffInput = {
   /** The finished fix run, exactly as the compile-log panel stored it. */
   transcript: TranscriptEntry[]
   /** Approve/reject decisions the panel recorded outside the tool result. */
-  decidedEdits: Record<string, EditDecision>
+  decidedEdits?: Record<string, EditDecision>
   error?: { code?: string; message?: string } | null
 }
 
@@ -44,6 +44,8 @@ const HANDOFF_BLOCK = [
   '',
   '- If a suggested edit is still marked "proposed, not applied" and you agree',
   '  with it, say so briefly and call edit_file to put it up for approval.',
+  '- If a revision was requested and has not been proposed yet, use the',
+  '  recorded feedback to propose an alternative. Do not ask for it again.',
   '- If an edit was rejected, do not simply propose it again. Assume the user',
   '  had a reason, and either ask what it was or offer a different approach.',
   '- If the earlier reasoning looks wrong to you, say which part and why.',
@@ -69,7 +71,10 @@ function editStatus(
   const status = statusOf(call.result)
   const decided = decidedEdits[call.id]
 
-  if (status === 'applied' || decided?.accepted === true) return 'applied'
+  if (status === 'applied') return 'applied'
+  if (status === 'rejected' && (call.result as { revise?: boolean }).revise === true) {
+    return 'revision requested, not applied'
+  }
   if (status === 'rejected' || decided?.accepted === false) {
     return 'rejected'
   }
@@ -141,7 +146,7 @@ function renderBlock(
  */
 export function renderFixHandoff({
   transcript,
-  decidedEdits,
+  decidedEdits = {},
   error,
 }: FixHandoffInput): string {
   const first = transcript.find(

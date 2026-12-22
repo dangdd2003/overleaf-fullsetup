@@ -1,5 +1,6 @@
 import crypto from 'node:crypto'
 import SessionManager from '../../../../../app/src/Features/Authentication/SessionManager.mjs'
+import { getAdminFeatureOverride } from '../../../../../app/src/Features/Subscription/AdminFeatureOverride.mjs'
 import OAuth2RedirectUri from './OAuth2RedirectUri.mjs'
 import {
   getBaseUrl,
@@ -286,6 +287,17 @@ const OAuth2AuthorizeController = {
       if (scope) query.set('scope', scope)
       return res.redirect(
         `/login?redir=${encodeURIComponent(`/oauth/authorize?${query}`)}`
+      )
+    }
+
+    // A site admin can turn the MCP server off for one account
+    if ((await getAdminFeatureOverride(user._id, 'mcp')) === false) {
+      return redirectWithError(
+        res,
+        redirect_uri,
+        state,
+        'access_denied',
+        'The MCP server is not available for this account'
       )
     }
 

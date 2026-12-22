@@ -12,10 +12,10 @@ block content
 						.row
 							.col-lg-10.offset-lg-1
 								if (refered_user_count > 0)
-									p.thanks The Overleaf Bonus Program has been discontinued, but you'll continue to have access to the features you already earned.
+									p.thanks #{translate('bonus_program_discontinued_keep_features', {appName: 'Overleaf'})}
 								else
-									p.thanks The Overleaf Bonus Program has been discontinued.
-								p.thanks Please <a href="/contact">contact us</a> if you have any questions.
+									p.thanks #{translate('bonus_program_discontinued', {appName: 'Overleaf'})}
+								p.thanks !{translate('contact_us_if_you_have_questions', {}, [{name: 'a', attrs: {href: '/contact'}}])}
 								
 						if (refered_user_count > 0)
 							.row.ab-bonus
@@ -43,6 +43,6 @@ block content
 							.row.ab-bonus
 								.col-lg-10.offset-lg-1.bonus-status
 									if (refered_user_count == 1)
-										p.thanks You’ve introduced <strong>1</strong> person to #{settings.appName}.
+										p.thanks !{translate('you_introduced_one_person', {appName: settings.appName}, ['strong'])}
 									else
-										p.thanks You’ve introduced <strong>#{refered_user_count}</strong> people to #{settings.appName}.
+										p.thanks !{translate('you_introduced_x_people', {count: refered_user_count, appName: settings.appName}, ['strong'])}

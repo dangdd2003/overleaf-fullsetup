@@ -113,7 +113,7 @@ describe('connector tool cards', function () {
       const body = JSON.stringify({
         search_id: 's1',
         results: [
-          { url: 'https://example.com/a', title: 'Page A', excerpts: ['x'] },
+          { url: 'https://example.com/a', title: 'Page A' },
           { url: 'https://example.org/b', title: 'Page B' },
         ],
       })

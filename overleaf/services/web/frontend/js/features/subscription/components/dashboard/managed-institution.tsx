@@ -79,7 +79,7 @@ export default function ManagedInstitution({
       </ul>
       <div>
         <p>
-          <span>Monthly metrics emails: </span>
+          <span>{t('monthly_metrics_emails_label', 'Monthly metrics emails:')} </span>
           <OLButton
             variant="link"
             className="btn-inline-link"

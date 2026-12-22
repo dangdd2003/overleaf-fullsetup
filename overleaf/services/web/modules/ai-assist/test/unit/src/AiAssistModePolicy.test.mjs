@@ -248,14 +248,14 @@ describe('ModePolicy hardening', function () {
     expect(decide('manual', 'mcp__docs__x', { permission: 'allow' })).to.equal('ask')
   })
 
-  it('asks for an unknown tool outside plan mode, and refuses it in plan mode', function () {
-    expect(decide('manual', 'mystery_tool')).to.equal('ask')
-    expect(decide('acceptEdits', 'mystery_tool')).to.equal('ask')
+  it('refuses an unknown tool in every mode', function () {
+    expect(decide('manual', 'mystery_tool')).to.equal('deny')
+    expect(decide('acceptEdits', 'mystery_tool')).to.equal('deny')
     expect(decide('plan', 'mystery_tool')).to.equal('deny')
   })
 
   it('allows web_fetch only for a URL or host already seen', function () {
-    const knownUrls = new Set(['https://example.org/a', 'docs.example.com'])
+    const knownUrls = new Set(['https://example.org/a', 'https://docs.example.com'])
     const ask = (args) => decide('acceptEdits', 'web_fetch', {}, { args, knownUrls })
     expect(ask({ url: 'https://example.org/a' })).to.equal('allow')
     expect(ask({ url: 'https://docs.example.com/page?x=1' })).to.equal('allow')

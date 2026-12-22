@@ -1,3 +1,4 @@
+import HoverHint from '@/shared/components/hover-hint'
 import {
   ChangeEvent,
   KeyboardEvent,
@@ -48,9 +49,10 @@ import useEventListener from "@/shared/hooks/use-event-listener";
 import { AttachmentRef } from "../../agent/context/types";
 import { parseAttachmentRef } from "../../agent/context/attachments";
 import { AgentMode, nextMode } from "../../agent/agent-mode";
-import { ReasoningEffortPicker } from "./reasoning-effort-picker";
 import { ContextUsageMeter } from "./context-usage-meter";
 import { ContextUsagePopover } from "./context-usage-popover";
+import { ChatModelPicker } from "./chat-model-picker";
+import { readSettings, resolveChatModel } from "../../provider-store";
 import type { ContextUsageSnapshot } from "../../agent/context/context-usage-types";
 import {
   LocalSlashCommand,
@@ -230,12 +232,18 @@ const KNOWN_SLASH_COMMAND_IDS = new Set<string>(
 );
 
 export function AgentComposer({
+  projectId,
+  webSearchEnabled = false,
+  onWebSearchEnabledChange,
+  chatModel,
+  onChatModelChange,
   running,
   disabled = false,
   paths = [],
   onSend,
   onStop,
   mode = "manual",
+  modeUpdating = false,
   onModeChange,
   attachments: externalAttachments,
   setAttachments: externalSetAttachments,
@@ -251,6 +259,11 @@ export function AgentComposer({
   onLocalCommand,
   compacting = false,
 }: {
+  projectId?: string;
+  webSearchEnabled?: boolean;
+  onWebSearchEnabledChange?: (enabled: boolean) => void;
+  chatModel?: "fast" | "advanced";
+  onChatModelChange?: (model: "fast" | "advanced") => void;
   running: boolean;
   disabled?: boolean;
   paths?: string[];
@@ -268,6 +281,7 @@ export function AgentComposer({
   ) => void;
   onStop: () => void;
   mode?: AgentMode;
+  modeUpdating?: boolean;
   onModeChange?: (mode: AgentMode) => void;
   attachments?: AttachmentRef[];
   setAttachments?: React.Dispatch<React.SetStateAction<AttachmentRef[]>>;
@@ -366,10 +380,9 @@ export function AgentComposer({
   const [images, setImages] = useState<GeneratorImage[]>([]);
   const [isDragOver, setIsDragOver] = useState(false);
   const pdfTurn = usePdfTurnContext();
-  // The "Select PDF area" item only exists where there is a PDF to box
+  // Keep the action discoverable even before the PDF viewer mounts.
   const pdfViewerAvailable = usePdfViewerAvailable();
-  const showPdfAreaButton =
-    pdfViewerAvailable && Boolean(getMeta("ol-aiAssistEnabled"));
+  const showPdfAreaButton = Boolean(getMeta("ol-aiAssistEnabled"));
   // Esc cancels a box being drawn wherever the focus is, not just in the input
   useEventListener(
     "keydown",
@@ -387,6 +400,18 @@ export function AgentComposer({
   );
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const contextMeterRef = useRef<HTMLButtonElement>(null);
+  const [, refreshModels] = useState(0);
+  useEffect(() => {
+    const refresh = () => refreshModels(value => value + 1);
+    window.addEventListener("aiAssist:providerChanged", refresh);
+    window.addEventListener("aiAssist:fastProviderChanged", refresh);
+    return () => {
+      window.removeEventListener("aiAssist:providerChanged", refresh);
+      window.removeEventListener("aiAssist:fastProviderChanged", refresh);
+    };
+  }, []);
+  const selectedModel = resolveChatModel(chatModel);
+
   const menuRef = useRef<HTMLUListElement>(null);
   const plusBtnRef = useRef<HTMLButtonElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -500,7 +525,7 @@ export function AgentComposer({
     const picked = (Object.keys(modeConfig) as AgentMode[]).find(
       (candidate) => modeConfig[candidate].num === event.key,
     );
-    if (!picked) return;
+    if (modeUpdating || !picked) return;
     event.preventDefault();
     onModeChange?.(picked);
     setModeMenuOpen(false);
@@ -992,7 +1017,7 @@ export function AgentComposer({
     }
     if (event.key === "Tab" && event.shiftKey) {
       event.preventDefault();
-      onModeChange?.(nextMode(mode || "manual"));
+      if (!modeUpdating) onModeChange?.(nextMode(mode || "manual"));
       return;
     }
     if (slashOpen && !event.shiftKey) {
@@ -1334,16 +1359,17 @@ export function AgentComposer({
                           )}
                           <div className="ai-assist-slash-badges-wrapper">
                             {isFrequent && !slashQuery && (
-                              <span
-                                className="ai-assist-slash-badge ai-assist-slash-badge-frequent"
-                                title="Frequently used"
-                              >
-                                <Lightning
-                                  size={10}
-                                  weight="fill"
-                                  aria-hidden="true"
-                                />
-                              </span>
+                              <HoverHint description={t("ai_assist_frequently_used", "Frequently used")}>
+                                <span
+                                  className="ai-assist-slash-badge ai-assist-slash-badge-frequent"
+                                >
+                                  <Lightning
+                                    size={10}
+                                    weight="fill"
+                                    aria-hidden="true"
+                                  />
+                                </span>
+                              </HoverHint>
                             )}
                             {command.scope === "read" ? (
                               <span className="ai-assist-slash-badge ai-assist-slash-badge-readonly">
@@ -1533,7 +1559,7 @@ export function AgentComposer({
               disabled
                 ? t(
                     "ai_assist_composer_no_provider_placeholder",
-                    "Configure an AI provider in Account Settings to chat",
+                    "AI is currently unavailable. Please contact your administrator.",
                   )
                 : t(
                     "ai_assist_composer_placeholder",
@@ -1558,38 +1584,44 @@ export function AgentComposer({
             />
 
             <div style={{ position: "relative", display: "inline-flex" }}>
-              <button
-                ref={plusBtnRef}
-                type="button"
-                className={`ai-assist-composer-plus-btn ${plusMenuOpen ? "is-active" : ""}`}
-                aria-label={t("add_files_or_actions", "Add files or actions")}
-                title={t("add_files_or_actions", "Add files or actions")}
-                aria-expanded={plusMenuOpen}
-                disabled={disabled}
-                onMouseDown={(event) => {
-                  if (plusMenuOpen) {
-                    event.stopPropagation();
-                  }
-                }}
-                onClick={() => setPlusMenuOpen((prev) => !prev)}
-              >
-                <Plus size={16} weight="bold" />
-              </button>
+              <HoverHint description={t("add_files_or_actions", "Add files or actions")} disabled={disabled}>
+                <button
+                  ref={plusBtnRef}
+                  type="button"
+                  className={`ai-assist-composer-plus-btn ${plusMenuOpen ? "is-active" : ""}`}
+                  aria-label={t("add_files_or_actions", "Add files or actions")}
+                  aria-expanded={plusMenuOpen}
+                  disabled={disabled}
+                  onMouseDown={(event) => {
+                    if (plusMenuOpen) {
+                      event.stopPropagation();
+                    }
+                  }}
+                  onClick={() => setPlusMenuOpen((prev) => !prev)}
+                >
+                  <Plus size={16} weight="bold" />
+                </button>
+              </HoverHint>
 
               <ComposerPlusMenu
+                projectId={projectId}
+                webSearchEnabled={webSearchEnabled}
+                onWebSearchEnabledChange={onWebSearchEnabledChange}
                 isOpen={plusMenuOpen}
                 onClose={() => setPlusMenuOpen(false)}
                 onAddFiles={() => fileInputRef.current?.click()}
                 onSlashCommands={handleSlashCommandsClick}
                 chatId={chatId}
                 onTogglePdfArea={
-                  showPdfAreaButton && !disabled
+                  showPdfAreaButton
                     ? () =>
                         pdfTurn.boxSelecting
                           ? cancelPdfBoxSelect()
                           : startPdfBoxSelect()
                     : undefined
                 }
+                pdfViewerAvailable={pdfViewerAvailable}
+                pdfAreaDisabled={disabled}
                 pdfAreaSelecting={pdfTurn.boxSelecting}
               />
             </div>
@@ -1605,7 +1637,7 @@ export function AgentComposer({
                 id="ai-assist-mode-toggle"
                 as="button"
                 className="ai-assist-mode-selector-btn"
-                disabled={disabled}
+                disabled={disabled || modeUpdating}
                 aria-label={t(
                   "ai_assist_select_mode",
                   "Select mode (Shift+Tab to cycle)",
@@ -1615,7 +1647,7 @@ export function AgentComposer({
                   {currentModeConfig.icon}
                 </span>
                 <span className="ai-assist-mode-label">
-                  {currentModeConfig.label}
+                  {modeUpdating ? t('ai_assist_connector_approve_submitting', 'Submitting decision…') : currentModeConfig.label}
                 </span>
                 <CaretUp
                   size={10}
@@ -1643,7 +1675,7 @@ export function AgentComposer({
                   ],
                 }}
               >
-                <div className="ai-assist-mode-menu-header">Mode</div>
+                <div className="ai-assist-mode-menu-header">{t("ai_assist_mode", "Mode")}</div>
                 {(["manual", "acceptEdits", "plan"] as AgentMode[]).map((m) => (
                   <OLDropdownItem
                     key={m}
@@ -1686,7 +1718,11 @@ export function AgentComposer({
                 snapshot={contextUsage}
               />
             )}
-            <ReasoningEffortPicker />
+            <ChatModelPicker
+              selectedModel={selectedModel}
+              advancedConfigured={Boolean(readSettings()?.model)}
+              onSelectModel={(model) => onChatModelChange?.(model)}
+            />
             <ChatSendButton
               running={running && !hasContent}
               canSend={hasContent && !disabled}

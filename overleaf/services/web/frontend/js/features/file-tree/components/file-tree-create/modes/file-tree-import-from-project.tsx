@@ -151,7 +151,7 @@ export default function FileTreeImportFromProject() {
 
       {canSwitchOutputFilesMode && (
         <div className="toggle-file-type-button">
-          or&nbsp;
+          {t('or')}&nbsp;
           <OLButton
             variant="link"
             type="button"

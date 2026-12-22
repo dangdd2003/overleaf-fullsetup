@@ -1,4 +1,10 @@
-import { AgentMessage, ProviderRetry, ProviderSettings } from '../providers/types'
+import {
+  AgentMessage,
+  ModelRole,
+  ProviderRetry,
+  ProviderSettings,
+  RequestMeta,
+} from '../providers/types'
 import {
   buildRepairMessage,
   buildUserMessage,
@@ -113,6 +119,8 @@ export async function generate({
   onProgress,
   client,
   onRetry,
+  modelOverride,
+  onMeta,
 }: {
   request: WritingRequest
   original: string
@@ -124,6 +132,8 @@ export async function generate({
   client?: StreamingClient
   /** Each scheduled retry of the model call, and null once output flows again. */
   onRetry?: (retry: ProviderRetry | null) => void
+  modelOverride?: ModelRole
+  onMeta?: (meta: RequestMeta) => void
 }): Promise<WritingOutcome> {
   const user: AgentMessage = {
     role: 'user',
@@ -140,6 +150,9 @@ export async function generate({
       onRetry,
       client,
       retryPolicy: 'interactive',
+      editorFeature: 'writing',
+      modelOverride,
+      onMeta,
     })
 
   if (request.action === 'synonyms') {

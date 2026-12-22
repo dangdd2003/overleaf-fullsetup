@@ -91,6 +91,39 @@ describe('HttpController', function () {
     })
   })
 
+  describe('conditional deletion', function () {
+    beforeEach(function () {
+      this.req = {
+        params: { project_id: this.project_id, doc_id: this.doc_id },
+        body: { expectedVersion: 'doc:' + 'a'.repeat(40) },
+      }
+      this.reserve = this.DocumentManager.promises.reserveDocDeletionWithLock = sinon.stub()
+    })
+    it('requires a snapshot', async function () {
+      this.req.body = {}
+      await this.HttpController.reserveDocDeletion(this.req, this.res, this.next)
+      this.res.sendStatus.should.have.been.calledWith(400)
+      this.reserve.should.not.have.been.called
+    })
+    it('returns 409 for a stale snapshot', async function () {
+      this.reserve.resolves(null)
+      await this.HttpController.reserveDocDeletion(this.req, this.res, this.next)
+      this.reserve.should.have.been.calledWith(this.project_id, this.doc_id, this.req.body.expectedVersion)
+      this.res.sendStatus.should.have.been.calledWith(409)
+    })
+    it('returns and releases the reservation by token', async function () {
+      const token = '39f36936-62a8-49f8-bb87-2f14662904e7'
+      this.reserve.resolves(token)
+      await this.HttpController.reserveDocDeletion(this.req, this.res, this.next)
+      this.res.json.should.have.been.calledWith({ token })
+      this.req.body = { token }
+      this.RedisManager.promises = { releaseDocDeletion: sinon.stub().resolves() }
+      await this.HttpController.releaseDocDeletion(this.req, this.res, this.next)
+      this.RedisManager.promises.releaseDocDeletion.should.have.been.calledWith(this.doc_id, token)
+      this.res.sendStatus.should.have.been.calledWith(204)
+    })
+  })
+
   describe('getDoc', function () {
     beforeEach(function () {
       this.lines = ['one', 'two', 'three']
@@ -326,6 +359,25 @@ describe('HttpController', function () {
       }
     })
 
+    it('passes the snapshot token to the locked write and reports conflicts', async function () {
+      this.req.body.expectedVersion = 'doc:' + 'a'.repeat(40)
+      const { setDocWithLock } = this.DocumentManager.promises
+      setDocWithLock.resolves({ versionConflict: true })
+      await this.HttpController.setDoc(this.req, this.res, this.next)
+      setDocWithLock.should.have.been.calledWith(
+        this.project_id,
+        this.doc_id,
+        this.lines,
+        this.source,
+        this.user_id,
+        this.undoing,
+        true,
+        undefined,
+        this.req.body.expectedVersion
+      )
+      this.res.sendStatus.calledWith(409).should.equal(true)
+    })
+
     describe('successfully', function () {
       beforeEach(async function () {
         this.DocumentManager.promises.setDocWithLock.resolves({ rev: '123' })
@@ -342,6 +394,17 @@ describe('HttpController', function () {
           this.undoing,
           true
         )
+      })
+
+      it('passes the expected version and returns conflict', async function () {
+        this.req.body.expectedVersion = 42
+        this.DocumentManager.promises.setDocWithLock.resolves({ versionConflict: true })
+        await this.HttpController.setDoc(this.req, this.res, this.next)
+        this.DocumentManager.promises.setDocWithLock.should.have.been.calledWith(
+          this.project_id, this.doc_id, this.lines, this.source, this.user_id,
+          this.undoing, true, undefined, 42
+        )
+        this.res.sendStatus.calledWith(409).should.equal(true)
       })
 
       it('should return a json response with the document rev from web', function () {

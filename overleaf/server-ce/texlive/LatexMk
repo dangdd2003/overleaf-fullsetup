@@ -1,0 +1,404 @@
+# Settings
+$xdvipdfmx = "xdvipdfmx -z 6 -i dvipdfmx-unsafe.cfg -o %D %O %S";
+
+###############################
+# Post processing of pdf file #
+###############################
+
+$compiling_cmd = "internal overleaf_pre_process %T %D";
+$success_cmd = "internal overleaf_post_process %T %D";
+$failure_cmd = $success_cmd;
+
+# equivalent to -gt option. Used to prevent latexmk from skipping recompilation
+# of output.log and output.pdf
+$go_mode = 3;
+
+# equivalent to -bibtex option. Run bibtex unconditionally when bbl files are
+# out of date.
+$bibtex_use = 2;
+
+my $ORIG_PDF_AGE;
+
+sub overleaf_pre_process {
+    my $source_file = $_[0];
+    my $output_file = $_[1];
+
+    # get age of existing pdf if present
+    $ORIG_PDF_AGE = -M $output_file;
+
+    # The plantuml package of TeX Live 2024 and 2025 writes to the full path of
+    # the current folder, which TeX only allows below TEXMFOUTPUT
+    $ENV{TEXMFOUTPUT} = cwd() if ($ENV{TEXMFOUTPUT} // '.') eq '.';
+}
+
+sub overleaf_post_process {
+    my $source_file = $_[0];
+    my $output_file = $_[1];
+    my $source_without_ext = $source_file =~ s/\.tex$//r;
+    my $output_without_ext = $output_file =~ s/\.pdf$//r;
+
+    # Look for a knitr concordance file
+    my $concordance_file = "${source_without_ext}-concordance.tex";
+    if (-e $concordance_file) {
+        print "Patching synctex file for knitr...\n";
+        system("patchSynctex.R", $source_without_ext, $output_without_ext);
+    }
+
+    # Return early if pdf file doesn't exist or wasn't updated
+    my $NEW_PDF_AGE = -M $output_file;
+    return if !defined($NEW_PDF_AGE);
+    return if defined($ORIG_PDF_AGE) && $NEW_PDF_AGE == $ORIG_PDF_AGE;
+
+    # Figure out where qpdf is
+    $qpdf //= "/usr/bin/qpdf";
+    $qpdf = $ENV{QPDF} if defined($ENV{QPDF}) && -x $ENV{QPDF};
+    return if ! -x $qpdf;
+    $qpdf_opts //= "--linearize --newline-before-endstream";
+    $qpdf_opts = $ENV{QPDF_OPTS} if defined($ENV{QPDF_OPTS});
+
+    # Run qpdf
+    my $optimised_file = "${output_file}.opt";
+    system($qpdf, split(' ', $qpdf_opts), $output_file, $optimised_file);
+    $qpdf_exit_code = ($? >> 8);
+    print "qpdf exit code=$qpdf_exit_code\n";
+
+    # Replace the output file if qpdf was successful
+    # qpdf returns 0 for success, 3 for warnings (output pdf still created)
+    return if !($qpdf_exit_code == 0 || $qpdf_exit_code == 3);
+    print "Renaming optimised file to $output_file\n";
+    rename($optimised_file, $output_file);
+
+    print "Extracting xref table for $output_file\n";
+    my $xref_file = "${output_file}xref";
+    system("$qpdf --show-xref ${output_file} > ${xref_file}");
+    $qpdf_xref_exit_code = ($? >> 8);
+    print "qpdf --show-xref exit code=$qpdf_xref_exit_code\n";
+}
+
+##############
+# Glossaries #
+##############
+add_cus_dep( 'glo', 'gls', 0, 'glo2gls' );
+add_cus_dep( 'acn', 'acr', 0, 'glo2gls');  # from Overleaf v1
+sub glo2gls {
+    system("makeglossaries $_[0]");
+}
+
+###########
+# bib2gls #
+###########
+# For glossaries-extra with .bib files. One run writes the .glstex files of all
+# resources. The locale makes older Java read the .bib files as UTF-8
+add_cus_dep( 'aux', 'glstex', 0, 'aux2glstex' );
+sub aux2glstex {
+    my ($base, $path) = fileparse($_[0]);
+    local $ENV{LC_ALL} = 'C.UTF-8';
+    my $return = system("bib2gls", "--group", "--dir", $path, $base);
+    if ($return && $path ne './') {
+        # Before TeX Live 2024 it only writes to the folder it runs in
+        local $ENV{BIBINPUTS} = cwd() . ":" . ($ENV{BIBINPUTS} // '');
+        pushd($path);
+        $return = system("bib2gls", "--group", $base);
+        popd();
+    }
+    if (open(my $glg, "<", "$_[0].glg")) {
+        while (<$glg>) {
+            rdb_ensure_file($rule, -e $1 ? $1 : "$path$1") if /^Reading (.*\.bib)\s*$/;
+            rdb_add_generated($1) if /^Writing (.*\.glstex)\s*$/;
+        }
+        close($glg);
+    }
+    return $return;
+}
+
+#############
+# makeindex #
+#############
+# Not the style that the glossaries package writes for itself (output.ist): it is
+# there from the second compile on, and leaves the index empty
+@ist = grep {
+    my $glossary = 0;
+    if (open(my $style, "<", $_)) {
+        $glossary = grep { /created by the glossaries package/ } <$style>;
+        close($style);
+    }
+    !$glossary;
+} glob("*.ist");
+if (scalar(@ist) > 0) {
+    $makeindex = "makeindex -s $ist[0] %O -o %D %S";
+}
+
+##############
+# splitindex #
+##############
+# splitidx, and imakeidx when it runs no programs itself, leave their indexes to
+# us. latexmk has a rule for those LaTeX writes to files of their own (the split
+# option of splitidx) only from TeX Live 2024 on, and none for those in one file
+push @latex_file_hooks, \&splitindex;
+sub splitindex {
+    my $base = "$aux_dir1$$Pbase";
+    open(my $log, "<", "$base.log") or return;
+    my $used = grep { /^Using splitted index at |`splitindex' and processing the indices/ } <$log>;
+    close($log);
+    return if !$used;
+    open(my $idx, "<", "$base.idx") or return;
+    my $one_file = grep { /^\\indexentry\[/ } <$idx>;
+    close($idx);
+    # makeindex refuses to write to a full path
+    pushd($aux_dir1 || './');
+    system("splitindex", "-m", "", "$$Pbase.idx") if $one_file;
+    my @names = map { /^(.*)\.idx$/ } glob("$$Pbase-*.idx");
+    @names = grep { !rdb_rule_exists("makeindex $aux_dir1$_.idx") } @names;
+    foreach (@names) {
+        system("makeindex", (@ist ? ("-s", $ist[0]) : ()), "-o", "$_.ind", "$_.idx");
+    }
+    popd();
+    foreach (@names) {
+        rdb_ensure_file($rule, "$aux_dir1$_.ind", undef, 1);
+        $dependents{"$aux_dir1$_.ind"} = 4;
+    }
+}
+
+################
+# nomenclature #
+################
+add_cus_dep("nlo", "nls", 0, "nlo2nls");
+sub nlo2nls {
+        system("makeindex $_[0].nlo -s nomencl.ist -o $_[0].nls -t $_[0].nlg");
+}
+
+#########
+# Knitr #
+#########
+add_cus_dep( 'Rtex', 'tex', 0, 'do_knitr');
+add_cus_dep( 'Rnw', 'tex', 0, 'do_knitr');
+sub do_knitr {
+    # Paths are passed as argv, not spliced into the R code, so quotes in
+    # filenames cannot break out of the expression
+    system("Rscript", "-e",
+        'library("knitr"); opts_knit$set(concordance=T); knitr::knit(commandArgs(TRUE)[1], output=commandArgs(TRUE)[2]);',
+        $$Psource, $$Pdest);
+}
+
+#############
+# rmarkdown #
+#############
+add_cus_dep( 'Rmd', 'tex', 0, 'do_rmarkdown');
+sub do_rmarkdown {
+    system("Rscript", "-e",
+        'out <- commandArgs(TRUE)[2]; rmarkdown::render(commandArgs(TRUE)[1], output_format=rmarkdown::latex_document(), output_file=basename(out), output_dir=dirname(out));',
+        $$Psource, $$Pdest);
+}
+
+##########
+# feynmf #
+##########
+push(@file_not_found, '^feynmf: Files .* and (.*) not found:$');
+add_cus_dep("mf", "tfm", 0, "mf_to_tfm");
+sub mf_to_tfm { system("mf '\\mode:=laserjet; input $_[0]'"); }
+
+push(@file_not_found, '^feynmf: Label file (.*) not found:$');
+add_cus_dep("mf", "t1", 0, "mf_to_label1");
+sub mf_to_label1 { system("mf '\\mode:=laserjet; input $_[0]' && touch $_[0].t1"); }
+add_cus_dep("mf", "t2", 0, "mf_to_label2");
+sub mf_to_label2 { system("mf '\\mode:=laserjet; input $_[0]' && touch $_[0].t2"); }
+add_cus_dep("mf", "t3", 0, "mf_to_label3");
+sub mf_to_label3 { system("mf '\\mode:=laserjet; input $_[0]' && touch $_[0].t3"); }
+add_cus_dep("mf", "t4", 0, "mf_to_label4");
+sub mf_to_label4 { system("mf '\\mode:=laserjet; input $_[0]' && touch $_[0].t4"); }
+add_cus_dep("mf", "t5", 0, "mf_to_label5");
+sub mf_to_label5 { system("mf '\\mode:=laserjet; input $_[0]' && touch $_[0].t5"); }
+add_cus_dep("mf", "t6", 0, "mf_to_label6");
+sub mf_to_label6 { system("mf '\\mode:=laserjet; input $_[0]' && touch $_[0].t6"); }
+add_cus_dep("mf", "t7", 0, "mf_to_label7");
+sub mf_to_label7 { system("mf '\\mode:=laserjet; input $_[0]' && touch $_[0].t7"); }
+add_cus_dep("mf", "t8", 0, "mf_to_label8");
+sub mf_to_label8 { system("mf '\\mode:=laserjet; input $_[0]' && touch $_[0].t8"); }
+add_cus_dep("mf", "t9", 0, "mf_to_label9");
+sub mf_to_label9 { system("mf '\\mode:=laserjet; input $_[0]' && touch $_[0].t9"); }
+
+##########
+# feynmp #
+##########
+push(@file_not_found, '^dvipdf: Could not find figure file (.*); continuing.$');
+add_cus_dep("mp", "1", 0, "mp_to_eps");
+sub mp_to_eps {
+    system("mpost $_[0]");
+    return 0;
+}
+
+#############
+# asymptote #
+#############
+
+# There is no screen to render 3D figures on, so asy must draw them as vectors
+# (render=0), also in a document that sets settings.render itself
+# TeX Live 2019 to 2021 default to PRC, which leaves no PDF file for latexmk
+sub asy {return system("asy", "-render=0", "-noprc", "-o", $_[0], "-c", "include \"$_[0]\"; settings.render=0;");}
+add_cus_dep("asy","eps",0,"asy");
+add_cus_dep("asy","pdf",0,"asy");
+add_cus_dep("asy","tex",0,"asy");
+
+#############
+# metapost  #  # from Overleaf v1
+#############
+add_cus_dep('mp', '1', 0, 'mpost');
+sub mpost {
+    my $file = $_[0];
+    my ($name, $path) = fileparse($file);
+    pushd($path);
+    my $return = system "mpost $name";
+    popd();
+    return $return;
+}
+
+#############
+# pythontex #
+#############
+# Not a custom dependency, as the results are in a folder of their own.
+# python3 by name, because python is Python 2 on Ubuntu 18.04
+$extra_rule_spec{'pythontex'} = ['internal', '', 'pythontex', '%Y%R.pytxcode', '%Ypythontex-files-%R/%R.pytxmcr', '%R', 1];
+sub pythontex {
+    my $return = system("python3 \"\$(command -v pythontex)\" --interpreter python:python3 \"$aux_dir1$$Pbase\"");
+    rdb_add_generated(glob "\"${aux_dir1}pythontex-files-$$Pbase\"/*");
+    return $return;
+}
+
+##############
+# matplotlib #
+##############
+# There is no screen, which matplotlib expects by default on Ubuntu 18.04
+$ENV{MPLBACKEND} //= 'Agg';
+
+############
+# plantuml #
+############
+$ENV{PLANTUML_JAR} //= '/usr/share/plantuml/plantuml.jar';
+
+############
+# musixtex #
+############
+# With an .mx2 file, musixtex uses its spacing and writes no .mx1 file, so that
+# of the last compile must go
+unlink 'output.mx1', 'output.mx2';
+push @latex_file_hooks, \&musixflx;
+sub musixflx {
+    my $base = "$aux_dir1$$Pbase";
+    return if ! -e "$base.mx1" || -e "$base.mx2";
+    system("musixflx", "$base.mx1");
+    # The log does not name the .mx2 file as missing, so ask for the next run
+    rdb_ensure_file($rule, "$base.mx2", undef, 1);
+    $dependents{"$base.mx2"} = 4;
+}
+
+###########
+# memoize #
+###########
+# The package extracts new pictures at the start of the next run, but nothing
+# asks for that run, and with XeLaTeX there is only an XDV file to take them from
+push @latex_file_hooks, \&memoize;
+sub memoize {
+    my $base = "$aux_dir1$$Pbase";
+    return if $rule eq 'latex' || ! -e "$base.mmz" || ! test_gen_file("$base.mmz");
+    open(my $mmz, "<", "$base.mmz") or return;
+    my @pictures = map { /^\\mmzNewExtern\s*\{(.+?)\}/ ? "$aux_dir1$1" : () } <$mmz>;
+    close($mmz);
+    return if !@pictures;
+    system("xdvipdfmx", "-q", "-i", "dvipdfmx-unsafe.cfg", "-o", "$base.pdf", "$base.xdv") if $rule eq 'xelatex';
+    local $ENV{TEXMF_OUTPUT_DIRECTORY} = $aux_dir;
+    system("memoize-extract.pl", "--format", "latex", "$$Pbase.mmz");
+    foreach (@pictures) {
+        rdb_ensure_file($rule, $_, undef, 1);
+        $dependents{$_} = 4;
+    }
+}
+
+###########
+# pst-pdf #
+###########
+# auto-pst-pdf makes this file again in every run, with a new date in it, which
+# latexmk would take for a change that needs another run
+push @latex_file_hooks, \&pst_pdf;
+sub pst_pdf {
+    delete @dependents{grep { basename($_) eq "$$Pbase-pics.pdf" } keys %dependents};
+}
+
+######
+# xr #
+######
+# \externaldocument reads the .aux file of another document, which is there only
+# after compiling that one. It gets a name of its own, so that it does not replace
+# a PDF file of the project. An .aux file that is part of the project stays as it is.
+# With -norc, documents that refer to each other do not compile each other forever
+push @latex_file_hooks, \&externaldocument;
+sub externaldocument {
+    open(my $log, "<", "$aux_dir1$$Pbase.log") or return;
+    my @aux = map { /^No file (.+\.aux)$/ ? $1 : () } <$log>;
+    close($log);
+    # 6 is for files that this document writes itself, as for \include
+    push @aux, grep { /\.aux$/ && $dependents{$_} != 6 } keys %dependents;
+    my %engine = (latex => '-dvi', lualatex => '-lualatex', xelatex => '-xelatex');
+    foreach my $aux (@aux) {
+        next if $external_documents{$aux}++;
+        my ($name, $path) = fileparse($aux, '\.aux');
+        my $job = "output-$name";
+        next if $name eq $$Pbase || (-e $aux && ! -e "$path$job.aux");
+        open(my $tex, "<", "$path$name.tex") or next;
+        my $document = grep { /^\s*\\documentclass/ } <$tex>;
+        close($tex);
+        next if !$document;
+        # Without its output, which clsi would count as runs of this document
+        system("sh", "-c", 'exec latexmk "$@" >/dev/null 2>&1', "sh",
+            "-norc", "-cd", "-f", "-interaction=batchmode", $engine{$rule} // '-pdf',
+            "-jobname=$job", "$path$name.tex");
+        copy("$path$job.aux", $aux) or next;
+        rdb_ensure_file($rule, $aux, undef, 1);
+        $dependents{$aux} = 4;
+    }
+}
+
+##########
+# chktex #
+##########
+unlink 'output.chktex' if -f 'output.chktex';
+if (defined $ENV{'CHKTEX_OPTIONS'}) {
+    use File::Basename;
+    use Cwd;
+
+    # identify the main file
+    my $target = $ARGV[-1];
+    my $file = basename($target);
+
+    if ($file =~ /\.tex$/) {
+        # change directory for a limited scope
+        my $orig_dir = cwd();
+        my $subdir = dirname($target);
+        chdir($subdir);
+        # run chktex on main file
+        $status = system("/usr/local/bin/run-chktex.sh", $orig_dir, $file);
+        # go back to original directory
+        chdir($orig_dir);
+
+        # in VALIDATE mode we always exit after running chktex
+        # otherwise we exit if EXIT_ON_ERROR is set
+
+        if ($ENV{'CHKTEX_EXIT_ON_ERROR'} || $ENV{'CHKTEX_VALIDATE'}) {
+            # chktex doesn't let us access the error info via exit status
+            # so look through the output
+            open(my $fh, "<", "output.chktex");
+            my $errors = 0;
+            {
+                local $/ = "\n";
+                while(<$fh>) {
+                    if (/^\S+:\d+:\d+: Error:/) {
+                        $errors++;
+                        print;
+                    }
+                }
+            }
+            close($fh);
+            exit(1) if $errors > 0;
+            exit(0) if $ENV{'CHKTEX_VALIDATE'};
+        }
+    }
+}

@@ -77,12 +77,17 @@ async function createBlankProject(
   return project
 }
 
-async function createProjectFromSnippet(ownerId, projectName, docLines) {
+async function createProjectFromSnippet(
+  ownerId,
+  projectName,
+  docLines,
+  filename
+) {
   const project = await _createBlankProject(ownerId, projectName)
   AnalyticsManager.recordEventForUserInBackground(ownerId, 'project-created', {
     projectId: project._id,
   })
-  await _createRootDoc(project, ownerId, docLines)
+  await _createRootDoc(project, ownerId, docLines, filename)
   return project
 }
 
@@ -301,12 +306,17 @@ async function _createBlankProject(
   return project
 }
 
-async function _createRootDoc(project, ownerId, docLines) {
+async function _createRootDoc(
+  project,
+  ownerId,
+  docLines,
+  filename = 'main.tex'
+) {
   try {
     const { doc } = await ProjectEntityUpdateHandler.promises.addDoc(
       project._id,
       project.rootFolder[0]._id,
-      'main.tex',
+      filename,
       docLines,
       ownerId,
       null

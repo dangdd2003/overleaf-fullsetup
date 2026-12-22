@@ -1,7 +1,7 @@
+import { ACTION_NOTICE_MS, useAutoDismiss } from '@/shared/hooks/use-auto-dismiss'
 import { ChangeEvent, FormEvent, useCallback, useEffect, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import Notification from '@/shared/components/notification'
-import OLBadge from '@/shared/components/ol/ol-badge'
 import OLButton from '@/shared/components/ol/ol-button'
 import OLForm from '@/shared/components/ol/ol-form'
 import OLFormCheckbox from '@/shared/components/ol/ol-form-checkbox'
@@ -9,7 +9,6 @@ import OLFormControl from '@/shared/components/ol/ol-form-control'
 import OLFormGroup from '@/shared/components/ol/ol-form-group'
 import OLFormLabel from '@/shared/components/ol/ol-form-label'
 import OLFormSelect from '@/shared/components/ol/ol-form-select'
-import OLTable from '@/shared/components/ol/ol-table'
 import {
   addProxiesBulk,
   createEgressProxy,
@@ -28,7 +27,14 @@ import { errorMessage, toTemplateAdminApiError } from '../../../api/errors'
 import { useAsyncAction } from '../../../hooks/use-async-action'
 import { ConfirmActionModal } from '../../shared/confirm-action-modal'
 import type { Flash } from '../../shared/flash'
-import SectionCard from '../../shared/section-card'
+import {
+  ActionIcon,
+  AdminBadge,
+  AdminSection,
+  AdminTable,
+  type BadgeVariant,
+  RowActions,
+} from '@/shared/components/admin-panel'
 
 // Logins are kept in the form state only until the proxy is saved. They are
 // never rendered back, logged or included in an error message.
@@ -99,6 +105,17 @@ function statusKey(proxy: EgressProxy): string {
     : 'template_gallery_admin_egress_status_off'
 }
 
+const HEALTH_VARIANT: Record<EgressProxy['health']['state'], BadgeVariant> = {
+  ok: 'positive',
+  idle: 'neutral',
+  error: 'danger',
+  backoff: 'warning',
+}
+
+function statusVariant(proxy: EgressProxy): BadgeVariant {
+  return proxy.enabled ? HEALTH_VARIANT[proxy.health.state] : 'neutral'
+}
+
 export default function EgressCard({ onFlash }: EgressCardProps) {
   const { t } = useTranslation()
   const idPrefix = useId()
@@ -114,6 +131,9 @@ export default function EgressCard({ onFlash }: EgressCardProps) {
   const [bulkAllowPrivate, setBulkAllowPrivate] = useState(false)
   const [bulkErrors, setBulkErrors] = useState<BulkLineError[]>([])
   const bulkAction = useAsyncAction()
+  useAutoDismiss(Boolean(rowAction.error) && !confirmDelete, rowAction.clearError, ACTION_NOTICE_MS, rowAction.error)
+  useAutoDismiss(Boolean(addAction.error), addAction.clearError, ACTION_NOTICE_MS, addAction.error)
+  useAutoDismiss(Boolean(bulkAction.error), bulkAction.clearError, ACTION_NOTICE_MS, bulkAction.error)
   // The proxy being tested, if any. Only one test runs at a time.
   const [testingId, setTestingId] = useState<string | null>(null)
 
@@ -283,7 +303,7 @@ export default function EgressCard({ onFlash }: EgressCardProps) {
 
   if (!config) {
     return (
-      <SectionCard title={t('template_gallery_admin_egress_title')}>
+      <AdminSection title={t('template_gallery_admin_egress_title')}>
         {loadError ? (
           <Notification type="error" content={loadError} />
         ) : (
@@ -291,24 +311,24 @@ export default function EgressCard({ onFlash }: EgressCardProps) {
             {t('template_gallery_admin_egress_loading')}
           </p>
         )}
-      </SectionCard>
+      </AdminSection>
     )
   }
 
   return (
-    <SectionCard
+    <AdminSection
       title={t('template_gallery_admin_egress_title')}
       actions={
         enabledCount > 0 ? (
-          <OLBadge bg="primary">
+          <AdminBadge variant="positive">
             {t('template_gallery_admin_egress_badge_enabled', {
               count: enabledCount,
             })}
-          </OLBadge>
+          </AdminBadge>
         ) : (
-          <OLBadge bg="transparent" text="body" className="border">
+          <AdminBadge>
             {t('template_gallery_admin_egress_badge_direct_only')}
-          </OLBadge>
+          </AdminBadge>
         )
       }
     >
@@ -323,24 +343,16 @@ export default function EgressCard({ onFlash }: EgressCardProps) {
       )}
 
       {config.proxies.length > 0 && (
-        <OLTable
-          container={false}
-          hover
-          className="mb-0 align-middle"
-        >
-          <caption className="visually-hidden">
-            {t('template_gallery_admin_egress_title')}
-          </caption>
+        <AdminTable label={t('template_gallery_admin_egress_title')}>
           <thead>
             <tr>
               <th scope="col">{t('template_gallery_admin_egress_col_name')}</th>
-              <th scope="col">{t('template_gallery_admin_egress_col_address')}</th>
-              <th scope="col">{t('template_gallery_admin_egress_col_login')}</th>
-              <th scope="col">{t('template_gallery_admin_egress_col_status')}</th>
-              <th scope="col">
-                <span className="visually-hidden">
-                  {t('template_gallery_admin_egress_col_actions')}
-                </span>
+              <th scope="col" className="d-none d-md-table-cell">
+                {t('template_gallery_admin_egress_col_login')}
+              </th>
+              <th scope="col" className="d-none d-md-table-cell">{t('template_gallery_admin_egress_col_status')}</th>
+              <th scope="col" className="admin-panel-cell-actions">
+                {t('template_gallery_admin_egress_col_actions')}
               </th>
             </tr>
           </thead>
@@ -349,59 +361,78 @@ export default function EgressCard({ onFlash }: EgressCardProps) {
               const probe = probes[proxy.id]
               return (
                 <tr key={proxy.id}>
-                  <td>{proxy.label}</td>
-                  <td>
-                    <code>{addressOf(proxy)}</code>
+                  <td className="admin-panel-cell-user admin-panel-mobile-identity">
+                    <div className="admin-panel-primary admin-panel-cell-break">{proxy.label}</div>
+                    <div className="admin-panel-secondary admin-panel-cell-break">
+                      <code className="admin-panel-cell-break">{addressOf(proxy)}</code>
+                    </div>
+                    <div className="d-md-none">
+                      <AdminBadge variant={statusVariant(proxy)}>
+                        {t(statusKey(proxy))}
+                      </AdminBadge>
+                      {probe && (
+                        <div className="admin-panel-secondary admin-panel-cell-break">
+                          {probeText(probe)}
+                        </div>
+                      )}
+                      <div className="admin-panel-secondary">
+                        {t('template_gallery_admin_egress_col_login')}: {proxy.hasAuth
+                          ? t('template_gallery_admin_egress_yes')
+                          : t('template_gallery_admin_egress_no')}
+                      </div>
+                    </div>
                   </td>
-                  <td>
+                  <td className="d-none d-md-table-cell">
                     {proxy.hasAuth
                       ? t('template_gallery_admin_egress_yes')
                       : t('template_gallery_admin_egress_no')}
                   </td>
-                  <td>
-                    <div>{t(statusKey(proxy))}</div>
+                  <td className="d-none d-md-table-cell">
+                    <AdminBadge variant={statusVariant(proxy)}>
+                      {t(statusKey(proxy))}
+                    </AdminBadge>
                     {probe && (
-                      <small className="text-muted d-block">
+                      <div className="admin-panel-secondary admin-panel-cell-break">
                         {probeText(probe)}
-                      </small>
+                      </div>
                     )}
                   </td>
-                  <td>
-                    <div className="d-flex justify-content-end gap-2 flex-wrap">
-                      <OLButton
-                        variant="secondary"
-                        size="sm"
+                  <td className="admin-panel-cell-actions">
+                    <RowActions>
+                      <ActionIcon
+                        id={`${idPrefix}-test-${proxy.id}`}
+                        icon="network_check"
+                        label={t('template_gallery_admin_egress_action_test')}
+                        loading={testingId === proxy.id}
                         disabled={testingId !== null}
-                        isLoading={testingId === proxy.id}
                         onClick={() => void testProxy(proxy)}
-                      >
-                        {t('template_gallery_admin_egress_action_test')}
-                      </OLButton>
-                      <OLButton
-                        variant="secondary"
-                        size="sm"
+                      />
+                      <ActionIcon
+                        id={`${idPrefix}-toggle-${proxy.id}`}
+                        icon={proxy.enabled ? 'block' : 'check_circle'}
+                        label={
+                          proxy.enabled
+                            ? t('template_gallery_admin_egress_action_disable')
+                            : t('template_gallery_admin_egress_action_enable')
+                        }
                         disabled={rowAction.busy}
                         onClick={() => toggleProxy(proxy)}
-                      >
-                        {proxy.enabled
-                          ? t('template_gallery_admin_egress_action_disable')
-                          : t('template_gallery_admin_egress_action_enable')}
-                      </OLButton>
-                      <OLButton
-                        variant="danger"
-                        size="sm"
+                      />
+                      <ActionIcon
+                        id={`${idPrefix}-delete-${proxy.id}`}
+                        icon="delete"
+                        label={t('template_gallery_admin_egress_action_delete')}
+                        danger
                         disabled={rowAction.busy}
                         onClick={() => setConfirmDelete(proxy)}
-                      >
-                        {t('template_gallery_admin_egress_action_delete')}
-                      </OLButton>
-                    </div>
+                      />
+                    </RowActions>
                   </td>
                 </tr>
               )
             })}
           </tbody>
-        </OLTable>
+        </AdminTable>
       )}
       {config.proxies.length === 0 && (
         <p className="text-muted mt-3 mb-0">
@@ -409,7 +440,7 @@ export default function EgressCard({ onFlash }: EgressCardProps) {
         </p>
       )}
 
-      <div className="d-flex justify-content-between align-items-center mt-4 mb-2">
+      <div className="d-flex flex-wrap gap-2 justify-content-between align-items-center mt-4 mb-2">
         <h3 className="h6 mb-0">{t('template_gallery_admin_egress_add_title')}</h3>
         <OLButton
           variant="link"
@@ -642,6 +673,6 @@ export default function EgressCard({ onFlash }: EgressCardProps) {
         onConfirm={removeProxy}
         onHide={hideDeleteModal}
       />
-    </SectionCard>
+    </AdminSection>
   )
 }

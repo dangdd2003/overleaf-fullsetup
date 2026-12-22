@@ -28,7 +28,25 @@ const MAX_RANGES_SIZE = 3 * MEGABYTES
 
 const keys = Settings.redis.documentupdater.key_schema
 
+// Same hash slot as the document, but independent of cache eviction.
+const reservationKey = docId => `DocDeletion:{${docId}}`
 const RedisManager = {
+  async reserveDocDeletion(docId) {
+    const token = crypto.randomUUID()
+    const result = await rclient.set(reservationKey(docId), token, 'NX', 'EX', 120)
+    return result === 'OK' ? token : null
+  },
+
+  async releaseDocDeletion(docId, token) {
+    // A delayed release must not remove a later reservation after expiry.
+    await rclient.eval(
+      'if redis.call("get",KEYS[1]) == ARGV[1] then return redis.call("del",KEYS[1]) else return 0 end',
+      1,
+      reservationKey(docId),
+      token
+    )
+  },
+
   async putDocInMemory(
     projectId,
     docId,
@@ -212,6 +230,7 @@ const RedisManager = {
       keys.unflushedTime({ doc_id: docId }),
       keys.lastUpdatedAt({ doc_id: docId }),
       keys.lastUpdatedBy({ doc_id: docId }),
+      reservationKey(docId),
     ]
     let [
       docLines,
@@ -224,6 +243,7 @@ const RedisManager = {
       unflushedTime,
       lastUpdatedAt,
       lastUpdatedBy,
+      reservation,
     ] = await rclient.mget(...collectKeys)
     const result = await rclient.sismember(keys.historyRangesSupport(), docId)
     const historyRangesSupport = result === 1
@@ -284,6 +304,7 @@ const RedisManager = {
     }
 
     return {
+      ...(reservation && { deletionReserved: true }),
       lines: docLines,
       version,
       ranges,

@@ -2,6 +2,7 @@ import { expect } from 'chai'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import fetchMock from 'fetch-mock'
 import customLocalStorage from '@/infrastructure/local-storage'
+import { writeSettings } from '../../../../../frontend/js/features/ai-assist/provider-store'
 import { resetDocumentFocus } from '../../helpers/document-focus'
 import { AgentPanel } from '../../../../../frontend/js/features/ai-assist/components/agent/agent-panel'
 import {
@@ -124,8 +125,9 @@ describe('AgentPanel chat history', function () {
   })
 
   it('persists mode change per chat session and switches mode when opening another chat', async function () {
-    customLocalStorage.setItem('ai-assist:provider', {
+    writeSettings({
       type: 'openai',
+      baseUrl: 'https://api.openai.com/v1',
       apiKey: 'k',
       model: 'gpt-4o',
     })

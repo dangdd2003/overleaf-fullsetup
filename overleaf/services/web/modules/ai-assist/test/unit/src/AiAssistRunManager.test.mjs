@@ -1,4 +1,19 @@
-import { describe, it, beforeEach, afterEach } from 'vitest'
+import { describe, it, beforeEach, afterEach, vi } from 'vitest'
+
+const scopeOverride = vi.hoisted(() => ({ denyTool: null }))
+vi.mock('../../../app/src/AiAssistSlashCommands.mjs', async importOriginal => {
+  const actual = await importOriginal()
+  return {
+    ...actual,
+    scopeDecision: (scope, name, options) =>
+      scopeOverride.denyTool === name ? 'deny' : actual.scopeDecision(scope, name, options),
+  }
+})
+
+vi.mock('../../../app/src/AiAssistPreference.mjs', () => ({
+  isAiEnabled: async () => true,
+}))
+
 import { expect } from 'chai'
 import sinon from 'sinon'
 import {
@@ -70,6 +85,7 @@ describe('AiAssistRunManager', function () {
 
     mockTools = {
       execute: sinon.stub().resolves({ content: 'file content' }),
+      _resolveDoc: sinon.stub().resolves({ _id: 'doc_123', lines: ['a'] }),
       // An edit applies on its own in acceptEdits only when its match is exact
       checkEdit: sinon.stub().resolves({
         status: 'ok',
@@ -88,7 +104,107 @@ describe('AiAssistRunManager', function () {
       store: mockStore,
       tools: mockTools,
       clientFactory: () => mockClient,
+      checkpointStore: { saveCheckpoint: sinon.stub().resolves({}) },
     })
+  })
+
+  it('records suggest-fix runs as manual and refuses live mode changes', async function () {
+    sinon.stub(manager, '_runInBackground').resolves()
+    await manager.startRun({ runId: 'fix-1', projectId: 'p1', userId: 'u1', source: 'suggest-fix', mode: 'acceptEdits' })
+    expect(mockStore.createRun.firstCall.args[0]).to.include({ mode: 'manual' })
+    expect(mockStore.createRun.firstCall.args[0].metadata).to.deep.equal({ source: 'suggest-fix' })
+    manager.activeRuns.set('fix-1', { source: 'suggest-fix', mode: 'manual' })
+    await manager.setMode('fix-1', 'acceptEdits')
+    expect(manager.activeRuns.get('fix-1').mode).to.equal('manual')
+    manager.activeRuns.delete('fix-1')
+  })
+
+  it('restricts advertised and dispatched suggest-fix tools, including batched reads', async function () {
+    const spec = name => ({ name, description: name, parameters: { type: 'object', properties: {} } })
+    mockTools.getToolSpecs = () => ['read_file', 'edit_file', 'create_file', 'get_project_settings'].map(spec)
+    let step = 0
+    mockClient.streamChat.callsFake(async function* () {
+      if (++step === 1) {
+        yield { type: 'tool_call', id: 'read', name: 'read_file', args: { path: 'main.tex' } }
+        yield { type: 'tool_call', id: 'settings', name: 'get_project_settings', args: {} }
+        yield { type: 'tool_call', id: 'create', name: 'create_file', args: { path: 'new.tex' } }
+      } else yield { type: 'text', text: 'No safe fix can be proposed.' }
+    })
+    await startRunForTest(manager, { runId: 'fix-tools', projectId: 'p1', userId: 'u1', source: 'suggest-fix', transcript: [{ role: 'user', text: 'fix' }], providerSettings: { type: 'openai', apiKey: 'k', model: 'gpt-4o' } })
+    const offered = mockClient.streamChat.firstCall.args[0].tools.map(tool => tool.name)
+    expect(offered).to.include.members(['read_file', 'edit_file'])
+    expect(offered).not.to.include.members(['create_file', 'get_project_settings'])
+    expect(mockTools.execute.calledWith('read_file')).to.be.true
+    expect(mockTools.execute.calledWith('get_project_settings')).to.be.false
+    expect(mockTools.execute.calledWith('create_file')).to.be.false
+    expect(JSON.stringify(mockStore.appendEvent.args)).to.include('not available for suggest-fix runs')
+    expect(mockClient.streamChat.callCount).to.equal(3)
+  })
+
+  it('offers web tools in suggest-fix whenever the run has search', async function () {
+    const spec = name => ({ name, description: name, parameters: { type: 'object', properties: {} } })
+    const webTools = { getToolSpecs: () => [spec('web_search'), spec('web_fetch')], canSearch: () => true }
+    manager.webToolsFactory = () => webTools
+    mockClient.streamChat.callsFake(async function* () { yield { type: 'text', text: 'No safe fix.' } })
+    for (const enabled of [true, false]) {
+      await startRunForTest(manager, { runId: `fix-web-${enabled}`, projectId: 'p1', userId: 'u1', source: 'suggest-fix', webSearchEnabled: enabled, webSearchSettings: { type: 'searxng', baseUrl: 'http://searxng:8080' }, transcript: [{ id: 'u0', role: 'user', text: 'fix' }], providerSettings: { type: 'openai', apiKey: 'k', model: 'gpt-4o' } })
+      const names = mockClient.streamChat.getCall(mockClient.streamChat.callCount - 2).args[0].tools.map(tool => tool.name)
+      // A message that turns search off is refused at dispatch
+      expect(names).to.include.members(['web_search', 'web_fetch'])
+    }
+  })
+
+  it('retries after an unreviewable fix and suppresses its premature prose', async function () {
+    mockTools.checkEdit.resolves({ status: 'noMatch', error: 'not found' })
+    let step = 0
+    mockClient.streamChat.callsFake(async function* () {
+      if (++step === 1) yield { type: 'tool_call', id: 'edit', name: 'edit_file', args: { path: 'main.tex', oldText: 'missing', newText: 'x' } }
+      else if (step === 2) yield { type: 'text', text: 'The edit was applied.' }
+      else yield { type: 'text', text: 'No safe fix can be proposed.' }
+    })
+    await startRunForTest(manager, { runId: 'fix-no-match', projectId: 'p1', userId: 'u1', source: 'suggest-fix', transcript: [{ id: 'u0', role: 'user', text: 'fix' }], providerSettings: { type: 'openai', apiKey: 'k', model: 'gpt-4o' } })
+    const events = JSON.stringify(mockStore.appendEvent.args)
+    expect(events).not.to.include('The edit was applied.')
+    expect(events).to.include('No safe fix can be proposed.')
+    expect(mockStore.setPendingApproval.called).to.be.false
+    expect(mockTools.execute.calledWith('edit_file')).to.be.false
+  })
+
+  it('keeps suggest-fix revisions manual despite local and control mode changes', async function () {
+    let step = 0
+    mockStore.setMode = sinon.stub().resolves()
+    mockClient.streamChat.callsFake(async function* () {
+      if (++step <= 2) yield { type: 'tool_call', id: 'edit', name: 'edit_file', args: { path: 'main.tex', oldText: 'a', newText: step === 1 ? 'b' : 'c' } }
+      else yield { type: 'text', text: 'done' }
+    })
+    const run = startRunForTest(manager, { runId: 'fix-revision', projectId: 'p1', userId: 'u1', source: 'suggest-fix', mode: 'acceptEdits', transcript: [{ id: 'u0', role: 'user', text: 'fix' }], providerSettings: { type: 'openai', apiKey: 'k', model: 'gpt-4o' } })
+    await vi.waitFor(() => expect(manager.activeRuns.get('fix-revision')?.approvalResolver.pendingId).to.equal('edit'))
+    await manager.setMode('fix-revision', 'acceptEdits')
+    manager.onCommand({ runId: 'fix-revision', action: 'setMode', mode: 'acceptEdits' })
+    expect(manager.activeRuns.get('fix-revision').mode).to.equal('manual')
+    expect(mockStore.setMode.called).to.be.false
+    await manager.approveEdit('fix-revision', { id: 'edit', accepted: false, revise: true, note: 'change it' })
+    await vi.waitFor(() => expect(mockStore.setPendingApproval.callCount).to.equal(2))
+    const nextId = manager.activeRuns.get('fix-revision').approvalResolver.pendingId
+    expect(nextId).not.to.equal('edit')
+    expect(mockTools.execute.calledWith('edit_file')).to.be.false
+    await manager.approveEdit('fix-revision', { id: nextId, accepted: true })
+    await run
+    expect(mockTools.execute.withArgs('edit_file').callCount).to.equal(1)
+    expect(manager.checkpointStore.saveCheckpoint.firstCall.args.slice(0, 4)).to.deep.equal(['p1', 'u1', 'compile-log-fixes', 'fix-revision'])
+    expect(JSON.stringify(mockClient.streamChat.secondCall.args[0].messages)).to.include('change it')
+  })
+
+  it('marks a background startup failure as error even if the error event cannot be written', async function () {
+    sinon.stub(manager, '_startRun').rejects(new Error('startup failed'))
+    mockStore.appendEvent.rejects(new Error('event storage failed'))
+
+    await manager._runInBackground({ runId: 'run-startup-failure' })
+
+    expect(mockStore.appendEvent.callCount).to.equal(3)
+    expect(mockStore.updateStatus.calledOnceWith('run-startup-failure', 'error', {
+      message: 'startup failed',
+    })).to.be.true
   })
 
   it('saves the chat before the provider is reached', async function () {
@@ -371,16 +487,10 @@ describe('AiAssistRunManager', function () {
     })
 
     const events = mockStore.appendEvent.args.map(args => args[1])
-    expect(events).to.deep.include({
-      type: 'usage',
-      usage: {
-        inputTokens: 5,
-        outputTokens: 2,
-        cacheReadTokens: 0,
-        cacheCreationTokens: 0,
-        step: 1,
-      },
-      step: 1,
+    const usage = events.find(event => event.type === 'usage')
+    expect(usage.step).to.equal(1)
+    expect(usage.usage).to.deep.include({
+      inputTokens: 5, outputTokens: 2, cacheReadTokens: 0, cacheCreationTokens: 0, step: 1,
     })
     const breakdown = events.find(event => event.type === 'contextBreakdown')
     expect(breakdown.step).to.equal(1)
@@ -548,6 +658,7 @@ describe('AiAssistRunManager', function () {
 
     const runPromise = startRunForTest(manager, {
       runId: 'run-2',
+        chatId: 'chat_test',
       projectId: 'p1',
       userId: 'u1',
       transcript: [{ role: 'user', content: 'edit' }],
@@ -575,6 +686,295 @@ describe('AiAssistRunManager', function () {
     ).to.be.true
   })
 
+  for (const mode of ['manual', 'acceptEdits']) {
+    it(`does not write after stopping a slow checkpoint in ${mode} mode`, async function () {
+      let releaseCheckpoint
+      let checkpointStarted
+      const started = new Promise(resolve => { checkpointStarted = resolve })
+      sinon.stub(manager, '_recordCheckpointBeforeFileChange').callsFake(() => {
+        checkpointStarted()
+        return new Promise(resolve => { releaseCheckpoint = resolve })
+      })
+      mockClient.streamChat.callsFake(async function* () {
+        yield { type: 'tool_call', id: 'slow-edit', name: 'edit_file', args: { path: 'main.tex', oldText: 'a', newText: 'b' } }
+      })
+      const run = startRunForTest(manager, {
+        runId: 'run-slow-checkpoint', chatId: 'chat_test', projectId: 'p1', userId: 'u1', mode,
+        transcript: [{ role: 'user', content: 'edit' }],
+        providerSettings: { type: 'openai', apiKey: 'k', model: 'gpt-4o' },
+      })
+      if (mode === 'manual') {
+        await vi.waitFor(() => expect(manager.activeRuns.get('run-slow-checkpoint')?.approvalResolver.pendingId).to.equal('slow-edit'))
+        await manager.approveEdit('run-slow-checkpoint', { id: 'slow-edit', accepted: true })
+      }
+      await started
+      await manager.stopRun('run-slow-checkpoint')
+      await run
+      releaseCheckpoint()
+      await new Promise(resolve => setImmediate(resolve))
+      expect(mockTools.execute.calledWith('edit_file')).to.be.false
+      expect(mockStore.updateStatus.calledWith('run-slow-checkpoint', 'stopped')).to.be.true
+    })
+  }
+
+  it('does not approve or execute an edit when preflight throws', async function () {
+    let calls = 0
+    mockClient.streamChat.callsFake(async function* () {
+      if (++calls === 1) {
+        yield { type: 'tool_call', id: 'edit-bad-plan', name: 'edit_file', args: { path: 'main.tex', oldText: 'a', newText: 'b' } }
+      } else {
+        yield { type: 'text', text: 'Could not edit.' }
+      }
+    })
+    mockTools.checkEdit.rejects(new Error('document unavailable'))
+
+    await startRunForTest(manager, {
+      runId: 'run-bad-plan', projectId: 'p1', userId: 'u1',
+      transcript: [{ role: 'user', content: 'edit' }],
+      providerSettings: { type: 'openai', apiKey: 'k', model: 'gpt-4o' },
+    })
+
+    expect(mockStore.setPendingApproval.called).to.be.false
+    expect(mockTools.execute.calledWith('edit_file')).to.be.false
+    expect(mockStore.appendEvent.calledWith('run-bad-plan', sinon.match({
+      type: 'toolCallFinished', id: 'edit-bad-plan', isError: true,
+      result: sinon.match({ status: 'error', error: 'Edit preflight failed: document unavailable' }),
+    }))).to.be.true
+  })
+
+  it('does not approve or execute an edit when preflight times out', async function () {
+    const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      let reachedPreflight
+      const reached = new Promise(resolve => { reachedPreflight = resolve })
+      let calls = 0
+      mockClient.streamChat.callsFake(async function* () {
+        if (++calls === 1) {
+          yield { type: 'tool_call', id: 'edit-timeout', name: 'edit_file', args: { path: 'main.tex', oldText: 'a', newText: 'b' } }
+        } else {
+          yield { type: 'text', text: 'Could not edit.' }
+        }
+      })
+      mockTools.checkEdit.callsFake(() => {
+        reachedPreflight()
+        return new Promise(() => {})
+      })
+      const run = startRunForTest(manager, {
+        runId: 'run-plan-timeout', projectId: 'p1', userId: 'u1',
+        transcript: [{ role: 'user', content: 'edit' }],
+        providerSettings: { type: 'openai', apiKey: 'k', model: 'gpt-4o' },
+      })
+      await reached
+      clock.tick(120_000)
+      await run
+      expect(mockStore.setPendingApproval.called).to.be.false
+      expect(mockTools.execute.calledWith('edit_file')).to.be.false
+      expect(mockStore.appendEvent.calledWith('run-plan-timeout', sinon.match({
+        type: 'toolCallFinished', id: 'edit-timeout', isError: true,
+        result: sinon.match({ status: 'error', error: sinon.match('Edit preflight failed:') }),
+      }))).to.be.true
+    } finally {
+      clock.restore()
+    }
+  })
+
+  it('rejects revision decisions for non-edit approvals locally and from broadcasts', async function () {
+    const resolve = sinon.spy()
+    manager.activeRuns.set('other-approval', { approvalResolver: { pendingId: 'id', pendingKind: 'plan', resolve } })
+    const decision = { id: 'id', accepted: false, revise: true, note: 'change' }
+    expect(await manager.approveEdit('other-approval', decision)).to.be.false
+    manager.onCommand({ runId: 'other-approval', action: 'approve', decision })
+    expect(resolve.called).to.be.false
+    manager.activeRuns.delete('other-approval')
+  })
+
+  it('keeps plan feedback in plan mode and skips another plan generated before the feedback', async function () {
+    let step = 0
+    let providerFeedback
+    const note = 'Chỉ sửa phần mở đầu.'
+    mockClient.streamChat.callsFake(async function* (request) {
+      if (++step === 1) {
+        yield { type: 'tool_call', id: 'plan1', name: 'present_plan', args: { plan: 'Edit the title' } }
+        yield { type: 'tool_call', id: 'stale', name: 'present_plan', args: { plan: 'Edit the conclusion' } }
+      } else {
+        providerFeedback = request.messages.find(m => m.toolCallId === 'plan1')?.content
+        yield { type: 'text', text: 'I will revise the introduction only.' }
+      }
+    })
+    const run = startRunForTest(manager, { runId: 'plan-feedback', chatId: 'chat_test', projectId: 'p1', userId: 'u1',
+      transcript: [{ role: 'user', text: 'Plan the edit' }], mode: 'plan', providerSettings: { type: 'openai', model: 'gpt-4o' } })
+    await vi.waitFor(() => expect(manager.activeRuns.get('plan-feedback')?.approvalResolver.pendingId).to.equal('plan1'))
+    expect(await manager.approveEdit('plan-feedback', { id: 'plan1', accepted: false, note })).to.be.true
+    await run
+    expect(step).to.equal(2)
+    expect(mockStore.setPendingApproval.callCount).to.equal(1)
+    expect(providerFeedback).to.contain(note)
+    expect(mockStore.appendEvent.calledWith('plan-feedback', sinon.match({ type: 'modeChanged' }))).to.be.false
+    expect(mockTools.execute.called).to.be.false
+  })
+
+  it('uses settings revision feedback without executing the stale batch', async function () {
+    let step = 0
+    const requests = []
+    mockClient.streamChat.callsFake(async function* (request) {
+      requests.push(structuredClone(request.messages))
+      if (++step === 1) {
+        yield { type: 'tool_call', id: 'settings', name: 'configure_compiler_settings', args: { compiler: 'xelatex' } }
+        yield { type: 'tool_call', id: 'extra', name: 'create_file', args: { path: 'extra.tex', content: 'extra' } }
+      } else if (step === 2) {
+        yield { type: 'tool_call', id: 'settings', name: 'configure_compiler_settings', args: { compiler: 'lualatex' } }
+      } else yield { type: 'text', text: 'done' }
+    })
+    const run = startRunForTest(manager, {
+      runId: 'settings-revision', chatId: 'chat_test', projectId: 'p1', userId: 'u1',
+      transcript: [{ role: 'user', content: 'change settings' }],
+      providerSettings: { type: 'openai', apiKey: 'k', model: 'gpt-4o' },
+    })
+    await vi.waitFor(() => expect(manager.activeRuns.get('settings-revision')?.approvalResolver.pendingId).to.equal('settings'))
+    manager.activeRuns.get('settings-revision').mode = 'acceptEdits'
+    expect(await manager.approveEdit('settings-revision', { id: 'settings', accepted: false, revise: true, note: ' use lualatex ' })).to.be.true
+    await vi.waitFor(() => expect(mockStore.setPendingApproval.callCount).to.equal(2))
+    expect(mockTools.execute.called).to.be.false
+    expect(mockStore.appendEvent.calledWith('settings-revision', sinon.match({ type: 'toolCallFinished', result: sinon.match({ revise: true, note: 'use lualatex' }) }))).to.be.true
+    const id = manager.activeRuns.get('settings-revision').approvalResolver.pendingId
+    expect(id).not.to.equal('settings')
+    expect(await manager.approveEdit('settings-revision', { id, accepted: true })).to.be.true
+    await run
+    expect(mockTools.execute.calledWith('configure_compiler_settings')).to.be.true
+    expect(requests[1].at(-1).role).to.equal('tool')
+    const toolResults = requests[1].filter(m => m.role === 'tool')
+    expect(toolResults).to.have.length(2)
+    expect(toolResults[0].content).to.contain('use lualatex')
+  })
+
+  it('revises an edit without running the remaining step and requires fresh approval', async function () {
+    let step = 0
+    const requests = []
+    mockClient.streamChat.callsFake(async function* (request) {
+      requests.push(structuredClone(request.messages))
+      step++
+      if (step === 1) {
+        yield { type: 'tool_call', id: 'edit', name: 'edit_file', args: { path: 'main.tex', oldText: 'a', newText: 'b' } }
+        yield { type: 'tool_call', id: 'extra', name: 'create_file', args: { path: 'extra.tex', content: 'extra' } }
+      } else if (step === 2) {
+        yield { type: 'tool_call', id: 'edit', name: 'edit_file', args: { path: 'main.tex', oldText: 'a', newText: 'c' } }
+      } else {
+        yield { type: 'text', text: 'done' }
+      }
+    })
+    const run = startRunForTest(manager, {
+      runId: 'revision', chatId: 'chat_test', projectId: 'p1', userId: 'u1',
+      transcript: [{ role: 'user', content: 'edit' }],
+      providerSettings: { type: 'openai', apiKey: 'k', model: 'gpt-4o' },
+    })
+    await vi.waitFor(() => expect(manager.activeRuns.get('revision')?.approvalResolver.pendingId).to.equal('edit'))
+    manager.activeRuns.get('revision').mode = 'acceptEdits'
+    expect(await manager.approveEdit('revision', { id: 'edit', accepted: false, revise: true, note: '  change it  ' })).to.be.true
+    await vi.waitFor(() => expect(mockStore.setPendingApproval.callCount).to.equal(2))
+    const nextId = manager.activeRuns.get('revision').approvalResolver.pendingId
+    expect(nextId).not.to.equal('edit')
+    expect(mockTools.execute.calledWith('create_file')).to.be.false
+    expect(mockTools.execute.calledWith('edit_file')).to.be.false
+    expect(mockStore.appendEvent.calledWith('revision', sinon.match({ type: 'toolCallFinished', id: 'edit', result: sinon.match({ status: 'rejected', revise: true, note: 'change it' }) }))).to.be.true
+    expect(await manager.approveEdit('revision', { id: nextId, accepted: true })).to.be.true
+    await run
+    expect(mockTools.execute.calledWith('edit_file')).to.be.true
+    // The note reaches the model as the tool result, with no turn the user did not write
+    expect(requests[1].at(-1).role).to.equal('tool')
+    const toolResults = requests[1].filter(m => m.role === 'tool')
+    expect(toolResults).to.have.length(2)
+    expect(toolResults[0].content).to.contain('change it')
+    expect(toolResults[0].content).to.contain('nothing was changed')
+    expect(JSON.stringify(requests[1])).not.to.contain('propose the revised change')
+  })
+
+  it('lets the model answer feedback without demanding a new proposal', async function () {
+    let step = 0
+    mockClient.streamChat.callsFake(async function* () {
+      if (++step === 1) {
+        yield { type: 'tool_call', id: 'edit', name: 'edit_file', args: { path: 'main.tex', oldText: 'a', newText: 'b' } }
+      } else {
+        yield { type: 'text', text: 'Understood, I will leave the text as it is.' }
+      }
+    })
+    const run = startRunForTest(manager, {
+      runId: 'revision-failure', chatId: 'chat_test', projectId: 'p1', userId: 'u1',
+      transcript: [{ role: 'user', content: 'edit' }],
+      providerSettings: { type: 'openai', apiKey: 'k', model: 'gpt-4o' },
+    })
+    await vi.waitFor(() => expect(manager.activeRuns.get('revision-failure')?.approvalResolver.pendingId).to.equal('edit'))
+    await manager.approveEdit('revision-failure', { id: 'edit', accepted: false, revise: true, note: 'no more suggestions' })
+    await run
+    expect(step).to.equal(2)
+    expect(mockStore.appendEvent.calledWith('revision-failure', sinon.match({ type: 'error' }))).to.be.false
+    expect(JSON.stringify(mockStore.appendEvent.args)).to.contain('Understood, I will leave the text as it is.')
+    expect(mockTools.execute.calledWith('edit_file')).to.be.false
+  })
+
+  it('does not reuse an approval ID when the provider repeats a tool call ID', async function () {
+    let calls = 0
+    const requests = []
+    mockClient.streamChat.callsFake(async function* (options) {
+      requests.push(structuredClone(options.messages))
+      calls++
+      if (calls <= 2) {
+        yield { type: 'tool_call', id: 'repeated-id', name: 'edit_file', args: { path: 'main.tex', oldText: calls === 1 ? 'a' : 'b', newText: calls === 1 ? 'b' : 'c' } }
+      } else {
+        yield { type: 'text', text: 'done' }
+      }
+    })
+    const run = startRunForTest(manager, {
+      runId: 'run-repeated-id', chatId: 'chat_test', projectId: 'p1', userId: 'u1',
+      transcript: [{ role: 'user', content: 'edit' }],
+      providerSettings: { type: 'openai', apiKey: 'k', model: 'gpt-4o' },
+    })
+    await vi.waitFor(() => expect(manager.activeRuns.get('run-repeated-id')?.approvalResolver.pendingId).to.equal('repeated-id'))
+    expect(await manager.approveEdit('run-repeated-id', { id: 'repeated-id', accepted: true })).to.be.true
+    await vi.waitFor(() => expect(mockStore.setPendingApproval.callCount).to.equal(2))
+    const secondId = manager.activeRuns.get('run-repeated-id').approvalResolver.pendingId
+    expect(secondId).to.be.a('string').and.not.equal('repeated-id')
+    expect(await manager.approveEdit('run-repeated-id', { id: 'repeated-id', accepted: true })).to.be.false
+    manager.onCommand({ runId: 'run-repeated-id', action: 'approve', decision: { id: 'repeated-id', accepted: true } })
+    expect(await manager.approveEdit('run-repeated-id', { id: secondId, accepted: 'false' })).to.be.false
+    expect(await manager.approveEdit('run-repeated-id', { id: secondId, accepted: true, always: 'false' })).to.be.false
+    manager.onCommand({ runId: 'run-repeated-id', action: 'approve', decision: { id: secondId, accepted: 'false' } })
+    manager.onCommand({ runId: 'run-repeated-id', action: 'approve', decision: { id: secondId, accepted: true, always: 'false' } })
+    expect(manager.activeRuns.get('run-repeated-id').approvalResolver.pendingId).to.equal(secondId)
+    expect(await manager.approveEdit('run-repeated-id', { id: secondId, accepted: true })).to.be.true
+    await run
+
+    const messages = requests[2]
+    const assistantCalls = messages.filter(m => m.role === 'assistant' && m.toolCalls?.length).flatMap(m => m.toolCalls)
+    const results = messages.filter(m => m.role === 'tool')
+    expect(assistantCalls.map(c => c.id)).to.deep.equal(['repeated-id', secondId])
+    expect(results.map(m => m.toolCallId)).to.deep.equal(['repeated-id', secondId])
+  })
+
+  it('clears a pending approval when its heartbeat write fails', async function () {
+    let calls = 0
+    mockClient.streamChat.callsFake(async function* () {
+      if (++calls === 1) {
+        yield {
+          type: 'tool_call', id: 'edit-heartbeat', name: 'edit_file',
+          args: { path: 'main.tex', oldText: 'a', newText: 'b' },
+        }
+      } else {
+        yield { type: 'text', text: 'done' }
+      }
+    })
+    mockStore.touchHeartbeat.onFirstCall().rejects(new Error('heartbeat failed'))
+
+    await startRunForTest(manager, {
+      runId: 'run-approval-heartbeat', projectId: 'p1', userId: 'u1',
+      transcript: [{ role: 'user', content: 'edit' }],
+      providerSettings: { type: 'openai', apiKey: 'k', model: 'gpt-4o' },
+    })
+
+    expect(mockStore.setPendingApproval.calledOnce).to.be.true
+    expect(mockStore.clearPendingApproval.calledOnceWith('run-approval-heartbeat', 'running')).to.be.true
+    expect(mockTools.execute.calledWith('edit_file')).to.be.false
+  })
+
   describe('compile_project with an editor watching', function () {
     function scriptCompile() {
       let callCount = 0
@@ -598,6 +998,30 @@ describe('AiAssistRunManager', function () {
         }),
       }))
     }
+
+    it('accepts a compile result as soon as the request is published', async function () {
+      mockStore.getWatcherCount = sinon.stub().resolves(1)
+      scriptCompile()
+      mockStore.appendEvent.callsFake(async (runId, event) => {
+        if (event.type === 'awaitingCompile') {
+          await manager.submitCompileResult(runId, {
+            id: event.id, outcome: { status: 'success' },
+          })
+        }
+        return 1
+      })
+
+      await startRunForTest(manager, {
+        runId: 'run-compile-immediate', projectId: 'p1', userId: 'u1',
+        transcript: [{ role: 'user', content: 'compile' }],
+        providerSettings: { type: 'openai', apiKey: 'k', model: 'gpt-4o' },
+      })
+
+      expect(mockStore.appendEvent.calledWith('run-compile-immediate', sinon.match({
+        type: 'toolCallFinished', id: 'comp-1',
+        result: sinon.match({ outcome: sinon.match({ status: 'success' }) }),
+      }))).to.be.true
+    })
 
     it('asks the editor to compile and resumes with its outcome', async function () {
       mockStore.getWatcherCount = sinon.stub().resolves(1)
@@ -1051,7 +1475,8 @@ describe('AiAssistRunManager', function () {
       m => m.role === 'tool' && m.toolCallId === 'edit-note'
     )
     expect(toolMsg).to.exist
-    const parsed = JSON.parse(toolMsg.content)
+    expect(toolMsg.content).to.include('<tool_output source="project" trust="untrusted">')
+    const parsed = JSON.parse(toolMsg.content.match(/<tool_output[^>]*>\n([\s\S]*?)\n<\/tool_output>/)[1])
     expect(parsed.status).to.equal('rejected')
     expect(parsed.note).to.equal('Prefer keeping original wording')
     expect(parsed.message).to.include('Prefer keeping original wording')
@@ -1163,8 +1588,8 @@ describe('AiAssistRunManager', function () {
     })
 
     expect(capturedOpts).to.exist
-    expect(capturedOpts.maxTokens).to.equal(32000)
-    expect(capturedOpts.contextWindow).to.equal(200000)
+    expect(capturedOpts.maxTokens).to.equal(4096)
+    expect(capturedOpts.contextWindow).to.equal(32768)
     expect(capturedOpts.cacheHints).to.deep.equal({
       cacheSystem: true,
       cacheTools: true,
@@ -1414,13 +1839,13 @@ describe('AiAssistRunManager', function () {
       expect(toolMsg3.content).to.equal('x'.repeat(4000))
     })
 
-    it('flags exhausted: true when raw budget <= 0', function () {
+    it('caps the output reserve at half the context window', function () {
       const result = applyContextBudget({
         system: 'Sys',
         messages: [{ role: 'user', content: 'hi' }],
         limits: { contextWindow: 1000, maxOutputTokens: 1000 },
       })
-      expect(result.exhausted).to.be.true
+      expect(result.exhausted).to.be.false
     })
 
     it('drops oldest turns when eliding tool results is still not enough to fit budget', function () {
@@ -1891,6 +2316,7 @@ describe('AiAssistRunManager', function () {
 
       const runPromise = startRunForTest(manager, {
         runId: 'run-text-rescue',
+        chatId: 'chat_test',
         projectId: 'p1',
         userId: 'u1',
         transcript: [{ role: 'user', content: 'fix it' }],
@@ -1932,6 +2358,7 @@ describe('AiAssistRunManager', function () {
       let approvalEmitted = false
       let toolExecuted = false
       const fakeTools = {
+        _resolveDoc: async () => ({ _id: 'doc_123', lines: ['a'] }),
         getToolSpecs: () => [{ name: 'edit_file' }],
         checkEdit: async () => ({
           status: 'ok',
@@ -1977,8 +2404,10 @@ describe('AiAssistRunManager', function () {
         clientFactory: () => fakeClient,
       })
 
+      manager.checkpointStore = { saveCheckpoint: sinon.stub().resolves({}) }
       await startRunForTest(manager, {
         runId: 'test_accept_edits',
+        chatId: 'chat_test',
         projectId: 'p1',
         userId: 'u1',
         transcript: [{ role: 'user', text: 'fix typo' }],
@@ -3009,7 +3438,7 @@ describe('AiAssistRunManager', function () {
       const assistant = requests[1].find(m => m.role === 'assistant')
       expect(assistant.toolCalls[0].args).to.deep.equal({ path: 'main.tex' })
       const tool = requests[1].find(m => m.role === 'tool')
-      expect(tool.content).to.include('cut off at the 32000-token output limit')
+      expect(tool.content).to.include('cut off at the 4096-token output limit')
     })
 
     it('never runs a file change whose arguments only parsed after repair', async function () {
@@ -3119,7 +3548,7 @@ describe('AiAssistRunManager', function () {
       await start('run-no-web')
       const withoutWeb = mockClient.streamChat.firstCall.args[0]
       expect(withoutWeb.tools.map(t => t.name)).not.to.include('web_search')
-      expect(withoutWeb.system).not.to.include('# Web research')
+      expect(withoutWeb.system).not.to.include('# Research')
       expect(webToolsFactory.called).to.be.false
 
       await start('run-web', {
@@ -3134,10 +3563,101 @@ describe('AiAssistRunManager', function () {
       ).to.be.true
       expect(webToolsFactory.firstCall.args[1]).to.deep.equal({
         userId: 'u1',
-        contextWindow: 200000,
+        contextWindow: 32768,
+        upstreamProvider: { type: 'openai', apiKey: 'k', model: 'gpt-4o' },
       })
       expect(withWeb.tools.map(t => t.name)).to.include('web_search')
-      expect(withWeb.system).to.include('# Web research')
+      expect(withWeb.system).to.include('# Research')
+    })
+
+    it('passes fallbackUpstreamProvider in upstreamProviders when running on a fast model', async function () {
+      const webTools = {
+        getToolSpecs: () => [{ name: 'web_search', description: 'd', parameters: { type: 'object', properties: {} } }],
+        execute: sinon.stub(),
+      }
+      const webToolsFactory = sinon.stub().returns(webTools)
+      manager = new AiAssistRunManager({
+        assertProjectAccess: async () => {},
+        store: mockStore,
+        tools: mockTools,
+        clientFactory: () => mockClient,
+        webToolsFactory,
+      })
+      mockClient.streamChat.callsFake(async function* () {
+        yield { type: 'text', text: 'ok' }
+      })
+      const fastProvider = { type: 'openai', baseUrl: 'https://vllm.example.com/v1', apiKey: 'fk', model: 'qwen-fast' }
+      const primaryProvider = { type: 'openai', baseUrl: 'https://api.example.com/v1', apiKey: 'pk', model: 'gpt-6-luna' }
+      await start('run-fast-fallback', {
+        providerSettings: fastProvider,
+        fallbackUpstreamProvider: primaryProvider,
+        webSearchSettings: { type: 'searxng', baseUrl: 'http://searxng:8080' },
+      })
+      expect(webToolsFactory.firstCall.args[1]).to.deep.equal({
+        userId: 'u1',
+        contextWindow: 32768,
+        upstreamProvider: fastProvider,
+        upstreamProviders: [fastProvider, primaryProvider],
+      })
+    })
+
+    it('enforces the current message search choice across queued turns', async function () {
+      const webTools = {
+        getToolSpecs: () => ['web_search', 'web_fetch'].map(name => ({
+          name, description: 'd', parameters: { type: 'object', properties: {} },
+        })),
+        execute: sinon.stub().resolves({ results: [{ title: 'Range reference', url: 'https://example.org/manual' }] }),
+      }
+      manager = new AiAssistRunManager({
+        assertProjectAccess: async () => {}, store: mockStore, tools: mockTools,
+        clientFactory: () => mockClient, webToolsFactory: () => webTools,
+      })
+      const requests = []
+      mockClient.streamChat.callsFake(async function* (opts) {
+        requests.push({ ...opts, messages: structuredClone(opts.messages) })
+        if (requests.length === 1) {
+          yield { type: 'tool_call', id: 'disabled', name: 'web_search', args: { query: 'first' } }
+        } else if (requests.length === 2) {
+          await manager.queueMessage('run-search-choice', {
+            id: 'next', text: 'search now', webSearchEnabled: true,
+          })
+          yield { type: 'tool_call', id: 'read', name: 'read_file', args: { path: 'main.tex' } }
+        } else if (requests.length === 3) {
+          await manager.queueMessage('run-search-choice', {
+            id: 'off-again', text: 'Use the source we found.', webSearchEnabled: false,
+          })
+          yield { type: 'tool_call', id: 'enabled', name: 'web_search', args: { query: 'second' } }
+        } else {
+          yield { type: 'text', text: 'Done.' }
+        }
+      })
+      await start('run-search-choice', {
+        transcript: [
+          { role: 'user', content: 'Our document uses siunitx.' },
+          { role: 'assistant', content: 'We chose an en dash.' },
+          { role: 'user', content: 'Continue.' },
+        ],
+        webSearchEnabled: false,
+        webSearchSettings: { type: 'ollama', apiKey: 'k' },
+      })
+      for (const request of [requests[0], requests[2], requests[3]]) {
+        expect(request.messages[0]).to.deep.equal({ role: 'user', content: 'Our document uses siunitx.' })
+        expect(request.messages[1]).to.deep.equal({ role: 'assistant', content: 'We chose an en dash.' })
+        expect(request.system).to.equal(requests[0].system)
+      }
+      const priorSearch = requests[3].messages.find(m => m.role === 'tool' && m.toolCallId === 'enabled')
+      expect(priorSearch.content).to.include('Range reference')
+      // The tool list is fixed for the run: a message that turns search off is refused at dispatch
+      expect(requests[3].tools.map(tool => tool.name)).to.include('web_search')
+      expect(requests[0].tools.map(tool => tool.name)).to.include('web_search')
+      expect(requests[0].tools.map(tool => tool.name)).to.include('web_fetch')
+      expect(requests[2].tools.map(tool => tool.name)).to.include('web_search')
+      // Refused for the message, as a plain result: not an error, so not a failing call
+      const refused = requests[1].messages.find(m => m.role === 'tool' && m.toolCallId === 'disabled')
+      expect(refused.content).to.include('Web search is not available for this message: web search is turned off for it.')
+      expect(refused.isError).to.equal(false)
+      expect(webTools.execute.calledWith('web_search', { query: 'first' })).to.be.false
+      expect(webTools.execute.calledWith('web_search', { query: 'second' })).to.be.true
     })
 
     it('runs web calls through the web tools, in parallel with project reads', async function () {
@@ -3189,6 +3709,7 @@ describe('AiAssistRunManager', function () {
       expect(
         webTools.execute.calledOnceWith('web_search', { query: 'siunitx' })
       ).to.be.true
+      expect(webTools.execute.firstCall.args[2].source).to.equal('chat')
       expect(webTools.execute.firstCall.args[2].signal).to.be.an.instanceOf(
         AbortSignal
       )
@@ -3224,6 +3745,7 @@ describe('AiAssistRunManager', function () {
         })),
       }
       manager = new AiAssistRunManager({
+        assertProjectAccess: async () => {},
         store: mockStore,
         tools: mockTools,
         clientFactory: () => mockClient,
@@ -3257,6 +3779,7 @@ describe('AiAssistRunManager', function () {
       })
 
       await start('run-web-dedup', {
+        transcript: [{ role: 'user', text: 'Read https://example.com/doc and https://www.example.com/doc/' }],
         webSearchSettings: { type: 'ollama', apiKey: 'k' },
       })
 
@@ -4115,6 +4638,39 @@ describe('AiAssistRunManager', function () {
       manager.checkpointStore = mockCheckpointStore
     })
 
+    for (const mode of ['acceptEdits', 'manual']) {
+      for (const toolName of ['edit_file', 'create_file']) {
+        it(`blocks ${toolName} in ${mode} when checkpoint storage fails`, async function () {
+          mockCheckpointStore.saveCheckpoint.rejects(new Error('disk failure'))
+          mockTools._resolveDoc = sinon.stub().resolves(
+            toolName === 'create_file' ? null : { _id: 'doc_123', lines: ['a'] }
+          )
+          let turn = 0
+          mockClient.streamChat.callsFake(async function* () {
+            if (turn++ === 0) yield {
+              type: 'tool_call', id: 'failed-edit', name: toolName,
+              args: { path: 'main.tex', oldText: 'a', newText: 'b', content: 'b' },
+            }
+            else yield { type: 'text', text: 'Unable to edit.' }
+          })
+          const run = startRunForTest(manager, {
+            runId: 'checkpoint-failure', projectId: 'p1', userId: 'u1',
+            chatId: 'chat_123', mode, transcript: [{ role: 'user', text: 'edit' }],
+            providerSettings: provider,
+          })
+          if (mode === 'manual') {
+            while (!mockStore.setPendingApproval.called) await new Promise(r => setTimeout(r, 5))
+            await approveFor(manager, 'checkpoint-failure', { accepted: true })
+          }
+          await run
+          expect(mockCheckpointStore.saveCheckpoint.calledOnce).to.be.true
+          expect(mockTools.execute.calledWith(toolName)).to.be.false
+          const events = mockStore.appendEvent.args.map(([, event]) => event)
+          expect(JSON.stringify(events)).to.include('Cannot save a restorable checkpoint')
+        })
+      }
+    }
+
     it('records checkpoint before edit_file in acceptEdits mode', async function () {
       let callCount = 0
       mockClient.streamChat.callsFake(async function* () {
@@ -4341,6 +4897,7 @@ describe('AiAssistRunManager', function () {
         }
       })
 
+      delete mockTools._resolveDoc
       mockTools.entityHandler = {
         getAllDocs: sinon.stub().resolves({
           '/main.tex': { _id: 'doc_obj_1', lines: ['hello', 'from map'] },
@@ -4349,12 +4906,14 @@ describe('AiAssistRunManager', function () {
       mockTools.checkEdit = sinon.stub().resolves({
         status: 'ok',
         path: 'main.tex',
+        matchKind: 'exact',
+        crossFile: false,
         oldText: 'hello',
         newText: 'world',
       })
       mockTools.execute.resolves({ status: 'applied', path: 'main.tex' })
 
-      await manager.startRun({
+      await startRunForTest(manager, {
         runId: 'run-chk-obj',
         projectId: 'p1',
         userId: 'u1',
@@ -4493,6 +5052,15 @@ describe('AiAssistRunManager', function () {
         expect(messages[0]).to.not.have.property('images')
       })
 
+      it('preserves each queued message search choice, including false', function () {
+        for (const webSearchEnabled of [false, true]) {
+          const queued = toQueuedMessage({ text: 'hello', webSearchEnabled })
+          expect(queued.webSearchEnabled).to.equal(webSearchEnabled)
+          expect(queuedEntry(queued).webSearchEnabled).to.equal(webSearchEnabled)
+        }
+        expect(toQueuedMessage({ text: 'legacy' })).not.to.have.property('webSearchEnabled')
+      })
+
       it('preserves images on a queued message in toQueuedMessage', function () {
         const queued = toQueuedMessage({
           id: 'q1',
@@ -4547,6 +5115,30 @@ describe('AiAssistRunManager', function () {
     })
 
     describe('scope enforcement', function () {
+      it('never prefetches a read denied by command scope', async function () {
+        scopeOverride.denyTool = 'search_text'
+        try {
+          let turn = 0
+          mockClient.streamChat.callsFake(async function* () {
+            if (++turn === 1) {
+              yield { type: 'tool_call', id: 'r1', name: 'read_file', args: { path: 'main.tex' } }
+              yield { type: 'tool_call', id: 'r2', name: 'search_text', args: { query: 'secret' } }
+            } else {
+              yield { type: 'text', text: 'Done.' }
+            }
+          })
+          await startRunForTest(manager, {
+            runId: 'run-scope-prefetch', projectId: 'p1', userId: 'u1',
+            transcript: [commandTurn('review')], providerSettings: provider,
+          })
+          expect(mockTools.execute.calledWith('read_file')).to.be.true
+          expect(mockTools.execute.calledWith('search_text')).to.be.false
+          expect(finishedCall('r2').result.status).to.equal('denied')
+        } finally {
+          scopeOverride.denyTool = null
+        }
+      })
+
       it('refuses an edit in a read command with the scope error, and sends the same tools and prompt', async function () {
         const sent = []
         let turn = 0
@@ -4660,6 +5252,7 @@ describe('AiAssistRunManager', function () {
 
         await startRunForTest(manager, {
           runId: 'run-plain-after',
+        chatId: 'chat_test',
           projectId: 'p1',
           userId: 'u1',
           transcript: [commandTurn('review')],
@@ -4835,6 +5428,76 @@ describe('AiAssistRunManager connector tools', function () {
       ...extra,
     })
 
+  it('keeps its tools through a long run', async function () {
+    const stepCount = 50
+    const tools = { getToolSpecs: () => [spec('read_file')], execute: sinon.stub().resolves({ content: 'source' }) }
+    let step = 0
+    const client = { streamChat: sinon.stub().callsFake(async function* () {
+      step++
+      if (step === stepCount) yield { type: 'text', text: 'Verified the source.' }
+      else yield { type: 'tool_call', name: 'read_file', args: { path: `source-${step}.tex` }, id: `read-${step}` }
+    }) }
+    const manager = new AiAssistRunManager({ assertProjectAccess: async () => {}, store: storeStub(), tools,
+      clientFactory: () => client, connectorSessionFactory: async () => connectorSession() })
+    await runWith(manager, 'many-steps')
+    expect(step).to.equal(stepCount)
+    expect(tools.execute.callCount).to.equal(stepCount - 1)
+    const last = client.streamChat.lastCall.args[0]
+    expect(last.tools.map(t => t.name)).to.include('read_file')
+    expect(last.system).not.to.include('model step')
+  })
+
+  it('offers and runs every tool', async function () {
+    const tools = {
+      getToolSpecs: () => ['read_file', 'edit_file', 'compile_project', 'view_compiled_pdf_page', 'highlight_in_pdf'].map(spec),
+      execute: sinon.stub().resolves({ content: 'ok' }),
+    }
+    const client = scriptedClient([
+      { id: 'pdf', name: 'view_compiled_pdf_page', args: {} },
+    ])
+    const webToolsFactory = sinon.stub().returns(null)
+    const manager = new AiAssistRunManager({
+      assertProjectAccess: async () => {}, store: storeStub(), tools,
+      clientFactory: () => client, connectorSessionFactory: async () => connectorSession(),
+      webToolsFactory,
+    })
+    await runWith(manager, 'run-every-tool')
+    const offered = client.streamChat.firstCall.args[0].tools.map(item => item.name)
+    expect(offered).to.include.members(['read_file', 'edit_file', 'compile_project', 'view_compiled_pdf_page', 'highlight_in_pdf'])
+    expect(tools.execute.calledWith('view_compiled_pdf_page')).to.be.true
+  })
+
+  it('requires a fresh connector approval after revision without granting always', async function () {
+    const session = connectorSession({
+      specs: () => [spec('mcp__docs__write')],
+      describe: name => name === 'mcp__docs__write' ? { id: 'c1', name: 'Docs', title: 'Write', permission: 'ask', readOnly: false } : null,
+      allowAlways: sinon.stub().resolves(),
+    })
+    let step = 0
+    const requests = []
+    const client = { streamChat: sinon.stub().callsFake(async function* (request) {
+      requests.push(structuredClone(request.messages))
+      if (++step <= 2) yield { type: 'tool_call', id: 'connector', name: 'mcp__docs__write', args: { text: String(step) } }
+      else yield { type: 'text', text: 'done' }
+    }) }
+    const store = storeStub()
+    const manager = new AiAssistRunManager({ assertProjectAccess: async () => {}, store, tools: builtIns, clientFactory: () => client, connectorSessionFactory: async () => session })
+    const run = runWith(manager, 'connector-revision')
+    await vi.waitFor(() => expect(manager.activeRuns.get('connector-revision')?.approvalResolver.pendingId).to.equal('connector'))
+    expect(await manager.approveEdit('connector-revision', { id: 'connector', accepted: false, revise: true, note: ' adjust text ', always: true })).to.be.true
+    await vi.waitFor(() => expect(store.setPendingApproval.callCount).to.equal(2))
+    expect(session.execute.called).to.be.false
+    expect(session.allowAlways.called).to.be.false
+    expect(store.appendEvent.calledWith('connector-revision', sinon.match({ type: 'toolCallFinished', result: sinon.match({ revise: true, note: 'adjust text' }) }))).to.be.true
+    const id = manager.activeRuns.get('connector-revision').approvalResolver.pendingId
+    expect(id).not.to.equal('connector')
+    expect(await manager.approveEdit('connector-revision', { id, accepted: true })).to.be.true
+    await run
+    expect(session.execute.calledOnce).to.be.true
+    expect(requests[1].at(-1).role).to.equal('tool')
+    expect(requests[1].at(-1).content).to.contain('adjust text')
+  })
+
   it('offers a deferred connector tool from the step after search_connector_tools loaded it', async function () {
     let loaded = false
     const session = connectorSession({
@@ -4987,18 +5650,111 @@ describe('AiAssistRunManager connector tools', function () {
     expect(
       systemPrompt + skills + projectInstructions + connectorInstructions
     ).to.equal(systemText.length)
-    expect(events).to.deep.include({
-      type: 'usage',
-      usage: {
-        inputTokens: 5,
-        outputTokens: 2,
-        cacheReadTokens: 0,
-        cacheCreationTokens: 0,
-        step: 1,
-      },
-      step: 1,
+    const usage = events.find(event => event.type === 'usage')
+    expect(usage.step).to.equal(1)
+    expect(usage.usage).to.deep.include({
+      inputTokens: 5, outputTokens: 2, cacheReadTokens: 0, cacheCreationTokens: 0, step: 1,
     })
   })
+
+  it("anchors the first step on the provider's count of the whole request", async function () {
+    const countTokens = sinon.stub().callsFake(async ({ messages }) => (messages?.length ? 4321 : 10))
+    const client = {
+      model: 'claude-whole-count',
+      baseURL: 'https://api.anthropic.com',
+      exactCountsSupported: true,
+      countTokens,
+      streamChat: sinon.stub().callsFake(async function* () {
+        yield { type: 'text', text: 'Done' }
+      }),
+    }
+    const store = storeStub()
+    const manager = new AiAssistRunManager({ assertProjectAccess: async () => {}, store, tools: builtIns, clientFactory: () => client })
+
+    await runWith(manager, 'run-whole-count')
+
+    const usage = store.appendEvent.args.map(args => args[1]).find(event => event.type === 'contextUsage')
+    expect(usage).to.deep.include({ step: 1, tokens: 4321, anchoredTokens: 4321, estimatedTokens: 0, exact: true })
+    const whole = countTokens.args.map(([args]) => args).filter(args => args.messages?.length)
+    expect(whole).to.have.lengthOf(1)
+    expect(whole[0].messages.at(-1)).to.deep.include({ role: 'user' })
+  })
+
+  it('keeps the local count when the provider count fails', async function () {
+    const countTokens = sinon.stub().rejects(Object.assign(new Error('busy'), { status: 503 }))
+    const client = {
+      model: 'claude-count-fails',
+      baseURL: 'https://api.anthropic.com',
+      exactCountsSupported: true,
+      countTokens,
+      streamChat: sinon.stub().callsFake(async function* () {
+        yield { type: 'text', text: 'Done' }
+      }),
+    }
+    const store = storeStub()
+    const manager = new AiAssistRunManager({ assertProjectAccess: async () => {}, store, tools: builtIns, clientFactory: () => client })
+
+    await runWith(manager, 'run-count-fails')
+
+    const events = store.appendEvent.args.map(args => args[1])
+    const usage = events.find(event => event.type === 'contextUsage')
+    expect(usage.exact).to.equal(false)
+    expect(usage.tokens).to.be.above(0)
+    expect(events.some(event => event.type === 'error')).to.equal(false)
+    // One failed request: the rest of the run counts locally
+    expect(countTokens.callCount).to.equal(1)
+  })
+
+  it('only publishes remote decisions matching a pending approval', async function () {
+    const store = storeStub()
+    store.getRun.resolves({ status: 'awaitingApproval', pendingApproval: JSON.stringify({ id: 'current' }) })
+    const control = { publish: sinon.stub().resolves() }
+    const manager = new AiAssistRunManager({ assertProjectAccess: async () => {}, store, tools: builtIns, control })
+    // The control channel can also be attached after construction.
+    manager.control = control
+    expect(await manager.approveEdit('remote', { accepted: true })).to.be.false
+    expect(await manager.approveEdit('remote', { id: 'stale', accepted: true })).to.be.false
+    expect(control.publish.called).to.be.false
+    expect(await manager.approveEdit('remote', { id: 'current', accepted: true })).to.be.true
+    expect(control.publish.calledOnce).to.be.true
+  })
+
+  it('refuses an unavailable web fetch without prompting or dispatching', async function () {
+    const client = scriptedClient([{ id: 'f', name: 'web_fetch', args: { url: 'https://example.org/' } }])
+    const store = storeStub()
+    const tools = { ...builtIns, execute: sinon.stub().resolves({}) }
+    const manager = new AiAssistRunManager({ assertProjectAccess: async () => {}, store, tools, clientFactory: () => client })
+    await runWith(manager, 'run-no-fetch')
+    expect(store.appendEvent.args.map(args => args[1].type)).not.to.include('awaitingApproval')
+    expect(tools.execute.calledWith('web_fetch')).to.be.false
+    expect(client.streamChat.args[1][0].messages.find(m => m.toolCallId === 'f').content).to.include('not available')
+  })
+
+  for (const stop of [false, true]) {
+    it(stop ? 'stops an approval without reporting a rejection' : 'accepts an approval as soon as its event is published', async function () {
+      const session = connectorSession({
+        specs: () => [spec('mcp__docs__write')],
+        describe: () => ({ id: 'c1', name: 'Docs', title: 'Write', readOnly: false, destructive: false }),
+      })
+      const client = scriptedClient([{ id: 'w', name: 'mcp__docs__write', args: {} }])
+      const store = storeStub()
+      const manager = new AiAssistRunManager({ assertProjectAccess: async () => {}, store, tools: builtIns, clientFactory: () => client, connectorSessionFactory: async () => session })
+      store.appendEvent.callsFake(async (runId, event) => {
+        if (event.type === 'awaitingApproval') {
+          if (stop) await manager.stopLocalRun(runId)
+          else await manager.approveEdit(runId, { id: event.id, accepted: true })
+        }
+        return 1
+      })
+      await runWith(manager, `run-approval-${stop}`)
+      expect(session.execute.called).to.equal(!stop)
+      const events = store.appendEvent.args.map(args => args[1])
+      if (stop) {
+        expect(JSON.stringify(events)).not.to.include("user doesn't want to proceed")
+        expect(events.some(e => e.type === 'turnFinished' && e.reason === 'aborted')).to.be.true
+      }
+    })
+  }
 
   it('refuses a deferred connector tool that is not loaded yet, before asking the user', async function () {
     const session = connectorSession({
@@ -5380,6 +6136,26 @@ describe('AiAssistRunManager context meter and automatic compaction', function (
     { id: 'u1', role: 'user', text: `second question. ${LONG}` },
   ]
 
+  it('scopes all counts to the selected slot and caps the actual output to remaining space', async function () {
+    const store = storeStub()
+    const client = usageClient([{ text: 'Done', usage: { inputTokens: 80000, outputTokens: 1 } }])
+    const manager = build({ store, client })
+    await startRunForTest(manager, {
+      ...IDS, runId: 'fast-budget', modelRole: 'fast',
+      providerSettings: { ...PROVIDER, model: 'fast-chat', contextWindow: 128000, maxOutputTokens: 65536 },
+      transcript: [{ id: 'u0', role: 'user', text: 'word '.repeat(60000) }],
+    })
+    const identity = { modelRole: 'fast', provider: 'openai', model: 'fast-chat', contextWindow: 128000, maxOutputTokens: 65536 }
+    const events = eventsOf(store)
+    expect(events.find(e => e.type === 'contextUsage')).to.deep.include(identity)
+    expect(events.find(e => e.type === 'contextBreakdown').breakdown).to.deep.include(identity)
+    expect(events.find(e => e.type === 'usage').usage).to.deep.include(identity)
+    const request = client.streamChat.firstCall.args[0]
+    expect(request.contextWindow).to.equal(128000)
+    expect(request.maxTokens).to.be.within(1, 65535)
+    expect(estimateRequestTokens({ ...request, provider: 'openai', model: 'fast-chat' }) + request.maxTokens).to.be.at.most(128000)
+  })
+
   it('emits contextUsage before each provider request, with its thresholds and state', async function () {
     const store = storeStub()
     const client = usageClient([{ text: 'Hello' }])
@@ -5403,7 +6179,8 @@ describe('AiAssistRunManager context meter and automatic compaction', function (
       contextWindow: 100000,
       state: 'ok',
     })
-    expect(usage[0].tokens).to.equal(usage[0].estimatedTokens)
+    // A local estimate is counted 10% high (LOCAL_COUNT_MARGIN)
+    expect(usage[0].tokens).to.equal(usage[0].estimatedTokens + Math.ceil(usage[0].estimatedTokens * 0.1))
     expect(usage[0].thresholds).to.deep.equal({
       effective: 96000,
       autoCompactAt: 83000,
@@ -5445,7 +6222,7 @@ describe('AiAssistRunManager context meter and automatic compaction', function (
     })
     expect(usage[1].estimatedTokens).to.be.above(0)
     expect(usage[1].estimatedTokens).to.be.below(100)
-    expect(usage[1].tokens).to.equal(6100 + usage[1].estimatedTokens)
+    expect(usage[1].tokens).to.equal(6100 + usage[1].estimatedTokens + Math.ceil(usage[1].estimatedTokens * 0.1))
   })
 
   it('compacts the chat mid-run once the count reaches autoCompactAt, and goes on with the compacted messages', async function () {
@@ -5629,7 +6406,12 @@ describe('AiAssistRunManager context meter and automatic compaction', function (
     expect(count.anchoredTokens).to.equal(500)
     // Only the message at index 2 is after the anchor: 40 characters, 10 tokens, and 3 of framing
     expect(count.estimatedTokens).to.equal(13)
-    expect(anchoredRequestCount({ system: '', messages, provider: 'openai', model: 'gpt-4o' }).exact).to.equal(false)
+    // The estimated part is counted 10% high, rounded up; the anchored part is not
+    expect(count.marginTokens).to.equal(2)
+    expect(count.tokens).to.equal(515)
+    const local = anchoredRequestCount({ system: '', messages, provider: 'openai', model: 'gpt-4o' })
+    expect(local.exact).to.equal(false)
+    expect(local.tokens).to.equal(local.estimatedTokens + Math.ceil(local.estimatedTokens * 0.1))
   })
 
   it('allows an automatic compaction at most once every two steps', function () {
@@ -5727,8 +6509,9 @@ describe('AiAssistRunManager run hardening', function () {
         yield { type: 'text', text: 'ok' }
       }
     })
-    const manager = build({ approvalTimeoutMs: 60_000 })
-    const run = manager.startRun(runArgs('run-bind'))
+    tools._resolveDoc = sinon.stub().resolves({ _id: 'doc_123', lines: ['a'] })
+    const manager = build({ approvalTimeoutMs: 60_000, checkpointStore: { saveCheckpoint: sinon.stub().resolves({}) } })
+    const run = manager.startRun({ ...runArgs('run-bind'), chatId: 'chat_test' })
     await run
 
     // Wait until the edit is waiting for the user
@@ -5813,6 +6596,126 @@ describe('AiAssistRunManager run hardening', function () {
     expect(store.updateStatus.calledWith('run-hung', 'stopped')).to.be.true
   })
 
+  it('cancels a write that has not committed yet when the run is stopped', async function () {
+    let begun
+    const started = new Promise(resolve => {
+      begun = resolve
+    })
+    let writes = 0
+    client.streamChat.callsFake(async function* () {
+      yield {
+        type: 'tool_call',
+        id: 'slow-create',
+        name: 'create_file',
+        args: { path: 'a.tex', content: 'x' },
+      }
+    })
+    tools.execute = sinon.stub().callsFake(async (name, args, { signal, onCommit }) => {
+      begun()
+      await new Promise(resolve => setTimeout(resolve, 30))
+      if (signal.aborted) throw Object.assign(new Error('cancelled'), { code: 'aborted' })
+      onCommit()
+      writes++
+      return { status: 'created' }
+    })
+    tools.readLiveDocument = sinon.stub().resolves(null)
+    const manager = build({ checkpointStore: { saveCheckpoint: sinon.stub().resolves({}) } })
+    await manager.startRun({ ...runArgs('run-precommit'), chatId: 'chat_test', activeUserMessageId: 'msg_test', mode: 'acceptEdits' })
+    await started
+
+    await manager.stopRun('run-precommit')
+    await manager.waitForRun('run-precommit')
+
+    expect(writes).to.equal(0)
+    const finished = eventsOf().filter(e => e.type === 'toolCallFinished')
+    expect(finished).to.have.length(1)
+    expect(finished[0].result.status).to.equal('cancelled')
+    expect(finished[0].isError).to.be.true
+    expect(eventsOf().at(-1)).to.deep.include({ type: 'turnFinished', reason: 'aborted' })
+    expect(store.updateStatus.calledWith('run-precommit', 'stopped')).to.be.true
+  })
+
+  it('records a write that committed before Stop as applied', async function () {
+    let committed
+    const wrote = new Promise(resolve => {
+      committed = resolve
+    })
+    let release
+    const held = new Promise(resolve => {
+      release = resolve
+    })
+    tools.execute = sinon.stub().callsFake(async (name, args, { onCommit }) => {
+      onCommit()
+      committed()
+      await held
+      return { status: 'created' }
+    })
+    let turn = 0
+    client.streamChat.callsFake(async function* () {
+      turn++
+      if (turn === 1) {
+        yield { type: 'tool_call', id: 'late-create', name: 'create_file', args: { path: 'a.tex', content: 'x' } }
+      } else {
+        yield { type: 'text', text: 'never reached' }
+      }
+    })
+    tools.readLiveDocument = sinon.stub().resolves(null)
+    const manager = build({ checkpointStore: { saveCheckpoint: sinon.stub().resolves({}) } })
+    await manager.startRun({ ...runArgs('run-postcommit'), chatId: 'chat_test', activeUserMessageId: 'msg_test', mode: 'acceptEdits' })
+    await wrote
+
+    await manager.stopRun('run-postcommit')
+    release()
+    await manager.waitForRun('run-postcommit')
+
+    const finished = eventsOf().filter(e => e.type === 'toolCallFinished')
+    expect(finished).to.have.length(1)
+    expect(finished[0].result).to.deep.equal({ status: 'created' })
+    expect(finished[0].isError).to.be.false
+    expect(eventsOf().at(-1)).to.deep.include({ type: 'turnFinished', reason: 'aborted' })
+  })
+
+  it('sending a queued message now does not cancel a running tool', async function () {
+    let begun
+    const started = new Promise(resolve => {
+      begun = resolve
+    })
+    let release
+    const held = new Promise(resolve => {
+      release = resolve
+    })
+    let toolSignal
+    tools.execute = sinon.stub().callsFake(async (name, args, { signal }) => {
+      toolSignal = signal
+      begun()
+      await held
+      return { content: 'read' }
+    })
+    let turn = 0
+    client.streamChat.callsFake(async function* () {
+      turn++
+      if (turn === 1) {
+        yield { type: 'tool_call', id: 'slow-read', name: 'read_file', args: { path: 'main.tex' } }
+      } else {
+        yield { type: 'text', text: 'Done.' }
+      }
+    })
+    const manager = build()
+    const run = manager.startRun(runArgs('run-sendnow'))
+    await started
+
+    await manager.queueMessage('run-sendnow', { id: 'q1', text: 'also this' })
+    expect(await manager.sendQueuedNow('run-sendnow', 'q1')).to.be.true
+    expect(toolSignal.aborted).to.be.false
+
+    release()
+    await manager.waitForRun('run-sendnow')
+    const finished = eventsOf().filter(e => e.type === 'toolCallFinished')
+    expect(finished[0].result).to.deep.equal({ content: 'read' })
+    expect(finished[0].isError).to.be.false
+    await run
+  })
+
   it('asks before an acceptEdits edit whose match is fuzzy', async function () {
     tools.checkEdit = sinon.stub().resolves({
       status: 'ok',
@@ -5877,6 +6780,7 @@ describe('AiAssistRunManager provider state and run identity', function () {
         reviewAnchor: { path: 'main.tex', startLine: 1, matchedText: 'hello' },
       }),
       getProjectInstructions: sinon.stub().resolves('Use short sentences.'),
+      _resolveDoc: sinon.stub().resolves({ _id: 'doc_123', lines: ['hello'] }),
     }
     mockCheckpointStore = {
       saveCheckpoint: sinon.stub().resolves({}),
@@ -6034,6 +6938,8 @@ describe('web_fetch URLs fetched without asking', function () {
     })
     expect(fetchOf('https://arxiv.org/abs/2401.00001', known)).to.equal('allow')
     expect(fetchOf('https://arxiv.org/pdf/2401.00001', known)).to.equal('allow')
+    expect(fetchOf('http://arxiv.org/pdf/2401.00001', known)).to.equal('ask')
+    expect(fetchOf('https://arxiv.org:8443/pdf/2401.00001', known)).to.equal('ask')
   })
 
   it('trusts only the exact URL a search returned, not its host', function () {
@@ -6050,5 +6956,73 @@ describe('web_fetch URLs fetched without asking', function () {
 
   it('asks for a URL nobody mentioned', function () {
     expect(fetchOf('https://elsewhere.example/', new Set())).to.equal('ask')
+  })
+})
+
+describe('AiAssistRunManager fallback metadata and step resumption', function () {
+  it('marks fastSupportsRequest on Advanced failure and increments step numbers past recorded calls', async function () {
+    const events = []
+    const store = {
+      createRun: sinon.stub().resolves(),
+      updateStatus: sinon.stub().resolves(),
+      setPhase: sinon.stub().resolves(),
+      appendEvent: sinon.stub().callsFake(async (_id, ev) => {
+        events.push(ev)
+      }),
+      isStopRequested: sinon.stub().resolves(false),
+    }
+    const tools = {
+      specs: () => [],
+      toolSpecs: () => [],
+      getProjectInstructions: async () => null,
+      execute: sinon.stub().resolves({ content: 'ok' }),
+    }
+    let seenMessages = null
+    const client = {
+      streamChat: sinon.stub().callsFake(async function* (req) {
+        seenMessages = req.messages
+        const err = new Error('Server error')
+        err.status = 400
+        err.code = 'providerError'
+        throw err
+      }),
+    }
+    const manager = new AiAssistRunManager({
+      assertProjectAccess: async () => {},
+      store,
+      tools,
+      clientFactory: () => client,
+    })
+
+    await manager.startRun({
+      runId: 'run-resume-step',
+      projectId: 'proj-1',
+      userId: 'abcdef0123456789abcdef01',
+      modelRole: 'advanced',
+      fastAvailable: true,
+      fastContextWindow: 100000,
+      providerSettings: { type: 'openai', apiKey: 'k', model: 'gpt-adv', contextWindow: 100000, maxOutputTokens: 4000 },
+      transcript: [
+        { id: 'u1', role: 'user', text: 'fix main.tex' },
+        {
+          id: 'a1',
+          role: 'assistant',
+          text: '',
+          toolCalls: [
+            { id: 'c1', name: 'edit_file', args: { path: 'main.tex' }, result: { status: 'applied' }, isError: false, step: 2 },
+          ],
+          blocks: [
+            { type: 'tool_call', call: { id: 'c1', name: 'edit_file', args: { path: 'main.tex' }, result: { status: 'applied' }, isError: false, step: 2 } },
+          ],
+        },
+      ],
+    })
+    await new Promise(resolve => setTimeout(resolve, 40))
+
+    expect(seenMessages.at(-1)).to.include({ role: 'tool', toolCallId: 'c1', name: 'edit_file' })
+    const usageCtx = events.find(e => e.type === 'contextUsage')
+    expect(usageCtx.step).to.equal(3)
+    const errEvent = events.find(e => e.type === 'error')
+    expect(errEvent).to.include({ modelRole: 'advanced', fastSupportsRequest: true })
   })
 })

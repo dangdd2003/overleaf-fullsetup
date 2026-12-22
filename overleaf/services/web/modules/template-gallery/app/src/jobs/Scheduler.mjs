@@ -17,13 +17,10 @@ import { logInfo, logWarn, logError } from '../observability/Log.mjs'
 //   new        featured blocks + gallery recent pages 1..3
 //   rescan     full gallery listing walk, in chunks (only when asked for)
 //   details    detail page + PDF of every missing or outdated template, with
-//              three workers per outbound route (transport/RateGate.mjs)
+//              three workers sharing one request budget (transport/RateGate.mjs)
 //   tags       tag pages
-// Every route (each proxy, or direct) sends to overleaf.com at a fixed pace.
-// A route that overleaf.com blocks pauses on its own until the block resets
-// (about 5 minutes) while the other routes keep fetching; a refused item just
-// stays due. The run only waits when every route is blocked or resting, and
-// nothing is marked failed for that.
+// An upstream block pauses the entire overleaf.com host. Connection errors
+// rest the affected route without counting as an item failure.
 // The run, its phase and its counters are stored in Mongo, so a restart or a
 // new leader resumes it where it stopped. Leadership is checked before every
 // step and inside the pool, so a lost lease stops work at once.
@@ -34,9 +31,8 @@ const DAY = 24 * HOUR
 
 export const RECENT_HEAD_PAGES = 3
 export const RECENT_FULL_CHUNK_PAGES = 10
-// Parallel detail workers per outbound route, and the overall cap
-const WORKERS_PER_ROUTE = 3
-const MAX_WORKERS = 150
+// More routes must not multiply traffic or the number of queued requests.
+const DETAIL_WORKERS = 3
 const SYNC_BATCH = 200
 const PROGRESS_WRITE_MS = 1_000
 // How often a running step looks for a stop request (read from Mongo), and
@@ -147,8 +143,8 @@ async function migrateOnce() {
 
 /**
  * Starts a sync run now. Refused with code 'invalid_action' for an unknown
- * action and 'run_active' while a run is active. Failed items are made due
- * again, so the run retries them.
+ * action and 'run_active' while a run is active. Only a manual run makes
+ * failed items due immediately; automatic runs respect the retry schedule.
  *
  * @param {'sync'} action
  * @param {string|null} [requestedBy]
@@ -166,7 +162,7 @@ export async function requestRun(action, requestedBy = null, opts = {}) {
     throw err
   }
   const { mirror } = await getDeps()
-  await mirror.retryFailedNow()
+  if (opts.trigger !== 'auto') await mirror.retryFailedNow()
   const run = await runs().start({
     trigger: opts.trigger || 'manual',
     requestedBy,
@@ -200,23 +196,34 @@ async function assertLeading(shouldStop) {
 function stopChecker(runId, shouldStop) {
   let checkAt = 0
   let stop = false
-  return async () => {
+  return async (fresh = false) => {
     if (stop) return true
     if (shouldStop && (await shouldStop())) return (stop = true)
-    if (Date.now() >= checkAt) {
+    if (fresh || Date.now() >= checkAt) {
       checkAt = Date.now() + STOP_CHECK_MS
       const run = await runs().current()
-      if (!run || run.id !== runId || run.cancelRequested) stop = true
+      if (!run || run.id !== runId || (await cancellationRequested(run))) stop = true
     }
     return stop
   }
+}
+
+async function cancellationRequested(run) {
+  return (
+    run.cancelRequested ||
+    (run.trigger === 'auto' && !(await settingsStore().get()).autoSync)
+  )
 }
 
 async function autoRunDue() {
   const settings = await settingsStore().get()
   if (!settings.autoSync) return false
   const last = await runs().read()
-  return olderThan(last?.startedAt, settings.refetchDays * DAY, Date.now())
+  return olderThan(
+    last?.finishedAt ?? last?.startedAt,
+    settings.refetchDays * DAY,
+    Date.now()
+  )
 }
 
 // How long to wait when the host refuses every lane
@@ -339,8 +346,8 @@ async function runTagsPhase(run, phase, { isStopped }) {
 
 /**
  * Fetches every template missing its detail or PDF, or synced before the
- * run's refetchBefore, with WORKERS_PER_ROUTE workers per outbound route; the
- * routes pace the requests. An item refused because its routes are blocked is
+ * run's refetchBefore, with a fixed pool sharing one request budget.
+ * An item refused because its routes are blocked is
  * skipped for this step and stays due. Ends when nothing is left, the run is
  * stopped, leadership is lost, or every route is blocked (then the run waits
  * for the first route to come back and the step is retried).
@@ -356,11 +363,6 @@ async function runDetailsPhase(run, phase, { isStopped }) {
   const counters = { done: phase.done || 0, failed: phase.failed || 0 }
   let lastItemError = phase.lastError || null
   let lastRefusal = null
-  const routeTotal = Number(limiter().routeCount?.('overleaf')) || 1
-  const workers = Math.min(
-    MAX_WORKERS,
-    Math.max(1, routeTotal * WORKERS_PER_ROUTE)
-  )
   const taken = new Set()
   const inFlight = new Set()
   let queue = []
@@ -390,13 +392,13 @@ async function runDetailsPhase(run, phase, { isStopped }) {
   const allRoutesDown = () => limiter().freeRoutes?.('overleaf') === 0
 
   async function worker() {
-    while (!noRoute && !(await isStopped())) {
+    while (!finished && !noRoute && !(await isStopped())) {
       if (allRoutesDown()) {
         noRoute = true
         return
       }
       const token = await nextToken()
-      if (!token) return
+      if (!token || finished || (await isStopped())) return
       inFlight.add(token)
       try {
         await mirror.syncItem(token, { before })
@@ -454,11 +456,13 @@ async function runDetailsPhase(run, phase, { isStopped }) {
       await new Promise(resolve => setTimeout(resolve, STOP_WATCH_MS))
     }
   }
+  const workers = Array.from({ length: DETAIL_WORKERS }, worker)
   try {
-    await Promise.race([
-      Promise.all(Array.from({ length: workers }, worker)),
-      watchStop(),
-    ])
+    await Promise.race([Promise.all(workers), watchStop()])
+  } catch (err) {
+    finished = true
+    await Promise.allSettled(workers)
+    throw err
   } finally {
     finished = true
     clearInterval(timer)
@@ -505,7 +509,7 @@ export async function runStep({ cfg, shouldStop }) {
     if (!run) return { step: 'idle', sleepMs: IDLE_SLEEP_MS }
   }
 
-  if (run.cancelRequested) {
+  if (await cancellationRequested(run)) {
     await runs().finish(run.id, 'cancelled')
     logInfo('mirror_sync_cancelled', { runId: run.id })
     return { step: 'cancelled', sleepMs: 0 }
@@ -515,6 +519,11 @@ export async function runStep({ cfg, shouldStop }) {
     p => p.state === 'pending' || p.state === 'running'
   )
   if (!phase) {
+    const failed = run.phases.find(p => p.state === 'failed')
+    if (failed) {
+      await runs().finish(run.id, 'failed', failed.error || failed.name)
+      return { step: 'failed', sleepMs: 0 }
+    }
     await runs().finish(run.id, 'done')
     logInfo('mirror_sync_done', { runId: run.id })
     return { step: 'done', sleepMs: 0 }
@@ -536,11 +545,9 @@ export async function runStep({ cfg, shouldStop }) {
   const { mirror } = await getDeps()
   let outcome
   try {
-    outcome = await PHASE_HANDLERS[phase.name](run, phase, {
-      cfg,
-      shouldStop,
-      isStopped,
-    })
+    outcome = await RateGate.withSyncStopCheck(isStopped, () =>
+      PHASE_HANDLERS[phase.name](run, phase, { cfg, shouldStop, isStopped })
+    )
   } catch (err) {
     if (err?.code === 'scheduler_stopped') throw err
     if (err?.code === 'catalogue_stopped') {
@@ -555,6 +562,10 @@ export async function runStep({ cfg, shouldStop }) {
   }
   await assertLeading(shouldStop)
 
+  if (await isStopped(true)) {
+    await assertLeading(shouldStop)
+    return { step: phase.name, sleepMs: 0 }
+  }
   const waitingUntil = outcome.waitMs
     ? new Date(Date.now() + outcome.waitMs)
     : null
@@ -633,11 +644,13 @@ export async function enqueueMaintenanceIfDue(cfg, now = Date.now()) {
   }
   const lastSync = await lastFinishedSyncAt()
   if (dedupDue(state, runner, now, lastSync)) {
-    await jobs.enqueue({
+    const result = await jobs.enqueue({
       kind: 'dedup',
       dedupeKey: 'maintenance:dedup',
       maxAttempts: 1,
     })
+    // A pass already running may have scanned before this sync finished.
+    if (result?.deduped && result.job.state === 'running') return queued
     const $set = { dedupAt: new Date(now) }
     if (lastSync) $set.dedupSyncSeenAt = lastSync
     await updateState({ $set })

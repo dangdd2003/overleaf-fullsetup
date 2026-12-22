@@ -393,8 +393,30 @@ const addFile = wrapWithLock({
   },
 })
 
+function checkUploadTarget(doc, file, expectedHash) {
+  if (expectedHash === undefined) return
+  if (doc) {
+    if (!/^doc:[a-f0-9]{40}$/.test(expectedHash)) {
+      throw new Errors.UploadConflictError()
+    }
+    // Compare the snapshot in document-updater under the live edit lock.
+    return expectedHash
+  }
+  if (expectedHash !== (file ? `file:${file.hash}` : 'new')) {
+    throw new Errors.UploadConflictError()
+  }
+}
+
 const upsertDoc = wrapWithLock(
-  async function (projectId, folderId, docName, docLines, source, userId) {
+  async function (
+    projectId,
+    folderId,
+    docName,
+    docLines,
+    source,
+    userId,
+    expectedHash
+  ) {
     if (!SafePath.isCleanFilename(docName)) {
       throw new Errors.InvalidNameError('invalid element name')
     }
@@ -427,6 +449,16 @@ const upsertDoc = wrapWithLock(
 
     const existingDoc = element.docs.find(({ name }) => name === docName)
     const existingFile = element.fileRefs.find(({ name }) => name === docName)
+    const expectedVersion = checkUploadTarget(
+      existingDoc,
+      existingFile,
+      expectedHash
+    )
+    if (source === 'ai-assist-create' && (existingDoc || existingFile)) {
+      const error = new Error('AI create target already exists')
+      error.code = 'AI_CREATE_EXISTS'
+      throw error
+    }
     if (existingFile) {
       const doc = new Doc({ name: docName })
       const filePath = `${folderPath.fileSystem}/${existingFile.name}`
@@ -499,8 +531,10 @@ const upsertDoc = wrapWithLock(
         userId,
         docLines,
         source,
-        trackChanges
+        trackChanges,
+        expectedVersion
       )
+      if (result?.versionConflict) throw new Errors.UploadConflictError()
       logger.debug(
         { projectId, docId: existingDoc._id },
         'notifying users that the document has been updated'
@@ -569,7 +603,8 @@ const upsertFile = wrapWithLock({
     fsPath,
     linkedFileData,
     userId,
-    source
+    source,
+    expectedHash
   ) {
     if (!SafePath.isCleanFilename(fileName)) {
       throw new Errors.InvalidNameError('invalid element name')
@@ -596,6 +631,7 @@ const upsertFile = wrapWithLock({
       fileRef,
       createdBlob,
       source,
+      expectedHash,
     }
   },
   async withLock({
@@ -606,6 +642,7 @@ const upsertFile = wrapWithLock({
     fileRef,
     createdBlob,
     source,
+    expectedHash,
   }) {
     let element
     try {
@@ -627,6 +664,11 @@ const upsertFile = wrapWithLock({
     const existingFile = element.fileRefs.find(({ name }) => name === fileName)
     const existingDoc = element.docs.find(({ name }) => name === fileName)
 
+    // A binary replacement cannot guard against an in-flight doc edit.
+    if (expectedHash !== undefined && existingDoc) {
+      throw new Errors.UploadConflictError()
+    }
+    checkUploadTarget(existingDoc, existingFile, expectedHash)
     if (existingDoc) {
       let path
       try {
@@ -720,19 +762,35 @@ const upsertFile = wrapWithLock({
   },
 })
 
+// A replacement must resolve to the original entity under the structure
+// lock. Never recreate a parent folder after a concurrent move or deletion.
+async function resolveUploadFolder(projectId, folderPath, name, userId, expected) {
+  if (expected === undefined || expected === 'new') {
+    return ProjectEntityUpdateHandler.promises.mkdirp.withoutLock(
+      projectId, folderPath, userId
+    )
+  }
+  const { element, folder } = await ProjectLocator.promises.findElementByPath({
+    project_id: projectId,
+    path: Path.join(folderPath, name),
+    exactCaseMatch: true,
+  })
+  if (!folder || !element || String(element._id) !== expected.id) {
+    throw new Errors.UploadConflictError()
+  }
+  return { newFolders: [], folder }
+}
+
 const upsertDocWithPath = wrapWithLock(
-  async function (projectId, elementPath, docLines, source, userId) {
+  async function (projectId, elementPath, docLines, source, userId, expected) {
     if (!SafePath.isCleanPath(elementPath)) {
       throw new Errors.InvalidNameError('invalid element name')
     }
     const docName = Path.basename(elementPath)
     const folderPath = Path.dirname(elementPath)
-    const { newFolders, folder } =
-      await ProjectEntityUpdateHandler.promises.mkdirp.withoutLock(
-        projectId,
-        folderPath,
-        userId
-      )
+    const { newFolders, folder } = await resolveUploadFolder(
+      projectId, folderPath, docName, userId, expected
+    )
     const { isNew, doc } =
       await ProjectEntityUpdateHandler.promises.upsertDoc.withoutLock(
         projectId,
@@ -740,7 +798,8 @@ const upsertDocWithPath = wrapWithLock(
         docName,
         docLines,
         source,
-        userId
+        userId,
+        ...(expected === undefined ? [] : [expected.hash ?? expected])
       )
 
     return { doc, isNew, newFolders, folder }
@@ -754,7 +813,8 @@ const upsertFileWithPath = wrapWithLock({
     fsPath,
     linkedFileData,
     userId,
-    source
+    source,
+    expected
   ) {
     if (!SafePath.isCleanPath(elementPath)) {
       throw new Errors.InvalidNameError('invalid element name')
@@ -783,6 +843,7 @@ const upsertFileWithPath = wrapWithLock({
       fileRef,
       createdBlob,
       source,
+      expected,
     }
   },
   async withLock({
@@ -795,13 +856,11 @@ const upsertFileWithPath = wrapWithLock({
     fileRef,
     createdBlob,
     source,
+    expected,
   }) {
-    const { newFolders, folder } =
-      await ProjectEntityUpdateHandler.promises.mkdirp.withoutLock(
-        projectId,
-        folderPath,
-        userId
-      )
+    const { newFolders, folder } = await resolveUploadFolder(
+      projectId, folderPath, fileName, userId, expected
+    )
     // this calls directly into the upsertFile main task (without the beforeLock part)
     const {
       fileRef: newFileRef,
@@ -817,6 +876,7 @@ const upsertFileWithPath = wrapWithLock({
       fileRef,
       createdBlob,
       source,
+      ...(expected !== undefined && { expectedHash: expected.hash ?? expected }),
     })
 
     return {
@@ -882,7 +942,7 @@ const deleteEntity = wrapWithLock(
 )
 
 const deleteEntityWithPath = wrapWithLock(
-  async (projectId, path, userId, source) => {
+  async (projectId, path, userId, source, expected) => {
     const { element, type } = await ProjectLocator.promises.findElementByPath({
       project_id: projectId,
       path,
@@ -891,13 +951,42 @@ const deleteEntityWithPath = wrapWithLock(
     if (element == null) {
       throw new Errors.NotFoundError('project not found')
     }
-    return await ProjectEntityUpdateHandler.promises.deleteEntity.withoutLock(
-      projectId,
-      element._id,
-      type,
-      userId,
-      source
-    )
+    let release
+    if (expected !== undefined) {
+      if (String(element._id) !== expected.id || !expected.hash) {
+        throw new Errors.UploadConflictError()
+      }
+      if (type === 'folder') {
+        if (
+          expected.hash !== 'folder' ||
+          element.docs.length ||
+          element.fileRefs.length ||
+          element.folders.length
+        ) {
+          throw new Errors.UploadConflictError()
+        }
+      } else if (type === 'doc') {
+        const snapshot = checkUploadTarget(element, null, expected.hash)
+        release = await DocumentUpdaterHandler.promises.reserveDocDeletion(
+          projectId,
+          element._id,
+          snapshot
+        )
+      } else {
+        checkUploadTarget(null, element, expected.hash)
+      }
+    }
+    try {
+      return await ProjectEntityUpdateHandler.promises.deleteEntity.withoutLock(
+        projectId,
+        element._id,
+        type,
+        userId,
+        source
+      )
+    } finally {
+      await release?.()
+    }
   }
 )
 

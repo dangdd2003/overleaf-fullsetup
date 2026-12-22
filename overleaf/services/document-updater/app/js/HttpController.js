@@ -237,6 +237,15 @@ async function clearProjectState(req, res) {
   res.sendStatus(200)
 }
 
+// History snapshots identify visible document contents, not the numeric OT
+// revision. Both are preconditions on the same locked setDoc operation.
+const expectedVersionSchema = z
+  .union([
+    z.number().int().nonnegative(),
+    z.string().regex(/^doc:[a-f0-9]{40}$/),
+  ])
+  .optional()
+
 const setDocSchema = z.object({
   params: docParamsSchema,
   body: z.strictObject({
@@ -245,13 +254,18 @@ const setDocSchema = z.object({
     user_id: zz.objectId().nullish(),
     undoing: z.boolean().optional(),
     trackChanges: z.boolean().optional(),
+    expectedVersion: expectedVersionSchema,
   }),
 })
 
 async function setDoc(req, res) {
   const { params, body } = parseReq(req, setDocSchema, { logOnly: true })
   const { project_id: projectId, doc_id: docId } = params
-  const { lines, source, user_id: userId, undoing, trackChanges } = body
+  const { lines, source, user_id: userId, undoing, trackChanges, expectedVersion } =
+    body
+  if (!expectedVersionSchema.safeParse(expectedVersion).success) {
+    return res.status(400).send('invalid expected version')
+  }
   if (trackChanges && !userId) {
     return res.status(400).send('track changes requires a user id')
   }
@@ -278,9 +292,11 @@ async function setDoc(req, res) {
     userId,
     undoing,
     true,
-    trackChanges
+    trackChanges,
+    expectedVersion
   )
   timer.done()
+  if (result?.versionConflict) return res.sendStatus(409)
   logger.debug({ projectId, docId }, 'set doc via http')
 
   // If the document is unchanged and hasn't been updated, `result` will be
@@ -350,6 +366,40 @@ async function flushDocIfLoaded(req, res) {
   timer.done()
   logger.debug({ projectId, docId }, 'flushed doc via http')
   res.sendStatus(204) // No Content
+}
+
+const reservationSchema = z.object({
+  params: docParamsSchema,
+  body: z.strictObject({ expectedVersion: expectedVersionSchema.unwrap() }),
+})
+
+async function reserveDocDeletion(req, res) {
+  const parsed = reservationSchema.safeParse(req)
+  if (!parsed.success) return res.sendStatus(400)
+  const { params, body } = parsed.data
+  try {
+    const token = await DocumentManager.promises.reserveDocDeletionWithLock(
+      params.project_id, params.doc_id, body.expectedVersion
+    )
+    if (!token) return res.sendStatus(409)
+    return res.json({ token })
+  } catch (err) {
+    if (err instanceof Errors.NotFoundError) return res.sendStatus(409)
+    throw err
+  }
+}
+
+const releaseSchema = z.object({
+  params: docParamsSchema,
+  body: z.strictObject({ token: z.string().uuid() }),
+})
+
+async function releaseDocDeletion(req, res) {
+  const parsed = releaseSchema.safeParse(req)
+  if (!parsed.success) return res.sendStatus(400)
+  const { params, body } = parsed.data
+  await RedisManager.promises.releaseDocDeletion(params.doc_id, body.token)
+  res.sendStatus(204)
 }
 
 const deleteDocSchema = z.object({
@@ -863,6 +913,8 @@ module.exports = {
   appendToDoc: expressify(appendToDoc),
   setDoc: expressify(setDoc),
   flushDocIfLoaded: expressify(flushDocIfLoaded),
+  reserveDocDeletion: expressify(reserveDocDeletion),
+  releaseDocDeletion: expressify(releaseDocDeletion),
   deleteDoc: expressify(deleteDoc),
   flushProject: expressify(flushProject),
   deleteProject: expressify(deleteProject),

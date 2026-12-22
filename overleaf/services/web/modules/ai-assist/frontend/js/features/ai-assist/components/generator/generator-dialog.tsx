@@ -9,11 +9,13 @@ import {
   OLModalHeader,
   OLModalTitle,
 } from '@/shared/components/ol/ol-modal'
+import Notification from '@/shared/components/notification'
 import OLButton from '@/shared/components/ol/ol-button'
 import sparkle from '@/shared/svgs/sparkle-2-stars.svg'
 import { GeneratorImage, ImageError, imageFromClipboard } from '../../generator/image'
 import { ClipboardText } from '../../generator/clipboard'
 import { ImageDropZone } from './image-drop-zone'
+import { useThemedModals } from '../language-suggestions/blocked-suggestions-modal'
 
 /** What one generator's dialog says; the shell is the same for all. */
 export type GeneratorDialogText = {
@@ -56,6 +58,7 @@ export type GeneratorDialogProps = {
 /** A generator's dialog: the prompt on the left, the image on the right. */
 export function GeneratorDialog(props: GeneratorDialogProps) {
   const { t } = useTranslation()
+  const themed = useThemedModals()
   const { text } = props
   const canGenerate =
     (props.prompt.trim() !== '' || props.image !== null || Boolean(props.canGenerateEmpty)) &&
@@ -92,6 +95,7 @@ export function GeneratorDialog(props: GeneratorDialogProps) {
 
   return (
     <OLModal
+      themed={themed}
       show
       onHide={props.onCancel}
       animation={true}
@@ -148,9 +152,7 @@ export function GeneratorDialog(props: GeneratorDialogProps) {
           </p>
         )}
         {props.error && (
-          <div className="alert alert-danger py-2 px-3 my-3" role="alert">
-            {props.error}
-          </div>
+          <Notification type="error" className="my-3" content={props.error} />
         )}
       </OLModalBody>
       <OLModalFooter>

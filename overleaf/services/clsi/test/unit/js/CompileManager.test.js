@@ -286,6 +286,86 @@ describe('CompileManager', () => {
       }
     })
 
+    it('immediately propagates worker capacity rejection without starting latex', async ctx => {
+      const error = new Error('worker full')
+      ctx.LockManager.acquire.throws(error)
+      await expect(
+        ctx.CompileManager.promises.doCompileWithLock(ctx.request, {}, {})
+      ).to.be.rejectedWith(error)
+      expect(ctx.LockManager.acquire).to.have.been.calledOnce
+      expect(ctx.LatexRunner.promises.runLatex).not.to.have.been.called
+    })
+
+    it('restores the cache on retry after a first compile is rejected at capacity', async ctx => {
+      ctx.request.compileFromClsiCache = true
+      // Recursive mkdir returns a path only on the call that creates the directory.
+      ctx.fsPromises.mkdir.onFirstCall().resolves(ctx.compileDir)
+      ctx.LockManager.acquire.onFirstCall().throws(new Error('worker full'))
+      const compile = () => ctx.CompileManager.promises.doCompileWithLock({ ...ctx.request }, {}, {})
+      const restore = ctx.CLSICacheHandler.downloadLatestCompileCache
+
+      await expect(compile()).to.be.rejectedWith('worker full')
+      expect(restore).not.to.have.been.called
+      await compile()
+      expect(restore).to.have.been.calledOnceWithExactly(ctx.projectId, ctx.userId, ctx.compileDir)
+      expect(restore).to.have.been.calledBefore(ctx.ResourceWriter.promises.syncResourcesToDisk)
+      await compile()
+      expect(restore).to.have.been.calledOnce
+    })
+
+    for (const created of [true, false]) {
+      it(`releases the lock when stopped during directory setup (new dir: ${created})`, async ctx => {
+        const setup = Promise.withResolvers()
+        ctx.fsPromises.mkdir.returns(setup.promise)
+        const result = ctx.CompileManager.promises.doCompileWithLock(ctx.request, {}, {})
+        ctx.lock.stopRequested = true
+        setup.resolve(created ? ctx.compileDir : undefined)
+        await expect(result).to.be.rejectedWith('compile cancelled')
+        if (created) {
+          expect(ctx.fsPromises.rmdir).to.have.been.calledOnceWithExactly(ctx.compileDir)
+        } else {
+          expect(ctx.fsPromises.rmdir).not.to.have.been.called
+        }
+        expect(ctx.ResourceWriter.promises.syncResourcesToDisk).not.to.have.been.called
+        expect(ctx.lock.release).to.have.been.calledOnce
+      })
+    }
+
+    it('releases the lock when creating the compile directory fails', async ctx => {
+      ctx.fsPromises.mkdir.rejects(new Error('disk full'))
+      await expect(ctx.CompileManager.promises.doCompileWithLock(ctx.request, {}, {}))
+        .to.be.rejectedWith('disk full')
+      expect(ctx.lock.release).to.have.been.calledOnce
+    })
+
+    it('does not start latex when stopped during resource sync', async ctx => {
+      const syncing = Promise.withResolvers()
+      const resources = Promise.withResolvers()
+      const released = Promise.withResolvers()
+      ctx.ResourceWriter.promises.syncResourcesToDisk.callsFake(() => {
+        syncing.resolve()
+        return resources.promise
+      })
+      ctx.LockManager.getExistingLock = sinon.stub().withArgs(ctx.compileDir).returns(ctx.lock)
+      ctx.lock.waitForRelease = () => released.promise
+      ctx.lock.release.callsFake(released.resolve)
+      ctx.LatexRunner.promises.killLatex = sinon.stub().resolves()
+
+      const { doCompileWithLock, stopCompile } = ctx.CompileManager.promises
+      const result = doCompileWithLock(ctx.request, {}, {})
+      await syncing.promise
+      const stopped = stopCompile(ctx.projectId, ctx.userId)
+      expect(ctx.lock.release).not.to.have.been.called
+      resources.resolve(ctx.resources)
+
+      const [outcome] = await Promise.allSettled([result])
+      await stopped
+      expect(ctx.LatexRunner.promises.runLatex).not.to.have.been.called
+      expect(outcome.status).to.equal('rejected')
+      expect(outcome.reason).to.have.property('terminated', true)
+      expect(ctx.lock.release).to.have.been.calledOnce
+    })
+
     describe('when the project is locked', () => {
       beforeEach(async ctx => {
         const error = new Error('locked')
@@ -295,10 +375,8 @@ describe('CompileManager', () => {
         ).to.be.rejectedWith(error)
       })
 
-      it('should ensure that the compile directory exists', ctx => {
-        expect(ctx.fsPromises.mkdir).to.have.been.calledWith(ctx.compileDir, {
-          recursive: true,
-        })
+      it('should not touch the compile directory', ctx => {
+        expect(ctx.fsPromises.mkdir).not.to.have.been.called
       })
 
       it('should not run LaTeX', ctx => {

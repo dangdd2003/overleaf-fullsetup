@@ -21,7 +21,7 @@ let pollTimer = null
 let heartbeatTimer = null
 let lastTickAt = null
 let activeJob = null
-let tickInFlight = false
+let tickInFlight = null
 let holdsCrawler = false
 
 const HANDLERS = {
@@ -80,12 +80,12 @@ async function renewLock(lockId, lockLeaseMs) {
  * long job runs) a new call returns at once without doing any work.
  */
 export async function tick(cfg = DEFAULTS) {
-  if (tickInFlight) return
-  tickInFlight = true
+  if (!running || tickInFlight) return
+  tickInFlight = runTick(cfg)
   try {
-    await runTick(cfg)
+    await tickInFlight
   } finally {
-    tickInFlight = false
+    tickInFlight = null
   }
 }
 
@@ -99,6 +99,7 @@ async function runTick(cfg) {
   // Exactly one process holds the lease. Leadership is refreshed before any
   // job runs, so a long job does not stall it.
   holdsCrawler = await tryAcquire('crawler', lockLeaseMs)
+  if (!running) return
   if (!holdsCrawler) {
     Scheduler.yieldLeadership()
     return
@@ -255,6 +256,9 @@ export async function stop() {
     clearInterval(pollTimer)
     pollTimer = null
   }
+  // Keep renewing both leases until any active maintenance work has drained.
+  // Releasing the crawler lock first would allow a second runner to overlap it.
+  if (tickInFlight) await tickInFlight
   if (heartbeatTimer) {
     clearInterval(heartbeatTimer)
     heartbeatTimer = null

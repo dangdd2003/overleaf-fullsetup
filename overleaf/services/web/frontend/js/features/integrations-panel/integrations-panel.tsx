@@ -5,6 +5,7 @@ import RailPanelHeader from '@/features/ide-react/components/rail/rail-panel-hea
 import { useRailContext } from '@/features/ide-react/context/rail-context'
 import GitLogoOrange from '@/shared/svgs/git-logo-orange'
 import getMeta from '@/utils/meta'
+import IntegrationCard from '@/features/integrations-panel/integration-card'
 
 const integrationPanelComponents = importOverleafModules(
   'integrationPanelComponents'
@@ -24,29 +25,13 @@ export default function IntegrationsPanel() {
         )
       )}
       {gitBridgeEnabled && (
-        <button
-          type="button"
-          className="integrations-panel-card-button"
-          data-testid="git-integration-card"
+        <IntegrationCard
+          title={t('git', 'Git')}
+          description={t('git_clone_this_project', 'Git clone this project.')}
+          icon={<GitLogoOrange size={24} />}
+          showPaywallBadge={false}
           onClick={() => setActiveModal('git-bridge')}
-          aria-label={t('git_clone_this_project', 'Git clone this project.')}
-        >
-          <div className="integrations-panel-card-contents">
-            <div className="integrations-panel-card-icon">
-              <GitLogoOrange size={24} />
-            </div>
-            <div className="integrations-panel-card-inner">
-              <div className="integrations-panel-card-header">
-                <span className="integrations-panel-card-title">
-                  {t('git', 'Git')}
-                </span>
-              </div>
-              <p className="integrations-panel-card-description">
-                {t('git_clone_this_project', 'Git clone this project.')}
-              </p>
-            </div>
-          </div>
-        </button>
+        />
       )}
     </div>
   )

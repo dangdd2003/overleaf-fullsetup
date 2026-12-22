@@ -36,17 +36,28 @@ module.exports = function translationsLoader() {
 
 async function run(locale) {
   const json = await fs.readFile(EXTRACTED_TRANSLATIONS_PATH)
-  const keys = Object.keys(JSON.parse(json))
+  const keys = JSON.parse(json)
 
   const fallbackTranslations = await extract('en', keys)
+  if (locale === 'en') return fallbackTranslations
   return extract(locale, keys, fallbackTranslations)
 }
 
 async function extract(locale, keys, fallbackTranslations = null) {
   const allTranslations = await getAllTranslations(locale)
-  const extractedTranslations = extractByKeys(keys, allTranslations)
+  // TeXGPT selects these activity labels at runtime (for example, one of 165
+  // spinner verbs). A regenerated static extraction list can miss them.
+  const selectedKeys = Object.keys(allTranslations).filter(
+    key =>
+      Object.hasOwn(keys, key) ||
+      /^ai_assist_(status_|recap_|inflight_|activity_|popup_past_)/.test(key)
+  )
 
-  return Object.assign({}, fallbackTranslations, extractedTranslations)
+  return Object.assign(
+    {},
+    fallbackTranslations,
+    extractByKeys(selectedKeys, allTranslations)
+  )
 }
 
 async function getAllTranslations(locale) {

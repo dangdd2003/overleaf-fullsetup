@@ -78,6 +78,20 @@ export const SETTINGS_TOOLS = new Set([
 
 export const PLAN_TOOL = 'present_plan'
 
+/** The tools a suggest-fix run may use */
+export const FIX_TOOLS = new Set([
+  'edit_file',
+  'get_compile_result',
+  'get_outline',
+  'get_packages',
+  'get_references',
+  'list_files',
+  'read_file',
+  'search_text',
+  'web_search',
+  'web_fetch',
+])
+
 export function isInstructionPath(filePath) {
   if (typeof filePath !== 'string') return false
   const cleaned = filePath.trim().replace(/\\/g, '/')
@@ -129,7 +143,7 @@ export function isConnectorCallName(name) {
 export const PRESENT_PLAN_SPEC = {
   name: 'present_plan',
   description:
-    'Plan mode only. Present your finished plan to the user for approval. Call this once research is complete and you know exactly what to change. The user will approve (you then switch to an editing mode and carry the plan out) or ask you to keep planning with feedback.',
+    'Plan mode only. Presents your finished plan for the user\'s approval, once research is complete and you know exactly what to change. The user either approves it, which switches to an editing mode that carries the plan out, or sends feedback and you keep planning. It changes nothing by itself.',
   parameters: {
     type: 'object',
     properties: {

@@ -72,8 +72,8 @@
   --btn-danger-ghost-color: var(--bg-danger-03);
   --btn-danger-ghost-background: var(--bg-dark-secondary);
   --btn-danger-ghost-hover-background: var(--bg-dark-tertiary);
-  --btn-danger-ghost-border: var(--bg-danger-01);
-  --btn-danger-ghost-hover-border: var(--bg-danger-01);
+  --btn-danger-ghost-border: var(--border-danger-dark);
+  --btn-danger-ghost-hover-border: var(--border-danger-dark);
 
   // premium
   --btn-premium-color: var(--white);
@@ -102,7 +102,7 @@
 
 .btn {
   // Focus style for all buttons
-  --bs-btn-focus-box-shadow: 0 0 0 2px var(--border-active-dark);
+  --bs-btn-focus-box-shadow: 0 0 0 2px var(--border-active-themed);
 
   &:focus-visible {
     background-color: var(--bs-btn-bg);
@@ -282,11 +282,11 @@ fieldset:disabled button.btn {
   }
 
   &.btn-danger {
-    color: var(--content-danger);
+    color: var(--content-danger-themed);
 
     // since it's a link, override the button states
     &:active {
-      color: var(--content-danger);
+      color: var(--content-danger-themed);
       background-color: transparent;
     }
 
@@ -383,9 +383,9 @@ a.btn:visited {
 
 .copy-button.copy-button-ghost {
   @include ol-button-variant(
-    $color: var(--content-primary),
+    $color: var(--content-primary-themed),
     $background: transparent,
-    $hover-background: var(--bg-light-tertiary)
+    $hover-background: var(--bg-tertiary-themed)
   );
 
   .button-content {

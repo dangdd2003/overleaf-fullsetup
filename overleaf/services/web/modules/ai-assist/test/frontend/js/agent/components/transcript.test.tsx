@@ -173,7 +173,7 @@ describe('ToolCallCard', function () {
     expect(screen.getByText('(15-30)')).to.exist
   })
 
-  it('renders a clickable file link for file-targeting tools', function () {
+  it('renders a clickable file link for file-targeting tools', async function () {
     render(
       <ToolCallCard
         call={{
@@ -184,8 +184,9 @@ describe('ToolCallCard', function () {
         }}
       />
     )
-    const fileLink = screen.getByTitle(/open chapters\/intro\.tex/i)
-    expect(fileLink).to.exist
+    const fileLink = screen.getByRole('button', { name: 'chapters/intro.tex' })
+    fireEvent.mouseOver(fileLink)
+    expect((await screen.findByRole('tooltip')).textContent).to.equal('Open chapters/intro.tex')
   })
 
   it('separates tool action and target file with whitespace', function () {
@@ -231,17 +232,18 @@ describe('EditApprovalCard', function () {
     expect(onDecision).to.have.been.calledWithMatch({ accepted: true })
   })
 
-  it('reports rejection with the note the user typed', function () {
+  it('sends revision feedback with the note the user typed', function () {
     const onDecision = sinon.stub()
     render(<EditApprovalCard edit={EDIT} onDecision={onDecision} />)
 
-    fireEvent.change(screen.getByPlaceholderText(/reason/i), {
+    fireEvent.change(screen.getByPlaceholderText(/what should the assistant change/i), {
       target: { value: 'wrong section' },
     })
-    fireEvent.click(screen.getByRole('button', { name: /reject/i }))
+    fireEvent.click(screen.getByRole('button', { name: /send feedback/i }))
 
     expect(onDecision).to.have.been.calledWithMatch({
       accepted: false,
+      revise: true,
       note: 'wrong section',
     })
   })

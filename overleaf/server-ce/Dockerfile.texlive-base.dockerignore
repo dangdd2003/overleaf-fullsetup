@@ -1,0 +1,5 @@
+# BuildKit uses this instead of a context .dockerignore when building with
+# --file overleaf/server-ce/Dockerfile.texlive-base. Only the static font
+# script is copied into the TeX Live base images.
+*
+!server-ce/texlive/make-static-fonts.py

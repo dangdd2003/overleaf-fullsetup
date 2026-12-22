@@ -1,3 +1,4 @@
+import querystring from 'node:querystring'
 import UserGetter from './UserGetter.mjs'
 import OError from '@overleaf/o-error'
 import UserSessionsManager from './UserSessionsManager.mjs'
@@ -6,6 +7,7 @@ import Settings from '@overleaf/settings'
 import AuthenticationController from '../Authentication/AuthenticationController.mjs'
 import SessionManager from '../Authentication/SessionManager.mjs'
 import SubscriptionLocator from '../Subscription/SubscriptionLocator.mjs'
+import { getAdminFeatureOverrides } from '../Subscription/AdminFeatureOverride.mjs'
 import _ from 'lodash'
 import { expressify } from '@overleaf/promise-utils'
 import Features from '../../infrastructure/Features.mjs'
@@ -46,6 +48,10 @@ async function settingsPage(req, res) {
   const projectSyncErrorMessage = popSessionValue(
     req.session,
     'projectSyncErrorMessage'
+  )
+  const referenceLinkingSuccessMessage = popSessionValue(
+    req.session,
+    'referenceLinkingSuccessMessage'
   )
   const referenceLinkingErrorMessage = popSessionValue(
     req.session,
@@ -141,7 +147,16 @@ async function settingsPage(req, res) {
 
   await SplitTestHandler.promises.getAssignment(req, res, 'email-notifications')
 
+  // A site admin's per-user feature switches
+  const adminOverrides = await getAdminFeatureOverrides(userId).catch(err => {
+    logger.warn({ err, userId }, 'could not load admin feature overrides')
+    return {}
+  })
   res.render('user/settings', {
+    gitBridgeAccess: adminOverrides.gitBridge !== false,
+    mcpServerAccess: adminOverrides.mcp !== false,
+    gitBridgeTurnedOffByAdmin: adminOverrides.gitBridge === false,
+    mcpTurnedOffByAdmin: adminOverrides.mcp === false,
     title: 'account_settings',
     user: {
       id: user._id,
@@ -167,7 +182,9 @@ async function settingsPage(req, res) {
         papers: Boolean(user.refProviders?.papers),
       },
     },
-    showAiFeatures: user.aiFeatures?.enabled !== false,
+    showAiFeatures:
+      user.aiFeatures?.enabled === true && adminOverrides.ai !== false,
+    aiTurnedOffByAdmin: adminOverrides.ai === false,
     labsExperiments: user.labsExperiments ?? [],
     hasPassword: !!user.hashedPassword,
     shouldAllowEditingDetails,
@@ -188,6 +205,7 @@ async function settingsPage(req, res) {
     thirdPartyIds: UserPagesController._restructureThirdPartyIds(user),
     projectSyncSuccessMessage,
     projectSyncErrorMessage,
+    referenceLinkingSuccessMessage,
     referenceLinkingErrorMessage,
     personalAccessTokens,
     emailAddressLimit: Settings.emailAddressLimit,
@@ -273,6 +291,18 @@ const UserPagesController = {
   logout: expressify(logout),
 
   registerPage(req, res) {
+    const { query } = parseReq(req, loginPageSchema, { logOnly: true })
+    if (
+      query.redir != null &&
+      AuthenticationController.getRedirectFromSession(req) == null
+    ) {
+      AuthenticationController.setRedirectInSession(req, query.redir)
+    }
+    const metadata = { robotsNoindexNofollow: false }
+    if (Object.keys(getRawReqInput(req).query || {}).length !== 0) {
+      metadata.robotsNoindexNofollow = true
+    }
+
     const sharedProjectData = req.session.sharedProjectData || {}
 
     const newTemplateData = {}
@@ -285,7 +315,24 @@ const UserPagesController = {
       sharedProjectData,
       newTemplateData,
       samlBeta: req.session.samlBeta,
+      metadata,
     })
+  },
+
+  registerConfirmEmailPage(req, res) {
+    const pending = req.session.pendingRegistration
+    if (!pending) {
+      return res.redirect('/project')
+    }
+    res.render('user/registerConfirmEmail', {
+      title: 'verify_your_email_address',
+      email: pending.email,
+    })
+  },
+
+  signupRedirect(req, res) {
+    const qs = querystring.stringify(getRawReqInput(req).query || {})
+    res.redirect(qs ? `/register?${qs}` : '/register')
   },
 
   loginPage(req, res) {

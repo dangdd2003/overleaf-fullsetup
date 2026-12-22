@@ -42,11 +42,18 @@ const AiAssistModule = {
       addRequiredCleanupHandlerBeforeDrainingConnections,
     } = await import('../../app/src/infrastructure/GracefulShutdown.mjs')
 
+    const { default: registry } = await import('./app/src/AiAssistRequestRegistry.mjs')
+    const { OWNER_ID } = await import('./app/src/AiAssistRunStore.mjs')
     manager.attachControl(control)
 
     const stopControl = await control.start({
       onCommand: command => manager.onCommand(command),
+      onStopRequests: id => registry.stopLocal(id),
     })
+    addRequiredCleanupHandlerBeforeDrainingConnections(
+      'ai-assist request monitor',
+      registry.start(control, OWNER_ID)
+    )
     reaper.start()
 
     addOptionalCleanupHandlerBeforeStoppingTraffic(

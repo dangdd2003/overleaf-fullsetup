@@ -6,6 +6,7 @@ import { EditorSelection, EditorState } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { autocompletion, completionStatus, startCompletion } from '@codemirror/autocomplete'
 import customLocalStorage from '@/infrastructure/local-storage'
+import { writeFastSettings, clearFastSettings, writeSettings, clearSettings } from '../../../../frontend/js/features/ai-assist/provider-store'
 import { LaTeXLanguage } from '@/features/source-editor/languages/latex/latex-language'
 import {
   cancelSuggestion,
@@ -53,7 +54,7 @@ function sentBody(url: string) {
 }
 
 function useFastModel() {
-  customLocalStorage.setItem('ai-assist:fast-provider', {
+  writeFastSettings({
     type: 'ollama',
     baseUrl: 'http://ollama:11434',
     apiKey: '',
@@ -67,15 +68,19 @@ describe('completion: Shift+Space', function () {
     customLocalStorage.clear()
     forgetInlineSuggestionsPreferences()
     resetCompletionRate()
-    customLocalStorage.setItem('ai-assist:provider', {
+    writeSettings({
       type: 'anthropic',
       baseUrl: 'https://api.anthropic.com',
       apiKey: 'k',
       model: 'claude',
     })
+    writeFastSettings({
+      type: 'anthropic', baseUrl: 'https://api.anthropic.com', apiKey: 'k', model: 'claude',
+    })
     customLocalStorage.setItem('ai-assist:consent', true)
     fetchMock.removeRoutes().clearHistory()
     fetchMock.put('/ai-assist/preferences', { preferences: null })
+    fetchMock.put('/ai-assist/settings', {})
     updateInlineSuggestionsPreferences({ completionMode: 'manual' })
   })
 
@@ -115,6 +120,7 @@ describe('completion: Shift+Space', function () {
       })
     )
     const body = sentBody(CHAT)
+    expect(body.editorFeature).to.equal('completion')
     expect(body.request.system).to.equal(COMPLETION_SYSTEM)
     expect(body.request.messages[0].content).to.include(`<excerpt start="document">\nOur method${CURSOR}\n</excerpt>`)
     expect(body.request.messages[0].content).to.include('<task>')
@@ -146,7 +152,7 @@ describe('completion: Shift+Space', function () {
     view.destroy()
   })
 
-  it('sends fast model as primary and main model as fallback when both are set up', async function () {
+  it('sends only Fast when both models are set up', async function () {
     useFastModel()
     fetchMock.post(CHAT, ndjson({ type: 'text', text: 'outperforms it.' }))
     const view = makeView('Our method', 10)
@@ -154,18 +160,16 @@ describe('completion: Shift+Space', function () {
     await waitFor(() => expect(view.state.field(suggestionField)?.status).to.equal('ready'))
     const body = sentBody(CHAT)
     expect(body.providerSettings).to.include({ type: 'ollama', model: 'qwen3:4b' })
-    expect(body.fallbackProviderSettings).to.include({ type: 'anthropic', model: 'claude' })
+    expect(body.fallbackProviderSettings).to.be.undefined
     view.destroy()
   })
 
-  it('sends main model directly when fast model is not configured', async function () {
-    fetchMock.post(CHAT, ndjson({ type: 'text', text: 'outperforms it.' }))
+  it('does not use Advanced when Fast is not configured', function () {
+    clearFastSettings()
     const view = makeView('Our method', 10)
     completeAtCursor(view)
-    await waitFor(() => expect(view.state.field(suggestionField)?.status).to.equal('ready'))
-    const body = sentBody(CHAT)
-    expect(body.providerSettings).to.include({ type: 'anthropic', model: 'claude' })
-    expect(body.fallbackProviderSettings).to.be.undefined
+    expect(view.state.field(inlinePopupField)?.notice).to.have.property('name', 'noProvider')
+    expect(fetchMock.callHistory.calls(CHAT)).to.have.length(0)
     view.destroy()
   })
 
@@ -323,7 +327,8 @@ describe('completion: Shift+Space', function () {
   })
 
   it('says when no provider is set up', function () {
-    customLocalStorage.removeItem('ai-assist:provider')
+    clearSettings()
+    clearFastSettings()
     const view = makeView('Our method', 10)
     expect(completeAtCursor(view)).to.equal(true)
     expect(view.state.field(inlinePopupField)!.notice).to.deep.equal({ name: 'noProvider' })
@@ -331,7 +336,7 @@ describe('completion: Shift+Space', function () {
   })
 
   it('sends fast model directly when main model is not configured', async function () {
-    customLocalStorage.removeItem('ai-assist:provider')
+    clearSettings()
     useFastModel()
     fetchMock.post(CHAT, ndjson({ type: 'text', text: 'outperforms it.' }))
     const view = makeView('Our method', 10)
@@ -343,12 +348,17 @@ describe('completion: Shift+Space', function () {
     view.destroy()
   })
 
-  it("shows the provider's error at the cursor", async function () {
+  it('shows a clean user-facing error at the cursor on manual completion', async function () {
     fetchMock.post(CHAT, { status: 500, body: { error: { code: 'providerError', message: 'Boom' } } })
     const view = makeView('Our method', 10)
     completeAtCursor(view)
     await waitFor(() =>
-      expect(view.state.field(inlinePopupField)?.notice).to.include({ name: 'error', message: 'Boom' })
+      expect(view.state.field(inlinePopupField)?.notice).to.include({
+        name: 'error',
+        message: 'Couldn’t finish this request.',
+        isAdvanced: false,
+        canTryWithFast: false,
+      })
     )
     expect(view.state.field(suggestionField)).to.equal(null)
     view.destroy()

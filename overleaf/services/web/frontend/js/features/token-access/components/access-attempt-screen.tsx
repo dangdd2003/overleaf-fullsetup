@@ -57,7 +57,7 @@ export const AccessAttemptScreen: FC<{
             <br />
             {accessError === 'not_found' ? (
               <div>
-                <h4 aria-live="assertive">Project not found</h4>
+                <h4 aria-live="assertive">{t('project_not_found')}</h4>
               </div>
             ) : (
               <div>

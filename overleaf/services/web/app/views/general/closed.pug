@@ -6,18 +6,16 @@ block content
 			.row
 				.col-lg-8.offset-lg-2.text-center
 					.page-header
-						h1 Maintenance
+						h1 #{translate('maintenance')}
 					p
 						if settings.maintenanceMessageHTML
 							| !{settings.maintenanceMessageHTML}
 						else if settings.maintenanceMessage
 							| #{settings.maintenanceMessage}
 						else if settings.statusPageUrl
-							| #{settings.appName} is currently down for maintenance.
-							| Please check our #[a(href=settings.statusPageUrl target='_blank') status page]
-							| for updates.
+							| #{translate('app_down_for_maintenance', {appName: settings.appName})}
+							| !{translate('check_status_page_for_updates', {}, [{name: 'a', attrs: {href: settings.statusPageUrl, target: '_blank'}}])}
 						else
-							| #{settings.appName} is currently down for maintenance.
-							| We should be back within minutes, but if not, or you have
-							| an urgent request, please contact us at
+							| #{translate('app_down_for_maintenance', {appName: settings.appName})}
+							| #{translate('back_within_minutes_contact_us_at')}
 							| &nbsp;#{settings.adminEmail}

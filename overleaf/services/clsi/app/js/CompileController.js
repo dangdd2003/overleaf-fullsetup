@@ -101,6 +101,8 @@ function compile(req, res, next) {
               status = 'unavailable'
             } else if (error?.terminated) {
               status = 'terminated'
+            } else if (error?.oomKilled) {
+              status = 'resource-limit'
             } else if (error?.validate) {
               status = `validation-${error.validate}`
             } else if (error?.timedout) {

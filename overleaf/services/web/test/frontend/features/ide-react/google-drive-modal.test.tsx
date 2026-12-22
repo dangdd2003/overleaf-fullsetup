@@ -1,10 +1,16 @@
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
+import { render as rtlRender, screen, fireEvent, waitFor, act } from '@testing-library/react'
 import { expect } from 'chai'
+import { ACTION_NOTICE_MS } from '@/shared/hooks/use-auto-dismiss'
 import sinon from 'sinon'
 import fetchMock from 'fetch-mock'
 import GoogleDriveModal from '@/features/ide-react/components/modals/google-drive-modal'
 import { ProjectContext } from '@/shared/context/project-context'
 import { RailProvider } from '@/features/ide-react/context/rail-context'
+import { SplitTestProvider } from '@/shared/context/split-test-context'
+import type { ReactElement } from 'react'
+
+const render = (ui: ReactElement) =>
+  rtlRender(ui, { wrapper: SplitTestProvider })
 
 function getFetchCalls(url: string): any[] {
   if (
@@ -75,6 +81,9 @@ describe('<GoogleDriveModal />', function () {
       const modal = screen.getByTestId('google-drive-modal')
       expect(modal).to.exist
       expect(screen.getByText('Google Drive')).to.exist
+      expect(
+        document.getElementById('google-drive-modal-title')!.textContent
+      ).to.contain('Google Drive')
     })
   })
 
@@ -113,6 +122,21 @@ describe('<GoogleDriveModal />', function () {
     })
   })
 
+  it('says the feature is unavailable and offers no sync when an admin turned it off', async function () {
+    fetchMock.get(`/project/${projectId}/google-drive/status`, {
+      linked: true,
+      syncStatus: 'idle',
+      lastSyncedAt: null,
+      turnedOff: true,
+    })
+
+    renderModal()
+
+    await screen.findByTestId('google-drive-turned-off-status')
+    expect(screen.queryByTestId('sync-now-button')).to.be.null
+    expect(screen.queryByTestId('google-drive-never-synced-status')).to.be.null
+  })
+
   it('displays "Syncing..." status when project is actively syncing', async function () {
     fetchMock.get(`/project/${projectId}/google-drive/status`, {
       linked: true,
@@ -124,8 +148,40 @@ describe('<GoogleDriveModal />', function () {
 
     await waitFor(() => {
       expect(screen.getByTestId('google-drive-syncing-status')).to.exist
-      expect(screen.getByText('Syncing...')).to.exist
+      expect(screen.getByText('Syncing')).to.exist
     })
+  })
+
+  it('dismisses an action error without hiding the underlying sync error', async function () {
+    fetchMock.get(`/project/${projectId}/google-drive/status`, {
+      linked: true, syncStatus: 'error', lastError: 'Persistent sync failure',
+    })
+    fetchMock.post(`/project/${projectId}/google-drive/sync`, {
+      status: 500, body: { message: 'Temporary action failure' },
+    })
+    renderModal()
+    await waitFor(() => expect(screen.getByText('Persistent sync failure')).to.exist)
+    const clock = sinon.useFakeTimers()
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('sync-now-button'))
+      await flushPromises()
+    })
+    expect(screen.getByText('Temporary action failure')).to.exist
+    act(() => { clock.tick(6000) })
+    expect(screen.getByText('Persistent sync failure')).to.exist
+    expect(screen.queryByText('Temporary action failure')).to.be.null
+  })
+
+  it('keeps a status-load failure visible instead of reporting the project unlinked', async function () {
+    fetchMock.get(`/project/${projectId}/google-drive/status`, {
+      status: 500,
+      body: { message: 'Status unavailable' },
+    })
+    const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    await act(async () => { renderModal() })
+    act(() => { clock.tick(ACTION_NOTICE_MS) })
+    expect(screen.getByText('Status unavailable')).to.exist
+    expect(screen.queryByTestId('google-drive-unlinked-status')).to.be.null
   })
 
   it('displays error alert when syncStatus is error or lastError is present', async function () {
@@ -285,7 +341,7 @@ describe('<GoogleDriveModal />', function () {
     })
   })
 
-  it('disables "Sync now" button when unlinked', async function () {
+  it('replaces "Sync now" with a "Go to account settings" button when unlinked', async function () {
     fetchMock.get(`/project/${projectId}/google-drive/status`, {
       linked: false,
       syncStatus: 'unlinked',
@@ -294,9 +350,14 @@ describe('<GoogleDriveModal />', function () {
     renderModal()
 
     await waitFor(() => {
-      const syncBtn = screen.getByTestId('sync-now-button')
-      expect(syncBtn).to.exist
-      expect((syncBtn as HTMLButtonElement).disabled).to.be.true
+      expect(screen.queryByTestId('sync-now-button')).to.be.null
+      const settingsLink = screen.getByRole('link', {
+        name: /Go to account settings/i,
+      })
+      expect(settingsLink.getAttribute('href')).to.equal(
+        '/user/settings#project-sync'
+      )
+      expect(settingsLink.getAttribute('target')).to.equal('_blank')
     })
   })
 
@@ -313,7 +374,7 @@ describe('<GoogleDriveModal />', function () {
     renderModal()
 
     await waitFor(() => {
-      expect(screen.getByTestId('sync-now-button')).to.exist
+      expect((screen.getByTestId('sync-now-button') as HTMLButtonElement).disabled).to.be.false
     })
 
     const syncBtn = screen.getByTestId('sync-now-button')

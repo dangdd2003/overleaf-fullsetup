@@ -34,7 +34,7 @@ afterEach(() => {
 })
 
 describe('gallery HTTP 200 response failures', () => {
-  it('moves a browser challenge to another route before parsing the page', async () => {
+  it('stops all routes on a browser challenge without retrying elsewhere', async () => {
     egressState.egresses = [{ id: 'first' }, { id: 'second' }]
     const requestRaw = vi.fn(async (_, { egress }) =>
       response(
@@ -44,15 +44,17 @@ describe('gallery HTTP 200 response failures', () => {
       )
     )
     setFetchOverridesForTests({ requestRaw })
-    expect((await fetchOverleafPage(path)).html).toBe(galleryHtml)
-    expect(requestRaw).toHaveBeenCalledTimes(2)
+    expect(await fetchOverleafPage(path).catch(err => err)).toMatchObject({
+      code: 'upstream_challenge', hostThrottled: true,
+    })
+    expect(requestRaw).toHaveBeenCalledTimes(1)
     expect(getHostStatus().overleaf.routes).toEqual([
       expect.objectContaining({
         id: 'first',
         failed: 1,
         blockedUntil: expect.any(Date),
       }),
-      expect.objectContaining({ id: 'second', ok: 1, blockedUntil: null }),
+      expect.objectContaining({ id: 'second', ok: 0, blockedUntil: expect.any(Date) }),
     ])
   })
 

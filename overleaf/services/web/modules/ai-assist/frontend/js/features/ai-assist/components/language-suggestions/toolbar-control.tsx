@@ -1,4 +1,5 @@
 import { MouseEvent, ReactNode } from 'react'
+import { useTranslation } from 'react-i18next'
 import classNames from 'classnames'
 import { EditorView } from '@codemirror/view'
 import { CaretLeft, CaretRight, Check, Warning } from '@phosphor-icons/react'
@@ -41,6 +42,7 @@ function ToolbarControl() {
   const view = useCodeMirrorViewContext()
   const state = useCodeMirrorStateContext()
   const [preferences] = useLanguageSuggestionsPreferences()
+  const { t } = useTranslation()
   const value = state.field(languageSuggestionsField, false)
   if (
     !value ||
@@ -134,13 +136,19 @@ function ToolbarControl() {
       </OLTooltip>
       <OLTooltip
         id="toolbar-language-suggestions-previous"
-        description="Previous suggestion"
+        description={t(
+          'ai_assist_previous_suggestion',
+          'Previous suggestion'
+        )}
         overlayProps={{ placement: 'bottom' }}
       >
         <button
           type="button"
           className="ol-cm-toolbar-button ai-language-suggestions-toolbar-nav"
-          aria-label="Previous suggestion"
+          aria-label={t(
+            'ai_assist_previous_suggestion',
+            'Previous suggestion'
+          )}
           disabled={count === 0}
           onMouseDown={keepSelection}
           onClick={() => go(-1)}
@@ -150,13 +158,13 @@ function ToolbarControl() {
       </OLTooltip>
       <OLTooltip
         id="toolbar-language-suggestions-next"
-        description="Next suggestion"
+        description={t('ai_assist_next_suggestion', 'Next suggestion')}
         overlayProps={{ placement: 'bottom' }}
       >
         <button
           type="button"
           className="ol-cm-toolbar-button ai-language-suggestions-toolbar-nav"
-          aria-label="Next suggestion"
+          aria-label={t('ai_assist_next_suggestion', 'Next suggestion')}
           disabled={count === 0}
           onMouseDown={keepSelection}
           onClick={() => go(1)}

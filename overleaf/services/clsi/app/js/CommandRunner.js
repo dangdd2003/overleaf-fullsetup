@@ -17,4 +17,5 @@ if ((Settings.clsi != null ? Settings.clsi.dockerRunner : undefined) === true) {
 logger.debug({ commandRunnerPath }, 'selecting command runner for clsi')
 const CommandRunner = (await import(commandRunnerPath)).default
 
+export const usesDockerRunner = commandRunnerPath === './DockerRunner.js'
 export default CommandRunner

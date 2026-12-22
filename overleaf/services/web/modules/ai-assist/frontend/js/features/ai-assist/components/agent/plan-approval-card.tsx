@@ -33,8 +33,11 @@ export function PlanApprovalCard({
         {decided && (
           <OLBadge
             bg={decided === 'accepted' ? 'success' : 'light'}
-            text={decided === 'accepted' ? undefined : 'dark'}
-            className="ai-assist-edit-decision-badge"
+            className={
+              decided === 'accepted'
+                ? 'ai-assist-edit-decision-badge'
+                : 'ai-assist-edit-decision-badge badge-themed ai-assist-neutral-badge'
+            }
             prepend={
               <MaterialIcon type={decided === 'accepted' ? 'check' : 'send'} />
             }

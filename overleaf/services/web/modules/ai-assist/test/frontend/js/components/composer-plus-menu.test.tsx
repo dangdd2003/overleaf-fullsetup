@@ -162,6 +162,29 @@ describe('ComposerPlusMenu', function () {
     return screen.getByRole('menuitemcheckbox', { name: new RegExp(name) })
   }
 
+  it('shows a check only when web search is enabled', async function () {
+    window.metaAttributesCache.set('ol-aiAssistWebToolsEnabled', true)
+    fetchMock.get('/ai-assist/projects/proj-1/web-tools/search-availability', {
+      available: true,
+    })
+    const onChange = sandbox.stub()
+    const { rerender } = renderMenu({
+      projectId: 'proj-1', webSearchEnabled: false, onWebSearchEnabledChange: onChange,
+    })
+    const getRow = () => screen.getByRole('menuitemcheckbox', { name: 'Web search' })
+    await waitFor(() => expect((getRow() as HTMLButtonElement).disabled).to.equal(false))
+    const row = getRow()
+    expect(row.querySelector('.ai-assist-plus-menu-check')).to.be.null
+    fireEvent.click(row)
+    expect(onChange.calledOnceWith(true)).to.equal(true)
+    rerender(<ComposerPlusMenu isOpen onClose={() => {}} onAddFiles={() => {}}
+      onSlashCommands={() => {}} projectId="proj-1" webSearchEnabled
+      onWebSearchEnabledChange={onChange} />)
+    expect(row.getAttribute('aria-checked')).to.equal('true')
+    expect(row.querySelector('.ai-assist-plus-menu-check')).not.to.be.null
+    window.metaAttributesCache.delete('ol-aiAssistWebToolsEnabled')
+  })
+
   it('renders nothing when isOpen is false', function () {
     const { container } = renderMenu({ isOpen: false })
     expect(container.firstChild).to.be.null

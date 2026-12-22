@@ -13,6 +13,8 @@ export type UserSettings = {
   pdfViewer: PdfViewer
   autoComplete: boolean
   autoPairDelimiters: boolean
+  symbolPaletteAutoImport: boolean
+  symbolPaletteMathDelimiters: 'auto' | 'dollar' | 'paren' | 'none'
   syntaxValidation: boolean
   previewTabs: boolean
   editorTheme: string

@@ -80,6 +80,7 @@ async function compile(projectId, userId, options = {}) {
     throw new Errors.NotFoundError(`project does not exist: ${projectId}`)
   }
   const limits = await _getProjectCompileLimits(project)
+  options.onCompileLimits?.(limits)
   for (const key in limits) {
     const value = limits[key]
     options[key] = value
@@ -149,7 +150,11 @@ async function _getProjectCompileLimits(project) {
     throw new Error('project not found')
   }
   const limits = await _getUserCompileLimits(project.owner_ref)
-  if (project.fromV1TemplateId === Settings.overrideCompileTimeForTemplate) {
+  if (
+    limits.timeout !== -1 &&
+    Settings.overrideCompileTimeForTemplate != null &&
+    project.fromV1TemplateId === Settings.overrideCompileTimeForTemplate
+  ) {
     limits.timeout = Math.max(limits.timeout, 20)
   }
   return limits
@@ -172,9 +177,13 @@ async function _getUserCompileLimits(userId) {
 
   const compileGroup =
     ownerFeatures.compileGroup || Settings.defaultFeatures.compileGroup
+  let timeout =
+    ownerFeatures.compileTimeout || Settings.defaultFeatures.compileTimeout
+  if (!Number.isFinite(timeout) || (timeout <= 0 && timeout !== -1)) {
+    timeout = Settings.defaultFeatures.compileTimeout
+  }
   const limits = {
-    timeout:
-      ownerFeatures.compileTimeout || Settings.defaultFeatures.compileTimeout,
+    timeout,
     compileGroup,
     compileBackendClass:
       compileGroup === 'standard'

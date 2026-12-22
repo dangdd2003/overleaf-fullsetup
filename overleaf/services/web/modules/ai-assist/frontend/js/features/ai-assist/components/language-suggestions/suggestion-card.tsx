@@ -1,3 +1,4 @@
+import HoverHint from '@/shared/components/hover-hint'
 import {
   KeyboardEvent,
   ReactNode,
@@ -7,6 +8,7 @@ import {
   useState,
 } from 'react'
 import classNames from 'classnames'
+import { useTranslation } from 'react-i18next'
 import OLBadge from '@/shared/components/ol/ol-badge'
 import OLButton from '@/shared/components/ol/ol-button'
 import OLIconButton from '@/shared/components/ol/ol-icon-button'
@@ -32,10 +34,25 @@ export function shortLatex(source: string): string {
   return command ? `${command[0]}{…}` : `${latex.slice(0, 12)}…`
 }
 
-function editLabel(edit: MaskedEdit): string {
-  if (!edit.original) return `Insert "${edit.insert}"`
-  if (!edit.insert) return `Delete "${edit.original}"`
-  return `Change "${edit.original}" to "${edit.insert}"`
+function editLabel(
+  edit: MaskedEdit,
+  t: ReturnType<typeof useTranslation>['t']
+): string {
+  if (!edit.original) {
+    return t('ai_assist_suggestion_insert_edit', 'Insert "__text__"', {
+      text: edit.insert,
+    })
+  }
+  if (!edit.insert) {
+    return t('ai_assist_suggestion_delete_edit', 'Delete "__text__"', {
+      text: edit.original,
+    })
+  }
+  return t(
+    'ai_assist_suggestion_change_edit',
+    'Change "__from__" to "__to__"',
+    { from: edit.original, to: edit.insert }
+  )
 }
 
 type CardActions = {
@@ -65,7 +82,13 @@ function Change({
   onToggle: () => void
   onHover: () => void
 }) {
-  const label = taken ? 'Click to keep your text' : 'Click to accept this suggestion'
+  const { t } = useTranslation()
+  const label = taken
+    ? t('ai_assist_suggestion_click_to_keep', 'Click to keep your text')
+    : t(
+        'ai_assist_suggestion_click_to_accept',
+        'Click to accept this suggestion'
+      )
   const original = edit.original ? (
     taken ? (
       <del>{edit.original}</del>
@@ -88,25 +111,29 @@ function Change({
   // A span, not a <button>: a button is one unbreakable box, so a long
   // change could not wrap with the sentence
   return (
-    <span
-      role="button"
-      tabIndex={0}
-      className={classNames('ai-language-suggestion-change', `ai-language-suggestion-change-${editKind(edit)}`, {
-        active,
-        'ai-language-suggestion-change-taken': taken,
-        'ai-language-suggestion-change-kept': !taken,
-      })}
-      aria-pressed={taken}
-      aria-label={`${editLabel(edit)}: ${label.toLowerCase()}`}
-      title={label}
-      onClick={onToggle}
-      onKeyDown={onKeyDown}
-      onMouseEnter={onHover}
-      onFocus={onHover}
-    >
-      {original}
-      {insert}
-    </span>
+    <HoverHint description={label}>
+      <span
+        role="button"
+        tabIndex={0}
+        className={classNames('ai-language-suggestion-change', `ai-language-suggestion-change-${editKind(edit)}`, {
+          active,
+          'ai-language-suggestion-change-taken': taken,
+          'ai-language-suggestion-change-kept': !taken,
+        })}
+        aria-pressed={taken}
+        aria-label={t('ai_assist_suggestion_change_aria', '__edit__: __action__', {
+          edit: editLabel(edit, t),
+          action: label.toLowerCase(),
+        })}
+        onClick={onToggle}
+        onKeyDown={onKeyDown}
+        onMouseEnter={onHover}
+        onFocus={onHover}
+      >
+        {original}
+        {insert}
+      </span>
+    </HoverHint>
   )
 }
 
@@ -215,6 +242,7 @@ export function SuggestionCard({
   preview?: boolean
   onTogglePin?: () => void
 } & CardActions) {
+  const { t } = useTranslation()
   const [showDiff, setShowDiff] = useState(
     () => preview || readWritingToolsPreferences().showDiff
   )
@@ -310,7 +338,11 @@ export function SuggestionCard({
       <div className="ai-language-suggestion-card-footer">
         <OLTooltip
           id="language-suggestion-diff"
-          description={showDiff ? 'Preview the result' : 'Show changes'}
+          description={
+            showDiff
+              ? t('ai_assist_suggestion_preview_result', 'Preview the result')
+              : t('ai_assist_suggestion_show_changes', 'Show changes')
+          }
           overlayProps={{ placement: 'bottom' }}
         >
           <OLIconButton
@@ -318,7 +350,10 @@ export function SuggestionCard({
             size="sm"
             icon="strikethrough_s"
             active={showDiff}
-            accessibilityLabel="Show changes"
+            accessibilityLabel={t(
+              'ai_assist_suggestion_show_changes',
+              'Show changes'
+            )}
             onClick={toggleDiff}
           />
         </OLTooltip>
@@ -326,8 +361,14 @@ export function SuggestionCard({
           id="language-suggestion-pin"
           description={
             pinned
-              ? 'Unpin the card to show it near the edits'
-              : 'Pin the card to keep its size and position'
+              ? t(
+                  'ai_assist_suggestion_unpin_desc',
+                  'Unpin the card to show it near the edits'
+                )
+              : t(
+                  'ai_assist_suggestion_pin_desc',
+                  'Pin the card to keep its size and position'
+                )
           }
           overlayProps={{ placement: 'bottom' }}
         >
@@ -337,7 +378,11 @@ export function SuggestionCard({
             icon="push_pin"
             active={pinned}
             unfilled={!pinned}
-            accessibilityLabel={pinned ? 'Unpin the card' : 'Pin the card'}
+            accessibilityLabel={
+              pinned
+                ? t('ai_assist_suggestion_unpin', 'Unpin the card')
+                : t('ai_assist_suggestion_pin', 'Pin the card')
+            }
             disabled={preview}
             onClick={togglePin}
           />
@@ -349,8 +394,8 @@ export function SuggestionCard({
           disabled={taken.length === 0}
           onClick={accept}
         >
-          Accept{' '}
-          <OLBadge bg="light" text="dark" className="ai-language-suggestion-count">
+          {t('accept', 'Accept')}{' '}
+          <OLBadge bg="light" className="ai-language-suggestion-count">
             {taken.length}
           </OLBadge>
         </OLButton>
@@ -359,21 +404,27 @@ export function SuggestionCard({
           size="sm"
           onClick={() => actions.onReject(indexes)}
         >
-          Reject{' '}
-          <OLBadge bg="light" text="dark" className="ai-language-suggestion-count">
+          {t('reject', 'Reject')}{' '}
+          <OLBadge bg="light" className="ai-language-suggestion-count">
             {indexes.length}
           </OLBadge>
         </OLButton>
         <OLTooltip
           id="language-suggestion-block"
-          description="Block this suggestion"
+          description={t(
+            'ai_assist_suggestion_block',
+            'Block this suggestion'
+          )}
           overlayProps={{ placement: 'bottom' }}
         >
           <OLIconButton
             variant="ghost"
             size="sm"
             icon="block"
-            accessibilityLabel="Block this suggestion"
+            accessibilityLabel={t(
+              'ai_assist_suggestion_block',
+              'Block this suggestion'
+            )}
             onClick={() => {
               if (activeIndex !== undefined) actions.onBlock(activeIndex)
             }}

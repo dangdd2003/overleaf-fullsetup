@@ -1,4 +1,9 @@
 import { describe, it, vi, beforeEach, beforeAll, afterAll } from 'vitest'
+const adminOverride = vi.hoisted(() => vi.fn(async () => undefined))
+vi.mock(
+  '../../../../../../app/src/Features/Subscription/AdminFeatureOverride.mjs',
+  () => ({ getAdminFeatureOverride: adminOverride })
+)
 import { expect } from 'chai'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
@@ -56,6 +61,7 @@ describe('OAuth2TokenController', () => {
 
   beforeEach(() => {
     vi.restoreAllMocks()
+    adminOverride.mockReset().mockResolvedValue(undefined)
     OAuth2KeyManager._clearCache()
   })
 
@@ -435,6 +441,25 @@ describe('OAuth2TokenController', () => {
       expect(createSpy.mock.calls).to.have.length(0)
     })
 
+    it('does not exchange a code when an admin turned the MCP server off for the account', async () => {
+      vi.spyOn(OauthAuthorizationCode, 'findOneAndDelete').mockResolvedValue({
+        client_id: 'claude', redirectUri: 'http://localhost:54321/callback',
+        codeChallenge: validChallenge, user_id: 'user_abc_789',
+        expiresAt: new Date(Date.now() + 60000),
+      })
+      const create = vi.spyOn(OauthAccessToken, 'create')
+      adminOverride.mockResolvedValue(false)
+      const res = createMockRes()
+      await OAuth2TokenController.token({
+        body: { grant_type: 'authorization_code', code: 'valid_code', code_verifier: validVerifier,
+          client_id: 'claude', redirect_uri: 'http://localhost:54321/callback' },
+        get: () => 'localhost:3000', protocol: 'http',
+      }, res)
+      expect(res.responseData.error).to.equal('invalid_grant')
+      expect(create.mock.calls.length).to.equal(0)
+      expect(adminOverride.mock.calls[0]).to.deep.equal(['user_abc_789', 'mcp'])
+    })
+
     it('mints valid RS256 JWT access token and issues refresh token on success', async () => {
       const mockAuthRecord = {
         _id: 'auth_rec_success',
@@ -666,6 +691,16 @@ describe('OAuth2TokenController', () => {
       })
       return store
     }
+
+    it('does not rotate a refresh token when an admin turned the MCP server off for the account', async () => {
+      const store = fakeGrantStore(baseGrant())
+      adminOverride.mockResolvedValue(false)
+      const res = createMockRes()
+      await OAuth2TokenController.token(refreshRequest(), res)
+      expect(res.responseData.error).to.equal('invalid_grant')
+      expect(store.refreshToken).to.equal(sha256('oar_old_token'))
+      expect(adminOverride.mock.calls[0]).to.deep.equal(['user_rotation_123', 'mcp'])
+    })
 
     it('rotates the refresh token: returns a new one and stores only its hash', async () => {
       const grant = baseGrant()

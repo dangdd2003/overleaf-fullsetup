@@ -1,3 +1,4 @@
+import { ACTION_NOTICE_MS, useAutoDismiss } from '@/shared/hooks/use-auto-dismiss'
 import { ChangeEvent, FormEvent, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import Notification from '@/shared/components/notification'
@@ -35,6 +36,7 @@ export default function CredentialsCard({
   const [cookie, setCookie] = useState('')
   const [confirmClear, setConfirmClear] = useState(false)
   const save = useAsyncAction()
+  useAutoDismiss(Boolean(save.error), save.clearError, ACTION_NOTICE_MS, save.error)
   const clear = useAsyncAction()
   const configured = credential.configured === true
 

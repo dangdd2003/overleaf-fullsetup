@@ -23,13 +23,14 @@ describe('GoogleDriveHookHandler', () => {
   }
 
   const GoogleDriveSyncManager = {
+    hasProjectAccess: vi.fn(),
     isIgnoredFile: vi.fn(),
     normalizePath: vi.fn(p => String(p).replace(/^\/+/, '')),
     encodePathKey: vi.fn(p => String(p).replace(/\./g, '%2E')),
   }
 
   const ProjectEntityHandler = {
-    promises: { getDocPathByProjectIdAndDocId: vi.fn() },
+    promises: { getDocPathByProjectIdAndDocId: vi.fn(), getAllEntities: vi.fn() },
   }
 
   class MockObjectId {
@@ -69,7 +70,8 @@ describe('GoogleDriveHookHandler', () => {
     vi.clearAllMocks()
     Features.hasFeature.mockReturnValue(true)
     GoogleDriveSyncManager.isIgnoredFile.mockReturnValue(false)
-    db.googleDriveProjectStates.findOne.mockResolvedValue({ projectId })
+    GoogleDriveSyncManager.hasProjectAccess.mockResolvedValue(true)
+    db.googleDriveProjectStates.findOne.mockResolvedValue({ projectId, userId: "user-1" })
     db.googleDriveProjectStates.updateOne.mockResolvedValue({})
     ProjectEntityHandler.promises.getDocPathByProjectIdAndDocId.mockResolvedValue(
       '/main.tex'
@@ -77,6 +79,32 @@ describe('GoogleDriveHookHandler', () => {
 
     const mod = await import(modulePath)
     GoogleDriveHookHandler = mod.default
+  })
+
+  describe('onProjectModified', () => {
+    it('queues a move by stable entity id without deleting the old Drive file', async () => {
+      db.googleDriveProjectStates.findOne.mockResolvedValue({
+        projectId, userId: 'user-1', fileMap: { 'old.tex': { entityId } },
+      })
+      ProjectEntityHandler.promises.getAllEntities.mockResolvedValue({
+        docs: [{ path: '/folder/new.tex', doc: { _id: entityId } }], files: [],
+      })
+      await GoogleDriveHookHandler.onProjectModified(projectId)
+      const updates = db.googleDriveProjectStates.updateOne.mock.calls.map(([, update]) => update.$set)
+      expect(updates[0]['pendingChanges.folder/new%2Etex']).toMatchObject({ op: 'upsert', entityId })
+      expect(updates).toHaveLength(1)
+    })
+
+    it('does not queue a delete when the destination is already mapped', async () => {
+      db.googleDriveProjectStates.findOne.mockResolvedValue({
+        projectId, userId: 'user-1', fileMap: { 'old.tex': { entityId }, 'new.tex': { entityId: 'other' } },
+      })
+      ProjectEntityHandler.promises.getAllEntities.mockResolvedValue({
+        docs: [{ path: '/new.tex', doc: { _id: entityId } }], files: [],
+      })
+      await GoogleDriveHookHandler.onProjectModified(projectId)
+      expect(db.googleDriveProjectStates.updateOne).not.toHaveBeenCalled()
+    })
   })
 
   describe('onFileModified', () => {
@@ -95,6 +123,14 @@ describe('GoogleDriveHookHandler', () => {
       expect(update.$set['pendingChanges.main%2Etex'].op).toBe('upsert')
       expect(update.$set['pendingChanges.main%2Etex'].entityId).toBe(entityId)
       expect(update.$set.outboundDirtyAt).toBeInstanceOf(Date)
+    })
+
+    it('does not enqueue after access is lost or checking it fails', async () => {
+      GoogleDriveSyncManager.hasProjectAccess.mockResolvedValueOnce(false)
+      await GoogleDriveHookHandler.onFileModified(projectId, entityId, '/main.tex', 'editor')
+      GoogleDriveSyncManager.hasProjectAccess.mockRejectedValueOnce(new Error('lookup failed'))
+      await GoogleDriveHookHandler.onFileModified(projectId, entityId, '/main.tex', 'editor')
+      expect(db.googleDriveProjectStates.updateOne).not.toHaveBeenCalled()
     })
 
     it('does nothing when the feature is disabled', async () => {

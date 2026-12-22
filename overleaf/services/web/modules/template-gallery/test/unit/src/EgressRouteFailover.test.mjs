@@ -11,6 +11,8 @@ vi.mock('../../../app/src/egress/EgressSettings.mjs', () => ({
 
 import {
   withHostSlot,
+  fetchRpm,
+  withSyncStopCheck,
   isRouteFailure,
   isTransientError,
   resetRateGateForTests,
@@ -94,6 +96,44 @@ describe('RateGate: route failures', () => {
     expect(isTransientError(coded('ECONNRESET'))).toBe(true)
     expect(isTransientError(Object.assign(new Error('x'), { routeFailure: true }))).toBe(true)
     expect(isTransientError(coded('EBYTECAP'))).toBe(false)
+  })
+
+  it('shares one overleaf.com start budget across all routes', async () => {
+    egressState.egresses = [egress('px_a'), egress('px_b')]
+    const starts = []
+    const fetch = () => withHostSlot('overleaf', {}, async () => {
+      starts.push(Date.now())
+      return { status: 200 }
+    })
+    await settle(Promise.all([fetch(), fetch(), fetch()]))
+    expect(starts).toHaveLength(3)
+    expect(starts[1] - starts[0]).toBe(Math.ceil(60000 / fetchRpm()))
+    expect(starts[2] - starts[1]).toBe(Math.ceil(60000 / fetchRpm()))
+  })
+
+  it('pauses all overleaf.com routes on a block, even after a proxy change', async () => {
+    egressState.egresses = [egress('px_a'), egress('px_b')]
+    const send = vi.fn().mockRejectedValue(coded('EHTTP_429', { status: 429, retryAfterMs: 600000 }))
+    const first = await settle(withHostSlot('overleaf', {}, send), 100)
+    expect(first.error.status).toBe(429)
+    egressState.egresses = [egress('px_c')]
+    const retry = await settle(withHostSlot('overleaf', {}, send), 100)
+    expect(retry.error.code).toBe('host_backoff')
+    const probe = await settle(withHostSlot('overleaf', { priority: 'admin', probe: egress('disabled') }, send), 100)
+    expect(probe.error.code).toBe('host_backoff')
+    expect(send).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not send a queued request after its sync stops', async () => {
+    await withHostSlot('overleaf', {}, async () => ({ status: 200 }))
+    const send = vi.fn()
+    let stopped = false
+    const waiting = withSyncStopCheck(async () => stopped, () => withHostSlot('overleaf', {}, send))
+    await vi.advanceTimersByTimeAsync(100)
+    stopped = true
+    const { error } = await settle(waiting)
+    expect(error.code).toBe('host_busy')
+    expect(send).not.toHaveBeenCalled()
   })
 
   it('moves a failed request to the next route at once', async () => {

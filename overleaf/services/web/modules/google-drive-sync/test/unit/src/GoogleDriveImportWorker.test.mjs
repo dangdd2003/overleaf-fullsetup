@@ -81,6 +81,14 @@ describe('GoogleDriveImportWorker', () => {
     GoogleDriveImportWorker = mod.default
   })
 
+  it('leaves the job retryable when access is turned off', async () => {
+    const err = Object.assign(new Error('access denied'), { code: 'disabled_by_admin' })
+    GoogleDriveSyncManager._createProjectFromDriveFolder.mockRejectedValueOnce(err)
+    await GoogleDriveImportWorker.processJob(makeJob(['queued']))
+    expect(db.googleDriveImportJobs.updateOne.mock.calls.some(([, update]) => update.$set?.status === 'completed' || update.$set?.status === 'failed')).toBe(false)
+    expect(db.googleDriveImportJobs.updateOne.mock.calls.some(([, update]) => update.$unset?.active !== undefined)).toBe(false)
+  })
+
   it('imports new folders and syncs existing linked ones', async () => {
     const job = makeJob(['synced', 'queued', 'queued'])
     // Folder 1 is existing/linked

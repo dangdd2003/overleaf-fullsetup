@@ -32,7 +32,7 @@ export const EQUATION_SYSTEM = [
   'The forms display, equation*, align*, gather* and multline* are unnumbered: use them when the document does, or when the request asks for no number. Give a numbered form a short descriptive label="…" that starts with label_style (eq:friedmann); give the other forms no label.',
   '',
   '# Step 3: the body',
-  'Write amsmath syntax. No $, \\[ \\], \\begin/\\end of the form, \\label or \\tag: the editor adds them. No blank lines. Use \\\\ and & only in multi-line forms (align, gather, multline). Put words inside math in \\text{…}. Matrices, cases and similar environments go inside the body.',
+  'Write amsmath syntax. No $, \\[ \\], \\begin/\\end of the form, \\label or \\tag: the editor adds them. No blank lines. Use \\\\ and & only in multi-line forms (align, gather, multline). Put words inside math in \\text{…}. Matrices, cases and similar environments go inside the body. Balance every brace, and pair each \\left with a \\right.',
   '',
   '# Step 4: the passage',
   'Return the passage with <equation/> exactly once, where the math goes, and copy everything else character for character, except these small edits when the math needs them:',

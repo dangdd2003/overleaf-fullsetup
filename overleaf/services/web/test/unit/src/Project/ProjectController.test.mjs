@@ -1637,6 +1637,7 @@ describe('ProjectController', function () {
 
     describe('AI features availability', function () {
       beforeEach(function (ctx) {
+        ctx.user.aiFeatures = { enabled: true }
         ctx.Features.hasFeature.withArgs('saas').returns(true)
         ctx.Modules.promises.hooks.fire = sinon.stub().resolves([[true]])
         ctx.settings.localizedAddOnsPricing = {
@@ -1689,6 +1690,18 @@ describe('ProjectController', function () {
           ctx.ProjectController.loadEditor(ctx.req, ctx.res, err => {
             if (err) reject(err)
           })
+        })
+      })
+
+      it('hides AI when the account preference is missing', async function (ctx) {
+        delete ctx.user.aiFeatures
+        ctx.PermissionsManager.promises.checkUserPermissions.resolves(true)
+        await new Promise((resolve, reject) => {
+          ctx.res.render = (pageName, opts) => {
+            expect(opts.showAiFeatures).to.equal(false)
+            resolve()
+          }
+          ctx.ProjectController.loadEditor(ctx.req, ctx.res, reject)
         })
       })
 

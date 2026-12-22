@@ -26,6 +26,15 @@ a {
   }
 }
 
+// Dark pages: the default link colours are meant for light surfaces and are
+// too dark to read here. Containers that set their own link colours
+// (dark-bg, themed-links) still override these.
+@include theme('default') {
+  --link-color: var(--link-color-dark);
+  --link-hover-color: var(--link-hover-color-dark);
+  --link-visited-color: var(--link-visited-color-dark);
+}
+
 .link-monospace {
   @include font-mono;
 

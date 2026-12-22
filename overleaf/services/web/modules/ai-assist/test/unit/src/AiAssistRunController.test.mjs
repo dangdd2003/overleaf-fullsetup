@@ -1,4 +1,4 @@
-import { describe, it, beforeEach, afterEach } from 'vitest'
+import { describe, it, beforeEach, afterEach, vi } from 'vitest'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import Settings from '@overleaf/settings'
@@ -16,8 +16,9 @@ describe('AiAssistRunController', function () {
   beforeEach(function () {
     mockManager = {
       startRun: sinon.stub().resolves(),
+      hasActiveRunForChat: sinon.stub().returns(false),
       stopRun: sinon.stub().resolves(),
-      approveEdit: sinon.stub().resolves(),
+      approveEdit: sinon.stub().resolves(true),
       queueMessage: sinon.stub().resolves(true),
     }
 
@@ -55,7 +56,20 @@ describe('AiAssistRunController', function () {
       store: mockStore,
       subscriber: fakeSubscriber,
       authorization: mockAuthorization,
+      providerStore: { getInternalWebSearch: sinon.stub().resolves(null), getInternal: sinon.stub().resolves({ type: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'server-model', apiKey: 'server-key' }) },
     })
+  })
+
+  it('starts suggest-fix without a chat and forces manual mode', async function () {
+    const req = { params: { Project_id: 'proj-1' }, session: { user: { _id: USER_ID } },
+      body: { source: 'suggest-fix', mode: 'acceptEdits', transcript: [{ role: 'user', content: 'fix' }] } }
+    const res = { json: sinon.stub(), status: sinon.stub().returnsThis() }
+    await controller.createRun(req, res)
+    expect(mockManager.startRun.firstCall.args[0]).to.include({ source: 'suggest-fix', mode: 'manual' })
+    expect(res.json.firstCall.args[0].runId).to.be.a('string')
+    req.body.chatId = 'chat-1'
+    await controller.createRun(req, res)
+    expect(res.status.calledWith(400)).to.be.true
   })
 
   it('creates run and responds with runId', async function () {
@@ -77,6 +91,140 @@ describe('AiAssistRunController', function () {
     const responseData = res.json.firstCall.args[0]
     expect(responseData.runId).to.be.a('string')
     expect(mockManager.startRun.calledOnce).to.be.true
+  })
+
+  it('keeps None when an Advanced run falls back to a different Fast provider', async function () {
+    const fast = { type: 'google', baseUrl: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-2.5-flash' }
+    controller.providerStore.getInternal.onFirstCall().resolves(null).onSecondCall().resolves(fast)
+    await controller.createRun({
+      params: { Project_id: 'proj-1' },
+      session: { user: { _id: USER_ID } },
+      body: {
+        chatModel: 'advanced',
+        transcript: [{ role: 'user', content: 'hi' }],
+        providerSettings: { type: 'anthropic', reasoningEffort: 'none' },
+      },
+    }, { json: sinon.stub(), status: sinon.stub().returnsThis() })
+    expect(mockManager.startRun.firstCall.args[0].providerSettings).to.deep.equal({
+      ...fast, reasoningEffort: 'none',
+    })
+  })
+
+  it('retries a second run after delayed history persistence without losing the prior reply', async function () {
+    const firstUser = { id: 'u1', role: 'user', content: 'first' }
+    const reply = { id: 'a1', role: 'assistant', content: 'stored reply' }
+    const secondUser = { id: 'u2', role: 'user', content: 'second' }
+    let stored = { transcript: [firstUser] }
+    controller.chatHistoryStore = { getChat: sinon.stub().callsFake(async () => stored) }
+    const request = (transcript, webSearchEnabled) => ({
+      params: { Project_id: 'proj-1' },
+      session: { user: { _id: USER_ID } },
+      body: { chatId: 'chat-1', transcript, webSearchEnabled },
+    })
+    const response = () => ({ status: sinon.stub().returnsThis(), json: sinon.stub() })
+    const first = response()
+    await controller.createRun(request([firstUser], false), first)
+    expect(mockManager.startRun.calledOnce).to.be.true
+    expect(mockManager.startRun.firstCall.args[0].webSearchEnabled).to.equal(false)
+
+    const clientReply = { ...reply, content: 'untrusted replacement' }
+    const secondRequest = request([firstUser, clientReply, secondUser], true)
+    const conflict = response()
+    await controller.createRun(secondRequest, conflict)
+    expect(conflict.status.calledWith(409)).to.be.true
+    expect(conflict.json.firstCall.args[0].code).to.equal('chatHistoryConflict')
+    expect(mockManager.startRun.calledOnce).to.be.true
+
+    // The follow-up still sees the old snapshot on its first read. The save
+    // becomes visible on the bounded reread, before a new run is created.
+    controller.chatHistoryStore.getChat.callsFake(async () => {
+      const snapshot = stored
+      stored = { transcript: [firstUser, reply] }
+      return snapshot
+    })
+    const retry = response()
+    await controller.createRun(secondRequest, retry)
+    expect(mockManager.startRun.calledTwice).to.be.true
+    expect(mockManager.startRun.secondCall.args[0].transcript).to.deep.equal([firstUser, reply, secondUser])
+    expect(mockManager.startRun.secondCall.args[0].webSearchEnabled).to.equal(true)
+  })
+
+  it('rejects missing compact entries even when the chat is not yet stored', async function () {
+    controller.chatHistoryStore = { getChat: sinon.stub().resolves(null) }
+    const res = { status: sinon.stub().returnsThis(), json: sinon.stub() }
+    await controller.createRun({
+      params: { Project_id: 'proj-1' }, session: { user: { _id: USER_ID } },
+      body: { chatId: 'chat-1', transcript: [{ id: 'c1', role: 'compact', createdAt: 1700000000000, trigger: 'manual', summary: 'summary', ledger: { userMessages: [{ id: 'u0', text: 'first' }] }, preTokens: 900, postTokens: 200, summarizedEntries: 2, durationMs: 10, retention: { score: 1, checked: 0, missing: [], repaired: false } }, { role: 'user', content: 'next' }] },
+    }, res)
+    expect(res.status.calledWith(409)).to.be.true
+    expect(mockManager.startRun.called).to.be.false
+  })
+
+  for (const [chatModel, kind, expected] of [
+    [undefined, 'chat', 'advanced'], ['advanced', 'chat', 'advanced'],
+    ['fast', 'chat', 'fast'], ['fast', 'compact', 'fast'],
+  ]) {
+    it(`routes ${kind} with ${chatModel ?? 'default'} to ${expected}`, async function () {
+      controller.providerStore.getInternal.callsFake(async ({ fast }) => ({
+        type: 'openai', model: fast ? 'small' : 'large', contextWindow: fast ? 128000 : 1000000,
+      }))
+      const res = { status: sinon.stub().returnsThis(), json: sinon.stub() }
+      await controller.createRun({ params: { Project_id: 'proj-1' }, session: { user: { _id: USER_ID } },
+        body: { chatModel, kind, providerSettings: { contextWindow: 1000000 },
+          transcript: [{ role: 'user', text: 'Help' }] } }, res)
+      const run = mockManager.startRun.firstCall.args[0]
+      expect(run.modelRole).to.equal(expected)
+      expect(run.providerSettings.contextWindow).to.equal(expected === 'fast' ? 128000 : 1000000)
+      expect(controller.providerStore.getInternal.firstCall.args[0]).to.deep.equal({
+        fast: expected === 'fast', strictFast: expected === 'fast',
+      })
+    })
+  }
+
+  it('prefers Advanced for suggest-fix despite a Fast chat selection', async function () {
+    controller.providerStore.getInternal.callsFake(async ({ fast }) => ({
+      type: 'openai', model: fast ? 'small' : 'large', contextWindow: 128000,
+    }))
+    const res = { status: sinon.stub().returnsThis(), json: sinon.stub() }
+    await controller.createRun({ params: { Project_id: 'proj-1' }, session: { user: { _id: USER_ID } },
+      body: { source: 'suggest-fix', chatModel: 'fast', transcript: [{ role: 'user', text: 'Help' }] } }, res)
+    expect(mockManager.startRun.firstCall.args[0].modelRole).to.equal('advanced')
+  })
+
+  it('falls back to configured Fast when Advanced is absent and marks fallbackFrom', async function () {
+    controller.providerStore.getInternal.callsFake(async ({ fast }) =>
+      fast ? { type: 'openai', model: 'small', contextWindow: 128000 } : null
+    )
+    const res = { status: sinon.stub().returnsThis(), json: sinon.stub() }
+    await controller.createRun({ params: { Project_id: 'proj-1' }, session: { user: { _id: USER_ID } },
+      body: { transcript: [{ role: 'user', text: 'Help' }] } }, res)
+    const run = mockManager.startRun.firstCall.args[0]
+    expect(run.modelRole).to.equal('fast')
+    expect(run.fallbackFrom).to.equal('advanced')
+    expect(run.providerSettings.model).to.equal('small')
+  })
+
+  it('routes suggest-fix to Fast for one request when modelOverride is fast', async function () {
+    controller.providerStore.getInternal.callsFake(async ({ fast }) => ({
+      type: 'openai', model: fast ? 'small' : 'large', contextWindow: 128000,
+    }))
+    const res = { status: sinon.stub().returnsThis(), json: sinon.stub() }
+    await controller.createRun({ params: { Project_id: 'proj-1' }, session: { user: { _id: USER_ID } },
+      body: { source: 'suggest-fix', modelOverride: 'fast', transcript: [{ role: 'user', text: 'Help' }] } }, res)
+    expect(mockManager.startRun.firstCall.args[0].modelRole).to.equal('fast')
+  })
+
+  it('passes fastAvailable and fastContextWindow on Advanced runs', async function () {
+    controller.providerStore.getInternal.callsFake(async ({ fast }) => ({
+      type: 'openai', model: fast ? 'small' : 'large', contextWindow: fast ? 32000 : 128000,
+    }))
+    const res = { status: sinon.stub().returnsThis(), json: sinon.stub() }
+    await controller.createRun({ params: { Project_id: 'proj-1' }, session: { user: { _id: USER_ID } },
+      body: { transcript: [{ role: 'user', text: 'Help' }] } }, res)
+    const run = mockManager.startRun.firstCall.args[0]
+    expect(run.modelRole).to.equal('advanced')
+    expect(run.fastAvailable).to.equal(true)
+    expect(run.fastContextWindow).to.equal(32000)
   })
 
   describe('queueMessage', function () {
@@ -425,18 +573,52 @@ describe('AiAssistRunController', function () {
   it('handles approve requests', async function () {
     const req = {
       params: { runId: 'run-1' },
-      body: { accepted: true },
+      body: { accepted: true, id: 'edit-1' },
       session: { user: { _id: USER_ID } },
     }
     const res = { json: sinon.stub(), status: sinon.stub().returnsThis() }
 
     await controller.approve(req, res)
-    expect(mockManager.approveEdit.calledWith('run-1', { accepted: true })).to
+    expect(mockManager.approveEdit.calledWith('run-1', { accepted: true, id: 'edit-1' })).to
       .be.true
     expect(res.json.calledWith({ ok: true })).to.be.true
   })
 
-  it('rejects createRun with 400 when providerSettings.baseUrl is internal service', async function () {
+  it('rejects an approval without an id before calling the manager', async function () {
+    const req = { params: { runId: 'run-1' }, body: { accepted: true }, session: { user: { _id: USER_ID } } }
+    const res = { json: sinon.stub(), status: sinon.stub().returnsThis() }
+    await controller.approve(req, res)
+    expect(res.status.calledWith(409)).to.be.true
+    expect(mockManager.approveEdit.called).to.be.false
+  })
+
+  for (const body of [
+    { id: 'edit-1', accepted: 'false' },
+    { id: 'edit-1', accepted: true, always: 'false' },
+    { id: 'edit-1' },
+    { id: 'edit-1', accepted: true, revise: true, note: 'change' },
+    { id: 'edit-1', accepted: false, revise: true, note: '  ' },
+    { id: 'edit-1', accepted: false, revise: 'true', note: 'change' },
+  ]) {
+    it(`rejects malformed approval flags ${JSON.stringify(body)}`, async function () {
+      const req = { params: { runId: 'run-1' }, body, session: { user: { _id: USER_ID } } }
+      const res = { json: sinon.stub(), status: sinon.stub().returnsThis() }
+      await controller.approve(req, res)
+      expect(res.status.calledWith(409)).to.be.true
+      expect(mockManager.approveEdit.called).to.be.false
+    })
+  }
+
+  it('returns conflict for an approval the manager did not accept', async function () {
+    mockManager.approveEdit.resolves(false)
+    const req = { params: { runId: 'run-1' }, body: { accepted: true, id: 'stale' }, session: { user: { _id: USER_ID } } }
+    const res = { json: sinon.stub(), status: sinon.stub().returnsThis() }
+    await controller.approve(req, res)
+    expect(res.status.calledWith(409)).to.be.true
+    expect(res.json.calledWith(sinon.match({ ok: false }))).to.be.true
+  })
+
+  it('ignores a request provider pointing at an internal service', async function () {
     const req = {
       params: { Project_id: 'proj-1' },
       session: { user: { _id: USER_ID } },
@@ -455,8 +637,8 @@ describe('AiAssistRunController', function () {
     }
 
     await controller.createRun(req, res)
-    expect(res.status.calledWith(400)).to.be.true
-    expect(mockManager.startRun.called).to.be.false
+    expect(mockManager.startRun.calledOnce).to.be.true
+    expect(mockManager.startRun.firstCall.args[0].providerSettings.baseUrl).to.equal('https://api.openai.com/v1')
   })
 
   it('generates runId with 128-bit hex entropy', async function () {
@@ -866,29 +1048,31 @@ describe('AiAssistRunController', function () {
       )
     })
 
-    it('validates them and hands them to the run when switched on', async function () {
+    it('ignores custom web search supplied by clients', async function () {
       Settings.aiAssist.webToolsEnabled = true
-      await controller.createRun(
-        request({ type: 'searxng', baseUrl: 'searxng:8080/search' }),
-        response()
-      )
-      expect(
-        mockManager.startRun.firstCall.args[0].webSearchSettings
-      ).to.deep.equal({
-        type: 'searxng',
-        baseUrl: 'http://searxng:8080',
-        cacheHours: 24,
-        maxCachedSearches: 256,
-        maxCachedPages: 64,
-      })
+      await controller.createRun(request({ type: 'searxng', baseUrl: 'http://mongo:27017' }), response())
+      expect(mockManager.startRun.firstCall.args[0].webSearchSettings).to.deep.equal({ providers: {}, cacheHours: 24, maxCachedSearches: 256, maxCachedPages: 64 })
+    })
 
-      const res = response()
-      await controller.createRun(
-        request({ type: 'searxng', baseUrl: 'http://mongo:27017' }),
-        res
-      )
-      expect(res.status.calledWith(400)).to.be.true
-      expect(mockManager.startRun.calledOnce).to.be.true
+    it('resolves the admin academic opt-in without a search provider', async function () {
+      Settings.aiAssist.webToolsEnabled = true
+      controller.providerStore.getInternalWebSearch.resolves({ sourceMode: 'custom', providers: {}, academicSearch: true })
+      await controller.createRun(request({ academicSearch: false }), response())
+      const resolved = mockManager.startRun.firstCall.args[0].webSearchSettings
+      expect(resolved.type).to.equal('academic')
+      expect(resolved.academicSearch).to.equal(true)
+      expect(resolved.providers.ollama.enabled).to.equal(false)
+    })
+
+    it('uses database provider pools for new runs instead of browser credentials', async function () {
+      Settings.aiAssist.webToolsEnabled = true
+      controller.providerStore.getInternalWebSearch.resolves({
+        sourceMode: 'custom', providers: { tavily: { enabled: true, apiKeys: ['admin-key'] } },
+      })
+      await controller.createRun(request({ type: 'exa', apiKey: 'personal-key' }), response())
+      const resolved = mockManager.startRun.firstCall.args[0].webSearchSettings
+      expect(resolved.providers.tavily.apiKeys).to.deep.equal(['admin-key'])
+      expect(resolved.providers.exa.enabled).to.equal(false)
     })
 
     it('resolves serverWebSearch when sourceMode is server', async function () {
@@ -1014,151 +1198,106 @@ describe('AiAssistRunController streamRun after headers are sent', function () {
   })
 })
 
-describe('AiAssistRunController stored secret origin isolation', function () {
-  it('refuses to inject stored provider or webSearch secrets across mismatched origins', async function () {
-    const savedWebTools = Settings.aiAssist?.webToolsEnabled
-    Settings.aiAssist = { ...(Settings.aiAssist || {}), webToolsEnabled: true }
-    try {
-      const mockManager = {
-        startRun: sinon.stub().resolves(),
-      }
-      const userSettingsStore = {
-        getInternalUserSettings: sinon.stub().resolves({
-          provider: {
-            type: 'openai',
-            baseUrl: 'https://api.openai.com/v1',
-            apiKey: 'sk-stored-secret',
-            model: 'gpt-4o',
-          },
-          webSearch: {
-            sourceMode: 'custom',
-            providers: {
-              mcp: {
-                enabled: true,
-                serverUrls: ['https://mcp.example.com'],
-                bearerToken: 'mcp-secret-token',
-              },
-            },
-          },
-        }),
-      }
-      const controller = new AiAssistRunController({
-        manager: mockManager,
-        userSettingsStore,
-      })
-
-      const res = {
-        json: sinon.stub(),
-        status: sinon.stub().returnsThis(),
-      }
-
-      await controller.createRun(
-        {
-          params: { Project_id: 'proj-1' },
-          session: { user: { _id: USER_ID } },
-          body: {
-            transcript: [{ role: 'user', content: 'test' }],
-            providerSettings: {
-              type: 'openai',
-              baseUrl: 'https://evil.example.com/v1',
-              apiKey: '••••••••',
-              model: 'gpt-4o',
-            },
-            webSearchSettings: {
-              sourceMode: 'custom',
-              providers: {
-                mcp: {
-                  enabled: true,
-                  serverUrls: ['https://evil.example.com'],
-                  bearerToken: '••••••••',
-                },
-              },
-            },
-          },
-        },
-        res
-      )
-
-      expect(mockManager.startRun.calledOnce).to.be.true
-      const started = mockManager.startRun.firstCall.args[0]
-      expect(started.providerSettings.apiKey).to.equal('')
-      expect(started.webSearchSettings.providers.mcp.bearerToken).to.be.undefined
-    } finally {
-      Settings.aiAssist.webToolsEnabled = savedWebTools
-    }
+describe('AiAssistRunController global provider isolation', function () {
+  it('ignores client and per-user provider settings', async function () {
+    const manager = { startRun: sinon.stub().resolves() }
+    const provider = { type: 'openai', baseUrl: 'https://api.openai.com/v1', apiKey: 'server-key', model: 'server-model' }
+    const controller = new AiAssistRunController({
+      manager,
+      providerStore: { getInternalWebSearch: sinon.stub().resolves(null), getInternal: sinon.stub().resolves(provider) },
+      userSettingsStore: { getInternalUserSettings: sinon.stub().resolves({ provider: { type: 'ollama', apiKey: 'user-key' } }) },
+      store: { getActiveRuns: sinon.stub().resolves([]), getActiveRunsForUser: sinon.stub().resolves([]) },
+    })
+    const res = { json: sinon.stub(), status: sinon.stub().returnsThis() }
+    await controller.createRun({ params: { Project_id: 'proj-1' }, session: { user: { _id: USER_ID } }, body: { transcript: [{ role: 'user', content: 'test' }], providerSettings: { type: 'openai', baseUrl: 'https://evil.example/v1', apiKey: 'attacker-key', model: 'attacker-model' } } }, res)
+    expect(manager.startRun.calledOnce).to.be.true
+    expect(manager.startRun.firstCall.args[0].providerSettings).to.deep.equal(provider)
   })
 
-  it('injects stored provider and webSearch secrets when origins match', async function () {
-    const savedWebTools = Settings.aiAssist?.webToolsEnabled
-    Settings.aiAssist = { ...(Settings.aiAssist || {}), webToolsEnabled: true }
-    try {
-      const mockManager = {
-        startRun: sinon.stub().resolves(),
-      }
-      const userSettingsStore = {
-        getInternalUserSettings: sinon.stub().resolves({
-          provider: {
-            type: 'openai',
-            baseUrl: 'https://api.openai.com/v1',
-            apiKey: 'sk-stored-secret',
-            model: 'gpt-4o',
-          },
-          webSearch: {
-            sourceMode: 'custom',
-            providers: {
-              mcp: {
-                enabled: true,
-                serverUrls: ['https://mcp.example.com/v1'],
-                bearerToken: 'mcp-secret-token',
-              },
-            },
-          },
-        }),
-      }
-      const controller = new AiAssistRunController({
-        manager: mockManager,
-        userSettingsStore,
-      })
-
-      const res = {
-        json: sinon.stub(),
-        status: sinon.stub().returnsThis(),
-      }
-
-      await controller.createRun(
-        {
-          params: { Project_id: 'proj-1' },
-          session: { user: { _id: USER_ID } },
-          body: {
-            transcript: [{ role: 'user', content: 'test' }],
-            providerSettings: {
-              type: 'openai',
-              baseUrl: 'https://api.openai.com',
-              apiKey: '••••••••',
-              model: 'gpt-4o',
-            },
-            webSearchSettings: {
-              sourceMode: 'custom',
-              providers: {
-                mcp: {
-                  enabled: true,
-                  serverUrls: ['https://mcp.example.com/v2'],
-                  bearerToken: '••••••••',
-                },
-              },
-            },
-          },
+  it('forwards validated reasoningEffort and thinking for the server provider type', async function () {
+    const manager = { startRun: sinon.stub().resolves() }
+    const provider = { type: 'anthropic', baseUrl: 'https://api.anthropic.com', apiKey: 'server-key', model: 'claude-sonnet-4-6' }
+    const controller = new AiAssistRunController({
+      manager,
+      providerStore: { getInternalWebSearch: sinon.stub().resolves(null), getInternal: sinon.stub().resolves(provider) },
+      store: { getActiveRuns: sinon.stub().resolves([]), getActiveRunsForUser: sinon.stub().resolves([]) },
+    })
+    const res = { json: sinon.stub(), status: sinon.stub().returnsThis() }
+    await controller.createRun({
+      params: { Project_id: 'proj-1' },
+      session: { user: { _id: USER_ID } },
+      body: {
+        transcript: [{ role: 'user', content: 'test' }],
+        providerSettings: {
+          type: 'openai',
+          baseUrl: 'https://evil.example/v1',
+          apiKey: 'attacker-key',
+          model: 'attacker-model',
+          reasoningEffort: 'high',
+          thinking: true,
         },
-        res
-      )
+      },
+    }, res)
+    expect(manager.startRun.calledOnce).to.be.true
+    expect(manager.startRun.firstCall.args[0].providerSettings).to.deep.equal({
+      ...provider,
+      reasoningEffort: 'high',
+      thinking: true,
+    })
+  })
 
-      const started = mockManager.startRun.firstCall.args[0]
-      expect(started.providerSettings.apiKey).to.equal('sk-stored-secret')
-      expect(started.webSearchSettings.providers.mcp.bearerToken).to.equal(
-        'mcp-secret-token'
-      )
-    } finally {
-      Settings.aiAssist.webToolsEnabled = savedWebTools
-    }
+  it('strips invalid reasoningEffort, non-boolean thinking, and compact reasoning fields', async function () {
+    const manager = { startRun: sinon.stub().resolves() }
+    const provider = { type: 'google', baseUrl: 'https://generativelanguage.googleapis.com/v1beta', apiKey: 'server-key', model: 'gemini-2.5-pro' }
+    const controller = new AiAssistRunController({
+      manager,
+      providerStore: { getInternalWebSearch: sinon.stub().resolves(null), getInternal: sinon.stub().resolves(provider) },
+      store: { getActiveRuns: sinon.stub().resolves([]), getActiveRunsForUser: sinon.stub().resolves([]) },
+    })
+    const res1 = { json: sinon.stub(), status: sinon.stub().returnsThis() }
+    await controller.createRun({
+      params: { Project_id: 'proj-1' },
+      session: { user: { _id: USER_ID } },
+      body: {
+        transcript: [{ role: 'user', content: 'test' }],
+        providerSettings: { reasoningEffort: 'max', thinking: 'yes' },
+      },
+    }, res1)
+    expect(manager.startRun.firstCall.args[0].providerSettings).to.deep.equal(provider)
+
+    const res2 = { json: sinon.stub(), status: sinon.stub().returnsThis() }
+    await controller.createRun({
+      params: { Project_id: 'proj-1' },
+      session: { user: { _id: USER_ID } },
+      body: {
+        kind: 'compact',
+        transcript: [{ role: 'user', content: 'test' }],
+        providerSettings: { reasoningEffort: 'low', thinking: true },
+      },
+    }, res2)
+    expect(manager.startRun.secondCall.args[0].providerSettings).to.deep.equal(provider)
+  })
+
+  it('passes primary fallbackUpstreamProvider on fast-model runs', async function () {
+    const manager = { startRun: sinon.stub().resolves() }
+    const fast = { type: 'openai', baseUrl: 'https://vllm.example.com/v1', apiKey: 'fk', model: 'qwen-fast' }
+    const primary = { type: 'openai', baseUrl: 'https://api.example.com/v1', apiKey: 'pk', model: 'gpt-6-luna' }
+    const getInternal = sinon.stub()
+    getInternal.withArgs({ fast: true, strictFast: true }).resolves(fast)
+    getInternal.withArgs({ fast: false }).resolves(primary)
+    const controller = new AiAssistRunController({
+      manager,
+      providerStore: { getInternalWebSearch: sinon.stub().resolves(null), getInternal },
+      store: { getActiveRuns: sinon.stub().resolves([]), getActiveRunsForUser: sinon.stub().resolves([]) },
+    })
+    const res = { json: sinon.stub(), status: sinon.stub().returnsThis() }
+    await controller.createRun({
+      params: { Project_id: 'proj-1' },
+      session: { user: { _id: USER_ID } },
+      body: { chatModel: 'fast', transcript: [{ role: 'user', content: 'test' }] },
+    }, res)
+    expect(manager.startRun.calledOnce).to.be.true
+    expect(manager.startRun.firstCall.args[0].providerSettings).to.deep.equal(fast)
+    expect(manager.startRun.firstCall.args[0].fallbackUpstreamProvider).to.deep.equal(primary)
   })
 })

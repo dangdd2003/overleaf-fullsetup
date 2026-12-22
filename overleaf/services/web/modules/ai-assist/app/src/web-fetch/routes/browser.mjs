@@ -8,7 +8,7 @@ import {
 import { describeStatus, safeDecodeURI, webError } from '../util.mjs'
 
 /**
- * HTTP client for the overleaf-browser sidecar (services/overleaf-browser).
+ * HTTP client for the browser sidecar (services/browser).
  * Communicates with the sidecar over HTTP with Bearer token authentication.
  * While the sidecar is configured it is the only way Overleaf reaches a page
  * on its own: see fetchPage and fetchFile.

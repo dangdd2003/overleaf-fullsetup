@@ -14,6 +14,7 @@ import Notification from '@/shared/components/notification'
 import OLButton from '@/shared/components/ol/ol-button'
 import { ProjectMember } from '@/shared/context/types/project-metadata'
 import OLSpinner from '@/shared/components/ol/ol-spinner'
+import { useFeatureFlag } from '@/shared/context/split-test-context'
 
 export default function TransferOwnershipModal({
   member,
@@ -23,6 +24,7 @@ export default function TransferOwnershipModal({
   cancel: () => void
 }) {
   const { t } = useTranslation()
+  const themed = useFeatureFlag('themed-modals')
 
   const [inflight, setInflight] = useState(false)
   const [error, setError] = useState(false)
@@ -45,7 +47,7 @@ export default function TransferOwnershipModal({
   }
 
   return (
-    <OLModal show onHide={cancel}>
+    <OLModal themed={themed} show onHide={cancel}>
       <OLModalHeader>
         <OLModalTitle>{t('change_project_owner')}</OLModalTitle>
       </OLModalHeader>

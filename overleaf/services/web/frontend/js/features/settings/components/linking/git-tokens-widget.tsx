@@ -14,6 +14,7 @@ import OLTooltip from '@/shared/components/ol/ol-tooltip'
 import OLBadge from '@/shared/components/ol/ol-badge'
 import GitLogoOrange from '@/shared/svgs/git-logo-orange'
 import getMeta from '@/utils/meta'
+import { useActionNotice } from '@/shared/hooks/use-auto-dismiss'
 import { debugConsole } from '@/utils/debugging'
 
 interface TokenRecord {
@@ -31,14 +32,12 @@ function formatOrdinalDate(dateInput?: string | Date): string {
   const date = new Date(dateInput)
   if (isNaN(date.getTime())) return 'N/A'
 
-  const day = date.getDate()
-  const suffix = ['th', 'st', 'nd', 'rd'][
-    day % 10 > 3 || Math.floor((day % 100) / 10) === 1 ? 0 : day % 10
-  ]
-  const month = date.toLocaleString('en-US', { month: 'short' })
-  const year = date.getFullYear()
-
-  return `${day}${suffix} ${month} ${year}`
+  const lang = getMeta('ol-i18n')?.currentLangCode || 'en'
+  return new Intl.DateTimeFormat(lang, {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+  }).format(date)
 }
 
 function calculateExpiryDate(dateInput: string | Date): string {
@@ -136,10 +135,17 @@ export function GitTokensWidget() {
   const [generatedToken, setGeneratedToken] = useState<string | null>(null)
   const [tokenCopied, setTokenCopied] = useState<boolean>(false)
   const [tokenToDelete, setTokenToDelete] = useState<TokenRecord | null>(null)
-  const [generateError, setGenerateError] = useState<string | null>(null)
+  const [generateError, setGenerateError] = useActionNotice()
   const mcpEnabled = Boolean(getMeta('ol-mcpEnabled'))
-  const [scopeGitBridge, setScopeGitBridge] = useState<boolean>(true)
-  const [scopeMcp, setScopeMcp] = useState<boolean>(false)
+  const gitBridgeEnabled = Boolean(getMeta('ol-gitBridgeEnabled'))
+  const gitAccess = getMeta('ol-gitBridgeAccess') !== false
+  const mcpAccess = getMeta('ol-mcpServerAccess') !== false
+  // Turned off by a site admin
+  const gitAdminOff = getMeta('ol-gitBridgeTurnedOffByAdmin') === true
+  const mcpAdminOff = getMeta('ol-mcpTurnedOffByAdmin') === true
+  const [scopeGitBridge, setScopeGitBridge] = useState<boolean>(gitAccess && gitBridgeEnabled)
+  const [scopeMcp, setScopeMcp] = useState<boolean>(mcpEnabled && !gitBridgeEnabled && mcpAccess)
+  const canGenerate = (gitAccess && scopeGitBridge) || (mcpEnabled && mcpAccess && scopeMcp)
 
   const fetchTokens = useCallback(async () => {
     try {
@@ -163,9 +169,9 @@ export function GitTokensWidget() {
     setGenerateError(null)
     try {
       const scopes: string[] = []
-      if (scopeGitBridge) scopes.push('git_bridge')
-      if (mcpEnabled && scopeMcp) scopes.push('mcp')
-      if (scopes.length === 0) scopes.push('git_bridge')
+      if (gitAccess && scopeGitBridge) scopes.push('git_bridge')
+      if (mcpEnabled && mcpAccess && scopeMcp) scopes.push('mcp')
+      if (scopes.length === 0) return
       const csrfToken =
         (typeof window !== 'undefined' && (window as any).csrfToken) ||
         getMeta('ol-csrfToken') ||
@@ -229,6 +235,10 @@ export function GitTokensWidget() {
   }
 
   const hasTokens = tokens.length > 0
+  const title =
+    gitBridgeEnabled || !mcpEnabled
+      ? t('git_integration', 'Git integration')
+      : t('user_personal_access_tokens', 'Personal access tokens')
 
   return (
     <div className="settings-widget-container linking-git-bridge">
@@ -237,17 +247,32 @@ export function GitTokensWidget() {
       </div>
       <div className="description-container linking-git-bridge-content">
         <div className="title-row">
-          <h4 id="git-integration-heading">
-            {t('git_integration', 'Git integration')}
-          </h4>
+          <h4 id="git-integration-heading">{title}</h4>
         </div>
-        <p className="small git-tokens-instruction-text">
+        {gitBridgeEnabled && gitAdminOff && (
+          <p className="small text-muted mb-2">
+            {t(
+              'git_integration_unavailable_for_account',
+              'Git integration is not available for this account.'
+            )}
+          </p>
+        )}
+        {mcpEnabled && mcpAdminOff && (
+          <p className="small text-muted mb-2">
+            {t(
+              'mcp_server_unavailable_for_account',
+              'The MCP server is not available for this account.'
+            )}
+          </p>
+        )}
+
+        {(gitBridgeEnabled || !mcpEnabled) && <p className="small git-tokens-instruction-text">
           {t(
             'git_integration_description_prefix',
             'With Git integration, you can clone your Overleaf projects with Git. For full instructions on how to do this,'
           )}{' '}
           <a
-            href="https://www.overleaf.com/learn/how-to/Git_integration"
+            href="https://docs.overleaf.com/integrations-and-add-ons/git-integration-and-github-synchronization/git-integration"
             target="_blank"
             rel="noopener noreferrer"
           >
@@ -257,36 +282,43 @@ export function GitTokensWidget() {
             )}
           </a>
           .
-        </p>
+        </p>}
 
         <div className="git-tokens-header-row d-flex align-items-center justify-content-between mb-2">
           <h4 className="h5 font-weight-bold mb-0">
-            {t('your_git_auth_tokens', 'Your Git authentication tokens')}
+            {gitBridgeEnabled || !mcpEnabled
+              ? t('your_git_auth_tokens', 'Your Git authentication tokens')
+              : t('user_personal_access_tokens', 'Personal access tokens')}
           </h4>
           {!hasTokens && !loading && (
-            <OLButton variant="secondary" onClick={handleGenerate}>
+            <OLButton
+              variant="secondary"
+              onClick={handleGenerate}
+              disabled={!canGenerate}
+            >
               {t('generate_token', 'Generate token')}
             </OLButton>
           )}
         </div>
 
-        <p className="small git-tokens-instruction-text">
+        {(gitBridgeEnabled || !mcpEnabled) && <p className="small git-tokens-instruction-text">
           {t(
             'your_git_auth_tokens_instructions',
             'Your Git authentication tokens should be entered whenever you’re prompted for a password.'
           )}
-        </p>
+        </p>}
 
         {mcpEnabled && (
           <div className="git-token-scopes mb-3">
             <p className="small fw-bold mb-1">
               {t('personal_access_token_scopes', 'Token permissions')}
             </p>
-            <div className="form-check">
+            {gitBridgeEnabled && <div className="form-check">
               <input
                 className="form-check-input"
                 type="checkbox"
                 id="git-token-scope-git-bridge"
+                disabled={!gitAccess}
                 checked={scopeGitBridge}
                 onChange={e => setScopeGitBridge(e.target.checked)}
               />
@@ -296,12 +328,13 @@ export function GitTokensWidget() {
               >
                 {t('personal_access_token_scope_git_bridge', 'Git integration')}
               </label>
-            </div>
+            </div>}
             <div className="form-check">
               <input
                 className="form-check-input"
                 type="checkbox"
                 id="git-token-scope-mcp"
+                disabled={!mcpAccess}
                 checked={scopeMcp}
                 onChange={e => setScopeMcp(e.target.checked)}
               />
@@ -445,7 +478,7 @@ export function GitTokensWidget() {
                             variant="danger"
                             size="sm"
                             onClick={() => setTokenToDelete(token)}
-                            accessibilityLabel="Remove"
+                            accessibilityLabel={t('remove', 'Remove')}
                             icon="delete"
                           />
                         </span>
@@ -460,6 +493,7 @@ export function GitTokensWidget() {
                 variant="link"
                 className="btn-inline-link"
                 onClick={handleGenerate}
+                disabled={!canGenerate}
                 aria-label={t('add_another_token', 'Add another token')}
               >
                 {t('add_another_token', 'Add another token')}
@@ -498,7 +532,7 @@ export function GitTokensWidget() {
           <div className="git-bridge-copy">
             <code
               id="modal-git-auth-token"
-              aria-label="Git authentication token"
+              aria-label={t('git_auth_token', 'Git authentication token')}
             >
               {generatedToken || ''}
             </code>
@@ -528,7 +562,7 @@ export function GitTokensWidget() {
               'For full instructions on using authentication tokens, visit our'
             )}{' '}
             <a
-              href="https://www.overleaf.com/learn/how-to/Git_integration"
+              href="https://docs.overleaf.com/integrations-and-add-ons/git-integration-and-github-synchronization/git-integration/git-integration-authentication-tokens"
               target="_blank"
               rel="noopener noreferrer"
             >
@@ -544,7 +578,7 @@ export function GitTokensWidget() {
               setShowGenerateModal(false)
               setGeneratedToken(null)
             }}
-            aria-label="Close dialog"
+            aria-label={t('close_dialog', 'Close dialog')}
           >
             {t('close', 'Close')}
           </OLButton>
@@ -579,7 +613,7 @@ export function GitTokensWidget() {
           <OLButton
             variant="danger"
             onClick={handleDelete}
-            aria-label="Delete token"
+            aria-label={t('delete_token', 'Delete token')}
           >
             {t('delete_token', 'Delete token')}
           </OLButton>

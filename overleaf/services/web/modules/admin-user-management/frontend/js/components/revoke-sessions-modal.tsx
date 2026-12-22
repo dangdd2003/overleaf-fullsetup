@@ -1,3 +1,5 @@
+import { useTranslation } from 'react-i18next'
+import { useActionNotice } from '@/shared/hooks/use-auto-dismiss'
 import { useState } from 'react'
 import {
   OLModal,
@@ -27,8 +29,9 @@ export default function RevokeSessionsModal({
   isSelf,
   onSuccess,
 }: RevokeSessionsModalProps) {
+  const { t } = useTranslation()
   const [isLoading, setIsLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useActionNotice()
 
   async function handleRevoke() {
     setIsLoading(true)
@@ -47,7 +50,10 @@ export default function RevokeSessionsModal({
         onHide()
       }
     } catch (err: any) {
-      setError(err?.message || 'Failed to revoke user sessions')
+      setError(
+        err?.message ||
+          t('admin_revoke_sessions_failed', 'Failed to revoke user sessions')
+      )
     } finally {
       setIsLoading(false)
     }
@@ -56,40 +62,50 @@ export default function RevokeSessionsModal({
   return (
     <OLModal show={show} onHide={onHide}>
       <OLModalHeader closeButton>
-        <OLModalTitle>Revoke Active Sessions</OLModalTitle>
+        <OLModalTitle>
+          {t('admin_revoke_active_sessions', 'Revoke Active Sessions')}
+        </OLModalTitle>
       </OLModalHeader>
       <OLModalBody>
         {error ? (
           <Notification type="error" content={error} className="mb-3" />
         ) : null}
         <p>
-          Are you sure you want to revoke all active sessions for{' '}
-          <strong>{userEmail}</strong>?
+          {t(
+            'admin_revoke_sessions_confirm',
+            'Are you sure you want to revoke all active sessions for __email__?',
+            { email: userEmail }
+          )}
         </p>
         {isSelf ? (
           <div className="alert alert-info">
-            <strong>Note:</strong> This will terminate active sessions across
-            all other browsers and devices. Your current session will remain
-            active.
+            <strong>{t('admin_note_label', 'Note:')}</strong>{' '}
+            {t(
+              'admin_revoke_self_sessions_note',
+              'This will terminate active sessions across all other browsers and devices. Your current session will remain active.'
+            )}
           </div>
         ) : (
           <div className="alert alert-warning">
-            <strong>Warning:</strong> This will immediately log the user out and
-            terminate all active browser sessions across all devices.
+            <strong>{t('admin_warning_label', 'Warning:')}</strong>{' '}
+            {t(
+              'admin_revoke_other_sessions_warning',
+              'This will immediately log the user out and terminate all active browser sessions across all devices.'
+            )}
           </div>
         )}
       </OLModalBody>
       <OLModalFooter>
         <OLButton variant="secondary" onClick={onHide} disabled={isLoading}>
-          Cancel
+          {t('cancel', 'Cancel')}
         </OLButton>
         <OLButton
           variant="danger"
           onClick={handleRevoke}
           isLoading={isLoading}
-          loadingLabel="Revoking..."
+          loadingLabel={t('admin_revoking', 'Revoking...')}
         >
-          Revoke All Sessions
+          {t('admin_revoke_all_sessions', 'Revoke All Sessions')}
         </OLButton>
       </OLModalFooter>
     </OLModal>

@@ -3,11 +3,12 @@ import { useTranslation } from 'react-i18next'
 import { AssistantBlock } from '../../agent/agent-messages'
 import type { RetryingState } from '../../agent/agent-state'
 import { useRetryCountdown } from '../../hooks/use-retry-countdown'
-import { RetryError, retryLabel } from '../retry-status'
+import { retryLabel } from '../retry-status'
 import {
   formatElapsed,
   formatCompletedStatus,
   nextStatusWord,
+  liveStatusLabel,
   deriveStatusMode,
   countOutputTokens,
   formatTokenCount,
@@ -107,6 +108,8 @@ export const AgentStatusLine: FC<{
   fixedLabel?: string
   /** A provider retry in progress; its countdown replaces the word. */
   retry?: RetryingState | null
+  /** Called when the user cancels a retry wait. */
+  onCancel?: () => void
 }> = ({
   startedAt,
   blocks = [],
@@ -117,6 +120,7 @@ export const AgentStatusLine: FC<{
   onWordChange,
   fixedLabel,
   retry = null,
+  onCancel,
 }) => {
   const { t } = useTranslation()
   const retrySeconds = useRetryCountdown(retry?.deadline ?? null)
@@ -221,7 +225,8 @@ export const AgentStatusLine: FC<{
           </svg>
         </span>
         <span className="ai-assist-status-text">
-          {elapsed ? `${elapsed} · ` : ''}Waiting for approval
+          {elapsed ? `${elapsed} · ` : ''}
+          {t('ai_assist_status_waiting_approval', 'Waiting for approval')}
         </span>
       </div>
     )
@@ -270,7 +275,7 @@ export const AgentStatusLine: FC<{
   if (mode === 'thinking' && last?.type === 'thinking') {
     activity = thinkingPhrase(now - (last.startedAt ?? startedAt))
   } else if (mode === 'tool') {
-    activity = 'Running tools'
+    activity = t('ai_assist_status_running_tools', 'Running tools')
   }
 
   const meta: { key: string; content: ReactNode }[] = []
@@ -282,7 +287,9 @@ export const AgentStatusLine: FC<{
     if (tokens > 0) {
       meta.push({
         key: 'tokens',
-        content: `↓ ${formatTokenCount(tokens)} tokens`,
+        content: `↓ ${t('ai_assist_status_token_tally', '__amount__ tokens', {
+          amount: formatTokenCount(tokens),
+        })}`,
       })
     }
   }
@@ -307,9 +314,17 @@ export const AgentStatusLine: FC<{
           </span>
         )}
         <span className="ai-assist-status-verb">
-          {retrying ?? fixedLabel ?? `${activity ?? word}…`}
+          {retrying ?? fixedLabel ?? `${activity ?? liveStatusLabel(word)}…`}
         </span>
-        {retry && <RetryError retry={retry} />}
+        {retry && onCancel && (
+          <button
+            type="button"
+            className="ai-assist-retry-cancel"
+            onClick={onCancel}
+          >
+            {t('cancel', 'Cancel')}
+          </button>
+        )}
       </span>
     </div>
   )

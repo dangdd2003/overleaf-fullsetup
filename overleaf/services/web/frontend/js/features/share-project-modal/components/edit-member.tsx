@@ -63,6 +63,8 @@ export default function EditMember({
 
   const { monitorRequest, setSuccessActionMessage } = useShareProjectContext()
   const { projectId, project, updateProject, features } = useProjectContext()
+  // a site admin's limit has no plan to upgrade
+  const setByAdmin = features.collaboratorsSetByAdmin
   const { members, invites } = project || {}
   const user = useUserContext()
 
@@ -215,11 +217,15 @@ export default function EditMember({
         <div className="px-2">
           {member.email}
           {member.pendingEditor && (
-            <div className="small fw-normal">{t('view_only_downgraded')}</div>
+            <div className="small fw-normal">
+              {setByAdmin ? t('view_only_access') : t('view_only_downgraded')}
+            </div>
           )}
           {member.pendingReviewer && (
             <div className="small fw-normal">
-              {t('view_only_reviewer_downgraded')}
+              {setByAdmin
+                ? t('view_only_access')
+                : t('view_only_reviewer_downgraded')}
             </div>
           )}
           {shouldWarnMember() && (
@@ -370,11 +376,17 @@ export default function EditMember({
             <div className="email-warning">
               {member.email}
               {member.pendingEditor && (
-                <div className="subtitle">{t('view_only_downgraded')}</div>
+                <div className="subtitle">
+                  {setByAdmin
+                    ? t('view_only_access')
+                    : t('view_only_downgraded')}
+                </div>
               )}
               {member.pendingReviewer && (
                 <div className="subtitle">
-                  {t('view_only_reviewer_downgraded')}
+                  {setByAdmin
+                    ? t('view_only_access')
+                    : t('view_only_reviewer_downgraded')}
                 </div>
               )}
               {shouldWarnMember() && (

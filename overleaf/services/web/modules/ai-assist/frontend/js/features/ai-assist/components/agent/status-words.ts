@@ -1,213 +1,17 @@
+import i18next from 'i18next'
 import { AssistantBlock } from '../../agent/agent-messages'
 import { estimateTokens } from '../../agent/context/budget'
 
 /**
- * The vocabulary of the idle / text-generating status line.
+ * Curated vocabulary for the idle / text-generating status line.
  *
  * No entry here may double as a tool verb (Reading, Editing, Searching,
  * Compiling, Creating, Listing, Mapping). Those belong to the activity line,
  * where they describe a call that is genuinely in flight.
  * `agent-status-line.test.tsx` enforces this.
  */
-export const STATUS_WORDS = [
-  // Overleaf and LaTeX flavour
-  'Overleafing',
-  'Typesetting',
-  'Kerning',
-  'Preambling',
-  'TeXing',
-  'Knuthing',
-  'Floating',
-  'Hyphenating',
-  'Justifying',
-  'Glueing',
-  'Sectioning',
-  'Ligaturing',
-  'Paginating',
-  'Badboxing',
-  'Lamporting',
-  'BibTeXing',
-  'TikZing',
-  'Beamering',
-  'XeLaTeXing',
-  'LuaTeXing',
-  'Metafonting',
-  'Microtyping',
-  'Backslashing',
-  'Brace-balancing',
-  'Macro-expanding',
-  'Ampersanding',
-  'Tabulating',
-  'Itemizing',
-  'Enumerating',
-  'Cross-referencing',
-  'Captioning',
-  'Figuring',
-  'Theoremizing',
-  'Lemmatizing',
-  'Subscripting',
-  'Superscripting',
-  'Italicizing',
-  'Emboldening',
-  'Small-capping',
-  'Em-dashing',
-  'Quadding',
-  'Hfilling',
-  'Vspacing',
-  'Clearpaging',
-  'Overfulling',
-  'Underfulling',
-  'Unboxing',
-  'Widow-hunting',
-  'Orphan-rescuing',
-  'Penalizing',
-  'Documentclassing',
-  'Usepackaging',
-  'Newcommanding',
-  'Mathmoding',
-  'Dollar-signing',
-  'Align-starring',
-  'Labeling',
-  'Hyperreffing',
-  'PDFLaTeXing',
-  'Latexmking',
-  'SyncTeXing',
-  'ChkTeXing',
-  'Biblatexing',
-  'Natbibbing',
-  'Fontspeccing',
-  'Baselineskipping',
-  'Line-breaking',
-  'Indenting',
-  'Minipaging',
-  'Parboxing',
-  'Twocolumning',
-  'Multicolumning',
-  'Booktabbing',
-  'Pgfplotting',
-  'Tcolorboxing',
-  'Verbatimming',
-  'Escaping',
-  'Table-of-contenting',
-  'CTANing',
-  'Lion-taming',
-  'Pi-approaching',
-  // Print shop flavour
-  'Gutenberging',
-  'Letterpressing',
-  'Typecasting',
-  'Inking',
-  'Serifing',
-  'Font-fiddling',
-  'Margin-nudging',
-  'Galley-proofing',
-  'Glyphing',
-  'River-fording',
-  'Drop-capping',
-  'Dingbatting',
-  'Fleuron-sprinkling',
-  // Overleaf itself
-  'Leafing',
-  'Page-turning',
-  'Track-changing',
-  'Collaborating',
-  'Rich-texting',
-  'Git-bridging',
-  'Dropboxing',
-  'Templating',
-  'Word-counting',
-  // Academic & editorial flavour
-  'arXiving',
-  'Reviewer-2-appeasing',
-  'Rebutting',
-  'Camera-readying',
-  'Deadline-dodging',
-  'Citation-hunting',
-  'Paraphrasing',
-  'Caveating',
-  'Abstracting',
-  'Appendixing',
-  'Acknowledging',
-  'Hypothesizing',
-  'Postulating',
-  'Theorizing',
-  'Pontificating',
-  'Peer-reviewing',
-  'Proofreading',
-  'Annotating',
-  'Footnoting',
-  'Citing',
-  'Drafting',
-  'Composing',
-  'Articulating',
-  'Preparing',
-  'Et-al-ing',
-  'Ibid-ing',
-  'QED-ing',
-  'Corollarizing',
-  'Axiomatizing',
-  'Tenure-tracking',
-  'H-indexing',
-  // General whimsy
-  'Brewing',
-  'Percolating',
-  'Noodling',
-  'Pondering',
-  'Simmering',
-  'Conjuring',
-  'Cogitating',
-  'Mulling',
-  'Puzzling',
-  'Tinkering',
-  'Whirring',
-  'Ruminating',
-  'Marinating',
-  'Wrangling',
-  'Herding',
-  'Spelunking',
-  'Concocting',
-  'Musing',
-  'Deliberating',
-  'Frolicking',
-] as const
-
-type StatusWord = (typeof STATUS_WORDS)[number]
-
-/**
- * A different word from the one on screen.
- */
-export function nextStatusWord(current: string | null): string {
-  const choices = STATUS_WORDS.filter(word => word !== current)
-  return choices[Math.floor(Math.random() * choices.length)]
-}
-
-/**
- * How long the run has been going, in Claude Code's shape: "12s", "1m 7s".
- */
-export function formatElapsed(elapsedMs: number): string {
-  const totalSeconds = Math.floor(elapsedMs / 1000)
-  if (totalSeconds < 1) return ''
-  if (totalSeconds < 60) return `${totalSeconds}s`
-
-  const minutes = Math.floor(totalSeconds / 60)
-  const seconds = totalSeconds % 60
-  return `${minutes}m ${seconds}s`
-}
-
-/**
- * Format total completed running duration, ensuring sub-second runs show "1s".
- */
-export function formatDuration(elapsedMs: number): string {
-  const totalSeconds = Math.round(elapsedMs / 1000)
-  if (totalSeconds <= 1) return '1s'
-  if (totalSeconds < 60) return `${totalSeconds}s`
-
-  const minutes = Math.floor(totalSeconds / 60)
-  const seconds = totalSeconds % 60
-  return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`
-}
-
-const PAST_TENSE_WORDS: Record<string, string> = {
+// Keep a stable word in the transcript; localize it only when rendering.
+const pastForms: Record<string, string> = {
   // Overleaf and LaTeX flavour
   Overleafing: 'Overleafed',
   Typesetting: 'Typeset',
@@ -367,11 +171,59 @@ const PAST_TENSE_WORDS: Record<string, string> = {
   Musing: 'Mused',
   Deliberating: 'Deliberated',
   Frolicking: 'Frolicked',
-  Working: 'Worked',
-  Thinking: 'Thought',
+  // Additional editorial verbs
+  Aligning: 'Aligned',
+  Analyzing: 'Analyzed',
+  Checking: 'Checked',
+  Formatting: 'Formatted',
+  Indexing: 'Indexed',
+  Organizing: 'Organized',
+  Polishing: 'Polished',
+  Reasoning: 'Reasoned',
+  Refining: 'Refined',
+  Reviewing: 'Reviewed',
+  Structuring: 'Structured',
 }
 
-const PAST_TENSE_FORMS = new Set(Object.values(PAST_TENSE_WORDS))
+export const STATUS_WORDS: readonly string[] = Object.keys(pastForms)
+
+function statusKey(word: string) {
+  return word.toLowerCase().replace(/-/g, '_')
+}
+
+export function liveStatusLabel(word: string): string {
+  return i18next.t(`ai_assist_status_word_${statusKey(word)}`, word)
+}
+
+/**
+ * A different word from the one on screen.
+ */
+export function nextStatusWord(current: string | null): string {
+  const choices = STATUS_WORDS.filter(word => word !== current)
+  return choices[Math.floor(Math.random() * choices.length)]
+}
+
+function timeUnit(value: number, unit: 'minute' | 'second'): string {
+  return value.toLocaleString(i18next.language || 'en', {
+    style: 'unit', unit, unitDisplay: 'narrow',
+  })
+}
+
+function durationLabel(totalSeconds: number, showZeroSeconds: boolean): string {
+  if (totalSeconds < 60) return timeUnit(totalSeconds, 'second')
+  const minutes = timeUnit(Math.floor(totalSeconds / 60), 'minute')
+  const seconds = totalSeconds % 60
+  return seconds || showZeroSeconds ? `${minutes} ${timeUnit(seconds, 'second')}` : minutes
+}
+
+export function formatElapsed(elapsedMs: number): string {
+  const seconds = Math.floor(elapsedMs / 1000)
+  return seconds < 1 ? '' : durationLabel(seconds, true)
+}
+
+export function formatDuration(elapsedMs: number): string {
+  return durationLabel(Math.max(1, Math.round(elapsedMs / 1000)), false)
+}
 
 export function regularPastTense(trimmed: string): string {
   if (trimmed.endsWith('ed')) return trimmed
@@ -384,13 +236,24 @@ export function regularPastTense(trimmed: string): string {
 }
 
 export function toPastTense(word: string): string {
-  if (!word) return 'Worked'
+  if (!word) return i18next.t('ai_assist_status_past_working', 'Worked')
   const trimmed = word.replace(/…$/, '').trim()
-  if (Object.prototype.hasOwnProperty.call(PAST_TENSE_WORDS, trimmed)) {
-    return PAST_TENSE_WORDS[trimmed]
+  if (trimmed === 'Thinking' || trimmed === 'Thought') {
+    return i18next.t('ai_assist_status_past_thinking', 'Thought')
   }
-  if (PAST_TENSE_FORMS.has(trimmed)) return trimmed
-  return regularPastTense(trimmed)
+  // Older transcripts stored the translated label instead of the stable word.
+  const canonical = Object.hasOwn(pastForms, trimmed)
+    ? trimmed
+    : STATUS_WORDS.find(candidate => liveStatusLabel(candidate) === trimmed)
+  if (canonical) {
+    return i18next.t(
+      `ai_assist_status_past_${statusKey(canonical)}`,
+      pastForms[canonical]
+    )
+  }
+  if (Object.values(pastForms).includes(trimmed)) return trimmed
+  // A legacy label saved in another language cannot be inflected reliably.
+  return i18next.t('ai_assist_status_past_working', 'Worked')
 }
 
 /**
@@ -400,7 +263,10 @@ export function toPastTense(word: string): string {
 export function formatCompletedStatus(word: string, elapsedMs: number): string {
   const pastWord = toPastTense(word)
   const duration = formatDuration(elapsedMs)
-  return `${pastWord} for ${duration}`
+  return i18next.t('ai_assist_completed_status', '__action__ for __duration__', {
+    action: pastWord,
+    duration,
+  })
 }
 
 /**
@@ -459,24 +325,30 @@ export function countOutputTokens(blocks: AssistantBlock[]): number {
  * "840", "1.2k", "12.4k" — Claude Code's token counter shape.
  */
 export function formatTokenCount(tokens: number): string {
-  if (tokens < 1000) return `${tokens}`
-  return `${(tokens / 1000).toFixed(1)}k`
+  if (i18next.language === 'en') {
+    return tokens < 1000 ? `${tokens}` : `${(tokens / 1000).toFixed(1)}k`
+  }
+  return tokens.toLocaleString(i18next.language, {
+    notation: 'compact', maximumFractionDigits: 1,
+  })
 }
 
 /**
  * Claude Code's thinking ladder: the phrase climbs with how long the current
  * thinking burst has run. It says how long, never how close to done.
  */
-const THINKING_LADDER: [number, string][] = [
-  [45000, 'Deep in thought'],
-  [30000, 'Thinking some more'],
-  [20000, 'Thinking more'],
-  [10000, 'Still thinking'],
-]
-
 export function thinkingPhrase(thinkingMs: number): string {
-  for (const [after, phrase] of THINKING_LADDER) {
-    if (thinkingMs >= after) return phrase
+  if (thinkingMs >= 45000) {
+    return i18next.t('ai_assist_thinking_deep', 'Deep in thought')
   }
-  return 'Thinking'
+  if (thinkingMs >= 30000) {
+    return i18next.t('ai_assist_thinking_some_more', 'Thinking some more')
+  }
+  if (thinkingMs >= 20000) {
+    return i18next.t('ai_assist_thinking_more', 'Thinking more')
+  }
+  if (thinkingMs >= 10000) {
+    return i18next.t('ai_assist_thinking_still', 'Still thinking')
+  }
+  return i18next.t('ai_assist_thinking', 'Thinking')
 }

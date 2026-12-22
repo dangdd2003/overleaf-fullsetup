@@ -77,6 +77,7 @@ describe('table: card', function () {
     expect(document.querySelector('.ai-table-latex')!.textContent).to.include('\\label{tab:acc}')
     expect(screen.queryByText('Changes')).to.equal(null)
     expect(screen.getByRole('button', { name: /Regenerate/ })).to.exist
+    expect(screen.getByRole('status').textContent).to.include('Generated')
   })
 
   it('shows the change when it replaces a selection', function () {
@@ -95,16 +96,18 @@ describe('table: card', function () {
         })}
       />
     )
+    // The reveal hook caps progress per frame, even on a busy test worker.
     await waitFor(() => {
       expect(document.querySelector('.ai-table-latex')!.textContent).to.include('A & 1')
-    })
+    }, { timeout: 4000 })
+    expect(screen.getByRole('status').textContent).to.include('Writing')
   })
 
   it('explains a model that cannot read images', function () {
     render(<TableCard {...props({ phase: { name: 'imageUnsupported' }, versions: [] })} />)
     expect(
       screen.getByText(
-        "This model can't read images. Choose a vision-capable model in AI settings, or paste the cells as text."
+        "AI cannot read images here. Please paste the cells as text."
       )
     ).to.exist
   })

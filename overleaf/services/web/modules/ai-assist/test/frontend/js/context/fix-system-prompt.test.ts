@@ -4,7 +4,7 @@ import {
   FIX_WEB_PROMPT,
   FIX_FETCH_PROMPT,
   fixSystemPromptFor,
-} from '../../../../frontend/js/features/ai-assist/agent/context/fix-system-prompt'
+} from '../../../../app/src/AiAssistFixSystemPrompt.mjs'
 import { SYSTEM_PROMPT } from '../../../../frontend/js/features/ai-assist/agent/context/system-prompt'
 import { buildRequest } from '../../../../frontend/js/features/ai-assist/agent/context/build-request'
 
@@ -65,12 +65,12 @@ describe('FIX_SYSTEM_PROMPT', function () {
 
   it('ranks fixes by how invasive they are', function () {
     expect(FIX_SYSTEM_PROMPT).to.match(/least invasive/)
-    expect(FIX_SYSTEM_PROMPT).to.match(/fewest lines/)
+    expect(FIX_SYSTEM_PROMPT).to.match(/fewest\s+lines/)
   })
 
   it('answers with an edit, never with only an explanation', function () {
     expect(FIX_SYSTEM_PROMPT).to.match(/Your answer is an edit/)
-    expect(FIX_SYSTEM_PROMPT).to.match(/Never answer with only an\s+explanation/)
+    expect(FIX_SYSTEM_PROMPT).to.match(/no safe source change exists/)
     expect(FIX_SYSTEM_PROMPT).to.not.match(/Not\s+every entry is a defect/i)
   })
 

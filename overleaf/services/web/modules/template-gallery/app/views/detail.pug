@@ -16,6 +16,10 @@ block content
 				.row
 					.col-12
 						.alert.alert-warning(role='status')= translate('gallery_admin_preview_state', { state: adminPreviewState })
+			if privateStateKey
+				.row
+					.col-12
+						.alert.alert-warning(role='status')= translate('template_gallery_private_state', { state: translate(privateStateKey) })
 			.row.previous-page-link-container
 				.col-lg-6
 					+previous-page-link(backHref, translate('gallery_back_to_all', { itemPlural: translate(copy.itemPluralKey) }))
@@ -30,7 +34,8 @@ block content
 										span.badge.bg-info(
 											data-bs-toggle='tooltip'
 											data-bs-placement='bottom'
-											title=translate('template_approved_by_publisher')
+											data-bs-title=translate('template_approved_by_publisher')
+											tabindex='0'
 										)
 											span.badge-content= translate('official')
 					.row.cta-links-container
@@ -59,6 +64,7 @@ block content
 										data-bs-toggle='tooltip'
 										data-bs-placement='bottom'
 										data-timestamp-for-title=item.lastUpdated.epoch
+										tabindex='0'
 									)= item.lastUpdated.relative
 						if item.licenseLabel
 							.template-detail

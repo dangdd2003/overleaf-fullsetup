@@ -1,3 +1,4 @@
+import HoverHint from "@/shared/components/hover-hint";
 import React, {
   useCallback,
   useEffect,
@@ -8,14 +9,17 @@ import React, {
 import { useTranslation } from "react-i18next";
 import { useProjectContext } from "@/shared/context/project-context";
 import AgentPanelHeader from "./agent-panel-header";
+import AiConsentNotice from "../ai-consent-notice";
 import "../../../../../stylesheets/ai-assist.scss";
 import OLButton from "@/shared/components/ol/ol-button";
 import OLTooltip from "@/shared/components/ol/ol-tooltip";
 import useEventListener from "@/shared/hooks/use-event-listener";
 import { ArrowDown, NotePencil, SidebarSimple } from "@phosphor-icons/react";
-import { AiAssistant } from "../../assistant";
-import { TranscriptEntry } from "../../agent/agent-messages";
+import { TranscriptEntry, prepareTranscriptForRetry } from "../../agent/agent-messages";
 import { ChatImage } from "../../providers/types";
+import { canOfferTryWithFast } from "../../providers/model-fallback";
+import { RequestFailureActions } from "../retry-status";
+import { resolveChatModel } from "../../provider-store";
 import { AgentMode, MODE_LABELS } from "../../agent/agent-mode";
 import { gatherSlashContext } from "../../agent/slash-commands/gather";
 import { renderCommandBlock } from "../../agent/slash-commands/render";
@@ -23,7 +27,6 @@ import { slashCommandById } from "../../agent/slash-commands/catalog";
 import { SlashCommandInvocation } from "../../agent/slash-commands/types";
 import { SelectionScope } from "../../agent/starters/selection-types";
 import { ProjectFile, ProjectHandle } from "../../agent/project-handle";
-import { TOOLS } from "../../agent/tools/registry";
 import { PdfSelectionAction } from "../../pdf/pdf-selection-action";
 import { usePdfContext } from "../../pdf/use-pdf-context";
 import { suggestCaptureTitle } from "../../pdf/crop";
@@ -54,11 +57,15 @@ import {
   fetchChat,
   getActiveChatId,
   getStoredChatMode,
+  getStoredChatModel,
+  getStoredChatSearch,
+  setStoredChatSearch,
   newChatId,
   renameChat,
   saveChat,
   setActiveChatId,
   setStoredChatMode,
+  setStoredChatModel,
 } from "../../agent/chat-history-client";
 import { ChatHistoryMenu } from "./chat-history-menu";
 import { AgentMessageView } from "./agent-message";
@@ -379,6 +386,12 @@ function AgentPanelInner({
   }, [activeDock, setDock, setIsRightOpen]);
 
   const [chatId, setChatId] = useState(() => getActiveChatId(projectId));
+  const [webSearchEnabled, setWebSearchEnabledState] = useState(() => getStoredChatSearch(projectId, chatId));
+  const setWebSearchEnabled = useCallback((enabled: boolean) => {
+    setWebSearchEnabledState(enabled);
+    setStoredChatSearch(projectId, chatId, enabled);
+  }, [projectId, chatId]);
+  const [chatModel, setChatModel] = useState(() => getStoredChatModel(projectId, chatId));
   const chatIdRef = useRef(chatId);
   chatIdRef.current = chatId;
   // Chats started in this panel and not yet sent anything: the server has
@@ -398,6 +411,8 @@ function AgentPanelInner({
     state,
     setState,
     setMode,
+    modeUpdating,
+    modeUpdateFailed,
     chatTitle: eventChatTitle,
     isTitleGenerated,
     handle,
@@ -416,11 +431,11 @@ function AgentPanelInner({
     needsConsent,
     allowConsent,
   } = useAgentRun({
-    tools: TOOLS,
     cacheKey: projectId,
     initialTranscript,
     initialMode,
     chatId,
+    chatModel,
   });
 
   // The PDF viewer's contributions (selection, double-click, boxes, highlights)
@@ -458,8 +473,8 @@ function AgentPanelInner({
         if (usableChatTitle(chat.title)) {
           setChatTitle(chat.title);
         }
-        if (chat.mode) {
-          setMode(chat.mode);
+        if (chat.mode && !stateRef.current.running) {
+          void setMode(chat.mode);
           setStoredChatMode(projectId, chatId, chat.mode);
         }
         if (Array.isArray(chat.transcript) && chat.transcript.length > 0) {
@@ -666,7 +681,10 @@ function AgentPanelInner({
   // Mirror the conversation to a JSON file on the server once a run settles or mode changes.
   // The ref skips re-saving a chat that was just opened from history, which
   // would otherwise bump its timestamp without any change.
+  const lastRunningChat = useRef<string | null>(null);
   useEffect(() => {
+    const justFinished = lastRunningChat.current === chatId;
+    lastRunningChat.current = state.running ? chatId : null;
     if (state.running || state.transcript.length === 0) return;
     if (
       lastSavedRef.current.transcript === state.transcript &&
@@ -676,10 +694,17 @@ function AgentPanelInner({
     }
     const transcript = state.transcript;
     const mode = state.mode;
-    const timer = window.setTimeout(() => {
+    const save = () => {
       lastSavedRef.current = { transcript, mode };
       persistChat(transcript, mode);
-    }, 800);
+    };
+    // A follow-up can cancel a pending debounce. Start saving the finished
+    // reply now; keep debouncing ordinary idle edits as before.
+    if (justFinished) {
+      save();
+      return;
+    }
+    const timer = window.setTimeout(save, 800);
     return () => window.clearTimeout(timer);
   }, [
     persistChat,
@@ -803,7 +828,10 @@ function AgentPanelInner({
    * neither was left by an earlier session and is dropped, as before.
    */
   const startRunWith = useCallback(
-    async (ids: string[] = []) => {
+    async (
+      ids: string[] = [],
+      overrides: { modelOverride?: "fast" | "advanced" } = {},
+    ) => {
       const epoch = chatEpochRef.current;
       // A run still stopping is followed to its end first: the transcript
       // read below is what the new run is rebuilt from, and has to hold
@@ -821,9 +849,25 @@ function AgentPanelInner({
         }
         return waitingIdsRef.current.has(entry.id) ? [entry] : [];
       });
-      await run(next);
+      const prepared = overrides.modelOverride ? prepareTranscriptForRetry(next) : next;
+      if (
+        chatId &&
+        prepared.some((e) => e.role === "assistant" || e.role === "compact") &&
+        lastSavedRef.current.transcript !== prepared
+      ) {
+        lastSavedRef.current = { transcript: prepared, mode: stateRef.current.mode };
+        await saveChat(
+          projectId,
+          chatId,
+          prepared,
+          stateRef.current.mode,
+          chatTitle || undefined,
+        ).catch(() => {});
+        if (chatEpochRef.current !== epoch) return;
+      }
+      await run(prepared, overrides);
     },
-    [run, whenRunEnded],
+    [run, whenRunEnded, chatId, projectId, chatTitle],
   );
 
   // A compaction under way, from the moment it is asked for until its run has
@@ -849,7 +893,10 @@ function AgentPanelInner({
   );
   // "Nothing to compact yet": shown as information, never as an error
   const [compactNotice, setCompactNotice] = useState<string | null>(null);
-  const contextUsageRef = useRef<ReturnType<typeof useContextUsage>>(null);
+  const contextUsage = useContextUsage(state.transcript, chatModel);
+  const hasProvider = contextUsage !== null;
+  const contextUsageRef = useRef(contextUsage);
+  contextUsageRef.current = contextUsage;
 
   useEffect(() => {
     const waiter = compactWaiterRef.current;
@@ -1036,6 +1083,7 @@ function AgentPanelInner({
         id: entryId,
         role: "user",
         text,
+        webSearchEnabled,
         createdAt: Date.now(),
         attachments: initialAttachments,
         ...(command ? { command } : {}),
@@ -1077,6 +1125,7 @@ function AgentPanelInner({
                 transcript.filter((entry) => entry.id !== entryId),
               );
               setRestoredDraft({ text, command });
+              setWebSearchEnabled(optimisticEntry.webSearchEnabled ?? true);
               return;
             }
             // A failed automatic compaction leaves the trim to the budget
@@ -1125,6 +1174,7 @@ function AgentPanelInner({
           if (takenBack()) return;
           const userEntry: TranscriptEntry = {
             ...built,
+            webSearchEnabled: optimisticEntry.webSearchEnabled,
             id: entryId,
             createdAt: optimisticEntry.createdAt ?? Date.now(),
           };
@@ -1196,6 +1246,8 @@ function AgentPanelInner({
       });
     },
     [
+      webSearchEnabled,
+      setWebSearchEnabled,
       handle,
       state.running,
       state.mode,
@@ -1225,8 +1277,7 @@ function AgentPanelInner({
       command?: SlashCommandInvocation,
       images?: ChatImage[],
     ) => {
-      const assistant = AiAssistant.fromStoredSettings();
-      if (!assistant) {
+      if (!hasProvider) {
         return;
       }
 
@@ -1272,7 +1323,7 @@ function AgentPanelInner({
       setAttachments([]);
       setAttachedSelection(null);
     },
-    [attachments, attachedSelection, handle, sendPrompt],
+    [attachments, attachedSelection, hasProvider, sendPrompt],
   );
 
   /**
@@ -1299,8 +1350,6 @@ function AgentPanelInner({
   }, [state.running, enqueueSend, startRunWith]);
 
   // The chat's context window usage: the composer's meter and the /context dashboard
-  const contextUsage = useContextUsage(state.transcript);
-  contextUsageRef.current = contextUsage;
   const [contextOpen, setContextOpen] = useState(false);
 
   /**
@@ -1361,6 +1410,7 @@ function AgentPanelInner({
   const [restoredDraft, setRestoredDraft] = useState<{
     text: string;
     command?: SlashCommandInvocation;
+    webSearchEnabled?: boolean;
   } | null>(null);
 
   /**
@@ -1374,11 +1424,12 @@ function AgentPanelInner({
         const entry = liveTranscriptRef.current.find((e) => e.id === entryId);
         return entry?.role === "user" && entry.pending ? entry : null;
       };
-      const restore = (text: string, command?: SlashCommandInvocation) => {
+      const restore = (text: string, command?: SlashCommandInvocation, searchEnabled?: boolean) => {
         updateTranscript((transcript) =>
           transcript.filter((entry) => entry.id !== entryId),
         );
         setRestoredDraft({ text, command });
+        if (searchEnabled !== undefined) setWebSearchEnabled(searchEnabled);
       };
 
       const entry = queued();
@@ -1387,7 +1438,7 @@ function AgentPanelInner({
         if (waitingIdsRef.current.has(entryId)) {
           takenBackIdsRef.current.add(entryId);
         }
-        restore(entry.text, entry.command);
+        restore(entry.text, entry.command, entry.webSearchEnabled);
         return;
       }
       void enqueueSend(async () => {
@@ -1396,10 +1447,10 @@ function AgentPanelInner({
         const unread = queued();
         if (!unread) return;
         queuedIdsRef.current.delete(entryId);
-        restore(unread.text, unread.command);
+        restore(unread.text, unread.command, unread.webSearchEnabled);
       });
     },
-    [enqueueSend, unqueueMessage, updateTranscript],
+    [enqueueSend, unqueueMessage, updateTranscript, setWebSearchEnabled],
   );
 
   /**
@@ -1473,26 +1524,6 @@ function AgentPanelInner({
   );
 
   const [newChatSeed, setNewChatSeed] = useState(0);
-  const [hasProvider, setHasProvider] = useState(() =>
-    Boolean(AiAssistant.fromStoredSettings()),
-  );
-
-  useEffect(() => {
-    const updateProviderStatus = () => {
-      setHasProvider(Boolean(AiAssistant.fromStoredSettings()));
-    };
-    window.addEventListener("storage", updateProviderStatus);
-    window.addEventListener("focus", updateProviderStatus);
-    window.addEventListener("aiAssist:providerChanged", updateProviderStatus);
-    return () => {
-      window.removeEventListener("storage", updateProviderStatus);
-      window.removeEventListener("focus", updateProviderStatus);
-      window.removeEventListener(
-        "aiAssist:providerChanged",
-        updateProviderStatus,
-      );
-    };
-  }, []);
 
   const onPickStarter = useCallback(
     (picked: PickedStarter | string) => {
@@ -1503,8 +1534,8 @@ function AgentPanelInner({
   );
 
   const handleModeChange = useCallback(
-    (newMode: AgentMode) => {
-      setMode(newMode);
+    async (newMode: AgentMode) => {
+      if (!(await setMode(newMode))) return;
       setStoredChatMode(projectId, chatId, newMode);
       if (state.transcript.length > 0) {
         persistChat(state.transcript, newMode);
@@ -1580,7 +1611,7 @@ function AgentPanelInner({
           startedAt,
           transcript,
           mode,
-          state: { ...stateRef.current, transcript },
+          state: { ...stateRef.current, transcript, mode },
           since: live.seq,
         });
       }
@@ -1608,6 +1639,8 @@ function AgentPanelInner({
       lastSavedRef.current = { transcript, mode };
       setActiveChatId(projectId, id);
       setChatId(id);
+      setWebSearchEnabledState(getStoredChatSearch(projectId, id));
+      setChatModel(getStoredChatModel(projectId, id));
       setChatTitle(title);
       setStoredChatMode(projectId, id, mode);
       setState(
@@ -2023,7 +2056,11 @@ function AgentPanelInner({
                     entry.role === "user" &&
                     (entry.sentDuringRun === true || entryIndex < lastReadIndex)
                   }
-                  pendingApprovalId={state.pendingApproval?.id ?? null}
+                  pendingApprovalId={
+                    entry.role === "assistant" && entryIndex === liveEntryIndex
+                      ? (state.pendingApproval?.id ?? null)
+                      : null
+                  }
                   approvalContext={approvalContext}
                   onDecision={onDecision}
                   isRunning={state.running && entryIndex === liveEntryIndex}
@@ -2060,6 +2097,7 @@ function AgentPanelInner({
                   : undefined
               }
               retry={state.retrying}
+              onCancel={() => void stop()}
               blocks={(() => {
                 const live = state.transcript[liveEntryIndex];
                 return live?.role === "assistant" ? (live.blocks ?? []) : [];
@@ -2095,29 +2133,31 @@ function AgentPanelInner({
           )}
 
           {needsConsent && (
-            <div className="ai-assist-consent" role="alert">
-              <p>
-                {t(
-                  "ai_assist_consent_prompt",
-                  "Using the assistant will send project contents and queries to your configured AI provider.",
-                )}
-              </p>
-              <OLButton
-                type="button"
-                variant="primary"
-                size="sm"
-                onClick={onAllowConsent}
-              >
-                {t("allow_and_continue", "Allow and continue")}
-              </OLButton>
-            </div>
+            <AiConsentNotice variant="info" onConsent={onAllowConsent} />
           )}
 
           {state.error && (
             <div className="ai-assist-error" role="alert">
-              {state.error.code === "contextExhausted" ? (
-                <div className="ai-assist-context-exhausted">
-                  <p>{state.error.message}</p>
+              {state.error.code === "runStepCeiling" ? (
+                <div className="ai-assist-error-body">
+                  <p className="ai-assist-error-message">
+                    {t("ai_assist_run_step_ceiling_body", {
+                      steps: state.error.limit ?? "",
+                      defaultValue:
+                        "This run reached its safety limit of __steps__ model requests. Send a message to carry on from here.",
+                    })}
+                  </p>
+                </div>
+              ) : state.error.code === "contextExhausted" ? (
+                <div>
+                  <div className="ai-assist-error-body">
+                    <p className="ai-assist-error-message">
+                      {t(
+                        "ai_assist_error_context_exhausted",
+                        "This conversation is too long for this model. Compact it or start a new chat to continue.",
+                      )}
+                    </p>
+                  </div>
                   <div className="ai-assist-error-actions">
                     <OLButton
                       type="button"
@@ -2140,86 +2180,110 @@ function AgentPanelInner({
                     </OLButton>
                   </div>
                 </div>
-              ) : (
+              ) : isCompactError(state.error.code) ? (
                 <>
-                  <div className="ai-assist-error-header">
-                    <span className="ai-assist-error-title">
-                      {state.error.status
-                        ? `Upstream Error (HTTP ${state.error.status})`
-                        : state.error.code === "providerAuth"
-                          ? "Authentication Error"
-                          : state.error.code === "network"
-                            ? "Connection Error"
-                            : state.error.code === "runFailed"
-                              ? "Failed to Start Run"
-                              : isCompactError(state.error.code)
-                                ? t(
-                                    "ai_assist_compact_failed_title",
-                                    "Could not compact the conversation",
-                                  )
-                                : "AI Provider Error"}
-                    </span>
-                  </div>
                   <div className="ai-assist-error-body">
                     <p className="ai-assist-error-message">
-                      {state.error.message}
+                      {t(
+                        "ai_assist_compact_failed_title",
+                        "Could not compact the conversation",
+                      )}
                     </p>
-                    {state.error.hint && (
-                      <p className="ai-assist-error-hint">
-                        <strong>Where to fix:</strong> {state.error.hint}
-                      </p>
-                    )}
                   </div>
                   <div className="ai-assist-error-actions">
                     <OLButton
                       type="button"
                       variant="secondary"
                       size="sm"
-                      onClick={() =>
-                        isCompactError(state.error?.code)
-                          ? void compactChat({ trigger: "manual" })
-                          : void enqueueSend(() => startRunWith())
-                      }
+                      onClick={() => void compactChat({ trigger: "manual" })}
                     >
-                      {t("try_again", "Try again")}
+                      {t("ai_assist_retry", "Retry")}
                     </OLButton>
-                    {(state.error.code === "providerAuth" ||
-                      state.error.code === "modelsUnsupported") && (
-                      <OLButton
-                        href="/user/settings"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        variant="secondary"
-                        size="sm"
-                      >
-                        {t("ai_assist_account_settings", "Account Settings")}
-                      </OLButton>
-                    )}
                   </div>
                 </>
-              )}
+              ) : (() => {
+                const failedModelRole =
+                  state.error.modelRole ??
+                  (resolveChatModel(chatModel) === "fast" ? "fast" : "advanced");
+                const isAdvancedFailure = failedModelRole === "advanced";
+                const showTryWithFast = canOfferTryWithFast({
+                  modelRole: failedModelRole,
+                  errorCode: state.error.code,
+                  serverFastSupports: state.error.fastSupportsRequest,
+                  estimatedTokens: contextUsage?.usedTokens,
+                  hasImage: state.transcript.some(
+                    (e) => e.role === "user" && Boolean(e.images?.length),
+                  ),
+                });
+                return (
+                  <>
+                    <div className="ai-assist-error-body">
+                      <p className="ai-assist-error-message">
+                        {state.error.code === "revisionNotProposed"
+                          ? t("ai_assist_revision_not_proposed")
+                          : t(
+                              "ai_assist_request_failed",
+                              "Couldn’t finish this request.",
+                            )}
+                      </p>
+                    </div>
+                    <RequestFailureActions
+                      isAdvanced={isAdvancedFailure}
+                      canTryWithFast={showTryWithFast}
+                      onTryWithFast={() =>
+                        void enqueueSend(() =>
+                          startRunWith([], { modelOverride: "fast" }),
+                        )
+                      }
+                      onRetryAdvanced={() =>
+                        void enqueueSend(() =>
+                          startRunWith([], { modelOverride: "advanced" }),
+                        )
+                      }
+                      onRetry={() => void enqueueSend(() => startRunWith([], { modelOverride: failedModelRole }))}
+                    />
+                  </>
+                );
+              })()}
             </div>
           )}
         </div>
 
         {!isAtBottom && (
-          <button
-            type="button"
-            className="ai-assist-scroll-bottom-btn"
-            onClick={() => scrollToBottom({ smooth: true })}
-            aria-label={t("ai_assist_scroll_to_bottom", "Jump to latest")}
-            title={t("ai_assist_scroll_to_bottom", "Jump to latest")}
+          <HoverHint
+            description={t("ai_assist_scroll_to_bottom", "Jump to latest")}
           >
-            <ArrowDown size={16} weight="bold" />
-          </button>
+            <button
+              type="button"
+              className="ai-assist-scroll-bottom-btn"
+              onClick={() => scrollToBottom({ smooth: true })}
+              aria-label={t("ai_assist_scroll_to_bottom", "Jump to latest")}
+            >
+              <ArrowDown size={16} weight="bold" />
+            </button>
+          </HoverHint>
         )}
       </div>
 
+      {modeUpdateFailed && (
+        <div role="alert" className="text-danger">
+          {t("ai_assist_connector_approve_error", "Could not submit your decision. Please try again.")}
+        </div>
+      )}
       <AgentComposer
+        projectId={projectId}
+        webSearchEnabled={webSearchEnabled}
+        onWebSearchEnabledChange={setWebSearchEnabled}
+        chatModel={chatModel}
+        onChatModelChange={(model) => {
+          setStoredChatModel(projectId, chatId, model);
+          setChatModel(model);
+        }}
         running={state.running}
         disabled={!hasProvider}
         chatId={chatId}
         mode={state.mode}
+        modeUpdating={modeUpdating}
         onModeChange={handleModeChange}
         paths={files.map((file) => file.path)}
         onSend={onSend}

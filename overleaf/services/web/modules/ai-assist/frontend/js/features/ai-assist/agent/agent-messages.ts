@@ -130,6 +130,7 @@ export type TranscriptEntry =
       id: string
       role: 'user'
       text: string
+      webSearchEnabled?: boolean
       /** Timestamp when the entry was created. */
       createdAt?: number
       /** The <project-context> block, rendered at send time and then frozen. */
@@ -175,6 +176,8 @@ export type TranscriptEntry =
       blocks?: AssistantBlock[]
       durationMs?: number
       statusWord?: string
+      modelRole?: 'fast' | 'advanced'
+      fallbackFrom?: 'advanced'
       /**
        * The run asked for a reply after this call's results (null: before
        * anything in this entry) with a message the user never sees. Kept so
@@ -360,4 +363,47 @@ function entriesToMessages(
   }
 
   return messages
+}
+
+/**
+ * Prepares a failed/partial transcript for a retry or "Try with Fast" attempt:
+ * - If the trailing assistant entry ran no tools yet, drops that incomplete entry.
+ * - If it already ran tools (e.g. applied an edit or read a file), keeps those
+ *   tool calls and recorded results intact and trims only trailing text/thinking
+ *   from a crashed post-tool step so the next model resumes cleanly from the tool result.
+ */
+export function prepareTranscriptForRetry(
+  transcript: TranscriptEntry[]
+): TranscriptEntry[] {
+  const last = transcript.at(-1)
+  if (!last || last.role !== 'assistant') return transcript
+  if (last.toolCalls.length === 0) {
+    return transcript.slice(0, -1)
+  }
+  if (!Array.isArray(last.blocks) || last.blocks.length === 0) {
+    return transcript
+  }
+  let lastToolIdx = -1
+  for (let i = last.blocks.length - 1; i >= 0; i--) {
+    if (last.blocks[i]?.type === 'tool_call') {
+      lastToolIdx = i
+      break
+    }
+  }
+  if (lastToolIdx === -1 || lastToolIdx === last.blocks.length - 1) {
+    return transcript
+  }
+  const trimmedBlocks = last.blocks.slice(0, lastToolIdx + 1)
+  const trimmedText = trimmedBlocks
+    .filter((b): b is Extract<AssistantBlock, { type: 'text' }> => b.type === 'text')
+    .map(b => b.text)
+    .join('')
+  return [
+    ...transcript.slice(0, -1),
+    {
+      ...last,
+      text: trimmedText,
+      blocks: trimmedBlocks,
+    },
+  ]
 }

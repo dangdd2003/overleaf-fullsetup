@@ -1,4 +1,8 @@
 import { normalizeProjectPath } from './AiAssistProjectPath.mjs'
+import {
+  introducedLatexEscape,
+  LATEX_ESCAPE_MESSAGE,
+} from './AiAssistLatexGuard.mjs'
 import logger from '@overleaf/logger'
 import { promiseMapWithLimit } from '@overleaf/promise-utils'
 import {
@@ -195,6 +199,16 @@ function abortSignalError() {
   const err = new Error('The tool call was cancelled.')
   err.code = 'aborted'
   return err
+}
+
+/**
+ * The last check before a write. A stopped run starts no write; once this
+ * passes, onCommit tells the run the write has started, so Stop waits for its
+ * real outcome instead of cancelling it (see raceAbort in AiAssistRunManager).
+ */
+function commitPoint(signal, onCommit) {
+  if (signal?.aborted) throw abortSignalError()
+  onCommit?.()
 }
 
 // A server-side compile the tool waits for at most this long.
@@ -1055,7 +1069,7 @@ function highlightResult(highlights) {
 const PDF_HIGHLIGHT_SPEC = {
   name: 'highlight_in_pdf',
   description:
-    "Show a place in the user's PDF viewer: it highlights the place and scrolls to it. Give path and line (and endLine for a range) to show where a source line lands in the PDF, or boxes in PDF points measured from the top-left of each page. Use it after an edit so the user can see what changed, or to show the passage you are talking about. It changes only the viewer, never the project.",
+    "Show a place in the user's PDF viewer: it highlights the place and scrolls to it. Give path and line (and endLine for a range) to show where a source line lands in the PDF, or boxes in PDF points measured from the top-left of each page. Use it after an edit so the user can see what changed, or to show the passage you are talking about. It changes only the viewer, never the project. A highlight shows where something is, not that it works: only a successful compile shows that.",
   parameters: {
     type: 'object',
     properties: {
@@ -1403,11 +1417,13 @@ export class AiAssistTools {
       await checkProjectRead()
       const doc = await this._resolveDoc(projectId, targetPath)
       if (!doc) return null
-      let lines = Array.isArray(doc.lines) ? doc.lines : []
+      let lines = Array.isArray(doc.lines) ? doc.lines : null
       if (this.docUpdater?.getDocument && doc._id) {
         const fetched = await this.docUpdater.getDocument(projectId, doc._id, -1)
-        if (Array.isArray(fetched?.lines)) lines = fetched.lines
+        if (!Array.isArray(fetched?.lines)) throw new Error('Document content unavailable')
+        lines = fetched.lines
       }
+      if (!lines) throw new Error('Document content unavailable')
       return {
         doc,
         docId: doc._id ? String(doc._id) : null,
@@ -1817,8 +1833,21 @@ export class AiAssistTools {
     })
   }
 
+  /**
+   * Refuses an edit that adds a LaTeX reference outside the project or a
+   * command-execution primitive. Pre-existing text is not judged.
+   */
+  _latexEscapeRefusal(plan) {
+    const label = introducedLatexEscape(plan.baseText, plan.lines.join('\n'))
+    if (!label) return null
+    logger.warn({ label, path: plan.path }, '[AiAssist] edit refused: LaTeX reference outside the project')
+    return { status: 'error', error: LATEX_ESCAPE_MESSAGE }
+  }
+
   _checkEditResult(plan) {
     if (plan.result) return markErrorResult(plan.result)
+    const refusal = this._latexEscapeRefusal(plan)
+    if (refusal) return markErrorResult(refusal)
     return {
       status: 'ok',
       path: plan.path,
@@ -1832,6 +1861,9 @@ export class AiAssistTools {
       // (the file or text moved since review) is refused as 'drifted'.
       reviewAnchor: {
         path: plan.path,
+        docId: String(plan.doc._id),
+        baseDigest: digestContent(plan.baseText),
+        resultDigest: digestContent(plan.lines.join('\n')),
         startLine: plan.startLine,
         matchedText: plan.oldText,
       },
@@ -1897,9 +1929,11 @@ export class AiAssistTools {
     if (status === 'skipped') {
       message =
         'No compile ran: another build was still in progress and did not finish in time. Try again.'
-    } else if (status === 'timedout') {
+    } else if (status === 'still-building') {
       message =
-        'The compile timed out. Call compile_project with clean set to true to clear the cached build and rebuild from scratch.'
+        'Stopped waiting for the build. It may still be running; the result is not yet known. Check the editor later rather than starting another build or clearing the cache.'
+    } else if (status === 'timedout') {
+      message = 'The compiler reported a timeout. The build was not verified.'
     } else if (status === 'no-output') {
       message =
         'The compile produced no parsable output. Call compile_project with clean set to true to clear the cached build and rebuild from scratch.'
@@ -2251,6 +2285,16 @@ export class AiAssistTools {
           'There is no compiled PDF to inspect style for. Call compile_project first.',
       }
     }
+    // The model names an earlier build: its ids are used in a compile-service
+    // path and cookie, so they must have the shape the compiler issues
+    if (
+      (args?.againstBuildId !== undefined &&
+        !(typeof args.againstBuildId === 'string' && BUILD_ID_RE.test(args.againstBuildId))) ||
+      (args?.againstClsiServerId !== undefined &&
+        !(typeof args.againstClsiServerId === 'string' && CLSI_SERVER_ID_RE.test(args.againstClsiServerId)))
+    ) {
+      return { error: 'againstBuildId must be a build id from an earlier compile of this project.' }
+    }
 
     let preambleText = ''
     let documentClass = null
@@ -2427,6 +2471,7 @@ export class AiAssistTools {
       images = true,
       imageProvider = null,
       signal,
+      onCommit,
       reviewAnchor = null,
     }
   ) {
@@ -2638,33 +2683,46 @@ export class AiAssistTools {
       case 'edit_file': {
         const plan = await this._planEdit(projectId, args)
         if (plan.result) return plan.result
+        const latexRefusal = this._latexEscapeRefusal(plan)
+        if (latexRefusal) return latexRefusal
         // The edit was reviewed against another target: write nothing.
         if (
           reviewAnchor &&
           (reviewAnchor.path !== plan.path ||
+            reviewAnchor.docId !== String(plan.doc._id) ||
+            reviewAnchor.baseDigest !== digestContent(plan.baseText) ||
+            reviewAnchor.resultDigest !== digestContent(plan.lines.join('\n')) ||
+            reviewAnchor.startLine !== plan.startLine ||
             reviewAnchor.matchedText !== plan.oldText)
         ) {
           return DRIFTED_EDIT_RESULT
         }
-        // setDocument diffs the lines sent against the live text at write
-        // time, so a line typed since the plan read would be reverted. Re-read
-        // right before writing and refuse if the text moved.
-        if (plan.baseText !== undefined) {
-          const fresh = await this.docUpdater.getDocument(
-            projectId,
-            plan.doc._id,
-            -1
-          )
-          const freshText = (fresh?.lines ?? plan.doc.lines ?? []).join('\n')
-          if (freshText !== plan.baseText) return DRIFTED_EDIT_RESULT
+        // Compare text and pass the corresponding version to the updater,
+        // which checks it under the same lock used to apply the edit.
+        const fresh = await this.docUpdater.getDocument(
+          projectId,
+          plan.doc._id,
+          -1
+        )
+        if (
+          !Array.isArray(fresh?.lines) ||
+          !Number.isSafeInteger(fresh.version) ||
+          fresh.version < 0 ||
+          fresh.lines.join('\n') !== plan.baseText
+        ) {
+          return DRIFTED_EDIT_RESULT
         }
-        await this.docUpdater.setDocument(
+        commitPoint(signal, onCommit)
+        const result = await this.docUpdater.setDocument(
           projectId,
           plan.doc._id,
           userId,
           plan.lines,
-          'ai-assist'
+          'ai-assist',
+          false,
+          fresh.version
         )
+        if (result?.versionConflict) return DRIFTED_EDIT_RESULT
         this.invalidateSnapshot(projectId)
         const newLines = plan.newText ? plan.newText.split('\n').length : 1
         this._rememberEdit(
@@ -2694,6 +2752,11 @@ export class AiAssistTools {
                 ? 'Path traversal forbidden: file path cannot reference parent directories.'
                 : "Parameter 'path' is required for create_file.",
           }
+        }
+        // A new file is all new text: the same refusal as an edit.
+        if (introducedLatexEscape('', args.content || '')) {
+          logger.warn({ path: normalizedPath }, '[AiAssist] create refused: LaTeX reference outside the project')
+          return { status: 'error', error: LATEX_ESCAPE_MESSAGE }
         }
         // Creating never replaces: an upsert would silently wipe a document,
         // and a doc over a binary ref would change the file's type. Exact
@@ -2727,15 +2790,27 @@ export class AiAssistTools {
         }
 
         if (this.editorController?.promises?.upsertDocWithPath) {
-          const doc = await this.editorController.promises.upsertDocWithPath(
-            projectId,
-            normalizedPath,
-            lines,
-            'ai-assist',
-            userId
-          )
+          commitPoint(signal, onCommit)
+          let result
+          try {
+            result = await this.editorController.promises.upsertDocWithPath(
+              projectId,
+              normalizedPath,
+              lines,
+              'ai-assist-create',
+              userId
+            )
+          } catch (error) {
+            if (error.code === 'AI_CREATE_EXISTS') {
+              return {
+                status: 'error',
+                error: `${normalizedPath} already exists. Use a different name.`,
+              }
+            }
+            throw error
+          }
           this.invalidateSnapshot(projectId)
-          return created(doc?._id)
+          return created(result?.doc?._id)
         }
 
         if (normalizedPath.includes('/')) {
@@ -2746,6 +2821,7 @@ export class AiAssistTools {
         }
         const rootFolderId =
           (await this._getRootFolderId(projectId)) || 'root-folder'
+        commitPoint(signal, onCommit)
         return new Promise((resolve, reject) => {
           this.editorController.addDoc(
             projectId,
@@ -2803,16 +2879,14 @@ export class AiAssistTools {
         let result
         try {
           result = await withDeadline(
-            this.compileManager.compile(projectId, userId, {}),
+            // clientSignal aborts the CLSI request itself, not only the wait
+            this.compileManager.compile(projectId, userId, { clientSignal: signal }),
             COMPILE_DEADLINE_MS,
             signal
           )
         } catch (err) {
           if (err.code === 'timedOut') {
-            return {
-              status: 'timedOut',
-              error: `Compile did not finish within ${COMPILE_DEADLINE_MS / 60_000} minutes, so the tool stopped waiting. The server may still be building: call compile_project again later.`,
-            }
+            return await this._compileToolResult(projectId, { status: 'still-building', errors: [], warnings: [] }, clean)
           }
           throw err
         }
@@ -2906,6 +2980,10 @@ export class AiAssistTools {
             message:
               'No compile has run in this chat yet. Call compile_project to build the project.',
           }
+        }
+
+        if (compile.status === 'still-building') {
+          return { status: 'still-building', message: 'Stopped waiting; the build may still be running. Its result is not yet known. Check the editor later.' }
         }
 
         const severity = args.severity || 'all'
@@ -3257,6 +3335,7 @@ export class AiAssistTools {
           updated.lineHeight = user.ace.lineHeight
         }
 
+        commitPoint(signal, onCommit)
         await saveUser(user)
 
         return {
@@ -3354,6 +3433,8 @@ export class AiAssistTools {
           }
         }
 
+        // The first write is the commit point; the rest of the batch follows it
+        commitPoint(signal, onCommit)
         const updated = {}
 
         if (compiler !== null) {
@@ -3499,6 +3580,7 @@ export class AiAssistTools {
           updated.spellCheckLanguage = user.ace.spellCheckLanguage
         }
 
+        commitPoint(signal, onCommit)
         await saveUser(user)
 
         return {
@@ -3620,7 +3702,7 @@ export class AiAssistTools {
       {
         name: 'get_outline',
         description:
-          "The section tree with each section's file and line range, plus the \\input graph. Pass section for one subtree.",
+          "The section tree of the document, each section with its file and line range, plus the \\input graph of which file pulls in which. It reads the project index, so it is instant and needs no build. Use it to find where a part of the document lives before you read it: the line ranges it gives are what read_file takes. Pass section to get one section and its subsections only.",
         parameters: {
           type: 'object',
           properties: {
@@ -3634,7 +3716,7 @@ export class AiAssistTools {
       {
         name: 'get_packages',
         description:
-          'The documentclass and every \\usepackage, with the file and line that loads it.',
+          'The document class and every \\usepackage and \\RequirePackage in the project, each with the file and line that loads it. Instant, from the project source. Check it before you rely on a package and before you add one: a package the class already provides, or one already loaded, needs no new line.',
         parameters: {
           type: 'object',
           properties: {},
@@ -3643,7 +3725,7 @@ export class AiAssistTools {
       {
         name: 'get_references',
         description:
-          'Every \\label, \\ref and \\cite in the project with its file, line and whether it resolves, plus any duplicated labels. Pass kind to narrow, or unresolvedOnly to see just what is broken.',
+          'Every \\label, \\ref and \\cite in the project, each with its file, line and whether it resolves, plus any duplicated labels. Instant, from the project source. Pass kind to narrow to labels, refs or citations, or unresolvedOnly to see only what is broken. Before you rename a label, list its refs here and update each one: a rename that misses a ref leaves ?? in the PDF.',
         parameters: {
           type: 'object',
           properties: {
@@ -3662,7 +3744,7 @@ export class AiAssistTools {
       {
         name: 'list_files',
         description:
-          "The project's files with type and line count. Pass glob to narrow it, e.g. sections/*.tex.",
+          "The project's files, each with its type and line count. Instant. Use it for exact paths before you read or edit a file, and to find the bibliography, figures and included chapters. Pass glob to narrow it, e.g. sections/*.tex.",
         parameters: {
           type: 'object',
           properties: {
@@ -3676,11 +3758,11 @@ export class AiAssistTools {
       {
         name: 'read_file',
         description:
-          'Read a text file, or a line range of it, as numbered lines; without from/to, the first 500 lines. When the result is truncated, it gives nextRange: call again with its from and to. Take the range from get_outline or search_text.',
+          'Read a text file, or a line range of it, as numbered lines; without from and to, the first 500 lines. The numbers are the ones edit_file and the PDF tools accept. When the result is truncated, it gives nextRange: call again with its from and to. Take ranges from get_outline or search_text rather than reading whole long files.',
         parameters: {
           type: 'object',
           properties: {
-            path: { type: 'string', description: 'Path to the file to read' },
+            path: { type: 'string', description: 'Project path of the file, e.g. chapters/intro.tex' },
             from: { type: 'number', description: 'First line, 1-indexed' },
             to: { type: 'number', description: 'Last line, inclusive' },
           },
@@ -3690,11 +3772,14 @@ export class AiAssistTools {
       {
         name: 'search_text',
         description:
-          "Find a string or regular expression across the project's text files, with context lines. Returns at most 50 hits (total and truncated say whether there are more). Regular expressions time out after 2 seconds. Pass glob to search only matching files.",
+          "Find a string across the project's text files, with surrounding lines; with regexp true, the query is a regular expression. It searches the .tex source, not the PDF (search_compiled_pdf does that). It returns at most 50 hits; total and truncated say whether there are more. A regular expression times out after 2 seconds, so narrow it or pass glob to search only matching files. Use it to find where text lives, then read_file for the exact lines.",
         parameters: {
           type: 'object',
           properties: {
-            query: { type: 'string' },
+            query: {
+              type: 'string',
+              description: 'The text to find. With regexp true, a regular expression, e.g. \\\\label\\{fig:\\w+\\}',
+            },
             glob: {
               type: 'string',
               description:
@@ -3714,7 +3799,7 @@ export class AiAssistTools {
       {
         name: 'edit_file',
         description:
-          'Edit a project file. Replace oldText with newText, or pass startLine and endLine without oldText to replace those lines with newText (use this for blocks longer than a few lines instead of copying them). Pass oldText: "" to append newText to the end of the file. Pass newText: "" to delete. Refused in Plan mode.',
+          'Propose or make an edit to a project file. Replace oldText with newText; for a block longer than a few lines, pass startLine and endLine without oldText to replace those lines. Pass oldText: "" to append newText to the end of the file, and newText: "" to delete. oldText must match the file exactly once: if its result says it did not match, read those lines again. Each call is one change the user accepts or rejects in Manual mode. Refused in Plan mode.',
         parameters: {
           type: 'object',
           properties: {
@@ -3744,7 +3829,7 @@ export class AiAssistTools {
       },
       {
         name: 'create_file',
-        description: 'Create a new project file with initial content.',
+        description: 'Create a new project file with the given content. It fails when the path already exists; edit_file is the tool for changing an existing file.',
         parameters: {
           type: 'object',
           properties: {
@@ -3757,7 +3842,7 @@ export class AiAssistTools {
       {
         name: 'compile_project',
         description:
-          'Compile the project and return the errors and warnings in its log; how the pages look is what view_compiled_pdf_page, view_compiled_pdf_overview and search_compiled_pdf show. A build with errors can still write a PDF: status success_with_errors and pdfProduced true mean the pages can be viewed. Set clean to rebuild from scratch: after a build with no output, a timeout, output that contradicts the source, or a change to the root document, bibliography or a package that caches state.',
+          'Compile the project and return the errors and warnings from its log. It rebuilds, which takes a while; get_compile_result re-reads the last log without rebuilding. A build with errors can still write a PDF: status success_with_errors and pdfProduced true mean the pages can be viewed with the PDF tools. Set clean to rebuild from scratch, only after a build with no output, output that contradicts the source, or a change to the root document, bibliography or a package that caches state.',
         parameters: {
           type: 'object',
           properties: {
@@ -3772,7 +3857,7 @@ export class AiAssistTools {
       {
         name: 'get_compile_result',
         description:
-          'The errors and warnings of the last compile_project in this chat, without rebuilding.',
+          'The errors and warnings of the last compile_project in this chat, read from its log without rebuilding. Use it to re-read a result or to filter it, such as errors only. Run compile_project first if there is no build yet in this chat.',
         parameters: {
           type: 'object',
           properties: {
@@ -3797,7 +3882,7 @@ export class AiAssistTools {
         name: 'view_compiled_pdf_page',
         description: [
           'See one page of the last compiled PDF as an image, to check what a compile_project build actually looks like: LaTeX often builds with 0 errors while the page is visibly wrong.',
-          'When: after a successful compile_project whose edits change what a page shows (tables, figures, equations, page breaks), before saying the result looks right. Pass page, or path and line for the page where that line is typeset; with neither, it shows the page of your last edit. Returns the image with a SyncTeX map and the boxes on the page. Example: { "path": "main.tex", "line": 42, "endLine": 60 } zooms on that block.',
+          'When: after a successful compile_project whose edits change what a page shows (tables, figures, equations, page breaks), before saying the result looks right. Pass page, or path and line for the page where that line is typeset; with neither, it shows the page of your last edit. Returns the image with a SyncTeX map and the boxes on the page. Example: { "path": "main.tex", "line": 42, "endLine": 60 } zooms on that block. An image is large: open a page when you need to see it, and use search_compiled_pdf to find text without one.',
         ].join('\n'),
         parameters: {
           type: 'object',
@@ -3839,7 +3924,7 @@ export class AiAssistTools {
         name: 'view_compiled_pdf_overview',
         description: [
           'See up to 12 pages of the last compiled PDF as thumbnails, with what measuring them found. Thumbnails are too small to read text: open a page with view_compiled_pdf_page for that.',
-          'When: the user asks about the layout or the document as a whole, or after edits that move content across pages. Returns the image plus, per page, its source lines and any problem found (blank, ink past the margins, boxes, ?? markers). Example: { "fromPage": 1, "toPage": 12 }.',
+          'When: the user asks about the layout or the document as a whole, or after edits that move content across pages. Returns the image plus, per page, its source lines and any problem found (blank, ink past the margins, boxes, ?? markers). Open a flagged page with the page view to confirm it, since thumbnails are small. Example: { "fromPage": 1, "toPage": 12 }.',
         ].join('\n'),
         parameters: {
           type: 'object',
@@ -3861,7 +3946,7 @@ export class AiAssistTools {
         description: [
           "Find text in the compiled PDF as the reader sees it, after macros, numbering, \\ref, \\cite and the bibliography are resolved, and get each match's page, height on the page and the source file:line that typeset it. search_text searches the .tex source; this searches the output.",
           'Use it to: find ?? (undefined \\ref) and [?] (undefined \\cite) in the output; find the page of a caption, heading, equation number or bibliography entry; check what generated text came out as (a macro\'s output, numbering, contents and list entries); and get the page number for view_compiled_pdf_page.',
-          'Matching ignores case, line breaks and hyphenation; ligatures match their letters. Returns up to 20 matches with the total count and every page that has one.',
+          'Matching ignores case, line breaks and hyphenation; ligatures match their letters. Returns up to 20 matches with the total count and every page that has one. It returns text, not an image, so use it to find the page before you open it.',
         ].join('\n'),
         parameters: {
           type: 'object',
@@ -3888,7 +3973,7 @@ export class AiAssistTools {
       {
         name: 'resolve_pdf_block',
         description:
-          'Map a block label from a page view (B1, B2, ...) to the source lines that typeset it. Labels are drawn in the margin of view_compiled_pdf_page, for the page they are on. Use it to go from a block you see in the picture to the file and lines to edit.',
+          'Map a block label from a page view (B1, B2, ...) to the source lines that typeset it. Labels are drawn in the margin of view_compiled_pdf_page, for the page they are on. Use it to go from a block you see in the picture to the file and lines to edit. Labels come from the most recent view of that page, so view it again after a recompile.',
         parameters: {
           type: 'object',
           properties: {
@@ -3907,7 +3992,7 @@ export class AiAssistTools {
       {
         name: 'diff_compiled_pdf',
         description:
-          'After a recompile, compare the new build with the build before the last compile, page by page. Returns the changed regions per page and one annotated picture of the new build with the changed regions boxed. Use it to check that a change moved only what you meant to move.',
+          'After a recompile, compare the new build with the build before the last compile, page by page. Returns the changed regions per page and one annotated picture of the new build with the changed regions boxed. Use it to check that a change moved only what you meant to move. It needs two compiled builds to compare, and the picture is large: pages limits which pages are compared.',
         parameters: {
           type: 'object',
           properties: {
@@ -3923,7 +4008,7 @@ export class AiAssistTools {
       {
         name: 'inspect_compiled_style',
         description:
-          'Inspect the typographic style the compiled PDF actually produced: text area, margins, columns, fonts and sizes per role, line spacing, heading spacing, colors, table rules, and float placement, each linked to the controlling preamble line or package with confidence.',
+          'Inspect the typographic style the compiled PDF actually produced: text area, margins, columns, fonts and sizes per role, line spacing, heading spacing, colors, table rules, and float placement, each linked to the controlling preamble line or package with confidence. It returns measurements, not a picture; pass againstBuildId to compare with an earlier build.',
         parameters: {
           type: 'object',
           properties: {
@@ -3943,7 +4028,7 @@ export class AiAssistTools {
       {
         name: 'get_project_settings',
         description:
-          'Read current project settings and preferences across compiler, appearance, editor, and spelling.',
+          'Read the current project settings and preferences: compiler, appearance, editor and spelling. Instant. Use it before a settings change to see the value now; list_available_settings gives the values each setting accepts.',
         parameters: {
           type: 'object',
           properties: {},
@@ -3952,7 +4037,7 @@ export class AiAssistTools {
       {
         name: 'configure_appearance_settings',
         description:
-          'Configure appearance and UI display preferences (overall theme, syntax themes, font size, line spacing, dark mode PDF). Account settings cannot be modified here.',
+          'Change the appearance preferences: overall theme, editor syntax themes, font, font size, line spacing and dark-mode PDF. Only the options you pass change, and values must be ones list_available_settings lists. Account settings cannot be changed here.',
         parameters: {
           type: 'object',
           properties: {
@@ -3999,7 +4084,7 @@ export class AiAssistTools {
       {
         name: 'configure_compiler_settings',
         description:
-          'Configure compiler settings: LaTeX compiler engine (pdflatex, latex, xelatex, lualatex), TeX Live version (imageName), root document path, draft mode, and stop on first error.',
+          'Change how the project compiles: the engine (pdflatex, latex, xelatex or lualatex), the TeX Live version (imageName), the root document path, draft mode and stop on first error. Only the options you pass change. The engine decides how the source is read, so the preamble may need to change with it.',
         parameters: {
           type: 'object',
           properties: {
@@ -4082,7 +4167,7 @@ export class AiAssistTools {
       {
         name: 'list_available_settings',
         description:
-          'List the allowed values for every setting: compilers, TeX Live versions, spell-check languages, themes, fonts, line heights, font sizes and PDF viewers.',
+          'Allowed values of every setting: compilers, TeX Live versions, spell-check languages, themes, fonts, line heights, font sizes and PDF viewers. Read it before changing a setting.',
         parameters: {
           type: 'object',
           properties: {},

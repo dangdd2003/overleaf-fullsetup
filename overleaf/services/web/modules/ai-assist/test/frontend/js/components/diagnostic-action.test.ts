@@ -1,4 +1,6 @@
 import { expect } from 'chai'
+import sinon from 'sinon'
+import { AiAssistant } from '../../../../frontend/js/features/ai-assist/assistant'
 import customLocalStorage from '@/infrastructure/local-storage'
 import suggestFixDiagnosticAction from '../../../../frontend/js/features/ai-assist/diagnostic-action'
 import { setCompileLogEntries } from '../../../../frontend/js/features/ai-assist/log-entry-levels'
@@ -16,7 +18,7 @@ function setEntries(levels: Record<string, string>) {
 function setMeta({ enabled = true } = {}) {
   window.metaAttributesCache?.clear()
   document.head.innerHTML = enabled
-    ? '<meta name="ol-aiAssistEnabled" data-type="boolean" content="">'
+    ? '<meta name="ol-aiAssistEnabled" data-type="boolean" content=""><meta name="ol-showAiFeatures" data-type="boolean" content="">'
     : ''
 }
 
@@ -29,6 +31,7 @@ const DIAGNOSTIC = {
 
 describe('suggestFixDiagnosticAction', function () {
   beforeEach(function () {
+    sinon.stub(AiAssistant, 'fromStoredSettings').returns({} as AiAssistant)
     customLocalStorage.clear()
     customLocalStorage.setItem('ai-assist:provider', {
       type: 'openai',
@@ -39,6 +42,7 @@ describe('suggestFixDiagnosticAction', function () {
   })
 
   afterEach(function () {
+    sinon.restore()
     customLocalStorage.clear()
     document.body.innerHTML = ''
     setMeta({ enabled: false })
@@ -107,16 +111,27 @@ describe('suggestFixDiagnosticAction', function () {
     expect(clicked).to.equal(true)
   })
 
-  it('greys out and disables the button when upstream AI provider is not set', function () {
+  it('greys out and disables the button when upstream AI provider is not set', async function () {
     customLocalStorage.clear()
+    ;(AiAssistant.fromStoredSettings as sinon.SinonStub).returns(null)
     setMeta()
     setEntries({ 'entry-1': 'error' })
 
-    const button = suggestFixDiagnosticAction(DIAGNOSTIC)!
-    expect(button).to.not.equal(null)
+    const wrapper = suggestFixDiagnosticAction(DIAGNOSTIC)!
+    const button = wrapper.querySelector('button')!
     expect(button.disabled).to.equal(true)
     expect(button.classList.contains('disabled')).to.equal(true)
-    expect(button.title).to.include('Configure an AI provider')
+    expect(button.hasAttribute('title')).to.equal(false)
+    expect(wrapper.tabIndex).to.equal(0)
+    document.body.append(wrapper)
+    const originalShadowRoot = globalThis.ShadowRoot
+    globalThis.ShadowRoot = window.ShadowRoot
+    wrapper.focus()
+    await new Promise(resolve => setTimeout(resolve, 400))
+    expect(document.querySelector('[role="tooltip"]')?.textContent).to.include('AI is currently unavailable')
+    wrapper.remove()
+    globalThis.ShadowRoot = originalShadowRoot
+    expect(document.querySelector('[role="tooltip"]')).to.equal(null)
 
     let clicked = false
     button.addEventListener('click', () => (clicked = true))

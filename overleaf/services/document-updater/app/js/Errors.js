@@ -1,6 +1,7 @@
 const OError = require('@overleaf/o-error')
 
 class NotFoundError extends OError {}
+class DeletionReservedError extends NotFoundError {}
 class OpRangeNotAvailableError extends OError {}
 class ProjectStateChangedError extends OError {}
 class DeleteMismatchError extends OError {}
@@ -20,6 +21,7 @@ class WebApiServerError extends OError {}
 
 module.exports = {
   NotFoundError,
+  DeletionReservedError,
   OpRangeNotAvailableError,
   ProjectStateChangedError,
   DeleteMismatchError,

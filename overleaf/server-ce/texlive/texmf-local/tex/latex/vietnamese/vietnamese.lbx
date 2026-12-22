@@ -1,0 +1,232 @@
+% Vietnamese localisation for biblatex, adapted from biblatex's british.lbx
+% (https://ctan.org/pkg/biblatex). It may be distributed and/or modified under
+% the LaTeX Project Public License 1.3c or later (https://www.latex-project.org/lppl.txt)
+\ProvidesFile{vietnamese.lbx}
+[2026/12/21 v1.0 biblatex Vietnamese localisation (Overleaf)]
+
+\DeclareRedundantLanguages{vietnamese}{vietnamese}
+
+% Dates as written in Vietnamese: ngày 21 tháng 12 năm 2026, 21/12/2026
+\DeclareBibliographyExtras{%
+  \renewrobustcmd*{\bibdatesep}{/}%
+  \protected\def\bibrangedash{%
+    \textendash\penalty\hyphenpenalty}%
+  \let\finalandcomma=\empty
+  \let\finalandsemicolon=\empty
+  \protected\def\mkbibordinal#1{#1}%
+  \protected\def\mkbibmascord{\mkbibordinal}%
+  \protected\def\mkbibfemord{\mkbibordinal}%
+  \protected\def\mkbibneutord{\mkbibordinal}%
+  \protected\def\mkbibdatelong#1#2#3{%
+    \iffieldundef{#3}
+      {}
+      {ngày\nobreakspace\stripzeros{\thefield{#3}}%
+       \iffieldundef{#2}{}{\space}}%
+    \iffieldundef{#2}
+      {}
+      {\mkbibmonth{\thefield{#2}}%
+       \iffieldundef{#1}{}{\space năm\nobreakspace}}%
+    \iffieldbibstring{#1}
+      {\bibstring{\thefield{#1}}}
+      {\dateeraprintpre{#1}\stripzeros{\thefield{#1}}}}%
+  \protected\def\mkbibdateshort#1#2#3{%
+    \iffieldundef{#3}
+      {}
+      {\mkdayzeros{\thefield{#3}}%
+       \iffieldundef{#2}{}{\bibdatesep}}%
+    \iffieldundef{#2}
+      {}
+      {\mkmonthzeros{\thefield{#2}}%
+       \iffieldundef{#1}{}{\bibdatesep}}%
+    \iffieldbibstring{#1}
+      {\bibstring{\thefield{#1}}}
+      {\dateeraprintpre{#1}\mkyearzeros{\thefield{#1}}}}%
+  \protected\def\mkbibyeardivisiondateshort#1#2{%
+    \mkbibyeardivision{\thefield{#2}}%
+    \iffieldundef{#1}{}{\space}%
+    \dateeraprintpre{#1}\mkyearzeros{\thefield{#1}}}%
+  \protected\def\mkbibyeardivisiondatelong#1#2{%
+    \mkbibyeardivision{\thefield{#2}}%
+    \iffieldundef{#1}{}{\space năm\nobreakspace}%
+    \dateeraprintpre{#1}\mkyearzeros{\thefield{#1}}}%
+  % "xuất bản lần thứ 2", not "2 xuất bản"
+  \savefieldformat{edition}%
+  \DeclareFieldFormat{edition}{%
+    \ifinteger{#1}
+      {\bibstring{edition}\nobreakspace#1}
+      {#1\isdot}}%
+}
+
+\UndeclareBibliographyExtras{%
+  \restorefieldformat{edition}%
+}
+
+\DeclareBibliographyStrings{%
+  inherit          = {english},
+  bibliography     = {{Tài liệu tham khảo}{Tài liệu tham khảo}},
+  references       = {{Tài liệu tham khảo}{Tài liệu tham khảo}},
+  shorthands       = {{Danh mục viết tắt}{Viết tắt}},
+  editor           = {{chủ biên}{chủ biên}},
+  editors          = {{chủ biên}{chủ biên}},
+  compiler         = {{biên soạn}{biên soạn}},
+  compilers        = {{biên soạn}{biên soạn}},
+  translator       = {{người dịch}{dịch}},
+  translators      = {{người dịch}{dịch}},
+  commentator      = {{bình luận}{bình luận}},
+  commentators     = {{bình luận}{bình luận}},
+  annotator        = {{chú thích}{chú thích}},
+  annotators       = {{chú thích}{chú thích}},
+  commentary       = {{bình luận}{bình luận}},
+  annotations      = {{chú thích}{chú thích}},
+  introduction     = {{lời giới thiệu}{lời giới thiệu}},
+  foreword         = {{lời tựa}{lời tựa}},
+  afterword        = {{lời bạt}{lời bạt}},
+  editortr         = {{chủ biên và người dịch}{chủ biên và người dịch}},
+  editorstr        = {{chủ biên và người dịch}{chủ biên và người dịch}},
+  organizer        = {{tổ chức}{tổ chức}},
+  organizers       = {{tổ chức}{tổ chức}},
+  byorganizer      = {{tổ chức bởi}{tổ chức bởi}},
+  byauthor         = {{của}{của}},
+  byeditor         = {{biên tập bởi}{biên tập bởi}},
+  bycompiler       = {{biên soạn bởi}{biên soạn bởi}},
+  bytranslator     = {{dịch bởi}{dịch bởi}},
+  bycommentator    = {{bình luận bởi}{bình luận bởi}},
+  byannotator      = {{chú thích bởi}{chú thích bởi}},
+  byeditortr       = {{biên tập và dịch bởi}{biên tập và dịch bởi}},
+  withcommentator  = {{với bình luận của}{với bình luận của}},
+  withannotator    = {{với chú thích của}{với chú thích của}},
+  withintroduction = {{với lời giới thiệu của}{với lời giới thiệu của}},
+  withforeword     = {{với lời tựa của}{với lời tựa của}},
+  withafterword    = {{với lời bạt của}{với lời bạt của}},
+  and              = {{và}{và}},
+  andothers        = {{và cộng sự}{và cs\adddot}},
+  andmore          = {{và những người khác}{v\adddot v\adddot}},
+  volume           = {{tập}{t\adddot}},
+  volumes          = {{tập}{t\adddot}},
+  involumes        = {{trong}{trong}},
+  jourvol          = {{tập}{t\adddot}},
+  jourser          = {{loạt}{loạt}},
+  book             = {{quyển}{q\adddot}},
+  part             = {{phần}{ph\adddot}},
+  issue            = {{số}{s\adddot}},
+  newseries        = {{loạt mới}{loạt mới}},
+  oldseries        = {{loạt cũ}{loạt cũ}},
+  edition          = {{xuất bản lần thứ}{xuất bản lần thứ}},
+  reprint          = {{tái bản}{tái bản}},
+  reprintof        = {{tái bản của}{tái bản của}},
+  reprintas        = {{tái bản với tên}{tái bản với tên}},
+  reprintfrom      = {{tái bản từ}{tái bản từ}},
+  reviewof         = {{điểm sách}{điểm sách}},
+  translationof    = {{bản dịch của}{bản dịch của}},
+  translationas    = {{dịch với tên}{dịch với tên}},
+  translationfrom  = {{dịch từ}{dịch từ}},
+  origpubas        = {{xuất bản lần đầu với tên}{xuất bản lần đầu với tên}},
+  origpubin        = {{xuất bản lần đầu năm}{xuất bản lần đầu năm}},
+  astitle          = {{với tên}{với tên}},
+  bypublisher      = {{bởi}{bởi}},
+  nodate           = {{không rõ năm}{k\adddot r\adddot n\adddot}},
+  page             = {{trang}{tr\adddot}},
+  pages            = {{trang}{tr\adddot}},
+  column           = {{cột}{cột}},
+  columns          = {{cột}{cột}},
+  line             = {{dòng}{dòng}},
+  lines            = {{dòng}{dòng}},
+  verse            = {{câu}{câu}},
+  verses           = {{câu}{câu}},
+  section          = {{mục}{mục}},
+  sections         = {{mục}{mục}},
+  paragraph        = {{đoạn}{đoạn}},
+  paragraphs       = {{đoạn}{đoạn}},
+  pagetotal        = {{trang}{tr\adddot}},
+  pagetotals       = {{trang}{tr\adddot}},
+  columntotal      = {{cột}{cột}},
+  columntotals     = {{cột}{cột}},
+  linetotal        = {{dòng}{dòng}},
+  linetotals       = {{dòng}{dòng}},
+  versetotal       = {{câu}{câu}},
+  versetotals      = {{câu}{câu}},
+  sectiontotal     = {{mục}{mục}},
+  sectiontotals    = {{mục}{mục}},
+  paragraphtotal   = {{đoạn}{đoạn}},
+  paragraphtotals  = {{đoạn}{đoạn}},
+  in               = {{trong}{trong}},
+  inseries         = {{trong}{trong}},
+  ofseries         = {{của}{của}},
+  number           = {{số}{s\adddot}},
+  chapter          = {{chương}{ch\adddot}},
+  bathesis         = {{khóa luận tốt nghiệp}{khóa luận tốt nghiệp}},
+  mathesis         = {{luận văn thạc sĩ}{luận văn ThS\adddot}},
+  phdthesis        = {{luận án tiến sĩ}{luận án TS\adddot}},
+  candthesis       = {{luận án phó tiến sĩ}{luận án PTS\adddot}},
+  resreport        = {{báo cáo nghiên cứu}{báo cáo nghiên cứu}},
+  techreport       = {{báo cáo kỹ thuật}{báo cáo kỹ thuật}},
+  software         = {{phần mềm}{phần mềm}},
+  datacd           = {{CD dữ liệu}{CD dữ liệu}},
+  audiocd          = {{CD âm thanh}{CD âm thanh}},
+  version          = {{phiên bản}{phiên bản}},
+  url              = {{địa chỉ}{địa chỉ}},
+  urlfrom          = {{truy cập từ}{truy cập từ}},
+  urlseen          = {{truy cập}{truy cập}},
+  inpreparation    = {{đang chuẩn bị}{đang chuẩn bị}},
+  submitted        = {{đã gửi đăng}{đã gửi đăng}},
+  forthcoming      = {{sắp xuất bản}{sắp xuất bản}},
+  inpress          = {{đang in}{đang in}},
+  prepublished     = {{bản tiền ấn phẩm}{bản tiền ấn phẩm}},
+  citedas          = {{sau đây gọi là}{sau đây gọi là}},
+  thiscite         = {{đặc biệt}{đặc biệt}},
+  seenote          = {{xem chú thích}{xem chú thích}},
+  quotedin         = {{trích trong}{trích trong}},
+  idem             = {{như trên}{như trên}},
+  idemsm           = {{như trên}{như trên}},
+  idemsf           = {{như trên}{như trên}},
+  idemsn           = {{như trên}{như trên}},
+  idempm           = {{như trên}{như trên}},
+  idempf           = {{như trên}{như trên}},
+  idempn           = {{như trên}{như trên}},
+  idempp           = {{như trên}{như trên}},
+  ibidem           = {{như trên}{như trên}},
+  opcit            = {{sđd\adddot}{sđd\adddot}},
+  see              = {{xem}{xem}},
+  seealso          = {{xem thêm}{xem thêm}},
+  backrefpage      = {{trích dẫn ở trang}{trích ở tr\adddot}},
+  backrefpages     = {{trích dẫn ở trang}{trích ở tr\adddot}},
+  january          = {{tháng\nobreakspace 1}{tháng\nobreakspace 1}},
+  february         = {{tháng\nobreakspace 2}{tháng\nobreakspace 2}},
+  march            = {{tháng\nobreakspace 3}{tháng\nobreakspace 3}},
+  april            = {{tháng\nobreakspace 4}{tháng\nobreakspace 4}},
+  may              = {{tháng\nobreakspace 5}{tháng\nobreakspace 5}},
+  june             = {{tháng\nobreakspace 6}{tháng\nobreakspace 6}},
+  july             = {{tháng\nobreakspace 7}{tháng\nobreakspace 7}},
+  august           = {{tháng\nobreakspace 8}{tháng\nobreakspace 8}},
+  september        = {{tháng\nobreakspace 9}{tháng\nobreakspace 9}},
+  october          = {{tháng\nobreakspace 10}{tháng\nobreakspace 10}},
+  november         = {{tháng\nobreakspace 11}{tháng\nobreakspace 11}},
+  december         = {{tháng\nobreakspace 12}{tháng\nobreakspace 12}},
+  langenglish      = {{tiếng Anh}{tiếng Anh}},
+  langfrench       = {{tiếng Pháp}{tiếng Pháp}},
+  langgerman       = {{tiếng Đức}{tiếng Đức}},
+  langjapanese     = {{tiếng Nhật}{tiếng Nhật}},
+  langrussian      = {{tiếng Nga}{tiếng Nga}},
+  fromenglish      = {{từ tiếng Anh}{từ tiếng Anh}},
+  fromfrench       = {{từ tiếng Pháp}{từ tiếng Pháp}},
+  fromgerman       = {{từ tiếng Đức}{từ tiếng Đức}},
+  fromjapanese     = {{từ tiếng Nhật}{từ tiếng Nhật}},
+  fromrussian      = {{từ tiếng Nga}{từ tiếng Nga}},
+  abstract         = {{tóm tắt}{tóm tắt}},
+  annotation       = {{chú thích}{chú thích}},
+  file             = {{tệp}{tệp}},
+  library          = {{thư viện}{thư viện}},
+  commonera        = {{Công nguyên}{CN}},
+  beforecommonera  = {{trước Công nguyên}{TCN}},
+  annodomini       = {{Công nguyên}{CN}},
+  beforechrist     = {{trước Công nguyên}{TCN}},
+  circa            = {{khoảng}{kh\adddot}},
+  spring           = {{mùa xuân}{mùa xuân}},
+  summer           = {{mùa hè}{mùa hè}},
+  autumn           = {{mùa thu}{mùa thu}},
+  winter           = {{mùa đông}{mùa đông}},
+  am               = {{SA}{SA}},
+  pm               = {{CH}{CH}},
+}
+
+\endinput

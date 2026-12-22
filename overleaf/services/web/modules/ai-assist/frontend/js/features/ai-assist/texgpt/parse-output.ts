@@ -1,3 +1,4 @@
+import { keywordsFromBlock } from './generators'
 import {
   cleanOption,
   stripFences,
@@ -48,18 +49,37 @@ function cleanLatex(text: string, complete: boolean): string {
   return complete ? clean.replace(/\s+$/, '') : clean
 }
 
-function optionsIn(raw: string, item: 't' | 'k', done: boolean): string[] {
+const LIST_MARKER = /^(?:[-*•]|\d+[.)])\s+/
+// e.g. "Keywords: …", "**Từ khóa:** …"; the heading isn't a keyword.
+const LABELLED_TERMS = /^[^:：,;]{1,60}[:：](?:\*\*)?\s*(.+[,;].+)$/
+
+function plainOptions(raw: string, item: 't' | 'k', wrapped: boolean): string[] {
+  if (item === 'k' && raw.includes('\\')) {
+    const terms = keywordsFromBlock(raw)
+    if (terms.length) return terms
+  }
+  const lines = stripFences(raw).replace(PREFACE, '').split('\n').map(line => line.trim())
+  const marked = lines.filter(line => LIST_MARKER.test(line))
+  // Ignore commentary before or after a marked list.
+  if (marked.length) return marked.map(line => line.replace(LIST_MARKER, ''))
+  if (item === 'k') {
+    for (const line of lines) {
+      const labelled = LABELLED_TERMS.exec(line)
+      if (labelled) return labelled[1].split(/[,;]/)
+    }
+  }
+  // Don't turn an explanatory answer or arbitrary LaTeX into an editor action.
+  if (wrapped) return []
+  const bare = lines.filter(line => !/[:：]\s*$/.test(line))
+  return item === 'k' ? bare.flatMap(line => line.split(/[,;]/)) : bare
+}
+
+function optionsIn(raw: string, item: 't' | 'k', done: boolean, wrapped = false): string[] {
   let found = [
     ...raw.matchAll(new RegExp(`<${item}>([\\s\\S]*?)</${item}>`, 'g')),
   ].map(match => match[1])
-  if (found.length === 0 && done && !raw.includes(`<${item}>`)) {
-    // A model that ignored the format: one option per line (keywords: or per comma)
-    found = raw
-      .replace(PREFACE, '')
-      .replace(/<\/?(?:titles|keywords)>/g, '')
-      .split(item === 'k' ? /\n|,|;/ : /\n/)
-      .map(line => line.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, ''))
-      .filter(line => !/:\s*$/.test(line))
+  if (!found.length && done && !raw.includes(`<${item}>`)) {
+    found = plainOptions(raw, item, wrapped)
   }
   const seen = new Set<string>()
   return found
@@ -95,13 +115,23 @@ export function parseReply(
   const first = OPEN_TAGS.map(tag => ({ tag, at: raw.indexOf(tag) }))
     .filter(found => found.at !== -1)
     .sort((a, b) => a.at - b.at)[0]
+  const name = first?.tag.slice(1, -1)
+  const { body, closed } = first && name
+    ? section(raw, name, first.at, done)
+    : { body: raw, closed: false }
+  const complete = done || closed
+  if (name === 'cannot') return { kind: 'cannot', reason: body.trim(), complete }
+
+  // The selected generator, not the model's choice of wrapper, determines the UI.
+  if (expect !== 'latex') {
+    const wrapped = name === 'answer' || name === 'latex'
+    const options = !name || name === expect || wrapped
+      ? optionsIn(body, expect === 'titles' ? 't' : 'k', complete, wrapped)
+      : []
+    return { kind: 'options', options, complete }
+  }
   if (first) {
-    const name = first.tag.slice(1, -1)
-    const { body, closed } = section(raw, name, first.at, done)
-    const complete = done || closed
     switch (name) {
-      case 'cannot':
-        return { kind: 'cannot', reason: body.trim(), complete }
       case 'answer':
         return {
           kind: 'answer',
@@ -109,9 +139,9 @@ export function parseReply(
           complete,
         }
       case 'titles':
-        return { kind: 'options', options: optionsIn(raw, 't', done), complete }
+        return { kind: 'options', options: optionsIn(body, 't', complete), complete }
       case 'keywords':
-        return { kind: 'options', options: optionsIn(raw, 'k', done), complete }
+        return { kind: 'options', options: optionsIn(body, 'k', complete), complete }
       default:
         return {
           kind: 'latex',
@@ -127,20 +157,12 @@ export function parseReply(
   if (!done && OPEN_TAGS.some(tag => tag.startsWith(head))) return empty
   if (!done && !head.includes('\n') && PREFACE.test(`${head}\n`)) return empty
 
-  if (expect !== 'latex') {
-    return {
-      kind: 'options',
-      options: done ? optionsIn(raw, expect === 'titles' ? 't' : 'k', true) : [],
-      complete: done,
-    }
-  }
-
-  const body = raw.replace(PREFACE, '')
-  const fence = /```[a-zA-Z]*[ \t]*\n([\s\S]*?)(\n```|$)/.exec(body)
+  const untagged = raw.replace(PREFACE, '')
+  const fence = /```[a-zA-Z]*[ \t]*\n([\s\S]*?)(\n```|$)/.exec(untagged)
   if (
     fence &&
-    (body.slice(0, fence.index).trim() ||
-      body.slice(fence.index + fence[0].length).trim())
+    (untagged.slice(0, fence.index).trim() ||
+      untagged.slice(fence.index + fence[0].length).trim())
   ) {
     return {
       kind: 'latex',
@@ -151,7 +173,7 @@ export function parseReply(
   }
   return {
     kind: 'latex',
-    text: cleanLatex(body, done),
+    text: cleanLatex(untagged, done),
     packages: packagesIn(raw),
     complete: done,
   }

@@ -1,9 +1,15 @@
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import ToggleSetting from '@/features/ide-settings/components/toggle-setting'
 import DropdownSetting from '@/features/ide-settings/components/dropdown-setting'
 import type { SettingsSection } from '@/features/ide-settings/context/types'
 import { isWritingToolsAvailable } from '../../writing-tools/availability'
-import { INLINE_SUGGESTIONS_CHANGED_EVENT } from '../../provider-store'
+import {
+  hasConsented,
+  INLINE_SUGGESTIONS_CHANGED_EVENT,
+  recordConsent,
+} from '../../provider-store'
+import AiConsentNotice from '../ai-consent-notice'
 import {
   COMPLETION_DELAYS,
   CompletionMode,
@@ -15,33 +21,86 @@ import { useInlineSuggestionsPreferences } from './use-inline-suggestions-prefer
 function EmptyLineShortcutSetting() {
   const { t } = useTranslation()
   const [preferences, update] = useInlineSuggestionsPreferences()
+  const [askingConsent, setAskingConsent] = useState(false)
+
+  const handleChange = (checked: boolean) => {
+    if (checked && !hasConsented()) {
+      setAskingConsent(true)
+      return
+    }
+    setAskingConsent(false)
+    update({ emptyLineShortcut: checked })
+  }
+
+  const allow = () => {
+    recordConsent()
+    setAskingConsent(false)
+    update({ emptyLineShortcut: true })
+  }
+
   return (
-    <ToggleSetting
-      id="aiEmptyLineShortcut"
-      label={t('ai_empty_line_shortcut', 'AI shortcut on empty lines')}
-      description={t('ai_empty_line_shortcut_description', 'Press Space to open the AI assistant')}
-      checked={preferences.emptyLineShortcut}
-      onChange={checked => update({ emptyLineShortcut: checked })}
-    />
+    <>
+      <ToggleSetting
+        id="aiEmptyLineShortcut"
+        label={t('ai_empty_line_shortcut', 'AI shortcut on empty lines')}
+        description={t('ai_empty_line_shortcut_description', 'Press Space to open the AI assistant')}
+        checked={preferences.emptyLineShortcut}
+        onChange={handleChange}
+      />
+      {askingConsent && (
+        <AiConsentNotice
+          variant="info"
+          onConsent={allow}
+          onDismiss={() => setAskingConsent(false)}
+        />
+      )}
+    </>
   )
 }
 
 function CompletionModeSetting() {
   const { t } = useTranslation()
   const [preferences, update] = useInlineSuggestionsPreferences()
+  const [pendingMode, setPendingMode] = useState<CompletionMode | null>(null)
+
+  const handleChange = (completionMode: CompletionMode) => {
+    if (completionMode !== 'disabled' && !hasConsented()) {
+      setPendingMode(completionMode)
+      return
+    }
+    setPendingMode(null)
+    update({ completionMode })
+  }
+
+  const allow = () => {
+    if (!pendingMode) return
+    recordConsent()
+    update({ completionMode: pendingMode })
+    setPendingMode(null)
+  }
+
   return (
-    <DropdownSetting<CompletionMode>
-      id="aiCompletionMode"
-      label={t('ai_code_completion', 'AI code completion')}
-      description={t('ai_code_completion_description', 'Ghost text at the cursor; Tab accepts, Shift+Space asks for a new one')}
-      options={[
-        { value: 'disabled', label: t('ai_code_completion_disabled', 'Disabled') },
-        { value: 'manual', label: t('ai_code_completion_manual', 'Manual (Shift+Space)') },
-        { value: 'automatic', label: t('ai_code_completion_automatic', 'Automatic (and Shift+Space)') },
-      ]}
-      value={preferences.completionMode}
-      onChange={completionMode => update({ completionMode })}
-    />
+    <>
+      <DropdownSetting<CompletionMode>
+        id="aiCompletionMode"
+        label={t('ai_code_completion', 'AI code completion')}
+        description={t('ai_code_completion_description', 'Ghost text at the cursor; Tab accepts, Shift+Space asks for a new one')}
+        options={[
+          { value: 'disabled', label: t('ai_code_completion_disabled', 'Disabled') },
+          { value: 'manual', label: t('ai_code_completion_manual', 'Manual (Shift+Space)') },
+          { value: 'automatic', label: t('ai_code_completion_automatic', 'Automatic (and Shift+Space)') },
+        ]}
+        value={preferences.completionMode}
+        onChange={handleChange}
+      />
+      {pendingMode && (
+        <AiConsentNotice
+          variant="info"
+          onConsent={allow}
+          onDismiss={() => setPendingMode(null)}
+        />
+      )}
+    </>
   )
 }
 

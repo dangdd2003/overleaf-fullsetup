@@ -680,12 +680,6 @@ del.review-panel-content-highlight {
   pointer-events: none; // this is to prevent mouseLeave event from firing when hovering over the tooltip
 }
 
-.review-mode-switcher-container {
-  position: sticky;
-  top: 0;
-  right: 0;
-}
-
 .review-mode-switcher {
   position: absolute;
   top: var(--spacing-03);
@@ -755,6 +749,7 @@ del.review-panel-content-highlight {
 
   .review-mode-switcher-toggle-label {
     display: none;
+    white-space: nowrap;
   }
 
   &.review-mode-switcher-toggle-button-expanded {

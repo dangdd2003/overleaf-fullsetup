@@ -1,3 +1,4 @@
+import getMeta from '@/utils/meta'
 import customSessionStorage from '@/infrastructure/session-storage'
 import { WritingActionId } from './actions'
 import { WritingWarning } from './generate'
@@ -56,7 +57,7 @@ const MAX_CACHE_ENTRIES = 50
 const SESSION_STORAGE_KEY = 'ai-assist:selection-history'
 
 const memoryCache = new Map<string, SelectionHistoryEntry>()
-let initialized = false
+let activeScope: string | null | undefined
 let menuRequested = false
 
 /** Signals that the user clicked 'back' in a generation card and wants the menu open. */
@@ -72,12 +73,21 @@ export function consumeMenuRequested(): boolean {
 }
 
 function initFromSessionStorage() {
-  if (initialized) return
-  initialized = true
+  const projectId = getMeta('ol-project_id')
+  const userId = getMeta('ol-user_id')
+  const scope = projectId && userId ? `${projectId}:${userId}` : null
+  if (scope === activeScope) return
+  activeScope = scope
+  memoryCache.clear()
   try {
     const raw = customSessionStorage.getItem(SESSION_STORAGE_KEY)
-    if (raw && typeof raw === 'object' && Array.isArray((raw as any).entries)) {
-      for (const [key, entry] of (raw as any).entries) {
+    // Unscoped legacy entries cannot safely be assigned to this editor.
+    if (!scope || raw?.scope !== scope) {
+      if (raw) customSessionStorage.removeItem(SESSION_STORAGE_KEY)
+      return
+    }
+    if (Array.isArray(raw.entries)) {
+      for (const [key, entry] of raw.entries) {
         if (typeof key === 'string' && entry && typeof entry === 'object') {
           memoryCache.set(key, entry as SelectionHistoryEntry)
         }
@@ -89,9 +99,10 @@ function initFromSessionStorage() {
 }
 
 function persistToSessionStorage() {
+  if (!activeScope) return
   try {
     const entries = Array.from(memoryCache.entries())
-    customSessionStorage.setItem(SESSION_STORAGE_KEY, { entries })
+    customSessionStorage.setItem(SESSION_STORAGE_KEY, { scope: activeScope, entries })
   } catch {
     // Graceful fallback if storage fails
   }

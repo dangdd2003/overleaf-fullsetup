@@ -6,8 +6,10 @@ import { useEditorContext } from '@/shared/context/editor-context'
 import { useIdeReactContext } from '@/features/ide-react/context/ide-react-context'
 import { sendMB } from '@/infrastructure/event-tracking'
 import { OLModal } from '@/shared/components/ol/ol-modal'
+import { useFeatureFlag } from '@/shared/context/split-test-context'
 
 const EditorOverLimitModal = () => {
+  const themed = useFeatureFlag('themed-modals')
   const [show, setShow] = useState(false)
 
   const { isProjectOwner } = useEditorContext()
@@ -63,6 +65,7 @@ const EditorOverLimitModal = () => {
 
   return show ? (
     <OLModal
+      themed={themed}
       animation
       show={show}
       onHide={() => {

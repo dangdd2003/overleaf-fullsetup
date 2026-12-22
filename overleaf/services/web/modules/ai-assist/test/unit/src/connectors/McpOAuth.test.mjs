@@ -734,8 +734,13 @@ describe('McpOAuth', function () {
       await refreshTokens({ connector, fetch })
 
       expect(lease.mock.calls[0][1].$set.refreshLockUntil).to.be.instanceOf(Date)
-      const [filter, update] = release.mock.calls[0]
-      expect(filter.refreshLockUntil).to.be.instanceOf(Date)
+      const [filter, update] = release.mock.calls.find(
+        ([, update]) => update.$unset?.refreshLockUntil === ''
+      )
+      expect(filter).to.deep.equal({
+        _id: CONNECTOR_ID,
+        refreshLockUntil: lease.mock.calls[0][1].$set.refreshLockUntil,
+      })
       expect(update).to.deep.equal({ $unset: { refreshLockUntil: '' } })
     })
 

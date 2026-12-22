@@ -17,7 +17,7 @@ import {
 function setMeta({ enabled = true } = {}) {
   window.metaAttributesCache?.clear()
   document.head.innerHTML = enabled
-    ? '<meta name="ol-aiAssistEnabled" data-type="boolean" content="">'
+    ? '<meta name="ol-aiAssistEnabled" data-type="boolean" content=""><meta name="ol-showAiFeatures" data-type="boolean" content="">'
     : ''
 }
 

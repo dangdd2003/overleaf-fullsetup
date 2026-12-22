@@ -209,7 +209,8 @@ function PdfJsViewer({ url, pdfFile }: PdfJsViewerProps) {
 
   // publish the viewer for features that read or drive it (the AI assistant).
   // Off unless the assistant is enabled, so stock Overleaf does not hold it.
-  const aiAssistEnabled = Boolean(getMeta('ol-aiAssistEnabled'))
+  const aiAssistEnabled =
+    Boolean(getMeta('ol-aiAssistEnabled')) && getMeta('ol-showAiFeatures') === true
   useEffect(() => {
     if (!aiAssistEnabled || !pdfJsWrapper) return
     publishPdfViewer({

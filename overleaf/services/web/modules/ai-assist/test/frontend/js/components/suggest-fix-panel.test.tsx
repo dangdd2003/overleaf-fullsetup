@@ -1,434 +1,277 @@
 import React from 'react'
 import { expect } from 'chai'
 import sinon from 'sinon'
-import {
-  render,
-  screen,
-  fireEvent,
-  waitFor,
-  cleanup,
-} from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import fetchMock from 'fetch-mock'
 import customLocalStorage from '@/infrastructure/local-storage'
 import { resetMeta } from '../../../../../../test/frontend/helpers/reset-meta'
-import {
-  EditorProviders,
-  PROJECT_ID,
-} from '../../../../../../test/frontend/helpers/editor-providers'
+import { EditorProviders, PROJECT_ID } from '../../../../../../test/frontend/helpers/editor-providers'
 import { ProjectSnapshot } from '@/infrastructure/project-snapshot'
 import { EditorManagerContext } from '@/features/ide-react/context/editor-manager-context'
 import { LocalCompileContext } from '@/shared/context/local-compile-context'
 import { clearFixStore } from '../../../../frontend/js/features/ai-assist/agent/fix-store'
+import { takePendingHandoff } from '../../../../frontend/js/features/ai-assist/agent/chat-handoff'
 import SuggestFixPanel from '../../../../frontend/js/features/ai-assist/components/suggest-fix-panel'
-
-function setMeta({ enabled = true } = {}) {
-  resetMeta()
-  const exposed = window.metaAttributesCache.get('ol-ExposedSettings') || {}
-  window.metaAttributesCache.set('ol-ExposedSettings', {
-    ...exposed,
-    validRootDocExtensions: ['tex', 'latex'],
-  })
-  if (enabled) {
-    window.metaAttributesCache.set('ol-aiAssistEnabled', true)
-    window.metaAttributesCache.set('ol-showAiFeatures', true)
-  }
-}
-
-const STORED_PROVIDER = {
-  type: 'openai' as const,
-  baseUrl: 'https://api.openai.com/v1',
-  apiKey: 'sk-test',
-  model: 'gpt-4o-mini',
-}
+import { initServerSettings } from '../../../../frontend/js/features/ai-assist/provider-store'
 
 const LOG_ENTRY = {
-  key: 'entry-1',
-  file: 'chapter3.tex',
-  line: 87,
-  level: 'error',
-  message: 'Undefined control sequence',
-  raw: 'l.87 \\includegraphics',
+  key: 'entry-1', file: 'chapter3.tex', line: 87, level: 'error',
+  message: 'Undefined control sequence', raw: 'l.87 \\includegraphics',
 }
-
-const CHAT = '/ai-assist/providers/chat'
-
-/** Chunks as the Overleaf server relays them from the provider. */
-function ndjson(...chunks: object[]) {
-  return {
-    body: [...chunks, { type: 'done' }]
-      .map(c => JSON.stringify(c) + '\n')
-      .join(''),
-    headers: { 'Content-Type': 'application/x-ndjson' },
-  }
-}
+const RUNS = `/ai-assist/projects/${PROJECT_ID}/runs`
+const APPROVE = '/ai-assist/runs/run-fix/approve'
+const STOP = '/ai-assist/runs/run-fix/stop'
+const EDIT = { path: 'main.tex', oldText: 'hello', newText: 'hello world', startLine: 3 }
 
 function open() {
-  window.dispatchEvent(
-    new CustomEvent('aiAssist:suggestFix', { detail: { entryId: 'entry-1' } })
-  )
+  window.dispatchEvent(new CustomEvent('aiAssist:suggestFix', { detail: { entryId: 'entry-1' } }))
 }
 
-const MockEditorManagerProvider: React.FC<React.PropsWithChildren> = ({
-  children,
-}) => {
-  const value: any = {
-    getEditorType: () => 'source',
-    getCurrentDocValue: () => null,
-    getCurrentDocumentId: () => '_root_doc_id',
-    setIgnoringExternalUpdates: () => {},
-    openDocWithId: async () => undefined,
-    openDoc: async () => undefined,
-    openDocs: {},
-    openFileWithId: () => {},
-    openInitialDoc: async () => undefined,
-    isLoading: false,
-    jumpToLine: () => {},
-    debugTimers: { current: {} },
-  }
-  return (
-    <EditorManagerContext.Provider value={value}>
-      {children}
-    </EditorManagerContext.Provider>
-  )
-}
-
-const MockLocalCompileProvider: React.FC<React.PropsWithChildren> = ({
-  children,
-}) => {
-  const value: any = {
-    autoCompile: false,
-    compiling: false,
-    startCompile: async () => {},
-    logEntries: [],
-    rawLog: '',
-  }
-  return (
-    <LocalCompileContext.Provider value={value}>
-      {children}
-    </LocalCompileContext.Provider>
-  )
-}
-
+const MockEditorManagerProvider: React.FC<React.PropsWithChildren> = ({ children }) => (
+  <EditorManagerContext.Provider value={{
+    getEditorType: () => 'source', getCurrentDocValue: () => null,
+    getCurrentDocumentId: () => '_root_doc_id', setIgnoringExternalUpdates: () => {},
+    openDocWithId: async () => undefined, openDoc: async () => undefined,
+    openDocs: { unsavedDocs: () => [] }, openFileWithId: () => {}, openInitialDoc: async () => undefined,
+    isLoading: false, jumpToLine: () => {}, debugTimers: { current: {} },
+  } as any}>{children}</EditorManagerContext.Provider>
+)
+const MockLocalCompileProvider: React.FC<React.PropsWithChildren> = ({ children }) => (
+  <LocalCompileContext.Provider value={{
+    autoCompile: false, compiling: false, startCompile: async () => {}, logEntries: [], rawLog: '',
+  } as any}>{children}</LocalCompileContext.Provider>
+)
 function renderPanel(logEntry: any = LOG_ENTRY) {
-  return render(
-    <EditorProviders
-      mockCompileOnLoad={false}
-      providers={{
-        EditorManagerProvider: MockEditorManagerProvider,
-        LocalCompileProvider: MockLocalCompileProvider,
-      }}
-    >
-      <SuggestFixPanel logEntry={logEntry} />
-    </EditorProviders>
-  )
+  return render(<EditorProviders mockCompileOnLoad={false} providers={{
+    EditorManagerProvider: MockEditorManagerProvider, LocalCompileProvider: MockLocalCompileProvider,
+  }}><SuggestFixPanel logEntry={logEntry} /></EditorProviders>)
 }
 
-describe('SuggestFixPanel on the agent harness', function () {
-  let removeListeners: () => void
+// Exercise the real hook and client; only the HTTP and SSE server boundary is fake.
+class FakeEventSource {
+  static CONNECTING = 0
+  static OPEN = 1
+  static CLOSED = 2
+  static instances: FakeEventSource[] = []
+  onmessage: ((event: any) => void) | null = null
+  onerror: ((event: any) => void) | null = null
+  readyState = FakeEventSource.OPEN
+  closed = false
+  seq = 0
+  constructor(public url: string) { FakeEventSource.instances.push(this) }
+  addEventListener() {}
+  close() { this.closed = true; this.readyState = FakeEventSource.CLOSED }
+  send(event: object) {
+    act(() => this.onmessage?.({ data: JSON.stringify({ seq: ++this.seq, event }) }))
+  }
+}
 
-  beforeEach(function () {
+function approval(stream: FakeEventSource, id = 'proposal-1', newText = 'hello world') {
+  const edit = { ...EDIT, newText }
+  stream.send({ type: 'toolCallStarted', id, name: 'edit_file', args: edit })
+  stream.send({ type: 'awaitingApproval', id, kind: 'edit', edit })
+}
+async function start() {
+  renderPanel()
+  open()
+  await waitFor(() => expect(FakeEventSource.instances).to.have.length(1))
+  return FakeEventSource.instances[0]
+}
+function requestBody(url: string, index = 0) {
+  return JSON.parse(String(fetchMock.callHistory.calls(url)[index].options.body))
+}
+
+describe('SuggestFixPanel background run', function () {
+  let originalEventSource: typeof EventSource
+  let onReadDoc: EventListener
+  let startResponse: () => any
+  beforeEach(async function () {
     clearFixStore()
     fetchMock.removeRoutes().clearHistory()
     customLocalStorage.clear()
-    customLocalStorage.setItem('ai-assist:provider', STORED_PROVIDER)
+    fetchMock.get('/ai-assist/settings', { provider: {
+      type: 'openai', baseUrl: 'https://api.openai.com/v1', apiKey: 'sk-test', model: 'gpt-4o-mini',
+    } })
+    await initServerSettings({ refresh: true })
     customLocalStorage.setItem('ai-assist:consent', true)
-    setMeta()
+    resetMeta()
+    window.metaAttributesCache.set('ol-ExposedSettings', { validRootDocExtensions: ['tex', 'latex'] })
+    window.metaAttributesCache.set('ol-aiAssistEnabled', true)
+    window.metaAttributesCache.set('ol-showAiFeatures', true)
     document.body.innerHTML = ''
-
     sinon.stub(ProjectSnapshot.prototype, 'refresh').resolves()
-    sinon
-      .stub(ProjectSnapshot.prototype, 'getDocPaths')
-      .returns(['main.tex', 'chapter3.tex'])
-    sinon
-      .stub(ProjectSnapshot.prototype, 'getDocContents')
-      .callsFake(
-        () =>
-          '\\documentclass{article}\n\\begin{document}\nhello\n\\end{document}'
-      )
-    sinon
-      .stub(ProjectSnapshot.prototype, 'getBinaryFilePathsWithHash')
-      .returns([])
-
-    const onReadDoc = () => {
-      window.dispatchEvent(
-        new CustomEvent('aiAssist:agentReadDocResult', {
-          detail: {
-            text: '\\documentclass{article}\n\\begin{document}\nhello\n\\end{document}',
-          },
-        })
-      )
-    }
-
-    const onApplyEdit = () => {
-      window.dispatchEvent(
-        new CustomEvent('aiAssist:agentApplyEditResult', {
-          detail: { status: 'applied' },
-        })
-      )
-    }
-
+    sinon.stub(ProjectSnapshot.prototype, 'getDocPaths').returns(['main.tex', 'chapter3.tex'])
+    sinon.stub(ProjectSnapshot.prototype, 'getDocContents').returns('\\documentclass{article}\n\\begin{document}\nhello\n\\end{document}')
+    sinon.stub(ProjectSnapshot.prototype, 'getBinaryFilePathsWithHash').returns([])
+    onReadDoc = (event: Event) => window.dispatchEvent(new CustomEvent('aiAssist:agentReadDocResult', {
+      detail: { requestId: (event as CustomEvent).detail.requestId, text: 'hello' },
+    }))
     window.addEventListener('aiAssist:agentReadDoc', onReadDoc)
-    window.addEventListener('aiAssist:agentApplyEdit', onApplyEdit)
-
-    removeListeners = () => {
-      window.removeEventListener('aiAssist:agentReadDoc', onReadDoc)
-      window.removeEventListener('aiAssist:agentApplyEdit', onApplyEdit)
-    }
+    originalEventSource = globalThis.EventSource
+    FakeEventSource.instances = []
+    globalThis.EventSource = FakeEventSource as any
+    startResponse = () => ({ runId: 'run-fix' })
+    fetchMock.post(RUNS, () => startResponse())
+    fetchMock.post(APPROVE, {})
+    fetchMock.post(STOP, {})
   })
-
   afterEach(function () {
     cleanup()
+    globalThis.EventSource = originalEventSource
+    window.removeEventListener('aiAssist:agentReadDoc', onReadDoc)
     sinon.restore()
-    removeListeners?.()
     fetchMock.removeRoutes().clearHistory()
     customLocalStorage.clear()
   })
 
-  it('offers web tools and the fix web section when the instance has them', async function () {
+  it('starts a separate manual fix run with the compile context, not local provider or web preparation requests', async function () {
     window.metaAttributesCache.set('ol-aiAssistWebToolsEnabled', true)
-    fetchMock.post('express:/ai-assist/projects/:projectId/web-tools', {
-      specs: [
-        {
-          name: 'web_search',
-          description: 's',
-          parameters: { type: 'object', properties: {} },
-        },
-        {
-          name: 'web_fetch',
-          description: 'f',
-          parameters: { type: 'object', properties: {} },
-        },
-      ],
-    })
-    fetchMock.post(CHAT, ndjson({ type: 'text', text: 'No edit.' }))
-
-    renderPanel()
-    open()
-
-    await waitFor(() => {
-      expect(fetchMock.callHistory.calls(CHAT)).to.have.length.greaterThan(0)
-    })
-    const body = String(fetchMock.callHistory.calls(CHAT)[0].options.body)
-    expect(body).to.include('"web_search"')
-    expect(body).to.include('# Web research')
-    expect(body).to.include('This is one fix, not research.')
+    const stream = await start()
+    const body = requestBody(RUNS)
+    expect(body).to.include({ source: 'suggest-fix', mode: 'manual' })
+    expect(body).not.to.have.property('chatId')
+    expect(body).not.to.have.property('connectorIds')
+    expect(JSON.stringify(body.transcript)).to.include('Undefined control sequence')
+    expect(stream.url).to.include(`/runs/run-fix/stream?since=0`)
+    expect(fetchMock.callHistory.calls('/ai-assist/providers/chat')).to.have.length(0)
+    expect(fetchMock.callHistory.calls(`express:/ai-assist/projects/:projectId/web-tools`)).to.have.length(0)
   })
 
-  it('keeps the fix run web-free when the instance has no web tools', async function () {
-    fetchMock.post(CHAT, ndjson({ type: 'text', text: 'No edit.' }))
-
-    renderPanel()
-    open()
-
-    await waitFor(() => {
-      expect(fetchMock.callHistory.calls(CHAT)).to.have.length.greaterThan(0)
-    })
-    const body = String(fetchMock.callHistory.calls(CHAT)[0].options.body)
-    expect(body).not.to.include('"web_search"')
-    expect(body).not.to.include('# Web research')
-  })
-
-  it('never starts a hidden run for an entry the logs pane offers no fix for', async function () {
-    fetchMock.post(CHAT, ndjson({ type: 'text', text: 'should not run' }))
+  it('does not start hidden runs for non-fixable entries', async function () {
     for (const level of ['info', 'typesetting']) {
       const { container, unmount } = renderPanel({ ...LOG_ENTRY, level })
       open()
-      await new Promise(resolve => setTimeout(resolve, 50))
+      await new Promise(resolve => setTimeout(resolve, 30))
       expect(container.innerHTML).to.equal('')
       unmount()
     }
-    expect(fetchMock.callHistory.calls(CHAT)).to.have.length(0)
+    expect(fetchMock.callHistory.calls(RUNS)).to.have.length(0)
   })
 
-  it('renders the explanation as markdown, not as literal backticks', async function () {
-    // Prose with no edit earns one follow-up turn asking for edit_file.
-    let turn = 0
-    fetchMock.post(CHAT, () =>
-      ++turn === 1
-        ? ndjson({
-            type: 'text',
-            text: 'Add `\\usepackage{graphicx}` to the preamble.',
-          })
-        : ndjson({ type: 'text', text: 'No edit.' })
-    )
-
-    renderPanel()
-    open()
-
-    await waitFor(() => {
-      expect(screen.getByText('\\usepackage{graphicx}').tagName).to.equal(
-        'CODE'
-      )
-    })
+  it('renders markdown and hands the completed fix transcript to chat', async function () {
+    const stream = await start()
+    stream.send({ type: 'text', text: 'Add `\\usepackage{graphicx}` to the preamble.' })
+    stream.send({ type: 'turnFinished', reason: 'stop' })
+    await waitFor(() => expect(screen.getByText('\\usepackage{graphicx}').closest('code')).to.exist)
+    fireEvent.click(await screen.findByRole('button', { name: 'Continue in chat' }))
+    const handoff = takePendingHandoff(PROJECT_ID)
+    expect(handoff?.contextText).to.include('graphicx')
+    expect(handoff?.contextText).to.include('Undefined control sequence')
   })
 
-  it('collapses the investigation into one row that expands in order', async function () {
-    let turn = 0
-    fetchMock.post(CHAT, () => {
-      turn++
-      if (turn === 1) {
-        return ndjson(
-          {
-            type: 'tool_call',
-            id: 'call_1',
-            name: 'read_file',
-            args: { path: 'main.tex' },
-          },
-          { type: 'tool_call', id: 'call_2', name: 'get_references', args: {} }
-        )
-      }
-      return ndjson({ type: 'text', text: 'Done.' })
-    })
-
-    const { container } = renderPanel()
-    open()
-
-    await waitFor(
-      () =>
-        expect(
-          screen.getByText(
-            /Read 1 file, checked references|Checked references, read 1 file/i
-          )
-        ).to.exist
-    )
-    fireEvent.click(
-      screen
-        .getByText(
-          /Read 1 file, checked references|Checked references, read 1 file/i
-        )
-        .closest('button')!
-    )
-
-    const names = [...container.querySelectorAll('.ai-assist-tool-call')].map(
-      node => node.textContent
-    )
-    expect(names[0]).to.contain('Read file')
-    expect(names[1]).to.contain('Checked references')
+  it('submits feedback for the pending call and displays only the revised diff for approval', async function () {
+    const stream = await start()
+    approval(stream)
+    const note = String.raw`Keep "hello" and add \LaTeX{}`
+    fireEvent.change(await screen.findByRole('textbox'), { target: { value: note } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send feedback' }))
+    await waitFor(() => expect(fetchMock.callHistory.calls(APPROVE)).to.have.length(1))
+    expect(requestBody(APPROVE)).to.include({ id: 'proposal-1', accepted: false, revise: true, note })
+    stream.send({ type: 'toolCallFinished', id: 'proposal-1', name: 'edit_file', result: { status: 'rejected', revise: true }, isError: false })
+    approval(stream, 'proposal-2', 'revised proposal')
+    expect(await screen.findByText(/revised proposal/)).to.exist
+    expect(screen.queryByText('hello world')).not.to.exist
+    expect(await screen.findByText(/Feedback sent/)).to.exist
   })
 
-  it('renders a pending approval card for an edit_file call', async function () {
-    fetchMock.post(
-      CHAT,
-      ndjson({
-        type: 'tool_call',
-        id: 'call_1',
-        name: 'edit_file',
-        args: { path: 'main.tex', oldText: 'hello', newText: 'hello world' },
-      })
-    )
-
-    const { container } = renderPanel()
-    open()
-
-    await waitFor(() => {
-      expect(container.querySelector('.ai-assist-edit-approval')).to.exist
-      expect(container.querySelector('.diff-line-ins')).to.exist
-    })
+  it('keeps the feedback receipt when the provider cannot propose a revision', async function () {
+    const stream = await start()
+    approval(stream)
+    fireEvent.change(await screen.findByRole('textbox'), { target: { value: 'another change' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send feedback' }))
+    await waitFor(() => expect(fetchMock.callHistory.calls(APPROVE)).to.have.length(1))
+    stream.send({ type: 'toolCallFinished', id: 'proposal-1', name: 'edit_file', result: {
+      status: 'rejected', revise: true, note: 'another change',
+    }, isError: false })
+    stream.send({ type: 'error', code: 'revisionNotProposed', message: 'No revised proposal.' })
+    expect(await screen.findByRole('alert')).to.exist
+    expect(await screen.findByText(/Feedback sent/)).to.exist
+    expect(screen.queryByRole('button', { name: 'Stop' })).not.to.exist
+    expect(screen.queryByRole('button', { name: 'Accept' })).not.to.exist
   })
 
-  it('collapses a decided edit to a one-line receipt', async function () {
-    let turn = 0
-    fetchMock.post(CHAT, () => {
-      turn++
-      if (turn === 1) {
-        return ndjson({
-          type: 'tool_call',
-          id: 'call_1',
-          name: 'edit_file',
-          args: { path: 'main.tex', oldText: 'hello', newText: 'hello world' },
-        })
-      }
-      return ndjson({ type: 'text', text: 'Applied fix.' })
+  for (const accepted of [true, false]) {
+    it(`${accepted ? 'accepts' : 'rejects'} the server approval and renders its receipt`, async function () {
+      const stream = await start()
+      approval(stream)
+      fireEvent.click(await screen.findByRole('button', { name: accepted ? 'Accept' : 'Reject' }))
+      await waitFor(() => expect(fetchMock.callHistory.calls(APPROVE)).to.have.length(1))
+      expect(requestBody(APPROVE)).to.include({ id: 'proposal-1', accepted })
+      stream.send({ type: 'toolCallFinished', id: 'proposal-1', name: 'edit_file', result: { status: accepted ? 'applied' : 'rejected', path: 'main.tex', startLine: 3 }, isError: false })
+      stream.send({ type: 'turnFinished', reason: 'stop' })
+      expect(await screen.findByText(accepted ? /Edited 1 file/i : /1 edit rejected/i)).to.exist
+      expect(screen.queryByRole('button', { name: 'Accept' })).not.to.exist
     })
+  }
 
-    const { container } = renderPanel()
-    open()
-
-    await waitFor(() => expect(screen.getByText(/Accept/)).to.exist)
-    fireEvent.click(screen.getByText(/Accept/))
-
-    await waitFor(() => {
-      expect(screen.getByText(/applied/)).to.exist
-      expect(container.querySelectorAll('.diff-line')).to.have.length(0)
-    })
+  it('offers web fetch approval without an edit and submits the decision', async function () {
+    const stream = await start()
+    const args = { url: 'https://example.com/page' }
+    stream.send({ type: 'toolCallStarted', id: 'web-1', name: 'web_fetch', args })
+    stream.send({ type: 'awaitingApproval', id: 'web-1', kind: 'connector', connector: {
+      connectorId: 'web', connectorName: 'Web', toolName: 'web_fetch', args,
+    } })
+    expect(await screen.findByText(/example.com\/page/)).to.exist
+    fireEvent.click(await screen.findByRole('option', { name: /No/ }))
+    await waitFor(() => expect(fetchMock.callHistory.calls(APPROVE)).to.have.length(1))
+    expect(requestBody(APPROVE)).to.include({ id: 'web-1', accepted: false })
   })
 
-  it('persists output across unmount and remount without re-requesting the LLM', async function () {
-    let requestCount = 0
-    fetchMock.post(CHAT, () => {
-      requestCount++
-      // Prose with no edit earns one follow-up turn asking for edit_file.
-      return requestCount === 1
-        ? ndjson({ type: 'text', text: 'Fix: replace with `htbp`.' })
-        : ndjson({ type: 'text', text: 'No edit.' })
+  for (const action of ['stop', 'unmount']) {
+    it(`stops a run whose start response arrives after ${action}`, async function () {
+      let finish!: (response: object) => void
+      startResponse = () => new Promise(resolve => { finish = resolve })
+      const { unmount } = renderPanel()
+      open()
+      await waitFor(() => expect(finish).to.be.a('function'))
+      if (action === 'stop') fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+      else unmount()
+      await act(async () => { finish({ runId: 'run-fix' }) })
+      await waitFor(() => expect(fetchMock.callHistory.calls(STOP)).to.have.length(1))
+      expect(FakeEventSource.instances).to.have.length(0)
     })
+  }
 
-    // 1. Initial render and open
+  it('removes a stale approval when the server finishes its tool call', async function () {
+    const stream = await start()
+    approval(stream)
+    expect(await screen.findByRole('button', { name: 'Accept' })).to.exist
+    stream.send({ type: 'toolCallFinished', id: 'proposal-1', name: 'edit_file', result: { status: 'rejected' }, isError: false })
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Accept' })).not.to.exist)
+    expect(fetchMock.callHistory.calls(APPROVE)).to.have.length(0)
+  })
+
+  for (const code of ['providerError', 'providerTimeout']) {
+    it(`shows terminal ${code} instead of an indefinite spinner`, async function () {
+      const stream = await start()
+      stream.send({ type: 'error', code, message: '' })
+      const alert = await screen.findByRole('alert')
+      expect(alert.textContent).to.include('Couldn’t finish this request.')
+      expect(screen.queryByRole('button', { name: 'Stop' })).not.to.exist
+      expect(screen.getByRole('button', { name: /Retry/ })).to.exist
+      expect(stream.closed).to.be.true
+    })
+  }
+
+  it('stops only the fix run when Stop is clicked', async function () {
+    customLocalStorage.setItem(`ai-assist:active-run:${PROJECT_ID}`, 'run-main')
+    const stream = await start()
+    fireEvent.click(await screen.findByRole('button', { name: 'Stop' }))
+    await waitFor(() => expect(fetchMock.callHistory.calls(STOP)).to.have.length(1))
+    stream.send({ type: 'turnFinished', reason: 'aborted' })
+    await waitFor(() => expect(stream.closed).to.be.true)
+    expect(customLocalStorage.getItem(`ai-assist:active-run:${PROJECT_ID}`)).to.equal('run-main')
+  })
+
+  it('stops its own run and closes the stream on unmount without clearing main chat', async function () {
+    customLocalStorage.setItem(`ai-assist:active-run:${PROJECT_ID}`, 'run-main')
     const { unmount } = renderPanel()
     open()
-
-    // 2. Wait for LLM fix to appear
-    await waitFor(() => {
-      expect(screen.getByText(/replace with/i)).to.exist
-      expect(requestCount).to.equal(2)
-    })
-
-    // 3. Unmount (simulating user switching tab or toggling Back to PDF)
+    await waitFor(() => expect(FakeEventSource.instances).to.have.length(1))
     unmount()
-
-    // 4. Re-mount (simulating user switching back to tab or returning to Logs)
-    renderPanel()
-
-    // 5. Verify the fix is immediately visible WITHOUT dispatching open() or calling the LLM!
-    await waitFor(() => {
-      expect(screen.getByText(/replace with/i)).to.exist
-    })
-    expect(requestCount).to.equal(2)
-  })
-
-  it('aborts the in-page run when the panel unmounts', async function () {
-    fetchMock.post(CHAT, () => new Promise(() => {}))
-
-    const { unmount } = renderPanel()
-    open()
-    await waitFor(() => expect(screen.getByText(/stop/i)).to.exist)
-
-    const [fetchCall] = fetchMock.callHistory.calls(CHAT)
-    const signal =
-      (fetchCall?.options as any)?.signal || (fetchCall as any)?.signal
-    expect(signal?.aborted).to.be.false
-
-    unmount()
-    expect(signal?.aborted).to.be.true
-  })
-
-  it('stopping an in-page fix run does not clear stored active run id for main chat', async function () {
-    customLocalStorage.setItem('ai-assist:active-run:' + PROJECT_ID, 'run-main')
-
-    fetchMock.post(CHAT, () => new Promise(() => {}))
-
-    renderPanel()
-    open()
-    await waitFor(() => expect(screen.getByText(/stop/i)).to.exist)
-    fireEvent.click(screen.getByText(/stop/i))
-
-    expect(
-      customLocalStorage.getItem('ai-assist:active-run:' + PROJECT_ID)
-    ).to.equal('run-main')
-  })
-
-  it('aborts prior controller when starting a new in-page run on the same hook', async function () {
-    const abortSpy = sinon.spy(AbortController.prototype, 'abort')
-    fetchMock.post(CHAT, () => new Promise(() => {}))
-
-    renderPanel()
-    open()
-    await waitFor(() => expect(screen.getByText(/stop/i)).to.exist)
-
-    // Trigger second fix run via event
-    open()
-
-    await waitFor(() => expect(abortSpy.called).to.be.true)
-    abortSpy.restore()
+    await waitFor(() => expect(fetchMock.callHistory.calls(STOP)).to.have.length(1))
+    FakeEventSource.instances[0].send({ type: 'turnFinished', reason: 'aborted' })
+    await waitFor(() => expect(FakeEventSource.instances[0].closed).to.be.true)
+    expect(customLocalStorage.getItem(`ai-assist:active-run:${PROJECT_ID}`)).to.equal('run-main')
   })
 })

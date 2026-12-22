@@ -1,3 +1,4 @@
+import HoverHint from '@/shared/components/hover-hint'
 import React, { useCallback, useState, useRef, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -251,64 +252,64 @@ export function ChatHistoryMenu({
                     </div>
                   ) : (
                     <>
-                      <button
-                        type="button"
-                        className="ai-assist-history-item-btn"
-                        onClick={() => {
-                          setOpen(false);
-                          onOpen(chat.id, chat);
-                        }}
-                        title={
-                          chat.title ||
-                          t("ai_assist_untitled_chat", "Untitled chat")
-                        }
-                      >
-                        <span className="ai-assist-history-title">
-                          {chat.title ||
-                            t("ai_assist_untitled_chat", "Untitled chat")}
-                        </span>
-                        <span className="ai-assist-history-when">
-                          {formatWhen(chat.updatedAt)}
-                        </span>
-                      </button>
-                      <div className="ai-assist-history-actions">
-                        {onRename && (
-                          <button
-                            type="button"
-                            className="ai-assist-history-rename"
-                            aria-label={t("rename", "Rename")}
-                            title={t("rename", "Rename")}
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              setEditingChatId(chat.id);
-                              setEditTitle(chat.title || "");
-                            }}
-                          >
-                            <PencilSimple size={14} weight="bold" />
-                          </button>
-                        )}
+                      <HoverHint description={chat.title || t("ai_assist_untitled_chat", "Untitled chat")}>
                         <button
                           type="button"
-                          className="ai-assist-history-delete"
-                          aria-label={t("delete", "Delete")}
-                          title={t("delete", "Delete")}
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            onDelete(chat.id)
-                              .then(() =>
-                                setChats((current) =>
-                                  current
-                                    ? current.filter((c) => c.id !== chat.id)
-                                    : current,
-                                ),
-                              )
-                              .catch(() => {
-                                // Delete failed: the chat stays in the list
-                              });
+                          className="ai-assist-history-item-btn"
+                          onClick={() => {
+                            setOpen(false);
+                            onOpen(chat.id, chat);
                           }}
                         >
-                          <Trash size={15} weight="bold" />
+                          <span className="ai-assist-history-title">
+                            {chat.title ||
+                              t("ai_assist_untitled_chat", "Untitled chat")}
+                          </span>
+                          <span className="ai-assist-history-when">
+                            {formatWhen(chat.updatedAt)}
+                          </span>
                         </button>
+                      </HoverHint>
+                      <div className="ai-assist-history-actions">
+                        {onRename && (
+                          <HoverHint description={t("rename", "Rename")}>
+                            <button
+                              type="button"
+                              className="ai-assist-history-rename"
+                              aria-label={t("rename", "Rename")}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                setEditingChatId(chat.id);
+                                setEditTitle(chat.title || "");
+                              }}
+                            >
+                              <PencilSimple size={14} weight="bold" />
+                            </button>
+                          </HoverHint>
+                        )}
+                        <HoverHint description={t("delete", "Delete")}>
+                          <button
+                            type="button"
+                            className="ai-assist-history-delete"
+                            aria-label={t("delete", "Delete")}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              onDelete(chat.id)
+                                .then(() =>
+                                  setChats((current) =>
+                                    current
+                                      ? current.filter((c) => c.id !== chat.id)
+                                      : current,
+                                  ),
+                                )
+                                .catch(() => {
+                                  // Delete failed: the chat stays in the list
+                                });
+                            }}
+                          >
+                            <Trash size={15} weight="bold" />
+                          </button>
+                        </HoverHint>
                       </div>
                     </>
                   )}

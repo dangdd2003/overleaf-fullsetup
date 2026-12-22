@@ -11,7 +11,7 @@ import {
 function setMeta({ enabled = true } = {}) {
   window.metaAttributesCache?.clear()
   document.head.innerHTML = enabled
-    ? '<meta name="ol-aiAssistEnabled" data-type="boolean" content="">'
+    ? '<meta name="ol-aiAssistEnabled" data-type="boolean" content=""><meta name="ol-showAiFeatures" data-type="boolean" content="">'
     : ''
 }
 
@@ -35,6 +35,7 @@ describe('inline suggestions: settings section', function () {
   beforeEach(function () {
     setMeta()
     customLocalStorage.clear()
+    customLocalStorage.setItem('ai-assist:consent', true)
     forgetInlineSuggestionsPreferences()
     fetchMock.removeRoutes().clearHistory()
     fetchMock.put('/ai-assist/preferences', { preferences: null })

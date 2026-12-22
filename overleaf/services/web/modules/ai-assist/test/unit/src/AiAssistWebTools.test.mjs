@@ -1,3 +1,4 @@
+import { serverSearchQuota } from '../../../app/src/web-fetch/limits.mjs'
 import fs from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
@@ -25,7 +26,7 @@ import { fetchPublicUrl, guardedLookup, isPublicAddress } from '../../../app/src
 import { htmlToMarkdown } from '../../../app/src/web-fetch/extract/html.mjs'
 import { clearEndpointHealth } from '../../../app/src/web-fetch/routing.mjs'
 import { clearWebCacheStore, openWebCache } from '../../../app/src/web-fetch/cache-store.mjs'
-import { clearWorkingSet } from '../../../app/src/web-fetch/working-set.mjs'
+import { clearWorkingSet, keepWorkingDocument } from '../../../app/src/web-fetch/working-set.mjs'
 import { renderToolResult } from '../../../app/src/AiAssistToolRender.mjs'
 import { resetDockerHostCache } from '../../../app/src/DockerHost.mjs'
 import { webError } from '../../../app/src/web-fetch/util.mjs'
@@ -46,7 +47,7 @@ function htmlPage(url, html) {
   }
 }
 
-/** A site that refuses the direct read, so the ladder reaches the paid readers. */
+/** A site that refuses the direct read, so the ladder reaches the hosted readers. */
 const refusingSite = () =>
   sinon.stub().callsFake(async url =>
     url.startsWith('https://archive.org/wayback/available')
@@ -66,15 +67,177 @@ describe('AiAssistWebTools', function () {
   })
 
   beforeEach(function () {
+    serverSearchQuota.stamps.clear()
     clearWebCacheStore()
     clearWorkingSet()
     clearEndpointHealth()
+  })
+
+  describe('web tools of a run', function () {
+    const userId = 'aaaaaaaaaaaaaaaaaaaaaaaa'
+    function toolsForUser() {
+      const tools = new AiAssistWebTools(
+        normalizeWebSearchSettings({ type: 'ollama', apiKey: 'key' }),
+        { cacheOwner: userId, userId, isAiEnabled: async () => true, prefetch: 3 }
+      )
+      return { tools }
+    }
+
+    it('shares an in-flight search, and reads a page from the working set', async function () {
+      const { tools } = toolsForUser()
+      const args = { query: 'search once' }
+      const search = sinon.stub(tools, 'searchEndpoint').resolves({ results: [{ title: 'Source', url: 'https://example.com/' }] })
+      const results = await Promise.all([tools.execute('web_search', args), tools.execute('web_search', args)])
+      expect(results[0].results).to.have.length(1)
+      await tools.execute('web_search', args)
+      expect(search.callCount).to.equal(1)
+      keepWorkingDocument(userId, 'https://example.com/', { url: 'https://example.com/', text: 'kept read' })
+      expect((await tools.execute('web_fetch', { url: 'https://example.com/' })).error).to.equal(undefined)
+    })
+
+    for (const [label, first, next, cachedUrl] of [
+      ['failed retry then success', 'fail', 'hit', null],
+      ['successful empty fallback then success', 'empty', 'hit', null],
+      ['failures with eligible cached pages', 'fail', 'fail', 'https://example.com/page'],
+    ]) {
+      it(`answers a search after ${label}`, async function () {
+        const { tools } = toolsForUser()
+        sinon.stub(tools.caches.documents, 'search').returns(cachedUrl ? [{ url: cachedUrl, title: 'Cached', snippet: 'found' }] : [])
+        try {
+          sinon.stub(tools.rotator, 'plan').returns(['ollama', 'exa'].map(provider => ({ provider, endpoints: [{ id: provider, provider }] })))
+          sinon.stub(tools.rotator, 'failure').returns({ class: 'other' })
+          const search = sinon.stub(tools, 'searchEndpoint')
+          for (const [i, outcome] of [first, next].entries()) {
+            if (outcome === 'fail') search.onCall(i).rejects(new Error('temporarily unavailable'))
+            else search.onCall(i).resolves({ results: outcome === 'hit' ? [{ url: 'https://example.org/hit', title: 'Found' }] : [] })
+          }
+          const result = await tools.execute('web_search', { query: label })
+          expect(search.callCount).to.equal(2)
+          expect(result.results).to.have.length(1)
+        } finally {
+          tools.caches.documents.search.restore()
+        }
+      })
+    }
+
+    it('offers search and fetch, and returns every result a provider sends', async function () {
+      const tools = new AiAssistWebTools(normalizeWebSearchSettings({ type: 'ollama', apiKey: 'key' }), {})
+      expect(tools.getToolSpecs().map(spec => spec.name)).to.deep.equal(['web_search', 'web_fetch'])
+      const results = Array.from({ length: 14 }, (_, i) => ({ url: `https://example.org/${i}`, title: `${i}` }))
+      sinon.stub(tools, 'searchEndpoint').resolves({ results })
+      expect((await tools.execute('web_search', { query: 'many' })).results).to.have.length(14)
+    })
+
+    it('tries the next endpoint of a provider after a failure', async function () {
+      const { tools } = toolsForUser()
+      sinon.stub(tools.rotator, 'plan').returns([{ provider: 'ollama', endpoints: [{ id: 'one', provider: 'ollama' }, { id: 'two', provider: 'ollama' }] }])
+      sinon.stub(tools.rotator, 'failure').returns({ class: 'other' })
+      const search = sinon.stub(tools, 'searchEndpoint').rejects(new Error('unavailable'))
+      await tools.execute('web_search', { query: 'unique query' })
+      expect(search.callCount).to.equal(2)
+    })
+
+    it('reads a working-set page without fetching it again', async function () {
+      const { tools } = toolsForUser()
+      const url = 'https://example.com/'
+      keepWorkingDocument(userId, url, { url, text: 'cached content' })
+      const result = await tools.execute('web_fetch', { url })
+      expect(result.error).to.equal(undefined)
+    })
+
+    it('stops an existing run after the user disables AI', async function () {
+      const { tools } = toolsForUser()
+      tools.isAiEnabled = sinon.stub().resolves(false)
+      const search = sinon.stub(tools, 'searchEndpoint')
+      const read = sinon.stub(tools.fetcher, 'read')
+      expect((await tools.execute('web_search', { query: 'x' })).error).to.match(/disabled/)
+      expect((await tools.execute('web_fetch', { url: 'https://example.com' })).error).to.match(/disabled/)
+      expect(search.called || read.called).to.equal(false)
+    })
+
+    it('rechecks opt-out before falling back to another search provider', async function () {
+      const { tools } = toolsForUser()
+      tools.isAiEnabled = sinon.stub().resolves(true)
+      tools.isAiEnabled.onThirdCall().resolves(false)
+      sinon.stub(tools.rotator, 'plan').returns([{ provider: 'ollama', endpoints: [{ id: 'one', provider: 'ollama' }, { id: 'two', provider: 'ollama' }] }])
+      sinon.stub(tools.rotator, 'failure').returns({ class: 'other' })
+      const search = sinon.stub(tools, 'searchEndpoint').rejects(new Error('unavailable'))
+      const result = await tools.execute('web_search', { query: 'fallback opt out' })
+      expect(result.error).to.match(/disabled/)
+      expect(search.calledOnce).to.equal(true)
+    })
+
+    it('reports a failed page read', async function () {
+      const { tools } = toolsForUser()
+      const read = sinon.stub(tools.fetcher, 'read').rejects(new Error('unavailable'))
+      await tools.execute('web_fetch', { url: 'https://example.com' })
+      expect(read.calledOnce).to.equal(true)
+      const result = await tools.execute('web_fetch', { url: 'https://example.org' })
+      expect(result.error).to.match(/unavailable/)
+      expect(read.calledTwice).to.equal(true)
+    })
+
+    it('asks a provider for 10 results by default, and caches all it returns', async function () {
+      const { tools } = toolsForUser()
+      const results = Array.from({ length: 15 }, (_, i) => ({ title: `${i}`, url: `https://example.org/${i}` }))
+      const dispatch = sinon.stub(tools, 'searchEndpoint').resolves({ results })
+      expect((await tools.execute('web_search', { query: 'counts' })).results).to.have.length(15)
+      expect(dispatch.firstCall.args[0].maxResults).to.equal(10)
+      expect((await tools.execute('web_search', { query: 'counts' })).results).to.have.length(15)
+      expect(dispatch.calledOnce).to.equal(true)
+    })
+
+    it('keeps explicit settings below the provider defaults', async function () {
+      for (const [provider, cap, field] of [['exa', 2, 'numResults'], ['firecrawl', 4, 'limit'], ['parallel', 5, 'advanced_settings.max_results']]) {
+        const settings = normalizeWebSearchSettings({ providers: {
+          [provider]: { enabled: true, apiKeys: ['key'], search: { maxResults: cap } },
+        } })
+        const fetchFn = sinon.stub().resolves(jsonResponse({ results: [], data: [] }))
+        const tools = new AiAssistWebTools(settings, { cacheOwner: `smaller-${provider}`, fetchFn })
+        await tools.execute('web_search', { query: 'smaller setting' })
+        expect(fetchFn.calledOnce).to.equal(true)
+        expect(JSON.parse(fetchFn.firstCall.args[1].body)).to.have.nested.property(field, cap)
+      }
+    })
+
+    it('does not raise a smaller configured provider limit', async function () {
+      const tools = new AiAssistWebTools(normalizeWebSearchSettings({ type: 'ollama', apiKey: 'key', maxResults: 2 }))
+      const search = sinon.stub(tools, 'searchEndpoint').resolves({ results: [] })
+      await tools.execute('web_search', { query: 'smaller limit' })
+      expect(search.firstCall.args[0].maxResults).to.equal(2)
+    })
   })
 
   describe('normalizeWebSearchSettings', function () {
     it('leaves the web tools out when nothing was sent', function () {
       expect(normalizeWebSearchSettings(undefined)).to.equal(null)
       expect(normalizeWebSearchSettings(null)).to.equal(null)
+    })
+
+    it('only accepts bounded cache overrides from the trusted resolver', function () {
+      const raw = { type: 'ollama', apiKey: 'k', cacheHours: 1, maxCachedPages: 1 }
+      const defaults = normalizeWebSearchSettings(raw)
+      expect(defaults.cacheHours).to.equal(24)
+      expect(defaults.maxCachedPages).to.equal(64)
+      const trusted = normalizeWebSearchSettings(raw, {
+        trustedCacheOverrides: { cacheHours: 0, maxCachedSearches: 1000, maxCachedPages: 201 },
+      })
+      expect(trusted.cacheHours).to.equal(0)
+      expect(trusted.maxCachedSearches).to.equal(1000)
+      expect(trusted.maxCachedPages).to.equal(64)
+      const fetchOnly = fetchOnlyWebSettings({ cacheHours: 0, maxCachedPages: 200 })
+      expect(fetchOnly.cacheHours).to.equal(0)
+      expect(fetchOnly.maxCachedPages).to.equal(200)
+      expect(fetchOnlyWebSettings({ maxCachedPages: 201 }).maxCachedPages).to.equal(64)
+    })
+
+    it('preserves legacy search and reader options in endpoint plans', function () {
+      const settings = normalizeWebSearchSettings({
+        type: 'jina', apiKey: 'key', search: { maxResults: 3 }, read: { timeout: 42 },
+      })
+      expect(buildEndpointPool(settings)[0]).to.include({ apiKey: 'key' })
+      expect(buildEndpointPool(settings)[0].search).to.deep.equal({ maxResults: 3 })
+      expect(buildEndpointPool(settings)[0].read).to.deep.equal({ timeout: 42 })
     })
 
     it('needs an API key for Ollama', function () {
@@ -380,9 +543,8 @@ describe('AiAssistWebTools', function () {
 
     it('tells the model when to search', function () {
       const spec = WEB_TOOL_SPECS.find(s => s.name === 'web_search')
-      expect(spec.description).to.match(
-        /^Search the web for current information, including LaTeX packages, syntax and changes\. Call it first whenever you are unsure a fact is correct or current, before relying on memory\./
-      )
+      expect(spec.description).to.include('A snippet is a pointer')
+      expect(spec.description).to.include('read with web_fetch directly')
     })
 
     it('queries SearXNG for JSON and keeps title, URL and snippet', async function () {
@@ -440,7 +602,7 @@ describe('AiAssistWebTools', function () {
       expect(JSON.stringify(result)).to.not.include('169.254.169.254')
     })
 
-    it('keeps at most 100 SearXNG results, however many the instance sends', async function () {
+    it('keeps every valid SearXNG result even when the instance sends more than 100', async function () {
       const fetchFn = sinon.stub().resolves(
         new Response(
           JSON.stringify({
@@ -463,7 +625,7 @@ describe('AiAssistWebTools', function () {
         'q'
       )
 
-      expect(results).to.have.length(100)
+      expect(results).to.have.length(150)
     })
 
     it('tells the model how to fix a SearXNG instance without the JSON format', async function () {
@@ -1691,7 +1853,7 @@ describe('AiAssistWebTools', function () {
         const body = JSON.parse(request.init.body)
         expect(body).to.include({
           query: 'siunitx',
-          maxResults: 10,
+          maxResults: 100,
         })
         expect(body).to.not.have.property('includeContent')
         expect(result.provider).to.equal('websearchapi')
@@ -1754,7 +1916,7 @@ describe('AiAssistWebTools', function () {
           },
         })
         expect(settings.providers.websearchapi.search).to.deep.equal({
-          maxResults: 20,
+          maxResults: 30,
           country: 'uk',
           sortBy: 'date',
           includeDomains: ['www.arxiv.org'],
@@ -1830,11 +1992,11 @@ describe('AiAssistWebTools', function () {
         })
       })
 
-      it('asks paid reader before falling back to direct fetch', async function () {
+      it('asks the hosted reader before falling back to direct fetch', async function () {
         const fetchFn = sinon.stub().resolves(
           jsonResponse({
             code: 200,
-            data: { title: 'Paid', content: '# Paid\n\nPaid body' },
+            data: { title: 'Hosted', content: '# Hosted\n\nHosted body' },
           })
         )
         const fetchPage = sinon
@@ -1854,7 +2016,7 @@ describe('AiAssistWebTools', function () {
         })
         expect(fetchFn.callCount).to.equal(1)
         expect(fetchPage.called).to.equal(false)
-        expect(result.content).to.include('Paid body')
+        expect(result.content).to.include('Hosted body')
         expect(result.via).to.equal('websearchapi')
       })
     })
@@ -1960,7 +2122,7 @@ describe('AiAssistWebTools', function () {
         expect(request.init.headers['X-Project-ID']).to.equal('thesis')
         expect(JSON.parse(request.init.body)).to.deep.equal({
           query: 'siunitx',
-          max_results: 10,
+          max_results: 20,
           search_depth: 'advanced',
           start_date: '2025-01-01',
           include_domains: ['ctan.org'],
@@ -2189,7 +2351,7 @@ describe('AiAssistWebTools', function () {
         expect(request.init.headers.Authorization).to.equal('Bearer fc-1')
         expect(JSON.parse(request.init.body)).to.deep.equal({
           query: 'siunitx',
-          limit: 10,
+          limit: 100,
           categories: [{ type: 'developer' }],
           tbs: 'sbd:1,qdr:w',
           scrapeOptions: { formats: ['markdown'], onlyMainContent: true },
@@ -2265,7 +2427,7 @@ describe('AiAssistWebTools', function () {
           .search({ query: 'ctan' }, { useCache: false })
           .catch(err => err)
         expect(error.message).to.include(
-          'Search backend not configured on self-hosted instance'
+          'Search backend not configured on this instance'
         )
       })
 
@@ -2399,7 +2561,7 @@ describe('AiAssistWebTools', function () {
         })
         expect(JSON.parse(requests[0].init.body)).to.deep.equal({
           q: 'siunitx',
-          num: 10,
+          num: 20,
           hl: 'en',
           site: ['ctan.org'],
         })
@@ -2496,7 +2658,7 @@ describe('AiAssistWebTools', function () {
         const body = JSON.parse(request.init.body)
         expect(body).to.deep.equal({
           query: 'siunitx package',
-          count: 10,
+          count: 50,
         })
         expect(result.provider).to.equal('langsearch')
         expect(result.results).to.have.lengthOf(1)
@@ -2711,7 +2873,7 @@ describe('AiAssistWebTools', function () {
         const body = JSON.parse(request.init.body)
         expect(body).to.deep.equal({
           query: 'siunitx latex',
-          numResults: 10,
+          numResults: 100,
         })
         expect(result.provider).to.equal('exa')
         expect(result.results).to.have.lengthOf(1)
@@ -2963,7 +3125,7 @@ describe('AiAssistWebTools', function () {
           search_queries: ['siunitx latex'],
           objective: 'siunitx latex',
           advanced_settings: {
-            max_results: 10,
+            max_results: 20,
           },
         })
         expect(result.provider).to.equal('parallel')
@@ -3139,7 +3301,7 @@ describe('AiAssistWebTools', function () {
         expect(singleOutcome.activeEndpoints).to.equal(1)
       })
 
-      it('formats upstream HTTP 422 validation errors with field details and no trailing double periods', async function () {
+      it('reports HTTP status without exposing upstream validation details', async function () {
         const fetchFn = sinon.stub().callsFake(async () => {
           return new Response(
             JSON.stringify({
@@ -3170,10 +3332,9 @@ describe('AiAssistWebTools', function () {
         expect(outcome.anySuccess).to.be.false
         const res = outcome.providers.find(p => p.provider === 'parallel')
         expect(res.searchable).to.be.false
-        expect(res.error).to.include('Parallel returned HTTP 422')
-        expect(res.error).to.include('Request validation error')
-        expect(res.error).to.include('search_queries: field required')
-        expect(res.error).to.not.include('..')
+        expect(res.error).to.include('Search failed (HTTP 422)')
+        expect(res.error).to.not.include('Request validation error')
+        expect(res.error).to.not.include('search_queries')
       })
     })
 

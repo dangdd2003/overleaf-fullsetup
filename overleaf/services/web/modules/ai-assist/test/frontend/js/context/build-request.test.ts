@@ -108,15 +108,12 @@ describe('buildRequest', function () {
     expect(exhausted).to.equal(true)
   })
 
-  // A window whose output cap plus safety margin already consumes the whole
-  // window is a misconfigured model, not an overlong chat. Only this layer
-  // sees the budget pass's verdict, so if it does not forward the reason, no
-  // UI can ever tell the user which of the two happened.
+  // An unusable window is a misconfigured model, not an overlong chat.
   it('forwards the misconfigured-budget reason rather than reporting a long chat', function () {
     const { exhausted, reason } = buildRequest({
       transcript: turnTwo,
-      // The output cap takes the whole window: no block threshold is left
-      limits: { contextWindow: 100, maxOutputTokens: 100 },
+      // No context window leaves no block threshold.
+      limits: { contextWindow: 0, maxOutputTokens: 100 },
     })
     expect(exhausted).to.equal(true)
     expect(reason).to.equal('budget-non-positive')

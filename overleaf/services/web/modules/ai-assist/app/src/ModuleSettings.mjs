@@ -259,12 +259,16 @@ function providerConfig(enabled, extra = {}, secrets = {}) {
 Settings.aiAssist = {
   ...Settings.aiAssist,
   enabled: process.env.AI_ASSIST_ENABLED === "true",
-  webToolsEnabled: process.env.AI_ASSIST_WEB_TOOLS_ENABLED === "true",
+  webToolsEnabled:
+    process.env.AI_ASSIST_WEB_TOOLS_ENABLED == null
+      ? (Settings.aiAssist?.webToolsEnabled ??
+        (process.env.AI_ASSIST_ENABLED === "true"))
+      : process.env.AI_ASSIST_WEB_TOOLS_ENABLED === "true",
   serverWebSearch,
   cacheHours: WEB_SEARCH_CACHE_HOURS,
   maxCachedSearches: WEB_SEARCH_MAX_CACHED_SEARCHES,
   maxCachedPages: WEB_SEARCH_MAX_CACHED_PAGES,
-  // The headless-browser sidecar (services/overleaf-browser); unset leaves it out
+  // The headless-browser sidecar (services/browser); unset leaves it out
   browser: withSecret(
     {
       url: (process.env.AI_ASSIST_BROWSER_URL || "").trim() || null,

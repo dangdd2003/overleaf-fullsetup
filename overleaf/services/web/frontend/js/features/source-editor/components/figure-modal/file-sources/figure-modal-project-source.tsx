@@ -32,7 +32,7 @@ export const FigureModalCurrentProjectSource: FC = () => {
             ? t('no_image_files_found')
             : t('select_image_from_project_files')
         }
-        label="Image file"
+        label={t('image_file')}
         onSelectedItemChanged={item => {
           dispatch({
             getPath: item ? async () => `${item.path}${item.name}` : undefined,

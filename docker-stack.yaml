@@ -1,26 +1,39 @@
 services:
   sharelatex:
-    image: dangdoan2003/sharelatex:latest
+    image: dangdoan2003/sharelatex-slim:latest
     environment:
       OVERLEAF_MONGO_URL: 'mongo db url'
       # 💀 Set this        ^^^^^^^^^^^^
-      OVERLEAF_REDIS_HOST: 'redis server host'
-      # 💀 Set this         ^^^^^^^^^^^^^^^^^
-      OVERLEAF_REDIS_PORT: 'redis server port'
-      # 💀 Set this         ^^^^^^^^^^^^^^^^^
-      OVERLEAF_APP_NAME: "D-Dev's Overleaf"
+      OVERLEAF_REDIS_HOST: redis
+      OVERLEAF_REDIS_PORT: 6379
+      OVERLEAF_REDIS_PASS: 'redis password'
+      # 💀 Set this         ^^^^^^^^^^^^^^
+      OVERLEAF_APP_NAME: "Your Site Name"
+      # 💀 Set this       ^^^^^^^^^^^^^^
       ENABLED_LINKED_FILE_TYPES: 'project_file,project_output_file'
       ENABLE_CONVERSIONS: 'true'
+      # The slim image has no full TeX Live: compiles run in sibling containers
+      SANDBOXED_COMPILES: 'true'
+      TEX_LIVE_DOCKER_IMAGE: 'dangdoan2003/texlive-full:2026'
+      ALL_TEX_LIVE_DOCKER_IMAGES: 'dangdoan2003/texlive-full:2026,dangdoan2003/texlive-full:2025,dangdoan2003/texlive-full:2024,dangdoan2003/texlive-full:2023,dangdoan2003/texlive-full:2022,dangdoan2003/texlive-full:2021,dangdoan2003/texlive-full:2020,dangdoan2003/texlive-full:2019'
+      ALL_TEX_LIVE_DOCKER_IMAGE_NAMES: '2026 (Latest),2025,2024,2023,2022,2021,2020,2019'
       EMAIL_CONFIRMATION_DISABLED: 'true'
       OVERLEAF_BEHIND_PROXY: 'true'
       OVERLEAF_SECURE_COOKIE: 'true'
-      OVERLEAF_SITE_URL: 'https://overleaf.dangdd.me'
+      OVERLEAF_SITE_URL: 'https://overleaf.example.com'
+      # 💀 Set this       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
       OVERLEAF_ADMIN_EMAIL: 'sorry@not.for.public.use'
-      OVERLEAF_LEFT_FOOTER: '[{"text": "From D-Dev with love", "url": "https://dangdd.me"}]'
-      OVERLEAF_RIGHT_FOOTER: '[{"text": "Hosted by D-Dev"}]'
+      OVERLEAF_STATUS_PAGE_URL: '${OVERLEAF_STATUS_PAGE_URL:-}'
+      OVERLEAF_LOGIN_SUPPORT_TITLE: '${OVERLEAF_LOGIN_SUPPORT_TITLE:-}'
+      OVERLEAF_LOGIN_SUPPORT_TEXT: '${OVERLEAF_LOGIN_SUPPORT_TEXT:-}'
+      OVERLEAF_LEFT_FOOTER: '[{"text": "Your footer text", "url": "https://example.com"}]'
+      # 💀 Set this                     ^^^^^^^^^^^^^^^^
+      OVERLEAF_RIGHT_FOOTER: '[{"text": "Your footer text"}]'
+      # 💀 Set this                      ^^^^^^^^^^^^^^^^
     stop_grace_period: 60s
     volumes:
       - '/etc/localtime:/etc/localtime:ro'
+      - '/var/run/docker.sock:/var/run/docker.sock'
       - '/srv/overleaf:/var/lib/overleaf'
       #  ^^^^^^^^^^^^^ Set on the node that run this service💀
       - '/srv/overleaf/log:/var/log/overleaf'
@@ -58,15 +71,12 @@ services:
 
   redis:
     image: redis:latest
+    command: ['redis-server', '--requirepass', 'redis password']
+    # 💀 Set this, as in OVERLEAF_REDIS_PASS    ^^^^^^^^^^^^^^
     volumes:
       - '/etc/localtime:/etc/localtime:ro'
       - '/home/admin/redis-data:/data'
       #  ^^^^^^^^^^^^^^^^^^^^^^ Set on the node that run this service💀
-    ports:
-      - target: 6379
-        published: 6379
-        mode: host
-        protocol: tcp
     deploy:
       placement:
         constraints:

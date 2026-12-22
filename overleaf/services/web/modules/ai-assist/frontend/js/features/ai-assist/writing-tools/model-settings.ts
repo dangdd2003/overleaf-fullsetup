@@ -1,6 +1,13 @@
 import { ProviderSettings, ReasoningEffort } from '../providers/types'
+import { readFastSettings, readSettings } from '../provider-store'
 
-const FAST_OPENAI_EFFORTS: ReasoningEffort[] = ['none', 'minimal', 'low']
+/** Match the editor relay's Advanced-first routing without requiring Advanced. */
+export function readWritingToolsProvider(): ProviderSettings | null {
+  const advanced = readSettings()
+  return (advanced?.type && advanced.model ? advanced : null) ?? readFastSettings()
+}
+
+const FAST_OPENAI_EFFORTS: ReasoningEffort[] = ['none', 'low']
 
 /**
  * The chat's provider and model, tuned for a quick edit: thinking off. OpenAI

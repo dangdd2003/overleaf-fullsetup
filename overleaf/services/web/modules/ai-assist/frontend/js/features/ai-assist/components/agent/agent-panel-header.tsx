@@ -1,3 +1,4 @@
+import HoverHint from '@/shared/components/hover-hint'
 import { useTranslation } from 'react-i18next'
 import { useRailContext } from '@/features/ide-react/context/rail-context'
 import OLIconButton from '@/shared/components/ol/ol-icon-button'
@@ -175,51 +176,52 @@ export default function AgentPanelHeader({
         </div>
       ) : (
         <div className="ai-assist-header-title-wrapper">
-          <h4
-            className={`rail-panel-title ai-assist-panel-title-text ${
-              onRenameTitle ? 'is-editable' : ''
-            }`}
-            title={titleText || undefined}
-            onClick={() => onRenameTitle && startEditing()}
-          >
-            {transition ? (
-              <span
-                // A swap that starts mid-sweep (switching chats quickly)
-                // remounts, so its animation starts over from the left
-                key={`${transition.from}\u0000${transition.to}`}
-                ref={setSweepDuration}
-                className="ai-assist-title-transform-container"
-                onAnimationEnd={event => {
-                  // Every layer ends together; one call is enough
-                  const target = event.target as HTMLElement
-                  if (
-                    target === event.currentTarget ||
-                    target.classList?.contains('ai-assist-title-layer-new')
-                  ) {
-                    finishTransition()
-                  }
-                }}
-              >
+          <HoverHint description={titleText || undefined}>
+            <h4
+              className={`rail-panel-title ai-assist-panel-title-text ${
+                onRenameTitle ? 'is-editable' : ''
+              }`}
+              onClick={() => onRenameTitle && startEditing()}
+            >
+              {transition ? (
                 <span
-                  className="ai-assist-title-layer ai-assist-title-layer-old"
-                  aria-hidden="true"
+                  // A swap that starts mid-sweep (switching chats quickly)
+                  // remounts, so its animation starts over from the left
+                  key={`${transition.from}\u0000${transition.to}`}
+                  ref={setSweepDuration}
+                  className="ai-assist-title-transform-container"
+                  onAnimationEnd={event => {
+                    // Every layer ends together; one call is enough
+                    const target = event.target as HTMLElement
+                    if (
+                      target === event.currentTarget ||
+                      target.classList?.contains('ai-assist-title-layer-new')
+                    ) {
+                      finishTransition()
+                    }
+                  }}
                 >
-                  {transition.from}
+                  <span
+                    className="ai-assist-title-layer ai-assist-title-layer-old"
+                    aria-hidden="true"
+                  >
+                    {transition.from}
+                  </span>
+                  <span className="ai-assist-title-layer ai-assist-title-layer-new">
+                    {transition.to}
+                  </span>
+                  <span
+                    className="ai-assist-title-layer ai-assist-title-layer-edge"
+                    aria-hidden="true"
+                  >
+                    {transition.to}
+                  </span>
                 </span>
-                <span className="ai-assist-title-layer ai-assist-title-layer-new">
-                  {transition.to}
-                </span>
-                <span
-                  className="ai-assist-title-layer ai-assist-title-layer-edge"
-                  aria-hidden="true"
-                >
-                  {transition.to}
-                </span>
-              </span>
-            ) : (
-              title
-            )}
-          </h4>
+              ) : (
+                title
+              )}
+            </h4>
+          </HoverHint>
           {onRenameTitle && Boolean(titleText) && (
             <OLTooltip
               id="ai-assist-rename-chat-tooltip"

@@ -69,7 +69,7 @@ class ChannelStub {
   postMessage() {}
 }
 
-const NOT_COMPLETED = 'Sign-in was not completed. Click Sign in to try again.'
+const NOT_COMPLETED = 'Sign-in was not completed. Click Connect to try again.'
 const SIGNED_IN = 'Signed in and connected.'
 
 function renderCard(status: ConnectorView['status']) {

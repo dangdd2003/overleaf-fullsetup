@@ -29,6 +29,7 @@ const RND = crypto.randomBytes(4).toString('hex') // generate a random key for t
 let COUNT = 0
 
 const MAX_OPS_PER_ITERATION = 8 // process a limited number of ops for safety
+const MAX_DOC_SCAN = 1000 // queued updates read when looking for one doc
 
 /**
  * Drain a batch of updates from a pending-updates list.
@@ -104,6 +105,37 @@ const RealTimeRedisManager = {
       Keys.pendingProjectUpdates({ project_id: projectId }),
       callback
     )
+  },
+
+  /**
+   * Whether a project's per-project queue holds an update for one doc. Only
+   * the first MAX_DOC_SCAN entries are read; a longer queue, or an entry that
+   * cannot be parsed, counts as holding one.
+   *
+   * @param {string} projectId
+   * @param {string} docId
+   * @param {function(Error, boolean=): void} callback
+   */
+  hasPendingDocUpdates(projectId, docId, callback) {
+    const multi = rclient.multi()
+    const key = Keys.pendingProjectUpdates({ project_id: projectId })
+    multi.llen(key)
+    multi.lrange(key, 0, MAX_DOC_SCAN - 1)
+    multi.exec(function (error, replys) {
+      if (error != null) {
+        return callback(error)
+      }
+      const [llen, jsonUpdates] = replys
+      if (llen > MAX_DOC_SCAN) return callback(null, true)
+      for (const jsonUpdate of jsonUpdates) {
+        try {
+          if (JSON.parse(jsonUpdate).doc === docId) return callback(null, true)
+        } catch (e) {
+          return callback(null, true)
+        }
+      }
+      callback(null, false)
+    })
   },
 
   /**

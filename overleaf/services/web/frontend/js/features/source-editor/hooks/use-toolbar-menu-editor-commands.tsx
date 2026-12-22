@@ -7,6 +7,9 @@ import { FigureModalSource } from '@/features/source-editor/components/figure-mo
 import * as commands from '@/features/source-editor/extensions/toolbar/commands'
 import { setSectionHeadingLevel } from '@/features/source-editor/extensions/toolbar/sections'
 import { useEditorPropertiesContext } from '@/features/ide-react/context/editor-properties-context'
+import { findGenerator } from '@/features/source-editor/components/toolbar/ai-generators'
+import { useEditorContext } from '@/shared/context/editor-context'
+import sparkle from '@/shared/svgs/ai-sparkle-text.svg'
 import { useLayoutContext } from '@/shared/context/layout-context'
 import getMeta from '@/utils/meta'
 import { redo, selectAll, undo } from '@codemirror/commands'
@@ -85,6 +88,50 @@ export const useToolbarMenuBarEditorCommands = () => {
       },
     ]
   }, [editorIsVisible, t, view, trackedWrite])
+
+  const { writefullInstance } = useEditorContext()
+  const canGenerate =
+    editorIsVisible &&
+    isTeXFile &&
+    trackedWrite &&
+    !state.readOnly &&
+    !getMeta('ol-showAiFeaturesDisabled')
+  const mathGenerator = findGenerator('math')
+  const tableGenerator = findGenerator('table')
+  const hasTableGenerator =
+    canGenerate && Boolean(writefullInstance || tableGenerator)
+
+  useCommandProvider(() => {
+    if (!canGenerate) return
+    const leadingIcon = <img src={sparkle} alt="" />
+    const menuLabel = t('generate_from_text_or_image')
+    const generators = []
+    if (writefullInstance || mathGenerator) {
+      generators.push({
+        id: 'generate-math',
+        label: t('toolbar_generate_math'),
+        menuLabel,
+        leadingIcon,
+        handler: () =>
+          writefullInstance
+            ? writefullInstance.openEquationGenerator()
+            : mathGenerator?.open(view),
+      })
+    }
+    if (writefullInstance || tableGenerator) {
+      generators.push({
+        id: 'generate-table',
+        label: t('toolbar_generate_table'),
+        menuLabel,
+        leadingIcon,
+        handler: () =>
+          writefullInstance
+            ? writefullInstance.openTableGenerator()
+            : tableGenerator?.open(view),
+      })
+    }
+    if (generators.length) return generators
+  }, [canGenerate, writefullInstance, mathGenerator, tableGenerator, t, view])
 
   // LaTeX commands
   useCommandProvider(() => {
@@ -207,6 +254,9 @@ export const useToolbarMenuBarEditorCommands = () => {
       {
         id: 'insert-table',
         label: t('table'),
+        menuLabel: hasTableGenerator
+          ? t('toolbar_table_insert_size_table', { size: '3×3' })
+          : undefined,
         handler: () => {
           commands.insertTable(view, 3, 3)
           view.focus()
@@ -345,7 +395,16 @@ export const useToolbarMenuBarEditorCommands = () => {
         },
       },
     ]
-  }, [view, t, editorIsVisible, trackedWrite, isTeXFile, canComment, comment])
+  }, [
+    view,
+    t,
+    editorIsVisible,
+    trackedWrite,
+    isTeXFile,
+    canComment,
+    comment,
+    hasTableGenerator,
+  ])
 
   const { toggleSymbolPalette } = useEditorPropertiesContext()
   const symbolPaletteAvailable = getMeta('ol-symbolPaletteAvailable')

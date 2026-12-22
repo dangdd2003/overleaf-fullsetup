@@ -128,23 +128,16 @@ function BannerContent({
 }: {
   variant: GroupsAndEnterpriseBannerVariant
 }) {
+  const { t } = useTranslation()
+  const appName = 'Overleaf'
+
   switch (variant) {
     case 'on-premise':
       return (
-        <span>
-          Overleaf On-Premises: Does your company want to keep its data within
-          its firewall? Overleaf offers Server Pro, an on-premises solution for
-          companies. Get in touch to learn more.
-        </span>
+        <span>{t('groups_enterprise_banner_on_premise', { appName })}</span>
       )
     case 'FOMO':
-      return (
-        <span>
-          Why do Fortune 500 companies and top research institutions trust
-          Overleaf to streamline their collaboration? Get in touch to learn
-          more.
-        </span>
-      )
+      return <span>{t('groups_enterprise_banner_fomo', { appName })}</span>
   }
 }
 

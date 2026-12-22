@@ -101,6 +101,8 @@ describe('<SettingsModal />', function () {
     window.metaAttributesCache.set('ol-ExposedSettings', {
       validRootDocExtensions: ['tex'],
       ieeeBrandId: 1234,
+      // The References module adds the Reference search row
+      references: { referencePicker: true, citeAutocomplete: true },
     })
     window.metaAttributesCache.set('ol-imageNames', imageNames)
     window.metaAttributesCache.set('ol-overallThemes', overallThemes)
@@ -110,6 +112,7 @@ describe('<SettingsModal />', function () {
 
   afterEach(function () {
     fetchMock.removeRoutes().clearHistory()
+    window.metaAttributesCache.delete('ol-aiAssistEnabled')
     window.metaAttributesCache.set('ol-ExposedSettings', originalSettings)
   })
 
@@ -129,14 +132,13 @@ describe('<SettingsModal />', function () {
     })
   })
 
-  describe('when a user has Writefull enabled', function () {
+  describe('when AI is enabled', function () {
     beforeEach(function () {
-      window.metaAttributesCache.set('ol-writefullEnabled', true)
+      window.metaAttributesCache.set('ol-aiAssistEnabled', true)
       window.metaAttributesCache.set('ol-showAiFeatures', true)
     })
 
     afterEach(function () {
-      window.metaAttributesCache.delete('ol-writefullEnabled')
       window.metaAttributesCache.delete('ol-showAiFeatures')
     })
 
@@ -171,15 +173,14 @@ describe('<SettingsModal />', function () {
     })
   })
 
-  describe('when a user does not have Writefull enabled', function () {
+  describe('when AI is not enabled', function () {
     afterEach(function () {
-      window.metaAttributesCache.delete('ol-writefullEnabled')
       window.metaAttributesCache.delete('ol-showAiFeatures')
       window.metaAttributesCache.delete('ol-cannot-use-ai')
     })
 
-    it('does not show the AI assistance section when ol-writefullEnabled is false', async function () {
-      window.metaAttributesCache.set('ol-writefullEnabled', false)
+    it('does not show the AI assistance section when ol-aiAssistEnabled is false', async function () {
+      window.metaAttributesCache.set('ol-aiAssistEnabled', false)
       window.metaAttributesCache.set('ol-showAiFeatures', true)
       render(
         <EditorProviders
@@ -197,8 +198,8 @@ describe('<SettingsModal />', function () {
       expect(screen.queryByText('AI assistance')).to.be.null
     })
 
-    it('does not show the Language Suggestions section when ol-writefullEnabled is false', async function () {
-      window.metaAttributesCache.set('ol-writefullEnabled', false)
+    it('does not show the Language Suggestions section when ol-aiAssistEnabled is false', async function () {
+      window.metaAttributesCache.set('ol-aiAssistEnabled', false)
       window.metaAttributesCache.set('ol-showAiFeatures', true)
       render(
         <EditorProviders
@@ -217,7 +218,7 @@ describe('<SettingsModal />', function () {
     })
 
     it('does not show the AI assistance section when ol-showAiFeatures is false', async function () {
-      window.metaAttributesCache.set('ol-writefullEnabled', true)
+      window.metaAttributesCache.set('ol-aiAssistEnabled', true)
       window.metaAttributesCache.set('ol-showAiFeatures', false)
       render(
         <EditorProviders
@@ -236,7 +237,7 @@ describe('<SettingsModal />', function () {
     })
 
     it('does not show the AI assistance section when ol-cannot-use-ai is true', async function () {
-      window.metaAttributesCache.set('ol-writefullEnabled', true)
+      window.metaAttributesCache.set('ol-aiAssistEnabled', true)
       window.metaAttributesCache.set('ol-showAiFeatures', true)
       window.metaAttributesCache.set('ol-cannot-use-ai', true)
       render(

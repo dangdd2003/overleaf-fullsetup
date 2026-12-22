@@ -1,4 +1,5 @@
 import { closeCompletion, completionStatus } from '@codemirror/autocomplete'
+import { language } from '@codemirror/language'
 import { EditorState, Transaction } from '@codemirror/state'
 import { EditorView, ViewPlugin, ViewUpdate } from '@codemirror/view'
 import {
@@ -20,10 +21,11 @@ const COMMAND_BEFORE = /\\[A-Za-z@]*\*?$/
  * The LaTeX autocomplete list left open where no command is being typed
  * (after `\documentclass{article}` it stays up, listing every command): it
  * offers nothing for the words that come next, and would keep Automatic
- * silent there.
+ * silent there. Lists in other languages complete more than commands.
  */
 function staleList(state: EditorState, pos: number): boolean {
   if (completionStatus(state) === null) return false
+  if (state.facet(language)?.name !== 'latex') return false
   const line = state.doc.lineAt(pos)
   return !COMMAND_BEFORE.test(line.text.slice(0, pos - line.from))
 }

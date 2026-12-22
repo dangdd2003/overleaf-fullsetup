@@ -1,3 +1,5 @@
+import type { ReferencesAccess } from '../modules/references/types'
+
 type TemplateLink = {
   name: string
   url: string
@@ -53,6 +55,9 @@ export type ExposedSettings = {
   labsEnabled: boolean
   wikiEnabled?: boolean
   templatesEnabled?: boolean
+  templateGalleryEnabled?: boolean
   linkedInInsightsPartnerId?: string
   enablePandocConversions: boolean
+  bulkImportEnabled?: boolean
+  references?: ReferencesAccess
 }

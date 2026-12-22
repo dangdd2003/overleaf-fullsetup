@@ -91,7 +91,7 @@ export async function areaFromBox(
 
 /** Whether the PDF features are on, which the AI-assist settings decide. */
 function pdfFeaturesEnabled(): boolean {
-  return Boolean(getMeta('ol-aiAssistEnabled'))
+  return Boolean(getMeta('ol-aiAssistEnabled')) && getMeta('ol-showAiFeatures') === true
 }
 
 /** True while a PDF viewer is on screen and the assistant can use it. */

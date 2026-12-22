@@ -1,7 +1,7 @@
 import { KeyboardEvent, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import MaterialIcon from '@/shared/components/material-icon'
-import { orderLanguages } from '../../writing-tools/languages'
+import { localizeLanguage, orderLanguages } from '../../writing-tools/languages'
 import { readWritingToolsPreferences } from '../../writing-tools/preferences'
 
 /**
@@ -54,7 +54,9 @@ export function TranslateMenu({
       className="ai-texgpt-menu-item ai-texgpt-language"
       onClick={() => onChoose(language)}
     >
-      <span className="ai-texgpt-menu-item-label">{language}</span>
+      <span className="ai-texgpt-menu-item-label">
+        {localizeLanguage(language, t)}
+      </span>
       {isRecent && (
         <MaterialIcon type="history" className="ai-texgpt-menu-item-caret" />
       )}

@@ -2,6 +2,7 @@
 import '@overleaf/metrics/initialize.js'
 
 import CompileController from './app/js/CompileController.js'
+import { usesDockerRunner } from './app/js/CommandRunner.js'
 import Settings from '@overleaf/settings'
 import logger from '@overleaf/logger'
 import LoggerSerializers from './app/js/LoggerSerializers.js'
@@ -185,6 +186,11 @@ function runSmokeTest() {
     setTimeout(runSmokeTest, INTERVAL)
   })
 }
+
+// Reports the runner selected by this process, not the caller's configuration.
+app.get('/internal/compiler-capability', (req, res) => {
+  res.set('Cache-Control', 'no-store').json({ dockerRunner: usesDockerRunner })
+})
 
 app.get('/health_check', function (req, res) {
   if (Settings.processTooOld) {

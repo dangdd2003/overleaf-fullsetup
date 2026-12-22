@@ -208,6 +208,16 @@ describe('SubscriptionUpdater', function () {
       default: ctx.Settings,
     }))
 
+    // The updater runs group membership writes in a Mongoose transaction.
+    // Its models are already test doubles; don't start a real database client.
+    vi.doMock('../../../../app/src/infrastructure/Mongoose', () => ({
+      default: {
+        startSession: async () => ({
+          withTransaction: fn => fn(),
+          endSession: async () => {},
+        }),
+      },
+    }))
     vi.doMock('../../../../app/src/infrastructure/mongodb', () => ({
       db: {},
       ObjectId,

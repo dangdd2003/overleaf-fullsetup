@@ -9,7 +9,6 @@ describe('AiAssistChatHistoryController', function () {
   const CHAT_ID = 'chat123'
 
   let mockStore
-  let mockClientFactory
   let controller
 
   beforeEach(function () {
@@ -22,15 +21,7 @@ describe('AiAssistChatHistoryController', function () {
         .resolves({ id: CHAT_ID, title: 'Renamed Chat' }),
       deleteChat: sinon.stub().resolves(),
     }
-    mockClientFactory = sinon.stub().returns({
-      async *streamChat() {
-        yield { type: 'text', text: 'Auto Title' }
-      },
-    })
-    controller = new AiAssistChatHistoryController({
-      store: mockStore,
-      clientFactory: mockClientFactory,
-    })
+    controller = new AiAssistChatHistoryController({ store: mockStore })
   })
 
   function mockReq(overrides = {}) {
@@ -121,96 +112,11 @@ describe('AiAssistChatHistoryController', function () {
     expect(mockStore.saveChatTitle.called).to.be.false
   })
 
-  it('generates chat title using provider client', async function () {
-    const req = mockReq({
-      body: {
-        providerSettings: { type: 'openai' },
-        prompt: 'Fix the references in references.bib',
-      },
-    })
+  it('names a chat locally without a configured provider', async function () {
     const res = mockRes()
-
-    await controller.generateTitle(req, res)
+    await controller.generateTitle(mockReq({ body: { prompt: 'Inspect build warnings' } }), res)
     expect(res.statusCode).to.equal(200)
-    expect(res.body.title).to.equal('Auto Title')
-    expect(mockStore.saveChatTitle.calledOnce).to.be.true
-    expect(mockStore.saveChatTitle.firstCall.args[3]).to.equal('Auto Title')
-  })
-
-  it('resolves stored masked apiKey only when type and origin match in generateTitle', async function () {
-    const userSettingsStore = {
-      getInternalUserSettings: sinon.stub().resolves({
-        provider: {
-          type: 'openai',
-          baseUrl: 'https://api.openai.com/v1',
-          apiKey: 'sk-title-secret',
-          model: 'gpt-4o-mini',
-        },
-        fastProvider: {
-          type: 'anthropic',
-          baseUrl: 'https://api.anthropic.com',
-          apiKey: 'sk-ant-fast',
-          model: 'claude-3-5-haiku-20241022',
-        },
-      }),
-    }
-    controller = new AiAssistChatHistoryController({
-      store: mockStore,
-      clientFactory: mockClientFactory,
-      userSettingsStore,
-    })
-
-    const resOk = mockRes()
-    await controller.generateTitle(
-      mockReq({
-        body: {
-          providerSettings: {
-            type: 'openai',
-            baseUrl: 'https://api.openai.com',
-            apiKey: '••••••••',
-          },
-          prompt: 'Hello',
-        },
-      }),
-      resOk
-    )
-    expect(resOk.statusCode).to.equal(200)
-    expect(mockClientFactory.firstCall.args[0].apiKey).to.equal(
-      'sk-title-secret'
-    )
-
-    mockClientFactory.resetHistory()
-    const resMismatch = mockRes()
-    await controller.generateTitle(
-      mockReq({
-        body: {
-          providerSettings: {
-            type: 'openai',
-            baseUrl: 'https://evil.example.com/v1',
-            apiKey: '••••••••',
-          },
-          prompt: 'Hello',
-        },
-      }),
-      resMismatch
-    )
-    expect(mockClientFactory.firstCall.args[0].apiKey).to.equal('')
-
-    mockClientFactory.resetHistory()
-    const resFast = mockRes()
-    await controller.generateTitle(
-      mockReq({
-        body: {
-          providerSettings: {
-            type: 'anthropic',
-            baseUrl: 'https://api.anthropic.com/v1',
-            apiKey: '••••••••',
-          },
-          prompt: 'Hello',
-        },
-      }),
-      resFast
-    )
-    expect(mockClientFactory.firstCall.args[0].apiKey).to.equal('sk-ant-fast')
+    expect(res.body.title).to.equal('Resolve Build Warnings')
+    expect(mockStore.saveChatTitle.firstCall.args[3]).to.equal(res.body.title)
   })
 })

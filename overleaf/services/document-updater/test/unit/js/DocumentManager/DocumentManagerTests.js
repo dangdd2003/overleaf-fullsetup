@@ -1,5 +1,6 @@
 const sinon = require('sinon')
 const { expect } = require('chai')
+const { computeDocHash } = require('../../../../app/js/Utils')
 const modulePath = '../../../../app/js/DocumentManager.js'
 const SandboxedModule = require('sandboxed-module')
 const Errors = require('../../../../app/js/Errors')
@@ -62,8 +63,10 @@ describe('DocumentManager', function () {
     }
 
     this.buildSparseChangePreviews = sinon.stub().returns([])
+    this.queue = { hasPendingDocUpdates: sinon.stub().resolves(false) }
     this.DocumentManager = SandboxedModule.require(modulePath, {
       requires: {
+        './RealTimeRedisManager': { promises: this.queue },
         './RedisManager': this.RedisManager,
         './ProjectHistoryRedisManager': this.ProjectHistoryRedisManager,
         './PersistenceManager': this.PersistenceManager,
@@ -98,6 +101,68 @@ describe('DocumentManager', function () {
 
   afterEach(function () {
     tk.reset()
+  })
+
+  describe('conditional deletion', function () {
+    beforeEach(function () {
+      this.snapshot = `doc:${computeDocHash(this.lines)}`
+      this.RedisManager.promises.getDoc.resolves({ lines: this.lines, version: 42 })
+      this.RedisManager.promises.reserveDocDeletion = sinon.stub().resolves('token')
+      this.RedisManager.promises.releaseDocDeletion = sinon.stub().resolves()
+      this.UpdateManager.promises.lockUpdatesAndDo = async (method, ...args) => method(...args)
+      this.reserve = () => this.DocumentManager.promises.reserveDocDeletionWithLock(
+        this.project_id, this.doc_id, this.snapshot
+      )
+    })
+
+    it('checks the snapshot after queued keystrokes, before eviction', async function () {
+      this.UpdateManager.promises.lockUpdatesAndDo = async (method, ...args) => {
+        this.RedisManager.promises.getDoc.resolves({ lines: ['new'], version: 43 })
+        return method(...args)
+      }
+      expect(await this.reserve()).to.equal(null)
+      this.RedisManager.promises.removeDocFromMemory.should.not.have.been.called
+      this.RedisManager.promises.reserveDocDeletion.should.not.have.been.called
+    })
+
+    it('matches the same visible history-OT content as a conditional write', async function () {
+      this.RedisManager.promises.getDoc.resolves({
+        lines: { content: 'one old\ntwo\nthree', trackedChanges: [{
+          range: { pos: 3, length: 4 },
+          tracking: { type: 'delete', userId: 'editor', ts: new Date().toISOString() },
+        }] }, version: 42,
+      })
+      expect(await this.reserve()).to.equal('token')
+      sinon.assert.callOrder(this.RedisManager.promises.removeDocFromMemory, this.RedisManager.promises.reserveDocDeletion)
+    })
+
+    it('does not reserve ahead of a second batch of pending edits', async function () {
+      this.queue.hasPendingDocUpdates.resolves(true)
+      expect(await this.reserve()).to.equal(null)
+      this.queue.hasPendingDocUpdates.should.have.been.calledWith(this.project_id, this.doc_id)
+      this.RedisManager.promises.releaseDocDeletion.should.have.been.calledWith(this.doc_id, 'token')
+    })
+
+    it('reserves while only other docs in the project have pending edits', async function () {
+      this.queue.hasPendingDocUpdates.resolves(false)
+      expect(await this.reserve()).to.equal('token')
+      this.RedisManager.promises.releaseDocDeletion.should.not.have.been.called
+    })
+
+    it('releases the marker if checking the queue fails', async function () {
+      this.queue.hasPendingDocUpdates.rejects(new Error('queue unavailable'))
+      await expect(this.reserve()).to.be.rejectedWith('queue unavailable')
+      this.RedisManager.promises.releaseDocDeletion.should.have.been.calledWith(this.doc_id, 'token')
+    })
+
+    it('rejects reloads while reserved but permits ordinary cache cleanup', async function () {
+      this.RedisManager.promises.getDoc.resolves({ deletionReserved: true, lines: null })
+      await expect(this.DocumentManager.promises.getDoc(this.project_id, this.doc_id))
+        .to.be.rejectedWith(Errors.DeletionReservedError)
+      this.PersistenceManager.promises.getDoc.should.not.have.been.called
+      await this.DocumentManager.promises.flushAndDeleteDoc(this.project_id, this.doc_id, {})
+      this.RedisManager.promises.removeDocFromMemory.should.have.been.calledOnce
+    })
   })
 
   describe('flushAndDeleteDoc', function () {
@@ -444,6 +509,96 @@ describe('DocumentManager', function () {
         this.DocumentManager.promises.flushAndDeleteDoc = sinon
           .stub()
           .resolves()
+      })
+
+      it('checks the run snapshot after queued edits drain under the write lock', async function () {
+        const snapshot = `doc:${computeDocHash(this.beforeLines)}`
+        this.UpdateManager.promises.lockUpdatesAndDo = async (
+          method,
+          ...args
+        ) => {
+          // A collaborator's edit was queued while the script was running.
+          this.DocumentManager.promises.getDoc.resolves({
+            lines: ['collaborator edit'],
+            version: this.version + 1,
+            alreadyLoaded: true,
+          })
+          return method(...args)
+        }
+        const result = await this.DocumentManager.promises.setDocWithLock(
+          this.project_id,
+          this.doc_id,
+          this.afterLines,
+          'upload',
+          this.user_id,
+          false,
+          true,
+          false,
+          snapshot
+        )
+        expect(result).to.deep.equal({ versionConflict: true })
+        this.DiffCodec.diffAsShareJsOp.called.should.equal(false)
+        this.UpdateManager.promises.applyUpdate.called.should.equal(false)
+      })
+
+      for (const type of ['sharejs-text-ot', 'history-ot']) {
+        it(`writes a matching ${type} snapshot at the locked version`, async function () {
+          const history = {
+            content: 'before old\nlines',
+            trackedChanges: [
+              {
+                range: { pos: 6, length: 4 },
+                tracking: {
+                  type: 'delete',
+                  userId: 'editor',
+                  ts: new Date().toISOString(),
+                },
+              },
+            ],
+          }
+          this.DocumentManager.promises.getDoc.resolves({
+            lines: type === 'history-ot' ? history : this.beforeLines,
+            version: this.version,
+            alreadyLoaded: true,
+            type,
+          })
+          await this.DocumentManager.promises.setDoc(
+            this.project_id,
+            this.doc_id,
+            this.afterLines,
+            'upload',
+            this.user_id,
+            false,
+            true,
+            false,
+            `doc:${computeDocHash(this.beforeLines)}`
+          )
+          const manager =
+            type === 'history-ot'
+              ? this.HistoryOTUpdateManager
+              : this.UpdateManager.promises
+          manager.applyUpdate.should.have.been.calledOnce
+          expect(manager.applyUpdate.firstCall.args[2].v).to.equal(this.version)
+        })
+      }
+
+      it('refuses to diff or apply a write against a stale version', async function () {
+        const result = await this.DocumentManager.promises.setDoc(
+          this.project_id, this.doc_id, this.afterLines, this.source,
+          this.user_id, false, true, false, this.version + 1
+        )
+        expect(result).to.deep.equal({ versionConflict: true })
+        this.DiffCodec.diffAsShareJsOp.called.should.equal(false)
+        this.UpdateManager.promises.applyUpdate.called.should.equal(false)
+      })
+
+      it('applies a write when the expected version matches', async function () {
+        await this.DocumentManager.promises.setDoc(
+          this.project_id, this.doc_id, this.afterLines, this.source,
+          this.user_id, false, true, false, this.version
+        )
+        this.DiffCodec.diffAsShareJsOp.calledOnce.should.equal(true)
+        this.UpdateManager.promises.applyUpdate.calledOnce.should.equal(true)
       })
 
       describe('when not loaded but with the same content', function () {

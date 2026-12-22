@@ -43,7 +43,7 @@ const TOOLS = [
 // Each provider's own end-of-reply frame. A stream that ends without one is a
 // truncated reply, which the client now reports as an error.
 const END = {
-  openai: 'data: [DONE]\n\n',
+  openai: 'data: {"type":"response.completed","response":{"output":[]}}\n\n',
   gemini:
     'data: {"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}\n\n',
   anthropic: 'event: message_stop\ndata: {"type":"message_stop"}\n\n',
@@ -90,7 +90,7 @@ describe('provider tool schemas on the wire', function () {
       await drain(client)
 
       for (const tool of capture.body.tools) {
-        expect(tool.function.parameters).to.not.have.property('required')
+        expect(tool.parameters).to.not.have.property('required')
       }
     })
 
@@ -106,9 +106,9 @@ describe('provider tool schemas on the wire', function () {
       await drain(client)
 
       const packages = capture.body.tools.find(
-        t => t.function.name === 'get_packages'
+        t => t.name === 'get_packages'
       )
-      expect(packages.function.parameters).to.deep.equal({
+      expect(packages.parameters).to.deep.equal({
         type: 'object',
         properties: {},
       })
@@ -126,12 +126,12 @@ describe('provider tool schemas on the wire', function () {
       await drain(client)
 
       const compile = capture.body.tools.find(
-        t => t.function.name === 'get_compile_result'
+        t => t.name === 'get_compile_result'
       )
-      expect(compile.function.parameters.properties.includeRaw.type).to.equal(
+      expect(compile.parameters.properties.includeRaw.type).to.equal(
         'boolean'
       )
-      expect(compile.function.parameters.properties.severity.enum).to.deep.equal(
+      expect(compile.parameters.properties.severity.enum).to.deep.equal(
         ['errors', 'warnings', 'all']
       )
     })

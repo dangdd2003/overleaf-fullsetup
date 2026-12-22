@@ -605,6 +605,21 @@ async function downloadFileBuffer(userId, fileId, maxBytes = null) {
   return Buffer.concat(chunks)
 }
 
+async function moveFile(userId, fileId, name, parentFolderId, oldParents = []) {
+  const accessToken = await GoogleDriveOAuthManager.getValidAccessToken(userId)
+  const params = new URLSearchParams({ fields: 'id,name,parents,md5Checksum,modifiedTime' })
+  if (!oldParents.includes(parentFolderId)) {
+    params.set('addParents', parentFolderId)
+    if (oldParents.length) params.set('removeParents', oldParents.join(','))
+  }
+  const url = `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?${params}`
+  return _requestWithRetry(() => driveJson(url, {
+    method: 'PATCH',
+    headers: { Authorization: `Bearer ${accessToken}` },
+    json: { name },
+  }))
+}
+
 /**
  * Deletes a file or folder in Google Drive.
  *
@@ -634,7 +649,7 @@ async function deleteFile(userId, fileId) {
  * @param {string|ObjectId} userId
  * @returns {Promise<string>}
  */
-async function getStartPageToken(userId) {
+async function getStartPageToken(userId, { persist = true } = {}) {
   const accessToken = await GoogleDriveOAuthManager.getValidAccessToken(userId)
   const url = `${DRIVE_API_BASE}/changes/startPageToken`
 
@@ -648,7 +663,7 @@ async function getStartPageToken(userId) {
 
   const startPageToken = response.startPageToken
 
-  if (startPageToken) {
+  if (startPageToken && persist) {
     const userObjectId = _toObjectId(userId)
     await db.googleDriveUserCredentials.updateOne(
       { user_id: userObjectId },
@@ -779,7 +794,7 @@ async function watchChanges(userId, pageToken, channelData) {
  * @returns {Promise<void>}
  */
 async function stopChannel(userId, channelId, resourceId) {
-  const accessToken = await GoogleDriveOAuthManager.getValidAccessToken(userId)
+  const accessToken = await GoogleDriveOAuthManager.getCleanupAccessToken(userId)
   const url = `${DRIVE_API_BASE}/channels/stop`
 
   return _requestWithRetry(() =>
@@ -805,6 +820,7 @@ const GoogleDriveClient = {
   uploadFile,
   downloadFile,
   downloadFileBuffer,
+  moveFile,
   deleteFile,
   getStartPageToken,
   getChanges,
@@ -824,6 +840,7 @@ export {
   uploadFile,
   downloadFile,
   downloadFileBuffer,
+  moveFile,
   deleteFile,
   getStartPageToken,
   getChanges,

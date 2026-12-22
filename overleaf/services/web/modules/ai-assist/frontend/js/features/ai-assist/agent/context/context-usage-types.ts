@@ -19,8 +19,18 @@ import type { ContextState, ContextThresholds } from './budget'
  * window with the autocompact buffer shown as its own block.
  */
 
+/** Optional on disk: entries from before scoped telemetry have no model identity. */
+export type ContextModelIdentity = {
+  modelRole?: 'fast' | 'advanced'
+  fallbackFrom?: 'advanced'
+  model?: string
+  provider?: string
+  contextWindow?: number
+  maxOutputTokens?: number
+}
+
 /** Token counts one provider request reported, normalised across providers. */
-export type ProviderUsage = {
+export type ProviderUsage = ContextModelIdentity & {
   /** Uncached prompt tokens (Anthropic `input_tokens`, OpenAI prompt minus cached). */
   inputTokens: number
   outputTokens: number
@@ -44,7 +54,7 @@ export type ProviderUsage = {
  * provider's token-count API where `exactFixed` says so. Every field is a
  * token count.
  */
-export type ContextBreakdown = {
+export type ContextBreakdown = ContextModelIdentity & {
   /** The shared system prompt (core, modes, style, web), slash commands excluded. */
   systemPrompt: number
   /**
@@ -52,6 +62,10 @@ export type ContextBreakdown = {
    * Claude Code's skill listing, shown as its "Skills" row.
    */
   skills?: number
+  /** Custom agent descriptions actually embedded in the prompt (not AGENTS.md). */
+  customAgents?: number
+  /** Per-request state; older breakdowns predate this flag and use the automatic buffer. */
+  autoCompactEnabled?: boolean
   /** AGENTS.md / project instructions block of the system prompt. */
   projectInstructions: number
   /** Connector (MCP) server instructions block of the system prompt. */
@@ -113,13 +127,16 @@ export type ContextBreakdown = {
    */
   deferredConnectorTools?: number
   deferredConnectorToolCount?: number
+  /** Deferred built-in tool schemas, outside the actual input total. */
+  deferredSystemTools?: number
+  deferredSystemToolCount?: number
 }
 
 /**
  * The anchored context count of one provider request, as the run emitted it
  * right before sending that request. Persisted on the assistant entry.
  */
-export type ContextUsageRecord = {
+export type ContextUsageRecord = ContextModelIdentity & {
   /** The provider request this count is for; pairs with ProviderUsage.step. */
   step: number
   /** Anchored total: the last reported usage plus the estimate after it. */
@@ -157,6 +174,8 @@ export type ContextCategoryId =
   | 'systemTools'
   /** Connector (MCP) tool specs sent. */
   | 'mcpTools'
+  /** Custom agent descriptions sent in the system prompt. */
+  | 'customAgents'
   /** The slash command catalogue in the system prompt. */
   | 'skills'
   /** The rest of the system prompt. */
@@ -169,6 +188,8 @@ export type ContextCategoryId =
   | 'sinceLastUpdate'
   /** From the auto-compact threshold to the window's end (Claude Code's autocompact buffer). */
   | 'reserved'
+  /** Headroom above the blocking threshold when automatic compaction is off. */
+  | 'compactBuffer'
   | 'free'
 
 export type ContextCategory = {
@@ -198,14 +219,16 @@ export type ContextUsageSnapshot = {
   exact: boolean
   /** The latest provider usage, when any. */
   usage?: ProviderUsage
-  /** Categories in grid order, including `reserved` and `free`; sum = window. */
+  /** Whether the latest request still has automatic compaction enabled (legacy: true). */
+  autoCompactEnabled?: boolean
+  /** Categories in grid order, including a single reserve and `free`; sum = window. */
   categories: ContextCategory[]
   breakdown?: ContextBreakdown
   /**
    * Tokens that could join the window but are not in it now (deferred
-   * connector tools). Never part of `categories`, the bar or the percentages.
+   * tool schemas). Never part of `categories`, the bar or the percentages.
    */
-  deferred: { id: 'deferredConnectorTools'; tokens: number; count: number }[]
+  deferred: { id: 'deferredConnectorTools' | 'deferredSystemTools'; tokens: number; count: number }[]
   model?: string
   /** True for a chat with no turns yet. */
   empty: boolean

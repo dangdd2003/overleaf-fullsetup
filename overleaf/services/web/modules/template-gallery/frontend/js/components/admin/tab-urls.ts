@@ -1,6 +1,11 @@
 export const ADMIN_PATH = '/admin/templates'
 
-export const ADMIN_TABS = ['sync', 'templates', 'settings'] as const
+export const ADMIN_TABS = [
+  'sync',
+  'templates',
+  'submissions',
+  'settings',
+] as const
 
 export type AdminTab = (typeof ADMIN_TABS)[number]
 

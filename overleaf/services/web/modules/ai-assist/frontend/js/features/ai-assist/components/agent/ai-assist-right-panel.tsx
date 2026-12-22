@@ -53,7 +53,7 @@ export const AiAssistRightPanel: FC<{ order?: number }> = ({ order = 3 }) => {
 
   const enabled =
     Boolean(getMeta('ol-aiAssistEnabled')) &&
-    getMeta('ol-showAiFeatures') !== false
+    getMeta('ol-showAiFeatures') === true
 
   const handleClose = useCallback(() => {
     setIsRightOpen(false)

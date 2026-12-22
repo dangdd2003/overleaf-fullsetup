@@ -1,5 +1,12 @@
 import Settings from '@overleaf/settings'
 import { expressify } from '@overleaf/promise-utils'
+import control from './AiAssistRunControl.mjs'
+import registry from './AiAssistRequestRegistry.mjs'
+
+function runFeature(body) {
+  if (body?.kind === 'compact') return 'compact'
+  return body?.source === 'suggest-fix' ? 'suggest-fix' : 'chat'
+}
 
 export default {
   applyNonCsrfRouter(webRouter) {
@@ -25,6 +32,70 @@ export default {
       await import('../../../../app/src/Features/Authentication/AuthenticationController.mjs')
     const { default: AuthorizationMiddleware } =
       await import('../../../../app/src/Features/Authorization/AuthorizationMiddleware.mjs')
+
+    const { requireAiEnabled } = await import('./AiAssistPreference.mjs')
+    const { default: GlobalProviderController } = await import('./AiAssistGlobalProviderController.mjs')
+    const { default: SessionManager } = await import('../../../../app/src/Features/Authentication/SessionManager.mjs')
+    // Check before allocating a run. History and stop remain available. Provider
+    // endpoints use a structured error, runs use text.
+    function whenOpen(handler, { provider = false, unavailable, feature } = {}) {
+      return expressify(async (req, res) => {
+        req.aiRequestSignal = await control.requestSignal()
+        if (!req.aiRequestSignal) {
+          if (unavailable) {
+            res.set('Cache-Control', 'private, no-store')
+            return res.json(unavailable)
+          }
+          const code = 'aiRequestsClosed'
+          const message = req.i18n.translate('ai_assist_error_no_provider')
+          return res.status(503).json({
+            code,
+            error: provider ? { code, message } : message,
+          })
+        }
+        if (!feature) return handler(req, res)
+        const userId = String(SessionManager.getLoggedInUserId(req.session) ?? '')
+        const operation = feature === 'run' ? runFeature(req.body) : feature
+        return registry.operation(userId, operation, req.aiRequestSignal, signal => {
+          req.aiRequestSignal = signal
+          return handler(req, res)
+        })
+      })
+    }
+
+    const { default: AdminAuthorizationHelper } = await import('../../../../app/src/Features/Helpers/AdminAuthorizationHelper.mjs')
+    const admin = AuthorizationMiddleware.ensureUserIsSiteAdmin
+    const { default: AuthorizationManager } = await import('../../../../app/src/Features/Authorization/AuthorizationManager.mjs')
+    const requireSiteAdminJson = expressify(async (req, res, next) => {
+      if (!SessionManager.isUserLoggedIn(req.session)) {
+        return res.status(401).json({ error: 'Authentication required' })
+      }
+      const user = SessionManager.getSessionUser(req.session)
+      // The session copy of isAdmin can outlive a demotion made outside the admin UI
+      if (!AdminAuthorizationHelper.hasAdminAccess(user) ||
+        !(await AuthorizationManager.promises.isUserSiteAdmin(user._id))) {
+        return res.status(403).json({ error: 'Admin access required' })
+      }
+      return next()
+    })
+    if (!Settings.overleaf) {
+      const setClosed = closed => expressify(async (req, res) => {
+        await control.setRequestsClosed(closed)
+        res.redirect('/admin#open-close-editor')
+      })
+      webRouter.post('/admin/close-ai', admin, setClosed(true))
+      webRouter.post('/admin/open-ai', admin, setClosed(false))
+
+      const { default: monitor } = await import('./AiAssistMonitorController.mjs')
+      webRouter.get('/admin/ai/api/requests', requireSiteAdminJson, admin, expressify(monitor.list))
+      webRouter.post('/admin/ai/api/requests/:requestId/stop', requireSiteAdminJson, admin, expressify(monitor.stop))
+      webRouter.post('/admin/ai/api/requests/stop-all', requireSiteAdminJson, admin, expressify(monitor.stopAll))
+    }
+    webRouter.get('/admin/ai', AuthenticationController.requireLogin(), admin, expressify(GlobalProviderController.adminPage))
+    webRouter.get('/admin/ai/api/config', requireSiteAdminJson, expressify(GlobalProviderController.getConfig))
+    webRouter.put('/admin/ai/api/config', requireSiteAdminJson, expressify(GlobalProviderController.saveConfig))
+    webRouter.get('/admin/ai/api/web-tools', requireSiteAdminJson, expressify(GlobalProviderController.getWebTools))
+    webRouter.put('/admin/ai/api/web-tools', requireSiteAdminJson, expressify(GlobalProviderController.saveWebTools))
 
     // Limits per user. Loaded here, not at import: the limiters connect to Redis.
     // A run is a long, paid model conversation; each provider call is one model
@@ -74,38 +145,59 @@ export default {
     webRouter.post(
       '/ai-assist/providers/models',
       AuthenticationController.requireLogin(),
+      admin,
       providerLimit,
-      expressify(AiAssistProviderController.listModels)
+      whenOpen(AiAssistProviderController.listModels, { provider: true, feature: 'models' })
     )
 
     webRouter.post(
       '/ai-assist/providers/test',
       AuthenticationController.requireLogin(),
+      admin,
       providerLimit,
-      expressify(AiAssistProviderController.test)
+      whenOpen(AiAssistProviderController.test, { provider: true, feature: 'test' })
+    )
+
+    webRouter.post(
+      '/ai-assist/providers/test/primary',
+      AuthenticationController.requireLogin(),
+      admin,
+      providerLimit,
+      whenOpen(AiAssistProviderController.testPrimary, { provider: true, feature: 'test' })
+    )
+
+    webRouter.post(
+      '/ai-assist/providers/test/fast',
+      AuthenticationController.requireLogin(),
+      admin,
+      providerLimit,
+      whenOpen(AiAssistProviderController.testFast, { provider: true, feature: 'test' })
     )
 
     webRouter.post(
       '/ai-assist/providers/chat',
       AuthenticationController.requireLogin(),
+      requireAiEnabled,
       providerLimit,
-      expressify(AiAssistProviderController.chat)
+      whenOpen(AiAssistProviderController.chat, { provider: true, feature: 'chat' })
     )
 
     // Text only: the AI inside the editor, which never gets tools
     webRouter.post(
       '/ai-assist/providers/editor',
       AuthenticationController.requireLogin(),
+      requireAiEnabled,
       providerLimit,
-      expressify(AiAssistProviderController.editorText)
+      whenOpen(AiAssistProviderController.editorText, { provider: true, feature: 'completion' })
     )
 
     if (Settings.aiAssist?.webToolsEnabled) {
       webRouter.post(
         '/ai-assist/web-search/test',
         AuthenticationController.requireLogin(),
+        admin,
         providerLimit,
-        expressify(AiAssistProviderController.testWebSearch)
+        whenOpen(AiAssistProviderController.testWebSearch, { provider: true, feature: 'web_search' })
       )
 
       // Site icons for web result rows, fetched here because most sites only
@@ -114,6 +206,7 @@ export default {
       webRouter.get(
         '/ai-assist/favicon',
         AuthenticationController.requireLogin(),
+        requireAiEnabled,
         faviconLimit,
         expressify(AiAssistFavicon.serve)
       )
@@ -121,19 +214,32 @@ export default {
       // web_search / web_fetch for the compile-log fix, which runs in the page
       const { default: AiAssistWebToolsController } =
         await import('./AiAssistWebToolsController.mjs')
+      webRouter.get(
+        '/ai-assist/projects/:Project_id/web-tools/search-availability',
+        AuthenticationController.requireLogin(),
+        requireAiEnabled,
+        AuthorizationMiddleware.ensureUserCanReadProject,
+        webToolsLimit,
+        whenOpen(AiAssistWebToolsController.searchAvailability, {
+          feature: 'models',
+          unavailable: { available: false },
+        })
+      )
       webRouter.post(
         '/ai-assist/projects/:Project_id/web-tools',
         AuthenticationController.requireLogin(),
+        requireAiEnabled,
         AuthorizationMiddleware.ensureUserCanReadProject,
         webToolsLimit,
-        expressify(AiAssistWebToolsController.specs)
+        whenOpen(AiAssistWebToolsController.specs, { feature: 'models' })
       )
       webRouter.post(
         '/ai-assist/projects/:Project_id/web-tools/:name',
         AuthenticationController.requireLogin(),
+        requireAiEnabled,
         AuthorizationMiddleware.ensureUserCanReadProject,
         webToolsLimit,
-        expressify(AiAssistWebToolsController.execute)
+        whenOpen(AiAssistWebToolsController.execute, { feature: 'web_search' })
       )
     }
 
@@ -141,14 +247,16 @@ export default {
     webRouter.post(
       '/ai-assist/projects/:Project_id/runs',
       AuthenticationController.requireLogin(),
+      requireAiEnabled,
       AuthorizationMiddleware.ensureUserCanWriteProjectContent,
       runLimit,
-      expressify(AiAssistRunController.createRun)
+      whenOpen(AiAssistRunController.createRun, { feature: 'run' })
     )
 
     webRouter.get(
       '/ai-assist/projects/:Project_id/runs/:runId/stream',
       AuthenticationController.requireLogin(),
+      requireAiEnabled,
       AuthorizationMiddleware.ensureUserCanReadProject,
       expressify(AiAssistRunController.streamRun)
     )
@@ -163,8 +271,9 @@ export default {
     webRouter.post(
       '/ai-assist/projects/:Project_id/runs/:runId/approve',
       AuthenticationController.requireLogin(),
+      requireAiEnabled,
       AuthorizationMiddleware.ensureUserCanWriteProjectContent,
-      expressify(AiAssistRunController.approve)
+      whenOpen(AiAssistRunController.approve)
     )
 
     // A message typed while the run is still going: injected into the live run
@@ -172,15 +281,17 @@ export default {
     webRouter.post(
       '/ai-assist/projects/:Project_id/runs/:runId/message',
       AuthenticationController.requireLogin(),
+      requireAiEnabled,
       AuthorizationMiddleware.ensureUserCanWriteProjectContent,
       chatWriteLimit,
-      expressify(AiAssistRunController.queueMessage)
+      whenOpen(AiAssistRunController.queueMessage)
     )
 
     // Takes such a message back before the run has read it
     webRouter.delete(
       '/ai-assist/projects/:Project_id/runs/:runId/message/:messageId',
       AuthenticationController.requireLogin(),
+      requireAiEnabled,
       AuthorizationMiddleware.ensureUserCanWriteProjectContent,
       expressify(AiAssistRunController.unqueueMessage)
     )
@@ -190,13 +301,15 @@ export default {
     webRouter.post(
       '/ai-assist/projects/:Project_id/runs/:runId/message/:messageId/now',
       AuthenticationController.requireLogin(),
+      requireAiEnabled,
       AuthorizationMiddleware.ensureUserCanWriteProjectContent,
-      expressify(AiAssistRunController.sendQueuedNow)
+      whenOpen(AiAssistRunController.sendQueuedNow)
     )
 
     webRouter.post(
       '/ai-assist/projects/:Project_id/runs/:runId/mode',
       AuthenticationController.requireLogin(),
+      requireAiEnabled,
       AuthorizationMiddleware.ensureUserCanWriteProjectContent,
       expressify(AiAssistRunController.setMode)
     )
@@ -205,6 +318,7 @@ export default {
     webRouter.post(
       '/ai-assist/projects/:Project_id/runs/:runId/compile',
       AuthenticationController.requireLogin(),
+      requireAiEnabled,
       AuthorizationMiddleware.ensureUserCanWriteProjectContent,
       expressify(AiAssistRunController.compileResult)
     )
@@ -216,6 +330,7 @@ export default {
     webRouter.get(
       '/ai-assist/projects/:Project_id/chats',
       AuthenticationController.requireLogin(),
+      requireAiEnabled,
       AuthorizationMiddleware.ensureUserCanReadProject,
       expressify(AiAssistChatHistoryController.list)
     )
@@ -223,6 +338,7 @@ export default {
     webRouter.get(
       '/ai-assist/projects/:Project_id/chats/:chatId',
       AuthenticationController.requireLogin(),
+      requireAiEnabled,
       AuthorizationMiddleware.ensureUserCanReadProject,
       expressify(AiAssistChatHistoryController.get)
     )
@@ -230,6 +346,7 @@ export default {
     webRouter.put(
       '/ai-assist/projects/:Project_id/chats/:chatId',
       AuthenticationController.requireLogin(),
+      requireAiEnabled,
       AuthorizationMiddleware.ensureUserCanReadProject,
       chatWriteLimit,
       expressify(AiAssistChatHistoryController.save)
@@ -238,6 +355,7 @@ export default {
     webRouter.delete(
       '/ai-assist/projects/:Project_id/chats/:chatId',
       AuthenticationController.requireLogin(),
+      requireAiEnabled,
       AuthorizationMiddleware.ensureUserCanReadProject,
       chatWriteLimit,
       expressify(AiAssistChatHistoryController.delete)
@@ -246,6 +364,7 @@ export default {
     webRouter.patch(
       '/ai-assist/projects/:Project_id/chats/:chatId',
       AuthenticationController.requireLogin(),
+      requireAiEnabled,
       AuthorizationMiddleware.ensureUserCanReadProject,
       chatWriteLimit,
       expressify(AiAssistChatHistoryController.rename)
@@ -254,6 +373,7 @@ export default {
     webRouter.post(
       '/ai-assist/projects/:Project_id/chats/:chatId/generate-title',
       AuthenticationController.requireLogin(),
+      requireAiEnabled,
       AuthorizationMiddleware.ensureUserCanReadProject,
       providerLimit,
       expressify(AiAssistChatHistoryController.generateTitle)
@@ -266,6 +386,7 @@ export default {
     webRouter.post(
       '/ai-assist/projects/:Project_id/chats/:chatId/rewind/check',
       AuthenticationController.requireLogin(),
+      requireAiEnabled,
       AuthorizationMiddleware.ensureUserCanWriteProjectContent,
       expressify(AiAssistCheckpointController.check)
     )
@@ -273,6 +394,7 @@ export default {
     webRouter.post(
       '/ai-assist/projects/:Project_id/chats/:chatId/rewind',
       AuthenticationController.requireLogin(),
+      requireAiEnabled,
       AuthorizationMiddleware.ensureUserCanWriteProjectContent,
       expressify(AiAssistCheckpointController.rewind)
     )
@@ -281,6 +403,7 @@ export default {
     webRouter.post(
       '/ai-assist/projects/:Project_id/chats/:chatId/checkpoints/fork',
       AuthenticationController.requireLogin(),
+      requireAiEnabled,
       AuthorizationMiddleware.ensureUserCanWriteProjectContent,
       chatWriteLimit,
       expressify(AiAssistCheckpointController.fork)
@@ -293,6 +416,7 @@ export default {
     webRouter.post(
       '/ai-assist/projects/:Project_id/language-checks/lookup',
       AuthenticationController.requireLogin(),
+      requireAiEnabled,
       AuthorizationMiddleware.ensureUserCanReadProject,
       languageLookupLimit,
       expressify(AiAssistLanguageCheckController.lookup)
@@ -301,6 +425,7 @@ export default {
     webRouter.post(
       '/ai-assist/projects/:Project_id/language-checks',
       AuthenticationController.requireLogin(),
+      requireAiEnabled,
       AuthorizationMiddleware.ensureUserCanWriteProjectContent,
       languageSaveLimit,
       expressify(AiAssistLanguageCheckController.save)
@@ -334,7 +459,10 @@ export default {
     webRouter.get(
       '/ai-assist/settings',
       AuthenticationController.requireLogin(),
-      expressify(AiAssistUserSettingsController.get)
+      whenOpen(AiAssistUserSettingsController.get, {
+        feature: 'models',
+        unavailable: { provider: null, fastProvider: null, editorProvider: null },
+      })
     )
 
     webRouter.put(
@@ -426,6 +554,7 @@ export default {
     webRouter.get(
       '/ai-assist/runs/:runId/stream',
       AuthenticationController.requireLogin(),
+      requireAiEnabled,
       expressify(AiAssistRunController.streamRun)
     )
 
@@ -438,7 +567,8 @@ export default {
     webRouter.post(
       '/ai-assist/runs/:runId/approve',
       AuthenticationController.requireLogin(),
-      expressify(AiAssistRunController.approve)
+      requireAiEnabled,
+      whenOpen(AiAssistRunController.approve)
     )
   },
 }

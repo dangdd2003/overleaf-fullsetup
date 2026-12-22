@@ -1,248 +1,300 @@
-import { useState, useRef } from 'react'
+import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
+import { useActionNotice } from "@/shared/hooks/use-auto-dismiss";
+import { useState, useRef } from "react";
 import {
   OLModal,
   OLModalHeader,
   OLModalTitle,
   OLModalBody,
   OLModalFooter,
-} from '@/shared/components/ol/ol-modal'
-import OLButton from '@/shared/components/ol/ol-button'
-import OLForm from '@/shared/components/ol/ol-form'
-import OLFormGroup from '@/shared/components/ol/ol-form-group'
-import OLFormLabel from '@/shared/components/ol/ol-form-label'
-import OLFormControl from '@/shared/components/ol/ol-form-control'
-import OLFormCheckbox from '@/shared/components/ol/ol-form-checkbox'
-import OLTable from '@/shared/components/ol/ol-table'
-import OLBadge from '@/shared/components/ol/ol-badge'
-import OLRow from '@/shared/components/ol/ol-row'
-import OLCol from '@/shared/components/ol/ol-col'
-import Notification from '@/shared/components/notification'
-import MaterialIcon from '@/shared/components/material-icon'
-import { postJSON } from '@/infrastructure/fetch-json'
-import { copyTextToClipboard } from '../utils/clipboard'
+} from "@/shared/components/ol/ol-modal";
+import OLButton from "@/shared/components/ol/ol-button";
+import OLForm from "@/shared/components/ol/ol-form";
+import OLFormGroup from "@/shared/components/ol/ol-form-group";
+import OLFormLabel from "@/shared/components/ol/ol-form-label";
+import OLFormControl from "@/shared/components/ol/ol-form-control";
+import OLFormCheckbox from "@/shared/components/ol/ol-form-checkbox";
+import { ActionIcon, AdminBadge, AdminTable, RowActions } from "@/shared/components/admin-panel";
+import OLTooltip from "@/shared/components/ol/ol-tooltip";
+import OLRow from "@/shared/components/ol/ol-row";
+import OLCol from "@/shared/components/ol/ol-col";
+import Notification from "@/shared/components/notification";
+import MaterialIcon from "@/shared/components/material-icon";
+import { postJSON } from "@/infrastructure/fetch-json";
+import { copyTextToClipboard } from "../utils/clipboard";
 
 export interface CreateUsersModalProps {
-  show: boolean
-  onHide: () => void
-  onSuccess: (msg?: string) => void
+  show: boolean;
+  onHide: () => void;
+  onSuccess: (msg?: string) => void;
+  // whether LDAP, SAML or OIDC is enabled, which the SSO-only option needs
+  ssoEnabled?: boolean;
 }
 
 interface BulkUserRow {
-  id: string
-  email: string
-  first_name: string
-  last_name: string
-  password: string
-  isAdmin: boolean
+  id: string;
+  email: string;
+  first_name: string;
+  last_name: string;
+  password: string;
+  isAdmin: boolean;
+  ssoOnly: boolean;
+  sendActivation: boolean;
 }
 
 interface BulkCreateResult {
-  success: boolean
+  success: boolean;
   summary: {
-    total: number
-    createdCount: number
-    skippedCount: number
-    failedCount: number
-  }
+    total: number;
+    createdCount: number;
+    skippedCount: number;
+    failedCount: number;
+  };
   created: Array<{
-    _id: string
-    email: string
-    first_name?: string
-    last_name?: string
-    isAdmin?: boolean
-    passwordSet?: boolean
-    setupUrl?: string | null
-  }>
+    _id: string;
+    email: string;
+    first_name?: string;
+    last_name?: string;
+    isAdmin?: boolean;
+    passwordSet?: boolean;
+    setupUrl?: string | null;
+    emailSent?: boolean;
+  }>;
   skipped: Array<{
-    email: string
-    reason: string
-  }>
+    email: string;
+    reason: string;
+  }>;
   failed: Array<{
-    email: string
-    reason: string
-  }>
+    email: string;
+    reason: string;
+  }>;
 }
 
 function createEmptyRow(): BulkUserRow {
   return {
     id: Math.random().toString(36).substring(2, 9),
-    email: '',
-    first_name: '',
-    last_name: '',
-    password: '',
+    email: "",
+    first_name: "",
+    last_name: "",
+    password: "",
     isAdmin: false,
-  }
+    ssoOnly: false,
+    sendActivation: false,
+  };
 }
 
-const CSV_FORMULA_PREFIX_RE = /^[=+\-@\t\r]/
+const CSV_FORMULA_PREFIX_RE = /^[=+\-@\t\r]/;
 
 export function escapeCSV(val: unknown): string {
-  const str = val === undefined || val === null ? '' : String(val)
-  const safe = CSV_FORMULA_PREFIX_RE.test(str) ? `'${str}` : str
-  return `"${safe.replace(/"/g, '""')}"`
+  const str = val === undefined || val === null ? "" : String(val);
+  const safe = CSV_FORMULA_PREFIX_RE.test(str) ? `'${str}` : str;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
+
+
+// The server's reason codes, named as the registration form names them
+function reasonLabel(reason: string, t: TFunction): string {
+  switch (reason) {
+    case "invalid_email":
+      return t("invalid_email", "An email address is invalid");
+    case "email_already_exists":
+      return t("email_already_registered", "This email address is already associated with a different account.");
+    case "contains_email":
+      return t("invalid_password_contains_email", "Password cannot contain parts of email address.");
+    case "too_similar":
+      return t("invalid_password_too_similar", "Password is too similar to parts of email address.");
+    case "invalid_character":
+      return t("invalid_password_invalid_character", "Password contains an invalid character.");
+    case "not_set":
+      return t("invalid_password_not_set", "Password is required.");
+    case "too_short":
+    case "too_long":
+    case "invalid_password":
+      return t("invalid_password", "Invalid Password.");
+    default:
+      return reason;
+  }
 }
 
 export default function CreateUsersModal({
   show,
   onHide,
   onSuccess,
+  ssoEnabled = false,
 }: CreateUsersModalProps) {
-  const [tab, setTab] = useState<'single' | 'bulk'>('single')
+  const { t } = useTranslation();
+  const [tab, setTab] = useState<"single" | "bulk">("single");
 
   // Single User State
-  const [singleEmail, setSingleEmail] = useState('')
-  const [singleFirstName, setSingleFirstName] = useState('')
-  const [singleLastName, setSingleLastName] = useState('')
-  const [singlePassword, setSinglePassword] = useState('')
-  const [singleIsAdmin, setSingleIsAdmin] = useState(false)
+  const [singleEmail, setSingleEmail] = useState("");
+  const [singleFirstName, setSingleFirstName] = useState("");
+  const [singleLastName, setSingleLastName] = useState("");
+  const [singlePassword, setSinglePassword] = useState("");
+  const [singleIsAdmin, setSingleIsAdmin] = useState(false);
+  const [singleSsoOnly, setSingleSsoOnly] = useState(false);
+  const [singleSendActivation, setSingleSendActivation] = useState(false);
 
   // Bulk State
-  const [bulkRows, setBulkRows] = useState<BulkUserRow[]>([createEmptyRow()])
-  const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const [bulkRows, setBulkRows] = useState<BulkUserRow[]>([createEmptyRow()]);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Submission & Result State
-  const [isSubmitting, setIsSubmitting] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [result, setResult] = useState<BulkCreateResult | null>(null)
-  const [copiedMap, setCopiedMap] = useState<Record<string, boolean>>({})
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [actionError, setActionError] = useActionNotice();
+  const [result, setResult] = useState<BulkCreateResult | null>(null);
+  const [copiedMap, setCopiedMap] = useState<Record<string, boolean>>({});
 
   function handleReset() {
-    setTab('single')
-    setSingleEmail('')
-    setSingleFirstName('')
-    setSingleLastName('')
-    setSinglePassword('')
-    setSingleIsAdmin(false)
-    setBulkRows([createEmptyRow()])
-    setIsSubmitting(false)
-    setError(null)
-    setResult(null)
-    setCopiedMap({})
+    setTab("single");
+    setSingleEmail("");
+    setSingleFirstName("");
+    setSingleLastName("");
+    setSinglePassword("");
+    setSingleIsAdmin(false);
+    setSingleSsoOnly(false);
+    setSingleSendActivation(false);
+    setBulkRows([createEmptyRow()]);
+    setIsSubmitting(false);
+    setError(null);
+    setActionError(null);
+    setResult(null);
+    setCopiedMap({});
   }
 
   function handleClose() {
-    handleReset()
-    onHide()
+    handleReset();
+    onHide();
   }
 
   function handleDone() {
-    const createdCount = result?.summary?.createdCount ?? 0
+    const createdCount = result?.summary?.createdCount ?? 0;
     const msg =
       createdCount > 0
-        ? `Successfully created ${createdCount} user account(s).`
-        : undefined
-    handleReset()
-    onSuccess(msg)
+        ? createdCount === 1
+          ? t(
+              "admin_created_users_success_one",
+              "Successfully created 1 user account.",
+            )
+          : t(
+              "admin_created_users_success_other",
+              "Successfully created __count__ user accounts.",
+              { count: createdCount },
+            )
+        : undefined;
+    handleReset();
+    onSuccess(msg);
   }
 
   // Row management for bulk mode
   function handleAddRow() {
-    setBulkRows(prev => [...prev, createEmptyRow()])
+    setBulkRows((prev) => [...prev, createEmptyRow()]);
   }
 
   function handleDeleteRow(id: string) {
-    setBulkRows(prev =>
-      prev.length > 1 ? prev.filter(r => r.id !== id) : prev
-    )
+    setBulkRows((prev) =>
+      prev.length > 1 ? prev.filter((r) => r.id !== id) : prev,
+    );
   }
 
   function handleUpdateRow(
     id: string,
     field: keyof BulkUserRow,
-    value: string | boolean
+    value: string | boolean,
   ) {
-    setBulkRows(prev =>
-      prev.map(row => (row.id === id ? { ...row, [field]: value } : row))
-    )
+    setBulkRows((prev) =>
+      prev.map((row) => (row.id === id ? { ...row, [field]: value } : row)),
+    );
   }
 
   // CSV parsing
   function parseCSV(text: string): BulkUserRow[] {
     const lines = text
       .split(/\r?\n/)
-      .map(l => l.trim())
-      .filter(l => l.length > 0)
-    if (lines.length === 0) return []
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0);
+    if (lines.length === 0) return [];
 
     function splitCSVLine(line: string): string[] {
-      const parts: string[] = []
-      let cur = ''
-      let inQuotes = false
+      const parts: string[] = [];
+      let cur = "";
+      let inQuotes = false;
       for (let i = 0; i < line.length; i++) {
-        const char = line[i]
+        const char = line[i];
         if (char === '"') {
           if (inQuotes && line[i + 1] === '"') {
-            cur += '"'
-            i++
+            cur += '"';
+            i++;
           } else {
-            inQuotes = !inQuotes
+            inQuotes = !inQuotes;
           }
-        } else if (char === ',' && !inQuotes) {
-          parts.push(cur.trim())
-          cur = ''
+        } else if (char === "," && !inQuotes) {
+          parts.push(cur.trim());
+          cur = "";
         } else {
-          cur += char
+          cur += char;
         }
       }
-      parts.push(cur.trim())
-      return parts
+      parts.push(cur.trim());
+      return parts;
     }
 
-    const firstRow = splitCSVLine(lines[0])
-    const lowerFirstRow = firstRow.map(h =>
-      h.toLowerCase().replace(/[\s_-]/g, '')
-    )
+    const firstRow = splitCSVLine(lines[0]);
+    const lowerFirstRow = firstRow.map((h) =>
+      h.toLowerCase().replace(/[\s_-]/g, ""),
+    );
 
-    let hasHeader = false
-    let emailIdx = -1
-    let firstIdx = -1
-    let lastIdx = -1
-    let passIdx = -1
-    let adminIdx = -1
+    let hasHeader = false;
+    let emailIdx = -1;
+    let firstIdx = -1;
+    let lastIdx = -1;
+    let passIdx = -1;
+    let adminIdx = -1;
 
-    if (lowerFirstRow.some(h => h.includes('email'))) {
-      hasHeader = true
+    if (lowerFirstRow.some((h) => h.includes("email"))) {
+      hasHeader = true;
       lowerFirstRow.forEach((h, idx) => {
-        if (h === 'email' || h.includes('email')) emailIdx = idx
-        else if (h === 'firstname' || h === 'first') firstIdx = idx
-        else if (h === 'lastname' || h === 'last') lastIdx = idx
-        else if (h === 'password' || h === 'pass') passIdx = idx
-        else if (h === 'isadmin' || h === 'admin') adminIdx = idx
-      })
+        if (h === "email" || h.includes("email")) emailIdx = idx;
+        else if (h === "firstname" || h === "first") firstIdx = idx;
+        else if (h === "lastname" || h === "last") lastIdx = idx;
+        else if (h === "password" || h === "pass") passIdx = idx;
+        else if (h === "isadmin" || h === "admin") adminIdx = idx;
+      });
     }
 
-    const dataLines = hasHeader ? lines.slice(1) : lines
-    const parsed: BulkUserRow[] = []
+    const dataLines = hasHeader ? lines.slice(1) : lines;
+    const parsed: BulkUserRow[] = [];
 
     for (const line of dataLines) {
-      const cols = splitCSVLine(line)
-      if (cols.every(c => !c)) continue
+      const cols = splitCSVLine(line);
+      if (cols.every((c) => !c)) continue;
 
-      let email = ''
-      let firstName = ''
-      let lastName = ''
-      let password = ''
-      let isAdmin = false
+      let email = "";
+      let firstName = "";
+      let lastName = "";
+      let password = "";
+      let isAdmin = false;
 
       if (hasHeader) {
-        if (emailIdx !== -1 && cols[emailIdx]) email = cols[emailIdx]
-        if (firstIdx !== -1 && cols[firstIdx]) firstName = cols[firstIdx]
-        if (lastIdx !== -1 && cols[lastIdx]) lastName = cols[lastIdx]
-        if (passIdx !== -1 && cols[passIdx]) password = cols[passIdx]
+        if (emailIdx !== -1 && cols[emailIdx]) email = cols[emailIdx];
+        if (firstIdx !== -1 && cols[firstIdx]) firstName = cols[firstIdx];
+        if (lastIdx !== -1 && cols[lastIdx]) lastName = cols[lastIdx];
+        if (passIdx !== -1 && cols[passIdx]) password = cols[passIdx];
         if (adminIdx !== -1 && cols[adminIdx]) {
-          const val = cols[adminIdx].toLowerCase()
+          const val = cols[adminIdx].toLowerCase();
           isAdmin =
-            val === 'true' || val === '1' || val === 'yes' || val === 'y'
+            val === "true" || val === "1" || val === "yes" || val === "y";
         }
       } else {
-        email = cols[0] || ''
-        firstName = cols[1] || ''
-        lastName = cols[2] || ''
-        password = cols[3] || ''
+        email = cols[0] || "";
+        firstName = cols[1] || "";
+        lastName = cols[2] || "";
+        password = cols[3] || "";
         if (cols[4]) {
-          const val = cols[4].toLowerCase()
+          const val = cols[4].toLowerCase();
           isAdmin =
-            val === 'true' || val === '1' || val === 'yes' || val === 'y'
+            val === "true" || val === "1" || val === "yes" || val === "y";
         }
       }
 
@@ -254,164 +306,217 @@ export default function CreateUsersModal({
           last_name: lastName,
           password,
           isAdmin,
-        })
+          ssoOnly: false,
+          sendActivation: false,
+        });
       }
     }
 
-    return parsed
+    return parsed;
   }
 
   function handleFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0]
-    if (!file) return
+    const file = e.target.files?.[0];
+    if (!file) return;
 
-    const reader = new FileReader()
-    reader.onload = evt => {
-      const text = (evt.target?.result as string) || ''
-      const rows = parseCSV(text)
+    const reader = new FileReader();
+    reader.onload = (evt) => {
+      const text = (evt.target?.result as string) || "";
+      const rows = parseCSV(text);
       if (rows.length > 0) {
-        setBulkRows(prev =>
-          prev.length === 1 && !prev[0].email.trim() ? rows : [...prev, ...rows]
-        )
+        setBulkRows((prev) =>
+          prev.length === 1 && !prev[0].email.trim()
+            ? rows
+            : [...prev, ...rows],
+        );
       }
       if (fileInputRef.current) {
-        fileInputRef.current.value = ''
+        fileInputRef.current.value = "";
       }
-    }
-    reader.readAsText(file)
+    };
+    reader.readAsText(file);
   }
 
   // Submit Handler
   async function handleSubmit(e?: React.FormEvent) {
-    if (e) e.preventDefault()
-    setError(null)
+    if (e) e.preventDefault();
+    setActionError(null);
+    setError(null);
 
     let usersToSubmit: Array<{
-      email: string
-      first_name?: string
-      last_name?: string
-      password?: string
-      isAdmin?: boolean
-    }>
+      email: string;
+      first_name?: string;
+      last_name?: string;
+      password?: string;
+      isAdmin?: boolean;
+      ssoOnly?: boolean;
+      sendActivation?: boolean;
+    }>;
 
-    if (tab === 'single') {
-      const emailTrimmed = singleEmail.trim()
+    if (tab === "single") {
+      const emailTrimmed = singleEmail.trim();
       if (!emailTrimmed) {
-        setError('Please provide a valid email address.')
-        return
+        setError(
+          t(
+            "admin_provide_valid_email",
+            "Please provide a valid email address.",
+          ),
+        );
+        return;
       }
       usersToSubmit = [
         {
           email: emailTrimmed,
           first_name: singleFirstName.trim(),
           last_name: singleLastName.trim(),
-          password: singlePassword.trim(),
+          password: singleSsoOnly ? "" : singlePassword.trim(),
           isAdmin: singleIsAdmin,
+          ssoOnly: singleSsoOnly,
+          sendActivation: singleSendActivation,
         },
-      ]
+      ];
     } else {
       const validRows = bulkRows
-        .map(r => ({
+        .map((r) => ({
           email: r.email.trim(),
           first_name: r.first_name.trim(),
           last_name: r.last_name.trim(),
-          password: r.password.trim(),
+          password: r.ssoOnly ? "" : r.password.trim(),
           isAdmin: Boolean(r.isAdmin),
+          ssoOnly: Boolean(r.ssoOnly),
+          sendActivation: Boolean(r.sendActivation),
         }))
-        .filter(r => r.email.length > 0)
+        .filter((r) => r.email.length > 0);
 
       if (validRows.length === 0) {
-        setError('Please enter at least one user with a valid email address.')
-        return
+        setError(
+          t(
+            "admin_enter_at_least_one_user",
+            "Please enter at least one user with a valid email address.",
+          ),
+        );
+        return;
       }
-      usersToSubmit = validRows
+      usersToSubmit = validRows;
     }
 
-    setIsSubmitting(true)
+    setIsSubmitting(true);
 
     try {
       const res = await postJSON<BulkCreateResult & { error?: string }>(
-        '/admin/users/api/users/bulk-create',
+        "/admin/users/api/users/bulk-create",
         {
           body: { users: usersToSubmit },
-        }
-      )
+        },
+      );
 
       if (res.error) {
-        setError(res.error)
+        setActionError(res.error);
       } else {
-        setResult(res)
+        setResult(res);
       }
     } catch (err: any) {
-      setError(err?.message || 'Failed to create users')
+      setActionError(
+        err?.message ||
+          t("admin_create_users_failed", "Failed to create users"),
+      );
     } finally {
-      setIsSubmitting(false)
+      setIsSubmitting(false);
     }
   }
 
   // Copy Link Handler
   function handleCopySetupUrl(url: string, key: string) {
-    copyTextToClipboard(url)
-    setCopiedMap(prev => ({ ...prev, [key]: true }))
+    copyTextToClipboard(url);
+    setCopiedMap((prev) => ({ ...prev, [key]: true }));
     setTimeout(() => {
-      setCopiedMap(prev => ({ ...prev, [key]: false }))
-    }, 3000)
+      setCopiedMap((prev) => ({ ...prev, [key]: false }));
+    }, 3000);
   }
 
   // Export Results as CSV
   function handleExportResultsCSV() {
-    if (!result) return
+    if (!result) return;
 
     const rows: string[][] = [
-      ['Email', 'First Name', 'Last Name', 'Admin', 'Status', 'Setup URL'],
-    ]
+      [
+        t("email", "Email"),
+        t("first_name", "First Name"),
+        t("last_name", "Last Name"),
+        t("admin_menu_label", "Admin"),
+        t("status", "Status"),
+        t("admin_setup_url", "Setup URL"),
+      ],
+    ];
 
     for (const u of result.created) {
       rows.push([
         u.email,
-        u.first_name || '',
-        u.last_name || '',
-        u.isAdmin ? 'true' : 'false',
-        'Created',
-        u.setupUrl || 'Password Set',
-      ])
+        u.first_name || "",
+        u.last_name || "",
+        u.isAdmin ? "true" : "false",
+        t("admin_csv_status_created", "Created"),
+        u.setupUrl || t("admin_csv_password_set", "Password Set"),
+      ]);
     }
 
     for (const s of result.skipped) {
-      rows.push([s.email, '', '', 'false', `Skipped (${s.reason})`, ''])
+      rows.push([
+        s.email,
+        "",
+        "",
+        "false",
+        t("admin_csv_status_skipped", "Skipped (__reason__)", {
+          reason: reasonLabel(s.reason, t),
+        }),
+        "",
+      ]);
     }
 
     for (const f of result.failed) {
-      rows.push([f.email, '', '', 'false', `Failed (${f.reason})`, ''])
+      rows.push([
+        f.email,
+        "",
+        "",
+        "false",
+        t("admin_csv_status_failed", "Failed (__reason__)", {
+          reason: reasonLabel(f.reason, t),
+        }),
+        "",
+      ]);
     }
 
     const csvContent =
-      '\uFEFF' +
-      rows.map(row => row.map(escapeCSV).join(',')).join('\r\n')
+      "\uFEFF" + rows.map((row) => row.map(escapeCSV).join(",")).join("\r\n");
 
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' })
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.setAttribute('href', url)
+    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.setAttribute("href", url);
     link.setAttribute(
-      'download',
-      `created_users_${new Date().toISOString().slice(0, 10)}.csv`
-    )
-    document.body.appendChild(link)
-    link.click()
-    document.body.removeChild(link)
-    URL.revokeObjectURL(url)
+      "download",
+      `created_users_${new Date().toISOString().slice(0, 10)}.csv`,
+    );
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   }
 
   return (
-    <OLModal show={show} onHide={handleClose} size="lg">
+    <OLModal show={show} onHide={handleClose} size="lg" className="admin-create-users-modal">
       <OLModalHeader closeButton>
         <OLModalTitle>
-          {result ? 'User Creation Summary' : 'Add New Users'}
+          {result
+            ? t("admin_user_creation_summary", "User Creation Summary")
+            : t("admin_add_new_users_title", "Add New Users")}
         </OLModalTitle>
       </OLModalHeader>
 
       <OLModalBody>
+        {actionError ? (
+          <Notification type="error" content={actionError} className="mb-3" />
+        ) : null}
         {error ? (
           <Notification type="error" content={error} className="mb-3" />
         ) : null}
@@ -420,112 +525,140 @@ export default function CreateUsersModal({
           /* ================= Summary / Result View ================= */
           <div>
             <div className="d-flex align-items-center gap-2 mb-3 flex-wrap">
-              <OLBadge bg="success">
-                Created: {result.summary.createdCount}
-              </OLBadge>
-              <OLBadge bg="warning">
-                Skipped (Already exists): {result.summary.skippedCount}
-              </OLBadge>
+              <AdminBadge variant="positive">
+                {t("admin_created_count", "Created: __count__", {
+                  count: result.summary.createdCount,
+                })}
+              </AdminBadge>
+              <AdminBadge variant="warning">
+                {t(
+                  "admin_skipped_count",
+                  "Skipped (Already exists): __count__",
+                  { count: result.summary.skippedCount },
+                )}
+              </AdminBadge>
               {result.summary.failedCount > 0 ? (
-                <OLBadge bg="danger">
-                  Failed: {result.summary.failedCount}
-                </OLBadge>
+                <AdminBadge variant="danger">
+                  {t("admin_failed_count", "Failed: __count__", {
+                    count: result.summary.failedCount,
+                  })}
+                </AdminBadge>
               ) : null}
             </div>
 
             {result.created.length > 0 ? (
               <div className="mb-4">
-                <h6 className="fw-bold mb-2">Created Accounts</h6>
-                <div
-                  className="table-responsive border rounded"
-                  style={{ maxHeight: '320px', overflowY: 'auto' }}
-                >
-                  <OLTable
-                    className="table-hover mb-0 align-middle"
-                    style={{ tableLayout: 'fixed', width: '100%' }}
-                  >
-                    <thead className="table-light sticky-top">
+                <h6 className="fw-bold mb-2">
+                  {t("admin_created_accounts", "Created Accounts")}
+                </h6>
+                <div className="admin-panel-modal-list">
+                  <AdminTable label={t("admin_created_accounts", "Created Accounts")}>
+                    <thead className="admin-panel-sticky-head">
                       <tr>
-                        <th style={{ width: '32%' }}>Email</th>
-                        <th style={{ width: '22%' }}>Name</th>
-                        <th style={{ width: '12%' }}>Role</th>
-                        <th style={{ width: '34%' }}>Status / Setup URL</th>
+                        <th scope="col">{t("email", "Email")}</th>
+                        <th scope="col" className="d-none d-md-table-cell">{t("name", "Name")}</th>
+                        <th scope="col" className="d-none d-md-table-cell">{t("role", "Role")}</th>
+                        <th scope="col">
+                          {t("admin_status_setup_url", "Status / Setup URL")}
+                        </th>
                       </tr>
                     </thead>
                     <tbody>
-                      {result.created.map(u => {
+                      {result.created.map((u) => {
                         const fullName = [u.first_name, u.last_name]
                           .filter(Boolean)
-                          .join(' ')
-                        const itemKey = u._id || u.email
-                        const isCopied = Boolean(copiedMap[itemKey])
+                          .join(" ");
+                        const itemKey = u._id || u.email;
+                        const isCopied = Boolean(copiedMap[itemKey]);
 
                         return (
                           <tr key={itemKey}>
-                            <td
-                              className="fw-bold text-truncate"
-                              title={u.email}
-                            >
-                              {u.email}
+                            <td className="admin-panel-cell-user admin-panel-mobile-identity admin-panel-cell-break">
+                              <div className="fw-bold">{u.email}</div>
+                              <div className="d-md-none admin-panel-secondary">
+                                <div>{fullName || "—"}</div>
+                                <AdminBadge variant={u.isAdmin ? "info" : undefined}>
+                                  {u.isAdmin ? t("admin_menu_label", "Admin") : t("admin_status_user", "User")}
+                                </AdminBadge>
+                              </div>
                             </td>
-                            <td className="text-truncate" title={fullName}>
-                              {fullName || (
-                                <span className="text-muted">—</span>
-                              )}
-                            </td>
-                            <td>
+                            <td className="d-none d-md-table-cell admin-panel-cell-break">{fullName || "—"}</td>
+                            <td className="d-none d-md-table-cell">
                               {u.isAdmin ? (
-                                <OLBadge bg="primary">Admin</OLBadge>
+                                <AdminBadge variant="info">
+                                  {t("admin_menu_label", "Admin")}
+                                </AdminBadge>
                               ) : (
-                                <OLBadge
-                                  bg="light"
-                                  text="dark"
-                                  className="border"
-                                >
-                                  User
-                                </OLBadge>
+                                <AdminBadge>
+                                  {t("admin_status_user", "User")}
+                                </AdminBadge>
                               )}
                             </td>
                             <td>
-                              {u.setupUrl ? (
+                              {u.emailSent ? (
+                                <AdminBadge variant="positive">
+                                  {t(
+                                    "admin_activation_email_sent",
+                                    "Activation email sent",
+                                  )}
+                                </AdminBadge>
+                              ) : u.setupUrl ? (
                                 <div
                                   className="git-bridge-copy my-1 d-flex align-items-center justify-content-between"
-                                  style={{ margin: 0, padding: '4px 8px' }}
+                                  style={{ margin: 0, padding: "4px 8px" }}
                                 >
-                                  <code
-                                    className="small text-truncate"
-                                    style={{
-                                      minWidth: 0,
-                                      flex: '1 1 auto',
-                                      display: 'inline-block',
-                                    }}
-                                    title={u.setupUrl}
+                                  <OLTooltip
+                                    id={`created-setup-url-${itemKey}`}
+                                    description={u.setupUrl}
                                   >
-                                    {u.setupUrl}
-                                  </code>
+                                    <code
+                                      tabIndex={0}
+                                      className="small admin-panel-cell-break"
+                                      style={{
+                                        minWidth: 0,
+                                        flex: "1 1 auto",
+                                        display: "inline-block",
+                                      }}
+                                    >
+                                      {u.setupUrl}
+                                    </code>
+                                  </OLTooltip>
                                   <OLButton
                                     variant="secondary"
                                     size="sm"
-                                    style={{ minWidth: '78px', flexShrink: 0 }}
+                                    style={{ minWidth: "78px", flexShrink: 0 }}
                                     onClick={() =>
                                       handleCopySetupUrl(u.setupUrl!, itemKey)
                                     }
-                                    aria-label={isCopied ? 'Copied' : 'Copy'}
+                                    aria-label={
+                                      isCopied
+                                        ? t("copied", "Copied")
+                                        : t("copy", "Copy")
+                                    }
                                   >
-                                    {isCopied ? 'Copied' : 'Copy'}
+                                    {isCopied
+                                      ? t("copied", "Copied")
+                                      : t("copy", "Copy")}
                                   </OLButton>
                                 </div>
+                              ) : u.passwordSet === false ? (
+                                <AdminBadge>
+                                  {t("admin_created_sso_only", "SSO only")}
+                                </AdminBadge>
                               ) : (
-                                <OLBadge bg="success">
-                                  Password Configured
-                                </OLBadge>
+                                <AdminBadge variant="positive">
+                                  {t(
+                                    "admin_password_configured",
+                                    "Password Configured",
+                                  )}
+                                </AdminBadge>
                               )}
                             </td>
                           </tr>
-                        )
+                        );
                       })}
                     </tbody>
-                  </OLTable>
+                  </AdminTable>
                 </div>
               </div>
             ) : null}
@@ -533,16 +666,19 @@ export default function CreateUsersModal({
             {result.skipped.length > 0 ? (
               <div className="mb-3">
                 <h6 className="fw-bold mb-2 text-warning">
-                  Skipped Accounts (Already exist)
+                  {t(
+                    "admin_skipped_accounts",
+                    "Skipped Accounts (Already exist)",
+                  )}
                 </h6>
                 <ul className="list-group list-group-flush border rounded mb-0">
                   {result.skipped.map((s, idx) => (
                     <li
                       key={idx}
-                      className="list-group-item d-flex justify-content-between align-items-center py-2"
+                      className="list-group-item d-flex flex-wrap gap-2 justify-content-between align-items-center py-2 admin-panel-cell-break"
                     >
                       <span className="fw-semibold">{s.email}</span>
-                      <small className="text-muted">{s.reason}</small>
+                      <small className="text-muted">{reasonLabel(s.reason, t)}</small>
                     </li>
                   ))}
                 </ul>
@@ -551,15 +687,17 @@ export default function CreateUsersModal({
 
             {result.failed.length > 0 ? (
               <div className="mb-3">
-                <h6 className="fw-bold mb-2 text-danger">Failed Accounts</h6>
+                <h6 className="fw-bold mb-2 text-danger">
+                  {t("admin_failed_accounts", "Failed Accounts")}
+                </h6>
                 <ul className="list-group list-group-flush border rounded mb-0">
                   {result.failed.map((f, idx) => (
                     <li
                       key={idx}
-                      className="list-group-item d-flex justify-content-between align-items-center py-2 text-danger"
+                      className="list-group-item d-flex flex-wrap gap-2 justify-content-between align-items-center py-2 admin-panel-cell-break text-danger"
                     >
                       <span>{f.email}</span>
-                      <small>{f.reason}</small>
+                      <small>{reasonLabel(f.reason, t)}</small>
                     </li>
                   ))}
                 </ul>
@@ -576,35 +714,38 @@ export default function CreateUsersModal({
                     <button
                       type="button"
                       role="tab"
-                      className={`nav-link ${tab === 'single' ? 'active' : ''} d-inline-flex align-items-center gap-2`}
-                      aria-selected={tab === 'single'}
-                      onClick={() => setTab('single')}
+                      className={`nav-link ${tab === "single" ? "active" : ""} d-inline-flex align-items-center gap-2`}
+                      aria-selected={tab === "single"}
+                      onClick={() => setTab("single")}
                     >
                       <MaterialIcon type="person" />
-                      <span>Single User</span>
+                      <span>{t("admin_single_user_tab", "Single User")}</span>
                     </button>
                   </li>
                   <li role="presentation">
                     <button
                       type="button"
                       role="tab"
-                      className={`nav-link ${tab === 'bulk' ? 'active' : ''} d-inline-flex align-items-center gap-2`}
-                      aria-selected={tab === 'bulk'}
-                      onClick={() => setTab('bulk')}
+                      className={`nav-link ${tab === "bulk" ? "active" : ""} d-inline-flex align-items-center gap-2`}
+                      aria-selected={tab === "bulk"}
+                      onClick={() => setTab("bulk")}
                     >
                       <MaterialIcon type="group" />
-                      <span>Bulk &amp; CSV Import</span>
+                      <span>
+                        {t("admin_bulk_csv_import_tab", "Bulk & CSV Import")}
+                      </span>
                     </button>
                   </li>
                 </ul>
               </div>
             </div>
 
-            {tab === 'single' ? (
+            {tab === "single" ? (
               <OLForm onSubmit={handleSubmit}>
                 <OLFormGroup className="mb-3">
                   <OLFormLabel htmlFor="single-user-email">
-                    Email Address <span className="text-danger">*</span>
+                    {t("email_address", "Email Address")}{" "}
+                    <span className="text-danger">*</span>
                   </OLFormLabel>
                   <OLFormControl
                     id="single-user-email"
@@ -622,12 +763,15 @@ export default function CreateUsersModal({
                   <OLCol md={6}>
                     <OLFormGroup>
                       <OLFormLabel htmlFor="single-first-name">
-                        First Name
+                        {t("first_name", "First Name")}
                       </OLFormLabel>
                       <OLFormControl
                         id="single-first-name"
                         type="text"
-                        placeholder="First name"
+                        placeholder={t(
+                          "admin_first_name_placeholder",
+                          "First name",
+                        )}
                         value={singleFirstName}
                         onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
                           setSingleFirstName(e.target.value)
@@ -638,12 +782,15 @@ export default function CreateUsersModal({
                   <OLCol md={6}>
                     <OLFormGroup>
                       <OLFormLabel htmlFor="single-last-name">
-                        Last Name
+                        {t("last_name", "Last Name")}
                       </OLFormLabel>
                       <OLFormControl
                         id="single-last-name"
                         type="text"
-                        placeholder="Last name"
+                        placeholder={t(
+                          "admin_last_name_placeholder",
+                          "Last name",
+                        )}
                         value={singleLastName}
                         onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
                           setSingleLastName(e.target.value)
@@ -655,36 +802,87 @@ export default function CreateUsersModal({
 
                 <OLFormGroup className="mb-3">
                   <OLFormLabel htmlFor="single-password">
-                    Password (Optional)
+                    {t("admin_password_optional", "Password (Optional)")}
                   </OLFormLabel>
                   <OLFormControl
                     id="single-password"
                     type="password"
-                    placeholder="Leave blank to generate a 7-day password setup link"
+                    placeholder={t(
+                      "admin_password_optional_placeholder",
+                      "Leave blank to generate a 7-day password setup link",
+                    )}
                     value={singlePassword}
+                    disabled={singleSsoOnly}
                     onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
                       setSinglePassword(e.target.value)
                     }
                   />
                   <small className="form-text text-muted d-block mt-1">
-                    If password is provided, user can log in immediately. If
-                    left blank, a 7-day password setup link is generated.
+                    {t(
+                      "admin_password_optional_help",
+                      "If password is provided, user can log in immediately. If left blank, a 7-day password setup link is generated.",
+                    )}
                   </small>
                 </OLFormGroup>
+
+                <div className="mb-3">
+                  {ssoEnabled ? (
+                  <>
+                  <OLFormCheckbox
+                    id="single-sso-only"
+                    type="checkbox"
+                    label={t("admin_sso_only", "SSO only (no password)")}
+                    checked={singleSsoOnly}
+                    onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
+                      setSingleSsoOnly(e.target.checked)
+                    }
+                  />
+                  <small className="text-muted d-block mb-2">
+                    {t(
+                      "admin_sso_only_help",
+                      "The account signs in only through SSO. No password or setup link is created.",
+                    )}
+                  </small>
+                  </>
+                  ) : null}
+                  <OLFormCheckbox
+                    id="single-send-activation"
+                    type="checkbox"
+                    label={t(
+                      "admin_send_activation_email",
+                      "Send activation email",
+                    )}
+                    checked={singleSendActivation}
+                    onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
+                      setSingleSendActivation(e.target.checked)
+                    }
+                  />
+                  <small className="text-muted d-block mb-3">
+                    {t(
+                      "admin_send_activation_help",
+                      "Emails the user a 7-day activation link.",
+                    )}
+                  </small>
+                </div>
 
                 <div className="mb-3">
                   <OLFormCheckbox
                     id="single-is-admin"
                     type="checkbox"
-                    label="Grant Site Administrator Privileges"
+                    label={t(
+                      "admin_grant_site_admin_privileges",
+                      "Grant Site Administrator Privileges",
+                    )}
                     checked={singleIsAdmin}
                     onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
                       setSingleIsAdmin(e.target.checked)
                     }
                   />
                   <small className="text-muted d-block mt-1">
-                    Site administrators have complete administrative control
-                    over all projects and users.
+                    {t(
+                      "admin_site_admin_short_description",
+                      "Site administrators have complete administrative control over all projects and users.",
+                    )}
                   </small>
                 </div>
               </OLForm>
@@ -693,15 +891,13 @@ export default function CreateUsersModal({
                 <div className="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
                   <div>
                     <p className="text-muted small mb-0">
-                      Enter users below or import a <code>.csv</code> file
-                      (headers:{' '}
-                      <code>
-                        email, first_name, last_name, password, isAdmin
-                      </code>
-                      ).
+                      {t(
+                        "admin_bulk_csv_instructions",
+                        "Enter users below or import a .csv file (headers: email, first_name, last_name, password, isAdmin).",
+                      )}
                     </p>
                   </div>
-                  <div className="d-flex align-items-center gap-2">
+                  <div className="d-flex flex-wrap align-items-center gap-2">
                     <input
                       ref={fileInputRef}
                       type="file"
@@ -716,7 +912,7 @@ export default function CreateUsersModal({
                       leadingIcon="upload"
                       onClick={() => fileInputRef.current?.click()}
                     >
-                      Import CSV
+                      {t("admin_import_csv", "Import CSV")}
                     </OLButton>
                     <OLButton
                       type="button"
@@ -725,28 +921,40 @@ export default function CreateUsersModal({
                       leadingIcon="add"
                       onClick={handleAddRow}
                     >
-                      Add Row
+                      {t("admin_add_row", "Add Row")}
                     </OLButton>
                   </div>
                 </div>
 
-                <div
-                  className="table-responsive border rounded mb-3"
-                  style={{ maxHeight: '350px', overflowY: 'auto' }}
-                >
-                  <OLTable className="table-hover mb-0 align-middle">
-                    <thead className="table-light sticky-top">
+                <div className="admin-panel-modal-list mb-3">
+                  <AdminTable>
+                    <thead className="admin-panel-sticky-head">
                       <tr>
-                        <th style={{ minWidth: '180px' }}>
-                          Email <span className="text-danger">*</span>
+                        <th style={{ minWidth: "160px" }}>
+                          {t("email", "Email")}{" "}
+                          <span className="text-danger">*</span>
                         </th>
-                        <th style={{ minWidth: '120px' }}>First Name</th>
-                        <th style={{ minWidth: '120px' }}>Last Name</th>
-                        <th style={{ minWidth: '130px' }}>Password</th>
-                        <th style={{ width: '70px' }} className="text-center">
-                          Admin
+                        <th style={{ minWidth: "100px" }}>
+                          {t("first_name", "First Name")}
                         </th>
-                        <th style={{ width: '40px' }}></th>
+                        <th style={{ minWidth: "100px" }}>
+                          {t("last_name", "Last Name")}
+                        </th>
+                        <th style={{ minWidth: "110px" }}>
+                          {t("password", "Password")}
+                        </th>
+                        {ssoEnabled ? (
+                        <th style={{ width: "70px" }} className="text-center">
+                          {t("admin_sso_only", "SSO only")}
+                        </th>
+                        ) : null}
+                        <th style={{ width: "90px" }} className="text-center">
+                          {t("admin_send_activation_email", "Send activation email")}
+                        </th>
+                        <th style={{ width: "70px" }} className="text-center">
+                          {t("admin_menu_label", "Admin")}
+                        </th>
+                        <th style={{ width: "40px" }}></th>
                       </tr>
                     </thead>
                     <tbody>
@@ -759,9 +967,9 @@ export default function CreateUsersModal({
                               placeholder="user@example.com"
                               value={row.email}
                               onChange={(
-                                e: React.ChangeEvent<HTMLInputElement>
+                                e: React.ChangeEvent<HTMLInputElement>,
                               ) =>
-                                handleUpdateRow(row.id, 'email', e.target.value)
+                                handleUpdateRow(row.id, "email", e.target.value)
                               }
                               required={idx === 0}
                             />
@@ -770,15 +978,15 @@ export default function CreateUsersModal({
                             <OLFormControl
                               size="sm"
                               type="text"
-                              placeholder="First"
+                              placeholder={t("admin_first_short", "First")}
                               value={row.first_name}
                               onChange={(
-                                e: React.ChangeEvent<HTMLInputElement>
+                                e: React.ChangeEvent<HTMLInputElement>,
                               ) =>
                                 handleUpdateRow(
                                   row.id,
-                                  'first_name',
-                                  e.target.value
+                                  "first_name",
+                                  e.target.value,
                                 )
                               }
                             />
@@ -787,15 +995,15 @@ export default function CreateUsersModal({
                             <OLFormControl
                               size="sm"
                               type="text"
-                              placeholder="Last"
+                              placeholder={t("admin_last_short", "Last")}
                               value={row.last_name}
                               onChange={(
-                                e: React.ChangeEvent<HTMLInputElement>
+                                e: React.ChangeEvent<HTMLInputElement>,
                               ) =>
                                 handleUpdateRow(
                                   row.id,
-                                  'last_name',
-                                  e.target.value
+                                  "last_name",
+                                  e.target.value,
                                 )
                               }
                             />
@@ -804,15 +1012,50 @@ export default function CreateUsersModal({
                             <OLFormControl
                               size="sm"
                               type="password"
-                              placeholder="Optional"
+                              placeholder={t("admin_optional", "Optional")}
                               value={row.password}
+                              disabled={row.ssoOnly}
                               onChange={(
-                                e: React.ChangeEvent<HTMLInputElement>
+                                e: React.ChangeEvent<HTMLInputElement>,
                               ) =>
                                 handleUpdateRow(
                                   row.id,
-                                  'password',
-                                  e.target.value
+                                  "password",
+                                  e.target.value,
+                                )
+                              }
+                            />
+                          </td>
+                          {ssoEnabled ? (
+                          <td className="text-center">
+                            <input
+                              type="checkbox"
+                              className="form-check-input"
+                              checked={row.ssoOnly}
+                              onChange={(
+                                e: React.ChangeEvent<HTMLInputElement>,
+                              ) =>
+                                handleUpdateRow(
+                                  row.id,
+                                  "ssoOnly",
+                                  e.target.checked,
+                                )
+                              }
+                            />
+                          </td>
+                          ) : null}
+                          <td className="text-center">
+                            <input
+                              type="checkbox"
+                              className="form-check-input"
+                              checked={row.sendActivation}
+                              onChange={(
+                                e: React.ChangeEvent<HTMLInputElement>,
+                              ) =>
+                                handleUpdateRow(
+                                  row.id,
+                                  "sendActivation",
+                                  e.target.checked,
                                 )
                               }
                             />
@@ -823,31 +1066,32 @@ export default function CreateUsersModal({
                               className="form-check-input"
                               checked={row.isAdmin}
                               onChange={(
-                                e: React.ChangeEvent<HTMLInputElement>
+                                e: React.ChangeEvent<HTMLInputElement>,
                               ) =>
                                 handleUpdateRow(
                                   row.id,
-                                  'isAdmin',
-                                  e.target.checked
+                                  "isAdmin",
+                                  e.target.checked,
                                 )
                               }
                             />
                           </td>
-                          <td className="text-center">
-                            <button
-                              type="button"
-                              className="btn btn-link btn-sm text-danger p-0"
-                              onClick={() => handleDeleteRow(row.id)}
-                              disabled={bulkRows.length <= 1}
-                              title="Delete row"
-                            >
-                              <MaterialIcon type="delete" />
-                            </button>
+                          <td className="admin-panel-cell-actions">
+                            <RowActions>
+                              <ActionIcon
+                                id={`delete-row-${row.id}`}
+                                icon="delete"
+                                label={t("admin_delete_row", "Delete row")}
+                                danger
+                                onClick={() => handleDeleteRow(row.id)}
+                                disabled={bulkRows.length <= 1}
+                              />
+                            </RowActions>
                           </td>
                         </tr>
                       ))}
                     </tbody>
-                  </OLTable>
+                  </AdminTable>
                 </div>
               </div>
             )}
@@ -863,10 +1107,10 @@ export default function CreateUsersModal({
               leadingIcon="download"
               onClick={handleExportResultsCSV}
             >
-              Export Results as CSV
+              {t("admin_export_results_csv", "Export Results as CSV")}
             </OLButton>
             <OLButton variant="primary" onClick={handleDone}>
-              Done / Close
+              {t("admin_done_close", "Done / Close")}
             </OLButton>
           </div>
         ) : (
@@ -876,19 +1120,21 @@ export default function CreateUsersModal({
               onClick={handleClose}
               disabled={isSubmitting}
             >
-              Cancel
+              {t("cancel", "Cancel")}
             </OLButton>
             <OLButton
               variant="primary"
               onClick={() => handleSubmit()}
               isLoading={isSubmitting}
-              loadingLabel="Creating..."
+              loadingLabel={t("admin_creating", "Creating...")}
             >
-              {tab === 'single' ? 'Create User' : 'Create Users'}
+              {tab === "single"
+                ? t("admin_create_user", "Create User")
+                : t("admin_create_users", "Create Users")}
             </OLButton>
           </>
         )}
       </OLModalFooter>
     </OLModal>
-  )
+  );
 }

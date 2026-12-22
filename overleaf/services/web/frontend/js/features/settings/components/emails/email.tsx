@@ -52,7 +52,7 @@ function Email({ userEmailData }: EmailProps) {
         <div>
           {isPrimary && (
             <>
-              <OLBadge bg="info">Primary</OLBadge>{' '}
+              <OLBadge bg="info">{t('primary', 'Primary')}</OLBadge>{' '}
             </>
           )}
           {hasInstitutionalSubscription && (

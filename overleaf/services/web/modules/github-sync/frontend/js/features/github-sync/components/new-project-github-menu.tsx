@@ -1,15 +1,8 @@
-import { OLDropdownItem } from '@/shared/components/ol/ol-dropdown-menu'
-import { useTranslation } from 'react-i18next'
-import getMeta from '@/utils/meta'
+import NewProjectGitMenu from '@modules/git-sync/frontend/js/components/new-project-git-menu'
+import { githubProviderUi } from '../github-provider-ui'
 
 type Props = { onClick: (e: React.MouseEvent) => void }
 
 export default function NewProjectGithubMenu({ onClick }: Props) {
-  if (!getMeta('ol-githubSyncEnabled')) return null
-  return <NewProjectGithubMenuInner onClick={onClick} />
-}
-
-function NewProjectGithubMenuInner({ onClick }: Props) {
-  const { t } = useTranslation()
-  return <OLDropdownItem onClick={onClick}>{t('github', 'GitHub')}</OLDropdownItem>
+  return <NewProjectGitMenu provider={githubProviderUi} onClick={onClick} />
 }

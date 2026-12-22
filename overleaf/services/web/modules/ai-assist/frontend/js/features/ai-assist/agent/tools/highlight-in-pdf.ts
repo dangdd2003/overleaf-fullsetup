@@ -11,7 +11,7 @@ export const highlightInPdfTool: AgentTool = {
   spec: {
     name: 'highlight_in_pdf',
     description:
-      "Show a place in the user's PDF viewer: it highlights the place and scrolls to it. Give path and line (and endLine for a range) to show where a source line lands in the PDF, or boxes in PDF points measured from the top-left of each page. Use it after an edit so the user can see what changed, or to show the passage you are talking about. It changes only the viewer, never the project.",
+      "Show a place in the user's PDF viewer: it highlights the place and scrolls to it. Give path and line (and endLine for a range) to show where a source line lands in the PDF, or boxes in PDF points measured from the top-left of each page. Use it after an edit so the user can see what changed, or to show the passage you are talking about. It changes only the viewer, never the project. A highlight shows where something is, not that it works: only a successful compile shows that.",
     parameters: {
       type: 'object',
       properties: {

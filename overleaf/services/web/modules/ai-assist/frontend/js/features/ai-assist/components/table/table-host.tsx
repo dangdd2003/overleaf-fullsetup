@@ -146,7 +146,7 @@ export function TableHostView({
             name: 'error',
             message: t(
               'ai_assist_table_too_long',
-              'The table is too long for one reply. Ask for part of it, or choose a model with a larger output limit.'
+              'The table is too long for one reply. Please ask for part of it.'
             ),
           }
         : null,
@@ -210,7 +210,7 @@ export function TableHostView({
     if (now) beginAt(now.anchor)
   }
 
-  const retry = () => {
+  const retry = (modelOverride?: 'fast' | 'advanced') => {
     const now = view.state.field(tableField, false)
     if (!run.run || !now || run.phase.name === 'streaming') return
     if (now.passage && isPassageStale(view.state, now.passage)) {
@@ -218,7 +218,7 @@ export function TableHostView({
       beginAt(now.anchor)
       return
     }
-    run.regenerate()
+    run.regenerate(modelOverride)
   }
 
   const insert = () => {
@@ -282,7 +282,10 @@ export function TableHostView({
       onFollowUp={run.setFollowUp}
       onSendFollowUp={run.sendFollowUp}
       onStop={run.stop}
-      onRetry={retry}
+      onRetry={() => retry()}
+      onTryWithFast={() => retry('fast')}
+      onRetryAdvanced={() => retry('advanced')}
+      usedFallbackFast={run.usedFallbackFast}
       onEditPrompt={run.editPrompt}
       onDiscard={run.discard}
       onInsert={insert}

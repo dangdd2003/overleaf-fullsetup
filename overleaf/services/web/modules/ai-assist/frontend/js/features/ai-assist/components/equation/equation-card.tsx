@@ -44,6 +44,9 @@ export type EquationCardProps = {
   onSendFollowUp: () => void
   onStop: () => void
   onRetry: () => void
+  onTryWithFast?: () => void
+  onRetryAdvanced?: () => void
+  usedFallbackFast?: boolean
   onEditPrompt: () => void
   onDiscard: () => void
   durationMs?: number
@@ -90,15 +93,16 @@ export function EquationCard(props: EquationCardProps) {
     <GeneratorCard
       text={{
         kind: t('ai_assist_equation_label', 'Equation'),
+        completedVerb: 'Typeset',
         label: t('ai_assist_equation_card', 'Generated equation'),
         noProvider: t(
           'ai_assist_equation_no_provider',
-          'The equation generator uses your AI provider. Set one up in your account settings.'
+          'AI is currently unavailable. Please contact your administrator.'
         ),
         cannot: t('ai_assist_equation_cannot', 'The equation generator cannot help with this request.'),
         imageUnsupported: t(
           'ai_assist_equation_image_unsupported',
-          "This model can't read images. Choose a vision-capable model in AI settings, or describe the equation in words."
+          "AI cannot read images here. Please describe the equation in words."
         ),
         repairing: t('ai_assist_equation_repairing', 'Fixing the LaTeX…'),
         followUpPlaceholder: t('ai_assist_equation_follow_up', 'Ask for changes, e.g. only the first one'),
@@ -127,6 +131,9 @@ export function EquationCard(props: EquationCardProps) {
       onSendFollowUp={props.onSendFollowUp}
       onStop={props.onStop}
       onRetry={props.onRetry}
+      onTryWithFast={props.onTryWithFast}
+      onRetryAdvanced={props.onRetryAdvanced}
+      usedFallbackFast={props.usedFallbackFast}
       onEditPrompt={props.onEditPrompt}
       onDiscard={props.onDiscard}
       onInsert={props.onInsert}

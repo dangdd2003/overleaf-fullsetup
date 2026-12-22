@@ -1,4 +1,5 @@
 import logger from '@overleaf/logger'
+import registry from './AiAssistRequestRegistry.mjs'
 import { cancelledError, ProviderError } from './AiAssistErrors.mjs'
 
 /**
@@ -312,6 +313,7 @@ async function nextAttempt(
     { attempt: plan.attempt, status: plan.status, message: plan.message },
     '[AiAssist] Transient error from provider, retrying'
   )
+  registry.phase(`retry:${plan.attempt}`)
   await onRetry?.(retryingEvent(plan, policy))
   await abortableSleep(plan.retryInMs, signal)
   return plan.attempt

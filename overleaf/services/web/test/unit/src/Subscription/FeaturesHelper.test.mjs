@@ -71,6 +71,15 @@ describe('FeaturesHelper', function () {
       ).to.deep.equal({ compileTimeout: 20 })
     })
 
+    it('preserves unlimited compile time regardless of grant order', function (ctx) {
+      for (const limits of [[60, -1], [-1, 600], [-1]]) {
+        const features = limits.map(compileTimeout => ({ compileTimeout }))
+        expect(ctx.FeaturesHelper.computeFeatureSet(features)).to.deep.equal({
+          compileTimeout: -1,
+        })
+      }
+    })
+
     it('should prefer the true over false for other keys', function (ctx) {
       expect(
         ctx.FeaturesHelper.mergeFeatures({ github: true }, { github: false })

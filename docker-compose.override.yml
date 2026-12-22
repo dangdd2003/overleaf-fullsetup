@@ -1,7 +1,7 @@
 ---
 services:
   overleaf:
-    image: dangdoan2003/sharelatex:latest
+    image: dangdoan2003/sharelatex-slim:latest
   mongo:
     image: mongo:latest
   redis:

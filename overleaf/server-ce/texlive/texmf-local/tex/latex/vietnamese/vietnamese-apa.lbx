@@ -1,0 +1,128 @@
+% Vietnamese localisation for biblatex-apa, whose dates and names of roles and
+% media vietnamese.lbx lacks. It may be distributed and/or modified under the
+% LaTeX Project Public License 1.3c or later (https://www.latex-project.org/lppl.txt)
+\ProvidesFile{vietnamese-apa.lbx}
+[2026/12/22 v1.0 biblatex-apa Vietnamese localisation (Overleaf)]
+
+\InheritBibliographyExtras{vietnamese}
+
+% biblatex-apa asks for the year, year division (since 2023), month and day of
+% a date: 2026, ngày 21 tháng 12
+\DeclareBibliographyExtras{%
+  \def\urldatecomma{\addcomma\addspace}%
+  \protected\def\mkbibdateapalong{\apablx@vndate{}}%
+  \protected\def\mkbibdateapalongextra{\apablx@vndate{\printfield{extradate}}}%
+  \protected\def\mkbibdateapalongmdy#1#2{%
+    \in@{division}{#2}%
+    \ifin@
+      \iffieldundef{#2}
+        {\def\apablx@vnmdy{\mkbibdatelong{#1}}}
+        {\def\apablx@vnmdy##1##2{\mkbibyeardivisiondatelong{#1}{#2}}}%
+    \else
+      \def\apablx@vnmdy{\mkbibdatelong{#1}{#2}}%
+    \fi
+    \apablx@vnmdy}%
+  \def\apablx@vndate#1#2#3{%
+    \in@{division}{#3}%
+    \ifin@
+      \expandafter\@firstoftwo
+    \else
+      \expandafter\@secondoftwo
+    \fi
+      {\apablx@vndate@i{#1}{#2}{#3}}
+      {\apablx@vndate@i{#1}{#2}{}{#3}}}%
+  \def\apablx@vndate@i#1#2#3#4#5{%
+    \iffieldbibstring{#2}{\bibncpstring{\thefield{#2}}}{\thefield{#2}}#1%
+    \iffieldundef{#3}
+      {}
+      {\addcomma\addspace\mkbibyeardivision{\thefield{#3}}}%
+    % As in English, articles only have the year
+    \ifboolexpr{
+      test {\iffieldundef{#4}}
+      or
+      ( ( test {\ifentrytype{article}}
+          or ( test {\ifentrytype{inbook}} and not test {\ifnameundef{editor}} ) )
+        and not test {\iffieldequalstr{entrysubtype}{nonacademic}} )}
+      {}
+      {\addcomma\addspace\mkbibdatelong{}{#4}{#5}}}%
+}
+
+\NewBibliographyString{%
+  publication,jourarticle,revisededition,chair,chairs,typevolume,typevolumes,%
+  typeseries,typeseriess,typevolseries,typevolseriess,on,retrieved,available,%
+  from,archivedat,origyear,with,supplement,commenton,manunpub,maninprep,%
+  mansub,producer,producers,execproducer,execproducers,execdirector,%
+  execdirectors,director,directors,writer,writers,host,hosts,guestexpert,%
+  guestexperts,narrator,narrators,film,tvseries,tvepisode,video,song,album,%
+  podcast,podcastepisode,interview,speech,lithograph,map,lecturenotes,%
+  powerpoint,photograph,photographs,present,painting,article,unitednations,%
+  charter,ofthe,tothe,unpublished}
+
+\DeclareBibliographyStrings{%
+  inherit          = {vietnamese},
+  publication      = {{xuất bản phẩm}{xuất bản phẩm}},
+  jourarticle      = {{bài báo}{bài báo}},
+  revisededition   = {{bản có sửa đổi}{bản có sửa đổi}},
+  chair            = {{chủ tọa}{chủ tọa}},
+  chairs           = {{chủ tọa}{chủ tọa}},
+  typevolume       = {{chủ biên tập}{chủ biên tập}},
+  typevolumes      = {{chủ biên tập}{chủ biên tập}},
+  typeseries       = {{chủ biên bộ sách}{chủ biên bộ sách}},
+  typeseriess      = {{chủ biên bộ sách}{chủ biên bộ sách}},
+  typevolseries    = {{chủ biên bộ sách và tập}{chủ biên bộ sách và tập}},
+  typevolseriess   = {{chủ biên bộ sách và tập}{chủ biên bộ sách và tập}},
+  on               = {{về}{về}},
+  retrieved        = {{truy cập}{truy cập}},
+  available        = {{có tại}{có tại}},
+  from             = {{từ}{từ}},
+  archivedat       = {{lưu trữ tại}{lưu trữ tại}},
+  origyear         = {{tác phẩm gốc xuất bản năm}{tác phẩm gốc xuất bản năm}},
+  with             = {{với}{với}},
+  supplement       = {{phụ trương}{phụ trương}},
+  commenton        = {{bình luận về}{bình luận về}},
+  manunpub         = {{bản thảo chưa xuất bản}{bản thảo chưa xuất bản}},
+  maninprep        = {{bản thảo đang chuẩn bị}{bản thảo đang chuẩn bị}},
+  mansub           = {{bản thảo đã gửi đăng}{bản thảo đã gửi đăng}},
+  producer         = {{nhà sản xuất}{nhà sản xuất}},
+  producers        = {{nhà sản xuất}{nhà sản xuất}},
+  execproducer     = {{giám đốc sản xuất}{giám đốc sản xuất}},
+  execproducers    = {{giám đốc sản xuất}{giám đốc sản xuất}},
+  execdirector     = {{giám đốc điều hành}{giám đốc điều hành}},
+  execdirectors    = {{giám đốc điều hành}{giám đốc điều hành}},
+  director         = {{đạo diễn}{đạo diễn}},
+  directors        = {{đạo diễn}{đạo diễn}},
+  writer           = {{biên kịch}{biên kịch}},
+  writers          = {{biên kịch}{biên kịch}},
+  host             = {{người dẫn chương trình}{người dẫn chương trình}},
+  hosts            = {{người dẫn chương trình}{người dẫn chương trình}},
+  guestexpert      = {{chuyên gia khách mời}{chuyên gia khách mời}},
+  guestexperts     = {{chuyên gia khách mời}{chuyên gia khách mời}},
+  narrator         = {{người dẫn truyện}{người dẫn truyện}},
+  narrators        = {{người dẫn truyện}{người dẫn truyện}},
+  film             = {{phim}{phim}},
+  tvseries         = {{phim truyền hình}{phim truyền hình}},
+  tvepisode        = {{tập phim truyền hình}{tập phim truyền hình}},
+  video            = {{video}{video}},
+  song             = {{bài hát}{bài hát}},
+  album            = {{album}{album}},
+  podcast          = {{podcast}{podcast}},
+  podcastepisode   = {{tập podcast}{tập podcast}},
+  interview        = {{phỏng vấn}{phỏng vấn}},
+  speech           = {{bản ghi âm bài phát biểu}{bản ghi âm bài phát biểu}},
+  lithograph       = {{tranh in thạch bản}{tranh in thạch bản}},
+  map              = {{bản đồ}{bản đồ}},
+  lecturenotes     = {{bài giảng}{bài giảng}},
+  powerpoint       = {{bản trình chiếu PowerPoint}{bản trình chiếu PowerPoint}},
+  photograph       = {{ảnh}{ảnh}},
+  photographs      = {{ảnh}{ảnh}},
+  present          = {{bài trình bày}{bài trình bày}},
+  painting         = {{tranh}{tranh}},
+  article          = {{điều}{điều}},
+  unitednations    = {{Liên Hợp Quốc}{LHQ}},
+  charter          = {{hiến chương}{hiến chương}},
+  ofthe            = {{của}{của}},
+  tothe            = {{cho}{cho}},
+  unpublished      = {{chưa xuất bản}{chưa xuất bản}},
+}
+
+\endinput

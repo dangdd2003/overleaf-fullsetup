@@ -1,4 +1,5 @@
 import { EditorState, StateEffect } from '@codemirror/state'
+import i18next from 'i18next'
 import {
   Decoration,
   DecorationSet,
@@ -11,8 +12,6 @@ import { INLINE_SUGGESTIONS_CHANGED_EVENT } from '../provider-store'
 import { readInlineSuggestionsPreferences } from '../inline-suggestion/preferences'
 import { inlinePopupField } from '../inline-suggestion/popup-field'
 import { suggestionField } from '../inline-suggestion/engine'
-
-const EMPTY_LINE_HINT = "Press 'Space' for help writing"
 
 /** Redraws the hint after the switch changes in Settings. */
 const refreshHint = StateEffect.define<null>()
@@ -27,7 +26,10 @@ class HintWidget extends WidgetType {
     // CodeMirror's own placeholder look
     hint.className = 'cm-placeholder ai-empty-line-hint'
     hint.setAttribute('aria-hidden', 'true')
-    hint.textContent = EMPTY_LINE_HINT
+    hint.textContent = i18next.t(
+      'ai_assist_empty_line_hint',
+      "Press 'Space' for help writing"
+    )
     return hint
   }
 

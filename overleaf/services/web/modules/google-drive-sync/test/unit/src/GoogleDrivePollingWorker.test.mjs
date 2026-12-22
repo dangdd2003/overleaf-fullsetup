@@ -236,4 +236,41 @@ describe('GoogleDrivePollingWorker', () => {
       )
     })
   })
+  describe('parallel accounts with a deadline', () => {
+    it('four stuck accounts do not stop the other accounts in the next cycle (bug 8)', async () => {
+      Settings.googleDrive.pollUserDeadlineMs = 50
+      const stuck = ['stuck-a', 'stuck-b', 'stuck-c', 'stuck-d']
+      db.googleDriveUserCredentials.find.mockReturnValue(
+        mockCursor([...stuck, 'ok-a', 'ok-b'].map(id => ({ user_id: id })))
+      )
+      GoogleDriveSyncManager.pollUserChanges.mockImplementation(id =>
+        stuck.includes(id) ? new Promise(() => {}) : Promise.resolve({ success: true })
+      )
+
+      await GoogleDrivePollingWorker.pollAllUsers()
+      GoogleDriveSyncManager.pollUserChanges.mockClear()
+      await GoogleDrivePollingWorker.pollAllUsers()
+
+      const polled = GoogleDriveSyncManager.pollUserChanges.mock.calls.map(([id]) => id)
+      expect(polled.sort()).toEqual(['ok-a', 'ok-b'])
+    })
+
+    it('polls accounts concurrently and does not let one stuck account block the cycle (bug 8)', async () => {
+      Settings.googleDrive.pollUserDeadlineMs = 50
+      db.googleDriveUserCredentials.find.mockReturnValue(
+        mockCursor([{ user_id: 'stuck' }, { user_id: 'fast-1' }, { user_id: 'fast-2' }])
+      )
+      const startedAt = {}
+      GoogleDriveSyncManager.pollUserChanges.mockImplementation(id => {
+        startedAt[id] = Date.now()
+        return id === 'stuck' ? new Promise(() => {}) : Promise.resolve({ success: true })
+      })
+
+      await GoogleDrivePollingWorker.pollAllUsers()
+
+      expect(Object.keys(startedAt).sort()).toEqual(['fast-1', 'fast-2', 'stuck'])
+      // The fast accounts start while the stuck one is still running, not after its deadline.
+      expect(startedAt['fast-1'] - startedAt.stuck).toBeLessThan(25)
+    })
+  })
 })

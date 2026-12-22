@@ -1,11 +1,22 @@
 import { useEffect, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import type { RetryingState } from '../agent/agent-state'
 import { retryingState } from '../components/retry-status'
-import { AgentMessage, ProviderRetry, ProviderSettings } from '../providers/types'
+import {
+  AgentMessage,
+  ModelRole,
+  ProviderRetry,
+  ProviderSettings,
+  RequestMeta,
+} from '../providers/types'
+import {
+  failedEditorRole,
+  canOfferTryWithFast,
+  resolvePreferredEditorModel,
+} from '../providers/model-fallback'
 import {
   hasConsented,
   readReasoningEffort,
-  readSettings,
   recordConsent,
 } from '../provider-store'
 import { writingToolsSettings } from '../writing-tools/model-settings'
@@ -61,6 +72,8 @@ export type GeneratorRunOptions<Facts, Extra, Result extends { raw: string }, Re
     onProgress: (progress: GeneratorProgress<Reply>) => void
     /** Each scheduled retry of the request, and null once output flows again. */
     onRetry: (retry: ProviderRetry | null) => void
+    modelOverride?: ModelRole
+    onMeta?: (meta: RequestMeta) => void
   }) => Promise<Result | NonResult>
   followUpMessage: (text: string) => string
   retryMessage: (versions: Array<Versioned<Result>>) => string
@@ -84,6 +97,7 @@ export type GeneratorRunOptions<Facts, Extra, Result extends { raw: string }, Re
 export function useGeneratorRun<Facts, Extra, Result extends { raw: string }, Reply>(
   options: GeneratorRunOptions<Facts, Extra, Result, Reply>
 ) {
+  const { t } = useTranslation()
   const optionsRef = useRef(options)
   optionsRef.current = options
 
@@ -102,6 +116,7 @@ export function useGeneratorRun<Facts, Extra, Result extends { raw: string }, Re
   const [pending, setPending] = useState<GeneratorRequest | null>(null)
   const [durationMs, setDurationMs] = useState<number | null>(null)
   const [retry, setRetry] = useState<RetryingState | null>(null)
+  const [usedFallbackFast, setUsedFallbackFast] = useState(false)
   const startTimeRef = useRef<number>(Date.now())
   const runRef = useRef<GeneratorRun<Facts, Extra> | null>(null)
   const abortRef = useRef<AbortController | null>(null)
@@ -129,13 +144,17 @@ export function useGeneratorRun<Facts, Extra, Result extends { raw: string }, Re
 
   const current: Versioned<Result> | undefined = versions[index]
 
-  const start = async (request: GeneratorRequest) => {
+  const start = async (
+    request: GeneratorRequest,
+    requestOptions?: { modelOverride?: ModelRole }
+  ) => {
     const run = runRef.current
     if (!run) return
-    const { prepare, generate, followUpMessage, retryMessage, onVersion, errorPhase, failedMessage } =
+    const { prepare, generate, followUpMessage, retryMessage, onVersion, errorPhase } =
       optionsRef.current
-    const base = readSettings()
-    if (!base?.type || !base.model) {
+    const modelOverride = requestOptions?.modelOverride
+    const resolved = resolvePreferredEditorModel({ modelOverride })
+    if (!resolved) {
       setPhase({ name: 'noProvider' })
       return
     }
@@ -150,6 +169,9 @@ export function useGeneratorRun<Facts, Extra, Result extends { raw: string }, Re
     abortRef.current?.abort()
     const controller = new AbortController()
     abortRef.current = controller
+    const base = resolved.settings
+    let activeModelRole: ModelRole = resolved.modelRole
+    setUsedFallbackFast(resolved.usedFallbackFast)
     startTimeRef.current = Date.now()
     setPhase({ name: 'streaming', reply: null, repairing: false })
     setRetry(null)
@@ -181,6 +203,14 @@ export function useGeneratorRun<Facts, Extra, Result extends { raw: string }, Re
         facts,
         settings: writingToolsSettings(base, readReasoningEffort(base.type)),
         signal: controller.signal,
+        modelOverride,
+        onMeta: meta => {
+          if (controller.signal.aborted) return
+          activeModelRole = meta.modelSlot
+          if (meta.fallbackFrom === 'advanced') {
+            setUsedFallbackFast(true)
+          }
+        },
         onRetry: next => {
           if (controller.signal.aborted) return
           setRetry(retryingState(next))
@@ -224,7 +254,18 @@ export function useGeneratorRun<Facts, Extra, Result extends { raw: string }, Re
         setPhase(explained)
         return
       }
-      setPhase({ name: 'error', message: err?.message || failedMessage, hint: err?.hint })
+      const errorRole: ModelRole =
+        (error as { modelRole?: ModelRole } | null)?.modelRole ?? activeModelRole
+      setPhase({
+        name: 'error',
+        message: t('ai_assist_request_failed', 'Couldn’t finish this request.'),
+        isAdvanced: errorRole === 'advanced',
+        canTryWithFast: canOfferTryWithFast({
+          modelRole: errorRole,
+          errorCode: err?.code,
+          hasImage: run.image !== null,
+        }),
+      })
     }
   }
 
@@ -262,8 +303,8 @@ export function useGeneratorRun<Facts, Extra, Result extends { raw: string }, Re
   }
 
   /** Retry: a version unlike the earlier ones (or the first one again after a failure). */
-  const regenerate = () => {
-    start(current ? { kind: 'retry' } : { kind: 'initial' })
+  const regenerate = (modelOverride?: ModelRole) => {
+    start(current ? { kind: 'retry' } : { kind: 'initial' }, { modelOverride: modelOverride ?? failedEditorRole(phase) })
   }
 
   const sendFollowUp = () => {
@@ -317,6 +358,7 @@ export function useGeneratorRun<Facts, Extra, Result extends { raw: string }, Re
     phase,
     /** The provider retry in progress while streaming, if any. */
     retry,
+    usedFallbackFast,
     durationMs,
     versions,
     index,

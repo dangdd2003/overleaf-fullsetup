@@ -305,6 +305,29 @@ describe('RequestParser', () => {
     })
   })
 
+  describe('with an unusual timeout', () => {
+    const parseWith = (ctx, timeout) =>
+      new Promise((resolve, reject) => {
+        ctx.validRequest.compile.options.timeout = timeout
+        ctx.RequestParser.parse(ctx.validRequest, (error, data) => {
+          if (error) return reject(error)
+          resolve(data)
+        })
+      })
+
+    it('rejects invalid and non-finite timeouts', async ctx => {
+      for (const timeout of [-0.001, NaN, Infinity, -Infinity]) {
+        await expect(parseWith(ctx, timeout)).to.be.rejected
+      }
+    })
+
+    it('uses the maximum when no limit is requested', async ctx => {
+      expect((await parseWith(ctx, -1)).timeout).to.equal(
+        ctx.RequestParser.MAX_TIMEOUT * 1000
+      )
+    })
+  })
+
   describe('with a timeout', () => {
     beforeEach(async ctx => {
       await new Promise((resolve, reject) => {

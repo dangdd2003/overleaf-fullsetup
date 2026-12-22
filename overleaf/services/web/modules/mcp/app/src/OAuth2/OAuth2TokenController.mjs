@@ -1,5 +1,6 @@
 import crypto from 'node:crypto'
 import mongoose from '../../../../../app/src/infrastructure/Mongoose.mjs'
+import { getAdminFeatureOverride } from '../../../../../app/src/Features/Subscription/AdminFeatureOverride.mjs'
 import OAuth2KeyManager from './OAuth2KeyManager.mjs'
 import {
   base64url,
@@ -321,6 +322,16 @@ const OAuth2TokenController = {
       )
     }
 
+    // A site admin can turn the MCP server off for one account
+    if ((await getAdminFeatureOverride(authRecord.user_id, 'mcp')) === false) {
+      return error(
+        res,
+        400,
+        'invalid_grant',
+        'The MCP server is not available for this account'
+      )
+    }
+
     // The grant id is generated up front so the JWT can carry it.
     const grantId = new mongoose.Types.ObjectId()
     const scope = authRecord.scope || MCP_SCOPE
@@ -410,6 +421,15 @@ const OAuth2TokenController = {
         400,
         'invalid_target',
         'Requested resource does not match granted audience'
+      )
+    }
+
+    if ((await getAdminFeatureOverride(grant.user_id, 'mcp')) === false) {
+      return error(
+        res,
+        400,
+        'invalid_grant',
+        'The MCP server is not available for this account'
       )
     }
 

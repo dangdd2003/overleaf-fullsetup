@@ -755,6 +755,71 @@ describe('<ShareProjectModal/>', function () {
     )
   })
 
+  it('shows a neutral message instead of an upgrade prompt when a site admin set the limit', async function () {
+    renderWithEditorContext(
+      <ShareProjectModal {...modalProps} />,
+      createContextProps({
+        features: {
+          collaborators: 1,
+          collaboratorsSetByAdmin: true,
+          trackChanges: true,
+          trackChangesVisible: true,
+        },
+        members: [
+          {
+            _id: 'reviewer-id' as UserId,
+            email: 'reviewer@example.com',
+            privileges: 'review',
+            first_name: 'Reviewer',
+            last_name: 'LastName',
+          },
+        ],
+      })
+    )
+
+    await screen.findByText(
+      'A site administrator set your limit to 1 editor or reviewer per project. Viewers are unlimited.'
+    )
+    expect(screen.queryByText('Add more collaborators')).to.be.null
+    expect(screen.queryByRole('button', { name: 'Upgrade' })).to.be.null
+
+    const user = userEvent.setup()
+    await user.click(screen.getByTestId('add-collaborator-select'))
+    const editorOption = await screen.findByRole('option', { name: 'Editor' })
+    const reviewerOption = screen.getByRole('option', { name: /Reviewer/ })
+    const viewerOption = screen.getByRole('option', { name: 'Viewer' })
+
+    expect(editorOption?.classList.contains('disabled')).to.be.true
+    expect(reviewerOption?.classList.contains('disabled')).to.be.true
+    expect(viewerOption?.classList.contains('disabled')).to.be.false
+  })
+
+  it('shows a neutral message when a project is over a limit set by a site admin', async function () {
+    renderWithEditorContext(
+      <ShareProjectModal {...modalProps} />,
+      createContextProps({
+        features: {
+          collaborators: 1,
+          collaboratorsSetByAdmin: true,
+          trackChangesVisible: true,
+        },
+        members: ['a', 'b'].map(name => ({
+          _id: `${name}-id` as UserId,
+          email: `${name}@example.com`,
+          privileges: 'readAndWrite' as const,
+          first_name: name,
+          last_name: 'LastName',
+        })),
+      })
+    )
+
+    await screen.findByText('Too many editors in this project')
+    screen.getByText(
+      'A site administrator set your limit to 1 editor or reviewer per project. Viewers are unlimited.'
+    )
+    expect(screen.queryByRole('button', { name: 'Upgrade' })).to.be.null
+  })
+
   it('handles server error responses', async function () {
     fetchMock.get(`/project/${shareModalProjectDefaults._id}/tokens`, {})
 

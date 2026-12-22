@@ -22,7 +22,7 @@ const META: ConnectorsMeta = {
 const SIGN_IN_NEEDED =
   'This server requires you to sign in. Click Sign in to finish adding it.'
 const SIGN_IN_NOT_COMPLETED =
-  'Sign-in was not completed. Click Sign in to try again.'
+  'Sign-in was not completed. Click Connect to try again.'
 
 function setMeta() {
   window.metaAttributesCache?.clear()
@@ -388,7 +388,7 @@ describe('ConnectorModal', function () {
       fillRequiredFields()
       fireEvent.click(screen.getByRole('button', { name: 'Test connection' }))
 
-      expect(await screen.findByText('Test failed')).to.exist
+      expect(await screen.findByText('Failed to test connector')).to.exist
       expect(screen.getByText('DNS lookup failed')).to.exist
     })
 
@@ -646,7 +646,7 @@ describe('ConnectorModal', function () {
       expect(screen.queryByText('Server reachable')).to.be.null
     })
 
-    it('keeps a failing result until a test passes', async function () {
+    it('dismisses failing and passing test results', async function () {
       clock = useFakeTimers()
       const probeReplies = [
         {
@@ -675,29 +675,29 @@ describe('ConnectorModal', function () {
       const testButton = () =>
         screen.getByRole('button', { name: 'Test connection' })
 
-      // First failure stays up well past the success delay
+      // First failure is visible before the feedback delay
       fireEvent.click(testButton())
       await until(clock, () => !!screen.queryByText('DNS lookup failed'))
-      await advance(clock, 7000)
-      expect(screen.getByText('Test failed')).to.exist
-      expect(screen.getByText('DNS lookup failed')).to.exist
+      expect(screen.getByText('Failed to test connector')).to.exist
       expectNoDismiss('DNS lookup failed')
+      await advance(clock, 7000)
+      expect(screen.queryByText('DNS lookup failed')).to.be.null
 
-      // A new failing test replaces the message and stays too
+      // A new failure is also dismissed
       fireEvent.click(testButton())
       await until(clock, () =>
         !!screen.queryByText('Connection refused by server')
       )
       expect(screen.queryByText('DNS lookup failed')).to.be.null
-      expect(screen.getByText('Test failed')).to.exist
-      await advance(clock, 7000)
-      expect(screen.getByText('Connection refused by server')).to.exist
+      expect(screen.getByText('Failed to test connector')).to.exist
       expectNoDismiss('Connection refused by server')
+      await advance(clock, 7000)
+      expect(screen.queryByText('Connection refused by server')).to.be.null
 
       // A passing test clears the failure and its own banner goes away later
       fireEvent.click(testButton())
       await until(clock, () => !!screen.queryByText('Server reachable'))
-      expect(screen.queryByText('Test failed')).to.be.null
+      expect(screen.queryByText('Failed to test connector')).to.be.null
       expect(screen.queryByText('Connection refused by server')).to.be.null
       await advance(clock, 5500)
       expect(screen.getByText('Server reachable')).to.exist

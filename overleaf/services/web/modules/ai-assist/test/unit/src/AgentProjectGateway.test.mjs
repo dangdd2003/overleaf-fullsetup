@@ -4,6 +4,12 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+const mockSetDocument = vi.hoisted(() => vi.fn(async () => ({})))
+vi.mock(
+  '../../../../../app/src/Features/DocumentUpdater/DocumentUpdaterHandler.mjs',
+  () => ({ default: { promises: { setDocument: mockSetDocument } } })
+)
+
 const mockAuth = vi.hoisted(() => ({
   canUserReadProject: vi.fn(async () => true),
   canUserWriteProjectContent: vi.fn(async () => true),
@@ -27,6 +33,16 @@ describe('assertProjectAccess', function () {
   beforeEach(function () {
     mockAuth.canUserReadProject.mockReset().mockResolvedValue(true)
     mockAuth.canUserWriteProjectContent.mockReset().mockResolvedValue(true)
+  })
+
+  it('forwards the expected version through the authorized gateway', async function () {
+    mockSetDocument.mockClear()
+    await runInProjectScope({ projectId: 'p1', userId: USER }, () =>
+      projectGateway.docUpdater.setDocument('p1', 'doc', USER, ['x'], 'ai-assist', false, 42)
+    )
+    expect(mockSetDocument.mock.calls[0]).to.deep.equal([
+      'p1', 'doc', USER, ['x'], 'ai-assist', false, 42,
+    ])
   })
 
   it('checks read and write through AuthorizationManager', async function () {

@@ -1,3 +1,4 @@
+import HoverHint from '@/shared/components/hover-hint'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
@@ -37,6 +38,7 @@ import {
   badBoxesLabel,
   overviewFindings,
 } from './tool-call-detail'
+import { webPermissionOutcome } from '../../agent/web-errors'
 import { hostOf } from '../../agent/web-sources'
 import {
   humanizeServer,
@@ -192,7 +194,7 @@ function pdfSourceSpan(path: unknown, from: unknown, to: unknown) {
 }
 
 /** `3 / 6 (top) · main.tex:40-52`: the page and its zoomed source */
-function pdfPageTarget(args: any, result: any) {
+function pdfPageTarget(args: any, result: any, t: TranslateFn) {
   const page = typeof result?.page === 'number' ? result.page : args?.page
   if (page == null) return undefined
   const source = result?.focus
@@ -202,9 +204,14 @@ function pdfPageTarget(args: any, result: any) {
       : undefined
   // A zoom's region is the focus itself, which the source already says
   const regionName = result?.region ?? args?.region
+  const regionLabels: Record<string, string> = {
+    top: t('ai_assist_activity_pdf_region_top', 'top'),
+    middle: t('ai_assist_activity_pdf_region_middle', 'middle'),
+    bottom: t('ai_assist_activity_pdf_region_bottom', 'bottom'),
+  }
   const region =
     !source && regionName && regionName !== 'full' && regionName !== 'focus'
-      ? ` (${regionName})`
+      ? ` (${regionLabels[regionName] ?? regionName})`
       : ''
   return [
     `${page}${result?.pageCount ? ` / ${result.pageCount}` : ''}${region}`,
@@ -221,6 +228,8 @@ function pdfOverviewTarget(args: any, result: any, t: TranslateFn) {
   const to = firstNumber(result?.toPage, args.toPage) ?? from
   const range = t('ai_assist_tool_pdf_pages', {
     count: to - from + 1,
+    from,
+    to,
     defaultValue: from === to ? `page ${from}` : `pages ${from}–${to}`,
   })
   return result?.pageCount ? `${range} / ${result.pageCount}` : range
@@ -266,7 +275,7 @@ function pdfSearchMeta(result: any, t: TranslateFn) {
 function pdfPendingTarget(name: string, args: any, t: TranslateFn) {
   switch (name) {
     case 'view_compiled_pdf_page':
-      return pdfPageTarget(args, undefined)
+      return pdfPageTarget(args, undefined, t)
     case 'view_compiled_pdf_overview':
       return pdfOverviewTarget(args, undefined, t)
     case 'search_compiled_pdf':
@@ -297,7 +306,7 @@ export function summarise(
       ...summary,
       target:
         args.id != null
-          ? `${args.id}${args.page != null ? ` · page ${args.page}` : ''}`
+          ? `${args.id}${args.page != null ? ` · ${t('ai_assist_activity_connector_page', { page: args.page, defaultValue: 'page __page__' })}` : ''}`
           : undefined,
     }
   }
@@ -414,6 +423,16 @@ function summariseCall(
     }
   }
 
+  if (call.name === 'web_fetch') {
+    const outcome = webPermissionOutcome(result)
+    if (outcome) return {
+      action: outcome === 'stopped'
+        ? t('ai_assist_web_fetch_stopped', 'Page read stopped')
+        : t('ai_assist_web_fetch_declined', 'Page not opened'),
+      target: hostOf(args.url) || undefined,
+    }
+  }
+
   if (result?.status === 'stopped') {
     switch (call.name) {
       case 'edit_file':
@@ -438,6 +457,7 @@ function summariseCall(
   if (!('result' in call)) {
     // A connector call says which tool it is while it runs; the row's glimmer
     // already says that it is running
+    if (call.name === 'web_search') return { action: t('ai_assist_web_search_running', 'Searching the web…'), target: args.query }
     if (isMcpToolName(call.name)) return { action: getToolBaseAction() }
     return {
       action: t('ai_assist_tool_running', 'Running…'),
@@ -448,6 +468,10 @@ function summariseCall(
         (typeof args.query === 'string' ? args.query : undefined),
       isFile: Boolean(args.path || args.file_path),
     }
+  }
+
+  if (result?.status === 'rejected' && result.revise === true) {
+    return { action: t('ai_assist_plan_decision_feedback', 'Feedback sent'), target: args.path, isFile: Boolean(args.path) }
   }
 
   // A web tool that failed still names what it was after
@@ -476,12 +500,22 @@ function summariseCall(
     case 'get_outline':
       return {
         action: t('ai_assist_tool_get_outline', 'Outlined project'),
-        target: args.section ? `section "${args.section}"` : undefined,
+        target: args.section
+          ? t('ai_assist_activity_section', {
+              section: args.section,
+              defaultValue: 'section "__section__"',
+            })
+          : undefined,
       }
     case 'list_files':
       return {
         action: t('ai_assist_tool_list_files', 'Listed files'),
-        target: args.glob ? `glob ${args.glob}` : undefined,
+        target: args.glob
+          ? t('ai_assist_activity_glob', {
+              glob: args.glob,
+              defaultValue: 'glob __glob__',
+            })
+          : undefined,
       }
     case 'read_file':
       return {
@@ -496,10 +530,12 @@ function summariseCall(
       return {
         action: t('ai_assist_tool_search_text', 'Searched project'),
         target: t('ai_assist_tool_search_project_detail', {
-          query: args.query,
+          // Insert the query after interpolation so placeholder-like text in it
+          // cannot consume another placeholder in the translation.
+          query: '\u0000',
           count: result?.hits?.length ?? 0,
-          defaultValue: `"${args.query}" — ${result?.hits?.length ?? 0} hits`,
-        }),
+          defaultValue: `"__query__" — __count__ hit${result?.hits?.length === 1 ? '' : 's'}`,
+        }).replace('\u0000', () => String(args.query ?? '')),
       }
     case 'edit_file': {
       const isRejected = result?.status === 'rejected'
@@ -532,6 +568,12 @@ function summariseCall(
       }
     }
     case 'compile_project':
+      if (result?.status === 'still-building') {
+        return {
+          action: t('ai_assist_tool_build_still_running', 'Build may still be running'),
+          target: t('ai_assist_tool_build_result_unknown', 'Result not yet known'),
+        }
+      }
       return {
         action: wantsCleanCompile(args)
           ? t('ai_assist_tool_compile_project_clean', 'Rebuilt from scratch')
@@ -543,6 +585,12 @@ function summariseCall(
       }
     case 'get_compile_result':
     case 'get_compile_log':
+      if (result?.status === 'still-building') {
+        return {
+          action: t('ai_assist_tool_build_still_running', 'Build may still be running'),
+          target: t('ai_assist_tool_build_result_unknown', 'Result not yet known'),
+        }
+      }
       return {
         action: t('ai_assist_tool_get_compile_log', 'Read compile log'),
         target:
@@ -561,7 +609,7 @@ function summariseCall(
           : 0
       return {
         action: t('ai_assist_tool_view_pdf_page', 'Viewed PDF page'),
-        target: pdfPageTarget(args, result),
+        target: pdfPageTarget(args, result, t),
         meta: badBoxesCount > 0 ? badBoxesLabel(badBoxesCount, t) : undefined,
       }
     }
@@ -683,34 +731,34 @@ export function ToolCallSummaryLine({
         {target && ' '}
         {target &&
           (summary.isFile ? (
-            <span
-              role="button"
-              tabIndex={0}
-              className="ai-assist-file-link"
-              title={t('ai_assist_open_file', {
+            <HoverHint
+              description={t('ai_assist_open_file', {
                 path: target,
-                defaultValue: `Open ${target}`,
+                defaultValue: 'Open __path__',
               })}
-              onClick={event => {
-                event.stopPropagation()
-                openFile(target, summary.fileLine)
-              }}
-              onKeyDown={event => {
-                if (event.key === 'Enter') {
+            >
+              <span
+                role="button"
+                tabIndex={0}
+                className="ai-assist-file-link"
+                onClick={event => {
                   event.stopPropagation()
                   openFile(target, summary.fileLine)
-                }
-              }}
-            >
-              {target}
-            </span>
+                }}
+                onKeyDown={event => {
+                  if (event.key === 'Enter') {
+                    event.stopPropagation()
+                    openFile(target, summary.fileLine)
+                  }
+                }}
+              >
+                {target}
+              </span>
+            </HoverHint>
           ) : (
-            <span
-              className="ai-assist-tool-call-target"
-              title={target}
-            >
-              {target}
-            </span>
+            <HoverHint description={target}>
+              <span className="ai-assist-tool-call-target">{target}</span>
+            </HoverHint>
           ))}
       </span>
 
@@ -749,9 +797,9 @@ export function ToolCallSummaryLine({
       )}
 
       {summary.meta && (
-        <span className="ai-assist-tool-call-meta" title={summary.meta}>
-          {summary.meta}
-        </span>
+        <HoverHint description={summary.meta}>
+            <span className="ai-assist-tool-call-meta">{summary.meta}</span>
+        </HoverHint>
       )}
 
       {diffStats && <DiffStatBadge stats={diffStats} />}
@@ -783,8 +831,7 @@ export function ToolCallCard({
   // clicks; AI actions or later activities never fold or unfold them.
   const signature = toolCallSignature(call)
   const [expanded, setExpanded] = useState<boolean>(
-    () =>
-      subresultExpansionStore.read(`tool:${call?.id}`, signature) ?? false
+    () => subresultExpansionStore.read(`tool:${call?.id}`, signature) ?? false
   )
 
   const handleToggle = () => {

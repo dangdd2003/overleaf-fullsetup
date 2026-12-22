@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next'
 import { CopyToClipboard } from '@/shared/components/copy-to-clipboard'
 import MaterialIcon from '@/shared/components/material-icon'
 import OLCard from '@/shared/components/ol/ol-card'
@@ -13,16 +14,21 @@ export function ApiDocsIntro({
   spec: OpenApiSpec
   origin: string
 }) {
+  const { t } = useTranslation()
   return (
     <header className="api-docs-intro">
       <span className="api-docs-eyebrow">
         <MaterialIcon type="api" />
-        REST API · {spec.info.version}
+        {t('api_docs_rest_api_version', 'REST API · __version__', {
+          version: spec.info.version,
+        })}
       </span>
       <h1 className="api-docs-title">{spec.info.title}</h1>
       <Description text={spec.info.description} className="api-docs-lead" />
       <div className="api-docs-base-url">
-        <span className="api-docs-base-url-label">Base URL</span>
+        <span className="api-docs-base-url-label">
+          {t('api_docs_base_url', 'Base URL')}
+        </span>
         <code>{origin}</code>
         <CopyToClipboard
           content={origin}
@@ -73,20 +79,30 @@ export function ApiDocsOverview({
   hasAuth: boolean
   schemeCount: number
 }) {
+  const { t } = useTranslation()
   const cards = sections.filter((section) => section.tags.length > 0)
   if (cards.length < 2) {
     return null
   }
+  const authMeta =
+    schemeCount === 1
+      ? t('api_docs_auth_scheme_singular', '__count__ authentication scheme', {
+          count: schemeCount,
+        })
+      : t('api_docs_auth_scheme_plural', '__count__ authentication schemes', {
+          count: schemeCount,
+        })
   return (
-    <nav aria-label="API overview" className="api-docs-overview">
+    <nav
+      aria-label={t('api_docs_overview_aria_label', 'API overview')}
+      className="api-docs-overview"
+    >
       {hasAuth && (
         <OverviewCard
           href="#authentication"
           icon="lock"
-          name="Getting access"
-          meta={`${schemeCount} authentication ${
-            schemeCount === 1 ? 'scheme' : 'schemes'
-          }`}
+          name={t('api_docs_getting_access', 'Getting access')}
+          meta={authMeta}
         />
       )}
       {cards.map((section) => {
@@ -94,14 +110,18 @@ export function ApiDocsOverview({
           (total, tag) => total + tag.endpoints.length,
           0
         )
-        const name = section.groupName ?? 'Endpoints'
+        const name = section.groupName ?? t('api_docs_endpoints', 'Endpoints')
+        const endpointCountLabel =
+          count === 1
+            ? t('api_docs_endpoint_singular', '__count__ endpoint', { count })
+            : t('api_docs_endpoint_plural', '__count__ endpoints', { count })
         return (
           <OverviewCard
             key={name}
             href={`#${section.tags[0].anchor}`}
             icon={GROUP_ICONS[name] || 'data_object'}
             name={name}
-            meta={`${count} ${count === 1 ? 'endpoint' : 'endpoints'} · ${section.tags
+            meta={`${endpointCountLabel} · ${section.tags
               .map(tag => tag.name)
               .join(', ')}`}
           />
@@ -112,6 +132,7 @@ export function ApiDocsOverview({
 }
 
 export function AuthenticationSection({ spec }: { spec: OpenApiSpec }) {
+  const { t } = useTranslation()
   const schemes = Object.entries(spec.components?.securitySchemes || {})
   if (!schemes.length) {
     return null
@@ -119,10 +140,14 @@ export function AuthenticationSection({ spec }: { spec: OpenApiSpec }) {
   return (
     <section id="authentication" className="api-docs-section">
       <header className="api-docs-tag-header">
-        <h2 className="api-docs-tag-title">Authentication</h2>
+        <h2 className="api-docs-tag-title">
+          {t('api_docs_authentication', 'Authentication')}
+        </h2>
         <p className="api-docs-tag-description">
-          Requests are authenticated with one of the schemes below. Each
-          endpoint lists the scheme it accepts.
+          {t(
+            'api_docs_authentication_description',
+            'Requests are authenticated with one of the schemes below. Each endpoint lists the scheme it accepts.'
+          )}
         </p>
       </header>
       <div className="api-docs-schemes">
@@ -135,7 +160,7 @@ export function AuthenticationSection({ spec }: { spec: OpenApiSpec }) {
               </h3>
               <Description text={scheme.description} />
               <CodeBlock
-                label="Headers"
+                label={t('api_docs_headers', 'Headers')}
                 code={authHeaderLines(name, scheme).join('\n')}
               />
               {scheme.type === 'oauth2' && scheme.flows && (
@@ -146,7 +171,8 @@ export function AuthenticationSection({ spec }: { spec: OpenApiSpec }) {
                       {config.tokenUrl && (
                         <>
                           {' '}
-                          token URL: <code>{config.tokenUrl}</code>
+                          {t('api_docs_token_url', 'token URL:')}{' '}
+                          <code>{config.tokenUrl}</code>
                         </>
                       )}
                     </li>

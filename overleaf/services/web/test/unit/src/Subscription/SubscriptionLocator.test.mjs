@@ -5,6 +5,19 @@ const modulePath =
 
 describe('Subscription Locator Tests', function () {
   beforeEach(async function (ctx) {
+    vi.resetModules()
+    vi.doMock('../../../../app/src/infrastructure/Features', () => ({
+      default: { hasFeature: () => true },
+    }))
+    vi.doMock('../../../../app/src/Features/Subscription/SubscriptionHelper', async importOriginal => {
+      const original = await importOriginal()
+      return {
+        default: {
+          ...original.default,
+          recomputeSubscriptionState: async subscription => subscription,
+        },
+      }
+    })
     ctx.user = { _id: '5208dd34438842e2db333333' }
     ctx.subscription = { hello: 'world' }
     ctx.Subscription = {

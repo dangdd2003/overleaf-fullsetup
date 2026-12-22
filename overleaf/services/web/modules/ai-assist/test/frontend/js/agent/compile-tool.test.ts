@@ -146,7 +146,7 @@ describe('a compile that produced nothing the model could act on', function () {
     expect(result.message).to.not.match(/with clean set to true/i)
   })
 
-  it('names a timeout and points at a clean rebuild', async function () {
+  it('names a compiler timeout without recommending a clean rebuild', async function () {
     const { handle } = createFakeHandle({
       compileResult: { status: 'timedout', errors: [], warnings: [] },
     })
@@ -154,8 +154,30 @@ describe('a compile that produced nothing the model could act on', function () {
     const result: any = await TOOLS.compile_project.execute({}, handle)
 
     expect(result.status).to.equal('timedout')
-    expect(result.message).to.match(/timed out/i)
-    expect(result.message).to.match(/clean/i)
+    expect(result.message).to.match(/timeout/i)
+    expect(result.message).to.not.match(/clean/i)
+  })
+
+  it('names a memory-limit stop without suggesting a retry', async function () {
+    const { handle } = createFakeHandle({
+      compileResult: { status: 'resource-limit', errors: [], warnings: [] },
+    })
+
+    const result: any = await TOOLS.compile_project.execute({}, handle)
+
+    expect(result.status).to.equal('resource-limit')
+    expect(result.message).to.match(/memory/i)
+    expect(result.message).to.not.match(/clean set to true/i)
+  })
+
+  it('reports a wait deadline as an unknown ongoing build', async function () {
+    const { handle } = createFakeHandle({
+      compileResult: { status: 'still-building', errors: [], warnings: [] },
+    })
+    const result: any = await TOOLS.compile_project.execute({}, handle)
+    expect(result.status).to.equal('still-building')
+    expect(result.message).to.match(/may still be running/i)
+    expect(result.message).to.not.match(/rebuild from scratch/i)
   })
 
   it('says a skipped compile ran nothing, rather than reporting the old result', async function () {

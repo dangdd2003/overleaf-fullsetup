@@ -18,7 +18,7 @@ import {
   ProviderType,
   normalizeProviderBaseUrl,
 } from '../providers/types'
-import { TEST_RESULT_MS, useAutoDismiss } from '../hooks/use-auto-dismiss'
+import { ACTION_NOTICE_MS, useAutoDismiss } from '@/shared/hooks/use-auto-dismiss'
 
 /**
  * Parses a form field into a positive number, or `undefined` when the field
@@ -101,12 +101,12 @@ export default function ProviderForm({
   const [loadingModels, setLoadingModels] = useState(false)
   const [modelsMessage, setModelsMessage] = useState<string | null>(null)
   const [probe, setProbe] = useState<Probe>({ state: 'idle' })
-  // A failure stays up, through a retest too, until a test passes
   const [lastFailure, setLastFailure] = useState<string | null>(null)
+  useAutoDismiss(Boolean(lastFailure), () => setLastFailure(null), ACTION_NOTICE_MS, lastFailure)
   useAutoDismiss(
     probe.state === 'ok',
     () => setProbe({ state: 'idle' }),
-    TEST_RESULT_MS.success,
+    ACTION_NOTICE_MS,
     probe
   )
 
@@ -190,15 +190,24 @@ export default function ProviderForm({
           applyModelLimits(loaded[0])
         }
       } else {
-        setModelsMessage('The provider returned no models.')
+        setModelsMessage(
+          t('ai_assist_provider_no_models', 'The provider returned no models.')
+        )
       }
     } catch (error: any) {
       setModels([])
       const providerError = error as ProviderError
       setModelsMessage(
         providerError?.code === 'modelsUnsupported'
-          ? 'This endpoint does not list models — type the model name yourself.'
-          : providerError?.message || 'Could not load the model list.'
+          ? t(
+              'ai_assist_provider_models_unsupported',
+              'This endpoint does not list models — type the model name yourself.'
+            )
+          : providerError?.message ||
+              t(
+                'ai_assist_provider_load_models_failed',
+                'Could not load the model list.'
+              )
       )
     } finally {
       setLoadingModels(false)
@@ -207,14 +216,24 @@ export default function ProviderForm({
   }, [type, baseUrl, apiKey, model])
 
   const onTest = useCallback(async () => {
+    setLastFailure(null)
     setProbe({ state: 'busy' })
     try {
       const { latencyMs } = await new AiAssistant(current()).test()
       setLastFailure(null)
-      setProbe({ state: 'ok', message: `Connected in ${latencyMs} ms.` })
+      setProbe({
+        state: 'ok',
+        message: t(
+          'ai_assist_provider_connected_in_ms',
+          'Connected in __ms__ ms.',
+          { ms: latencyMs }
+        ),
+      })
     } catch (error: any) {
       const providerError = error as ProviderError
-      const message = providerError?.message || 'The connection test failed.'
+      const message =
+        providerError?.message ||
+        t('ai_assist_provider_test_failed', 'The connection test failed.')
       setLastFailure(message)
       setProbe({ state: 'idle' })
     }
@@ -249,7 +268,9 @@ export default function ProviderForm({
       }}
     >
       <OLFormGroup controlId={`${idPrefix}-type`}>
-        <OLFormLabel>Provider type</OLFormLabel>
+        <OLFormLabel>
+          {t('ai_assist_provider_type', 'Provider type')}
+        </OLFormLabel>
         <div className="d-flex align-items-center gap-2">
           <OLFormSelect
             value={type}
@@ -266,7 +287,7 @@ export default function ProviderForm({
       </OLFormGroup>
 
       <OLFormGroup controlId={`${idPrefix}-base-url`}>
-        <OLFormLabel>Base URL</OLFormLabel>
+        <OLFormLabel>{t('ai_assist_provider_base_url', 'Base URL')}</OLFormLabel>
         <OLFormControl
           value={baseUrl}
           onChange={e => setBaseUrl(e.target.value)}
@@ -284,14 +305,19 @@ export default function ProviderForm({
           placeholder={defaultBaseUrls[type]}
         />
         <OLFormText>
-          Leave blank to use the default ({defaultBaseUrls[type]}), or enter a
-          custom compatible endpoint.
+          {t(
+            'ai_assist_provider_base_url_help',
+            'Leave blank to use the default (__url__), or enter a custom compatible endpoint.',
+            { url: defaultBaseUrls[type] }
+          )}
         </OLFormText>
       </OLFormGroup>
 
       <OLFormGroup controlId={`${idPrefix}-api-key`}>
         <OLFormLabel>
-          API key{type === 'ollama' ? ' (optional)' : ''}
+          {type === 'ollama'
+            ? t('ai_assist_provider_api_key_optional', 'API key (optional)')
+            : t('ai_assist_provider_api_key', 'API key')}
         </OLFormLabel>
         <OLFormControl
           type="password"
@@ -305,19 +331,25 @@ export default function ProviderForm({
           onChange={e => setApiKey(e.target.value)}
           placeholder={
             initial?.hasApiKey && !apiKey
-              ? '•••••••• (saved)'
+              ? t('ai_assist_provider_api_key_saved', '•••••••• (saved)')
               : type === 'ollama'
-                ? 'Optional for local Ollama'
+                ? t(
+                    'ai_assist_provider_api_key_ollama_placeholder',
+                    'Optional for local Ollama'
+                  )
                 : undefined
           }
         />
         <OLFormText>
-          Encrypted and stored securely on the Overleaf server.
+          {t(
+            'ai_assist_provider_api_key_help',
+            'Encrypted and stored securely on the Overleaf server.'
+          )}
         </OLFormText>
       </OLFormGroup>
 
       <OLFormGroup controlId={`${idPrefix}-model`}>
-        <OLFormLabel>Model</OLFormLabel>
+        <OLFormLabel>{t('ai_assist_provider_model', 'Model')}</OLFormLabel>
         {manualModel ? (
           <OLFormControl
             value={model}
@@ -349,10 +381,13 @@ export default function ProviderForm({
             type="button"
             onClick={onLoadModels}
             isLoading={loadingModels}
-            loadingLabel="Loading models…"
+            loadingLabel={t(
+              'ai_assist_provider_loading_models',
+              'Loading models…'
+            )}
             disabled={loadingModels}
           >
-            Load models
+            {t('ai_assist_provider_load_models', 'Load models')}
           </OLButton>
 
           {models.length > 0 ? (
@@ -362,7 +397,9 @@ export default function ProviderForm({
               className="ai-provider-toggle-model-mode"
               onClick={() => setManualModel(current => !current)}
             >
-              {manualModel ? 'Choose from list' : 'Enter manually'}
+              {manualModel
+                ? t('ai_assist_provider_choose_from_list', 'Choose from list')
+                : t('ai_assist_provider_enter_manually', 'Enter manually')}
             </OLButton>
           ) : null}
 
@@ -371,10 +408,13 @@ export default function ProviderForm({
             type="button"
             onClick={onTest}
             isLoading={probe.state === 'busy'}
-            loadingLabel="Testing connection…"
+            loadingLabel={t(
+              'ai_assist_provider_testing_connection',
+              'Testing connection…'
+            )}
             disabled={probe.state === 'busy' || !model}
           >
-            Test connection
+            {t('ai_assist_provider_test_connection', 'Test connection')}
           </OLButton>
         </div>
 
@@ -420,10 +460,10 @@ export default function ProviderForm({
 
       <div className="linking-ai-assist-form-actions">
         <OLButton variant="primary" type="submit" disabled={!model}>
-          Save
+          {t('save', 'Save')}
         </OLButton>
         <OLButton variant="secondary" type="button" onClick={onCancel}>
-          Cancel
+          {t('cancel', 'Cancel')}
         </OLButton>
       </div>
     </form>

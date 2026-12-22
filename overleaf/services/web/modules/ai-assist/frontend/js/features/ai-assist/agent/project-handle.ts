@@ -39,7 +39,7 @@ export type EditOutcome =
       oldText?: string
       mode?: AgentMode
     }
-  | { status: 'rejected'; note?: string }
+  | { status: 'rejected'; note?: string; revise?: boolean }
   | { status: 'noMatch'; message?: string }
   | { status: 'ambiguous'; matches: number; message?: string }
   | { status: 'drifted'; message?: string }
@@ -175,7 +175,9 @@ export interface ProjectHandle {
       text: string
     }>
   } | null
-  proposeEdit(edit: EditRequest): Promise<EditOutcome>
+  /** Mount the reviewed document before a server edit arrives over realtime. */
+  prepareFileForServerEdit?(path: string): Promise<boolean>
+  proposeEdit(edit: EditRequest, signal?: AbortSignal): Promise<EditOutcome>
   compile(options?: CompileOptions): Promise<CompileOutcome>
   /** The document the user is looking at, if any. */
   openFile(): { path: string; cursorLine: number | null } | null
@@ -195,7 +197,7 @@ export interface ProjectHandle {
    */
   index(): Promise<ProjectIndex>
   /** Create a file that does not exist yet, behind the same approval card. */
-  createFile(request: { path: string; content: string }): Promise<EditOutcome>
+  createFile(request: { path: string; content: string }, signal?: AbortSignal): Promise<EditOutcome>
   /** Read current project settings summary across compiler, appearance, editor, and spelling. */
   getProjectSettings(): Promise<ProjectSettingsSummary>
   /** Update appearance preferences (overall theme, editor theme, dark mode PDF, font size, etc.). */

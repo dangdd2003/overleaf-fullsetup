@@ -207,8 +207,8 @@ block content
 													br
 													p
 														a.btn.btn-secondary(href='/admin')
-															| Go To Admin Panel
+															| #{translate('go_to_admin_panel')}
 														| &nbsp;
 														a.btn.btn-primary(href='/project')
-															| Start Using #{settings.appName}
+															| #{translate('start_using_app', {appName: settings.appName})}
 													br

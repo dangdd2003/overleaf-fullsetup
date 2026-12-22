@@ -5,6 +5,7 @@ import SessionManager from '../../../../../app/src/Features/Authentication/Sessi
 import AuthenticationController from '../../../../../app/src/Features/Authentication/AuthenticationController.mjs'
 import AuthorizationManager from '../../../../../app/src/Features/Authorization/AuthorizationManager.mjs'
 import { setCollectionOverrideForTests } from '../../../app/src/persistence/Collections.mjs'
+import SyncSettings from '../../../app/src/jobs/SyncSettings.mjs'
 import * as MirrorService from '../../../app/src/services/mirror/MirrorService.mjs'
 import BlobStore from '../../../app/src/storage/BlobStore.mjs'
 import {
@@ -40,7 +41,9 @@ import {
 } from '../../../app/src/util/GalleryCopy.mjs'
 import GalleryReadService from '../../../app/src/services/GalleryReadService.mjs'
 import GalleryController from '../../../app/src/controllers/GalleryController.mjs'
-import TemplateGalleryRouter from '../../../app/src/TemplateGalleryRouter.mjs'
+import TemplateGalleryRouter, {
+  exposeTemplateLinks,
+} from '../../../app/src/TemplateGalleryRouter.mjs'
 
 function makeCursor(docs) {
   const cursor = {
@@ -235,6 +238,11 @@ describe('A1 GalleryUrls & GalleryCopy', function () {
     )
     expect(thumbHref(item)).toBe('/gallery/_media/fqrcrzrkynpp/thumb.jpg')
     expect(previewHref(item)).toBe('/gallery/_media/fqrcrzrkynpp/preview.jpg')
+
+    const local = { ...item, origin: 'local', version: 3 }
+    expect(itemPdfHref(local)).toBe(`${itemPdfHref(item)}?v=3`)
+    expect(thumbHref(local)).toBe(`${thumbHref(item)}?v=3`)
+    expect(previewHref(local)).toBe(`${previewHref(item)}?v=3`)
 
     expect(recentHref('templates', 1)).toBe('/latex/templates')
     expect(recentHref('templates', 2)).toBe('/latex/templates/recent/page/2')
@@ -473,6 +481,7 @@ describe('A1 GalleryReadService', function () {
     })
     expect(p2.topPicks).toEqual([])
 
+    vi.spyOn(SyncSettings, 'get').mockResolvedValue({ autoSync: true })
     // Unscraped scope triggers ensureTag and falls back to computeTagFallback
     const ensureTagSpy = vi
       .spyOn(MirrorService, 'ensureTag')
@@ -505,7 +514,25 @@ describe('A1 GalleryReadService', function () {
     expect(unknownView.title).toBe('nonexistent-tag')
   })
 
-  it('fetches detail on demand when mirror.detailAt is missing', async function () {
+  it('serves only cached data for public cache misses by default', async function () {
+    const item = { token: 'fqrcrzrkynpp', objectID: '12345', state: 'published' }
+    setCollectionOverrideForTests({
+      templateGalleryConfig: { findOne: async () => null },
+      templateGalleryItems: { findOne: async () => item, aggregate: () => makeCursor([]) },
+      templateGalleryTags: { findOne: async () => ({ canonicalTitle: 'Books' }) },
+    })
+    const requests = ['ensureDetail', 'ensureTag', 'ensureMedia', 'ensurePdf'].map(name =>
+      vi.spyOn(MirrorService, name).mockResolvedValue(null)
+    )
+    expect(await GalleryReadService.getItemByToken(item.token)).toEqual(item)
+    await GalleryReadService.getTagView({ scope: 'templates', tagName: 'book', count: 1 })
+    expect(await GalleryReadService.ensureMedia(item, 'thumb')).toBeNull()
+    expect(await GalleryReadService.ensurePdf(item)).toBeNull()
+    for (const request of requests) expect(request).not.toHaveBeenCalled()
+  })
+
+  it('fetches detail on demand in automatic mode when mirror.detailAt is missing', async function () {
+    vi.spyOn(SyncSettings, 'get').mockResolvedValue({ autoSync: true })
     const unhydrated = {
       token: 'fqrcrzrkynpp',
       objectID: '12345',
@@ -910,5 +937,41 @@ describe('A1 TemplateGalleryRouter & GalleryController', function () {
     expect(legacyOpen.handlers).toHaveLength(3)
 
     expect(TemplateGalleryRouter.openRateLimiter).toBeDefined()
+  })
+})
+
+describe('A1 exposeTemplateLinks', function () {
+  it('enables the welcome card and translates the New project template categories', function () {
+    const templateLinks = [
+      { name: 'Journal articles', nameKey: 'journal_articles', url: '/gallery/tagged/academic-journal' },
+      { name: 'view_all', url: '/latex/templates' },
+    ]
+    const res = {
+      locals: { ExposedSettings: { templatesEnabled: false, templateLinks } },
+    }
+    const next = vi.fn()
+
+    exposeTemplateLinks(
+      { i18n: { translate: key => `t:${key}` } },
+      res,
+      next
+    )
+
+    expect(next).toHaveBeenCalledOnce()
+    expect(res.locals.ExposedSettings.templatesEnabled).toBe(true)
+    expect(res.locals.ExposedSettings.templateLinks.map(l => l.name)).toEqual([
+      't:journal_articles',
+      'view_all',
+    ])
+    // The shared settings array is left untouched
+    expect(templateLinks[0].name).toBe('Journal articles')
+  })
+
+  it('passes through when no ExposedSettings are set', function () {
+    const res = { locals: {} }
+    const next = vi.fn()
+    exposeTemplateLinks({}, res, next)
+    expect(next).toHaveBeenCalledOnce()
+    expect(res.locals.ExposedSettings).toBeUndefined()
   })
 })

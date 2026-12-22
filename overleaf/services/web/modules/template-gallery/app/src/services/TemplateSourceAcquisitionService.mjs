@@ -1,4 +1,5 @@
 import { itemsCol, configCol } from '../persistence/Collections.mjs'
+import SyncSettings from '../jobs/SyncSettings.mjs'
 import BlobStore from '../storage/BlobStore.mjs'
 import { cachedSourceKey } from '../storage/BlobRefs.mjs'
 import SessionCredentialStore from '../crypto/SessionCredentialStore.mjs'
@@ -243,6 +244,16 @@ async function acquireUncached(item, opts) {
   }
   if (cached && !opts.force && (await canReuse(cached, item))) {
     return cached
+  }
+  // In manual mode an editor may still open a cached ZIP or reconstruct
+  // one locally. Do not fetch a detail, replay the session or penalize a
+  // missing local source with an upstream backoff.
+  if (opts.priority !== 'admin' && !(await SyncSettings.get()).autoSync) {
+    if (cached && FULL_SOURCE_TIERS.has(cached.tier)) return cached
+    const result = await acquireViaSynthesis(item, cfg, { storageDir })
+    if (!result.acquired) return cached || result
+    await persist(item, result, new Date())
+    return { ...result, item }
   }
   // `force` skips the cache; `respectBackoff` (admin refetch) also keeps the
   // backoff, which a plain force otherwise bypasses.

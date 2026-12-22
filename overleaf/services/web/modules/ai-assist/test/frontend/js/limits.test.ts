@@ -16,14 +16,14 @@ describe('resolveLimits', function () {
     expect(limits).to.deep.include(DEFAULT_LIMITS.anthropic)
   })
 
-  it('falls back to ollama defaults with full 256k window and 64k output', function () {
+  it('uses a conservative working budget instead of assuming every Ollama model supports 256k', function () {
     const limits = resolveLimits({
       type: 'ollama',
       baseUrl: '',
       apiKey: '',
       model: 'gemma4:cloud',
     })
-    expect(limits).to.deep.include({ contextWindow: 256000, maxOutputTokens: 65536 })
+    expect(limits).to.deep.include({ contextWindow: 32768, maxOutputTokens: 4096 })
   })
 
   it('prefers explicit settings over the default', function () {
@@ -48,6 +48,17 @@ describe('resolveLimits', function () {
       maxOutputTokens: -5,
     })
     expect(limits).to.deep.include(DEFAULT_LIMITS.openai)
+  })
+
+  it('reserves a fraction of a small deployment window when no output cap is known', function () {
+    const base = { type: 'ollama' as const, baseUrl: '', apiKey: '', model: 'small' }
+    expect(resolveLimits({ ...base, contextWindow: 2048 })).to.deep.include({
+      contextWindow: 2048, maxOutputTokens: 512,
+    })
+    expect(resolveLimits({ ...base, contextWindow: 128000, maxOutputTokens: 96000 }))
+      .to.deep.include({ contextWindow: 128000, maxOutputTokens: 65536 })
+    expect(resolveLimits({ ...base, contextWindow: Infinity, maxOutputTokens: 0.5 }))
+      .to.deep.include(DEFAULT_LIMITS.ollama)
   })
 
   it('falls back to openai defaults when the provider type is unknown', function () {

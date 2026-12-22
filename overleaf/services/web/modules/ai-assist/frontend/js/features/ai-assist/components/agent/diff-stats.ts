@@ -32,9 +32,10 @@ export function editTextsOf(call: ToolCallRecord): {
   newText: string
 } {
   const args = toArgs(call.args)
-  const oldVal = args.oldText ?? args.old_text ?? args.old_string
-  const newVal = args.newText ?? args.new_text ?? args.new_string
-  const contentVal = args.content
+  const result = toArgs(call.result)
+  const oldVal = result.oldText ?? args.oldText ?? args.old_text ?? args.old_string
+  const newVal = result.newText ?? args.newText ?? args.new_text ?? args.new_string
+  const contentVal = result.newText ?? args.content
   return {
     oldText:
       call.name === 'create_file'

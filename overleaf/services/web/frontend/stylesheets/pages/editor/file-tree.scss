@@ -323,7 +323,7 @@
         }
 
         .entity-menu-toggle > .material-symbols {
-          color: var(--content-primary-dark);
+          color: var(--file-tree-icon-colour);
           vertical-align: middle;
         }
       }
@@ -368,7 +368,7 @@
       .file-tree-dropdown-toggle {
         display: flex;
         align-items: center;
-        color: var(--content-primary-dark);
+        color: var(--file-tree-item-color);
         line-height: 1.6;
         font-size: var(--font-size-05);
         padding: 0 var(--font-size-02) 0 var(--font-size-04);
@@ -697,7 +697,7 @@
 
 .file-tree-error {
   text-align: center;
-  color: var(--content-secondary-dark);
+  color: var(--content-secondary-themed);
   padding: 20px;
 }
 

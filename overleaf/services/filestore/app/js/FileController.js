@@ -12,6 +12,7 @@ export default {
   getFile,
   getFileHead,
   insertFile,
+  deleteFile,
 }
 
 function getFile(req, res, next) {
@@ -118,6 +119,18 @@ function getFileHead(req, res, next) {
     res.set('Content-Length', fileSize)
     res.status(200).end()
   })
+}
+
+function deleteFile(req, res, next) {
+  metrics.inc('deleteFile')
+  const { key, bucket } = req
+
+  req.requestLogger.setMessage('deleting file')
+  req.requestLogger.addFields({ key, bucket })
+
+  FileHandler.promises.deleteFile(bucket, key).then(() => {
+    res.sendStatus(204)
+  }, next)
 }
 
 function insertFile(req, res, next) {

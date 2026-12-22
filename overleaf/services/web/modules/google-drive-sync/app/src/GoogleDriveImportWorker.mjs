@@ -182,6 +182,8 @@ async function _processJobFolders(job) {
         },
       }
     } catch (err) {
+      // Keep the entry active and let the lease expire, so it can resume when access is back.
+      if (err?.code === 'disabled_by_admin') return
       logger.warn(
         { err, jobId: job._id, folderId: entry.folderId },
         'GoogleDriveImportWorker: folder import failed'

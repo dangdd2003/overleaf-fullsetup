@@ -1,4 +1,5 @@
 import React from 'react'
+import { Trans, useTranslation } from 'react-i18next'
 
 interface ConsentPromptMessageBodyProps {
   className?: string
@@ -12,9 +13,13 @@ interface ConsentPromptMessageHeaderProps {
 export const AiConsentPromptMessageHeader = ({
   className,
 }: ConsentPromptMessageHeaderProps) => {
+  const { t } = useTranslation()
   return (
     <div className={className}>
-      Supporting your research and protecting your privacy
+      {t(
+        'ai_consent_title',
+        'Supporting your writing and protecting your privacy'
+      )}
     </div>
   )
 }
@@ -23,36 +28,42 @@ export const AiConsentPromptMessageBody = ({
   className,
   listClassName,
 }: ConsentPromptMessageBodyProps) => {
+  const { t } = useTranslation()
   return (
     <div className={className}>
       <ul className={listClassName}>
         <li>
-          AI features in Overleaf, like this one, can help you with writing your
-          document and fixing errors.
+          {t(
+            'ai_consent_bullet_features',
+            'AI features in Overleaf—such as the AI assistant, inline suggestions, writing tools, and error fixes—help you draft, refine, and troubleshoot your LaTeX documents.'
+          )}
         </li>
         <li>
-          As some AI features are powered by third parties, your project
-          content/data will be sent to those third parties in order to provide
-          those features to you. However, your project content/data will not be
-          used for model training. There are more details about how we use your
-          data in{' '}
-          <a
-            href="https://docs.overleaf.com/integrations-and-add-ons/ai-features#data-privacy-and-responsible-use"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            our docs
-          </a>
-          .
+          <Trans
+            i18nKey="ai_consent_bullet_data"
+            defaults="These features send relevant project content and prompts to the configured third-party AI provider (and any enabled web search or connector) to generate responses. Your data is only sent when you use or enable an AI feature, and is handled in accordance with our <0>privacy notice and terms</0>."
+            components={[
+              <a
+                key="legal"
+                href="https://docs.overleaf.com/integrations-and-add-ons/ai-features#data-privacy-and-responsible-use"
+                target="_blank"
+                rel="noopener noreferrer"
+              />,
+            ]}
+          />
         </li>
         <li>
-          Like any AI, AI features in Overleaf can make mistakes, so please
-          review all suggestions carefully before accepting them.
+          {t(
+            'ai_consent_bullet_accuracy',
+            'Like any AI, Overleaf AI can make mistakes, generate inaccurate citations, or produce invalid LaTeX, so please review all suggestions and edits carefully before accepting them.'
+          )}
         </li>
       </ul>
       <p>
-        By using these features, you approve the use and sharing of your data in
-        this way.
+        {t(
+          'ai_consent_approval',
+          'By accepting and using these features, you approve the use and sharing of your project data in this way.'
+        )}
       </p>
     </div>
   )

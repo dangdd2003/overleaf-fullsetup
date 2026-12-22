@@ -2,7 +2,7 @@
 .close {
   @include reset-button;
 
-  color: var(--content-primary);
+  color: var(--content-primary-themed);
 
   &.dark {
     color: var(--content-primary-dark);

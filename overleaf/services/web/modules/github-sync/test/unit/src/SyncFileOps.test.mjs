@@ -47,8 +47,10 @@ const projectContentIOMock = () => ({
 })
 
 vi.doMock('../../../../../app/src/Features/Editor/EditorController.mjs', editorControllerMock)
-vi.doMock('../../../app/src/SyncEngine.mjs', syncEngineMock)
-vi.doMock('../../../app/src/ProjectContentIO.mjs', projectContentIOMock)
+vi.doMock('../../../../git-sync/app/src/SyncEngine.mjs', syncEngineMock)
+vi.doMock('../../../../git-sync/app/src/ProjectContentIO.mjs', projectContentIOMock)
+
+const CTX = { source: 'github', codePrefix: 'github' }
 
 describe('SyncFileOps', function () {
   let SyncFileOps
@@ -63,9 +65,9 @@ describe('SyncFileOps', function () {
     await fs.writeFile(path.join(repoDir, 'new.tex'), 'line one\nline two\n')
     vi.resetModules()
     vi.doMock('../../../../../app/src/Features/Editor/EditorController.mjs', editorControllerMock)
-    vi.doMock('../../../app/src/SyncEngine.mjs', syncEngineMock)
-    vi.doMock('../../../app/src/ProjectContentIO.mjs', projectContentIOMock)
-    SyncFileOps = (await import('../../../app/src/SyncFileOps.mjs')).default
+    vi.doMock('../../../../git-sync/app/src/SyncEngine.mjs', syncEngineMock)
+    vi.doMock('../../../../git-sync/app/src/ProjectContentIO.mjs', projectContentIOMock)
+    SyncFileOps = (await import('../../../../git-sync/app/src/SyncFileOps.mjs')).default
   })
 
   it('applies adds as doc or file upserts with source github', async function () {
@@ -73,7 +75,7 @@ describe('SyncFileOps', function () {
       { type: 'A', path: 'new.tex' },
       { type: 'A', path: 'img.png' },
     ]
-    const warnings = await SyncFileOps.promises.applyChangeSet('proj1', 'user1', repoDir, changes)
+    const warnings = await SyncFileOps.promises.applyChangeSet('proj1', 'user1', repoDir, changes, CTX)
     expect(warnings).to.deep.equal([])
     expect(calls.upsertDoc).to.have.length(1)
     const [, elPath, lines, source] = calls.upsertDoc[0]
@@ -84,13 +86,36 @@ describe('SyncFileOps', function () {
     expect(calls.upsertFile[0][3]).to.equal(null) // linkedFileData
   })
 
+  it('updates any text that Overleaf stores as a doc as a doc', async function () {
+    const expected = new Map([
+      ['init.lua', { id: 'd1', hash: 'doc:1' }],
+      ['notes.xyz', { id: 'd2', hash: 'doc:2' }],
+    ])
+    const changes = []
+    for (const name of ['init.lua', 'notes.xyz', 'new.py', 'data.xyz']) {
+      await fs.writeFile(path.join(repoDir, name), 'text\n')
+      changes.push({ type: 'M', path: name })
+    }
+    await SyncFileOps.promises.applyChangeSet('proj1', 'user1', repoDir, changes, { ...CTX, expected })
+    expect(calls.upsertDoc.map(c => c[1])).to.deep.equal(['init.lua', 'notes.xyz', 'new.py'])
+    expect(calls.upsertFile.map(c => c[1])).to.deep.equal(['data.xyz'])
+  })
+
+  it('skips a submodule, which is checked out as an empty directory', async function () {
+    await fs.mkdir(path.join(repoDir, 'vendor'))
+    const changes = [{ type: 'A', path: 'vendor' }, { type: 'A', path: 'new.tex' }]
+    const warnings = await SyncFileOps.promises.applyChangeSet('proj1', 'user1', repoDir, changes, CTX)
+    expect(warnings).to.deep.equal([{ path: 'vendor', code: 'github_submodule_error' }])
+    expect(calls.upsertDoc.map(c => c[1])).to.deep.equal(['new.tex'])
+  })
+
   it('deletes deepest paths first', async function () {
     const changes = [
       { type: 'D', path: 'a.tex' },
       { type: 'D', path: 'sub/dir/deep/b.tex' },
       { type: 'D', path: 'sub/c.tex' },
     ]
-    await SyncFileOps.promises.applyChangeSet('proj1', 'user1', repoDir, changes)
+    await SyncFileOps.promises.applyChangeSet('proj1', 'user1', repoDir, changes, CTX)
     expect(calls.delete.map(c => c[1])).to.deep.equal([
       'sub/dir/deep/b.tex',
       'sub/c.tex',
@@ -101,13 +126,13 @@ describe('SyncFileOps', function () {
   it('treats renames as delete old path + add new path', async function () {
     await fs.rename(path.join(repoDir, 'new.tex'), path.join(repoDir, 'renamed.tex'))
     const changes = [{ type: 'R', oldPath: 'new.tex', path: 'renamed.tex' }]
-    await SyncFileOps.promises.applyChangeSet('proj1', 'user1', repoDir, changes)
+    await SyncFileOps.promises.applyChangeSet('proj1', 'user1', repoDir, changes, CTX)
     expect(calls.delete.map(c => c[1])).to.deep.equal(['new.tex'])
     expect(calls.upsertDoc.map(c => c[1])).to.deep.equal(['renamed.tex'])
   })
 
   it('collects warnings for excluded entries during import', async function () {
-    const warnings = await SyncFileOps.promises.applyImportTree('proj1', 'user1', repoDir)
+    const warnings = await SyncFileOps.promises.applyImportTree('proj1', 'user1', repoDir, CTX)
     expect(warnings.map(w => w.code)).to.deep.equal(['github_large_files_error'])
   })
 
@@ -116,10 +141,11 @@ describe('SyncFileOps', function () {
     async function (method) {
       symlinkPaths.add('new.tex')
       symlinkPaths.add('img.png')
-      const warnings = await SyncFileOps.promises[method](
-        'proj1', 'user1', repoDir,
-        [{ type: 'A', path: 'new.tex' }, { type: 'M', path: 'img.png' }]
-      )
+      const changes = [{ type: 'A', path: 'new.tex' }, { type: 'M', path: 'img.png' }]
+      const warnings =
+        method === 'applyChangeSet'
+          ? await SyncFileOps.promises.applyChangeSet('proj1', 'user1', repoDir, changes, CTX)
+          : await SyncFileOps.promises.applyImportTree('proj1', 'user1', repoDir, CTX)
       expect(warnings).toContainEqual({ path: 'new.tex', code: 'github_symlink_error' })
       expect(warnings).toContainEqual({ path: 'img.png', code: 'github_symlink_error' })
       expect(calls.upsertDoc).to.have.length(0)
@@ -137,7 +163,7 @@ describe('SyncFileOps', function () {
         'proj1',
         'user1',
         repoDir,
-        [{ type: 'A', path: 'linked-dir/secret.tex' }]
+        [{ type: 'A', path: 'linked-dir/secret.tex' }], CTX
       )
 
       expect(warnings).to.deep.equal([

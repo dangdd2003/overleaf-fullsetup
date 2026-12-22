@@ -789,6 +789,8 @@ async function _loadMembers(members) {
     _id: 1,
     email: 1,
     features: 1,
+    // the owner's admin switches decide some project features
+    featuresOverrides: 1,
     first_name: 1,
     last_name: 1,
     signUpDate: 1,

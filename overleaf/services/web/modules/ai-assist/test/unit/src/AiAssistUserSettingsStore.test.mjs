@@ -210,7 +210,7 @@ describe('AiAssistUserSettingsStore', function () {
     await store.saveUserSettings(USER_ID, {
       provider: {
         type: 'openai',
-        baseUrl: 'https://api.openai.com',
+        baseUrl: 'https://api.openai.com/v1/responses',
         apiKey: 'key',
         model: 'gpt-4o',
       },

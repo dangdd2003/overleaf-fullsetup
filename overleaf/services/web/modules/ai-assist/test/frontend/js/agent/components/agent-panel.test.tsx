@@ -18,6 +18,8 @@ import {
 } from '../../../../../../../test/frontend/helpers/editor-providers'
 import { resetMeta } from '../../../../../../../test/frontend/helpers/reset-meta'
 import customLocalStorage from '@/infrastructure/local-storage'
+import { writeSettings } from '../../../../../frontend/js/features/ai-assist/provider-store'
+import { stopFollowingRun } from '../../../../../frontend/js/features/ai-assist/agent/background/detached-run-follower'
 import { updatePdfTurnContext } from '../../../../../frontend/js/features/ai-assist/pdf/turn-context'
 import type { PdfAreaContext } from '../../../../../frontend/js/features/ai-assist/agent/context/types'
 
@@ -535,13 +537,13 @@ describe('AgentComposer', function () {
     expect(box?.classList.contains('is-disabled')).to.be.true
 
     const textarea = screen.getByPlaceholderText(
-      /configure an ai provider in account settings/i
+      /ai is currently unavailable\. please contact your administrator/i
     ) as HTMLTextAreaElement
     expect(textarea.disabled).to.be.true
 
-    const plusBtn = screen.getByLabelText(
-      /add files or actions/i
-    ) as HTMLButtonElement
+    const plusBtn = screen.getByRole('button', {
+      name: /add files or actions/i
+    }) as HTMLButtonElement
     expect(plusBtn.disabled).to.be.true
 
     const modeBtn = screen.getByLabelText(/select mode/i) as HTMLButtonElement
@@ -571,6 +573,7 @@ describe('AgentPanel', function () {
     customLocalStorage.clear()
     fakeFetch?.restore()
     fakeFetch = null
+    stopFollowingRun(PROJECT_ID, 'chat_left')
     globalThis.EventSource = origEventSource
   })
 
@@ -732,7 +735,7 @@ describe('AgentPanel', function () {
   })
 
   it('jumps to the latest message when a prompt is sent while scrolled up', async function () {
-    customLocalStorage.setItem('ai-assist:provider', {
+    writeSettings({
       type: 'openai',
       baseUrl: 'https://api.openai.com/v1',
       apiKey: 'sk-test',
@@ -790,13 +793,13 @@ describe('AgentPanel', function () {
     expect(emptyState?.classList.contains('is-disabled')).to.be.true
 
     const textarea = screen.getByPlaceholderText(
-      /configure an ai provider in account settings/i
+      /ai is currently unavailable\. please contact your administrator/i
     ) as HTMLTextAreaElement
     expect(textarea.disabled).to.be.true
   })
 
   it('enables the chatbox and suggestions when upstream AI provider is configured', function () {
-    customLocalStorage.setItem('ai-assist:provider', {
+    writeSettings({
       type: 'openai',
       baseUrl: 'https://api.openai.com/v1',
       apiKey: 'sk-test',
@@ -831,14 +834,13 @@ describe('AgentPanel', function () {
     const box = container.querySelector('.ai-assist-composer-box')
     expect(box?.classList.contains('is-disabled')).to.be.true
 
-    customLocalStorage.setItem('ai-assist:provider', {
+    writeSettings({
       type: 'openai',
       baseUrl: 'https://api.openai.com/v1',
       apiKey: 'sk-test',
       model: 'gpt-4o-mini',
     })
 
-    window.dispatchEvent(new CustomEvent('aiAssist:providerChanged'))
 
     await waitFor(() => {
       expect(box?.classList.contains('is-disabled')).to.be.false
@@ -851,7 +853,7 @@ describe('AgentPanel', function () {
   })
 
   it('removes selection chip on close click and ignores re-announcement of same selection', async function () {
-    customLocalStorage.setItem('ai-assist:provider', {
+    writeSettings({
       type: 'openai',
       baseUrl: 'https://api.openai.com/v1',
       apiKey: 'sk-test',
@@ -955,7 +957,7 @@ describe('AgentPanel with a boxed PDF area', function () {
 
   beforeEach(function () {
     resetMeta()
-    customLocalStorage.setItem('ai-assist:provider', {
+    writeSettings({
       type: 'openai',
       baseUrl: 'https://api.openai.com/v1',
       apiKey: 'sk-test',

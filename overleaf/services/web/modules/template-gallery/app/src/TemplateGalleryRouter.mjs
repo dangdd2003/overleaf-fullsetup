@@ -7,6 +7,7 @@ import GalleryController from './controllers/GalleryController.mjs'
 import * as OpenController from './controllers/OpenController.mjs'
 import * as SearchController from './controllers/SearchController.mjs'
 import AdminController from './controllers/AdminController.mjs'
+import PublishController from './controllers/PublishController.mjs'
 import * as StorageController from './controllers/StorageController.mjs'
 import { registerEgressRoutes } from './EgressRoutes.mjs'
 import GalleryReadService from './services/GalleryReadService.mjs'
@@ -39,13 +40,39 @@ function adminRateLimit(name, points) {
 
 let adminWriteRateLimit = null
 let adminHeavyRateLimit = null
+let publishRateLimit = null
 
 // The session cookie is a single short string; keep its body small.
 const credentialJsonParser = express.json({ limit: '16kb' })
+// The publish form: title, author, a description of at most 5000 characters
+const publishJsonParser = express.json({ limit: '64kb' })
+
+// Turns on core's "Browse templates" welcome card and shows the New project
+// menu's template categories in the page language.
+export function exposeTemplateLinks(req, res, next) {
+  const exposed = res.locals.ExposedSettings
+  if (exposed) {
+    const translate = req.i18n?.translate
+    res.locals.ExposedSettings = {
+      ...exposed,
+      templatesEnabled: true,
+      // The editor shows "Publish as template" only while the gallery is on
+      templateGalleryEnabled: true,
+      templateLinks: (exposed.templateLinks || []).map(link =>
+        link.nameKey && translate
+          ? { ...link, name: translate(link.nameKey) }
+          : link
+      ),
+    }
+  }
+  next()
+}
 
 export function apply(webRouter) {
+  webRouter.use(exposeTemplateLinks)
   adminWriteRateLimit ??= adminRateLimit('template-gallery-admin-write', 60)
   adminHeavyRateLimit ??= adminRateLimit('template-gallery-admin-heavy', 10)
+  publishRateLimit ??= adminRateLimit('template-gallery-publish', 10)
   const requireLogin = AuthenticationController.requireLogin()
 
   if (
@@ -104,6 +131,29 @@ export function apply(webRouter) {
     )
     webRouter.get(`${base}/${ITEM}`, GalleryController.renderDetail)
   }
+
+  // Publishing a project as a template (owner or site admin; the service
+  // checks the project and the publish mode)
+  const PROJECT_TEMPLATE = '/gallery/api/projects/:projectId([0-9a-f]{24})/template'
+  webRouter.get(
+    PROJECT_TEMPLATE,
+    requireLogin,
+    PublishController.getProjectTemplate
+  )
+  webRouter.post(
+    PROJECT_TEMPLATE,
+    requireLogin,
+    publishJsonParser,
+    publishRateLimit,
+    PublishController.publishProjectTemplate
+  )
+  webRouter.delete(
+    PROJECT_TEMPLATE,
+    requireLogin,
+    publishJsonParser,
+    publishRateLimit,
+    PublishController.withdrawProjectTemplate
+  )
 
   // Links of the previous module version
   webRouter.get('/templates', GalleryController.redirectLegacyGallery)
@@ -251,6 +301,46 @@ export function apply(webRouter) {
     credentialJsonParser,
     adminWriteRateLimit,
     AdminController.saveSyncSettings
+  )
+
+  // Templates published on this instance: review queue and publish settings
+  webRouter.get(
+    '/admin/templates/api/submissions',
+    requireSiteAdminJson,
+    PublishController.listSubmissions
+  )
+  for (const action of ['approve', 'reject', 'unpublish']) {
+    webRouter.post(
+      `/admin/templates/api/submissions/:token/${action}`,
+      requireSiteAdminJson,
+      publishJsonParser,
+      adminWriteRateLimit,
+      PublishController[`${action}Submission`]
+    )
+  }
+  webRouter.delete(
+    '/admin/templates/api/submissions/:token',
+    requireSiteAdminJson,
+    publishJsonParser,
+    adminWriteRateLimit,
+    PublishController.deleteSubmission
+  )
+  webRouter.get(
+    '/admin/templates/api/submissions/:token/files/:version([0-9]+)/:format',
+    requireSiteAdminJson,
+    PublishController.getSubmissionFile
+  )
+  webRouter.get(
+    '/admin/templates/api/publish-settings',
+    requireSiteAdminJson,
+    PublishController.getPublishSettings
+  )
+  webRouter.post(
+    '/admin/templates/api/publish-settings',
+    requireSiteAdminJson,
+    credentialJsonParser,
+    adminWriteRateLimit,
+    PublishController.savePublishSettings
   )
 
   // Overleaf.com session cookie, used by Tier 1 of "Open as template"

@@ -102,6 +102,18 @@ describe('RedisManager', function () {
     tk.reset()
   })
 
+  it('reserves a single document with expiry and releases only its own token', async function () {
+    this.rclient.set = sinon.stub().resolves('OK')
+    this.rclient.eval = sinon.stub().resolves(1)
+    const token = await this.RedisManager.promises.reserveDocDeletion(this.docId)
+    const key = `DocDeletion:{${this.docId}}`
+    this.rclient.set.should.have.been.calledWith(key, token, 'NX', 'EX', 120)
+    this.rclient.set.resolves(null)
+    expect(await this.RedisManager.promises.reserveDocDeletion(this.docId)).to.equal(null)
+    await this.RedisManager.promises.releaseDocDeletion(this.docId, token)
+    this.rclient.eval.should.have.been.calledWith(sinon.match.string, 1, key, token)
+  })
+
   describe('getDoc', function () {
     beforeEach(function () {
       this.lines = ['one', 'two', 'three', 'これは'] // include some utf8
@@ -136,6 +148,14 @@ describe('RedisManager', function () {
       this.rclient.smembers
         .withArgs(`ResolvedCommentIds:${this.docId}`)
         .resolves(this.resolvedCommentIds)
+    })
+
+    it('observes a reservation even when the document is evicted', async function () {
+      this.rclient.mget.resolves([...Array(10).fill(null), 'token'])
+      const doc = await this.RedisManager.promises.getDoc(this.project_id, this.docId)
+      expect(this.rclient.mget.firstCall.args.at(-1)).to.equal(`DocDeletion:{${this.docId}}`)
+      expect(doc.deletionReserved).to.equal(true)
+      expect(doc.lines).to.equal(null)
     })
 
     describe('successfully', function () {

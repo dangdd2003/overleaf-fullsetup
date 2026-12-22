@@ -210,7 +210,7 @@ describe('language suggestions: scheduler', function () {
     expect(calls).to.have.length(2)
   })
 
-  it('does not retry a failure on a timer, only after the next edit', async function () {
+  it('does not retry a failure on a timer, only after the next edit, without exposing upstream errors', async function () {
     const { scheduler, calls, statuses, box } = harness('The results shows a gain.')
     scheduler.schedule(0)
     await clock.tickAsync(0)
@@ -218,7 +218,7 @@ describe('language suggestions: scheduler', function () {
     await clock.tickAsync(0)
     expect(statuses.at(-1)).to.deep.equal({
       kind: 'error',
-      message: 'Upstream down. Checking again after your next edit.',
+      message: 'Couldn’t finish checking. It will try again after your next edit.',
     })
     await clock.tickAsync(60 * 60 * 1000)
     expect(calls).to.have.length(1)
@@ -232,13 +232,16 @@ describe('language suggestions: scheduler', function () {
     expect(calls).to.have.length(2)
   })
 
-  it('stops on a rejected key until the settings change', async function () {
+  it('stops on auth/configuration rejection until settings change, without exposing raw key errors', async function () {
     const { scheduler, calls, statuses } = harness('The results shows a gain.')
     scheduler.schedule(0)
     await clock.tickAsync(0)
     calls[0].reject(new ProviderError('providerAuth', 'Invalid API key.'))
     await clock.tickAsync(0)
-    expect(statuses.at(-1)).to.deep.equal({ kind: 'stopped', message: 'Invalid API key.' })
+    expect(statuses.at(-1)).to.deep.equal({
+      kind: 'stopped',
+      message: 'Language suggestions are currently unavailable.',
+    })
     await clock.tickAsync(600000)
     expect(calls).to.have.length(1)
     scheduler.reset()
@@ -529,6 +532,20 @@ describe('language suggestions: scheduler', function () {
       h.scheduler.schedule(0)
       await clock.tickAsync(0)
       expect(h.lookups).to.have.length(1)
+    })
+
+    it('hides shared edits that would cross formatting in the current LaTeX', async function () {
+      const text = 'The very bad result was recorded.'
+      const h = sharedHarness(String.raw`The \emph{very} bad result was recorded.`, {
+        [keyOf(text)]: {
+          edits: [{ from: 4, to: 13, original: 'very bad ', insert: 'poor ' }],
+          text,
+        },
+      })
+      h.scheduler.schedule(0)
+      await clock.tickAsync(0)
+      expect(h.lookups).to.have.length(1)
+      expect(h.delivered.at(-1)).to.deep.equal([])
     })
 
     it('asks the model when the shared results cannot be reached', async function () {

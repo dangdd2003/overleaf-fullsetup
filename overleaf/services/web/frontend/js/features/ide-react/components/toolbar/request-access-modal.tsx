@@ -25,6 +25,7 @@ import { useUserContext } from '@/shared/context/user-context'
 import { useIdeReactContext } from '@/features/ide-react/context/ide-react-context'
 import useAsync from '@/shared/hooks/use-async'
 import { RequestedPrivilegeLevel } from '@/shared/context/types/project-metadata'
+import { useFeatureFlag } from '@/shared/context/split-test-context'
 
 // `as const` keeps the icon names as literals so they satisfy
 // MaterialIcon's `type` prop when combined with `unfilled` (a widened
@@ -47,6 +48,7 @@ export default function RequestAccessModal({
   onCancel: () => void
 }) {
   const { t } = useTranslation()
+  const themed = useFeatureFlag('themed-modals')
   const { projectId } = useProjectContext()
   const { email } = useUserContext()
   const { permissionsLevel } = useIdeReactContext()
@@ -77,7 +79,7 @@ export default function RequestAccessModal({
   }
 
   return (
-    <OLModal show={show} onHide={onCancel}>
+    <OLModal themed={themed} show={show} onHide={onCancel}>
       <OLModalHeader>
         <OLModalTitle>{t('request_edit_access')}</OLModalTitle>
       </OLModalHeader>

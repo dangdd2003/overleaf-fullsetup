@@ -44,6 +44,52 @@ describe('uploadBatch', function () {
     expect(fetchMock.callHistory.called()).to.be.false
   })
 
+  it('aborts the active request and skips queued uploads', async function () {
+    const controller = new AbortController()
+    fetchMock.post('/project/test-project/upload?folder_id=test-folder', () => {
+      controller.abort()
+      return 200
+    })
+    const error = await uploadBatch(batchUploadItems, {
+      ...batchUploadOptions,
+      concurrency: 1,
+      signal: controller.signal,
+    }).catch(error => error)
+    expect(error.name).to.equal('AbortError')
+    const calls = fetchMock.callHistory.calls()
+    expect(calls).to.have.length(1)
+    expect(calls[0].options.signal?.aborted).to.be.true
+  })
+
+  it('reports each successful upload before the batch finishes', async function () {
+    const saved: string[] = []
+    const url = '/project/test-project/upload?folder_id=test-folder'
+    fetchMock.postOnce(url, 409).postOnce(url, { body: { success: true } })
+    const controller = new AbortController()
+    const error = await uploadBatch(batchUploadItems, {
+      ...batchUploadOptions,
+      concurrency: 1,
+      signal: controller.signal,
+      onUploaded(item) {
+        saved.push(item.name)
+        controller.abort()
+      },
+    }).catch(error => error)
+    expect(error.name).to.equal('AbortError')
+    expect(saved).to.deep.equal(['notes.txt'])
+    expect(fetchMock.callHistory.calls()).to.have.length(2)
+  })
+
+  it('sends the snapshot precondition with a conditional upload', async function () {
+    fetchMock.post('/project/test-project/upload?folder_id=test-folder', 200)
+    await uploadBatch(
+      [{ ...batchUploadItems[0], expectedHash: 'new' }],
+      batchUploadOptions
+    )
+    const body = fetchMock.callHistory.calls()[0].options.body as FormData
+    expect(body.get('expectedHash')).to.equal('new')
+  })
+
   context('when all uploads succeed', function () {
     const expectedUrl = `/project/${batchUploadOptions.projectId}/upload?folder_id=${batchUploadOptions.folderId}`
     let results: Awaited<ReturnType<typeof uploadBatch>>

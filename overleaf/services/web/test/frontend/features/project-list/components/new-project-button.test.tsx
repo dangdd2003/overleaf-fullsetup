@@ -1,9 +1,43 @@
-import { fireEvent, screen } from '@testing-library/react'
+import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { expect } from 'chai'
 import fetchMock from 'fetch-mock'
 import NewProjectButton from '../../../../../frontend/js/features/project-list/components/new-project-button'
 import { renderWithProjectListContext } from '../helpers/render-with-context'
 import getMeta from '@/utils/meta'
+
+describe('Git provider imports from the project list', function () {
+  afterEach(function () {
+    window.metaAttributesCache.delete('ol-gitlabSyncEnabled')
+    window.metaAttributesCache.delete('ol-giteaSyncEnabled')
+    fetchMock.removeRoutes().clearHistory()
+  })
+
+  for (const provider of ['gitlab', 'gitea'] as const) {
+    const label = provider === 'gitlab' ? 'GitLab' : 'Gitea'
+    const flag = provider === 'gitlab' ? 'ol-gitlabSyncEnabled' : 'ol-giteaSyncEnabled'
+
+    it(`opens and closes the ${label} import modal`, async function () {
+      window.metaAttributesCache.set(flag, true)
+      fetchMock.get(`/auth/${provider}/status`, { linked: true })
+      fetchMock.get(`/auth/${provider}/repos?search=&page=1`, { repos: [], hasMore: false })
+      renderWithProjectListContext(<NewProjectButton id="test" />)
+      fireEvent.click(screen.getByRole('button', { name: 'New project' }))
+      const menuItem = await screen.findByText(label)
+      await waitFor(() => expect(menuItem.closest('[aria-disabled="true"]')).to.be.null)
+      fireEvent.click(menuItem)
+      await screen.findByText(`Select a ${label} repository`)
+      fireEvent.click(screen.getByRole('button', { name: 'Close dialog' }))
+      expect(screen.queryByRole('dialog')).to.be.null
+    })
+
+    it(`hides the ${label} import when its flag is off`, function () {
+      window.metaAttributesCache.set(flag, false)
+      renderWithProjectListContext(<NewProjectButton id="test" />)
+      fireEvent.click(screen.getByRole('button', { name: 'New project' }))
+      expect(screen.queryByText(label)).to.be.null
+    })
+  }
+})
 
 describe('<NewProjectButton />', function () {
   beforeEach(function () {

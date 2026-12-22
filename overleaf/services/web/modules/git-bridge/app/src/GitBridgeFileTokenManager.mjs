@@ -112,7 +112,27 @@ function verifyBlobToken(token, projectId, hash) {
   return verifyFileToken(token, projectId, `blob:${hash}`)
 }
 
+// Subject is authenticated by the existing MAC, together with project and resource.
+function createSubjectToken(projectId, resource, userId) {
+  if (!userId) return null
+  const subject = Buffer.from(String(userId)).toString('base64url')
+  const signature = createFileToken(projectId, `${resource}:subject:${subject}`)
+  return signature ? `${subject}.${signature}` : null
+}
+
+function verifySubjectToken(token, projectId, resource) {
+  if (typeof token !== 'string') return null
+  const parts = token.split('.')
+  if (parts.length !== 3 || !/^[A-Za-z0-9_-]+$/.test(parts[0])) return null
+  const [subject, expires, mac] = parts
+  if (!verifyFileToken(`${expires}.${mac}`, projectId, `${resource}:subject:${subject}`)) return null
+  const userId = Buffer.from(subject, 'base64url').toString('utf8')
+  return userId && Buffer.from(userId).toString('base64url') === subject ? userId : null
+}
+
 const GitBridgeFileTokenManager = {
+  createSubjectToken,
+  verifySubjectToken,
   createFileToken,
   verifyFileToken,
   createBlobToken,

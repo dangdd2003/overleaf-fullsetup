@@ -1025,9 +1025,8 @@ async function _userHasUnlimitedAiTier(user) {
  * @param {any} user
  */
 async function _canUseAIAssist(user) {
-  // Check if the assistant has been manually disabled by the user
-  // post https://github.com/overleaf/internal/pull/31273 we can rely on user.aiFeatures being populated
-  if (user.aiFeatures?.enabled === false) {
+  // Missing preferences are not consent to use the assistant.
+  if (user.aiFeatures?.enabled !== true) {
     return false
   }
 

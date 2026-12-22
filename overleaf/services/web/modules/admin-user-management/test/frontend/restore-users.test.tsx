@@ -1,4 +1,5 @@
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -79,6 +80,22 @@ describe('admin account recovery', function () {
     ])
     sinon.assert.calledWith(onSuccess, 2, 5)
     sinon.assert.calledOnce(onHide)
+  })
+
+  it('dismisses a generic restore failure', async function () {
+    fetchMock.post('/admin/users/api/users/account/restore', { status: 500 })
+    render(<RestoreUserModal show user={{ _id: 'account', email: 'user@example.com' }} onHide={() => {}} onSuccess={() => {}} />)
+    const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      fireEvent.click(screen.getByRole('button', { name: 'Restore Account' }))
+      const flush = () => new Promise<void>(resolve => setImmediate(resolve))
+      for (let i = 0; i < 20; i++) await act(flush)
+      expect(screen.getByText('Internal Server Error')).to.exist
+      await act(async () => { clock.tick(6000); await flush() })
+      expect(screen.queryByText('Internal Server Error')).to.equal(null)
+    } finally {
+      clock.restore()
+    }
   })
 
   it('keeps partial single-account recovery visible for retry', async function () {

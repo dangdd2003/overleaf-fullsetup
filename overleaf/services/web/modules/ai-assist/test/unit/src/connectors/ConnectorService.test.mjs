@@ -551,6 +551,10 @@ describe('ConnectorService', function () {
   })
 
   describe('update', function () {
+    beforeEach(function () {
+      vi.spyOn(OAuthStateModel, 'deleteMany').mockReturnValue(query({}))
+    })
+
     function ownedDoc(overrides = {}) {
       return {
         _id: CONNECTOR_ID,
@@ -605,6 +609,9 @@ describe('ConnectorService', function () {
       })
 
       expect(connect.mock.calls).to.have.lengthOf(1)
+      expect(OAuthStateModel.deleteMany.mock.calls).to.deep.equal([
+        [{ connector_id: CONNECTOR_ID }],
+      ])
       expect(doc.url).to.equal('https://mcp2.example.com')
       // Secrets for the old host are not carried over to the new one
       const [, update] = saveCreds.mock.calls[0]
@@ -614,7 +621,7 @@ describe('ConnectorService', function () {
 
     it('returns the reconnect result as next when the URL changes', async function () {
       for (const outcome of ['connected', 'authorize', 'error']) {
-        vi.restoreAllMocks()
+        vi.clearAllMocks()
         const doc = ownedDoc()
         vi.spyOn(ConnectorModel, 'findOne').mockReturnValue(query(doc))
         vi.spyOn(ConnectorCredentialModel, 'findOne').mockReturnValue(query(null))
@@ -712,6 +719,10 @@ describe('ConnectorService', function () {
   })
 
   describe('origin change and sign-in endpoints', function () {
+    beforeEach(function () {
+      vi.spyOn(OAuthStateModel, 'deleteMany').mockReturnValue(query({}))
+    })
+
     it('clears the old server endpoints when the URL moves to another origin', async function () {
       const doc = {
         _id: CONNECTOR_ID,
@@ -820,6 +831,7 @@ describe('ConnectorService', function () {
       })
 
       expect(updateOne.mock.calls).to.have.lengthOf(0)
+      expect(OAuthStateModel.deleteMany.mock.calls).to.have.lengthOf(0)
       expect(doc.oauth.scopes).to.equal('repo admin')
     })
 

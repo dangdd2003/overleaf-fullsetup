@@ -22,7 +22,6 @@ import { editable } from './editable'
 import { autoPair } from './auto-pair'
 import { phrases } from './phrases'
 import { spelling } from './spelling'
-import { symbolPalette } from './symbol-palette'
 import { search } from './search'
 import { filterCharacters } from './filter-characters'
 import { keybindings } from './keybindings'
@@ -153,7 +152,6 @@ export const createExtensions = (options: Record<string, any>): Extension[] => [
   phrases(options.phrases),
   spelling(options.spelling),
   shortcuts,
-  symbolPalette(),
   // NOTE: `emptyLineFiller` needs to be before `trackChanges`,
   // so the decorations are added in the correct order.
   emptyLineFiller(),

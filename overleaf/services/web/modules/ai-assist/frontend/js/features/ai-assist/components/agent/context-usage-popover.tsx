@@ -10,6 +10,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { CaretDown } from "@phosphor-icons/react";
 import OLTooltip from "@/shared/components/ol/ol-tooltip";
+import HoverHint from "@/shared/components/hover-hint";
 import { useFloatingBox } from "../../floating/use-floating-box";
 import type {
   ContextCategory,
@@ -17,7 +18,6 @@ import type {
   ContextUsageSnapshot,
 } from "../../agent/context/context-usage-types";
 import {
-  CONTEXT_CATEGORY_ORDER,
   formatPercent,
   formatTokens,
 } from "../../agent/context/context-usage";
@@ -31,15 +31,15 @@ export type ContextUsagePopoverProps = {
   snapshot: ContextUsageSnapshot;
 };
 
-/**
- * How many of the largest rows get a colour of their own, as Claude Code's
- * panel draws them; every smaller row is grey. Colours are in the stylesheet.
- */
+/** Keep the existing ranked palette. Smaller, grouped rows share the neutral swatch. */
 const RANKED_COLOURS = 4;
+const MAX_BAR_SEGMENTS = 6;
+type BarId = ContextCategoryId | "other";
 
 /** The swatch and bar class of a row: by rank for content, fixed for the rest. */
-function colourClass(id: ContextCategoryId, rank: number): string {
-  if (id === "reserved") return "ai-assist-context-cat-reserved";
+function colourClass(id: BarId, rank: number): string {
+  if (id === "reserved" || id === "compactBuffer") return "ai-assist-context-cat-reserved";
+  if (id === "other") return "ai-assist-context-cat-other";
   if (id === "free") return "ai-assist-context-cat-free";
   return rank < RANKED_COLOURS
     ? `ai-assist-context-cat-rank-${rank + 1}`
@@ -47,7 +47,7 @@ function colourClass(id: ContextCategoryId, rank: number): string {
 }
 
 /** Rows that always show, even at zero. */
-const ALWAYS_SHOWN: ContextCategoryId[] = ["reserved", "free"];
+const ALWAYS_SHOWN: ContextCategoryId[] = ["reserved", "compactBuffer", "free"];
 
 /** Whether the panel was last left open; a per-browser convenience. */
 const OPEN_STORAGE_KEY = "ai-assist:context-panel-open";
@@ -110,7 +110,7 @@ export function ContextUsagePopover({
     [refs]
   );
 
-  const nameOf = (id: ContextCategoryId): string => {
+  const nameOf = (id: BarId): string => {
     switch (id) {
       case "messages":
         return t("ai_assist_context_cat_messages", "Messages");
@@ -120,6 +120,12 @@ export function ContextUsagePopover({
         return t("ai_assist_context_cat_mcp_tools", "MCP tools");
       case "skills":
         return t("ai_assist_context_cat_skills", "Skills");
+      case "customAgents":
+        return t("ai_assist_context_cat_custom_agents", "Custom agents");
+      case "compactBuffer":
+        return t("ai_assist_context_cat_compact_buffer", "Compact buffer");
+      case "other":
+        return t("ai_assist_context_cat_other", "Other");
       case "systemPrompt":
         return t("ai_assist_context_cat_system_prompt", "System prompt");
       case "memoryFiles":
@@ -138,17 +144,9 @@ export function ContextUsagePopover({
     }
   };
 
-  const byId = (id: ContextCategoryId): ContextCategory =>
-    snapshot.categories.find((category) => category.id === id) ?? {
-      id,
-      tokens: 0,
-      percent: 0,
-    };
-
-  // As in Claude Code's panel: content rows largest first, then the reserve and
-  // free space. Zero rows are hidden except the reserve and free space; the
-  // sort is stable, so ties keep the category order.
-  const visible: ContextCategory[] = CONTEXT_CATEGORY_ORDER.map(byId).filter(
+  // Render the supplied categories: exactly one buffer applies to a request.
+  // Never synthesize an autocompact row beside its manual alternative.
+  const visible = snapshot.categories.filter(
     (category) =>
       category.tokens > 0 || ALWAYS_SHOWN.includes(category.id)
   );
@@ -158,12 +156,26 @@ export function ContextUsagePopover({
       .sort((a, b) => b.tokens - a.tokens),
     ...visible.filter((category) => ALWAYS_SHOWN.includes(category.id)),
   ];
-  const classOf = (category: ContextCategory) =>
-    colourClass(category.id, rows.indexOf(category));
-  // The bar draws every row but free space; free is the track showing through.
-  const segments = rows.filter(
-    (category) => category.id !== "free" && category.tokens > 0
-  );
+  // Free space is the track. If the bar is crowded, combine the smallest
+  // used categories in one segment; their individual counts stay in the legend.
+  const active = rows.filter(c => c.id !== "free" && c.tokens > 0);
+  const content = active.filter(c => !ALWAYS_SHOWN.includes(c.id) && c.id !== "sinceLastUpdate");
+  const separate = active.filter(c => c.id === "sinceLastUpdate" || ALWAYS_SHOWN.includes(c.id));
+  const individualCount = MAX_BAR_SEGMENTS - separate.length - 1;
+  const grouped = active.length > MAX_BAR_SEGMENTS ? content.slice(individualCount) : [];
+  const classOf = ({ id }: { id: BarId }) =>
+    colourClass(grouped.some(c => c.id === id) ? "other" : id, rows.findIndex(row => row.id === id));
+  const segments: { id: BarId; tokens: number; percent: number }[] = grouped.length
+    ? [
+        ...content.slice(0, individualCount),
+        {
+          id: "other",
+          tokens: grouped.reduce((n, c) => n + c.tokens, 0),
+          percent: grouped.reduce((n, c) => n + c.percent, 0),
+        },
+        ...separate,
+      ]
+    : active;
 
   const breakdown = snapshot.breakdown;
   // Sent tools first; the sort is stable, so each group keeps its order.
@@ -178,16 +190,18 @@ export function ContextUsagePopover({
   // Claude Code's panel has no threshold line; the auto-compact point and
   // whether the count is exact live in the summary's tooltip instead.
   const summaryHint = [
-    t(
-      "ai_assist_context_auto_compact_at",
-      "Auto-compacts at __tokens__ (__percent__)",
-      {
-        tokens: formatTokens(snapshot.thresholds.autoCompactAt),
-        percent: formatPercent(
-          (snapshot.thresholds.autoCompactAt / snapshot.contextWindow) * 100
+    snapshot.autoCompactEnabled === false
+      ? t("ai_assist_context_compact_buffer_hint", "Automatic compaction is off for this run.")
+      : t(
+          "ai_assist_context_auto_compact_at",
+          "Auto-compacts at __tokens__ (__percent__)",
+          {
+            tokens: formatTokens(snapshot.thresholds.autoCompactAt),
+            percent: formatPercent(
+              (snapshot.thresholds.autoCompactAt / snapshot.contextWindow) * 100
+            ),
+          }
         ),
-      }
-    ),
     snapshot.exact
       ? t(
           "ai_assist_context_exact_hint",
@@ -334,19 +348,18 @@ export function ContextUsagePopover({
 
       {panelOpen && (
         <div className="ai-assist-context-popover-body">
-          <div
-            className="ai-assist-context-popover-summary"
-            title={summaryHint}
-          >
-            <span className="ai-assist-context-popover-used">
-              {t("ai_assist_context_percent_used", "__percent__ used", {
-                percent: percentUsed,
-              })}
-            </span>
-            <span className="ai-assist-context-popover-total">
-              {`${formatTokens(snapshot.usedTokens)} / ${formatTokens(snapshot.contextWindow)}`}
-            </span>
-          </div>
+          <HoverHint description={summaryHint}>
+            <div className="ai-assist-context-popover-summary">
+              <span className="ai-assist-context-popover-used">
+                {t("ai_assist_context_percent_used", "__percent__ used", {
+                  percent: percentUsed,
+                })}
+              </span>
+              <span className="ai-assist-context-popover-total">
+                {`${formatTokens(snapshot.usedTokens)} / ${formatTokens(snapshot.contextWindow)}`}
+              </span>
+            </div>
+          </HoverHint>
 
           <div
             className="ai-assist-context-popover-bar"
@@ -357,36 +370,38 @@ export function ContextUsagePopover({
             )}
           >
             {segments.map((category) => (
-              <span
+              <HoverHint
                 key={category.id}
-                className={classOf(category)}
-                style={{
-                  width: `${category.percent}%`,
-                  minWidth: 2,
-                }}
-              />
+                description={`${nameOf(category.id)}: ${formatTokens(category.tokens)} (${formatPercent(category.percent)})`}
+              >
+                <span
+                  className={classOf(category)}
+                  style={{
+                    width: `${category.percent}%`,
+                    minWidth: 2,
+                  }}
+                />
+              </HoverHint>
             ))}
           </div>
 
           <ul className="ai-assist-context-popover-rows">
             {rows.map((category) => (
-              <li
-                key={category.id}
-                className="ai-assist-context-popover-row"
-                title={hintFor(category.id)}
-              >
-                <span
-                  className={`ai-assist-context-popover-swatch ${classOf(category)}`}
-                  aria-hidden="true"
-                />
-                {renderName(category.id)}
-                <span className="ai-assist-context-popover-tokens">
-                  {formatTokens(category.tokens)}
-                </span>
-                <span className="ai-assist-context-popover-percent">
-                  {formatPercent(category.percent)}
-                </span>
-              </li>
+              <HoverHint key={category.id} description={hintFor(category.id)}>
+                <li className="ai-assist-context-popover-row">
+                  <span
+                    className={`ai-assist-context-popover-swatch ${classOf(category)}`}
+                    aria-hidden="true"
+                  />
+                  {renderName(category.id)}
+                  <span className="ai-assist-context-popover-tokens">
+                    {formatTokens(category.tokens)}
+                  </span>
+                  <span className="ai-assist-context-popover-percent">
+                    {formatPercent(category.percent)}
+                  </span>
+                </li>
+              </HoverHint>
             ))}
           </ul>
 
@@ -399,10 +414,9 @@ export function ContextUsagePopover({
                     aria-hidden="true"
                   />
                   <span className="ai-assist-context-popover-name">
-                    {t(
-                      "ai_assist_context_deferred_mcp_tools",
-                      "MCP tools (deferred)"
-                    )}
+                    {deferred.id === "deferredSystemTools"
+                      ? t("ai_assist_context_deferred_system_tools", "System tools (deferred)")
+                      : t("ai_assist_context_deferred_mcp_tools", "MCP tools (deferred)")}
                   </span>
                   <span className="ai-assist-context-popover-tokens">
                     {formatTokens(deferred.tokens)}
@@ -443,12 +457,11 @@ export function ContextUsagePopover({
                         key={`${row.server}/${row.name}`}
                         className={`ai-assist-context-popover-detail${row.deferred ? " is-deferred" : ""}`}
                       >
-                        <span
-                          className="ai-assist-context-popover-detail-name"
-                          title={label}
-                        >
-                          {label}
-                        </span>
+                        <HoverHint description={label}>
+                          <span className="ai-assist-context-popover-detail-name">
+                            {label}
+                          </span>
+                        </HoverHint>
                         <span className="ai-assist-context-popover-tokens">
                           {formatTokens(row.tokens)}
                         </span>

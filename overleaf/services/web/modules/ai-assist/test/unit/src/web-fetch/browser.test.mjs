@@ -9,7 +9,7 @@ import {
 } from '../../../../app/src/web-fetch/routes/browser.mjs'
 
 const TOKEN = 't'.repeat(32)
-const BASE_URL = 'http://overleaf-browser:3000'
+const BASE_URL = 'http://browser:3000'
 
 /**
  * The calls that read a page. The capacity probe (GET /v1/health) that the
@@ -69,7 +69,7 @@ describe('BrowserRoute (HTTP client)', function () {
 
     expect(pageCalls(fetchFn).length).to.equal(1)
     const [callUrl, callInit] = pageCalls(fetchFn)[0].args
-    expect(callUrl).to.equal('http://overleaf-browser:3000/v1/raw')
+    expect(callUrl).to.equal('http://browser:3000/v1/raw')
     expect(callInit.headers.Authorization).to.equal(`Bearer ${TOKEN}`)
     expect(JSON.parse(callInit.body)).to.deep.equal({
       url: 'https://example.com/src',
@@ -89,7 +89,7 @@ describe('BrowserRoute (HTTP client)', function () {
     )
 
     const [callUrl] = pageCalls(fetchFn)[0].args
-    expect(callUrl).to.equal('http://overleaf-browser:3000/v1/render')
+    expect(callUrl).to.equal('http://browser:3000/v1/render')
   })
 
   it('maps page HTTP status >= 400 to webError with status and http kind', async function () {
@@ -155,14 +155,14 @@ describe('BrowserRoute (HTTP client)', function () {
 
       Settings.aiAssist = {
         ...original,
-        browser: { url: 'http://overleaf-browser:3000', token: null },
+        browser: { url: 'http://browser:3000', token: null },
       }
       expect(sharedBrowserRoute()).to.be.instanceOf(BrowserRoute)
 
       Settings.aiAssist = {
         ...original,
         browser: {
-          url: 'http://overleaf-browser:3000',
+          url: 'http://browser:3000',
           token: TOKEN,
         },
       }
@@ -202,7 +202,7 @@ describe('BrowserRoute (HTTP client)', function () {
     })
     expect(res.body.length).to.equal(10)
     const [callUrl, callInit] = pageCalls(fetchFn)[0].args
-    expect(callUrl).to.equal('http://overleaf-browser:3000/v1/raw')
+    expect(callUrl).to.equal('http://browser:3000/v1/raw')
     // The fragment is dropped and no caller header is forwarded
     expect(JSON.parse(callInit.body)).to.deep.equal({
       url: 'https://example.com/src',

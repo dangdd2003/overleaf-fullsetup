@@ -43,7 +43,7 @@ nav.navbar.navbar-default.navbar-main.navbar-expand-lg(
 				data-bs-target='#navbar-main-collapse'
 				aria-controls='navbar-main-collapse'
 				aria-expanded='false'
-				aria-label='Toggle ' + translate('navigation')
+				aria-label=translate('toggle_navigation')
 			)
 				+material-symbol('menu')
 
@@ -61,25 +61,27 @@ nav.navbar.navbar-default.navbar-main.navbar-expand-lg(
 								event-tracking-trigger='click'
 								event-segmentation={item: 'admin', location: 'top-menu'}
 							)
-								| Admin
+								| #{translate('admin_menu_label')}
 							+dropdown-menu.dropdown-menu-end
 								if canDisplayAdminMenu
-									+dropdown-menu-link-item(href='/admin') Manage Site
+									+dropdown-menu-link-item(href='/admin') #{translate('manage_site')}
 									if hasFeature('template-gallery')
-										+dropdown-menu-link-item(href='/admin/templates') Manage Templates
+										+dropdown-menu-link-item(href='/admin/templates') #{translate('manage_templates')}
 									if hasFeature('admin-user-management')
-										+dropdown-menu-link-item(href='/admin/users') Manage Users
-									+dropdown-menu-link-item(href='/admin/register') Register Users
+										+dropdown-menu-link-item(href='/admin/users') #{translate('manage_users')}
+									if hasFeature('ai-assist')
+										+dropdown-menu-link-item(href='/admin/ai') #{translate('manage_ai')}
+									+dropdown-menu-link-item(href='/admin/register') #{translate('register_users')}
 								if canDisplayProjectUrlLookup
-									+dropdown-menu-link-item(href='/admin/project') Project/Object Lookup
+									+dropdown-menu-link-item(href='/admin/project') #{translate('project_object_lookup')}
 								if canDisplayAdminRedirect
-									+dropdown-menu-link-item(href=settings.adminUrl) Switch to Admin
+									+dropdown-menu-link-item(href=settings.adminUrl) #{translate('switch_to_admin')}
 								if canDisplaySplitTestMenu
-									+dropdown-menu-link-item(href='/admin/split-test') Manage Feature Flags
+									+dropdown-menu-link-item(href='/admin/split-test') #{translate('manage_feature_flags')}
 								if canDisplaySurveyMenu
-									+dropdown-menu-link-item(href='/admin/survey') Manage Surveys
+									+dropdown-menu-link-item(href='/admin/survey') #{translate('manage_surveys')}
 								if canDisplayScriptLogMenu
-									+dropdown-menu-link-item(href='/admin/script-logs') View Script Logs
+									+dropdown-menu-link-item(href='/admin/script-logs') #{translate('view_script_logs')}
 
 					// loop over header_extras
 					each item in nav.header_extras

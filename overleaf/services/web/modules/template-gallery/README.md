@@ -1,10 +1,9 @@
 # Template Gallery Module (`template-gallery`)
 
-A mirror of the overleaf.com template gallery. It fetches the same catalogue,
-detail pages, previews and PDFs as overleaf.com, keeps them in its own Docker
-volume (`template-gallery`, mounted at `/var/lib/template-gallery`), and serves them from there for faster use.
-There are no custom or uploaded templates, no review or publish workflow, and no per-item metadata
-editing.
+The gallery combines a local mirror of overleaf.com with templates published
+from projects on this server. The mirror keeps its files in a separate Docker
+volume (`template-gallery`, mounted at `/var/lib/template-gallery`). Local
+submissions use the main filestore and are never modified by mirror jobs.
 
 ## Upstream CE comparison
 
@@ -19,30 +18,54 @@ The feature gate is off by default.
 
 ```env
 TEMPLATE_GALLERY_ENABLED=true
-# Optional: requests a minute to overleaf.com per outbound route (1-120)
+# Optional: requests a minute to overleaf.com per web process (1-120)
 TEMPLATE_GALLERY_FETCH_RPM=30
 ```
 
-`TEMPLATE_GALLERY_FETCH_RPM` caps how often each outbound route (the direct
-connection and each proxy) starts a request to overleaf.com. The sync fetches in
-parallel, but starts stay at least `60 / rpm` seconds apart, and the budget is
-shared with users opening gallery pages. The default, 30, is half the one
-request a second overleaf.com is seen to accept. On a 403/429 the route slows
-down and backs off on its own. Raise the value only with a proxy pool behind
-you; adding proxies is the better way to sync faster.
+`TEMPLATE_GALLERY_FETCH_RPM` is shared by all routes in one web process. The
+sync leader uses at most three detail workers, independent of proxy count.
+At the default 30 RPM, requests to www.overleaf.com are spaced two seconds
+apart. A 403, 429, 503, browser verification challenge or `Retry-After` pauses
+all Overleaf routes for at least five minutes or the longer specified delay.
+This is not a cluster-wide limit. Algolia and S3 have separate handling.
 
 Everything else is fixed in `app/src/TemplateGalleryDefaults.mjs`. Admins set
 the rest through the admin API under `/admin/templates/api`:
 
 - **Sync settings** (`settings`): `autoSync` (off by default; when on, a sync
   runs every `refetchDays` days) and `refetchDays` (default 7, range 1-365).
-  Nothing is fetched from overleaf.com unless a sync is started or auto sync is on.
+  Manual mode serves public pages, previews and opens from local data only.
+  Admins can start a run or explicitly refetch a single item. Switching back
+  to manual stops automatic runs, not a manually requested run. When enabled,
+  automatic sync waits the configured interval after a run finishes; public
+  requests can also fill missing content on demand.
 - **Egress proxies** (`egress`): optional HTTP, HTTPS, SOCKS5 or SOCKS5H proxies
   for requests to overleaf.com, Algolia and S3. With none configured, requests
   go direct. Only the gallery uses them; the rest of Overleaf is unaffected.
   Proxy logins are sealed with the session key and never returned.
 - **Session cookie** (`credentials/session`): the overleaf.com session cookie,
   which lets "Open as template" fetch complete projects.
+
+## Publishing projects
+
+With the gallery enabled, admins can publish directly from **File → Manage
+Template**. To allow project owners to submit for review, turn on submissions
+in the gallery admin settings. The setting is off by default and other web
+workers may cache it for 30 seconds. Enable `ENABLE_CONVERSIONS=true` for
+PDF thumbnails and previews.
+
+Submitting runs a fresh compile with the project's normal limits. The ZIP is
+built from the documents and file hashes sent to that compile. A failed compile
+or missing source file prevents publication. An update to a public template
+stays in `draft` while the previous version remains visible. Review the PDF
+and ZIP for the same revision before approving. Approving a draft of a hidden
+template lists it again. Rejecting a draft keeps the previous version.
+
+Editor and review writes send `expectedVersion` (the draft version if present,
+otherwise the current version, or `0` for a new submission). A stale write
+returns HTTP 409 `submission_changed`: refresh and review again. File versions
+are reserved atomically and can have gaps after failed uploads. Local media
+URLs include the version and clients must revalidate before reuse.
 
 ## What the mirror does
 
@@ -57,10 +80,12 @@ the rest through the admin API under `/admin/templates/api`:
 
   The run and its phase are stored in Mongo, so a restart or a new leader
   resumes it. A stop request halts work at the next step. Per-host request
-  pacing lives in `transport/HostLimiter.mjs`.
+  pacing lives in `transport/RateGate.mjs`.
 
-- **Open as template:** source acquisition through overleaf.com session replay
-  (tier 1), followed by single-file synthesis from the public main source (tier 3).
+- **Open as template:** locally published projects use filestore. Mirrored
+  templates use cached ZIPs or local synthesis from cached main source. Fetching
+  the full source via the stored session requires auto sync or an explicit admin
+  source refetch. If no local source exists, refetch it before opening.
 - **Garbage collection and integrity:** unreferenced blobs are swept after a
   grace period. Corrupt blobs are dereferenced so they are fetched or acquired again.
 - **Admin templates page:** sync status and settings, sync now or stop, refetch
@@ -106,8 +131,8 @@ flowchart LR
 ```
 
 The **Admin Templates** routes require the existing site-admin role. The
-module adds no user or project role; regular users browse and open mirrored
-templates under normal Overleaf project permissions.
+module adds no user or project role; regular users browse and open published
+templates. Only project owners and site admins can manage submissions.
 
 ### MongoDB collections
 
@@ -119,7 +144,8 @@ templates under normal Overleaf project permissions.
 | `templateGalleryCrawlerState` | Crawl phase and resume cursors.                                                                                                                      |
 | `templateGalleryJobs`         | Sync and per-item job status/results.                                                                                                                |
 | `templateGalleryLocks`        | Cluster coordination and snapshot leases.                                                                                                            |
-| `templateGalleryConfig`       | Admin sync settings, encrypted proxy/session credentials, and usage counters.                                                                        |
+| `templateGalleryConfig`       | Sync settings, `publishSettings`, encrypted credentials, and usage counters.                                                                        |
+| `templateGalleryUploads`      | One local template per project, its draft, moderation state, version counter and file metadata. |
 
 Indexes are created at boot by `persistence/Indexes.mjs`; there are no
 migrations. Metadata and job state live in MongoDB. Blobs and catalogue
@@ -128,10 +154,15 @@ below.
 
 ## Storage, backup and restore
 
-Everything the gallery keeps on disk lives under `storageDir` (default
+Back up MongoDB (including `templateGalleryUploads` and `templateGalleryConfig`)
+**together with** the `template_files` store. This is `/var/lib/overleaf/data/template_files`
+in the main Overleaf volume, or `OVERLEAF_FILESTORE_TEMPLATE_FILES_BUCKET_NAME`
+for S3. The mirror snapshot cannot restore local submissions or their files.
+
+The mirror keeps its files under `storageDir` (default
 `/var/lib/template-gallery`). That path is its own Docker named volume,
 `template-gallery`, not part of the main `/var/lib/overleaf` volume. It is the
-backup unit for the gallery, so back it up separately from `/var/lib/overleaf`.
+backup unit for the mirror, so back it up separately from `/var/lib/overleaf`.
 
 **Migrating from `/var/lib/overleaf/data/template-gallery`.** Earlier versions
 stored the gallery inside the main Overleaf volume. The layout is unchanged.
@@ -169,7 +200,7 @@ The rebuildable collections: `templateGalleryItems`, `templateGalleryTags`,
 `templateGalleryListings`, `templateGalleryCrawlerState`. Each document is one
 canonical EJSON line, gzipped.
 
-Not snapshotted: jobs, locks and `templateGalleryConfig`. The config holds an
+Not snapshotted: jobs, locks, `templateGalleryUploads` and `templateGalleryConfig`. The config holds an
 encrypted cookie bound to `SESSION_SECRET` and usage counters, so it is not portable.
 
 ### When exports happen
@@ -184,7 +215,11 @@ atomically. Only one process per cluster exports at a time (Mongo lease `snapsho
 
 ### Boot restore
 
-On boot, after storage is probed and before indexes are ensured:
+Local publishing initializes its own indexes before mirror recovery. If the
+mirror cannot restore, mirror jobs stay paused, but owners can still submit
+projects as long as the required upload indexes are available.
+
+On boot, after storage is probed and before mirror indexes are ensured:
 
 | Items in Mongo | Snapshot on volume | Action                                                  |
 | -------------- | ------------------ | ------------------------------------------------------- |

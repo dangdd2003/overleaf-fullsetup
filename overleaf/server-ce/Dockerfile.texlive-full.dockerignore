@@ -1,0 +1,6 @@
+# BuildKit uses this instead of a context .dockerignore when building with
+# --file overleaf/server-ce/Dockerfile.texlive-full. Only server-ce/texlive/
+# is copied into the TeX Live images.
+*
+!server-ce/texlive
+!server-ce/texlive/**

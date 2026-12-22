@@ -163,3 +163,48 @@ export interface StatusSummary {
   }
   run: SyncRun | null
 }
+
+// Templates published from projects on this instance (Submissions tab)
+export type SubmissionState = 'pending' | 'published' | 'rejected' | 'unpublished'
+export type SubmissionFilter =
+  | 'review'
+  | 'published'
+  | 'rejected'
+  | 'unpublished'
+  | 'all'
+
+export interface SubmissionContent {
+  version: number
+  title: string
+  author: string
+  description: string
+  license: string
+  category: string
+}
+
+export interface SubmissionRow extends SubmissionContent {
+  id: string
+  token: string
+  state: SubmissionState
+  href: string
+  projectId: string | null
+  owner: { id: string | null; email: string | null; name: string }
+  draft: (SubmissionContent & { submittedAt: string }) | null
+  review: { state: string; reason: string; at: string } | null
+  submittedAt: string | null
+  updatedAt: string | null
+  opens: number
+}
+
+export interface ListSubmissionsResponse {
+  items: SubmissionRow[]
+  total: number
+  page: number
+  totalPages: number
+  filter: SubmissionFilter
+  counts: { review: number; published: number }
+}
+
+export interface PublishSettings {
+  allowUserSubmissions: boolean
+}

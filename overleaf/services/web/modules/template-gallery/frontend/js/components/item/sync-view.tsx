@@ -1,3 +1,5 @@
+import { useId } from 'react'
+import OLTooltip from '@/shared/components/ol/ol-tooltip'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import OLBadge from '@/shared/components/ol/ol-badge'
@@ -39,8 +41,13 @@ export function SourceStatusBadge({ status }: { status: SourceStatus }) {
 }
 
 export function RelativeDate({ value }: { value: string | null }) {
+  const tooltipId = useId()
   if (!value) return MISSING
-  return <span title={formatDate(value)}>{fromNowDate(value)}</span>
+  return (
+    <OLTooltip id={tooltipId} description={formatDate(value)}>
+      <span tabIndex={0}>{fromNowDate(value)}</span>
+    </OLTooltip>
+  )
 }
 
 // One label and value pair inside a `<dl className="row">`

@@ -98,6 +98,12 @@ export const UserSchema = new Schema(
       fontSize: { type: Number, default: '12' },
       autoComplete: { type: Boolean, default: true },
       autoPairDelimiters: { type: Boolean, default: true },
+      symbolPaletteAutoImport: { type: Boolean, default: false },
+      symbolPaletteMathDelimiters: {
+        type: String,
+        enum: ['auto', 'dollar', 'paren', 'none'],
+        default: 'none',
+      },
       spellCheckLanguage: { type: String, default: 'en' },
       pdfViewer: { type: String, default: 'pdfjs' },
       syntaxValidation: { type: Boolean },

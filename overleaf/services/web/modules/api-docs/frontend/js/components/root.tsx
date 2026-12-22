@@ -135,6 +135,7 @@ function useActiveAnchor(ids: string[], scrollRef: RefObject<HTMLElement>) {
 
 /** Floating button that returns the reading area to the top */
 function BackToTop({ scrollRef }: { scrollRef: RefObject<HTMLElement> }) {
+  const { t } = useTranslation()
   const [visible, setVisible] = useState(false)
 
   useEffect(() => {
@@ -152,17 +153,19 @@ function BackToTop({ scrollRef }: { scrollRef: RefObject<HTMLElement> }) {
     return null
   }
 
+  const label = t('api_docs_back_to_top', 'Back to top')
+
   return (
     <OLTooltip
       id="api-docs-back-to-top"
-      description="Back to top"
+      description={label}
       overlayProps={{ placement: 'left' }}
     >
       <OLIconButton
         variant="secondary"
         size="lg"
         icon="arrow_upward"
-        accessibilityLabel="Back to top"
+        accessibilityLabel={label}
         className="api-docs-back-to-top"
         onClick={() => scrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' })}
       />
@@ -251,7 +254,10 @@ function ApiDocsPage() {
       <div className="api-docs-state">
         <Notification
           type="error"
-          content="The API reference could not be loaded. Try reloading the page."
+          content={t(
+            'api_docs_load_failed',
+            'The API reference could not be loaded. Try reloading the page.'
+          )}
         />
       </div>
     )
@@ -272,14 +278,18 @@ function ApiDocsPage() {
           <div className="api-docs-empty">
             <MaterialIcon type="search_off" />
             <p className="api-docs-empty-text">
-              No endpoints match &ldquo;{query.trim()}&rdquo;.
+              {t(
+                'api_docs_no_matching_endpoints',
+                'No endpoints match “__query__”.',
+                { query: query.trim() }
+              )}
             </p>
             <OLButton
               variant="secondary"
               size="sm"
               onClick={() => setQuery('')}
             >
-              Clear filter
+              {t('api_docs_clear_filter', 'Clear filter')}
             </OLButton>
           </div>
         )}
@@ -369,7 +379,7 @@ function ApiDocsPage() {
                 onClick={() => setNavOpen(open => !open)}
               >
                 <MaterialIcon type={navOpen ? 'close' : 'menu'} />
-                Browse endpoints
+                {t('api_docs_browse_endpoints', 'Browse endpoints')}
               </button>
             )}
             <main id="main-content" tabIndex={-1} className="api-docs api-docs-main">

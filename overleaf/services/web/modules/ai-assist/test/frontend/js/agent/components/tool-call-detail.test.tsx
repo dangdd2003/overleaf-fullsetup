@@ -38,6 +38,19 @@ describe('ToolCallDetailView', function () {
     expect(screen.getByText(/applied change to main\.tex/i)).to.exist
   })
 
+  for (const name of ['edit_file', 'create_file', 'configure_editor_settings', 'mcp__docs__search', 'web_fetch']) {
+    it(`shows the user's ${name} feedback without the internal model instruction`, function () {
+      const call = {
+        id: 'revision', name, args: { path: 'main.tex', oldText: 'Hello', newText: 'Hi' },
+        result: { status: 'rejected', revise: true, note: 'another change', message: "The original action was not run. Use the user's note to generate a new proposal for approval." },
+      }
+      const { container } = render(<ToolCallDetailView call={call} />)
+      expect(container.textContent).to.contain('another change')
+      expect(container.textContent).not.to.contain(call.result.message)
+      expect(container.querySelector('.ai-assist-tool-detail-rejection')).to.be.null
+    })
+  }
+
   it('renders cancelled badge when edit_file was stopped', function () {
     const call = {
       id: '2b',

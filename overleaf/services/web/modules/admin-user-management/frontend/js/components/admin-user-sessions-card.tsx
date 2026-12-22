@@ -1,12 +1,16 @@
+import { useTranslation } from 'react-i18next'
 import { useState, useEffect, useCallback, useRef } from 'react'
-import OLCard from '@/shared/components/ol/ol-card'
 import OLButton from '@/shared/components/ol/ol-button'
-import OLBadge from '@/shared/components/ol/ol-badge'
 import OLSpinner from '@/shared/components/ol/ol-spinner'
-import MaterialIcon from '@/shared/components/material-icon'
 import { getJSON } from '@/infrastructure/fetch-json'
-import { fromNowDate } from '@/utils/dates'
 import RevokeSessionsModal from './revoke-sessions-modal'
+import { relativeTime, uiLocale } from '../utils/ui-dates'
+import {
+  AdminBadge,
+  AdminSection,
+  AdminTable,
+  EmptyRow,
+} from '@/shared/components/admin-panel'
 
 export interface SessionInfo {
   ip_address?: string
@@ -28,6 +32,7 @@ export default function AdminUserSessionsCard({
   onError,
   onSuccess,
 }: AdminUserSessionsCardProps) {
+  const { t } = useTranslation()
   const [sessions, setSessions] = useState<SessionInfo[]>([])
   const [count, setCount] = useState(0)
   const [isLoading, setIsLoading] = useState(true)
@@ -45,11 +50,14 @@ export default function AdminUserSessionsCard({
       setSessions(data.sessions || [])
       setCount(data.count ?? (data.sessions ? data.sessions.length : 0))
     } catch (err: any) {
-      onErrorRef.current?.(err?.message || 'Failed to load active sessions')
+      onErrorRef.current?.(
+        err?.message ||
+          t('admin_load_sessions_failed', 'Failed to load active sessions')
+      )
     } finally {
       setIsLoading(false)
     }
-  }, [userId])
+  }, [userId, t])
 
   useEffect(() => {
     fetchSessions()
@@ -58,76 +66,107 @@ export default function AdminUserSessionsCard({
   function handleRevokeSuccess(revokedCount: number) {
     fetchSessions()
     const msg = isSelf
-      ? `Revoked ${revokedCount} session(s). Your current session remains active.`
-      : `Revoked ${revokedCount} session(s) successfully.`
+      ? revokedCount === 1
+        ? t(
+            'admin_revoked_self_sessions_one',
+            'Revoked 1 session. Your current session remains active.'
+          )
+        : t(
+            'admin_revoked_self_sessions_other',
+            'Revoked __count__ sessions. Your current session remains active.',
+            { count: revokedCount }
+          )
+      : revokedCount === 1
+        ? t(
+            'admin_revoked_other_sessions_one',
+            'Revoked 1 session successfully.'
+          )
+        : t(
+            'admin_revoked_other_sessions_other',
+            'Revoked __count__ sessions successfully.',
+            { count: revokedCount }
+          )
     onSuccess(msg)
   }
 
+  const sectionTitle = (
+    <span className="d-inline-flex align-items-center gap-2">
+      {t('admin_active_sessions', 'Active Sessions')}
+      <AdminBadge variant={count > 0 ? 'info' : 'neutral'}>
+        {t('admin_active_sessions_count', '__count__ Active', { count })}
+      </AdminBadge>
+    </span>
+  )
+
   return (
-    <OLCard className="mb-4">
-      <div className="d-flex align-items-center gap-2 mb-3">
-        <h2 className="h4 my-0">Active Sessions</h2>
-        {count > 0 ? (
-          <OLBadge bg="info">{count} Active</OLBadge>
-        ) : (
-          <OLBadge bg="light" text="dark" className="border">
-            0 Active
-          </OLBadge>
-        )}
-      </div>
-      <div>
-        {isLoading && sessions.length === 0 ? (
-          <div className="py-3 text-center">
-            <OLSpinner />
-          </div>
-        ) : (
-          <>
-            {sessions.length === 0 ? (
-              <p className="text-muted small mb-0">
-                No active login sessions found for this user.
-              </p>
-            ) : (
-              <>
-                <p className="text-muted small mb-3">
-                  Active browser sessions currently logged into this account.
-                </p>
-                <ul className="list-group list-group-flush border rounded mb-3">
-                  {sessions.map((session, idx) => (
-                    <li
-                      key={idx}
-                      className="list-group-item d-flex justify-content-between align-items-center flex-wrap gap-2 py-2 px-3"
-                    >
-                      <span className="small d-inline-flex align-items-center">
-                        <MaterialIcon
-                          type="devices"
-                          className="me-2 text-muted"
-                          style={{ fontSize: '16px' }}
-                        />
-                        <span className="fw-semibold font-monospace">
-                          {session.ip_address || 'Unknown IP'}
-                        </span>
-                      </span>
-                      {session.session_created ? (
-                        <span className="small text-muted">
-                          Started {fromNowDate(session.session_created)}
-                        </span>
-                      ) : null}
-                    </li>
-                  ))}
-                </ul>
-                <OLButton
-                  variant="danger"
-                  className="w-100"
-                  onClick={() => setShowRevokeModal(true)}
-                  disabled={isLoading || count === 0}
+    <AdminSection
+      id="admin-user-sessions-title"
+      title={sectionTitle}
+      description={
+        sessions.length > 0
+          ? t(
+              'admin_active_sessions_description',
+              'Active browser sessions currently logged into this account.'
+            )
+          : undefined
+      }
+      actions={
+        sessions.length > 0 ? (
+          <OLButton
+            variant="danger"
+            size="sm"
+            onClick={() => setShowRevokeModal(true)}
+            disabled={isLoading || count === 0}
+          >
+            {t('admin_revoke_all_sessions', 'Revoke All Sessions')}
+          </OLButton>
+        ) : undefined
+      }
+    >
+      <AdminTable loading={isLoading && sessions.length > 0}>
+        <thead>
+          <tr>
+            <th scope="col">{t('ip_address', 'IP Address')}</th>
+            <th scope="col">{t('admin_session_signed_in', 'Signed in')}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {isLoading && sessions.length === 0 ? (
+            <EmptyRow colSpan={2}>
+              <OLSpinner />
+            </EmptyRow>
+          ) : sessions.length === 0 ? (
+            <EmptyRow colSpan={2}>
+              {t(
+                'admin_no_active_sessions',
+                'No active login sessions found for this user.'
+              )}
+            </EmptyRow>
+          ) : (
+            sessions.map((session, idx) => (
+              <tr key={idx}>
+                <td>
+                  <span className="font-monospace admin-panel-cell-break">
+                    {session.ip_address || t('admin_unknown_ip', 'Unknown IP')}
+                  </span>
+                </td>
+                <td
+                  className="admin-panel-cell-nowrap"
+                  title={
+                    session.session_created
+                      ? new Date(session.session_created).toLocaleString(uiLocale())
+                      : undefined
+                  }
                 >
-                  Revoke All Sessions
-                </OLButton>
-              </>
-            )}
-          </>
-        )}
-      </div>
+                  {session.session_created
+                    ? relativeTime(session.session_created)
+                    : '—'}
+                </td>
+              </tr>
+            ))
+          )}
+        </tbody>
+      </AdminTable>
       <RevokeSessionsModal
         show={showRevokeModal}
         userId={userId}
@@ -136,6 +175,6 @@ export default function AdminUserSessionsCard({
         onHide={() => setShowRevokeModal(false)}
         onSuccess={handleRevokeSuccess}
       />
-    </OLCard>
+    </AdminSection>
   )
 }

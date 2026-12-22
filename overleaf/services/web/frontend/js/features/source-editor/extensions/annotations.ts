@@ -37,7 +37,7 @@ type RenderedDiagnostic = Pick<
 
 export type DiagnosticAction = (
   diagnostic: RenderedDiagnostic
-) => HTMLButtonElement | null
+) => HTMLElement | null
 
 const diagnosticActions = importOverleafModules('diagnosticActions') as {
   import: { default: DiagnosticAction }
@@ -251,7 +251,7 @@ export const renderMessage = (diagnostic: RenderedDiagnostic) => {
 
   const activeDiagnosticActions = diagnosticActions
     .map(m => m.import.default(diagnostic))
-    .filter(Boolean) as HTMLButtonElement[]
+    .filter(Boolean) as HTMLElement[]
 
   if (activeDiagnosticActions.length) {
     const actions = document.createElement('div')

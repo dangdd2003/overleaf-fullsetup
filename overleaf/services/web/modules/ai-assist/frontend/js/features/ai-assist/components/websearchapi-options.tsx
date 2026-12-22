@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next'
 import ToggleSetting from '@/features/ide-settings/components/toggle-setting'
 import DropdownSetting from '@/features/ide-settings/components/dropdown-setting'
 import { ApiHeading, SettingsGroup, TextSetting } from './web-search-settings'
@@ -188,6 +189,15 @@ export default function WebsearchapiOptions({
   draft: WebsearchapiDraft
   onChange: (next: WebsearchapiDraft) => void
 }) {
+  const { t } = useTranslation()
+  const lengths: Choice[] = [
+    {
+      value: '',
+      label: t('ai_assist_ws_opt_medium_default', 'Medium (default)'),
+    },
+    { value: 'short', label: t('ai_assist_ws_opt_short', 'Short') },
+    { value: 'long', label: t('ai_assist_ws_opt_long', 'Long') },
+  ]
   const set = <K extends keyof WebsearchapiDraft>(
     key: K,
     value: WebsearchapiDraft[K]
@@ -244,227 +254,367 @@ export default function WebsearchapiOptions({
   return (
     <>
       <ApiHeading
-        title="Search API"
-        description="Used for every web_search. Blank fields use the default each one names, and a filter the assistant sets for one search wins over yours."
+        title={t('ai_assist_ws_api_search', 'Search API')}
+        description={t(
+          'ai_assist_ws_websearchapi_search_api_desc',
+          'Used for every web_search. Blank fields use the default each one names, and a filter the assistant sets for one search wins over yours.'
+        )}
       />
-      <SettingsGroup title="Essentials">
+      <SettingsGroup title={t('ai_assist_ws_group_essentials', 'Essentials')}>
         {text(
           'maxResults',
-          'Max results',
-          'Results per search, from 1 to 20. Default 10.',
+          t('ai_assist_ws_max_results', 'Max results'),
+          t(
+            'ai_assist_ws_websearchapi_max_results_desc',
+            'Results per search, from 1 to 20. Default 10.'
+          ),
           '10',
           { type: 'number', min: 1, max: 20 }
         )}
       </SettingsGroup>
-      <SettingsGroup title="Content">
+      <SettingsGroup title={t('ai_assist_ws_group_content', 'Content')}>
         {toggle(
           'includeContent',
-          'Include page content',
-          "Extract each result's main text and choose snippets from it. 2 credits per search instead of 1."
+          t('ai_assist_ws_include_page_content', 'Include page content'),
+          t(
+            'ai_assist_ws_websearchapi_include_content_desc',
+            "Extract each result's main text and choose snippets from it. 2 provider credits per search instead of 1."
+          )
         )}
         {draft.includeContent &&
           dropdown(
             'contentLength',
-            'Content length',
-            'How much text to extract from each result.',
-            LENGTHS
+            t('ai_assist_ws_websearchapi_content_length', 'Content length'),
+            t(
+              'ai_assist_ws_websearchapi_content_length_desc',
+              'How much text to extract from each result.'
+            ),
+            lengths
           )}
         {toggle(
           'includeAnswer',
-          'Generate an answer',
-          'Add an AI-written answer based on the results. +1 credit per search.'
+          t('ai_assist_ws_generate_answer', 'Generate an answer'),
+          t(
+            'ai_assist_ws_websearchapi_generate_answer_desc',
+            'Add an AI-written answer based on the results. +1 provider credit per search.'
+          )
         )}
         {draft.includeAnswer &&
           dropdown(
             'answerLength',
-            'Answer length',
-            'How long the generated answer is.',
-            LENGTHS
+            t('ai_assist_ws_websearchapi_answer_length', 'Answer length'),
+            t(
+              'ai_assist_ws_websearchapi_answer_length_desc',
+              'How long the generated answer is.'
+            ),
+            lengths
           )}
       </SettingsGroup>
-      <SettingsGroup title="Search">
+      <SettingsGroup title={t('ai_assist_ws_group_search', 'Search')}>
         {text(
           'country',
-          'Country',
-          'Two-letter country code for results, such as us, uk or ca. Default us.',
+          t('ai_assist_ws_country', 'Country'),
+          t(
+            'ai_assist_ws_websearchapi_country_desc',
+            'Two-letter country code for results, such as us, uk or ca. Default us.'
+          ),
           'us'
         )}
         {text(
           'language',
-          'Language',
-          'Two-letter language code for results, such as en, fr or es. Default en.',
+          t('ai_assist_ws_language', 'Language'),
+          t(
+            'ai_assist_ws_websearchapi_language_desc',
+            'Two-letter language code for results, such as en, fr or es. Default en.'
+          ),
           'en'
         )}
         {toggle(
           'safeSearch',
-          'Safe search',
-          'Filter out explicit results. On by default.'
+          t('ai_assist_ws_safe_search', 'Safe search'),
+          t(
+            'ai_assist_ws_safe_search_on_desc',
+            'Filter out explicit results. On by default.'
+          )
         )}
-        {dropdown('timeframe', 'Time range', 'Only results from this window.', [
-          { value: '', label: 'Any time (default)' },
-          { value: 'day', label: 'Past day' },
-          { value: 'week', label: 'Past week' },
-          { value: 'month', label: 'Past month' },
-          { value: 'year', label: 'Past year' },
-        ])}
+        {dropdown(
+          'timeframe',
+          t('ai_assist_ws_time_range', 'Time range'),
+          t('ai_assist_ws_time_range_desc', 'Only results from this window.'),
+          [
+            {
+              value: '',
+              label: t(
+                'ai_assist_ws_opt_any_time_default',
+                'Any time (default)'
+              ),
+            },
+            { value: 'day', label: t('ai_assist_ws_opt_past_day', 'Past day') },
+            {
+              value: 'week',
+              label: t('ai_assist_ws_opt_past_week', 'Past week'),
+            },
+            {
+              value: 'month',
+              label: t('ai_assist_ws_opt_past_month', 'Past month'),
+            },
+            {
+              value: 'year',
+              label: t('ai_assist_ws_opt_past_year', 'Past year'),
+            },
+          ]
+        )}
       </SettingsGroup>
-      <SettingsGroup title="Domains">
+      <SettingsGroup title={t('ai_assist_ws_group_domains', 'Domains')}>
         {text(
           'includeDomains',
-          'Only these domains',
-          'Return results from these domains only, separated by commas.',
+          t('ai_assist_ws_only_these_domains', 'Only these domains'),
+          t(
+            'ai_assist_ws_websearchapi_domains_desc',
+            'Return results from these domains only, separated by commas.'
+          ),
           'arxiv.org, ctan.org',
           { wide: true }
         )}
         {text(
           'excludeDomains',
-          'Never these domains',
-          'Leave out results from these domains, separated by commas.',
+          t('ai_assist_ws_never_these_domains', 'Never these domains'),
+          t(
+            'ai_assist_ws_never_these_domains_desc',
+            'Leave out results from these domains, separated by commas.'
+          ),
           'pinterest.com',
           { wide: true }
         )}
         {text(
           'siteSearch',
-          'Only this site',
-          'Search a single website only.',
+          t('ai_assist_ws_websearchapi_only_this_site', 'Only this site'),
+          t(
+            'ai_assist_ws_websearchapi_only_this_site_desc',
+            'Search a single website only.'
+          ),
           'ctan.org',
           { wide: true }
         )}
       </SettingsGroup>
-      <SettingsGroup title="Advanced">
+      <SettingsGroup title={t('ai_assist_ws_group_advanced', 'Advanced')}>
         {dropdown(
           'sortBy',
-          'Sort results by',
-          'Most relevant first, or newest first.',
+          t('ai_assist_ws_websearchapi_sort_by', 'Sort results by'),
+          t(
+            'ai_assist_ws_websearchapi_sort_by_desc',
+            'Most relevant first, or newest first.'
+          ),
           [
-            { value: '', label: 'Relevance (default)' },
-            { value: 'date', label: 'Date' },
+            {
+              value: '',
+              label: t(
+                'ai_assist_ws_opt_relevance_default',
+                'Relevance (default)'
+              ),
+            },
+            { value: 'date', label: t('ai_assist_ws_opt_date', 'Date') },
           ]
         )}
         {text(
           'exactTerms',
-          'Exact phrase',
-          'Only pages containing this exact word or phrase.',
+          t('ai_assist_ws_websearchapi_exact_phrase', 'Exact phrase'),
+          t(
+            'ai_assist_ws_websearchapi_exact_phrase_desc',
+            'Only pages containing this exact word or phrase.'
+          ),
           'LaTeX',
           { wide: true }
         )}
         {text(
           'excludeTerms',
-          'Without words',
-          'Leave out pages containing these words.',
+          t('ai_assist_ws_websearchapi_without_words', 'Without words'),
+          t(
+            'ai_assist_ws_websearchapi_without_words_desc',
+            'Leave out pages containing these words.'
+          ),
           'forum',
           { wide: true }
         )}
         {text(
           'fileType',
-          'File type',
-          'Only files of this type, such as pdf.',
+          t('ai_assist_ws_websearchapi_file_type', 'File type'),
+          t(
+            'ai_assist_ws_websearchapi_file_type_desc',
+            'Only files of this type, such as pdf.'
+          ),
           'pdf'
         )}
       </SettingsGroup>
 
       <ApiHeading
-        title="Scraper API"
-        description="Used when web_fetch reads a page."
+        title={t('ai_assist_ws_api_scraper', 'Scraper API')}
+        description={t(
+          'ai_assist_ws_api_read_page_desc',
+          'Used when web_fetch reads a page.'
+        )}
       />
-      <SettingsGroup title="Essentials">
+      <SettingsGroup title={t('ai_assist_ws_group_essentials', 'Essentials')}>
         {dropdown(
           'engine',
-          'Engine',
-          "Direct reads the page's HTML (1 credit). Browser runs the page's JavaScript first (2 credits). Cloudflare uses Cloudflare's browser rendering.",
+          t('ai_assist_ws_engine', 'Engine'),
+          t(
+            'ai_assist_ws_websearchapi_engine_desc',
+            "Direct reads the page's HTML (1 provider credit). Browser runs the page's JavaScript first (2 provider credits). Cloudflare uses Cloudflare's browser rendering."
+          ),
           [
-            { value: '', label: 'Direct (default)' },
-            { value: 'browser', label: 'Browser' },
-            { value: 'cf-browser-rendering', label: 'Cloudflare' },
+            {
+              value: '',
+              label: t('ai_assist_ws_opt_direct_default', 'Direct (default)'),
+            },
+            {
+              value: 'browser',
+              label: t('ai_assist_ws_opt_browser', 'Browser'),
+            },
+            {
+              value: 'cf-browser-rendering',
+              label: t('ai_assist_ws_opt_cloudflare', 'Cloudflare'),
+            },
           ]
         )}
       </SettingsGroup>
-      <SettingsGroup title="Timing">
+      <SettingsGroup title={t('ai_assist_ws_group_timing', 'Timing')}>
         {text(
           'timeout',
-          'Timeout',
-          'Seconds to wait for the page to load, from 1 to 120. Default 10.',
+          t('ai_assist_ws_timeout', 'Timeout'),
+          t(
+            'ai_assist_ws_websearchapi_timeout_desc',
+            'Seconds to wait for the page to load, from 1 to 120. Default 10.'
+          ),
           '10',
           { type: 'number', min: 1, max: 120 }
         )}
         {text(
           'tokenBudget',
-          'Token budget',
-          'Most tokens a page may return, from 100 to 1000000.',
-          'None',
+          t('ai_assist_ws_token_budget', 'Token budget'),
+          t(
+            'ai_assist_ws_websearchapi_token_budget_desc',
+            'Most tokens a page may return, from 100 to 1000000.'
+          ),
+          t('ai_assist_ws_none', 'None'),
           { type: 'number', min: 100, max: 1000000 }
         )}
       </SettingsGroup>
-      <SettingsGroup title="Content selection">
+      <SettingsGroup
+        title={t('ai_assist_ws_group_content_selection', 'Content selection')}
+      >
         {text(
           'targetSelector',
-          'Read only',
-          'CSS selectors of the parts to extract, such as main or article.',
+          t('ai_assist_ws_read_only', 'Read only'),
+          t(
+            'ai_assist_ws_read_only_desc',
+            'CSS selectors of the parts to extract, such as main or article.'
+          ),
           'main, article, .content',
           { wide: true }
         )}
         {text(
           'removeSelector',
-          'Remove',
-          'CSS selectors of the parts to strip, such as header, footer or nav.',
+          t('ai_assist_remove', 'Remove'),
+          t(
+            'ai_assist_ws_websearchapi_remove_selector_desc',
+            'CSS selectors of the parts to strip, such as header, footer or nav.'
+          ),
           'header, footer, nav, .ads',
           { wide: true }
         )}
       </SettingsGroup>
-      <SettingsGroup title="Media">
+      <SettingsGroup title={t('ai_assist_ws_group_media', 'Media')}>
         {toggle(
           'withGeneratedAlt',
-          'Generate image descriptions',
-          'Describe images with AI-written alt text. +1 credit per page.'
+          t(
+            'ai_assist_ws_generate_image_descriptions',
+            'Generate image descriptions'
+          ),
+          t(
+            'ai_assist_ws_websearchapi_generated_alt_desc',
+            'Describe images with AI-written alt text. +1 provider credit per page.'
+          )
         )}
         {dropdown(
           'retainImages',
-          'Images',
-          'Keep images in the page text, or remove them all.',
+          t('ai_assist_ws_images', 'Images'),
+          t(
+            'ai_assist_ws_websearchapi_images_desc',
+            'Keep images in the page text, or remove them all.'
+          ),
           [
-            { value: '', label: 'Keep (default)' },
-            { value: 'none', label: 'Remove' },
+            {
+              value: '',
+              label: t('ai_assist_ws_opt_keep_default', 'Keep (default)'),
+            },
+            { value: 'none', label: t('ai_assist_remove', 'Remove') },
           ]
         )}
       </SettingsGroup>
-      <SettingsGroup title="Advanced">
+      <SettingsGroup title={t('ai_assist_ws_group_advanced', 'Advanced')}>
         {toggle(
           'noCache',
-          'Bypass cache',
-          "Always read a fresh copy instead of WebSearchAPI.ai's cached one."
+          t('ai_assist_ws_bypass_cache', 'Bypass cache'),
+          t(
+            'ai_assist_ws_websearchapi_bypass_cache_desc',
+            "Always read a fresh copy instead of WebSearchAPI.ai's cached one."
+          )
         )}
         {toggle(
           'withIframe',
-          'Include iframes',
-          'Also extract content inside iframes.'
+          t('ai_assist_ws_include_iframes', 'Include iframes'),
+          t(
+            'ai_assist_ws_include_iframes_desc',
+            'Also extract content inside iframes.'
+          )
         )}
         {toggle(
           'withShadowDom',
-          'Include Shadow DOM',
-          'Also extract content inside Shadow DOM.'
+          t('ai_assist_ws_include_shadow_dom', 'Include Shadow DOM'),
+          t(
+            'ai_assist_ws_include_shadow_dom_desc',
+            'Also extract content inside Shadow DOM.'
+          )
         )}
         {dropdown(
           'respondWith',
-          'Processing',
-          'ReaderLM-v2 converts pages with an enhanced model.',
+          t('ai_assist_ws_processing', 'Processing'),
+          t(
+            'ai_assist_ws_websearchapi_processing_desc',
+            'ReaderLM-v2 converts pages with an enhanced model.'
+          ),
           [
-            { value: '', label: 'Default' },
+            { value: '', label: t('ai_assist_ws_opt_default', 'Default') },
             { value: 'readerlm-v2', label: 'ReaderLM-v2' },
           ]
         )}
         {text(
           'proxy',
-          'Proxy location',
-          'auto, none, or a two-letter country code such as us.',
+          t('ai_assist_ws_proxy_location', 'Proxy location'),
+          t(
+            'ai_assist_ws_proxy_location_desc',
+            'auto, none, or a two-letter country code such as us.'
+          ),
           'auto'
         )}
         {text(
           'locale',
-          'Browser locale',
-          'The locale the page is read in, such as en-US.',
+          t('ai_assist_ws_browser_locale', 'Browser locale'),
+          t(
+            'ai_assist_ws_browser_locale_desc',
+            'The locale the page is read in, such as en-US.'
+          ),
           'en-US'
         )}
-        {toggle('dnt', 'Do Not Track', 'Send the Do Not Track header.')}
+        {toggle(
+          'dnt',
+          t('ai_assist_ws_do_not_track', 'Do Not Track'),
+          t(
+            'ai_assist_ws_websearchapi_dnt_desc',
+            'Send the Do Not Track header.'
+          )
+        )}
       </SettingsGroup>
     </>
   )

@@ -1,3 +1,4 @@
+import globalProviderStore from './AiAssistGlobalProviderStore.mjs'
 import logger from '@overleaf/logger'
 import crypto from 'node:crypto'
 import Settings from '@overleaf/settings'
@@ -6,14 +7,8 @@ import defaultManager from './AiAssistRunManager.mjs'
 import defaultStore, { TERMINAL_STATUSES } from './AiAssistRunStore.mjs'
 import defaultSubscriber from './AiAssistRunSubscriber.mjs'
 import defaultChatHistoryStore from './AiAssistChatHistoryStore.mjs'
-import defaultUserSettingsStore, {
-  MASKED_SECRET,
-  applyStoredProviderSecret,
-  resolveStoredWebSearchSettings,
-  stripMaskedProviderSecret,
-} from './AiAssistUserSettingsStore.mjs'
 import {
-  bindStoredApiKey,
+  REASONING_EFFORTS,
   normalizeProviderBaseUrl,
   validateSafeProviderBaseUrl,
 } from './AiAssistProviders.mjs'
@@ -23,11 +18,7 @@ import {
   MAX_ACTIVE_RUNS_PER_INSTANCE,
   MAX_CONCURRENT_RUNS_PER_USER,
 } from './AiAssistRunLimits.mjs'
-import {
-  bindStoredWebSearchCredentials,
-  fetchOnlyWebSettings,
-  normalizeWebSearchSettings,
-} from './AiAssistWebTools.mjs'
+import { resolveWebSearchSettings } from './AiAssistWebSettings.mjs'
 import { MODES } from './AiAssistModePolicy.mjs'
 import { messageImagesProblem, suggestCaptureTitle } from './AiAssistImages.mjs'
 import {
@@ -49,41 +40,34 @@ const SUBSCRIBE_TIMEOUT_MS = 10_000
 // Project read access is re-checked on every fourth keepalive tick (~60s)
 const ACCESS_RECHECK_EVERY_TICKS = 4
 
-const MASKED_API_KEY = '••••••••'
-
 /** The largest transcript or message, in bytes, a run accepts. */
 function maxTranscriptBytes() {
   return Settings.aiAssist?.maxTranscriptBytes ?? 32 * 1024 * 1024
 }
 
-/**
- * The web settings a run may use, from what the browser sent. Null when the
- * instance has no web tools or the user disabled web search. A client cannot
- * switch the tools on by sending settings; a run with no search backend
- * still reads pages. Throws on invalid client settings.
- */
-export function resolveWebSearchSettings(clientSettings) {
-  if (!Settings.aiAssist?.webToolsEnabled) return null
-  if (clientSettings?.sourceMode === 'disabled') return null
-  let settings = null
-  if (
-    clientSettings?.sourceMode === 'server' ||
-    (!clientSettings && Settings.aiAssist?.serverWebSearch?.enabled)
-  ) {
-    settings = Settings.aiAssist?.serverWebSearch?.enabled
-      ? Settings.aiAssist.serverWebSearch
-      : null
-  } else if (clientSettings) {
-    // Force server cache configuration regardless of what client sent
-    const { cacheHours, maxCachedSearches, maxCachedPages } = Settings.aiAssist || {}
-    settings = normalizeWebSearchSettings({
-      ...clientSettings,
-      ...(cacheHours !== undefined ? { cacheHours } : {}),
-      ...(maxCachedSearches !== undefined ? { maxCachedSearches } : {}),
-      ...(maxCachedPages !== undefined ? { maxCachedPages } : {}),
-    })
+function applyReasoningPreferences(providerSettings, body) {
+  if (!providerSettings || typeof providerSettings !== 'object') {
+    return providerSettings
   }
-  return settings ?? fetchOnlyWebSettings()
+  const allowed = REASONING_EFFORTS[providerSettings.type]
+  const rawEffort =
+    body?.reasoningEffort ?? body?.providerSettings?.reasoningEffort
+  const rawThinking = body?.thinking ?? body?.providerSettings?.thinking
+  const reasoningEffort =
+    Array.isArray(allowed) &&
+    typeof rawEffort === 'string' &&
+    allowed.includes(rawEffort)
+      ? rawEffort
+      : undefined
+  const thinking = typeof rawThinking === 'boolean' ? rawThinking : undefined
+  if (reasoningEffort === undefined && thinking === undefined) {
+    return providerSettings
+  }
+  return {
+    ...providerSettings,
+    ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+    ...(thinking !== undefined ? { thinking } : {}),
+  }
 }
 
 export class AiAssistRunController {
@@ -93,14 +77,14 @@ export class AiAssistRunController {
     subscriber = defaultSubscriber,
     authorization = AuthorizationManager.promises,
     chatHistoryStore = defaultChatHistoryStore,
-    userSettingsStore = defaultUserSettingsStore,
+    providerStore = globalProviderStore,
   } = {}) {
     this.manager = manager
     this.store = store
     this.subscriber = subscriber
     this.authorization = authorization
     this.chatHistoryStore = chatHistoryStore
-    this.userSettingsStore = userSettingsStore
+    this.providerStore = providerStore
     this._activeStreams = new Set()
     this._pendingRuns = 0
     this._pendingByUser = new Map()
@@ -192,40 +176,39 @@ export class AiAssistRunController {
       return res.status(403).json({ error: 'Run access forbidden' })
     }
     let { transcript } = req.body || {}
-    const { mode, chatId } = req.body || {}
+    const { mode, chatId, source } = req.body || {}
+    if (source !== undefined && source !== 'suggest-fix') {
+      return res.status(400).json({ error: 'Unknown run source' })
+    }
+    if (source === 'suggest-fix' && (chatId || (req.body?.kind && req.body.kind !== 'chat'))) {
+      return res.status(400).json({ error: 'Suggest-fix runs cannot use a chat or compaction' })
+    }
     if (chatId !== undefined && chatId !== null && chatId !== '' && !isValidChatId(chatId)) {
       return res.status(400).json({ error: 'Invalid chat id' })
     }
-    let providerSettings = req.body?.providerSettings
-    const needsStoredProviderKey =
-      !providerSettings ||
-      !providerSettings.type ||
-      !providerSettings.apiKey ||
-      providerSettings.apiKey === MASKED_SECRET
-
-    let internal = null
-    if (needsStoredProviderKey) {
-      try {
-        internal = await this.userSettingsStore.getInternalUserSettings(userId)
-      } catch {}
-      if (internal?.provider?.type && (!providerSettings || !providerSettings.type)) {
-        providerSettings = internal.provider
-      } else if (
-        providerSettings &&
-        typeof providerSettings === 'object' &&
-        providerSettings.type
-      ) {
-        try {
-          providerSettings = bindStoredApiKey(
-            providerSettings,
-            internal?.provider ?? null
-          )
-        } catch (err) {
-          return res.status(400).json({ error: err.message })
-        }
+    const webSearchEnabled = req.body?.webSearchEnabled
+    if (webSearchEnabled !== undefined && typeof webSearchEnabled !== 'boolean') {
+      return res.status(400).json({ error: 'webSearchEnabled must be a boolean' })
+    }
+    const requestedChatModel = req.body?.chatModel
+    if (requestedChatModel !== undefined && requestedChatModel !== 'fast' && requestedChatModel !== 'advanced') {
+      return res.status(400).json({ error: 'Invalid chat model' })
+    }
+    const modelOverride = req.body?.modelOverride
+    if (modelOverride !== undefined && modelOverride !== 'fast' && modelOverride !== 'advanced') {
+      return res.status(400).json({ error: 'Invalid model override' })
+    }
+    const chatModel = modelOverride ?? (source === 'suggest-fix' ? undefined : requestedChatModel)
+    let fast = chatModel === 'fast'
+    let providerSettings = await this.providerStore.getInternal({ fast, strictFast: fast })
+    let fallbackFrom = null
+    if (!fast && !providerSettings) {
+      fast = true
+      providerSettings = await this.providerStore.getInternal({ fast: true, strictFast: true })
+      if (providerSettings) {
+        fallbackFrom = 'advanced'
       }
     }
-    providerSettings = stripMaskedProviderSecret(providerSettings)
 
     if (
       !transcript ||
@@ -261,6 +244,9 @@ export class AiAssistRunController {
     const kind = req.body?.kind ?? 'chat'
     if (kind !== 'chat' && kind !== 'compact') {
       return res.status(400).json({ error: 'Unknown run kind' })
+    }
+    if (kind !== 'compact') {
+      providerSettings = applyReasoningPreferences(providerSettings, req.body)
     }
     let compaction = null
     if (kind === 'compact') {
@@ -302,18 +288,46 @@ export class AiAssistRunController {
       providerSettings = { ...rest, baseUrl }
     }
 
-    const clientWebSearchSettings = await resolveStoredWebSearchSettings(
-      req.body?.webSearchSettings,
-      this.userSettingsStore,
-      userId,
-      internal
-    )
+    let fallbackUpstreamProvider = null
+    if (
+      kind !== 'compact' &&
+      fast &&
+      typeof this.providerStore?.getInternal === 'function'
+    ) {
+      const primary = await this.providerStore.getInternal({ fast: false }).catch(() => null)
+      if (primary && typeof primary === 'object') {
+        const rawPrimaryUrl = primary.baseUrl || primary.baseURL
+        const primaryBaseUrl = rawPrimaryUrl
+          ? normalizeProviderBaseUrl(primary.type, rawPrimaryUrl)
+          : ''
+        if (primaryBaseUrl) {
+          try {
+            validateSafeProviderBaseUrl(primaryBaseUrl)
+            const { baseURL: _omit, ...primaryRest } = primary
+            fallbackUpstreamProvider = { ...primaryRest, baseUrl: primaryBaseUrl }
+          } catch {
+            fallbackUpstreamProvider = null
+          }
+        } else {
+          fallbackUpstreamProvider = primary
+        }
+      }
+    }
+
+    let fastProvider = fast ? providerSettings : null
+    if (!fast && kind !== 'compact' && typeof this.providerStore?.getInternal === 'function') {
+      fastProvider = await this.providerStore.getInternal({ fast: true, strictFast: true }).catch(() => null)
+    }
+    const fastAvailable = Boolean(fastProvider?.model)
+    const fastContextWindow = Number.isSafeInteger(fastProvider?.contextWindow) && fastProvider.contextWindow > 0
+      ? fastProvider.contextWindow
+      : undefined
 
     let webSearchSettings
     try {
-      webSearchSettings = resolveWebSearchSettings(clientWebSearchSettings)
+      webSearchSettings = await resolveWebSearchSettings(req.body?.webSearchSettings, this.providerStore)
     } catch (err) {
-      return res.status(400).json({ error: err.message })
+      return res.status(503).json({ error: 'Web tool configuration is unavailable.' })
     }
 
     let connectorIds = null
@@ -323,14 +337,26 @@ export class AiAssistRunController {
         .slice(0, 50)
     }
 
-    const trusted = await this.#trustedTranscript(
+    let trusted = await this.#trustedTranscript(
       projectId,
       userId,
       chatId,
       transcript
     )
-    if (!trusted) {
+    if (trusted === false) {
+      // The panel's save of the previous reply can still be in flight. Retry
+      // only this read, never run creation or a request to a model provider.
+      await new Promise(resolve => setTimeout(resolve, CHAT_IDLE_POLL_MS))
+      trusted = await this.#trustedTranscript(projectId, userId, chatId, transcript)
+    }
+    if (trusted === null) {
       return res.status(503).json({ error: 'Chat history is unavailable' })
+    }
+    if (trusted === false) {
+      return res.status(409).json({
+        error: 'Chat history is not yet available. Please retry.',
+        code: 'chatHistoryConflict',
+      })
     }
     if (trusted.length === 0) {
       return res
@@ -391,14 +417,23 @@ export class AiAssistRunController {
       // that fails after that is reported on the run's stream, as before.
       try {
         await this.manager.startRun({
+          requestSignal: req.aiRequestSignal,
           runId,
           projectId,
           userId,
           transcript,
           providerSettings,
-          mode,
+          ...(fallbackUpstreamProvider ? { fallbackUpstreamProvider } : {}),
+          modelRole: fast ? 'fast' : 'advanced',
+          ...(fallbackFrom ? { fallbackFrom } : {}),
+          fastAvailable,
+          fastSupportsImages: fastProvider?.supportsImages === true,
+          ...(fastContextWindow !== undefined ? { fastContextWindow } : {}),
+          mode: source === 'suggest-fix' ? 'manual' : mode,
+          source,
           chatId,
           webSearchSettings,
+          webSearchEnabled,
           connectorIds,
           kind,
           compaction,
@@ -442,9 +477,10 @@ export class AiAssistRunController {
   /**
    * The transcript a run sends to the model. The client sends the whole chat,
    * so for everything the model wrote, the stored chat is authoritative: an
-   * assistant turn or compacted summary is replaced by its stored copy, and one
-   * the chat does not store is dropped. The user's messages come as sent. A
-   * chat not stored yet has nothing to check against, so it is taken as sent.
+   * assistant turn or compacted summary is replaced by its stored copy. If a
+   * model entry is missing, reject the request so a delayed save can be retried
+   * without silently losing context. The user's messages come as sent. A new
+   * chat may start with user messages before its first save.
    */
   async #trustedTranscript(projectId, userId, chatId, transcript) {
     if (!chatId) return transcript
@@ -455,10 +491,8 @@ export class AiAssistRunController {
       logger.warn({ err, projectId, chatId }, '[AiAssist] chat not read to verify')
       return null
     }
-    if (!stored) return transcript
-
     const storedById = new Map()
-    for (const entry of stored.transcript || []) {
+    for (const entry of stored?.transcript || []) {
       if (entry?.id && (entry.role === 'assistant' || entry.role === 'compact')) {
         storedById.set(entry.id, entry)
       }
@@ -480,8 +514,9 @@ export class AiAssistRunController {
     if (dropped > 0) {
       logger.warn(
         { projectId, chatId, dropped },
-        '[AiAssist] dropped model entries the stored chat does not have'
+        '[AiAssist] model entries are missing from the stored chat'
       )
+      return false
     }
     return trusted
   }
@@ -819,7 +854,17 @@ export class AiAssistRunController {
     }
 
     const decision = req.body || { accepted: false }
-    await this.manager.approveEdit(runId, decision)
+    if (
+      typeof decision.id !== 'string' || !decision.id ||
+      typeof decision.accepted !== 'boolean' ||
+      (decision.always !== undefined && typeof decision.always !== 'boolean') ||
+      (decision.revise !== undefined && typeof decision.revise !== 'boolean') ||
+      (decision.revise && (decision.accepted || typeof decision.note !== 'string' || !decision.note.trim()))
+    ) {
+      return res.status(409).json({ ok: false, error: 'Approval is no longer pending or its ID does not match.' })
+    }
+    const accepted = await this.manager.approveEdit(runId, decision)
+    if (!accepted) return res.status(409).json({ ok: false, error: 'Approval is no longer pending or its ID does not match.' })
     res.json({ ok: true })
   }
 
@@ -857,8 +902,11 @@ export class AiAssistRunController {
       })
     }
 
-    const { id, text, contextText, commandText, command, images } =
+    const { id, text, contextText, commandText, command, images, webSearchEnabled } =
       req.body || {}
+    if (webSearchEnabled !== undefined && typeof webSearchEnabled !== 'boolean') {
+      return res.status(400).json({ error: 'webSearchEnabled must be a boolean' })
+    }
     // A command is checked and kept only with its harness block: a command
     // turn with no words after the name is valid, so text may then be empty
     const invocation = normalizeCommandInvocation(command)
@@ -890,6 +938,7 @@ export class AiAssistRunController {
     // The run may be past its last look at the queue while its status still
     // says running; it turns the message away rather than leave it unread.
     const queued = { id, text, contextText }
+    if (webSearchEnabled !== undefined) queued.webSearchEnabled = webSearchEnabled
     if (commandBlock) {
       queued.commandText = commandBlock
       queued.command = invocation
@@ -964,6 +1013,9 @@ export class AiAssistRunController {
     const projectId = req.params.Project_id || req.params.project_id
 
     const mode = req.body?.mode
+    if (run.metadata?.source === 'suggest-fix' && mode !== 'manual') {
+      return res.status(400).json({ error: 'Suggest-fix runs require manual mode' })
+    }
     if (!MODES.includes(mode)) {
       return res
         .status(400)

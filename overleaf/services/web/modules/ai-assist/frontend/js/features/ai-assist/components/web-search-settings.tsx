@@ -1,4 +1,6 @@
 import { Fragment, ReactNode, useEffect, useMemo, useState } from "react";
+import { TFunction } from "i18next";
+import { useTranslation } from "react-i18next";
 import classNames from "classnames";
 import OLButton from "@/shared/components/ol/ol-button";
 import OLIconButton from "@/shared/components/ol/ol-icon-button";
@@ -37,21 +39,21 @@ export const WEB_SEARCH_NOTES: Record<WebSearchProviderType, string> = {
   ollama:
     "Ollama's hosted web search. Searches and page reads both go through ollama.com.",
   websearchapi:
-    "Hosted search and page reading through api.websearchapi.ai. Every search and page read uses credits.",
+    "Hosted search and page reading through api.websearchapi.ai. Every search and page read uses provider credits.",
   tavily:
-    "Hosted search and page reading through api.tavily.com. Every search and page read uses credits.",
+    "Hosted search and page reading through api.tavily.com. Every search and page read uses provider credits.",
   firecrawl:
-    "Hosted search and page reading through api.firecrawl.dev. Every search and page read uses credits.",
+    "Hosted search and page reading through api.firecrawl.dev. Every search and page read uses provider credits.",
   firecrawlSelfHosted:
     "Your own Firecrawl instances for search and page reading. Search needs SEARXNG_ENDPOINT set on the instance.",
   jina: "Hosted search and page reading through s.jina.ai and r.jina.ai. Every search and page read uses tokens.",
   langsearch:
-    "Hosted search through api.langsearch.com. Search uses credits; pages are read by this server.",
-  exa: "Hosted neural and keyword search and page reading through api.exa.ai. Every search and page read uses credits.",
+    "Hosted search through api.langsearch.com. Search uses provider credits; pages are read by this server.",
+  exa: "Hosted neural and keyword search and page reading through api.exa.ai. Every search and page read uses provider credits.",
   tinyfish:
     "Hosted search through api.search.tinyfish.ai with X-API-Key. Free up to daily allowance; pages are read by this server.",
   parallel:
-    "Hosted search and page extraction through api.parallel.ai. Every search and page read uses credits.",
+    "Hosted search and page extraction through api.parallel.ai. Every search and page read uses provider credits.",
   mcp: "Your own search endpoints. This server searches through them and reads pages itself.",
 };
 
@@ -191,6 +193,59 @@ export const WEB_SEARCH_LINKS: Record<
   },
 };
 
+const WEB_SEARCH_LABEL_KEYS: Partial<Record<WebSearchProviderType, string>> = {
+  ollama: "ai_assist_web_search_label_ollama",
+  firecrawlSelfHosted: "ai_assist_web_search_label_firecrawl_self_hosted",
+  mcp: "ai_assist_web_search_label_mcp",
+};
+
+export function getWebSearchLabel(
+  t: TFunction,
+  type: WebSearchProviderType,
+): string {
+  const fallback = WEB_SEARCH_LABELS[type];
+  const key = WEB_SEARCH_LABEL_KEYS[type];
+  return key ? t(key, fallback) : fallback;
+}
+
+const WEB_SEARCH_NOTE_KEYS: Record<WebSearchProviderType, string> = {
+  searxng: "ai_assist_web_search_note_searxng",
+  ollama: "ai_assist_web_search_note_ollama",
+  websearchapi: "ai_assist_web_search_note_websearchapi",
+  tavily: "ai_assist_web_search_note_tavily",
+  firecrawl: "ai_assist_web_search_note_firecrawl",
+  firecrawlSelfHosted: "ai_assist_web_search_note_firecrawl_self_hosted",
+  jina: "ai_assist_web_search_note_jina",
+  langsearch: "ai_assist_web_search_note_langsearch",
+  exa: "ai_assist_web_search_note_exa",
+  tinyfish: "ai_assist_web_search_note_tinyfish",
+  parallel: "ai_assist_web_search_note_parallel",
+  mcp: "ai_assist_web_search_note_mcp",
+};
+
+export function getWebSearchNote(
+  t: TFunction,
+  type: WebSearchProviderType,
+): string {
+  return t(WEB_SEARCH_NOTE_KEYS[type], WEB_SEARCH_NOTES[type]);
+}
+
+const WEB_SEARCH_LINK_LABEL_KEYS: Record<string, string> = {
+  Website: "ai_assist_web_search_link_website",
+  "Installation guide": "ai_assist_web_search_link_installation_guide",
+  "Enable JSON output": "ai_assist_web_search_link_enable_json_output",
+  "Web search docs": "ai_assist_web_search_link_web_search_docs",
+  "Get API keys": "ai_assist_web_search_link_get_api_keys",
+  "API docs": "ai_assist_web_search_link_api_docs",
+  "Self-hosting guide": "ai_assist_web_search_link_self_hosting_guide",
+  Documentation: "ai_assist_web_search_link_documentation",
+};
+
+export function getWebSearchLinkLabel(t: TFunction, label: string): string {
+  const key = WEB_SEARCH_LINK_LABEL_KEYS[label];
+  return key ? t(key, label) : label;
+}
+
 /** A provider: its name, what it is, where to set it up, and an on switch. */
 export function ProviderCard({
   type,
@@ -211,7 +266,9 @@ export function ProviderCard({
   onRemove?: () => void;
   children: ReactNode;
 }) {
+  const { t } = useTranslation();
   const id = `ai-web-search-${type}-enabled`;
+  const providerLabel = getWebSearchLabel(t, type);
   return (
     <div
       className={classNames("web-search-provider-card", {
@@ -222,20 +279,22 @@ export function ProviderCard({
       <div className="web-search-provider-header">
         <div className="web-search-provider-title-group">
           <SiteIcon url={WEB_SEARCH_LINKS[type].icon} />
-          <span className="web-search-provider-name">
-            {WEB_SEARCH_LABELS[type]}
-          </span>
+          <span className="web-search-provider-name">{providerLabel}</span>
           {summary && (
             <span className="web-search-provider-summary">
               · {summary}
-              {!enabled ? " (Disabled)" : ""}
+              {!enabled
+                ? t("ai_assist_web_search_disabled_suffix", " (Disabled)")
+                : ""}
             </span>
           )}
         </div>
         <div className="web-search-provider-actions">
           <OLFormSwitch
             id={id}
-            label=""
+            label={t("ai_assist_web_search_enable_provider", "Enable __name__", {
+              name: providerLabel,
+            })}
             checked={enabled}
             onChange={(e) => onToggle(e.target.checked)}
           />
@@ -245,9 +304,24 @@ export function ProviderCard({
               size="sm"
               type="button"
               onClick={onToggleExpand}
-              aria-label={`${isExpanded ? "Done configuring" : "Configure"} ${WEB_SEARCH_LABELS[type]}`}
+              aria-expanded={isExpanded}
+              aria-label={
+                isExpanded
+                  ? t(
+                      "ai_assist_web_search_done_configuring_provider",
+                      "Done configuring __name__",
+                      { name: providerLabel },
+                    )
+                  : t(
+                      "ai_assist_web_search_configure_provider",
+                      "Configure __name__",
+                      { name: providerLabel },
+                    )
+              }
             >
-              {isExpanded ? "Done" : "Edit"}
+              {isExpanded
+                ? t("ai_assist_done", "Done")
+                : t("ai_assist_edit", "Edit")}
             </OLButton>
           )}
           {onRemove && (
@@ -256,22 +330,26 @@ export function ProviderCard({
               size="sm"
               type="button"
               onClick={onRemove}
-              aria-label={`Remove ${WEB_SEARCH_LABELS[type]}`}
+              aria-label={t(
+                "ai_assist_web_search_remove_provider",
+                "Remove __name__",
+                { name: providerLabel },
+              )}
             >
-              Remove
+              {t("ai_assist_remove", "Remove")}
             </OLButton>
           )}
         </div>
       </div>
       {isExpanded ? (
         <div className="web-search-provider-body">
-          <p className="web-search-provider-note">{WEB_SEARCH_NOTES[type]}</p>
+          <p className="web-search-provider-note">{getWebSearchNote(t, type)}</p>
           <p className="web-search-provider-links">
             {WEB_SEARCH_LINKS[type].links.map(({ label, href }, index) => (
               <Fragment key={href}>
                 {index > 0 ? " · " : null}
                 <a href={href} target="_blank" rel="noopener noreferrer">
-                  {label}
+                  {getWebSearchLinkLabel(t, label)}
                 </a>
               </Fragment>
             ))}
@@ -284,8 +362,9 @@ export function ProviderCard({
                 size="sm"
                 type="button"
                 onClick={onToggleExpand}
+                aria-expanded={isExpanded}
               >
-                Done
+                {t("ai_assist_done", "Done")}
               </OLButton>
             </div>
           )}
@@ -423,6 +502,7 @@ export function DateSetting({
   value: string;
   onChange: (value: string) => void;
 }) {
+  const { t } = useTranslation();
   const [parts, setParts] = useState(() => dateParts(value));
 
   // Follow a value set from outside, such as when the form is reset
@@ -472,9 +552,9 @@ export function DateSetting({
     })),
   };
   const names: Record<DatePart, string> = {
-    day: "Day",
-    month: "Month",
-    year: "Year",
+    day: t("ai_assist_date_day", "Day"),
+    month: t("ai_assist_date_month", "Month"),
+    year: t("ai_assist_date_year", "Year"),
   };
 
   return (
@@ -526,6 +606,7 @@ export function ListSetting({
   secret?: boolean;
   onChange: (values: string[]) => void;
 }) {
+  const { t } = useTranslation();
   return (
     <>
       <Setting controlId={`${id}-0`} label={label} description={description}>
@@ -535,7 +616,9 @@ export function ListSetting({
           type="button"
           onClick={() => onChange([...values, ""])}
         >
-          Add {itemLabel}
+          {t("ai_assist_web_search_add_item", "Add __item__", {
+            item: itemLabel,
+          })}
         </OLButton>
       </Setting>
       <div className="web-search-setting-list">
@@ -555,14 +638,21 @@ export function ListSetting({
               }}
             />
             {values.length > 1 && (
-              <OLTooltip id={`${id}-remove-${idx}`} description="Remove">
+              <OLTooltip
+                id={`${id}-remove-${idx}`}
+                description={t("ai_assist_remove", "Remove")}
+              >
                 <span>
                   <OLIconButton
                     variant="danger-ghost"
                     size="sm"
                     type="button"
                     onClick={() => onChange(values.filter((_, i) => i !== idx))}
-                    accessibilityLabel={`Remove ${itemLabel} ${idx + 1}`}
+                    accessibilityLabel={t(
+                      "ai_assist_web_search_remove_item_n",
+                      "Remove __item__ __index__",
+                      { item: itemLabel, index: idx + 1 },
+                    )}
                     icon="delete"
                   />
                 </span>

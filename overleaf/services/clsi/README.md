@@ -16,13 +16,14 @@ The CLSI can be configured through the following environment variables:
 
 - `ALLOWED_COMPILE_GROUPS` - Space separated list of allowed compile groups
 - `ALLOWED_IMAGES` - Space separated list of allowed Docker TeX Live images
+- `APPARMOR_PROFILE` - AppArmor profile for sibling containers, loaded on the Docker host
 - `CATCH_ERRORS` - Set to `true` to log uncaught exceptions
 - `COMPILE_GROUP_DOCKER_CONFIGS` - JSON string of Docker configs for compile groups
 - `SANDBOXED_COMPILES` - Set to true to use sibling containers
 - `SANDBOXED_COMPILES_HOST_DIR_COMPILES` - Working directory for LaTeX compiles
 - `SANDBOXED_COMPILES_HOST_DIR_OUTPUT` - Output directory for LaTeX compiles
 - `COMPILE_SIZE_LIMIT` - Sets the body-parser [limit](https://github.com/expressjs/body-parser#limit)
-- `DOCKER_RUNTIME` -
+- `DOCKER_RUNTIME` - Docker runtime for sibling containers, e.g. `runsc`. Defaults to the daemon's runtime
 - `FILESTORE_DOMAIN_OVERRIDE` - The url for the filestore service e.g.`http://$FILESTORE_HOST:3009`
 - `FILESTORE_PARALLEL_FILE_DOWNLOADS` - Number of parallel file downloads
 - `LISTEN_ADDRESS` - The address for the RESTful service to listen on. Set to `0.0.0.0` to listen on all network interfaces
@@ -58,8 +59,8 @@ Enable the runner and select the default TeX Live image in `variable.env`:
 | :------------------------------------- | :---------------------------------- | :---------------------------------------------------------------------------- |
 | `SANDBOXED_COMPILES`                   | `false`                             | Run compile jobs in sibling containers.                                       |
 | `TEX_LIVE_DOCKER_IMAGE`                | `dangdoan2003/texlive-full:2026`    | Default compile image.                                                        |
-| `ALL_TEX_LIVE_DOCKER_IMAGES`           | 2026, 2025, 2024, 2023, 2022 images | Images users can select.                                                      |
-| `ALL_TEX_LIVE_DOCKER_IMAGE_NAMES`      | `2026 (Latest),2025,2024,2023,2022` | Display names in the same order as the image list.                            |
+| `ALL_TEX_LIVE_DOCKER_IMAGES`           | 2026 to 2019 images                 | Images users can select.                                                      |
+| `ALL_TEX_LIVE_DOCKER_IMAGE_NAMES`      | `2026 (Latest),2025,2024,2023,2022,2021,2020,2019` | Display names in the same order as the image list.                            |
 | `TEX_LIVE_AUTO_PULL_ENABLED`           | `false`                             | Pull configured images automatically when missing.                            |
 | `SANDBOXED_COMPILES_HOST_DIR_COMPILES` | detected                            | Host-visible compile directory; set if automatic volume-path detection fails. |
 | `SANDBOXED_COMPILES_HOST_DIR_OUTPUT`   | detected                            | Host-visible output directory; set if automatic volume-path detection fails.  |
@@ -83,7 +84,10 @@ options, so matching jobs can reuse one safely. Runs sharing a container are
 queued; successful runs prune stopped sibling containers, and an idle monitor
 removes old ones. Read-only jobs such as SyncTeX and word count get a read-only
 bind mount. The sandbox defaults to no network, no Linux capabilities,
-`no-new-privileges`, and the configured seccomp profile. The compile process
+`no-new-privileges`, and the configured seccomp profile. Every run gets a CPU
+time limit just above its timeout. Document conversions are also limited to one
+CPU, 256 processes and 1 GB of memory (half the host's memory if that is less),
+unless `COMPILE_GROUP_DOCKER_CONFIGS` sets other limits. The compile process
 runs as the configured TeX image user (normally `tex`); Overleaf account roles
 are not passed into the container.
 

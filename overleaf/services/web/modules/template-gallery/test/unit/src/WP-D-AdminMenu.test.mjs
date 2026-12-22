@@ -36,7 +36,7 @@ describe('WP-D Admin menu flag and Features integration', () => {
     )
     const content = fs.readFileSync(pugPath, 'utf8')
     expect(content).toMatch(
-      /if hasFeature\('template-gallery'\)[\s\S]*?Manage Templates/
+      /if hasFeature\('template-gallery'\)[\s\S]*?(?:Manage Templates|translate\('manage_templates'\))/
     )
   })
 

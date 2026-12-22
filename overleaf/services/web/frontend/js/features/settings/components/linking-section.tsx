@@ -27,6 +27,9 @@ function LinkingSection() {
   const cannotUseAi = getMeta('ol-cannot-use-ai')
   const projectSyncSuccessMessage = getMeta('ol-projectSyncSuccessMessage')
   const projectSyncErrorMessage = getMeta('ol-projectSyncErrorMessage')
+  const referenceLinkingSuccessMessage = getMeta(
+    'ol-referenceLinkingSuccessMessage'
+  )
   const referenceLinkingErrorMessage = getMeta(
     'ol-referenceLinkingErrorMessage'
   )
@@ -58,6 +61,10 @@ function LinkingSection() {
     gitBridgeEnabled ||
     googleDriveSyncEnabled ||
     mcpEnabled ||
+    getMeta('ol-gitlabSyncEnabled') ||
+    getMeta('ol-giteaSyncEnabled') ||
+    getMeta('ol-dropboxSyncEnabled') ||
+    getMeta('ol-nextcloudSyncEnabled') ||
     githubSyncEnabled
 
   const allIntegrationLinkingWidgets = integrationLinkingWidgets.concat(
@@ -75,7 +82,12 @@ function LinkingSection() {
     (allIntegrationLinkingWidgets.length > 0 ||
       googleDriveSyncEnabled ||
       showGitTokensWidget)
-  const hasReferencesLinkingSection = referenceLinkingWidgets.length
+  const referencesAccess = getMeta('ol-ExposedSettings').references
+  const hasReferencesLinkingSection =
+    referenceLinkingWidgets.length > 0 &&
+    Boolean(
+      referencesAccess?.providers.zotero || referencesAccess?.providers.mendeley
+    )
 
   // Filter out SSO providers that are not allowed to be linked by
   // managed users. Allow unlinking them if they are already linked.
@@ -167,6 +179,14 @@ function LinkingSection() {
       {hasReferencesLinkingSection ? (
         <>
           <h3 id="references">{t('reference_managers')}</h3>
+          {referenceLinkingSuccessMessage ? (
+            <div className="notification-list">
+              <Notification
+                type="success"
+                content={referenceLinkingSuccessMessage}
+              />
+            </div>
+          ) : null}
           {referenceLinkingErrorMessage ? (
             <div className="notification-list">
               <Notification

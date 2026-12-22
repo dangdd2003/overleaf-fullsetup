@@ -471,8 +471,8 @@ describe('applyBudget with tool specs', function () {
 describe('applyBudget with a misconfigured budget', function () {
   it('flags a non-positive budget distinctly instead of blaming the conversation', function () {
     const messages: AgentMessage[] = [{ role: 'user', content: 'hi' }]
-    // maxOutputTokens plus the margin already consume the whole window.
-    const misconfigured = { contextWindow: 2048, maxOutputTokens: 2048 }
+    // There is no usable window even before the output reserve.
+    const misconfigured = { contextWindow: 0, maxOutputTokens: 2048 }
     const result = applyBudget({
       system: 'sys',
       messages,

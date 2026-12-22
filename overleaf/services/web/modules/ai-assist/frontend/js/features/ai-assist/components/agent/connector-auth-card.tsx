@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import OLButton from '@/shared/components/ol/ol-button'
 import OLBadge from '@/shared/components/ol/ol-badge'
@@ -26,16 +26,25 @@ export function ConnectorAuthCard({
   const [notice, setNotice] = useState<string | null>(null)
   const locked = Boolean(decided)
 
+  const attempt = useRef<AbortController | null>(null)
+  useEffect(() => () => attempt.current?.abort(), [])
+
   const handleConnect = async () => {
+    if (attempt.current) return
+    const controller = new AbortController()
+    attempt.current = controller
     setConnecting(true)
     setError(null)
     setNotice(null)
     try {
-      const outcome = await connectWithPopup(connectorId)
+      const outcome = await connectWithPopup(connectorId, { signal: controller.signal })
+      if (controller.signal.aborted) return
       if (outcome.status === 'connected') {
         onDecision({ accepted: true })
       } else if (outcome.status === 'error') {
-        setError(outcome.error || 'Authorization failed')
+        setError(
+          outcome.error || t('ai_assist_auth_failed', 'Authorization failed')
+        )
       } else {
         setNotice(
           t(
@@ -46,9 +55,13 @@ export function ConnectorAuthCard({
       }
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : undefined
-      setError(message || 'Failed to start authorization')
+      setError(
+        message ||
+          t('ai_assist_auth_start_failed', 'Failed to start authorization')
+      )
     } finally {
-      setConnecting(false)
+      attempt.current = null
+      if (!controller.signal.aborted) setConnecting(false)
     }
   }
 
@@ -85,7 +98,9 @@ export function ConnectorAuthCard({
       {toolName ? (
         <div className="ai-assist-settings-list">
           <div className="ai-assist-settings-row">
-            <span className="ai-assist-settings-key">Tool:</span>
+            <span className="ai-assist-settings-key">
+              {t('ai_assist_connector_tool_label', 'Tool:')}
+            </span>
             <span className="ai-assist-settings-value">{toolName}</span>
           </div>
         </div>
@@ -108,13 +123,15 @@ export function ConnectorAuthCard({
           type="button"
           variant="secondary"
           size="sm"
-          disabled={locked || connecting}
-          onClick={() =>
+          disabled={locked}
+          onClick={() => {
+            attempt.current?.abort()
+            setConnecting(false)
             onDecision({
               accepted: false,
               note: 'User cancelled authentication',
             })
-          }
+          }}
         >
           {t('cancel', 'Cancel')}
         </OLButton>
@@ -128,7 +145,9 @@ export function ConnectorAuthCard({
         >
           {connecting
             ? t('connecting', 'Connecting…')
-            : t('connect_to_server', `Connect to ${connectorName}`)}
+            : t('ai_assist_connect_to_connector', 'Connect to __name__', {
+                name: connectorName,
+              })}
         </OLButton>
       </div>
     </div>

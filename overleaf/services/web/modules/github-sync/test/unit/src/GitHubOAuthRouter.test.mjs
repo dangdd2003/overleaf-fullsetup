@@ -8,6 +8,7 @@ const db = {
   unlinkedUsers: [],
   unlinkedProjects: [],
   importedProjects: [],
+  importError: null,
   createdRepos: [],
   markedModified: [],
   removedUsers: [],
@@ -81,6 +82,8 @@ const passportMock = () => ({
 const credsMock = () => ({
   default: {
     promises: {
+      hasAccess: async () => true,
+      requireAccess: async () => {},
       storeCredentials: async (userId, payload) => {
         db.users.set(String(userId), payload)
       },
@@ -101,8 +104,9 @@ const apiMock = () => ({
     promises: {
       getUser: async token => ({ id: 42, login: 'octocat' }),
       getPrimaryEmail: async () => 'octo@example.com',
-      listRepos: async token => [{ id: 1, name: 'repo-1' }],
+      listRepos: async (token, opts) => ({ repos: [{ id: 1, name: 'repo-1' }], hasMore: false, nextPage: null }),
       listOrgs: async token => [{ id: 1, login: 'org-1' }],
+      listBranches: async (token, repo, page) => ({ branches: ['main'], hasMore: false }),
     },
   },
   __esModule: true,
@@ -147,6 +151,8 @@ const authManagerMock = () => ({
   __esModule: true,
 })
 
+const modelsMock = () => ({ GithubSyncProjectStates: {} })
+
 const syncManagerMock = () => ({
   default: {
     promises: {
@@ -172,10 +178,12 @@ const syncManagerMock = () => ({
         db.unlinkedProjects.push(String(projectId))
         db.projectStates.delete(String(projectId))
       },
-      unlinkAllForUser: async userId => {
+      unlinkAccount: async userId => {
         db.unlinkedUsers.push(String(userId))
+        db.removedUsers.push(String(userId))
       },
       importProject: async (userId, opts) => {
+        if (db.importError) throw db.importError
         db.importedProjects.push({ userId, opts })
         return { projectId: 'imported-proj-1' }
       },
@@ -242,6 +250,7 @@ function mockAll(customSettings = settingsMock) {
   vi.doMock('../../../app/src/GitHubCredentialsManager.mjs', credsMock)
   vi.doMock('../../../app/src/GitHubApiManager.mjs', apiMock)
   vi.doMock('../../../app/src/GitHubSyncManager.mjs', syncManagerMock)
+  vi.doMock('../../../app/src/models/GithubSyncModels.mjs', modelsMock)
   vi.doMock('../../../../../app/src/models/User.mjs', userMock)
   vi.doMock('../../../../../app/src/Features/User/UserAuditLogHandler.mjs', auditMock)
   vi.doMock('../../../../../app/src/Features/Authentication/AuthenticationController.mjs', authControllerMock)
@@ -368,6 +377,7 @@ describe('GitHubOAuthRouter routes', function () {
     db.lastUserUpdate = null
     db.unlinkedUsers = []
     db.importedProjects = []
+    db.importError = null
     mockAll()
     const mod = await import('../../../app/src/GitHubOAuthRouter.mjs')
     router = mod.default
@@ -395,39 +405,6 @@ describe('GitHubOAuthRouter routes', function () {
     expect(paths).to.include('GET /user/github/callback')
   })
 
-  it('status returns { linked: false, username: null } when unlinked', async function () {
-    const routes = {}
-    const webRouter = {
-      get: (path, auth, handler) => { routes[path] = handler },
-      post: (path, auth, handler) => { routes[path] = handler },
-    }
-    router.apply(webRouter)
-
-    const req = { user: { _id: 'user-unlinked' } }
-    let jsonResult
-    const res = { json: data => { jsonResult = data } }
-
-    await routes['/auth/github/status'](req, res)
-    expect(jsonResult).to.deep.equal({ linked: false, username: null })
-  })
-
-  it('status returns { linked: true, username } when linked', async function () {
-    db.users.set('user-linked', { githubUsername: 'octocat', accessToken: 'tok' })
-    const routes = {}
-    const webRouter = {
-      get: (path, auth, handler) => { routes[path] = handler },
-      post: (path, auth, handler) => { routes[path] = handler },
-    }
-    router.apply(webRouter)
-
-    const req = { user: { _id: 'user-linked' } }
-    let jsonResult
-    const res = { json: data => { jsonResult = data } }
-
-    await routes['/auth/github/status'](req, res)
-    expect(jsonResult).to.deep.equal({ linked: true, username: 'octocat' })
-  })
-
   it('repos returns repo list', async function () {
     db.users.set('user-1', { accessToken: 'tok' })
     const routes = {}
@@ -442,7 +419,11 @@ describe('GitHubOAuthRouter routes', function () {
     const res = { json: data => { jsonResult = data } }
 
     await routes['/auth/github/repos'](req, res)
-    expect(jsonResult).to.deep.equal({ repos: [{ id: 1, name: 'repo-1' }] })
+    expect(jsonResult).to.deep.equal({
+      repos: [{ id: 1, name: 'repo-1' }],
+      hasMore: false,
+      nextPage: null,
+    })
   })
 
   it('orgs returns org list', async function () {
@@ -459,7 +440,8 @@ describe('GitHubOAuthRouter routes', function () {
     const res = { json: data => { jsonResult = data } }
 
     await routes['/user/github/orgs'](req, res)
-    expect(jsonResult).to.deep.equal({ orgs: [{ id: 1, login: 'org-1' }] })
+    expect(jsonResult.orgs).to.deep.equal([{ id: 1, login: 'org-1' }])
+    expect(jsonResult).to.have.property('username')
   })
 
   it('unlink unlinks all projects, updates user, adds audit entry', async function () {
@@ -507,6 +489,17 @@ describe('GitHubOAuthRouter routes', function () {
       branch: 'main',
       projectName: 'My Proj',
     })
+  })
+
+  it('includes retryAt in import rate limit errors', async function () {
+    const routes = {}
+    router.apply({ get: (path, ...handlers) => { routes[path] = handlers }, post: (path, ...handlers) => { routes[path] = handlers } })
+    db.importError = Object.assign(new Error('try later'), { code: 'rate_limited', status: 429, retryAt: '2026-01-01T00:00:00Z' })
+    let status, body
+    const res = { status: value => { status = value; return res }, json: value => { body = value } }
+    await runChain(routes['/user/github/import'], { user: { _id: 'user-1' }, body: { repoOwner: 'octo', repoName: 'paper' } }, res)
+    expect(status).to.equal(429)
+    expect(body).to.deep.equal({ code: 'rate_limited', message: 'try later', retryAt: db.importError.retryAt })
   })
 
   it('importProject returns 400 when parameters missing', async function () {

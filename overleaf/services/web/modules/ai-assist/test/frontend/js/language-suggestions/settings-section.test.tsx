@@ -1,7 +1,11 @@
 import { expect } from 'chai'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import fetchMock from 'fetch-mock'
 import customLocalStorage from '@/infrastructure/local-storage'
+import {
+  _resetCachedSettings,
+  initServerSettings,
+} from '../../../../frontend/js/features/ai-assist/provider-store'
 import useLanguageSuggestionsSection, {
   NO_PROVIDER_TEXT,
 } from '../../../../frontend/js/features/ai-assist/components/language-suggestions/language-suggestions-section'
@@ -10,27 +14,24 @@ import {
   readLanguageSuggestionsPreferences,
 } from '../../../../frontend/js/features/ai-assist/language-suggestions/preferences'
 
-const MAIN = {
-  type: 'anthropic',
-  baseUrl: 'https://api.anthropic.com',
-  apiKey: 'k',
-  model: 'claude-opus-5-5',
-  modelName: 'Claude Opus 5.5',
-}
-
-const FAST = {
-  type: 'ollama',
-  baseUrl: 'http://ollama:11434/v1',
-  apiKey: '',
-  model: 'qwen3:4b',
-  modelName: 'Qwen3 4B',
-}
-
 function setMeta({ enabled = true } = {}) {
   window.metaAttributesCache?.clear()
   document.head.innerHTML = enabled
-    ? '<meta name="ol-aiAssistEnabled" data-type="boolean" content="">'
+    ? '<meta name="ol-aiAssistEnabled" data-type="boolean" content=""><meta name="ol-showAiFeatures" data-type="boolean" content="">'
     : ''
+}
+
+async function loadSettings({ configured = true, main = false } = {}) {
+  fetchMock.get('/ai-assist/settings', {
+    status: 200,
+    body: {
+      provider: main ? { type: 'anthropic', model: 'claude-opus-5-5' } : null,
+      editorProvider: configured
+        ? { type: 'ollama', model: 'qwen3:4b', slot: 'fast' }
+        : null,
+    },
+  })
+  await initServerSettings()
 }
 
 /** The dropdown's trigger, by the id its row's label points at. */
@@ -55,6 +56,7 @@ describe('language suggestions: settings section', function () {
   beforeEach(function () {
     setMeta()
     customLocalStorage.clear()
+    _resetCachedSettings()
     forgetLanguageSuggestionsPreferences()
     fetchMock.removeRoutes().clearHistory()
     fetchMock.put('/ai-assist/preferences', { preferences: null })
@@ -63,6 +65,7 @@ describe('language suggestions: settings section', function () {
   afterEach(function () {
     fetchMock.removeRoutes().clearHistory()
     customLocalStorage.clear()
+    _resetCachedSettings()
     forgetLanguageSuggestionsPreferences()
   })
 
@@ -72,8 +75,8 @@ describe('language suggestions: settings section', function () {
     expect(container.textContent).to.equal('')
   })
 
-  it('shows only the toggle, with no description, while it is off', function () {
-    customLocalStorage.setItem('ai-assist:provider', MAIN)
+  it('shows only the toggle, with no description, while it is off', async function () {
+    await loadSettings()
     customLocalStorage.setItem('ai-assist:consent', true)
     const { container } = render(<Section />)
     expect(screen.getByRole('heading', { name: 'Language suggestions' })).to.exist
@@ -84,8 +87,8 @@ describe('language suggestions: settings section', function () {
     expect(screen.queryByText('Blocked language suggestions')).to.equal(null)
   })
 
-  it('shows the rows in order once it is turned on', function () {
-    customLocalStorage.setItem('ai-assist:provider', MAIN)
+  it('shows the rows in order once it is turned on', async function () {
+    await loadSettings()
     customLocalStorage.setItem('ai-assist:consent', true)
     const { container } = render(<Section />)
     fireEvent.click(screen.getByLabelText('AI language suggestions'))
@@ -103,69 +106,99 @@ describe('language suggestions: settings section', function () {
     expect(container.querySelector('.ide-setting-description')).to.equal(null)
 
     fireEvent.click(screen.getByLabelText('AI language suggestions'))
-    expect(document.getElementById('aiLanguageSuggestionsModel')).to.equal(null)
+    expect(document.getElementById('aiLanguageSuggestionsTypes')).to.equal(null)
   })
 
-  it('needs a provider before it can be turned on', function () {
+  it('needs a provider before it can be turned on', async function () {
+    await loadSettings({ configured: false })
     render(<Section />)
     expect((screen.getByLabelText('AI language suggestions') as HTMLInputElement).disabled).to.equal(true)
     expect(screen.getByText(NO_PROVIDER_TEXT)).to.exist
   })
 
-  it('asks for AI consent the first time it is turned on', function () {
-    customLocalStorage.setItem('ai-assist:provider', MAIN)
+  it('asks for AI consent the first time it is turned on', async function () {
+    await loadSettings()
     render(<Section />)
     fireEvent.click(screen.getByLabelText('AI language suggestions'))
-    expect(screen.getByText(/send the text of the open file to/)).to.exist
-    expect(screen.getByText('api.anthropic.com')).to.exist
+    expect(screen.getByText('Supporting your writing and protecting your privacy')).to.exist
+    expect(screen.getByText(/third-party AI provider/)).to.exist
     expect(readLanguageSuggestionsPreferences().enabled).to.equal(false)
 
-    fireEvent.click(screen.getByRole('button', { name: 'Allow and continue' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Accept and continue' }))
     expect(customLocalStorage.getItem('ai-assist:consent')).to.equal(true)
     expect(readLanguageSuggestionsPreferences().enabled).to.equal(true)
     expect((screen.getByLabelText('AI language suggestions') as HTMLInputElement).checked).to.equal(true)
   })
 
-  it('turns on at once when consent was already given', function () {
-    customLocalStorage.setItem('ai-assist:provider', MAIN)
+  it('turns on at once when consent was already given', async function () {
+    await loadSettings()
     customLocalStorage.setItem('ai-assist:consent', true)
     render(<Section />)
     fireEvent.click(screen.getByLabelText('AI language suggestions'))
     expect(readLanguageSuggestionsPreferences().enabled).to.equal(true)
   })
 
-  it('offers the two models with a short description, and saves the choice', function () {
-    customLocalStorage.setItem('ai-assist:provider', MAIN)
-    customLocalStorage.setItem('ai-assist:fast-provider', FAST)
+  it('offers Advanced and Fast by capability, defaults to Fast, and saves the choice', async function () {
+    await loadSettings({ main: true })
     customLocalStorage.setItem('ai-assist:language-suggestions', { enabled: true })
     render(<Section />)
     const select = trigger('aiLanguageSuggestionsModel')
-    expect(select.value).to.equal('Fast model')
+    expect(select.value).to.equal('Fast')
     fireEvent.click(select)
-    const options = screen.getAllByRole('option')
-    expect(options.map(option => option.textContent)).to.deep.equal([
-      'Main modelClaude Opus 5.5 (Anthropic). More thorough, but slower and costlier.',
-      'Fast modelQwen3 4B (Ollama). Quick and low-cost.check',
+    expect(screen.getAllByRole('option').map(option => option.textContent)).to.deep.equal([
+      'AdvancedMore thorough checks for complex writing',
+      'FastQuick checks for everyday writingcheck',
     ])
-    fireEvent.click(screen.getByRole('option', { name: /Main model/ }))
+    fireEvent.click(screen.getByRole('option', { name: /Advanced/ }))
     expect(readLanguageSuggestionsPreferences().model).to.equal('main')
-    expect(select.value).to.equal('Main model')
+    expect(select.value).to.equal('Advanced')
   })
 
-  it('cannot choose a model that is not set up', function () {
-    customLocalStorage.setItem('ai-assist:provider', MAIN)
+  it('explains why Advanced is unavailable', async function () {
+    await loadSettings({ main: false })
     customLocalStorage.setItem('ai-assist:language-suggestions', { enabled: true })
     render(<Section />)
-    fireEvent.click(trigger('aiLanguageSuggestionsModel'))
-    const fast = screen.getByRole('option', { name: /Fast model/ })
-    expect(fast.textContent).to.contain('Not set up.')
-    expect(fast.getAttribute('aria-disabled')).to.equal('true')
-    fireEvent.click(fast)
-    expect(readLanguageSuggestionsPreferences().model).to.equal(null)
+    const select = trigger('aiLanguageSuggestionsModel')
+    const reason = 'Advanced model is not available now.'
+    fireEvent.focus(select)
+    await waitFor(() => expect(screen.getByRole('tooltip').textContent).to.equal(reason))
+    fireEvent.click(select)
+    const advanced = screen.getByRole('option', { name: /Advanced/ })
+    expect(advanced.getAttribute('aria-disabled')).to.equal('true')
+    expect(advanced.textContent).to.include(reason)
+    fireEvent.mouseOver(advanced.closest('li')!)
+    await waitFor(() => expect(screen.getAllByRole('tooltip').filter(tooltip => tooltip.textContent === reason)).to.have.length(2))
   })
 
-  it('offers All, Grammar and Style as suggestion options, and saves the choice', function () {
-    customLocalStorage.setItem('ai-assist:provider', MAIN)
+  it('refreshes model availability as server settings arrive and change', async function () {
+    await loadSettings({ configured: false })
+    customLocalStorage.setItem('ai-assist:language-suggestions', { enabled: true, model: 'main' })
+    render(<Section />)
+    expect((screen.getByLabelText('AI language suggestions') as HTMLInputElement).disabled).to.equal(true)
+
+    fetchMock.removeRoutes().get('/ai-assist/settings', {
+      body: {
+        provider: { type: 'anthropic', model: 'advanced' },
+        fastProvider: { type: 'ollama', model: 'fast' },
+      },
+    })
+    await act(async () => { await initServerSettings({ refresh: true }) })
+    const select = trigger('aiLanguageSuggestionsModel')
+    expect(select.value).to.equal('Advanced')
+    fireEvent.click(select)
+    expect(screen.getByRole('option', { name: /Fast/ }).getAttribute('aria-disabled')).to.equal(null)
+    fireEvent.click(select)
+
+    fetchMock.removeRoutes().get('/ai-assist/settings', {
+      body: { provider: { type: 'anthropic', model: 'advanced' }, fastProvider: null },
+    })
+    await act(async () => { await initServerSettings({ refresh: true }) })
+    fireEvent.click(select)
+    expect(screen.getByRole('option', { name: /Fast/ }).getAttribute('aria-disabled')).to.equal('true')
+  })
+
+  it('offers All, Grammar and Style as suggestion options, and saves the choice', async function () {
+    await loadSettings()
     customLocalStorage.setItem('ai-assist:language-suggestions', { enabled: true })
     render(<Section />)
     const select = trigger('aiLanguageSuggestionsTypes')
@@ -181,8 +214,8 @@ describe('language suggestions: settings section', function () {
     expect(select.value).to.equal('Style')
   })
 
-  it('saves the English preference', function () {
-    customLocalStorage.setItem('ai-assist:provider', MAIN)
+  it('saves the English preference', async function () {
+    await loadSettings()
     customLocalStorage.setItem('ai-assist:language-suggestions', { enabled: true })
     render(<Section />)
     const select = trigger('aiLanguageSuggestionsEnglish')
@@ -192,14 +225,14 @@ describe('language suggestions: settings section', function () {
     expect(readLanguageSuggestionsPreferences().englishVariant).to.equal('en-GB')
   })
 
-  it('closes the settings and opens the blocked list from Edit', function () {
+  it('closes the settings and opens the blocked list from Edit', async function () {
+    await loadSettings()
     const events: string[] = []
     const onToggle = (event: Event) =>
       events.push(`toggle-settings:${(event as CustomEvent).detail}`)
     const onOpen = () => events.push('open-blocked')
     window.addEventListener('ui.toggle-settings', onToggle)
     window.addEventListener('ai-assist:open-blocked-suggestions', onOpen)
-    customLocalStorage.setItem('ai-assist:provider', MAIN)
     customLocalStorage.setItem('ai-assist:language-suggestions', { enabled: true })
     try {
       render(<Section />)

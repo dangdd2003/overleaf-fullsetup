@@ -154,7 +154,7 @@ export async function saveCheckpoint(
   const file = fileFor(projectId, userId, chatId, userMessageId)
   let isNew = false
   const checkpoint = await withAiAssistFileLock(file, async () => {
-    const existing = await readCheckpoint(file).catch(() => null)
+    const existing = await readCheckpoint(file)
     isNew = !existing
     const now = Date.now()
     const existingFiles = existing?.files || {}

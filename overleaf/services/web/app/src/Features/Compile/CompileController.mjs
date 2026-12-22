@@ -421,12 +421,37 @@ const _CompileController = {
     const fileLineErrors = !!query.file_line_errors
     const stopOnFirstError = !!body.stopOnFirstError
     const userId = SessionManager.getLoggedInUserId(req.session)
+    let heartbeat
+    const stopHeartbeat = () => clearInterval(heartbeat)
     const options = {
       isAutoCompile,
       fileLineErrors,
       stopOnFirstError,
       editorId: body.editorId,
       rootResourcePath: body.rootResourcePath,
+      onCompileLimits: limits => {
+        if (limits.timeout !== -1) return
+        const connection = new AbortController()
+        options.clientSignal = connection.signal
+        if (res.destroyed) {
+          connection.abort()
+          return
+        }
+        res.setTimeout(0)
+        // Keep idle reverse proxies from closing a long compile. Leading
+        // whitespace is valid JSON, so the editor can read the usual response.
+        heartbeat = setInterval(() => {
+          if (!res.headersSent) {
+            res.setHeader('Content-Type', 'application/json; charset=utf-8')
+            res.setHeader('X-Accel-Buffering', 'no')
+          }
+          res.write('\n')
+        }, 30_000)
+        res.once('close', () => {
+          stopHeartbeat()
+          connection.abort()
+        })
+      },
     }
 
     if (body.rootDoc_id) {
@@ -469,6 +494,20 @@ const _CompileController = {
       options.pdfCachingMinChunkSize = pdfCachingMinChunkSize
     }
 
+    let compileResult
+    try {
+      compileResult = await CompileManager.promises.compile(projectId, userId, options)
+    } catch (error) {
+      Metrics.inc('compile-error')
+      if (!res.headersSent) throw error
+      // The heartbeat already committed the response: finish it with a
+      // terminal JSON error instead of letting Express destroy the socket.
+      logger.warn({ err: error, projectId }, 'compile failed after heartbeat')
+      if (!res.writableEnded) res.end(JSON.stringify({ status: 'error' }))
+      return
+    } finally {
+      stopHeartbeat()
+    }
     const {
       status,
       outputFiles,
@@ -481,12 +520,7 @@ const _CompileController = {
       buildId,
       clsiCacheShard,
       instanceType,
-    } = await CompileManager.promises
-      .compile(projectId, userId, options)
-      .catch(error => {
-        Metrics.inc('compile-error')
-        throw error
-      })
+    } = compileResult
 
     Metrics.inc('compile-status', 1, { status })
     if (pdfDownloadDomain && outputUrlPrefix) {
@@ -574,7 +608,7 @@ const _CompileController = {
       ? getOutputFilesArchiveSpecification(projectId, userId, buildId)
       : null
 
-    res.json({
+    const result = {
       status,
       outputFiles,
       outputFilesArchive,
@@ -587,7 +621,9 @@ const _CompileController = {
       outputUrlPrefix,
       pdfDownloadDomain,
       pdfCachingMinChunkSize,
-    })
+    }
+    if (res.headersSent) res.end(JSON.stringify(result))
+    else res.json(result)
   },
 
   async stopCompile(req, res) {

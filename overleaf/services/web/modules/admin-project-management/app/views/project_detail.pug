@@ -1,59 +1,140 @@
 extends ../../../../app/views/layout-marketing
+include ../../../../app/views/_mixins/bookmarkable_tabset
+
+block entrypointVar
+	- entrypoint = 'pages/marketing/action-notices'
 
 block content
+	- const formatDate = date => date ? moment(date).utc().format('Do MMM YYYY, h:mm a') + ' UTC' : ''
+	//- Shown in the page language and the browser's time zone once the page loads
+	mixin localDate(date)
+		if date
+			time(datetime=new Date(date).toISOString() data-ol-local-date)= formatDate(date)
+	- const roleLabels = { owner: 'owner', readAndWrite: 'editor', review: 'reviewer', readOnly: 'viewer' }
 	#main-content.content.content-alt
 		.container
 			.row
-				.col-sm-12.col-md-8.col-md-offset-2
+				.col-sm-12
 					.card
 						.card-body
 							.page-header
-								h1 Project Info
-								p.small.text-muted: a(href='/admin/project') Look up a different project
+								h1= translate('admin_project_info')
+								p.small.text-muted: a(href='/admin/project') #{translate('admin_lookup_different_project')}
 
 							if success === 'transferred'
-								.alert.alert-success(role='alert') Ownership transferred successfully.
+								.alert.alert-success(role='alert' data-ol-action-notice) #{translate('admin_project_ownership_transferred')}
+							if success === 'tex_live'
+								.alert.alert-success(role='alert' data-ol-action-notice) #{translate('admin_tex_live_version_updated')}
 
 							if error === 'missing_email'
-								.alert.alert-danger(role='alert') Please enter the new owner's email address.
+								.alert.alert-danger(role='alert' data-ol-action-notice) #{translate('admin_project_missing_email')}
 							if error === 'user_not_found'
-								.alert.alert-danger(role='alert') No user was found with that email address.
+								.alert.alert-danger(role='alert' data-ol-action-notice) #{translate('admin_project_user_not_found')}
 							if error === 'invalid_target_user'
-								.alert.alert-danger(role='alert') Cannot transfer ownership to a suspended or holding account.
+								.alert.alert-danger(role='alert' data-ol-action-notice) #{translate('admin_project_invalid_target_user')}
 							if error === 'transfer_failed'
-								.alert.alert-danger(role='alert') Ownership transfer failed. See the server logs for details.
+								.alert.alert-danger(role='alert' data-ol-action-notice) #{translate('admin_project_transfer_failed')}
+							if error === 'tex_live_failed'
+								.alert.alert-danger(role='alert' data-ol-action-notice) #{translate('admin_tex_live_version_failed')}
 
-							dl.dl-horizontal
-								dt Project name
-								dd= project.name
-								dt Project ID
-								dd
-									code= project.id
-								dt Owner
-								dd= ownerEmail
-								dt Collaborators
-								dd= collaboratorCount
-								dt Last updated
-								dd= project.lastUpdated
+							.ol-tabs(data-ol-bookmarkable-tabset)
+								.nav-tabs-container
+									ul.nav.nav-tabs.align-left(role='tablist')
+										+bookmarkable-tabset-header('info', translate('info'), true)
+										+bookmarkable-tabset-header('members', translate('collaborators'))
+										+bookmarkable-tabset-header('deleted-docs', translate('admin_project_tab_deleted_docs'))
+										+bookmarkable-tabset-header('audit-log', translate('admin_user_tab_audit_log'))
 
-							p
-								a.btn.btn-default(href=`/project/${project.id}` target='_blank' rel='noopener noreferrer') Open project
+								.tab-content
+									.tab-pane.active(role='tabpanel' id='info')
+										dl.dl-horizontal
+											dt= translate('project_name')
+											dd= project.name
+											dt= translate('admin_project_id')
+											dd
+												code= project.id
+											dt= translate('owner')
+											dd= ownerEmail
+											dt= translate('collaborators')
+											dd= collaboratorCount
+											dt= translate('last_updated')
+											dd
+												+localDate(project.lastUpdated)
 
-							hr
+										p
+											a.btn.btn-default(href=`/project/${project.id}` target='_blank' rel='noopener noreferrer') #{translate('admin_open_project')}
 
-							h3 Transfer Ownership
-							p.small.text-muted.
-								The current owner will be kept on as a collaborator with
-								read-and-write access after the transfer.
+										if imageNames.length > 0
+											hr
 
-							form(method='POST' action=`/admin/project/${project.id}/transfer`)
-								input(type='hidden' name='_csrf' value=csrfToken)
-								.form-group
-									label(for='admin-project-new-owner-email') New owner's email
-									input#admin-project-new-owner-email.form-control(
-										type='email'
-										name='newOwnerEmail'
-										placeholder='new-owner@example.com'
-										required
-									)
-								button.btn.btn-warning(type='submit') Transfer ownership
+											h3= translate('admin_change_tex_live_version')
+
+											form(method='POST' action=`/admin/project/${project.id}/tex-live`)
+												input(type='hidden' name='_csrf' value=csrfToken)
+												.form-group
+													label(for='admin-project-tex-live-version')= translate('tex_live_version')
+													select#admin-project-tex-live-version.form-control(name='imageName' required)
+														if !imageNames.some(image => image.imageName === project.imageName)
+															option(value='' selected)= project.imageName || ''
+														each image in imageNames
+															option(value=image.imageName selected=image.imageName === project.imageName)= image.imageDesc
+												button.btn.btn-primary(type='submit')= translate('save')
+
+										hr
+
+										h3= translate('admin_transfer_ownership')
+										p.small.text-muted #{translate('admin_transfer_ownership_help')}
+
+										form(method='POST' action=`/admin/project/${project.id}/transfer`)
+											input(type='hidden' name='_csrf' value=csrfToken)
+											.form-group
+												label(for='admin-project-new-owner-email')= translate('admin_new_owners_email')
+												input#admin-project-new-owner-email.form-control(
+													type='email'
+													name='newOwnerEmail'
+													placeholder='new-owner@example.com'
+													required
+												)
+											button.btn.btn-warning(type='submit')= translate('admin_transfer_ownership_action')
+
+									.tab-pane(role='tabpanel' id='members')
+										table.table.table-striped
+											thead
+												tr
+													th= translate('email')
+													th= translate('role')
+											tbody
+												each member in members
+													tr
+														td= member.email || member.id
+														td
+															= translate(roleLabels[member.privilegeLevel] || member.privilegeLevel)
+															if member.source === 'token'
+																|  (#{translate('link_sharing')})
+															if member.pending
+																span.badge.bg-secondary.ms-1= translate('pending')
+
+									.tab-pane(role='tabpanel' id='deleted-docs')
+										if deletedDocs === null
+											.alert.alert-danger(role='alert')= translate('generic_something_went_wrong')
+										else if deletedDocs.length
+											table.table.table-striped
+												thead
+													tr
+														th= translate('file_name')
+														th= translate('deleted_at')
+												tbody
+													each doc in deletedDocs
+														tr
+															td= doc.name
+															td
+																+localDate(doc.deletedAt)
+										else
+											p.text-muted= translate('admin_project_no_deleted_docs')
+
+									.tab-pane(role='tabpanel' id='audit-log')
+										#admin-project-audit-log(
+											data-project-id=project.id
+											data-title=translate('audit_logs')
+											data-empty-text=translate('no_audit_logs_found')
+										)

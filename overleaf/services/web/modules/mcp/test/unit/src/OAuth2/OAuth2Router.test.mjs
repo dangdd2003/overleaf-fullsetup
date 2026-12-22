@@ -1,4 +1,4 @@
-import { describe, it, vi, beforeEach } from 'vitest'
+import { describe, it, vi, beforeEach, afterEach } from 'vitest'
 import { expect } from 'chai'
 import OAuth2Router from '../../../../app/src/OAuth2/OAuth2Router.mjs'
 import OAuth2MetadataController from '../../../../app/src/OAuth2/OAuth2MetadataController.mjs'
@@ -8,6 +8,11 @@ import OAuth2TokenController from '../../../../app/src/OAuth2/OAuth2TokenControl
 import OAuth2RevocationController from '../../../../app/src/OAuth2/OAuth2RevocationController.mjs'
 import Settings from '@overleaf/settings'
 import { RateLimiter } from '../../../../../../app/src/infrastructure/RateLimiter.mjs'
+
+const originalEnableMcp = Settings.enableMcp
+afterEach(() => {
+  Settings.enableMcp = originalEnableMcp
+})
 
 function createMockRouter() {
   const routes = {

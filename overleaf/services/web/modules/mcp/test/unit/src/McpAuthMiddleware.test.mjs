@@ -27,6 +27,12 @@ afterAll(() => {
   fs.rmSync(keyDir, { recursive: true, force: true })
 })
 
+const getAdminFeatureOverride = vi.fn()
+vi.mock(
+  '../../../../../app/src/Features/Subscription/AdminFeatureOverride.mjs',
+  () => ({ getAdminFeatureOverride })
+)
+
 const validateToken = vi.fn()
 vi.mock(
   '../../../../../app/src/Features/PersonalAccessToken/PersonalAccessTokenManager.mjs',
@@ -69,6 +75,8 @@ function ctx(headers = {}) {
 }
 
 beforeEach(() => {
+  getAdminFeatureOverride.mockReset()
+  getAdminFeatureOverride.mockResolvedValue(undefined)
   validateToken.mockReset()
   getUser.mockReset()
   getUser.mockResolvedValue({ _id: 'user_jwt_123', suspended: false })
@@ -82,6 +90,17 @@ describe('requireMcpAuth', () => {
     expect(validateToken).not.toHaveBeenCalled()
     expect(next).toHaveBeenCalledWith()
     expect(req.mcpUserId).toBe('u1')
+  })
+
+  it('rejects a valid token when an admin turned the MCP server off for the owner', async () => {
+    validateToken.mockResolvedValue({ userId: 'u1', scopes: ['mcp'] })
+    getAdminFeatureOverride.mockResolvedValue(false)
+    const { req, res, next } = ctx({ authorization: 'Bearer olp_good' })
+    await requireMcpAuth(req, res, next)
+    expect(getAdminFeatureOverride).toHaveBeenCalledWith('u1', 'mcp')
+    expect(res.statusCode).toBe(403)
+    expect(res.body.code).toBe('forbidden')
+    expect(next).not.toHaveBeenCalled()
   })
 
   describe('PAT authentication (olp_...) backward-compatibility', () => {

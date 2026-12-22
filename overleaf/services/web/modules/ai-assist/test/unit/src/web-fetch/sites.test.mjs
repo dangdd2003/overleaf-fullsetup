@@ -39,8 +39,9 @@ function routes(map) {
 const ctxFor = fetchPage => adapterContext({ fetchPage, ladder: sinon.stub() })
 
 describe('site adapters', function () {
-  it('are all registered, arXiv and DOI first', function () {
+  it('matches specific paper readers before the general DOI reader', function () {
     expect(ADAPTERS.map(a => a.name)).to.deep.equal([
+      'biomedical',
       'arxiv',
       'doi',
       'github',
@@ -52,6 +53,7 @@ describe('site adapters', function () {
     expect(
       matchAdapter('https://tex.stackexchange.com/questions/13048/x').name
     ).to.equal('stackexchange')
+    expect(matchAdapter('https://www.biorxiv.org/content/10.1101/2020.03.13.990226v1').name).to.equal('biomedical')
     expect(matchAdapter('https://example.com/')).to.equal(null)
   })
 

@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next'
 import ToggleSetting from '@/features/ide-settings/components/toggle-setting'
 import DropdownSetting from '@/features/ide-settings/components/dropdown-setting'
 import {
@@ -352,6 +353,11 @@ export default function TavilyOptions({
   draft: TavilyDraft
   onChange: (next: TavilyDraft) => void
 }) {
+  const { t } = useTranslation()
+  const countryChoices: Choice[] = [
+    { value: '', label: t('ai_assist_ws_opt_none_default', 'None (default)') },
+    ...COUNTRY_CHOICES.slice(1),
+  ]
   const set = <K extends keyof TavilyDraft>(key: K, value: TavilyDraft[K]) =>
     onChange({ ...draft, [key]: value })
 
@@ -427,197 +433,346 @@ export default function TavilyOptions({
   return (
     <>
       <ApiHeading
-        title="Search API"
-        description="Used for every web_search. Blank fields use the default each one names, and a time filter the assistant sets for one search wins over yours."
+        title={t('ai_assist_ws_api_search', 'Search API')}
+        description={t(
+          'ai_assist_ws_tavily_search_api_desc',
+          'Used for every web_search. Blank fields use the default each one names, and a time filter the assistant sets for one search wins over yours.'
+        )}
       />
-      <SettingsGroup title="Essentials">
+      <SettingsGroup title={t('ai_assist_ws_group_essentials', 'Essentials')}>
         {text(
           'maxResults',
-          'Max results',
-          'Results per search, from 1 to 20. Default 10.',
+          t('ai_assist_ws_max_results', 'Max results'),
+          t(
+            'ai_assist_ws_tavily_max_results_desc',
+            'Results per search, from 1 to 20. Default 10.'
+          ),
           '10',
           { type: 'number', min: 1, max: 20 }
         )}
         {dropdown(
           'searchDepth',
-          'Search depth',
-          'Advanced is the most relevant and costs 2 credits; the others cost 1.',
+          t('ai_assist_ws_tavily_search_depth', 'Search depth'),
+          t(
+            'ai_assist_ws_tavily_search_depth_desc',
+            'Advanced is the most relevant and costs 2 provider credits; the others cost 1.'
+          ),
           [
-            { value: '', label: 'Basic (default)' },
-            { value: 'advanced', label: 'Advanced' },
-            { value: 'fast', label: 'Fast' },
-            { value: 'ultra-fast', label: 'Ultra-fast' },
+            {
+              value: '',
+              label: t('ai_assist_ws_opt_basic_default', 'Basic (default)'),
+            },
+            {
+              value: 'advanced',
+              label: t('ai_assist_ws_opt_advanced', 'Advanced'),
+            },
+            { value: 'fast', label: t('ai_assist_ws_opt_fast', 'Fast') },
+            {
+              value: 'ultra-fast',
+              label: t('ai_assist_ws_opt_ultra_fast', 'Ultra-fast'),
+            },
           ]
         )}
         {draft.searchDepth !== 'ultra-fast' &&
           dropdown(
             'chunksPerSource',
-            'Snippets per result',
-            'How many short passages each result brings back.',
+            t('ai_assist_ws_tavily_snippets_per_result', 'Snippets per result'),
+            t(
+              'ai_assist_ws_tavily_snippets_per_result_desc',
+              'How many short passages each result brings back.'
+            ),
             [
-              { value: '', label: '3 (default)' },
+              {
+                value: '',
+                label: t('ai_assist_ws_opt_3_default', '3 (default)'),
+              },
               { value: '2', label: '2' },
               { value: '1', label: '1' },
             ]
           )}
         {dropdown(
           'topic',
-          'Topic',
-          'News and finance search mainstream news and financial sources.',
+          t('ai_assist_ws_tavily_topic', 'Topic'),
+          t(
+            'ai_assist_ws_tavily_topic_desc',
+            'News and finance search mainstream news and financial sources.'
+          ),
           [
-            { value: '', label: 'General (default)' },
-            { value: 'news', label: 'News' },
-            { value: 'finance', label: 'Finance' },
+            {
+              value: '',
+              label: t('ai_assist_ws_opt_general_default', 'General (default)'),
+            },
+            { value: 'news', label: t('ai_assist_ws_opt_news', 'News') },
+            {
+              value: 'finance',
+              label: t('ai_assist_ws_opt_finance', 'Finance'),
+            },
           ]
         )}
       </SettingsGroup>
-      <SettingsGroup title="Content">
+      <SettingsGroup title={t('ai_assist_ws_group_content', 'Content')}>
         {dropdown(
           'includeAnswer',
-          'Generate an answer',
-          'Add an AI-written answer based on the results.',
+          t('ai_assist_ws_generate_answer', 'Generate an answer'),
+          t(
+            'ai_assist_ws_tavily_generate_answer_desc',
+            'Add an AI-written answer based on the results.'
+          ),
           [
-            { value: '', label: 'Off (default)' },
-            { value: 'basic', label: 'Basic' },
-            { value: 'advanced', label: 'Advanced' },
+            {
+              value: '',
+              label: t('ai_assist_ws_opt_off_default', 'Off (default)'),
+            },
+            { value: 'basic', label: t('ai_assist_ws_opt_basic', 'Basic') },
+            {
+              value: 'advanced',
+              label: t('ai_assist_ws_opt_advanced', 'Advanced'),
+            },
           ]
         )}
         {dropdown(
           'includeRawContent',
-          'Include page content',
-          "Get each result's full page text and choose snippets from it.",
+          t('ai_assist_ws_include_page_content', 'Include page content'),
+          t(
+            'ai_assist_ws_tavily_include_content_desc',
+            "Get each result's full page text and choose snippets from it."
+          ),
           [
-            { value: '', label: 'Off (default)' },
-            { value: 'markdown', label: 'Markdown' },
-            { value: 'text', label: 'Plain text' },
+            {
+              value: '',
+              label: t('ai_assist_ws_opt_off_default', 'Off (default)'),
+            },
+            {
+              value: 'markdown',
+              label: t('ai_assist_ws_opt_markdown', 'Markdown'),
+            },
+            {
+              value: 'text',
+              label: t('ai_assist_ws_opt_plain_text', 'Plain text'),
+            },
           ]
         )}
         {toggle(
           'autoParameters',
-          'Auto parameters',
-          'Let Tavily tune the search to each query, which can cost 2 credits.'
+          t('ai_assist_ws_tavily_auto_parameters', 'Auto parameters'),
+          t(
+            'ai_assist_ws_tavily_auto_parameters_desc',
+            'Let Tavily tune the search to each query, which can cost 2 provider credits.'
+          )
         )}
         {toggle(
           'exactMatch',
-          'Exact match',
-          'Only return results containing the quoted phrases of a query.'
+          t('ai_assist_ws_tavily_exact_match', 'Exact match'),
+          t(
+            'ai_assist_ws_tavily_exact_match_desc',
+            'Only return results containing the quoted phrases of a query.'
+          )
         )}
       </SettingsGroup>
-      <SettingsGroup title="Dates">
+      <SettingsGroup title={t('ai_assist_ws_group_dates', 'Dates')}>
         {dropdown(
           'timeRange',
-          'Time range',
-          'Only results published or updated in this window.',
+          t('ai_assist_ws_time_range', 'Time range'),
+          t(
+            'ai_assist_ws_tavily_time_range_desc',
+            'Only results published or updated in this window.'
+          ),
           [
-            { value: '', label: 'Any time (default)' },
-            { value: 'day', label: 'Past day' },
-            { value: 'week', label: 'Past week' },
-            { value: 'month', label: 'Past month' },
-            { value: 'year', label: 'Past year' },
+            {
+              value: '',
+              label: t(
+                'ai_assist_ws_opt_any_time_default',
+                'Any time (default)'
+              ),
+            },
+            { value: 'day', label: t('ai_assist_ws_opt_past_day', 'Past day') },
+            {
+              value: 'week',
+              label: t('ai_assist_ws_opt_past_week', 'Past week'),
+            },
+            {
+              value: 'month',
+              label: t('ai_assist_ws_opt_past_month', 'Past month'),
+            },
+            {
+              value: 'year',
+              label: t('ai_assist_ws_opt_past_year', 'Past year'),
+            },
           ]
         )}
         {date(
           'startDate',
-          'Start date',
-          'Only results published or updated after this date.'
+          t('ai_assist_ws_tavily_start_date', 'Start date'),
+          t(
+            'ai_assist_ws_tavily_start_date_desc',
+            'Only results published or updated after this date.'
+          )
         )}
         {date(
           'endDate',
-          'End date',
-          'Only results published or updated before this date.'
+          t('ai_assist_ws_tavily_end_date', 'End date'),
+          t(
+            'ai_assist_ws_tavily_end_date_desc',
+            'Only results published or updated before this date.'
+          )
         )}
         {toggle(
           'includePublishedDate',
-          'Include published dates',
-          'Show when each result was published or last updated.'
+          t(
+            'ai_assist_ws_tavily_include_published_dates',
+            'Include published dates'
+          ),
+          t(
+            'ai_assist_ws_tavily_include_published_dates_desc',
+            'Show when each result was published or last updated.'
+          )
         )}
         {toggle(
           'filterByPublishedDate',
-          'Drop undated results',
-          'Remove results outside the date window, including ones with no date.'
+          t('ai_assist_ws_tavily_drop_undated', 'Drop undated results'),
+          t(
+            'ai_assist_ws_tavily_drop_undated_desc',
+            'Remove results outside the date window, including ones with no date.'
+          )
         )}
       </SettingsGroup>
-      <SettingsGroup title="Region and language">
+      <SettingsGroup
+        title={t('ai_assist_ws_group_region_language', 'Region and language')}
+      >
         {!draft.topic &&
           dropdown(
             'country',
-            'Country',
-            'Boost results from this country.',
-            COUNTRY_CHOICES
+            t('ai_assist_ws_country', 'Country'),
+            t(
+              'ai_assist_ws_tavily_country_desc',
+              'Boost results from this country.'
+            ),
+            countryChoices
           )}
         {text(
           'language',
-          'Language',
-          'Boost results in this language, such as en, fr or zh-cn.',
+          t('ai_assist_ws_language', 'Language'),
+          t(
+            'ai_assist_ws_tavily_language_desc',
+            'Boost results in this language, such as en, fr or zh-cn.'
+          ),
           'en'
         )}
         {draft.language.trim() &&
           toggle(
             'filterByLanguage',
-            'Only this language',
-            'Remove results in other languages instead of ranking them lower.'
+            t('ai_assist_ws_tavily_only_this_language', 'Only this language'),
+            t(
+              'ai_assist_ws_tavily_only_this_language_desc',
+              'Remove results in other languages instead of ranking them lower.'
+            )
           )}
         {!quick &&
           toggle(
             'safeSearch',
-            'Safe search',
-            'Filter out adult or unsafe results. Off by default.'
+            t('ai_assist_ws_safe_search', 'Safe search'),
+            t(
+              'ai_assist_ws_tavily_safe_search_desc',
+              'Filter out adult or unsafe results. Off by default.'
+            )
           )}
       </SettingsGroup>
-      <SettingsGroup title="Domains">
+      <SettingsGroup title={t('ai_assist_ws_group_domains', 'Domains')}>
         {text(
           'includeDomains',
-          'Only these domains',
-          'Return results from these domains, separated by commas.',
+          t('ai_assist_ws_only_these_domains', 'Only these domains'),
+          t(
+            'ai_assist_ws_only_these_domains_desc',
+            'Return results from these domains, separated by commas.'
+          ),
           'arxiv.org, ctan.org',
           { wide: true }
         )}
         {hasIncludeDomains &&
           dropdown(
             'includeDomainsMode',
-            'Domain mode',
-            'Prefer also searches the rest of the web.',
+            t('ai_assist_ws_tavily_domain_mode', 'Domain mode'),
+            t(
+              'ai_assist_ws_tavily_domain_mode_desc',
+              'Prefer also searches the rest of the web.'
+            ),
             [
-              { value: '', label: 'Restrict (default)' },
-              { value: 'prefer', label: 'Prefer' },
+              {
+                value: '',
+                label: t(
+                  'ai_assist_ws_opt_restrict_default',
+                  'Restrict (default)'
+                ),
+              },
+              { value: 'prefer', label: t('ai_assist_ws_opt_prefer', 'Prefer') },
             ]
           )}
         {text(
           'excludeDomains',
-          'Never these domains',
-          'Leave out results from these domains, separated by commas.',
+          t('ai_assist_ws_never_these_domains', 'Never these domains'),
+          t(
+            'ai_assist_ws_never_these_domains_desc',
+            'Leave out results from these domains, separated by commas.'
+          ),
           'pinterest.com',
           { wide: true }
         )}
       </SettingsGroup>
 
       <ApiHeading
-        title="Extract API"
-        description="Used when web_fetch reads a page."
+        title={t('ai_assist_ws_api_extract', 'Extract API')}
+        description={t(
+          'ai_assist_ws_api_read_page_desc',
+          'Used when web_fetch reads a page.'
+        )}
       />
-      <SettingsGroup title="Essentials">
+      <SettingsGroup title={t('ai_assist_ws_group_essentials', 'Essentials')}>
         {dropdown(
           'extractDepth',
-          'Extract depth',
-          'Advanced also reads tables and embedded content, at 2 credits per 5 pages.',
+          t('ai_assist_ws_tavily_extract_depth', 'Extract depth'),
+          t(
+            'ai_assist_ws_tavily_extract_depth_desc',
+            'Advanced also reads tables and embedded content, at 2 provider credits per 5 pages.'
+          ),
           [
-            { value: '', label: 'Basic (default)' },
-            { value: 'advanced', label: 'Advanced' },
+            {
+              value: '',
+              label: t('ai_assist_ws_opt_basic_default', 'Basic (default)'),
+            },
+            {
+              value: 'advanced',
+              label: t('ai_assist_ws_opt_advanced', 'Advanced'),
+            },
           ]
         )}
         {dropdown(
           'format',
-          'Format',
-          'The format of the page text the assistant reads.',
+          t('ai_assist_ws_tavily_format', 'Format'),
+          t(
+            'ai_assist_ws_tavily_format_desc',
+            'The format of the page text the assistant reads.'
+          ),
           [
-            { value: '', label: 'Markdown (default)' },
-            { value: 'text', label: 'Plain text' },
+            {
+              value: '',
+              label: t(
+                'ai_assist_ws_opt_markdown_default',
+                'Markdown (default)'
+              ),
+            },
+            {
+              value: 'text',
+              label: t('ai_assist_ws_opt_plain_text', 'Plain text'),
+            },
           ]
         )}
         {text(
           'timeout',
-          'Timeout',
-          'Seconds to wait for a page, from 1 to 60. Default 10, or 30 for advanced.',
+          t('ai_assist_ws_timeout', 'Timeout'),
+          t(
+            'ai_assist_ws_tavily_timeout_desc',
+            'Seconds to wait for a page, from 1 to 60. Default 10, or 30 for advanced.'
+          ),
           draft.extractDepth === 'advanced' ? '30' : '10',
           { type: 'number', min: 1, max: 60 }
         )}

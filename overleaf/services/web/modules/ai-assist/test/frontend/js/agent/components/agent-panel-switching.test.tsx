@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import fetchMock from 'fetch-mock'
 import customLocalStorage from '@/infrastructure/local-storage'
 import { ProjectSnapshot } from '@/infrastructure/project-snapshot'
+import * as providerStore from '../../../../../frontend/js/features/ai-assist/provider-store'
 import { AgentPanel } from '../../../../../frontend/js/features/ai-assist/components/agent/agent-panel'
 import {
   clearConversation,
@@ -131,14 +132,19 @@ function passiveStreams() {
 describe('AgentPanel switching chats', function () {
   let originalEventSource: any
 
-  beforeEach(function () {
+  beforeEach(async function () {
     resetMeta()
     window.metaAttributesCache.set('ol-aiAssistEnabled', true)
     window.metaAttributesCache.set('ol-showAiFeatures', true)
     clearConversation(PROJECT_ID)
     fetchMock.removeRoutes().clearHistory()
     customLocalStorage.clear()
-    customLocalStorage.setItem('ai-assist:provider', STORED_PROVIDER)
+    providerStore._resetCachedSettings()
+    fetchMock.get('/ai-assist/settings', {
+      provider: { ...STORED_PROVIDER, contextWindow: 1_000_000, maxOutputTokens: 16_000 },
+      editorProvider: { type: 'openai', slot: 'fast', model: 'fast-chat', contextWindow: 128_000, maxOutputTokens: 4096 },
+    })
+    await providerStore.initServerSettings()
     customLocalStorage.setItem('ai-assist:consent', true)
     customLocalStorage.setItem(`ai-assist:chat-id:${PROJECT_ID}`, 'chat_first')
 
@@ -225,6 +231,29 @@ describe('AgentPanel switching chats', function () {
       customLocalStorage.getItem(`ai-assist:detached-runs:${PROJECT_ID}`)
     ).to.not.have.property('chat_first')
     expect(screen.queryByText(/Working on it/)).to.equal(null)
+  })
+
+  it('sends the Fast model picked for this chat, and a new chat starts on Advanced', async function () {
+    fetchMock.get(CHATS, 404)
+    fetchMock.post(RUNS, { runId: 'run-fast' })
+    renderPanel()
+
+    fireEvent.click(document.getElementById('ai-assist-model-toggle')!)
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Fast' }))
+    typeAndSend('quick question')
+    await waitFor(() => expect(callsTo(RUNS)).to.have.length(1))
+    const payload = JSON.parse(String(callsTo(RUNS)[0].options?.body))
+    expect(payload).to.include({ chatModel: 'fast' })
+    expect(payload.providerSettings).to.include({ model: 'fast-chat' })
+    expect(
+      customLocalStorage.getItem(`ai-assist:chat-model:${PROJECT_ID}:chat_first`)
+    ).to.equal('fast')
+
+    fireEvent.click(screen.getByLabelText('New chat'))
+    fireEvent.click(document.getElementById('ai-assist-model-toggle')!)
+    expect(
+      screen.getByRole('menuitemradio', { name: 'Advanced' }).getAttribute('aria-checked')
+    ).to.equal('true')
   })
 
   it('gives a run started as its chat was left to that chat, not the new one', async function () {

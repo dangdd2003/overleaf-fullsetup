@@ -1,6 +1,5 @@
 import { ProjectHandle } from './project-handle'
 import { TranscriptEntry } from './agent-messages'
-import { AgentTool, TOOLS } from './tools/registry'
 import {
   FocusedLogEntry,
   LogIndexEntry,
@@ -12,29 +11,6 @@ import {
   renderSourceWindow,
   windowFor,
 } from './context/fix-source'
-
-/**
- * The tools a fix run may use.
- *
- * compile_project is excluded because it cannot help: the edit is pending the
- * user's approval while the model is deciding what to say, so a compile would
- * rebuild the unchanged document and verify nothing. create_file is excluded
- * because a compile error is a fix, not a new file.
- */
-const FIX_ALLOWED = new Set([
-  'edit_file',
-  'get_compile_result',
-  'get_outline',
-  'get_packages',
-  'get_references',
-  'list_files',
-  'read_file',
-  'search_text',
-])
-
-export const FIX_TOOLS: Record<string, AgentTool> = Object.fromEntries(
-  Object.entries(TOOLS).filter(([name]) => FIX_ALLOWED.has(name))
-)
 
 /**
  * The task block for a fix run.
@@ -68,9 +44,9 @@ export function buildFixTaskBlock(level: string): string {
     '3. Wait for the edit_file result — it carries the user\'s decision — then',
     '   write one short text block that matches it. `applied`: the cause in one',
     '   sentence of plain language, and one sentence on what the edit changed.',
-    '   `rejected`: nothing changed. Give the cause, then say what you proposed',
-    '   and that it was not applied; never write as if the change was made, and',
-    '   do not send another edit. The fix is the answer; do not explain the',
+    '   `rejected`: nothing changed. If `revise: true`, follow the user\'s note',
+    '   and propose a new edit for review. Otherwise, say what you proposed and',
+    '   that it was not applied, and do not send another edit. Do not explain the',
     '   error at length, and never replace the edit with instructions for the',
     '   user to carry out.',
     '',

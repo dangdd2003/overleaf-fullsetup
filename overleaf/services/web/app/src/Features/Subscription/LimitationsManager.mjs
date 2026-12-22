@@ -5,6 +5,7 @@ import logger from '@overleaf/logger'
 import UserGetter from '../User/UserGetter.mjs'
 import SubscriptionLocator from './SubscriptionLocator.mjs'
 import Settings from '@overleaf/settings'
+import { getAdminFeatureOverride } from './AdminFeatureOverride.mjs'
 import CollaboratorsGetter from '../Collaborators/CollaboratorsGetter.mjs'
 import CollaboratorsInvitesGetter from '../Collaborators/CollaboratorsInviteGetter.mjs'
 import PrivilegeLevels from '../Authorization/PrivilegeLevels.mjs'
@@ -23,6 +24,9 @@ async function allowedNumberOfCollaboratorsInProject(projectId) {
  * @param {any} userId
  */
 async function allowedNumberOfCollaboratorsForUser(userId) {
+  // A site admin's limit applies first
+  const override = await getAdminFeatureOverride(userId, 'collaborators')
+  if (typeof override === 'number') return override
   const user = await UserGetter.promises.getUser(userId, { features: 1 })
   if (user?.features?.collaborators) {
     return user.features.collaborators

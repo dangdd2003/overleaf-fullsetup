@@ -1,3 +1,4 @@
+import { hasGoogleDriveAccess } from './GoogleDriveAccess.mjs'
 import crypto from 'node:crypto'
 import logger from '@overleaf/logger'
 import SessionManager from '../../../../app/src/Features/Authentication/SessionManager.mjs'
@@ -9,6 +10,9 @@ import GoogleDriveImportManager from './GoogleDriveImportManager.mjs'
 import GoogleDriveImportWorker from './GoogleDriveImportWorker.mjs'
 import { db, ObjectId } from '../../../../app/src/infrastructure/mongodb.mjs'
 import { removeCSPHeaders } from '../../../../app/src/infrastructure/CSP.mjs'
+
+// Refusals the sync makes on access or an administrator's switch
+const ACCESS_DENIED = new Set(['forbidden', 'disabled_by_admin'])
 
 /**
  * Safely converts string / ObjectId to an ObjectId instance if valid.
@@ -74,7 +78,10 @@ async function _queueExistingProjectsScan(userId, context) {
  * @param {import('express').Response} res
  * @param {{ success: boolean, error?: string|null }} options
  */
-function _renderOAuthCallbackResponse(res, { success, error = null }) {
+function _renderOAuthCallbackResponse(req, res, { success, error = null }) {
+  const translate = (key, fallback) =>
+    req?.i18n?.translate?.(key, { defaultValue: fallback }) || fallback
+  const lang = String(req?.i18n?.language || 'en').replace(/[^a-zA-Z0-9-]/g, '') || 'en'
   const targetUrl = error
     ? `/user/settings?error=${encodeURIComponent(error)}#project-sync`
     : '/user/settings#project-sync'
@@ -89,17 +96,31 @@ function _renderOAuthCallbackResponse(res, { success, error = null }) {
   const nonce = crypto.randomBytes(16).toString('base64')
 
   const title = success
-    ? 'Google Drive connected'
-    : 'Google Drive not connected'
+    ? translate('google_drive_oauth_connected_title', 'Google Drive connected')
+    : translate(
+        'google_drive_oauth_not_connected_title',
+        'Google Drive not connected'
+      )
   const detail = success
-    ? 'Your account is linked. You can close this window and carry on in Overleaf.'
-    : 'We could not finish linking your account. Close this window and try again.'
+    ? translate(
+        'google_drive_oauth_connected_detail',
+        'Your account is linked. You can close this window and carry on in Overleaf.'
+      )
+    : translate(
+        'google_drive_oauth_not_connected_detail',
+        'We could not finish linking your account. Close this window and try again.'
+      )
+  const closeWindowLabel = translate('close_window', 'Close window')
+  const backToSettingsLabel = translate(
+    'back_to_account_settings',
+    'Back to account settings'
+  )
   const icon = success
     ? '<path d="M20 6 9 17l-5-5"/>'
     : '<circle cx="12" cy="12" r="9"/><path d="M12 7.5v5"/><path d="M12 16.5h.01"/>'
 
   const html = `<!DOCTYPE html>
-<html lang="en">
+<html lang="${lang}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -252,8 +273,8 @@ function _renderOAuthCallbackResponse(res, { success, error = null }) {
   <h1>${title}</h1>
   <p>${detail}</p>
   <div class="actions">
-    <button type="button" id="close-window">Close window</button>
-    <a class="fallback-link" href="${targetUrl}">Back to account settings</a>
+    <button type="button" id="close-window">${closeWindowLabel}</button>
+    <a class="fallback-link" href="${targetUrl}">${backToSettingsLabel}</a>
   </div>
 </main>
 </body>
@@ -315,6 +336,13 @@ const GoogleDriveController = {
       return res.redirect('/login')
     }
 
+    if (!(await hasGoogleDriveAccess(userId))) {
+      return _renderOAuthCallbackResponse(req, res, {
+        success: false,
+        error: 'disabled_by_admin',
+      })
+    }
+
     if (req.session) {
       req.session.googleDriveOAuthPopup = req.query?.popup === 'true'
     }
@@ -355,7 +383,7 @@ const GoogleDriveController = {
     if (error) {
       logger.warn({ error }, 'Google Drive OAuth error received in callback')
       if (isPopup) {
-        return _renderOAuthCallbackResponse(res, {
+        return _renderOAuthCallbackResponse(req, res, {
           success: false,
           error: 'google_drive_oauth_denied',
         })
@@ -368,7 +396,7 @@ const GoogleDriveController = {
     if (!code || !state) {
       logger.warn('Google Drive OAuth callback missing code or state')
       if (isPopup) {
-        return _renderOAuthCallbackResponse(res, {
+        return _renderOAuthCallbackResponse(req, res, {
           success: false,
           error: 'google_drive_oauth_invalid',
         })
@@ -390,7 +418,7 @@ const GoogleDriveController = {
     if (!_stateMatchesSession(expectedState, state)) {
       logger.warn({ userId }, 'Google Drive OAuth state does not match session')
       if (isPopup) {
-        return _renderOAuthCallbackResponse(res, {
+        return _renderOAuthCallbackResponse(req, res, {
           success: false,
           error: 'google_drive_oauth_invalid',
         })
@@ -413,7 +441,7 @@ const GoogleDriveController = {
       _queueExistingProjectsScan(userId, 'after google drive link')
 
       if (isPopup) {
-        return _renderOAuthCallbackResponse(res, { success: true })
+        return _renderOAuthCallbackResponse(req, res, { success: true })
       }
       return res.redirect('/user/settings#project-sync')
     } catch (err) {
@@ -422,7 +450,7 @@ const GoogleDriveController = {
         'error handling google drive oauth callback'
       )
       if (isPopup) {
-        return _renderOAuthCallbackResponse(res, {
+        return _renderOAuthCallbackResponse(req, res, {
           success: false,
           error: 'google_drive_oauth_failed',
         })
@@ -523,6 +551,7 @@ const GoogleDriveController = {
     const userId = SessionManager.getLoggedInUserId(req.session)
 
     try {
+      await GoogleDriveSyncManager.assertUserMayManageProjectSync(projectId, userId)
       const cooldown =
         await GoogleDriveSyncManager.enforceManualSyncCooldown(projectId)
       if (!cooldown.allowed) {
@@ -554,8 +583,8 @@ const GoogleDriveController = {
 
       return res.json({ success: true, result })
     } catch (err) {
-      if (err?.code === 'forbidden') {
-        return res.status(403).json({ code: 'forbidden', message: err.message })
+      if (ACCESS_DENIED.has(err?.code)) {
+        return res.status(403).json({ code: err.code, message: err.message })
       }
       logger.error(
         { err, projectId, userId },
@@ -589,6 +618,9 @@ const GoogleDriveController = {
         return res
           .status(409)
           .json({ code: 'already_running', message: err.message })
+      }
+      if (ACCESS_DENIED.has(err?.code)) {
+        return res.status(403).json({ code: err.code, message: err.message })
       }
       logger.error(
         { err, userId },
@@ -652,6 +684,9 @@ const GoogleDriveController = {
     const userId = SessionManager.getLoggedInUserId(req.session)
 
     try {
+      if (!(await hasGoogleDriveAccess(userId))) {
+        return res.status(403).json({ code: 'disabled_by_admin', message: 'Google Drive sync is disabled by an administrator' })
+      }
       const { isLinked } = await GoogleDriveOAuthManager.isLinked(userId)
       if (!isLinked) {
         return res.status(400).json({
@@ -724,6 +759,8 @@ const GoogleDriveController = {
     const userId = SessionManager.getLoggedInUserId(req.session)
 
     try {
+      // The conflicts belong to the linked Drive: a collaborator may not clear them
+      await GoogleDriveSyncManager.assertUserMayManageProjectSync(projectId, userId)
       await db.googleDriveProjectStates.updateOne(
         { projectId: _toObjectId(projectId) },
         { $set: { conflicts: [] } }
@@ -734,6 +771,9 @@ const GoogleDriveController = {
       )
       return res.json({ success: true, ...status })
     } catch (err) {
+      if (ACCESS_DENIED.has(err?.code)) {
+        return res.status(403).json({ code: err.code, message: err.message })
+      }
       logger.error(
         { err, projectId },
         'error dismissing google drive conflicts'
@@ -756,6 +796,9 @@ const GoogleDriveController = {
         await GoogleDriveImportManager.listImportableFolders(userId)
       return res.json({ folders })
     } catch (err) {
+      if (ACCESS_DENIED.has(err?.code)) {
+        return res.status(403).json({ code: err.code, message: err.message })
+      }
       logger.error(
         { err, userId },
         'error listing importable folders from google drive'
@@ -821,6 +864,9 @@ const GoogleDriveController = {
         return res
           .status(400)
           .json({ code: 'bad_request', message: err.message })
+      }
+      if (ACCESS_DENIED.has(err?.code)) {
+        return res.status(403).json({ code: err.code, message: err.message })
       }
       logger.error({ err, userId }, 'error starting google drive import job')
       return res.status(500).json({ code: 'error', message: err.message })

@@ -71,7 +71,7 @@ const GithubSyncModule = {
       removeGithub: async userId => {
         if (!isEnabled()) return
         const { default: GitHubSyncManager } = await import('./app/src/GitHubSyncManager.mjs')
-        await GitHubSyncManager.promises.onUserRemoved(userId)
+        await GitHubSyncManager.promises.unlinkAccount(userId)
       },
       deleteUser: async userId => {
         if (!isEnabled()) return

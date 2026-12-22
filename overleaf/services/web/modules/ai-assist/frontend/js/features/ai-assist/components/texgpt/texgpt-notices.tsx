@@ -1,5 +1,6 @@
 import { useTranslation } from 'react-i18next'
-import OLButton from '@/shared/components/ol/ol-button'
+import AiConsentNotice from '../ai-consent-notice'
+import { RequestFailureActions } from '../retry-status'
 
 /**
  * A message shown in place of a TeXGPT result. The inline AI popup (empty-line
@@ -8,45 +9,42 @@ import OLButton from '@/shared/components/ol/ol-button'
 export type TexGptNotice =
   | { name: 'consent' }
   | { name: 'noProvider' }
-  | { name: 'error'; message: string; hint?: string }
+  | {
+      name: 'error'
+      message: string
+      hint?: string
+      isAdvanced?: boolean
+      canTryWithFast?: boolean
+    }
   | { name: 'cannot'; reason: string }
   | { name: 'empty' }
 
 export function InlineNotice({
   notice,
   onConsent,
+  onTryWithFast,
+  onRetryAdvanced,
+  onRetry,
 }: {
   notice: TexGptNotice
   onConsent?: () => void
+  onTryWithFast?: () => void
+  onRetryAdvanced?: () => void
+  onRetry?: () => void
 }) {
   const { t } = useTranslation()
   switch (notice.name) {
     case 'consent':
-      return (
-        <div className="ai-texgpt-notice">
-          <p>
-            {t(
-              'ai_assist_consent_prompt',
-              'Using the assistant will send project contents and queries to your configured AI provider.'
-            )}
-          </p>
-          <OLButton variant="primary" size="sm" onClick={onConsent}>
-            {t('allow_and_continue', 'Allow and continue')}
-          </OLButton>
-        </div>
-      )
+      return <AiConsentNotice variant="warning" onConsent={onConsent} />
     case 'noProvider':
       return (
         <div className="ai-texgpt-notice">
           <p>
             {t(
               'ai_assist_texgpt_no_provider',
-              'TeXGPT uses your AI provider. Set one up in your account settings.'
+              'AI is currently unavailable. Please contact your administrator.'
             )}
           </p>
-          <a href="/user/settings" target="_blank" rel="noopener noreferrer">
-            {t('ai_assist_writing_tools_set_up_provider', 'Set up an AI provider')}
-          </a>
         </div>
       )
     case 'cannot':
@@ -67,6 +65,15 @@ export function InlineNotice({
         <div className="ai-texgpt-notice is-error" role="alert">
           <p>{notice.message}</p>
           {notice.hint && <p>{notice.hint}</p>}
+          {(onTryWithFast || onRetryAdvanced || onRetry) && (
+            <RequestFailureActions
+              isAdvanced={Boolean(notice.isAdvanced)}
+              canTryWithFast={Boolean(notice.canTryWithFast)}
+              onTryWithFast={onTryWithFast}
+              onRetryAdvanced={onRetryAdvanced}
+              onRetry={onRetry}
+            />
+          )}
         </div>
       )
   }

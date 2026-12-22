@@ -78,12 +78,17 @@ const GoogleDriveSyncModule = {
       }
     )
   },
-  // A getter, so the hooks are read at attach time. When disabled, nothing is
-  // registered and the entity-mutation path never reaches this module.
+  // Cleanup remains registered when disabled, but mutation hooks do not.
   get hooks() {
-    if (!isEnabled()) return {}
     return {
       promises: {
+        ...(isEnabled() ? {
+        projectModified: async ({ projectId }) => {
+          const { default: GoogleDriveHookHandler } = await import(
+            './app/src/GoogleDriveHookHandler.mjs'
+          )
+          await GoogleDriveHookHandler.onProjectModified(projectId)
+        },
         fileModified: async (projectId, entityId, filePath, source) => {
           const { default: GoogleDriveHookHandler } = await import(
             './app/src/GoogleDriveHookHandler.mjs'
@@ -117,6 +122,7 @@ const GoogleDriveSyncModule = {
             lastUpdatedAt
           )
         },
+        } : {}),
         deleteUser: async userId => {
           const { default: GoogleDriveCleanup } = await import(
             './app/src/GoogleDriveCleanup.mjs'

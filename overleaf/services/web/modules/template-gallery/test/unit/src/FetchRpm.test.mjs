@@ -63,7 +63,7 @@ describe('overleaf.com request budget', () => {
     expect(Settings.templateGalleryFetchRpm).toBe(30)
   })
 
-  it('reports the overleaf.com budget per route', async () => {
+  it('reports the shared overleaf.com budget', async () => {
     Settings.templateGalleryFetchRpm = 20
     expect(fetchRpm()).toBe(20)
     await withHostSlot('overleaf', {}, async () => ({ status: 200 }))

@@ -1,3 +1,4 @@
+import { useAutoDismiss, ACTION_NOTICE_MS } from '@/shared/hooks/use-auto-dismiss'
 import {
   GoogleDriveImportPanel,
   useGoogleDriveImport,
@@ -71,7 +72,13 @@ export function GoogleDriveLinkingWidget({
   const [showModal, setShowModal] = useState<boolean>(false)
   const [unlinkInflight, setUnlinkInflight] = useState<boolean>(false)
   const [errorMessage, setErrorMessage] = useState<string>('')
+  const [reauthMessage, setReauthMessage] = useState<string>('')
   const [scanMessage, setScanMessage] = useState<string>('')
+  // A site admin turned Google Drive off for this account
+  const [turnedOff, setTurnedOff] = useState<boolean>(false)
+  const [skippedFolders, setSkippedFolders] = useState<Array<{ name?: string }>>([])
+  useAutoDismiss(Boolean(errorMessage), () => setErrorMessage(''), ACTION_NOTICE_MS, errorMessage)
+  useAutoDismiss(Boolean(scanMessage), () => setScanMessage(''), ACTION_NOTICE_MS, scanMessage)
   const [showBulkSync, setShowBulkSync] = useState<boolean>(false)
 
   const fetchStatus = useCallback(async () => {
@@ -79,9 +86,10 @@ export function GoogleDriveLinkingWidget({
       const res = await fetch('/auth/google-drive/status')
       if (res.ok) {
         const data = await res.json()
+        setTurnedOff(Boolean(data.turnedOff))
         if (data.needsReauth || data.error === 'token_decryption_failed') {
           setIsLinked(false)
-          setErrorMessage(
+          setReauthMessage(
             t(
               'google_drive_reauth_required',
               'Your Google Drive authorization has expired or the server encryption key has changed. Please link your account again.'
@@ -92,8 +100,10 @@ export function GoogleDriveLinkingWidget({
           }
         } else if (typeof data.isLinked === 'boolean') {
           setIsLinked(data.isLinked)
+          setSkippedFolders(Array.isArray(data.skippedFolders) ? data.skippedFolders : [])
           if (data.isLinked) {
             setErrorMessage('')
+            setReauthMessage('')
           }
           if (data.googleEmail) {
             setGoogleEmail(data.googleEmail)
@@ -257,14 +267,16 @@ export function GoogleDriveLinkingWidget({
         setErrorMessage(
           t(
             'google_drive_import_some_failed',
-            `${job.failedCount} project(s) failed to import from Google Drive.`
+            '__count__ project(s) failed to import from Google Drive.',
+            { count: job.failedCount }
           )
         )
       } else if (job.importedCount > 0) {
         setScanMessage(
           t(
             'google_drive_import_success',
-            `Successfully imported or synced ${job.importedCount} project(s) from Google Drive.`
+            'Successfully imported or synced __count__ project(s) from Google Drive.',
+            { count: job.importedCount }
           )
         )
       }
@@ -358,6 +370,9 @@ export function GoogleDriveLinkingWidget({
     }
   }, [t, onUnlinkSuccess, onUnlinkError])
 
+  // Nothing to link or unlink when an admin turned the integration off
+  if (turnedOff && !isLinked) return null
+
   const titleId = 'google-drive'
   const linkTextId = 'google-drive-link'
   const unlinkTextId = 'google-drive-unlink'
@@ -402,6 +417,26 @@ export function GoogleDriveLinkingWidget({
           </div>
         ) : null}
 
+        {skippedFolders.length > 0 ? (
+          <div className="mt-2" data-testid="google-drive-skipped-folders">
+            <LinkingStatus
+              status="pending"
+              description={
+                <span>
+                  {t('skipped_folders_message', 'Some Google Drive folders could not be set up as projects and were skipped.')}{' '}
+                  <strong>{skippedFolders.map(folder => folder.name).filter(Boolean).join(', ')}</strong>
+                </span>
+              }
+            />
+          </div>
+        ) : null}
+
+        {reauthMessage ? (
+          <div className="mt-2">
+            <LinkingStatus status="error" description={reauthMessage} />
+          </div>
+        ) : null}
+
         {errorMessage ? (
           <div className="mt-2">
             <LinkingStatus status="error" description={errorMessage} />
@@ -438,35 +473,39 @@ export function GoogleDriveLinkingWidget({
             >
               {t('unlink', 'Unlink')}
             </OLButton>
-            <OLButton
-              variant="secondary"
-              className="google-drive-scan-btn"
-              onClick={handleScanClick}
-              disabled={unlinkInflight}
-              isLoading={importActive}
-              loadingLabel={t('scanning', 'Scanning...')}
-              data-testid="google-drive-scan-button"
-            >
-              {t('scan_for_existing_projects', 'Scan for existing projects')}
-            </OLButton>
-            <OLButton
-              variant="secondary"
-              className="google-drive-bulk-sync-btn"
-              onClick={handleBulkSyncClick}
-              isLoading={bulkSyncActive}
-              loadingLabel={t('syncing', 'Syncing...')}
-              data-testid="google-drive-bulk-sync-button"
-            >
-              {t(
-                'sync_projects_to_google_drive',
-                'Sync projects to Google Drive'
-              )}
-            </OLButton>
+            {turnedOff ? null : (
+              <>
+                <OLButton
+                  variant="secondary"
+                  className="google-drive-scan-btn"
+                  onClick={handleScanClick}
+                  disabled={unlinkInflight}
+                  isLoading={importActive}
+                  loadingLabel={t('scanning', 'Scanning...')}
+                  data-testid="google-drive-scan-button"
+                >
+                  {t('scan_for_existing_projects', 'Scan for existing projects')}
+                </OLButton>
+                <OLButton
+                  variant="secondary"
+                  className="google-drive-bulk-sync-btn"
+                  onClick={handleBulkSyncClick}
+                  isLoading={bulkSyncActive}
+                  loadingLabel={t('syncing', 'Syncing...')}
+                  data-testid="google-drive-bulk-sync-button"
+                >
+                  {t(
+                    'sync_projects_to_google_drive',
+                    'Sync projects to Google Drive'
+                  )}
+                </OLButton>
+              </>
+            )}
           </div>
         )}
       </div>
 
-      {isLinked && showScanImport ? (
+      {isLinked && !turnedOff && showScanImport ? (
         <GoogleDriveImportPanel
           job={importJob}
           onJobChange={applyImportJob}
@@ -474,7 +513,7 @@ export function GoogleDriveLinkingWidget({
         />
       ) : null}
 
-      {isLinked && showBulkSync ? (
+      {isLinked && !turnedOff && showBulkSync ? (
         <GoogleDriveBulkSyncPanel
           job={bulkSyncJob}
           onJobChange={applyBulkSyncJob}

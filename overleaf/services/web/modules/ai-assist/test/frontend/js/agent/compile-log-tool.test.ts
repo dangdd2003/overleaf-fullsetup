@@ -137,6 +137,16 @@ describe('get_compile_result', function () {
     expect(result.message).to.include('compile_project')
   })
 
+  it('does not report diagnostics or PDF status while a build may be running', async function () {
+    const { handle } = createFakeHandle({ lastCompile: { status: 'still-building', errors: [], warnings: [], rawLog: null, pdfProduced: false } })
+    const result: any = await compileResultTool.execute({}, handle)
+    expect(result.status).to.equal('still-building')
+    expect(result).not.to.have.property('errorCount')
+    expect(result).not.to.have.property('pdfProduced')
+    expect(compileResultTool.render!(result)).to.match(/may still be running/i)
+    expect(compileResultTool.render!(result)).not.to.match(/0 error/i)
+  })
+
   it('renders as readable text rather than escaped JSON', async function () {
     const { handle } = createFakeHandle({ docs: { 'main.tex': 'x' }, lastCompile: COMPILE })
     const result = await compileResultTool.execute({ includeRaw: true }, handle)

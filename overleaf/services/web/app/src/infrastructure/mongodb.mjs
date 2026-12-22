@@ -102,6 +102,7 @@ export const db = {
   institutions: internalDb.collection('institutions'),
   libraryReferences: libraryCollection('libraryReferences'),
   librarySizes: libraryCollection('librarySizes'),
+  librarySyncJobs: libraryCollection('librarySyncJobs'),
   librarySyncStates: libraryCollection('librarySyncStates'),
   messages: internalDb.collection('messages'),
   migrations: internalDb.collection('migrations'),

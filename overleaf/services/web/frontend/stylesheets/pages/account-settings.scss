@@ -62,6 +62,13 @@
   hr {
     margin: 0 var(--spacing-05);
   }
+
+  // Module widgets that are turned off render nothing but keep their divider
+  > hr:first-child,
+  > hr + hr,
+  > hr:not(:has(~ :not(hr))) {
+    display: none;
+  }
 }
 
 .settings-widget-container {

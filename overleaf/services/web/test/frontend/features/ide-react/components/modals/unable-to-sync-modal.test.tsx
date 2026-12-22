@@ -1,9 +1,14 @@
 import { expect } from 'chai'
 import sinon from 'sinon'
 import fetchMock from 'fetch-mock'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render as rtlRender, screen, waitFor } from '@testing-library/react'
 import UnableToSyncModal from '@/features/ide-react/components/modals/unable-to-sync-modal'
 import * as eventTracking from '@/infrastructure/event-tracking'
+import { SplitTestProvider } from '@/shared/context/split-test-context'
+import type { ReactElement } from 'react'
+
+const render = (ui: ReactElement) =>
+  rtlRender(ui, { wrapper: SplitTestProvider })
 
 const PROJECT_ID = 'project-123'
 const ROOT_FOLDER_ID = 'root-folder-id'

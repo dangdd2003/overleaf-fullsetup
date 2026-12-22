@@ -106,6 +106,58 @@ describe('McpClient', function () {
       expect(discoverReq.headers['Accept']).to.include('application/json')
     })
 
+    it('cancels an aborted tool call on the server and stops waiting for it', async function () {
+      const sent = []
+      let callStarted
+      const started = new Promise(resolve => {
+        callStarted = resolve
+      })
+      const fakeFetch = async (url, opts) => {
+        const body = opts.body ? JSON.parse(opts.body) : null
+        sent.push(body)
+        if (body?.method === 'server/discover') {
+          return {
+            status: 200,
+            ok: true,
+            headers: new Map([['content-type', 'application/json']]),
+            json: async () => ({
+              jsonrpc: '2.0',
+              id: body.id,
+              result: { serverInfo: { name: 'test' } },
+            }),
+          }
+        }
+        if (body?.method === 'tools/call') {
+          callStarted()
+          // Like fetch: the request ends with an AbortError once signal fires
+          return new Promise((_, reject) => {
+            opts.signal.addEventListener('abort', () =>
+              reject(Object.assign(new Error('The operation was aborted'), { name: 'AbortError' }))
+            )
+          })
+        }
+        return { status: 202, ok: true, headers: new Map(), text: async () => '' }
+      }
+      const client = new McpClient({
+        url: 'https://mcp.example.com/api',
+        fetch: fakeFetch,
+      })
+      const controller = new AbortController()
+
+      const pending = client.callTool('slow', {}, { signal: controller.signal })
+      await started
+      controller.abort()
+      const err = await pending.catch(e => e)
+      await new Promise(resolve => setTimeout(resolve, 0))
+
+      expect(err.name).to.equal('AbortError')
+      const call = sent.find(body => body?.method === 'tools/call')
+      const cancelled = sent.find(body => body?.method === 'notifications/cancelled')
+      expect(cancelled).to.exist
+      expect(cancelled.params.requestId).to.equal(call.id)
+      expect(cancelled.id).to.be.undefined
+    })
+
     it('calls a tool with proper Mcp-Name and headers', async function () {
       let callReq
       const fakeFetch = async (url, opts) => {

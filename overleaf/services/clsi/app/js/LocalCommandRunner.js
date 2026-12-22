@@ -47,7 +47,7 @@ export default CommandRunner = {
       { projectId, command, directory, cwd: spawnCwd },
       'running command'
     )
-    logger.warn('timeouts and sandboxing are not enabled with CommandRunner')
+    logger.warn('sandboxing is not enabled with CommandRunner')
 
     // merge environment settings
     const env = {}
@@ -60,18 +60,50 @@ export default CommandRunner = {
       env[key] = value
     }
 
+    // Pandoc conversions need stderr and exit code 1 back (its I/O error),
+    // as DockerRunner gives them, to show the user why a conversion failed
+    const isConversion = compileGroup === 'conversions'
+
     // run command as detached process so it has its own process group (which can be killed if needed)
     const proc = spawn(command[0], command.slice(1), {
       cwd: spawnCwd,
       env,
-      stdio: ['pipe', 'pipe', 'ignore'],
+      stdio: ['pipe', 'pipe', isConversion ? 'pipe' : 'ignore'],
       detached: true,
     })
 
     let stdout = ''
+    let timedOut = false
+    // A descendant can keep stdout open after the leader exits. Always kill
+    // the whole group: a PGID cannot be reused while any member is alive.
+    const timer =
+      Number.isFinite(timeout) && timeout > 0
+        ? setTimeout(() => {
+            timedOut = true
+            if (proc.pid) {
+              try {
+                process.kill(-proc.pid, 'SIGKILL')
+              } catch (err) {
+                if (err.code !== 'ESRCH') {
+                  killedPids.delete(proc.pid)
+                  return callback(err)
+                }
+              }
+            }
+            killedPids.delete(proc.pid)
+            proc.stdout.destroy()
+            const err = new Error('command timed out')
+            err.timedout = true
+            callback(err)
+          }, timeout)
+        : null
+    timer?.unref()
     proc.stdout.setEncoding('utf8').on('data', data => (stdout += data))
+    let stderr = ''
+    proc.stderr?.setEncoding('utf8').on('data', data => (stderr += data))
 
     proc.on('error', function (err) {
+      clearTimeout(timer)
       killedPids.delete(proc.pid)
       logger.err(
         { err, projectId, command, directory },
@@ -83,11 +115,18 @@ export default CommandRunner = {
     proc.on('close', function (code, signal) {
       let err
       logger.debug({ code, signal, projectId }, 'command exited')
+      clearTimeout(timer)
       const wasKilled = killedPids.delete(proc.pid)
-      if (signal === 'SIGTERM' || wasKilled) {
+      if (timedOut) {
+        err = new Error('command timed out')
+        err.timedout = true
+        return callback(err)
+      } else if (signal === 'SIGTERM' || wasKilled) {
         err = new Error('terminated')
         err.terminated = true
         return callback(err)
+      } else if (isConversion) {
+        return callback(null, { stdout, stderr, exitCode: code })
       } else if (code === 1) {
         // exit status from chktex
         err = new Error('exited')

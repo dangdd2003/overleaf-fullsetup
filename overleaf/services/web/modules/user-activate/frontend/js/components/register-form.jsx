@@ -62,7 +62,7 @@ function RegisterForm({
       <OLRow>
         <OLCol lg={8}>
           <OLFormLabel htmlFor="register-new-user-email">
-            Emails to register new users
+            {t('admin_register_emails_label', 'Emails to register new users')}
           </OLFormLabel>
           <OLFormControl
             id="register-new-user-email"
@@ -83,7 +83,7 @@ function RegisterForm({
             isLoading={isLoading}
             loadingLabel={t('registering')}
           >
-            Register
+            {t('register')}
           </OLButton>
         </OLCol>
       </OLRow>

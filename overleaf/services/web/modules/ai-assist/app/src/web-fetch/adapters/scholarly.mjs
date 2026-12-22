@@ -1,6 +1,7 @@
 import { makeDocument } from '../document.mjs'
 import { htmlText } from '../extract/html.mjs'
 import { collapse, isoDay, webError } from '../util.mjs'
+import { dataciteMeta } from './datacite.mjs'
 import { facts, optional, unescapeXml } from './common.mjs'
 
 /**
@@ -192,6 +193,7 @@ function doiHeader(meta) {
     facts([
       ['DOI', meta.doi],
       ['Published in', meta.venue],
+      ['Resource type', meta.resourceType],
       ['Published', meta.published],
     ]),
     meta.abstract ? `**Abstract:** ${meta.abstract}` : '',
@@ -212,12 +214,16 @@ export const doiAdapter = {
       ),
       optional(ctx.getJson(`https://api.openalex.org/works/doi:${encoded}`)),
     ])
-    if (!crossref && !openalex) {
-      throw webError(`Neither Crossref nor OpenAlex knows DOI ${doi}.`, {
-        kind: 'network',
-      })
+    let meta = doiMeta(doi, crossref, openalex)
+    // DataCite registers research outputs (datasets, software, etc.) that
+    // Crossref may not know. A repository landing URL does not imply OA.
+    if (!meta.title) {
+      const record = await optional(dataciteMeta(doi, ctx))
+      if (record?.title) meta = { ...meta, ...record }
+      else if (!crossref && !openalex) {
+        throw webError(`No DOI metadata available for ${doi}.`, { kind: 'network' })
+      }
     }
-    const meta = doiMeta(doi, crossref, openalex)
     const header = doiHeader(meta)
     if (meta.oaUrl && meta.oaUrl !== url) {
       const full = await optional(ctx.ladder(meta.oaUrl))
@@ -238,7 +244,7 @@ export const doiAdapter = {
       fallback: makeDocument({
         url,
         title: meta.title || doi,
-        text: header,
+        text: `${header}\n\n**Metadata only:** Full text was not retrieved.`,
         published: meta.published,
       }),
     }

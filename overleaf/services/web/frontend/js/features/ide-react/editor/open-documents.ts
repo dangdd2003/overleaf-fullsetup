@@ -44,6 +44,10 @@ export class OpenDocuments {
     return this.openDocs.get(docId)
   }
 
+  getLoadedDocSnapshot(docId: string): string | null {
+    return this.openDocs.get(docId)?.getSnapshot() ?? null
+  }
+
   getUnsavedOpsSize() {
     const docs = this.unsavedDocs()
     let pendingOpsLength = 0

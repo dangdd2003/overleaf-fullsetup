@@ -1,5 +1,8 @@
 import { FC, useCallback, useLayoutEffect, useMemo, useRef } from 'react'
+import i18next from 'i18next'
+import { useTranslation } from 'react-i18next'
 import { marked } from 'marked'
+import { Tooltip } from 'bootstrap'
 import { computePosition, flip, shift, size } from '@floating-ui/react'
 import DOMPurify from 'dompurify'
 import katex from 'katex'
@@ -124,18 +127,6 @@ const ROW_RESIZER =
 const TABLE_RESIZER_SELECTOR = '.ai-assist-col-resizer, .ai-assist-row-resizer'
 const MIN_COLUMN_WIDTH = 48
 
-/** Pins every column at its current width so dragging one leaves the rest. */
-function pinColumnWidths(table: HTMLTableElement) {
-  if (table.classList.contains('is-sized')) return
-  const cells = Array.from(table.rows[0]?.cells ?? [])
-  const widths = cells.map(cell => cell.getBoundingClientRect().width)
-  cells.forEach((cell, i) => {
-    cell.style.width = `${widths[i]}px`
-  })
-  table.style.width = `${widths.reduce((sum, width) => sum + width, 0)}px`
-  table.classList.add('is-sized')
-}
-
 /** Drags a column's right edge or a row's bottom edge. */
 function startTableResize(handle: HTMLElement, down: PointerEvent) {
   const cell = handle.parentElement
@@ -145,15 +136,30 @@ function startTableResize(handle: HTMLElement, down: PointerEvent) {
   let resize: (delta: number) => void
   const isColumn = handle.classList.contains('ai-assist-col-resizer')
   if (isColumn) {
-    pinColumnWidths(table)
-    const column = table.rows[0]?.cells[cell.cellIndex]
-    if (!column) return
-    const startWidth = parseFloat(column.style.width)
-    const otherWidths = parseFloat(table.style.width) - startWidth
+    const columns = Array.from(table.rows[0].cells)
+    const index = cell.cellIndex
+    if (!columns[index + 1]) return
+    const widths = columns.map(column => column.getBoundingClientRect().width)
+    const total = widths.reduce((sum, width) => sum + width, 0)
+    if (!total) return
+    const setWidth = (i: number, width: number) => {
+      columns[i].style.width = `${(width / total) * 100}%`
+    }
+    // Preserve overflow for wide tables; fitting tables keep their fluid width.
+    if (total > (table.parentElement?.clientWidth ?? total) + 1) {
+      table.style.width = `${total}px`
+    }
+    columns.forEach((_, i) => setWidth(i, widths[i]))
+    table.classList.add('is-sized')
+    const left = widths[index]
+    const right = widths[index + 1]
     resize = delta => {
-      const width = Math.max(MIN_COLUMN_WIDTH, startWidth + delta)
-      column.style.width = `${width}px`
-      table.style.width = `${otherWidths + width}px`
+      const shift = Math.max(
+        Math.min(0, MIN_COLUMN_WIDTH - left),
+        Math.min(delta, Math.max(0, right - MIN_COLUMN_WIDTH))
+      )
+      setWidth(index, left + shift)
+      setWidth(index + 1, right - shift)
     }
   } else {
     const row = cell.parentElement as HTMLTableRowElement
@@ -199,7 +205,14 @@ function renderFileMentionHtml(filePath: string, line?: string): string {
   const safePath = escapeHtml(cleanPath)
   const lineAttr = line ? ` data-line="${escapeHtml(line)}"` : ''
   const lineLabel = line ? `:${escapeHtml(line)}` : ''
-  const title = `Open ${safePath}${line ? ` at line ${line}` : ''}`
+  const title = escapeHtml(
+    line
+      ? i18next.t('ai_assist_open_file_at_line', 'Open __path__ at line __line__', {
+          path: cleanPath,
+          line,
+        })
+      : i18next.t('ai_assist_open_file', 'Open __path__', { path: cleanPath })
+  )
 
   return `<button type="button" class="ai-assist-file-mention ai-assist-file-link" data-path="${safePath}"${lineAttr} title="${title}" aria-label="${title}"><span class="ai-assist-file-name">${safePath}</span>${line ? `<span class="ai-assist-file-line">${lineLabel}</span>` : ''}</button>`
 }
@@ -795,14 +808,18 @@ marked.use({
   renderer: {
     table(header: string, body: string) {
       const title = escapeHtml(activeTableTitles?.shift() ?? '')
+      const insertTableLabel = escapeHtml(
+        i18next.t('ai_assist_insert_as_latex_table', 'Insert as LaTeX table')
+      )
+      const insertLabel = escapeHtml(i18next.t('insert', 'Insert'))
       return `<div class="ai-assist-table-wrapper">
   <div class="ai-assist-table-header">
     <span class="ai-assist-table-label" title="${title}">${title}</span>
     <div class="ai-assist-table-actions">
-      <button type="button" class="ai-assist-table-insert-btn" aria-label="Insert as LaTeX table" title="Insert as LaTeX table">
+      <button type="button" class="ai-assist-table-insert-btn" aria-label="${insertTableLabel}" title="${insertTableLabel}">
         <svg class="ai-assist-icon-insert" xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" viewBox="0 0 256 256" aria-hidden="true"><path d="M224,128a8,8,0,0,1-8,8H136v80a8,8,0,0,1-16,0V136H40a8,8,0,0,1,0-16h80V40a8,8,0,0,1,16,0v80h80A8,8,0,0,1,224,128Z"></path></svg>
         <svg class="ai-assist-icon-check" xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" viewBox="0 0 256 256" aria-hidden="true"><path d="M229.66,77.66l-128,128a8,8,0,0,1-11.32,0l-56-56a8,8,0,0,1,11.32-11.32L96,188.69,218.34,66.34a8,8,0,0,1,11.32,11.32Z"></path></svg>
-        <span class="ai-assist-insert-text">Insert</span>
+        <span class="ai-assist-insert-text">${insertLabel}</span>
       </button>
     </div>
   </div>
@@ -831,19 +848,27 @@ marked.use({
       }
 
       const langLabel = `<span class="ai-assist-code-lang">${escapeHtml(lang || 'code')}</span>`
+      const insertAtCursorLabel = escapeHtml(
+        i18next.t('ai_assist_insert_at_cursor', 'Insert at cursor')
+      )
+      const insertLabel = escapeHtml(i18next.t('insert', 'Insert'))
+      const copyCodeLabel = escapeHtml(
+        i18next.t('ai_assist_copy_code', 'Copy code')
+      )
+      const copyLabel = escapeHtml(i18next.t('copy', 'Copy'))
       return `<div class="ai-assist-code-block" data-code="${escapeHtml(code)}">
   <div class="ai-assist-code-header">
     ${langLabel}
     <div class="ai-assist-code-actions">
-      <button type="button" class="ai-assist-code-insert-btn" aria-label="Insert at cursor" title="Insert at cursor">
+      <button type="button" class="ai-assist-code-insert-btn" aria-label="${insertAtCursorLabel}" title="${insertAtCursorLabel}">
         <svg class="ai-assist-icon-insert" xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" viewBox="0 0 256 256" aria-hidden="true"><path d="M224,128a8,8,0,0,1-8,8H136v80a8,8,0,0,1-16,0V136H40a8,8,0,0,1,0-16h80V40a8,8,0,0,1,16,0v80h80A8,8,0,0,1,224,128Z"></path></svg>
         <svg class="ai-assist-icon-check" xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" viewBox="0 0 256 256" aria-hidden="true"><path d="M229.66,77.66l-128,128a8,8,0,0,1-11.32,0l-56-56a8,8,0,0,1,11.32-11.32L96,188.69,218.34,66.34a8,8,0,0,1,11.32,11.32Z"></path></svg>
-        <span class="ai-assist-insert-text">Insert</span>
+        <span class="ai-assist-insert-text">${insertLabel}</span>
       </button>
-      <button type="button" class="ai-assist-code-copy-btn" aria-label="Copy code" title="Copy code">
+      <button type="button" class="ai-assist-code-copy-btn" aria-label="${copyCodeLabel}" title="${copyCodeLabel}">
         <svg class="ai-assist-icon-copy" xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" viewBox="0 0 256 256" aria-hidden="true"><path d="M216,32H88a8,8,0,0,0-8,8V80H40a8,8,0,0,0-8,8V216a8,8,0,0,0,8,8H168a8,8,0,0,0,8-8V176h40a8,8,0,0,0,8-8V40A8,8,0,0,0,216,32ZM160,208H48V96H160Zm48-48H176V88a8,8,0,0,0-8-8H96V48H208Z"></path></svg>
         <svg class="ai-assist-icon-check" xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" viewBox="0 0 256 256" aria-hidden="true"><path d="M229.66,77.66l-128,128a8,8,0,0,1-11.32,0l-56-56a8,8,0,0,1,11.32-11.32L96,188.69,218.34,66.34a8,8,0,0,1,11.32,11.32Z"></path></svg>
-        <span class="ai-assist-copy-text">Copy</span>
+        <span class="ai-assist-copy-text">${copyLabel}</span>
       </button>
     </div>
   </div>
@@ -1050,14 +1075,18 @@ const latestPositionRequest = new WeakMap<HTMLElement, number>()
  * content.
  */
 function staticHtml(el: HTMLElement): string {
-  // Only clone when there is an open card to strip; otherwise the live HTML is
-  // already the static HTML.
+  // Strip transient card positioning and tooltip descriptions before comparing.
   let html: string
-  if (el.querySelector('.ai-assist-citation-card')) {
+  if (
+    el.querySelector('.ai-assist-citation-card, [data-bs-title][aria-describedby]')
+  ) {
     const copy = el.cloneNode(true) as HTMLElement
     copy.querySelectorAll('.ai-assist-citation-card').forEach(card => {
       card.removeAttribute('style')
       card.removeAttribute('data-placement')
+    })
+    copy.querySelectorAll('[data-bs-title][aria-describedby]').forEach(element => {
+      element.removeAttribute('aria-describedby')
     })
     html = copy.innerHTML
   } else {
@@ -1082,6 +1111,75 @@ function nodesMatch(a: Node, b: Node): boolean {
   return false
 }
 
+function disposeMarkdownTooltips(node: Node) {
+  if (!(node instanceof Element)) return
+  const elements = [node, ...Array.from(node.querySelectorAll('[data-bs-title]'))]
+  elements.forEach(element => {
+    if (!element.matches('[data-bs-title]')) return
+    const instance = Tooltip.getInstance(element)
+    if (instance) {
+      element.dispatchEvent(
+        new Event('ai-markdown-tooltip-dispose', { bubbles: true })
+      )
+      instance.dispose()
+    }
+  })
+}
+
+const visibleMarkdownTooltips = new Set<Element>()
+
+function handleMarkdownTooltipEscape(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || visibleMarkdownTooltips.size === 0) return
+  visibleMarkdownTooltips.forEach(element => Tooltip.getInstance(element)?.hide())
+  event.stopPropagation()
+}
+
+function showMarkdownTooltip(event: Event) {
+  if (visibleMarkdownTooltips.size === 0) {
+    document.addEventListener('keydown', handleMarkdownTooltipEscape, true)
+  }
+  visibleMarkdownTooltips.add(event.target as Element)
+}
+
+function hideMarkdownTooltip(event: Event) {
+  visibleMarkdownTooltips.delete(event.target as Element)
+  if (visibleMarkdownTooltips.size === 0) {
+    document.removeEventListener('keydown', handleMarkdownTooltipEscape, true)
+  }
+}
+
+// Markdown is reconciled as HTML, so a single delegated tooltip handles both
+// existing nodes and nodes added while the reply is streaming.
+export function useMarkdownTooltips(
+  ref: React.RefObject<HTMLDivElement>,
+  mounted: boolean
+) {
+  useLayoutEffect(() => {
+    const container = ref.current
+    if (!container || !mounted) return
+
+    const tooltip = new Tooltip(container, {
+      selector: '[data-bs-title]',
+      trigger: 'hover focus',
+      delay: { show: 300, hide: 290 },
+      container: 'body',
+    })
+    container.addEventListener('show.bs.tooltip', showMarkdownTooltip)
+    container.addEventListener('hide.bs.tooltip', hideMarkdownTooltip)
+    container.addEventListener('ai-markdown-tooltip-dispose', hideMarkdownTooltip)
+    return () => {
+      disposeMarkdownTooltips(container)
+      container.removeEventListener('show.bs.tooltip', showMarkdownTooltip)
+      container.removeEventListener('hide.bs.tooltip', hideMarkdownTooltip)
+      container.removeEventListener(
+        'ai-markdown-tooltip-dispose',
+        hideMarkdownTooltip
+      )
+      tooltip.dispose()
+    }
+  }, [ref, mounted])
+}
+
 /**
  * Reconciles the container's top-level child elements with new HTML,
  * preserving unchanged leading blocks so earlier text, citations, and tables
@@ -1090,6 +1188,21 @@ function nodesMatch(a: Node, b: Node): boolean {
 export function reconcileContainerHtml(container: HTMLElement, newHtml: string) {
   const template = document.createElement('template')
   template.innerHTML = newHtml
+  template.content.querySelectorAll('*').forEach(element => {
+    // Do not allow authored HTML to configure Bootstrap's tooltip behavior.
+    Array.from(element.attributes).forEach(attribute => {
+      if (attribute.name.startsWith('data-bs-')) {
+        element.removeAttribute(attribute.name)
+      }
+    })
+    const title = element.getAttribute('title')
+    if (title === null) return
+    element.removeAttribute('title')
+    if (title) element.setAttribute('data-bs-title', title)
+    if (title && element.classList.contains('ai-assist-footnote-ref')) {
+      element.setAttribute('tabindex', '0')
+    }
+  })
   const newNodes = Array.from(template.content.childNodes)
   const currentNodes = Array.from(container.childNodes)
 
@@ -1107,6 +1220,7 @@ export function reconcileContainerHtml(container: HTMLElement, newHtml: string) 
       const current = container.childNodes[j]
       const next = newNodes[j]
       if (!nodesMatch(current, next)) {
+        disposeMarkdownTooltips(current)
         container.replaceChild(next, current)
       }
     } else {
@@ -1116,6 +1230,7 @@ export function reconcileContainerHtml(container: HTMLElement, newHtml: string) 
 
   // Clean up any extra trailing nodes if content shrank
   while (container.childNodes.length > newNodes.length) {
+    disposeMarkdownTooltips(container.lastChild!)
     container.removeChild(container.lastChild!)
   }
 }
@@ -1143,14 +1258,16 @@ function flashButton(btn: HTMLElement, options: FlashButtonOptions): void {
   if (label) {
     label.textContent = options.activeLabel
   }
-  btn.setAttribute('title', options.activeTitle)
+  btn.setAttribute('data-bs-title', options.activeTitle)
+  Tooltip.getInstance(btn)?.setContent({ '.tooltip-inner': options.activeTitle })
 
   const timer = window.setTimeout(() => {
     btn.classList.remove(options.activeClass)
     if (label) {
       label.textContent = options.idleLabel
     }
-    btn.setAttribute('title', options.idleTitle)
+    btn.setAttribute('data-bs-title', options.idleTitle)
+    Tooltip.getInstance(btn)?.setContent({ '.tooltip-inner': options.idleTitle })
     buttonTimers.delete(btn)
   }, options.timeoutMs ?? 2000)
 
@@ -1181,6 +1298,7 @@ export const MarkdownContent: FC<{
   baseUrl?: string
   style?: React.CSSProperties
 }> = ({ content, onOpenFile, isLive = false, sources, baseUrl, style }) => {
+  const { t } = useTranslation()
   const defaultOpenFile = useOpenFileInEditor()
   const openFile = onOpenFile ?? defaultOpenFile
   const { editorTheme, editorVars } = useEditorThemeStyles()
@@ -1231,6 +1349,8 @@ export const MarkdownContent: FC<{
     }
   }, [html, animating])
 
+  useMarkdownTooltips(containerRef, Boolean(html))
+
   const handleClick = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
       const target = e.target as HTMLElement
@@ -1253,10 +1373,10 @@ export const MarkdownContent: FC<{
         flashButton(insertBtn, {
           activeClass: 'is-inserted',
           labelSelector: '.ai-assist-insert-text',
-          activeLabel: 'Inserted!',
-          idleLabel: 'Insert',
-          activeTitle: 'Inserted!',
-          idleTitle: 'Insert at cursor',
+          activeLabel: t('ai_assist_inserted', 'Inserted!'),
+          idleLabel: t('insert', 'Insert'),
+          activeTitle: t('ai_assist_inserted', 'Inserted!'),
+          idleTitle: t('ai_assist_insert_at_cursor', 'Insert at cursor'),
         })
         return
       }
@@ -1281,10 +1401,13 @@ export const MarkdownContent: FC<{
         flashButton(tableInsertBtn, {
           activeClass: 'is-inserted',
           labelSelector: '.ai-assist-insert-text',
-          activeLabel: 'Inserted!',
-          idleLabel: 'Insert',
-          activeTitle: 'Inserted!',
-          idleTitle: 'Insert as LaTeX table',
+          activeLabel: t('ai_assist_inserted', 'Inserted!'),
+          idleLabel: t('insert', 'Insert'),
+          activeTitle: t('ai_assist_inserted', 'Inserted!'),
+          idleTitle: t(
+            'ai_assist_insert_as_latex_table',
+            'Insert as LaTeX table'
+          ),
         })
         return
       }
@@ -1306,10 +1429,10 @@ export const MarkdownContent: FC<{
           flashButton(copyBtn, {
             activeClass: 'is-copied',
             labelSelector: '.ai-assist-copy-text',
-            activeLabel: 'Copied!',
-            idleLabel: 'Copy',
-            activeTitle: 'Copied!',
-            idleTitle: 'Copy code',
+            activeLabel: t('ai_assist_copied', 'Copied!'),
+            idleLabel: t('copy', 'Copy'),
+            activeTitle: t('ai_assist_copied', 'Copied!'),
+            idleTitle: t('ai_assist_copy_code', 'Copy code'),
           })
         })
         return

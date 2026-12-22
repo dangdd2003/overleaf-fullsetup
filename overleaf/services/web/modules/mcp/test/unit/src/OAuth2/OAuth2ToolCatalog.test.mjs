@@ -26,6 +26,8 @@ function mockJsonResponse(status, body) {
 }
 
 describe('OAuth2ToolCatalog', () => {
+  const originalEnableMcp = Settings.enableMcp
+  const originalMcp = Settings.mcp
   let originalFetch
 
   beforeEach(() => {
@@ -36,6 +38,8 @@ describe('OAuth2ToolCatalog', () => {
   })
 
   afterEach(() => {
+    Settings.enableMcp = originalEnableMcp
+    Settings.mcp = originalMcp
     globalThis.fetch = originalFetch
     vi.restoreAllMocks()
   })

@@ -38,11 +38,16 @@ block append meta
 	)
 	meta(name='ol-user' data-type='json' content=user)
 	meta(name='ol-showAiFeatures' data-type='boolean' content=showAiFeatures)
+	meta(name='ol-aiTurnedOffByAdmin' data-type='boolean' content=aiTurnedOffByAdmin)
 	meta(name='ol-labsExperiments' data-type='json' content=labsExperiments)
 	meta(name='ol-dropbox' data-type='json' content=dropbox)
 	meta(name='ol-github' data-type='json' content=github)
 	meta(name='ol-projectSyncSuccessMessage' content=projectSyncSuccessMessage)
 	meta(name='ol-projectSyncErrorMessage' content=projectSyncErrorMessage)
+	meta(
+		name='ol-referenceLinkingSuccessMessage'
+		content=referenceLinkingSuccessMessage
+	)
 	meta(
 		name='ol-referenceLinkingErrorMessage'
 		content=referenceLinkingErrorMessage
@@ -65,6 +70,10 @@ block append meta
 		content=googleDriveSyncEnabled
 	)
 	meta(name='ol-mcpEnabled' data-type='boolean' content=mcpEnabled)
+	meta(name='ol-mcpServerAccess' data-type='boolean' content=mcpServerAccess)
+	meta(name='ol-gitBridgeAccess' data-type='boolean' content=gitBridgeAccess)
+	meta(name='ol-gitBridgeTurnedOffByAdmin' data-type='boolean' content=gitBridgeTurnedOffByAdmin)
+	meta(name='ol-mcpTurnedOffByAdmin' data-type='boolean' content=mcpTurnedOffByAdmin)
 	meta(name='ol-isSaas' data-type='boolean' content=isSaas)
 	meta(
 		name='ol-memberOfSSOEnabledGroups'

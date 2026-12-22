@@ -423,21 +423,26 @@ export default function GroupUsers() {
             onHide={() => setUserToRemove(undefined)}
           >
             <OLModalHeader>
-              <OLModalTitle>Remove user from group?</OLModalTitle>
+              <OLModalTitle>
+                {t('remove_user_from_group_title', 'Remove user from group?')}
+              </OLModalTitle>
             </OLModalHeader>
             <OLModalBody>
-              Are you sure you want to remove {userToRemove.email} from the
-              group?
+              {t(
+                'remove_user_from_group_body',
+                'Are you sure you want to remove __email__ from the group?',
+                { email: userToRemove.email }
+              )}
             </OLModalBody>
             <OLModalFooter>
               <OLButton
                 onClick={() => setUserToRemove(undefined)}
                 variant="secondary"
               >
-                Cancel
+                {t('cancel', 'Cancel')}
               </OLButton>
               <OLButton onClick={() => handleRemoveUser(userToRemove)}>
-                Remove
+                {t('remove', 'Remove')}
               </OLButton>
             </OLModalFooter>
           </OLModal>

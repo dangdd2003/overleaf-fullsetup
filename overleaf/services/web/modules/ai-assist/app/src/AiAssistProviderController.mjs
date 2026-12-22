@@ -1,17 +1,20 @@
+import globalProviderStore from './AiAssistGlobalProviderStore.mjs'
+import registry from './AiAssistRequestRegistry.mjs'
+import { MAX_OUTPUT_TOKENS } from '../../shared/model-limits.mjs'
+import { createRequestClientFactory } from './AiAssistRequestClient.mjs'
 import logger from '@overleaf/logger'
 import Settings from '@overleaf/settings'
 import './ModuleSettings.mjs'
 import {
-  bindStoredApiKey,
+  REASONING_EFFORTS,
   createProviderClient,
   normalizeProviderBaseUrl,
+  validateSafeProviderBaseUrl,
 } from './AiAssistProviders.mjs'
 import { ProviderError } from './AiAssistErrors.mjs'
 import defaultUserSettingsStore, {
   MASKED_SECRET,
-  applyStoredProviderSecret,
-  resolveStoredWebSearchSettings,
-  stripMaskedProviderSecret,
+  canReuseStoredProviderSecret,
 } from './AiAssistUserSettingsStore.mjs'
 import { streamWithRetry } from './AiAssistRetry.mjs'
 import SessionManager from '../../../../app/src/Features/Authentication/SessionManager.mjs'
@@ -34,9 +37,6 @@ import {
  * reach: mixed content, Private Network Access and CORS all block it.
  */
 
-/** What the page shows in place of a stored API key it must not see again. */
-const isMaskedKey = key => key === MASKED_SECRET
-
 function errorPayload(err) {
   return {
     code:
@@ -57,8 +57,12 @@ function sendMissingProviderSettings(res) {
   })
 }
 
+const TEST_MAX_TOKENS = 64
+const TEST_TIMEOUT_MS = 30000
+
 function httpStatusFor(err) {
   if (
+    err?.code === 'invalidProviderSettings' ||
     err?.code === 'invalidProviderUrl' ||
     err?.code === 'restrictedProviderUrl' ||
     err?.code === 'invalidWebSearchSettings' ||
@@ -76,11 +80,17 @@ function abortOnDisconnect(req, res) {
     if (!res.writableEnded) controller.abort()
   }
   res.on?.('close', onClose)
-  return controller
+  return {
+    controller,
+    signal: req.aiRequestSignal
+      ? AbortSignal.any([controller.signal, req.aiRequestSignal])
+      : controller.signal,
+  }
 }
 
 /** What the editor's text-only route passes on: no tool calls, no thinking. */
 const EDITOR_CHUNKS = new Set(['text', 'stop'])
+const EDITOR_FEATURES = new Set(['completion', 'language', 'writing', 'texgpt', 'equation', 'table'])
 
 // Editor completions are short and shown inline: their limits are tight
 const EDITOR_MAX_TOKENS = 4096
@@ -88,28 +98,23 @@ const EDITOR_CONNECT_MS = 20000
 const EDITOR_IDLE_MS = 30000
 const EDITOR_TOTAL_MS = 90000
 const EDITOR_MAX_CONCURRENT = 4
+// Chat panel and Error Assist streams: a few tabs, never a fan-out
+const CHAT_MAX_CONCURRENT = 4
 
-// Editor streams in progress, per user, in this process
+// Streams in progress, per user, in this process
 const editorStreamsByUser = new Map()
+const chatStreamsByUser = new Map()
 
-/** Whether settings the page sent describe the same provider as a stored slot. */
-function sameProvider(sent, stored) {
-  if (sent.type !== stored.type) return false
-  const base = s => normalizeProviderBaseUrl(s.type, s.baseUrl || s.baseURL) || ''
-  if (base(sent) !== base(stored)) return false
-  return !sent.model || !stored.model || sent.model === stored.model
-}
-
-/** A slot for one editor stream, or null when the user already has the maximum. */
-function acquireEditorStream(userId) {
+/** A slot for one stream, or null when the user already has the maximum. */
+function acquireStream(streamsByUser, max, userId) {
   const key = userId || ''
-  const count = editorStreamsByUser.get(key) ?? 0
-  if (count >= EDITOR_MAX_CONCURRENT) return null
-  editorStreamsByUser.set(key, count + 1)
+  const count = streamsByUser.get(key) ?? 0
+  if (count >= max) return null
+  streamsByUser.set(key, count + 1)
   return () => {
-    const left = (editorStreamsByUser.get(key) ?? 1) - 1
-    if (left > 0) editorStreamsByUser.set(key, left)
-    else editorStreamsByUser.delete(key)
+    const left = (streamsByUser.get(key) ?? 1) - 1
+    if (left > 0) streamsByUser.set(key, left)
+    else streamsByUser.delete(key)
   }
 }
 
@@ -133,122 +138,67 @@ export class AiAssistProviderController {
     clientFactory = createProviderClient,
     webSearchTester = testWebSearch,
     userSettingsStore = defaultUserSettingsStore,
+    providerStore = globalProviderStore,
   } = {}) {
-    this.clientFactory = clientFactory
+    this.createAdminTransport = clientFactory
+    this.createRequestClient = createRequestClientFactory(clientFactory)
     this.webSearchTester = webSearchTester
     this.userSettingsStore = userSettingsStore
+    this.providerStore = providerStore
   }
 
-  /** The slot a request's settings field stands for when it names none. */
-  _slotFor(req, field, requested) {
-    if (requested?.slot) return requested.slot
-    if (
-      field === 'fallbackProviderSettings' ||
-      field === 'fastProviderSettings'
-    ) {
-      return 'fastProvider'
-    }
-    return req.body?.slot || 'provider'
-  }
-
-  /** The settings with the base URL normalized, or null without a provider type. */
-  _finalizeSettings(providerSettings) {
-    if (
-      !providerSettings ||
-      typeof providerSettings !== 'object' ||
-      !providerSettings.type
-    ) {
-      return null
-    }
-    const rawBaseUrl = providerSettings.baseUrl || providerSettings.baseURL
-    const baseUrl = normalizeProviderBaseUrl(providerSettings.type, rawBaseUrl)
-    const { baseURL: _omitBaseURL, ...rest } = providerSettings
-    return {
-      ...rest,
-      baseUrl,
-    }
-  }
-
-  async _resolveProviderSettings(req, field = 'providerSettings') {
-    const requested = req.body?.[field]
-    const userId = req.session ? SessionManager.getLoggedInUserId(req.session) : null
-    const needsStored =
-      !requested ||
-      !requested.type ||
-      !requested.apiKey ||
-      isMaskedKey(requested.apiKey)
-    let stored = null
-    if (userId && needsStored) {
-      try {
-        const internal = await this.userSettingsStore.getInternalUserSettings(userId)
-        stored = internal[this._slotFor(req, field, requested)] ?? null
-      } catch {}
-    }
-    let providerSettings
-    if (!requested || !requested.type) {
-      // Nothing usable was sent: the stored slot stands for the whole provider
-      providerSettings = stored?.type ? stored : null
-    } else if (needsStored) {
-      // A stored key is sent only to the provider and address it was saved for
-      providerSettings = bindStoredApiKey(requested, stored)
-    } else {
-      providerSettings = requested
-    }
-    providerSettings = stripMaskedProviderSecret(providerSettings)
-    return this._finalizeSettings(providerSettings)
-  }
-
-  /**
-   * The editor's provider: the stored slot alone. Settings the page sends with
-   * an editor request are not used, so a page cannot pick the host or key.
-   */
-  async _storedProviderSettings(req, userId) {
-    if (!userId) return { primary: null, fallback: null }
-    try {
-      const internal = await this.userSettingsStore.getInternalUserSettings(userId)
-      const usable = slot =>
-        internal[slot]?.type ? this._finalizeSettings(internal[slot]) : null
-      // The page names the provider it wants by sending that slot's settings
-      // (fast model first, main model as fallback). Only the stored copy of the
-      // slot it matches is used, so the page picks a slot, never a host or key.
-      const slotOf = sent => {
-        if (!sent || typeof sent !== 'object') return null
-        if (sent.slot === 'fastProvider' || sent.slot === 'provider') {
-          return sent.slot
-        }
-        for (const slot of ['fastProvider', 'provider']) {
-          const stored = internal[slot]
-          if (stored?.type && sameProvider(sent, stored)) return slot
-        }
-        return null
+  async _resolveProviderSettings(req, { forceSlot } = {}) {
+    const slot = forceSlot ?? (req?.body?.slot === 'fast' ? 'fast' : 'primary')
+    const secretSlot =
+      req?.body?.secretSlot === 'primary'
+        ? 'primary'
+        : req?.body?.secretSlot === 'fast'
+          ? 'fast'
+          : slot
+    const draft = req?.body?.useDraft === true ? req?.body?.providerSettings : null
+    if (draft && typeof draft === 'object') {
+      if (!draft.type || typeof draft.type !== 'string') {
+        throw new ProviderError('Select a provider type first.', {
+          code: 'invalidProviderSettings',
+          status: 400,
+        })
       }
-      const primarySlot =
-        (req.body?.slot === 'fastProvider' && 'fastProvider') ||
-        slotOf(req.body?.providerSettings) ||
-        'provider'
-      const fallbackSlot = slotOf(req.body?.fallbackProviderSettings)
-      const primary = usable(primarySlot)
-      const fallback =
-        fallbackSlot && fallbackSlot !== primarySlot ? usable(fallbackSlot) : null
-      return { primary, fallback }
-    } catch {
-      return { primary: null, fallback: null }
+      const baseUrl = normalizeProviderBaseUrl(draft.type, draft.baseUrl || '')
+      validateSafeProviderBaseUrl(baseUrl)
+      let apiKey = typeof draft.apiKey === 'string' ? draft.apiKey.trim() : ''
+      if (apiKey === MASKED_SECRET) {
+        const stored = await this.providerStore.getInternal({
+          fast: secretSlot === 'fast',
+        })
+        if (!canReuseStoredProviderSecret({ ...draft, baseUrl }, stored)) {
+          throw new ProviderError(
+            'Enter a new API key when changing provider or endpoint.',
+            { code: 'invalidProviderSettings', status: 400 }
+          )
+        }
+        apiKey = stored?.apiKey || ''
+      }
+      return {
+        ...draft,
+        baseUrl,
+        apiKey,
+        model: typeof draft.model === 'string' ? draft.model.trim() : '',
+      }
     }
+    return this.providerStore.getInternal({ fast: slot === 'fast' })
   }
 
   /** One small search through the configured web search backend. */
   testWebSearch = async (req, res) => {
     let settings
     try {
-      const userId = req.session ? SessionManager.getLoggedInUserId(req.session) : null
-      const clientSettings = await resolveStoredWebSearchSettings(
-        req.body?.webSearchSettings,
-        this.userSettingsStore,
-        userId
-      )
+      const draft = req.body?.webSearchSettings
+      const clientSettings = draft == null
+        ? await this.providerStore.getInternalWebSearch()
+        : await this.providerStore.resolveWebSearchDraft(draft)
 
       if (
-        clientSettings?.sourceMode === 'server' &&
+        (!clientSettings || clientSettings.sourceMode === 'server') &&
         Settings.aiAssist?.serverWebSearch?.enabled
       ) {
         settings = Settings.aiAssist.serverWebSearch
@@ -275,19 +225,16 @@ export class AiAssistProviderController {
     } catch (err) {
       return res.status(400).json({ error: errorPayload(err) })
     }
-    const controller = abortOnDisconnect(req, res)
+    const { controller, signal } = abortOnDisconnect(req, res)
     try {
       const outcome = await this.webSearchTester(settings, {
-        signal: controller.signal,
+        signal,
       })
       res.json(outcome)
     } catch (err) {
       if (controller.signal.aborted) return
-      logger.debug(
-        { err, type: settings.type },
-        '[AiAssist] web search test failed'
-      )
-      res.status(httpStatusFor(err)).json({ error: errorPayload(err) })
+      logger.debug({ type: settings.type }, '[AiAssist] web search test failed')
+      res.status(httpStatusFor(err)).json({ error: { code: 'webSearchTestFailed', message: 'The web search test failed.' } })
     }
   }
 
@@ -299,10 +246,10 @@ export class AiAssistProviderController {
       return res.status(httpStatusFor(err)).json({ error: errorPayload(err) })
     }
     if (!providerSettings) return sendMissingProviderSettings(res)
-    const controller = abortOnDisconnect(req, res)
+    const { controller, signal } = abortOnDisconnect(req, res)
     try {
-      const client = this.clientFactory(providerSettings)
-      const models = await client.listModels({ signal: controller.signal })
+      const client = this.createAdminTransport(providerSettings)
+      const models = await client.listModels({ signal })
       res.json({ models })
     } catch (err) {
       if (controller.signal.aborted) return
@@ -314,37 +261,113 @@ export class AiAssistProviderController {
     }
   }
 
-  test = async (req, res) => {
+  async _runConnectionTest(req, res, { forceSlot } = {}) {
+    const slot = forceSlot ?? (req?.body?.slot === 'fast' ? 'fast' : 'primary')
     let providerSettings
     try {
-      providerSettings = await this._resolveProviderSettings(req)
+      providerSettings = await this._resolveProviderSettings(req, {
+        forceSlot: slot,
+      })
     } catch (err) {
       return res.status(httpStatusFor(err)).json({ error: errorPayload(err) })
     }
     if (!providerSettings) return sendMissingProviderSettings(res)
-    const controller = abortOnDisconnect(req, res)
+    if (
+      !providerSettings.model ||
+      typeof providerSettings.model !== 'string' ||
+      !providerSettings.model.trim()
+    ) {
+      return res.status(400).json({
+        error: errorPayload(
+          new ProviderError('A model ID is required to test the connection.', {
+            code: 'invalidProviderSettings',
+            status: 400,
+          })
+        ),
+      })
+    }
+
+    const { controller, signal } = abortOnDisconnect(req, res)
+    const timeoutController = new AbortController()
+    let timedOut = false
+    const timer = setTimeout(() => {
+      timedOut = true
+      timeoutController.abort()
+    }, TEST_TIMEOUT_MS)
+    timer.unref?.()
+    const combinedSignal = AbortSignal.any([
+      signal,
+      timeoutController.signal,
+    ])
     const startedAt = Date.now()
     try {
-      const client = this.clientFactory(providerSettings)
-      // eslint-disable-next-line no-unused-vars
-      for await (const _chunk of client.streamChat({
-        system: 'Reply with the single word: ok',
+      const client = this.createAdminTransport({
+        ...providerSettings,
+        connectTimeoutMs: TEST_TIMEOUT_MS,
+        streamIdleTimeoutMs: TEST_TIMEOUT_MS,
+      })
+
+      let ttftMs = null
+      let receivedContent = false
+      for await (const chunk of client.streamChat({
+        system: 'Reply with ok.',
         messages: [{ role: 'user', content: 'ok' }],
-        maxTokens: 1,
-        signal: controller.signal,
+        maxTokens: TEST_MAX_TOKENS,
+        tools: [],
+        signal: combinedSignal,
       })) {
-        break
+        const isContent =
+          (chunk?.type === 'text' || chunk?.type === 'thinking') &&
+          typeof chunk.text === 'string' &&
+          chunk.text.length > 0
+        if (isContent) {
+          ttftMs = Date.now() - startedAt
+          receivedContent = true
+          break
+        }
       }
-      res.json({ latencyMs: Date.now() - startedAt })
+      if (!receivedContent) {
+        throw new ProviderError(
+          'The model responded without returning any text.',
+          { code: 'providerEmptyResponse', status: 502 }
+        )
+      }
+      res.json({
+        ok: true,
+        slot,
+        model: providerSettings.model,
+        latencyMs: Date.now() - startedAt,
+        ttftMs,
+      })
     } catch (err) {
       if (controller.signal.aborted) return
+      if (timedOut) {
+        return res.status(502).json({
+          error: errorPayload(
+            new ProviderError('Connection test timed out after 30 seconds.', {
+              code: 'providerTimeout',
+              status: 502,
+            })
+          ),
+        })
+      }
       logger.debug(
-        { err, type: providerSettings.type },
+        { err, type: providerSettings.type, slot },
         '[AiAssist] provider test failed'
       )
       res.status(httpStatusFor(err)).json({ error: errorPayload(err) })
+    } finally {
+      clearTimeout(timer)
     }
   }
+
+  test = (req, res) => this._runConnectionTest(req, res)
+
+  testPrimary = (req, res) =>
+    this._runConnectionTest(req, res, { forceSlot: 'primary' })
+
+  testFast = (req, res) =>
+    this._runConnectionTest(req, res, { forceSlot: 'fast' })
 
   /**
    * Streams one model turn as newline-delimited JSON chunks. The agent loop
@@ -365,26 +388,67 @@ export class AiAssistProviderController {
 
   relayChat = async (req, res, { tools: toolsAllowed, editor = false }) => {
     const userId = req.session ? SessionManager.getLoggedInUserId(req.session) : null
-    let primarySettings
-    let fallbackSettings = null
-    if (editor) {
-      const stored = await this._storedProviderSettings(req, userId)
-      primarySettings = stored.primary
-      fallbackSettings = stored.fallback
-    } else {
-      try {
-        primarySettings = await this._resolveProviderSettings(req, 'providerSettings')
-        fallbackSettings = await this._resolveProviderSettings(req, 'fallbackProviderSettings')
-      } catch (err) {
-        return res.status(httpStatusFor(err)).json({ error: errorPayload(err) })
+    const modelOverride = req.body?.modelOverride
+    if (modelOverride !== undefined && modelOverride !== 'fast' && modelOverride !== 'advanced') {
+      return res.status(400).json({
+        error: { code: 'invalidRequest', message: 'Invalid model override' },
+      })
+    }
+    const feature = req.body?.editorFeature === undefined ? 'completion' : req.body.editorFeature
+    if (editor && !EDITOR_FEATURES.has(feature)) {
+      return res.status(400).json({
+        error: { code: 'invalidRequest', message: 'Invalid editor feature' },
+      })
+    }
+    if (editor) registry.editorFeature(feature)
+    // The page may request a role, never a model ID, endpoint or capacity.
+    const fast = modelOverride === 'fast' || (editor && (
+      feature === 'completion' ||
+      (feature === 'language' && req.body?.chatModel !== 'advanced')
+    ))
+    let primarySettings = await this.providerStore.getInternal({ fast, strictFast: fast })
+    // Advanced requests can still run when only Fast is configured.
+    let fallbackFrom = null
+    if (!fast && !primarySettings) {
+      primarySettings = await this.providerStore.getInternal({ fast: true, strictFast: true })
+      if (primarySettings) {
+        fallbackFrom = 'advanced'
       }
     }
-    if (!primarySettings && !fallbackSettings) {
+    if (!primarySettings) {
       return sendMissingProviderSettings(res)
     }
 
-    const activePrimary = primarySettings || fallbackSettings
-    const activeFallback = primarySettings ? fallbackSettings : null
+    const requested = req.body?.providerSettings
+    let effectiveSettings = primarySettings
+    if (editor) {
+      if (primarySettings.type === 'openai') {
+        const effort = requested?.reasoningEffort
+        if (effort === 'none' || effort === 'low') {
+          effectiveSettings = { ...primarySettings, reasoningEffort: effort }
+        }
+      } else if (requested?.thinking === false) {
+        effectiveSettings = { ...primarySettings, thinking: false }
+      }
+    } else {
+      const allowed = REASONING_EFFORTS[primarySettings.type]
+      const rawEffort = req.body?.reasoningEffort ?? requested?.reasoningEffort
+      const rawThinking = req.body?.thinking ?? requested?.thinking
+      const reasoningEffort =
+        Array.isArray(allowed) &&
+        typeof rawEffort === 'string' &&
+        allowed.includes(rawEffort)
+          ? rawEffort
+          : undefined
+      const thinking = typeof rawThinking === 'boolean' ? rawThinking : undefined
+      if (reasoningEffort !== undefined || thinking !== undefined) {
+        effectiveSettings = {
+          ...primarySettings,
+          ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+          ...(thinking !== undefined ? { thinking } : {}),
+        }
+      }
+    }
 
     const request = req.body?.request
     if (
@@ -415,7 +479,7 @@ export class AiAssistProviderController {
     const withImages = hasImages(request.messages)
     const tools = Array.isArray(request.tools) ? request.tools : []
     const contextWindow =
-      Number(request.contextWindow) > 0 ? Number(request.contextWindow) : undefined
+      Number(primarySettings.contextWindow) > 0 ? Number(primarySettings.contextWindow) : undefined
     if (!toolsAllowed && tools.length > 0) {
       return res.status(400).json({
         error: {
@@ -425,8 +489,10 @@ export class AiAssistProviderController {
       })
     }
 
-    const releaseEditorStream = editor ? acquireEditorStream(userId) : null
-    if (editor && !releaseEditorStream) {
+    const releaseStream = editor
+      ? acquireStream(editorStreamsByUser, EDITOR_MAX_CONCURRENT, userId)
+      : acquireStream(chatStreamsByUser, CHAT_MAX_CONCURRENT, userId)
+    if (!releaseStream) {
       return res.status(429).json({
         error: errorPayload(
           new ProviderError('Too many AI requests are running. Try again shortly.', {
@@ -437,7 +503,7 @@ export class AiAssistProviderController {
       })
     }
 
-    const controller = abortOnDisconnect(req, res)
+    const { controller, signal } = abortOnDisconnect(req, res)
     // The editor's whole reply is bounded in time; the timer reports as a timeout
     let timedOut = false
     const totalTimer = editor
@@ -446,9 +512,12 @@ export class AiAssistProviderController {
           controller.abort()
         }, EDITOR_TOTAL_MS)
       : null
+    res.setHeader('X-AI-Model-Slot', fast || fallbackFrom ? 'fast' : 'advanced')
+    if (fallbackFrom) {
+      res.setHeader('X-AI-Fallback-From', fallbackFrom)
+    }
     const write = openNdjson(res)
     let emittedAny = false
-    let currentSettings = activePrimary
     // The chat panel shows a status line while it waits; editor features run unseen
     const retryPolicy = RELAY_RETRY_POLICIES.has(req.body?.retryPolicy)
       ? req.body.retryPolicy
@@ -457,8 +526,7 @@ export class AiAssistProviderController {
         : 'background'
 
     const tryStream = async settings => {
-      currentSettings = settings
-      const client = this.clientFactory(
+      const client = this.createRequestClient(
         editor
           ? {
               ...settings,
@@ -467,9 +535,10 @@ export class AiAssistProviderController {
             }
           : settings
       )
-      const maxTokens = editor
-        ? Math.min(Number(request.maxTokens) || EDITOR_MAX_TOKENS, EDITOR_MAX_TOKENS)
-        : request.maxTokens
+      const operationMax = editor ? Math.min(EDITOR_MAX_TOKENS, MAX_OUTPUT_TOKENS) : MAX_OUTPUT_TOKENS
+      const configuredMax = Number.isSafeInteger(settings.maxOutputTokens) && settings.maxOutputTokens > 0 ? settings.maxOutputTokens : operationMax
+      const requestedMax = Number.isSafeInteger(request.maxTokens) && request.maxTokens > 0 ? request.maxTokens : operationMax
+      const maxTokens = Math.min(operationMax, configuredMax, requestedMax)
       // A failure is retried only while nothing has reached the page yet
       const relayed = streamWithRetry(
         async function* () {
@@ -480,7 +549,7 @@ export class AiAssistProviderController {
             contextWindow,
             tools: toolsAllowed ? tools : [],
             cacheHints: request.cacheHints,
-            signal: controller.signal,
+            signal,
           })) {
             if (!toolsAllowed && !EDITOR_CHUNKS.has(chunk?.type)) continue
             yield chunk
@@ -488,7 +557,7 @@ export class AiAssistProviderController {
         },
         {
           policy: retryPolicy,
-          signal: controller.signal,
+          signal,
           canRetry: () => !emittedAny,
           onRetry: event => write(event),
         }
@@ -500,23 +569,7 @@ export class AiAssistProviderController {
     }
 
     try {
-      try {
-        await tryStream(activePrimary)
-      } catch (primaryErr) {
-        if (!emittedAny && activeFallback && !controller.signal.aborted) {
-          logger.info(
-            {
-              err: primaryErr,
-              primary: activePrimary.type,
-              fallback: activeFallback.type,
-            },
-            '[AiAssist] primary provider failed before response, falling back to secondary'
-          )
-          await tryStream(activeFallback)
-        } else {
-          throw primaryErr
-        }
-      }
+      await tryStream(effectiveSettings)
       write({ type: 'done' })
     } catch (err) {
       if (timedOut) {
@@ -541,7 +594,7 @@ export class AiAssistProviderController {
         logger.debug(
           {
             err,
-            type: currentSettings?.type,
+            type: primarySettings.type,
             ...(withImages ? { images: imageStats(request.messages) } : {}),
           },
           '[AiAssist] provider chat failed'
@@ -550,7 +603,7 @@ export class AiAssistProviderController {
       }
     } finally {
       clearTimeout(totalTimer)
-      releaseEditorStream?.()
+      releaseStream()
       if (!res.writableEnded) res.end()
     }
   }

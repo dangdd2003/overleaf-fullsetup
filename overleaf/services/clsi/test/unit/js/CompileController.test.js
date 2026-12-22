@@ -389,6 +389,33 @@ describe('CompileController', () => {
       })
     })
 
+    describe('when the container is killed for running out of memory', () => {
+      beforeEach(ctx => {
+        ctx.error = new Error((ctx.message = 'container killed: out of memory'))
+        ctx.error.oomKilled = true
+        ctx.CompileManager.doCompileWithLock = sinon
+          .stub()
+          .callsFake((_req, stats, timings, cb) => {
+            Object.assign(stats, ctx.stats)
+            Object.assign(timings, ctx.timings)
+            cb(ctx.error)
+          })
+        ctx.CompileController.compile(ctx.req, ctx.res)
+      })
+
+      it('should return the JSON response with the resource-limit status', ctx => {
+        ctx.res.status.calledWith(200).should.equal(true)
+        ctx.res.send
+          .calledWithMatch({
+            compile: {
+              status: 'resource-limit',
+              error: ctx.message,
+            },
+          })
+          .should.equal(true)
+      })
+    })
+
     describe('when the request times out', () => {
       beforeEach(ctx => {
         ctx.error = new Error((ctx.message = 'container timed out'))

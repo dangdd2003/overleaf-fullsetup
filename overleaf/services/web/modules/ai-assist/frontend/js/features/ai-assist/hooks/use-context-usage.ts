@@ -1,43 +1,34 @@
-import { useEffect, useMemo, useState } from 'react'
-import { TranscriptEntry } from '../agent/agent-messages'
+import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
+import type { TranscriptEntry } from '../agent/agent-messages'
+import type { ChatModel } from '../agent/chat-history-client'
 import { computeContextUsage } from '../agent/context/context-usage'
-import { ContextUsageSnapshot } from '../agent/context/context-usage-types'
-import { readSettings, SETTINGS_KEY } from '../provider-store'
-import { ProviderSettings, resolveLimits } from '../providers/types'
+import { initServerSettings, readChatProviderSettings, resolveChatModel } from '../provider-store'
+import { resolveLimits } from '../providers/types'
 
-/**
- * The context usage of a transcript under the saved provider, or null when no
- * provider is configured. Re-reads the settings when they change here or in
- * another tab, so the meter follows a switch of model or window at once.
- */
-export function useContextUsage(
-  transcript: TranscriptEntry[]
-): ContextUsageSnapshot | null {
-  const [settings, setSettings] = useState<ProviderSettings | null>(() =>
-    readSettings()
-  )
+function subscribe(onChange: () => void) {
+  window.addEventListener('aiAssist:providerChanged', onChange)
+  window.addEventListener('aiAssist:fastProviderChanged', onChange)
+  return () => {
+    window.removeEventListener('aiAssist:providerChanged', onChange)
+    window.removeEventListener('aiAssist:fastProviderChanged', onChange)
+  }
+}
 
+/** Forecast the next request, never the slot a previous run used. */
+export function useContextUsage(transcript: TranscriptEntry[], chatModel?: ChatModel) {
+  const settings = useSyncExternalStore(subscribe, () => readChatProviderSettings(chatModel))
+  const modelRole = resolveChatModel(chatModel)
+  const previousRole = useRef(modelRole)
   useEffect(() => {
-    const onProviderChanged = () => setSettings(readSettings())
-    const onStorage = (e: StorageEvent) => {
-      if (e.key === SETTINGS_KEY) {
-        setSettings(readSettings())
-      }
+    if (previousRole.current !== modelRole) {
+      previousRole.current = modelRole
+      void initServerSettings({ refresh: true })
     }
-    window.addEventListener('aiAssist:providerChanged', onProviderChanged)
-    window.addEventListener('storage', onStorage)
-    return () => {
-      window.removeEventListener('aiAssist:providerChanged', onProviderChanged)
-      window.removeEventListener('storage', onStorage)
-    }
-  }, [])
-
-  return useMemo(() => {
-    if (!settings) return null
-    return computeContextUsage({
-      transcript,
-      limits: resolveLimits(settings),
-      model: settings.model,
-    })
-  }, [transcript, settings])
+  }, [modelRole])
+  return useMemo(() => settings?.model ? computeContextUsage({
+    transcript,
+    limits: resolveLimits(settings),
+    model: settings.model,
+    modelRole,
+  }) : null, [transcript, settings, modelRole])
 }

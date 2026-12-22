@@ -9,6 +9,7 @@ import {
   useMemo,
   useState,
 } from 'react'
+import { useTranslation } from 'react-i18next'
 import useBrowserWindow from '../hooks/use-browser-window'
 import { useProjectContext } from './project-context'
 import { useDetachContext } from './detach-context'
@@ -18,7 +19,6 @@ import { saveProjectSettings } from '@/features/ide-settings/utils/api'
 import { useModalsContext } from '@/features/ide-react/context/modals-context'
 import { WritefullAPI } from './types/writefull-instance'
 import { Cobranding } from '../../../../types/cobranding'
-import { SymbolWithCharacter } from '../../../../modules/symbol-palette/frontend/js/data/symbols'
 
 type UpgradeTrackChangesModal = {
   show: boolean
@@ -30,7 +30,7 @@ export const EditorContext = createContext<
       cobranding?: Cobranding
       hasPremiumCompile?: boolean
       renameProject: (newName: string) => void
-      insertSymbol?: (symbol: SymbolWithCharacter) => void
+      insertSymbol?: (symbol: unknown) => void
       isProjectOwner: boolean
       isRestrictedTokenMember?: boolean
       isPendingEditor: boolean
@@ -150,6 +150,7 @@ export const EditorProvider: FC<React.PropsWithChildren> = ({ children }) => {
     [projectName, updateProject, projectId, showGenericMessageModal]
   )
 
+  const { t } = useTranslation()
   const { setTitle } = useBrowserWindow()
   useEffect(() => {
     const parts = []
@@ -163,15 +164,17 @@ export const EditorProvider: FC<React.PropsWithChildren> = ({ children }) => {
       parts.push('-')
     }
 
-    parts.push('Online LaTeX Editor')
-    parts.push(getMeta('ol-ExposedSettings').appName)
+    // As the server renders the title of other pages
+    parts.push(
+      `${getMeta('ol-ExposedSettings').appName}, ${t('online_latex_editor')}`
+    )
 
     const title = parts.join(' ')
 
     setTitle(title)
-  }, [projectName, setTitle, role])
+  }, [projectName, setTitle, role, t])
 
-  const insertSymbol = useCallback((symbol: SymbolWithCharacter) => {
+  const insertSymbol = useCallback((symbol: unknown) => {
     window.dispatchEvent(
       new CustomEvent('editor:insert-symbol', {
         detail: symbol,

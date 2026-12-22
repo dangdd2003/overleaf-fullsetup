@@ -1,6 +1,6 @@
 import { expect } from 'chai'
 import sinon from 'sinon'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import {
   SubresultGroup,
   SubresultItem,
@@ -369,6 +369,97 @@ describe('SubresultGroup Component', function () {
     expect(screen.getByRole('button', { name: /accept/i })).to.exist
   })
 
+  it('keeps activity folded while the confirmed edit remains actionable', function () {
+    const onDecision = sinon.stub()
+    const items: any[] = [
+      { type: 'tool_call', call: { id: 'read', name: 'read_file', args: { path: 'internal.tex' }, result: {} } },
+      { type: 'tool_call', call: { id: 'edit', name: 'edit_file', args: { path: 'raw.tex', oldText: 'raw old', newText: 'raw new' } } },
+    ]
+    render(
+      <SubresultGroup
+        items={items}
+        pendingApprovalId="edit"
+        approvalContext={{ callId: 'edit', edit: { path: 'confirmed.tex', oldText: 'before', newText: 'after' } }}
+        onDecision={onDecision}
+      />
+    )
+    expect(screen.getByText('confirmed.tex')).to.exist
+    expect(document.body.textContent).to.contain('before').and.contain('after')
+    expect(document.body.textContent).not.to.contain('raw old')
+    expect(document.body.textContent).not.to.contain('internal.tex')
+    fireEvent.click(screen.getByRole('button', { name: 'Accept' }))
+    expect(onDecision.calledOnceWith({ id: 'edit', accepted: true })).to.equal(true)
+  })
+
+  it('shows the resolved edit rather than the original tool arguments', function () {
+    const items: any[] = [{
+      type: 'tool_call',
+      call: { id: 'c-edit', name: 'edit_file', args: { path: 'original.tex', oldText: 'old', newText: 'new' } },
+    }]
+    render(<SubresultGroup items={items} isLive={false} pendingApprovalId="c-edit"
+      approvalContext={{ callId: 'c-edit', startLine: 4, edit: { path: 'resolved.tex', oldText: 'actual old', newText: 'actual new' } }}
+      onDecision={sinon.stub()} />)
+    expect(screen.getByText('resolved.tex')).to.exist
+    expect(screen.queryByText('original.tex')).to.equal(null)
+    expect(document.body.textContent).to.contain('actual old')
+  })
+
+  it('requests a new proposal on Enter, but not during IME composition', function () {
+    const items: any[] = [{
+      type: 'tool_call',
+      call: { id: 'c-edit', name: 'edit_file', args: { path: 'main.tex', oldText: 'a', newText: 'b' } },
+    }]
+    const onDecision = sinon.stub()
+    render(<SubresultGroup items={items} isLive={false} pendingApprovalId="c-edit" onDecision={onDecision} />)
+    const input = screen.getByRole('textbox')
+    fireEvent.change(input, { target: { value: 'Try another approach' } })
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229, isComposing: true })
+    expect(onDecision.called).to.equal(false)
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 13 })
+    expect(onDecision.calledOnceWith({ id: 'c-edit', accepted: false, revise: true, note: 'Try another approach' })).to.equal(true)
+  })
+
+  for (const name of ['edit_file', 'create_file', 'configure_editor_settings']) {
+    it(`changes the primary ${name} action only for nonblank instructions`, function () {
+      const onDecision = sinon.stub()
+      const items: any[] = [{ type: 'tool_call', call: { id: 'p', name, args: { path: 'main.tex' } } }]
+      render(<SubresultGroup items={items} isLive pendingApprovalId="p" onDecision={onDecision} />)
+      const input = screen.getByRole('textbox')
+      fireEvent.change(input, { target: { value: '   ' } })
+      fireEvent.keyDown(input, { key: 'Enter' })
+      expect(screen.getByRole('button', { name: 'Accept' })).to.exist
+      expect(onDecision.called).to.equal(false)
+      fireEvent.change(input, { target: { value: '  Giữ nguyên tiêu đề  ' } })
+      expect(screen.queryByRole('button', { name: 'Accept' })).not.to.exist
+      fireEvent.click(screen.getByRole('button', { name: 'Send feedback' }))
+      expect(onDecision.firstCall.args[0]).to.deep.equal({
+        id: 'p', accepted: false, revise: true, note: 'Giữ nguyên tiêu đề',
+      })
+    })
+  }
+
+  it('prevents duplicate edit decisions and allows retry after a transport error', async function () {
+    const items: any[] = [{
+      type: 'tool_call',
+      call: { id: 'c-edit', name: 'edit_file', args: { path: 'main.tex', oldText: 'a', newText: 'b' } },
+    }]
+    let fail!: (error: Error) => void
+    const onDecision = sinon.stub()
+    onDecision.onFirstCall().returns(new Promise((_, reject) => { fail = reject }))
+    onDecision.onSecondCall().resolves()
+    render(<SubresultGroup items={items} isLive={false} pendingApprovalId="c-edit" onDecision={onDecision} />)
+    const reject = screen.getByRole('button', { name: /reject/i }) as HTMLButtonElement
+    fireEvent.click(reject)
+    fireEvent.click(reject)
+    expect(onDecision.calledOnce).to.equal(true)
+    expect(reject.disabled || reject.closest('fieldset')?.disabled).to.equal(true)
+    fail(new Error('network'))
+    await waitFor(() => expect(screen.getByRole('alert')).to.exist)
+    fireEvent.click(reject)
+    expect(onDecision.calledTwice).to.equal(true)
+    expect(onDecision.secondCall.args[0]).to.include({ id: 'c-edit', accepted: false })
+  })
+
   describe('connector tool approval', function () {
     const items: any[] = [
       {
@@ -405,6 +496,29 @@ describe('SubresultGroup Component', function () {
       }
     }
 
+    it('shows one live web approval outside the folded activity, including after reconnect', function () {
+      const onDecision = sinon.stub()
+      const calls: any = [
+        { type: 'tool_call', call: { id: 'old', name: 'read_file', args: { path: 'main.tex' }, result: {} } },
+        { type: 'tool_call', call: { id: 'web', name: 'web_fetch', args: { url: 'https://example.org' } } },
+      ]
+      const view = (pending: string | null) => (
+        <SubresultGroup items={calls} isLive pendingApprovalId={pending} onDecision={onDecision} />
+      )
+      const { rerender, unmount } = render(view(null))
+      expect(screen.queryByTestId('connector-approval-card')).to.equal(null)
+      rerender(view('web'))
+      expect(screen.getAllByTestId('connector-approval-card')).to.have.length(1)
+      const header = screen.getByRole('button', { expanded: false })
+      fireEvent.click(header)
+      expect(screen.getAllByTestId('connector-approval-card')).to.have.length(1)
+      unmount()
+      render(view('web'))
+      expect(screen.getAllByTestId('connector-approval-card')).to.have.length(1)
+      fireEvent.click(screen.getAllByRole('option')[0])
+      expect(onDecision.firstCall.args[0].id).to.equal('web')
+    })
+
     it('shows a web page fetch as the permission prompt, without "don\'t ask again"', function () {
       const onDecision = sinon.stub()
       render(
@@ -436,6 +550,7 @@ describe('SubresultGroup Component', function () {
       )
       const card = screen.getByTestId('connector-approval-card')
       expect(card.textContent).to.contain('Web — Open a web page')
+      expect(card.querySelector('.ai-assist-connector-approval-tag')).to.equal(null)
       expect(card.textContent).to.contain('https://example.com/page')
       const options = screen.getAllByRole('option')
       expect(options.map(o => o.textContent)).to.deep.equal([
@@ -444,6 +559,7 @@ describe('SubresultGroup Component', function () {
       ])
       fireEvent.click(options[1])
       expect(onDecision.firstCall.args[0]).to.deep.equal({
+        id: 'c-web',
         accepted: false,
         note: undefined,
       })
@@ -453,6 +569,7 @@ describe('SubresultGroup Component', function () {
       renderPrompt()
       expect(screen.getByText('Do you want to proceed?')).to.exist
       expect(screen.getByText('GitHub — create_issue')).to.exist
+      expect(screen.getByText('MCP')).to.exist
       expect(screen.getByText('"Bug"')).to.exist
       const options = screen.getAllByRole('option')
       expect(options.map(o => o.textContent)).to.deep.equal([
@@ -462,10 +579,23 @@ describe('SubresultGroup Component', function () {
       ])
     })
 
+    it('submits a clicked approval and allows retry after a failure', async function () {
+      const onDecision = sinon.stub()
+      onDecision.onFirstCall().rejects(new Error('Network error'))
+      onDecision.onSecondCall().resolves()
+      renderPrompt(onDecision)
+      fireEvent.click(screen.getAllByRole('option')[0])
+      await waitFor(() => expect(screen.getByRole('alert').textContent).to.contain('Please try again'))
+      fireEvent.click(screen.getAllByRole('option')[0])
+      expect(onDecision).to.have.been.calledTwice
+      expect(onDecision.firstCall.args[0]).to.deep.equal({ id: 'c-mcp', accepted: true, always: false, note: undefined })
+    })
+
     it('allows once on Enter', function () {
       const { onDecision, card } = renderPrompt()
       fireEvent.keyDown(card, { key: 'Enter' })
       expect(onDecision).to.have.been.calledOnceWith({
+        id: 'c-mcp',
         accepted: true,
         always: false,
         note: undefined,
@@ -477,6 +607,7 @@ describe('SubresultGroup Component', function () {
       fireEvent.keyDown(card, { key: 'ArrowDown' })
       fireEvent.keyDown(card, { key: 'Enter' })
       expect(onDecision).to.have.been.calledOnceWith({
+        id: 'c-mcp',
         accepted: true,
         always: true,
       })
@@ -486,6 +617,7 @@ describe('SubresultGroup Component', function () {
       const { onDecision, card } = renderPrompt()
       fireEvent.keyDown(card, { key: 'Escape' })
       expect(onDecision).to.have.been.calledOnceWith({
+        id: 'c-mcp',
         accepted: false,
         note: undefined,
       })
@@ -499,20 +631,23 @@ describe('SubresultGroup Component', function () {
       fireEvent.change(note, { target: { value: 'Use the bug label' } })
       fireEvent.keyDown(note, { key: 'Enter' })
       expect(onDecision).to.have.been.calledOnceWith({
+        id: 'c-mcp',
         accepted: false,
+        revise: true,
         note: 'Use the bug label',
       })
     })
 
-    it('allows with what to do next after Tab on Yes', function () {
+    it('sends instructions after Tab on Yes without granting permission', function () {
       const { onDecision, card } = renderPrompt()
       fireEvent.keyDown(card, { key: 'Tab' })
       const note = screen.getByRole('textbox')
       fireEvent.change(note, { target: { value: 'Then link it' } })
       fireEvent.keyDown(note, { key: 'Enter' })
       expect(onDecision).to.have.been.calledOnceWith({
-        accepted: true,
-        always: false,
+        id: 'c-mcp',
+        accepted: false,
+        revise: true,
         note: 'Then link it',
       })
     })

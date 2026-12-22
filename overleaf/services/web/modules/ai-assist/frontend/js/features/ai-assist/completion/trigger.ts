@@ -56,7 +56,6 @@ type CompletionRun = {
   pos: number
   kind: CompletionKind
   model: ResolvedModel
-  fallbackModel?: ResolvedModel | null
   window: CompletionWindow
   /** The whole document when the request was made. */
   text: string
@@ -114,10 +113,7 @@ export function requestCompletion(
   const { kind } = detection ?? detectCompletion(state, pos, { automatic: !manual })
   if (!kind) return false
 
-  const fastModel = resolveSlotModel('fast')
-  const mainModel = resolveSlotModel('main')
-  const primaryModel = fastModel ?? mainModel
-  const fallbackModel = fastModel ? mainModel : null
+  const primaryModel = resolveSlotModel('fast')
 
   if (!primaryModel) {
     if (!manual) return false
@@ -151,7 +147,7 @@ export function requestCompletion(
   }
   const inMath = kind === 'math' || Boolean(mathAncestorNode(state, pos))
   const situation = describeCursor(text, pos, kind, inMath)
-  const run = { pos, kind, model: primaryModel, fallbackModel, window, text, key, manual, rejected, situation }
+  const run = { pos, kind, model: primaryModel, window, text, key, manual, rejected, situation }
   if (!manual) {
     runCompletion(view, run)
     return true
@@ -184,11 +180,10 @@ function showCached(
 }
 
 function runCompletion(view: EditorView, run: CompletionRun) {
-  const { pos, kind, model, fallbackModel, window, text, key, manual, rejected, situation } = run
+  const { pos, kind, model, window, text, key, manual, rejected, situation } = run
   const facts = completionFacts(text, pos)
   const stream = chatTextStream({
     settings: model.settings,
-    fallbackSettings: fallbackModel?.settings ?? null,
     system: COMPLETION_SYSTEM,
     messages: [
       {
@@ -198,10 +193,7 @@ function runCompletion(view: EditorView, run: CompletionRun) {
     ],
     maxTokens:
       MAX_TOKENS[kind] +
-      (thinksBeforeAnswering(model.settings) ||
-      (fallbackModel ? thinksBeforeAnswering(fallbackModel.settings) : false)
-        ? THINKING_ALLOWANCE
-        : 0),
+      (thinksBeforeAnswering(model.settings) ? THINKING_ALLOWANCE : 0),
   })
   const options = {
     kind,
@@ -227,14 +219,14 @@ function runCompletion(view: EditorView, run: CompletionRun) {
     .then(outcome => {
       if (outcome.status === 'shown' && final) completionCache.set(key, final)
     })
-    .catch((error: unknown) => {
+    .catch(() => {
       // Automatic suggestions fail silently; a manual one says why, unless the author moved on
       if (!manual || view.state.selection.main.head !== pos) return
-      const { message, hint } = (error ?? {}) as { message?: string; hint?: string }
       showNotice(view, pos, {
         name: 'error',
-        message: message || 'The request failed.',
-        hint,
+        message: 'Couldn’t finish this request.',
+        isAdvanced: false,
+        canTryWithFast: false,
       })
     })
     .finally(release)

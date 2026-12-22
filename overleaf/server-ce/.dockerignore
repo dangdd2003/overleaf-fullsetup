@@ -8,3 +8,6 @@ server-ce/test
 services/web/scripts/plan-prices
 services/web/scripts/translations
 services/web/scripts/ukamf
+
+# Never copy locally downloaded Python packages into the image.
+services/web/public/js/libs/pyodide

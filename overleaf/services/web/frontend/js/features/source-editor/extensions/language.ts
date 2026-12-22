@@ -29,8 +29,16 @@ export type Metadata = {
   searchLocalReferences: (
     query: string
   ) => Promise<AdvancedReferenceSearchResult>
+  // Set by a module: searches a reference manager, undefined when cancelled
+  searchLiveReferences?: LiveReferenceSearch
   fileTreeData: Folder
 }
+
+export type LiveReferenceSearch = (
+  provider: string,
+  query: string,
+  signal: AbortSignal
+) => Promise<{ key: string; fields: Record<string, string> }[] | undefined>
 
 /**
  * A state field that stores the metadata parsed from a project on the server.

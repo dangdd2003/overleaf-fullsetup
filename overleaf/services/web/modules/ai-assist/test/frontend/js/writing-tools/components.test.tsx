@@ -1,15 +1,20 @@
 import { expect } from 'chai'
+import i18next from 'i18next'
+import { loadFrontendLocale } from '../../../../../../test/frontend/helpers/load-frontend-locale'
 import { ReactNode, useState } from 'react'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import fetchMock from 'fetch-mock'
 import { EditorSelection, EditorState } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import customLocalStorage from '@/infrastructure/local-storage'
+import { initServerSettings, _resetCachedSettings, clearSettings, writeFastSettings } from '../../../../frontend/js/features/ai-assist/provider-store'
 import {
   CodeMirrorStateContext,
   CodeMirrorViewContext,
 } from '@/features/source-editor/components/codemirror-context'
 import { PermissionsContext } from '@/features/ide-react/context/permissions-context'
+import ReviewTooltipMenu from '@/features/review-panel/components/review-tooltip-menu'
+import { EditorProviders } from '../../../../../../test/frontend/helpers/editor-providers'
 import type { Permissions } from '@/features/ide-react/types/permissions'
 import WritingToolsAction, {
   isAvailable,
@@ -40,10 +45,9 @@ const WRITE: Permissions = {
 }
 
 function setMeta({ enabled = true } = {}) {
-  window.metaAttributesCache?.clear()
-  document.head.innerHTML = enabled
-    ? '<meta name="ol-aiAssistEnabled" data-type="boolean" content="">'
-    : ''
+  window.metaAttributesCache.set('ol-aiAssistEnabled', enabled)
+  window.metaAttributesCache.set('ol-showAiFeatures', enabled)
+  window.metaAttributesCache.set('ol-cannot-use-ai', false)
 }
 
 function ndjson(...chunks: object[]) {
@@ -109,26 +113,43 @@ function openSession(
 }
 
 describe('writing tools: components', function () {
-  beforeEach(function () {
+  let originalMeta: typeof window.metaAttributesCache
+
+  beforeEach(async function () {
+    originalMeta = window.metaAttributesCache
+    window.metaAttributesCache = new Map(originalMeta)
     clearSelectionHistory()
     setMeta()
     document.body.innerHTML = ''
     customLocalStorage.clear()
-    customLocalStorage.setItem('ai-assist:provider', {
-      type: 'anthropic',
-      baseUrl: 'https://api.anthropic.com',
-      apiKey: 'k',
-      model: 'claude',
-    })
+    _resetCachedSettings()
     customLocalStorage.setItem('ai-assist:consent', true)
     fetchMock.removeRoutes().clearHistory()
+    fetchMock.get('/ai-assist/settings', {
+      provider: { type: 'anthropic', model: 'claude' },
+      fastProvider: null,
+      webSearch: null,
+    })
     fetchMock.put('/ai-assist/preferences', { preferences: null })
+    await initServerSettings()
   })
 
   afterEach(function () {
+    window.metaAttributesCache = originalMeta
     clearSelectionHistory()
     fetchMock.removeRoutes().clearHistory()
     customLocalStorage.clear()
+    _resetCachedSettings()
+  })
+
+  it('opens the AI tooltip without collaboration providers', function () {
+    window.metaAttributesCache.set('ol-ExposedSettings', { maxEntitiesPerProject: 100 })
+    const view = renderEditor('Hello world', { from: 0, to: 0 },
+      <EditorProviders features={{ trackChangesVisible: false }}>
+        <ReviewTooltipMenu reviewFeaturesVisible={false} />
+      </EditorProviders>
+    )
+    view.destroy()
   })
 
   describe('selection box row', function () {
@@ -230,6 +251,8 @@ describe('writing tools: components', function () {
         String(fetchMock.callHistory.calls(CHAT)[0].options.body)
       )
       expect(body.providerSettings.thinking).to.equal(false)
+      expect(body.providerSettings.model).to.equal('claude')
+      expect(body.editorFeature).to.equal('writing')
       expect(body.request.messages[0].content).to.include(
         '<selection>\nThe results is good.\n</selection>'
       )
@@ -320,11 +343,22 @@ describe('writing tools: components', function () {
     })
 
     it('asks for a provider, then for consent, before sending anything', async function () {
-      customLocalStorage.removeItem('ai-assist:provider')
+      clearSettings()
       const view = renderEditor(doc, { from, to }, <WritingToolsCard />)
       openSession(view, from, to)
-      await screen.findByText('Set up an AI provider')
+      await screen.findByText('AI is currently unavailable. Please contact your administrator.')
       expect(fetchMock.callHistory.calls(CHAT)).to.have.length(0)
+    })
+
+    it('runs with Fast metadata when Advanced is not configured', async function () {
+      clearSettings()
+      writeFastSettings({ type: 'openai', model: 'fast-model', baseUrl: '', apiKey: '' })
+      fetchMock.post(CHAT, ndjson({ type: 'text', text: '<rewrite>Better.</rewrite>' }))
+      const view = renderEditor(doc, { from, to }, <WritingToolsCard />)
+      openSession(view, from, to)
+      await screen.findByRole('button', { name: /Replace/ })
+      const body = JSON.parse(String(fetchMock.callHistory.calls(CHAT)[0].options.body))
+      expect(body.providerSettings.model).to.equal('fast-model')
     })
 
     it('asks for consent first when it was never given', async function () {
@@ -332,7 +366,7 @@ describe('writing tools: components', function () {
       fetchMock.post(CHAT, ndjson({ type: 'text', text: '<rewrite>Better.</rewrite>' }))
       const view = renderEditor(doc, { from, to }, <WritingToolsCard />)
       openSession(view, from, to)
-      fireEvent.click(await screen.findByRole('button', { name: 'Allow and continue' }))
+      fireEvent.click(await screen.findByRole('button', { name: 'OK' }))
       await screen.findByRole('button', { name: /Replace/ })
       expect(fetchMock.callHistory.calls(CHAT)).to.have.length(1)
     })
@@ -436,6 +470,41 @@ describe('writing tools: components', function () {
       expect(view.state.field(writingSessionField)).to.equal(null)
     })
 
+    it('shows the translated completion and elapsed time for a cached translation', async function () {
+      const language = i18next.language
+      const loaded = i18next.hasResourceBundle('vi', 'translation')
+      const catalog = await loadFrontendLocale('vi')
+      if (!loaded) i18next.addResourceBundle('vi', 'translation', catalog)
+      try {
+        await i18next.changeLanguage('vi')
+        saveWritingToolHistory({
+          kind: 'writing-tool',
+          originalText: doc.slice(from, to),
+          action: 'translate',
+          targetLanguage: 'French',
+          history: {
+            versions: [{ text: 'Les résultats sont bons.', warnings: [], unit: 'phrase' }],
+            index: 0,
+          },
+          synonyms: [],
+          durationMs: 23000,
+          timestamp: Date.now(),
+        })
+        const view = renderEditor(doc, { from, to }, <WritingToolsCard />)
+        openSession(view, from, to, 'translate', 'French')
+        const status = await screen.findByRole('status')
+        expect(status.textContent).to.equal(
+          i18next.t('ai_assist_completed_status', {
+            action: catalog.ai_assist_popup_past_translated,
+            duration: (23).toLocaleString('vi', { style: 'unit', unit: 'second', unitDisplay: 'narrow' }),
+          })
+        )
+      } finally {
+        await i18next.changeLanguage(language)
+        if (!loaded) i18next.removeResourceBundle('vi', 'translation')
+      }
+    })
+
     it('restores previous generation from cache on mount without making chat request', async function () {
       const text = doc.slice(from, to)
       saveWritingToolHistory({
@@ -449,7 +518,7 @@ describe('writing tools: components', function () {
           index: 0,
         },
         synonyms: [],
-        durationMs: 250,
+        durationMs: 23000,
         timestamp: Date.now(),
       })
 
@@ -466,6 +535,7 @@ describe('writing tools: components', function () {
       expect(shown.textContent?.replace(/\s+/g, ' ').trim()).to.equal(
         'Cached rephrased version.'
       )
+      expect(screen.getByText('Rephrased for 23s')).to.exist
       expect(fetchMock.callHistory.calls(CHAT)).to.have.lengthOf(0)
     })
   })

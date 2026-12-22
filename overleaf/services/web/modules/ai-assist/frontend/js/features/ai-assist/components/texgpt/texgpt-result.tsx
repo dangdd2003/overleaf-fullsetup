@@ -1,4 +1,5 @@
-import { ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import HoverHint from '@/shared/components/hover-hint'
+import { ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import MaterialIcon from '@/shared/components/material-icon'
 import OLButton from '@/shared/components/ol/ol-button'
@@ -11,7 +12,8 @@ import { DiffText } from '../writing-tools/diff-text'
 import { RevealBox } from '../reveal-box'
 import { InlineNotice } from './texgpt-notices'
 import type { TexGptNotice } from './texgpt-notices'
-import { renderMarkdown } from '../agent/markdown-content'
+import { UsingFastBadge } from '../retry-status'
+import { renderMarkdown, reconcileContainerHtml, useMarkdownTooltips } from '../agent/markdown-content'
 import type { RetryingState } from '../../agent/agent-state'
 import {
   PopupStatusLine,
@@ -81,7 +83,11 @@ type TexGptResultProps = {
   onSecondary: () => void
   copyText: string | null
   durationMs?: number
+  usedFallbackFast?: boolean
   onRetry: () => void
+  onTryWithFast?: () => void
+  onRetryAdvanced?: () => void
+  onStop?: () => void
   onCancel: () => void
   onBack: () => void
   onConsent: () => void
@@ -109,6 +115,7 @@ export function CodeBlock({ code }: { code: string }) {
 
 /** Markdown through the chat's renderer (sanitised there). */
 function Answer({ text }: { text: string }) {
+  const containerRef = useRef<HTMLDivElement>(null)
   useSystemHighlightStyle()
   const html = useMemo(
     () =>
@@ -117,22 +124,23 @@ function Answer({ text }: { text: string }) {
       }),
     [text]
   )
-  return (
-    <div
-      className="ai-assist-markdown ai-texgpt-answer"
-      dangerouslySetInnerHTML={{ __html: html }}
-    />
-  )
+  useLayoutEffect(() => {
+    if (containerRef.current) reconcileContainerHtml(containerRef.current, html)
+  }, [html])
+  useMarkdownTooltips(containerRef, true)
+  return <div ref={containerRef} className="ai-assist-markdown ai-texgpt-answer" />
 }
 
 function Streaming({
   reply,
   repairing,
   retry,
+  onCancel,
 }: {
   reply: ParsedReply | null
   repairing: boolean
   retry: RetryingState | null
+  onCancel?: () => void
 }) {
   const { t } = useTranslation()
   let preview: ReactNode = null
@@ -155,7 +163,7 @@ function Streaming({
   return (
     <>
       {preview}
-      <PopupStatusLine text={statusText} retry={retry} />
+      <PopupStatusLine text={statusText} retry={retry} onCancel={onCancel} />
     </>
   )
 }
@@ -171,7 +179,10 @@ export function TexGptResult(props: TexGptResultProps) {
   const current = versions[index]
   const streaming = phase.name === 'streaming'
   const blocked =
-    phase.name === 'consent' || phase.name === 'noProvider' || phase.name === 'tooLong'
+    phase.name === 'consent' ||
+    phase.name === 'noProvider' ||
+    phase.name === 'tooLong' ||
+    phase.name === 'error'
 
   useEffect(() => () => window.clearTimeout(copiedTimer.current), [])
 
@@ -194,9 +205,12 @@ export function TexGptResult(props: TexGptResultProps) {
           <span className="ai-texgpt-card-icon" aria-hidden="true">
             {props.icon}
           </span>
-          <span className="ai-texgpt-card-title-text" title={props.title}>
-            {props.title}
-          </span>
+          <HoverHint description={props.title}>
+            <span className="ai-texgpt-card-title-text">{props.title}</span>
+          </HoverHint>
+          {props.usedFallbackFast && (phase.name === 'streaming' || phase.name === 'ready') && (
+            <UsingFastBadge />
+          )}
         </span>
         <span className="ai-writing-tools-card-tools">
           {versions.length > 1 && (
@@ -277,6 +291,7 @@ export function TexGptResult(props: TexGptResultProps) {
             reply={phase.reply}
             repairing={phase.repairing}
             retry={props.retry ?? null}
+            onCancel={props.onStop}
           />
         )}
 
@@ -336,7 +351,7 @@ export function TexGptResult(props: TexGptResultProps) {
                 />
                 {t(
                   'ai_assist_texgpt_add_packages',
-                  'Also add {{packages}} to the preamble',
+                  'Also add __packages__ to the preamble',
                   {
                     packages: props.missingPackages
                       .map(name => `\\usepackage{${name}}`)
@@ -366,7 +381,14 @@ export function TexGptResult(props: TexGptResultProps) {
 
         {phase.name === 'empty' && <InlineNotice notice={phase} />}
 
-        {phase.name === 'error' && <InlineNotice notice={phase} />}
+        {phase.name === 'error' && (
+          <InlineNotice
+            notice={phase}
+            onTryWithFast={props.onTryWithFast}
+            onRetryAdvanced={props.onRetryAdvanced}
+            onRetry={props.onRetry}
+          />
+        )}
 
         {props.note && <p className="ai-texgpt-note">{props.note}</p>}
 

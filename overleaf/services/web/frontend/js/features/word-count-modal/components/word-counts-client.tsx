@@ -125,7 +125,7 @@ export const WordCountsClient: FC<{ data: WordCountData }> = ({ data }) => {
                           : prevValue.filter(key => key !== item.key)
                       })
                     }
-                    aria-label={`Include ${item.label} in total`}
+                    aria-label={t('include_x_in_total', { item: item.label })}
                   />
                 </th>
                 <td style={{ textAlign: 'right' }}>

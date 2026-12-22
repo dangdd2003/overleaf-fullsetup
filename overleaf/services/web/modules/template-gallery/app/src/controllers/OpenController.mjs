@@ -45,17 +45,23 @@ export const openRateLimiter = {
 
 const NOT_FOUND = {
   status: 404,
+  titleKey: 'template_not_found',
   title: 'Template not found',
+  messageKey: 'template_not_found_message',
   message: 'This template does not exist or is no longer available.',
 }
 const UNAVAILABLE = {
   status: 503,
+  titleKey: 'template_gallery_unavailable',
   title: 'Template gallery unavailable',
+  messageKey: 'template_gallery_unavailable_message',
   message: 'The template gallery is temporarily unavailable. Please try again later.',
 }
 const INVALID = {
   status: 422,
+  titleKey: 'cannot_open_template',
   title: 'Cannot open template',
+  messageKey: 'template_files_invalid_message',
   message: 'The files of this template are invalid and cannot be opened.',
 }
 
@@ -65,12 +71,16 @@ const ERRORS = {
   template_not_found: NOT_FOUND,
   source_acquisition_failed: {
     status: 502,
+    titleKey: 'template_source_unavailable',
     title: 'Template source unavailable',
+    messageKey: 'template_source_unavailable_message',
     message: 'We could not fetch the files of this template. Please try again later.',
   },
   upstream_busy: {
     status: 503,
+    titleKey: 'template_service_busy',
     title: 'Template service busy',
+    messageKey: 'template_service_busy_message',
     message: 'The upstream template service is currently busy. Please wait a moment and try again.',
   },
   gallery_unavailable: UNAVAILABLE,
@@ -79,17 +89,23 @@ const ERRORS = {
   main_file_missing: INVALID,
   image_unavailable: {
     status: 409,
+    titleKey: 'cannot_open_template',
     title: 'Cannot open template',
+    messageKey: 'template_image_unavailable_message',
     message: 'The TeX Live image this template needs is not available on this server.',
   },
   rate_limited: {
     status: 429,
+    titleKey: 'too_many_templates_opened',
     title: 'Too many templates opened',
+    messageKey: 'too_many_templates_opened_message',
     message: 'You have opened many templates in a short time. Please wait a minute and try again.',
   },
   open_failed: {
     status: 500,
+    titleKey: 'cannot_open_template',
     title: 'Cannot open template',
+    messageKey: 'template_open_failed_message',
     message: 'Something went wrong while creating your project. Please try again.',
   },
 }
@@ -105,16 +121,28 @@ export function errorFor(code, err = null) {
   return { code: 'open_failed', ...ERRORS.open_failed }
 }
 
+function translateOrFallback(req, key, fallback) {
+  if (typeof req?.i18n?.translate === 'function') {
+    const translated = req.i18n.translate(key)
+    if (translated && translated !== key) {
+      return translated
+    }
+  }
+  return fallback
+}
+
 function sendError(req, res, code) {
   const error = errorFor(code)
+  const title = translateOrFallback(req, error.titleKey, error.title)
+  const message = translateOrFallback(req, error.messageKey, error.message)
   if (acceptsJson(req)) {
-    return res.status(error.status).json({ error: error.code, message: error.message })
+    return res.status(error.status).json({ error: error.code, message })
   }
   return res.status(error.status).render(Path.join(VIEWS_DIR, 'error'), {
-    title: error.title,
+    title,
     statusCode: error.status,
     code: error.code,
-    message: error.message,
+    message,
   })
 }
 
@@ -124,6 +152,12 @@ async function isSiteAdmin(userId) {
   } catch {
     return false
   }
+}
+
+// Mirrored templates need the gallery's storage; published ones do not
+async function isAvailable(token) {
+  if (Lifecycle.isReady()) return true
+  return Boolean(token) && (await OpenService.isLocalTemplate(token))
 }
 
 function tokenParam(req) {
@@ -137,13 +171,15 @@ async function _renderOpenLoader(req, res) {
     AuthenticationController.setRedirectInSession(req)
     return res.redirect('/login')
   }
-  if (!Lifecycle.isReady()) return sendError(req, res, 'gallery_unavailable')
-
   const token = tokenParam(req)
+  if (!(await isAvailable(token))) {
+    return sendError(req, res, 'gallery_unavailable')
+  }
   const item =
     token &&
     (await OpenService.findOpenableItem(token, {
       allowUnpublished: await isSiteAdmin(userId),
+      viewerId: userId,
     }))
   if (!item) return sendError(req, res, 'item_not_found')
 
@@ -159,12 +195,11 @@ async function _openTemplate(req, res) {
     AuthenticationController.setRedirectInSession(req)
     return res.redirect('/login')
   }
-  if (!Lifecycle.isReady()) {
+  const token = tokenParam(req)
+  if (!(await isAvailable(token))) {
     incMetric('open_total', { result: 'gallery_unavailable' })
     return sendError(req, res, 'gallery_unavailable')
   }
-
-  const token = tokenParam(req)
   if (!token) return sendError(req, res, 'item_not_found')
 
   try {

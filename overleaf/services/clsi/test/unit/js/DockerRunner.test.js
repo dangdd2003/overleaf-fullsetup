@@ -620,8 +620,8 @@ describe('DockerRunner', () => {
   describe('seccomp profile', () => {
     const profile = '{"defaultAction":"SCMP_ACT_ERRNO","syscalls":[]}'
     const securityOpt = ctx =>
-      ctx.DockerRunner._getContainerOptions(['cmd'], 'img', {}, 1000)
-        .HostConfig.SecurityOpt
+      ctx.DockerRunner._getContainerOptions(['cmd'], 'img', {}, 1000).HostConfig
+        .SecurityOpt
 
     it('should send the profile JSON once, from seccomp_profile', ctx => {
       ctx.Settings.clsi.docker.seccomp_profile = profile
@@ -641,6 +641,14 @@ describe('DockerRunner', () => {
 
     it('should omit seccomp when no profile is configured', ctx => {
       expect(securityOpt(ctx)).to.deep.equal(['no-new-privileges'])
+    })
+
+    it('should apply the AppArmor profile', ctx => {
+      ctx.Settings.clsi.docker.apparmor_profile = 'docker-default'
+      expect(securityOpt(ctx)).to.deep.equal([
+        'no-new-privileges',
+        'apparmor=docker-default',
+      ])
     })
   })
 
@@ -686,6 +694,117 @@ describe('DockerRunner', () => {
     })
   })
 
+  describe('docker runtime', () => {
+    const runtime = ctx =>
+      ctx.DockerRunner._getContainerOptions(['cmd'], 'img', {}, 1000).HostConfig
+        .Runtime
+
+    it('should use the configured runtime', ctx => {
+      ctx.Settings.clsi.docker.runtime = 'runsc'
+      expect(runtime(ctx)).to.equal('runsc')
+    })
+
+    it("should use docker's default runtime when none is configured", ctx => {
+      expect(runtime(ctx)).to.equal(undefined)
+    })
+  })
+
+  describe('resource limits', () => {
+    const GB = 1024 ** 3
+    const hostConfig = (ctx, compileGroup, timeout = 1000) =>
+      ctx.DockerRunner._getContainerOptions(
+        ['cmd'],
+        'img',
+        {},
+        timeout,
+        {},
+        compileGroup
+      ).HostConfig
+
+    it('should not limit runs without a compile group config', ctx => {
+      expect(hostConfig(ctx, 'standard')).to.not.have.any.keys(
+        'NanoCpus',
+        'Memory',
+        'MemorySwap',
+        'PidsLimit'
+      )
+    })
+
+    it('should cap swap at the memory limit', ctx => {
+      ctx.Settings.clsi.docker.compileGroupConfig = {
+        standard: { 'HostConfig.Memory': GB },
+      }
+      expect(hostConfig(ctx, 'standard').MemorySwap).to.equal(GB)
+    })
+
+    it('should keep an explicit swap limit from a compile group', ctx => {
+      ctx.Settings.clsi.docker.compileGroupConfig = {
+        standard: { 'HostConfig.Memory': GB, 'HostConfig.MemorySwap': 3 * GB },
+      }
+      expect(hostConfig(ctx, 'standard').MemorySwap).to.equal(3 * GB)
+    })
+
+    it('should limit the CPU time to just above the timeout', ctx => {
+      expect(hostConfig(ctx, 'standard', 60_500).Ulimits).to.deep.equal([
+        { Name: 'cpu', Soft: 66, Hard: 71 },
+      ])
+    })
+
+    it('should not limit the CPU time of runs without a timeout', ctx => {
+      expect(hostConfig(ctx, 'standard', 0).Ulimits).to.equal(undefined)
+    })
+  })
+
+  describe('compile group resource limits', () => {
+    it('applies CPU, memory, and PID limits per compile group and isolates container fingerprints', ctx => {
+      ctx.Settings.clsi.docker.compileGroupConfig = {
+        standard: {
+          'HostConfig.NanoCpus': 1_000_000_000,
+          'HostConfig.CpuShares': 512,
+          'HostConfig.Memory': 1024 * 1024 * 1024,
+          'HostConfig.PidsLimit': 256,
+        },
+        priority: {
+          'HostConfig.NanoCpus': 4_000_000_000,
+          'HostConfig.CpuShares': 2048,
+          'HostConfig.Memory': 4 * 1024 * 1024 * 1024,
+          'HostConfig.PidsLimit': 512,
+        },
+      }
+
+      const stdOpts = ctx.DockerRunner._getContainerOptions(
+        ['cmd'],
+        'img',
+        {},
+        1000,
+        {},
+        'standard'
+      )
+      const priOpts = ctx.DockerRunner._getContainerOptions(
+        ['cmd'],
+        'img',
+        {},
+        1000,
+        {},
+        'priority'
+      )
+
+      expect(stdOpts.HostConfig.NanoCpus).to.equal(1_000_000_000)
+      expect(stdOpts.HostConfig.CpuShares).to.equal(512)
+      expect(stdOpts.HostConfig.Memory).to.equal(1024 * 1024 * 1024)
+      expect(stdOpts.HostConfig.PidsLimit).to.equal(256)
+
+      expect(priOpts.HostConfig.NanoCpus).to.equal(4_000_000_000)
+      expect(priOpts.HostConfig.CpuShares).to.equal(2048)
+      expect(priOpts.HostConfig.Memory).to.equal(4 * 1024 * 1024 * 1024)
+      expect(priOpts.HostConfig.PidsLimit).to.equal(512)
+
+      expect(ctx.DockerRunner._fingerprintContainer(stdOpts)).to.not.equal(
+        ctx.DockerRunner._fingerprintContainer(priOpts)
+      )
+    })
+  })
+
   describe('png2pdf with image restriction', () => {
     beforeEach(ctx => {
       ctx.Settings.png2pdfImage = 'example.com/png2pdf:1'
@@ -710,13 +829,66 @@ describe('DockerRunner', () => {
     })
 
     it('should allow the configured png2pdf image for png2pdf', async ctx => {
-      expect(await ctx.runWith('example.com/png2pdf:1', 'png2pdf')).not.to
-        .exist
+      expect(await ctx.runWith('example.com/png2pdf:1', 'png2pdf')).not.to.exist
     })
 
     it('should still reject it for other groups', async ctx => {
       const err = await ctx.runWith('example.com/png2pdf:1', 'standard')
       expect(err.message).to.equal('image not allowed')
+    })
+
+    it('should not apply the TeX Live image override to it', async ctx => {
+      ctx.Settings.texliveImageNameOveride = 'overrideimage.com/something'
+      expect(await ctx.runWith('example.com/png2pdf:1', 'png2pdf')).not.to.exist
+      const options = ctx.DockerRunner._runAndWaitForContainer.args[0][0]
+      expect(options.Image).to.equal('example.com/png2pdf:1')
+    })
+  })
+
+  describe('pandoc conversions with image restriction', () => {
+    beforeEach(ctx => {
+      ctx.Settings.pandocImage = 'example.com/pandoc:1'
+      ctx.Settings.clsi.docker.allowedImages = ['repo/image:tag1']
+      ctx.DockerRunner._runAndWaitForContainer = sinon
+        .stub()
+        .callsArgWith(3, null, { stdout: '' })
+      ctx.runWith = (image, compileGroup) =>
+        new Promise(resolve =>
+          ctx.DockerRunner.run(
+            ctx.project_id,
+            ['pandoc', 'input.md'],
+            ctx.directory,
+            image,
+            ctx.timeout,
+            ctx.env,
+            compileGroup,
+            null,
+            err => resolve(err)
+          )
+        )
+    })
+
+    it('should allow the configured pandoc image for conversions', async ctx => {
+      expect(await ctx.runWith('example.com/pandoc:1', 'conversions')).not.to
+        .exist
+    })
+
+    it('should still reject it for compiles', async ctx => {
+      const err = await ctx.runWith('example.com/pandoc:1', 'standard')
+      expect(err.message).to.equal('image not allowed')
+    })
+
+    it('should still reject any other image for conversions', async ctx => {
+      const err = await ctx.runWith('example.com/other:1', 'conversions')
+      expect(err.message).to.equal('image not allowed')
+    })
+
+    it('should not apply the TeX Live image override to it', async ctx => {
+      ctx.Settings.texliveImageNameOveride = 'overrideimage.com/something'
+      expect(await ctx.runWith('example.com/pandoc:1', 'conversions')).not.to
+        .exist
+      const options = ctx.DockerRunner._runAndWaitForContainer.args[0][0]
+      expect(options.Image).to.equal('example.com/pandoc:1')
     })
   })
 
@@ -876,6 +1048,48 @@ describe('DockerRunner', () => {
       vi.advanceTimersByTime(60 * 1000)
       callback.calledOnce.should.equal(true)
       expect(callback.args[0][0].dockerTimeout).to.equal(true)
+    })
+  })
+
+  describe('waitForContainer', () => {
+    beforeEach(ctx => {
+      ctx.container.wait = sinon.stub()
+      ctx.container.inspect = sinon.stub()
+      ctx.callback = sinon.stub()
+    })
+
+    it('should report an out of memory kill as oomKilled', ctx => {
+      ctx.container.wait.yields(null, { StatusCode: 137 })
+      ctx.container.inspect.yields(null, { State: { OOMKilled: true } })
+      ctx.DockerRunner.waitForContainer('container-id', 1000, {}, ctx.callback)
+      const [err] = ctx.callback.firstCall.args
+      expect(err.oomKilled).to.equal(true)
+    })
+
+    it('should return the exit code for a 137 that was not an out of memory kill', ctx => {
+      ctx.container.wait.yields(null, { StatusCode: 137 })
+      ctx.container.inspect.yields(null, { State: { OOMKilled: false } })
+      ctx.DockerRunner.waitForContainer('container-id', 1000, {}, ctx.callback)
+      ctx.callback.calledWith(null, 137).should.equal(true)
+    })
+
+    it('should not inspect the container for other exit codes', ctx => {
+      ctx.container.wait.yields(null, { StatusCode: 1 })
+      ctx.DockerRunner.waitForContainer('container-id', 1000, {}, ctx.callback)
+      ctx.container.inspect.called.should.equal(false)
+      ctx.callback.calledWith(null, 1).should.equal(true)
+    })
+
+    it('should not inspect auto-removed containers', ctx => {
+      ctx.container.wait.yields(null, { StatusCode: 137 })
+      ctx.DockerRunner.waitForContainer(
+        'container-id',
+        1000,
+        { HostConfig: { AutoRemove: true } },
+        ctx.callback
+      )
+      ctx.container.inspect.called.should.equal(false)
+      ctx.callback.calledWith(null, 137).should.equal(true)
     })
   })
 
@@ -1428,17 +1642,19 @@ describe('DockerRunner', () => {
     it('should make compile directories writable asynchronously using fs.promises', async ctx => {
       const subDir = Path.join(ctx.directory, 'chapters')
       const texFile = Path.join(subDir, 'intro.tex')
-      ctx.fs.promises.stat
-        .withArgs(ctx.directory)
-        .resolves({ mode: 0o755 })
+      ctx.fs.promises.stat.withArgs(ctx.directory).resolves({ mode: 0o755 })
       ctx.fs.promises.stat.withArgs(subDir).resolves({ mode: 0o755 })
       ctx.fs.promises.stat.withArgs(texFile).resolves({ mode: 0o644 })
-      ctx.fs.promises.readdir.withArgs(ctx.directory, { withFileTypes: true }).resolves([
-        { name: 'chapters', isDirectory: () => true, isFile: () => false },
-      ])
-      ctx.fs.promises.readdir.withArgs(subDir, { withFileTypes: true }).resolves([
-        { name: 'intro.tex', isDirectory: () => false, isFile: () => true },
-      ])
+      ctx.fs.promises.readdir
+        .withArgs(ctx.directory, { withFileTypes: true })
+        .resolves([
+          { name: 'chapters', isDirectory: () => true, isFile: () => false },
+        ])
+      ctx.fs.promises.readdir
+        .withArgs(subDir, { withFileTypes: true })
+        .resolves([
+          { name: 'intro.tex', isDirectory: () => false, isFile: () => true },
+        ])
       ctx.DockerRunner._runAndWaitForContainer = sinon
         .stub()
         .callsArgWith(3, null, { stdout: 'ok' })
@@ -1457,7 +1673,9 @@ describe('DockerRunner', () => {
         )
       })
 
-      expect(ctx.fs.promises.chmod.calledWith(ctx.directory, 0o777)).to.equal(true)
+      expect(ctx.fs.promises.chmod.calledWith(ctx.directory, 0o777)).to.equal(
+        true
+      )
       expect(ctx.fs.promises.chmod.calledWith(subDir, 0o777)).to.equal(true)
       expect(ctx.fs.promises.chmod.calledWith(texFile, 0o666)).to.equal(true)
     })

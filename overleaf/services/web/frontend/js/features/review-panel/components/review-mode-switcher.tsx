@@ -18,7 +18,6 @@ import { useProjectContext } from '@/shared/context/project-context'
 import { useCodeMirrorViewContext } from '@/features/source-editor/components/codemirror-context'
 import { useEditorContext } from '@/shared/context/editor-context'
 import { useTrackingChangesMode } from '@/shared/hooks/use-tracking-changes-mode'
-import { useFeatureFlag } from '@/shared/context/split-test-context'
 
 function ReviewModeDropdownItems() {
   const { t } = useTranslation()
@@ -110,43 +109,23 @@ function ReviewModeDropdownItems() {
 }
 
 function ReviewModeSwitcher() {
-  const isToolbarMigration = useFeatureFlag('writefull-toolbar-migration')
-
-  if (isToolbarMigration) {
-    return (
-      <OLDropdown className="review-mode-switcher" align="end">
-        <OLDropdownToggle
-          as={ModeSwitcherToggleButton}
-          id="review-mode-switcher"
-        />
-        <OLDropdownMenu
-          flip={false}
-          popperConfig={{ strategy: 'fixed' }}
-          // renderOnMount ensures the menu is in the DOM on mount so Popper.js
-          // can calculate its position correctly when using strategy: 'fixed'
-          // inside the toolbar's stacking context
-          renderOnMount
-        >
-          <ReviewModeDropdownItems />
-        </OLDropdownMenu>
-      </OLDropdown>
-    )
-  }
-
-  // Portal variant (default): sticky container keeps the button floating
-  // over the editor at top-right of the scroll area.
   return (
-    <div className="review-mode-switcher-container">
-      <OLDropdown className="review-mode-switcher" align="end">
-        <OLDropdownToggle
-          as={ModeSwitcherToggleButton}
-          id="review-mode-switcher"
-        />
-        <OLDropdownMenu flip={false}>
-          <ReviewModeDropdownItems />
-        </OLDropdownMenu>
-      </OLDropdown>
-    </div>
+    <OLDropdown className="review-mode-switcher" align="end">
+      <OLDropdownToggle
+        as={ModeSwitcherToggleButton}
+        id="review-mode-switcher"
+      />
+      <OLDropdownMenu
+        flip={false}
+        popperConfig={{ strategy: 'fixed' }}
+        // renderOnMount ensures the menu is in the DOM on mount so Popper.js
+        // can calculate its position correctly when using strategy: 'fixed'
+        // inside the toolbar's stacking context
+        renderOnMount
+      >
+        <ReviewModeDropdownItems />
+      </OLDropdownMenu>
+    </OLDropdown>
   )
 }
 

@@ -35,18 +35,25 @@ describe('AiAssistPreferencesStore', function () {
     })
     expect(await store.get(USER)).to.deep.equal({
       reasoningEffort: { anthropic: 'max' },
-      thinking: { anthropic: true },
     })
     const file = Path.join(dir, 'preferences', `${USER}.json`)
-    expect(JSON.parse(await fs.readFile(file, 'utf8')).thinking).to.deep.equal({
-      anthropic: true,
+    expect(JSON.parse(await fs.readFile(file, 'utf8'))).not.to.have.property('thinking')
+  })
+
+  it('keeps None for all providers and converts a legacy off switch only without a selected level', async function () {
+    const reasoningEffort = { openai: 'none', anthropic: 'none', google: 'none', ollama: 'none' }
+    await store.save(USER, { reasoningEffort })
+    expect(await store.get(USER)).to.deep.equal({ reasoningEffort })
+    await store.save(USER, {
+      reasoningEffort: { anthropic: 'high' },
+      thinking: { anthropic: false, google: false, ollama: true },
     })
+    expect(await store.get(USER)).to.deep.equal({ reasoningEffort: { anthropic: 'high', google: 'none' } })
   })
 
   it('keeps the writing tools choices, cleaned', async function () {
     await store.save(USER, {
       reasoningEffort: {},
-      thinking: {},
       writingTools: {
         recentLanguages: ['Vietnamese', 42, '', 'x'.repeat(41), 'French'],
         rephrase: { level: 'extreme', style: 'punchy', length: 'longer' },
@@ -55,7 +62,6 @@ describe('AiAssistPreferencesStore', function () {
     })
     expect(await store.get(USER)).to.deep.equal({
       reasoningEffort: {},
-      thinking: {},
       writingTools: {
         recentLanguages: ['Vietnamese', 'French'],
         rephrase: { level: 'medium', style: 'punchy', length: null },
@@ -68,14 +74,12 @@ describe('AiAssistPreferencesStore', function () {
     await store.save(USER, { reasoningEffort: {}, thinking: {} })
     expect(await store.get(USER)).to.deep.equal({
       reasoningEffort: {},
-      thinking: {},
     })
   })
 
   it('keeps the language suggestions choices, cleaned', async function () {
     await store.save(USER, {
       reasoningEffort: {},
-      thinking: {},
       languageSuggestions: {
         enabled: true,
         englishVariant: 'en-AU',
@@ -93,7 +97,6 @@ describe('AiAssistPreferencesStore', function () {
     })
     expect(await store.get(USER)).to.deep.equal({
       reasoningEffort: {},
-      thinking: {},
       languageSuggestions: {
         enabled: true,
         englishVariant: 'en-US',
@@ -115,7 +118,6 @@ describe('AiAssistPreferencesStore', function () {
     }))
     await store.save(USER, {
       reasoningEffort: {},
-      thinking: {},
       languageSuggestions: { blocked },
     })
     const saved = (await store.get(USER)).languageSuggestions
@@ -127,7 +129,6 @@ describe('AiAssistPreferencesStore', function () {
   it('keeps the completion mode and delay, cleaned', async function () {
     await store.save(USER, {
       reasoningEffort: {},
-      thinking: {},
       inlineSuggestions: {
         emptyLineShortcut: true,
         completionMode: 'automatic',
@@ -145,7 +146,6 @@ describe('AiAssistPreferencesStore', function () {
   it('falls back to disabled and 300 ms for unknown values', async function () {
     await store.save(USER, {
       reasoningEffort: {},
-      thinking: {},
       inlineSuggestions: {
         emptyLineShortcut: 'yes',
         completionMode: 'always',
@@ -167,7 +167,6 @@ describe('AiAssistPreferencesStore', function () {
       file,
       JSON.stringify({
         reasoningEffort: {},
-        thinking: {},
         inlineSuggestions: { emptyLineShortcut: false, sentenceCompletion: true },
       })
     )

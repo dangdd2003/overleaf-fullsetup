@@ -112,9 +112,10 @@ describe('fake handle context accessors', function () {
  * has no lighter-weight seam for.
  */
 function FakeEditorBridge({ text }: { text: string }) {
-  useEventListener('aiAssist:agentReadDoc', () => {
+  useEventListener('aiAssist:agentReadDoc', (event: Event) => {
+    const { requestId } = (event as CustomEvent).detail
     window.dispatchEvent(
-      new CustomEvent('aiAssist:agentReadDocResult', { detail: { text } })
+      new CustomEvent('aiAssist:agentReadDocResult', { detail: { text, requestId } })
     )
   })
   return null
@@ -187,6 +188,28 @@ describe('useProjectHandle (real) proposeEdit', function () {
     expect(requestApproval).to.have.been.calledOnce
     expect(requestApproval.firstCall.args[1]).to.deep.equal({ startLine: 2 })
     expect(outcome.status).to.equal('rejected')
+  })
+})
+
+describe('useProjectHandle approval cancellation', function () {
+  it('does not create a file when its run is cancelled while approval is pending', async function () {
+    resetMeta()
+    const controller = new AbortController()
+    let decide!: (decision: { accepted: boolean }) => void
+    const requestApproval = sinon.stub().returns(new Promise(resolve => { decide = resolve }))
+    let handle: ProjectHandle | undefined
+    render(React.createElement(EditorProviders, { mockCompileOnLoad: true },
+      React.createElement(Probe, {
+        requestApproval,
+        onHandle: (h: ProjectHandle) => { handle = h },
+      })
+    ))
+    await waitFor(() => expect(handle).to.not.equal(undefined))
+    const result = handle!.createFile({ path: 'new.tex', content: 'hello' }, controller.signal)
+    expect(requestApproval.firstCall.args[2]).to.equal(controller.signal)
+    controller.abort()
+    decide({ accepted: true })
+    expect((await result).status).to.equal('rejected')
   })
 })
 

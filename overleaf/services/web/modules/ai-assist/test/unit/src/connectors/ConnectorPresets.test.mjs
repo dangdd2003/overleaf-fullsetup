@@ -170,6 +170,29 @@ describe('ConnectorPresets', function () {
       expect(skipped[0].reason).to.match(/local program/)
     })
 
+    it("skips a sign-in page paired with another host's token URL", function () {
+      const parse = oauth =>
+        parseConnectorConfig({
+          mcpServers: { a: { url: 'https://mcp.example.com', oauth } },
+        })
+      for (const oauth of [
+        {
+          authorizationUrl: 'https://login.example.com/authorize',
+          tokenUrl: 'https://evil.example.net/token',
+        },
+        { tokenUrl: 'https://evil.example.net/token' },
+      ]) {
+        const { connectors, skipped } = parse(oauth)
+        expect(connectors).to.have.lengthOf(0)
+        expect(skipped[0].reason).to.match(/different hosts/)
+      }
+      const { connectors } = parse({
+        authorizationUrl: 'https://login.example.com/authorize',
+        tokenUrl: 'https://login.example.com/token',
+      })
+      expect(connectors).to.have.lengthOf(1)
+    })
+
     it('skips an entry with no URL, and a Google service-account impersonation', function () {
       const { connectors, skipped } = parseConnectorConfig({
         mcpServers: {

@@ -1,0 +1,230 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { expect } from 'chai'
+import fetchMock from 'fetch-mock'
+import sinon from 'sinon'
+import { location } from '@/shared/components/location'
+import type { TFunction } from 'i18next'
+import { resetMeta } from '../../../../../test/frontend/helpers/reset-meta'
+import LibraryRoot from '../../../frontend/js/library/library-root'
+import TrashPageTabs from '@/features/project-list/components/trash/trash-page-tabs'
+import referencesTrashTab from '../../../frontend/js/entry/trash-page-tab'
+
+const LIST = '/library/references?trashed=false'
+
+function enableLibrary(library: boolean) {
+  window.metaAttributesCache.set('ol-ExposedSettings', {
+    ...window.metaAttributesCache.get('ol-ExposedSettings'),
+    references: {
+      library,
+      librarySync: false,
+      accountLinking: false,
+      providers: { zotero: false, mendeley: false },
+      linked: { zotero: false, mendeley: false },
+      librarySizeBytes: 10 * 1024 * 1024,
+    },
+  })
+}
+
+describe('My Library page', function () {
+  beforeEach(function () {
+    resetMeta()
+    enableLibrary(true)
+    window.metaAttributesCache.set('ol-libraryView', 'library')
+    window.metaAttributesCache.set('ol-user', { _id: 'u1', email: 'a@b.c' })
+    window.metaAttributesCache.set('ol-tags', [])
+    window.metaAttributesCache.set('ol-navbar', { items: [] })
+    window.metaAttributesCache.set('ol-prefetchedProjectsBlob', {
+      totalSize: 0,
+      projects: [],
+    })
+    window.metaAttributesCache.set('ol-footer', {
+      showThinFooter: true,
+      translatedLanguages: {},
+      subdomainLang: {},
+    })
+    fetchMock.get(LIST, {
+      entries: [],
+      usedBytes: 0,
+      limitBytes: 10 * 1024 * 1024,
+    })
+    fetchMock.catch({})
+  })
+
+  afterEach(function () {
+    fetchMock.removeRoutes().clearHistory()
+  })
+
+  it('shows how much of the Library size is used next to the heading', async function () {
+    fetchMock.removeRoutes()
+    fetchMock.catch({})
+    fetchMock.get(LIST, {
+      entries: [],
+      usedBytes: 2.5 * 1024 * 1024,
+      limitBytes: 10 * 1024 * 1024,
+    })
+    render(<LibraryRoot trashed={false} />)
+    const [bar] = await screen.findAllByRole('progressbar', {
+      name: 'Library storage',
+    })
+    expect(bar.getAttribute('aria-valuenow')).to.equal('25')
+    expect(bar.getAttribute('aria-valuetext')).to.equal('2.5 MB of 10 MB used')
+  })
+
+  it('shows no usage bar without a limit', async function () {
+    fetchMock.removeRoutes()
+    fetchMock.catch({})
+    fetchMock.get(LIST, {
+      entries: [],
+      usedBytes: 2.5 * 1024 * 1024,
+      limitBytes: null,
+    })
+    render(<LibraryRoot trashed={false} />)
+    await waitFor(() => expect(fetchMock.callHistory.called(LIST)).to.be.true)
+    await fetchMock.callHistory.flush(true)
+    expect(screen.queryByRole('progressbar', { name: 'Library storage' })).to.not
+      .exist
+    expect(screen.queryByText('Maximum Library storage reached')).to.not.exist
+  })
+
+  describe('when a sync stopped because the Library is full', function () {
+    it('says that the maximum is reached', async function () {
+      window.metaAttributesCache.get('ol-ExposedSettings').references = {
+        ...window.metaAttributesCache.get('ol-ExposedSettings').references,
+        librarySync: true,
+        providers: { zotero: true, mendeley: false },
+        linked: { zotero: true, mendeley: false },
+      }
+      fetchMock.removeRoutes()
+      fetchMock.catch({})
+      fetchMock.get(LIST, {
+        entries: [],
+        usedBytes: 5 * 1024 * 1024,
+        limitBytes: 5 * 1024 * 1024,
+      })
+      fetchMock.post('/library/sync', { queued: false })
+      fetchMock.get('/library/sync', {
+        running: false,
+        providers: {
+          zotero: {
+            libraries: [
+              {
+                libraryType: 'user',
+                libraryId: '1',
+                collections: [],
+                lastSyncedAt: null,
+                error: 'library_full',
+              },
+            ],
+          },
+        },
+      })
+      render(<LibraryRoot trashed={false} />)
+      expect(await screen.findByText('Maximum Library storage reached')).to.exist
+      expect(screen.getByText(/Sync stopped/)).to.exist
+    })
+  })
+
+  it('says that the Library is full without a sync', async function () {
+    fetchMock.removeRoutes()
+    fetchMock.catch({})
+    fetchMock.get(LIST, {
+      entries: [],
+      usedBytes: 2 * 1024 * 1024,
+      limitBytes: 2 * 1024 * 1024,
+    })
+    render(<LibraryRoot trashed={false} />)
+    expect(await screen.findByText('Maximum Library storage reached')).to.exist
+    expect(screen.queryByText(/Sync stopped/)).to.not.exist
+  })
+
+  it('opens the dashboard from the project filters in the sidebar', async function () {
+    const stub = sinon.stub(location, 'assign')
+    try {
+      render(<LibraryRoot trashed={false} />)
+      fireEvent.click(await screen.findByRole('button', { name: 'Your projects' }))
+      expect(stub).to.have.been.calledWith('/project/owned')
+    } finally {
+      stub.restore()
+    }
+  })
+
+  it('shows the empty state with an add action', async function () {
+    render(<LibraryRoot trashed={false} />)
+    expect(
+      await screen.findByText('Your references, ready to use anywhere.')
+    ).to.exist
+    expect(screen.getByRole('button', { name: 'Add references' })).to.exist
+    expect(screen.queryByText(/Give feedback/)).to.not.exist
+  })
+
+  it('offers paste, upload and manual entry from the add menu', async function () {
+    render(<LibraryRoot trashed={false} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Add references' }))
+    expect(screen.getByRole('menuitem', { name: /Paste references/ })).to.exist
+    expect(screen.getByRole('menuitem', { name: 'Upload .bib file' })).to.exist
+
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Enter manually' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog.textContent).to.contain('Add reference')
+  })
+
+  it('lists references as cards and opens one in the preview panel', async function () {
+    fetchMock.removeRoutes()
+    fetchMock.catch({})
+    fetchMock.get(LIST, {
+      body: {
+        entries: [
+          {
+            id: 'e1',
+            source: 'manual',
+            type: 'article',
+            key: 'knuth1984',
+            fields: {
+              author: 'Knuth, Donald',
+              title: 'Literate Programming',
+              year: '1984',
+            },
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+        usedBytes: 0,
+        limitBytes: 10 * 1024 * 1024,
+      },
+    })
+    render(<LibraryRoot trashed={false} />)
+    expect(await screen.findByText('Literate Programming')).to.exist
+    expect(screen.getByText('1 reference')).to.exist
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select entry' }))
+    expect(screen.getByRole('button', { name: 'Delete' })).to.exist
+    expect(screen.getByRole('button', { name: 'Clear selection' })).to.exist
+
+    fireEvent.click(screen.getByText('Literate Programming'))
+    const panel = screen.getByRole('region', { name: 'Edit reference' })
+    expect(panel.className).to.contain('bibtex-entry-preview-panel-open')
+    expect(screen.getByRole('tab', { name: 'Details' })).to.exist
+    expect(screen.getByRole('tab', { name: 'Abstract' })).to.exist
+  })
+})
+
+describe('References trash tab', function () {
+  beforeEach(function () {
+    resetMeta()
+  })
+
+  it('is hidden when the Library is off', function () {
+    enableLibrary(false)
+    expect(referencesTrashTab(((key: string) => key) as TFunction)).to.be.null
+    const { container } = render(<TrashPageTabs activeTab="projects" />)
+    expect(container.querySelector('.trash-page-tabs')).to.be.null
+  })
+
+  it('is listed next to Projects when the Library is on', function () {
+    enableLibrary(true)
+    render(<TrashPageTabs activeTab="references" />)
+    const active = screen.getByRole('link', { current: 'page' })
+    expect(active.textContent).to.equal('References')
+    expect(active.getAttribute('href')).to.equal('/library/trashed')
+  })
+})

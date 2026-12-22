@@ -1,0 +1,101 @@
+import getMeta from '@/utils/meta'
+import type { GitProviderUi } from '../types/git-sync-types'
+
+export class GitSyncRequestError extends Error {
+  code: string
+  status: number
+  retryAt?: string
+
+  constructor(
+    message: string,
+    code: string,
+    status: number,
+    retryAt?: string
+  ) {
+    super(message || code || `Request failed with status ${status}`)
+    this.code = code
+    this.status = status
+    this.retryAt = retryAt
+  }
+}
+
+// JSON request with the CSRF header. Errors carry the server code, so the UI can
+// pick reconnect, rate-limit or busy copy.
+export async function gitSyncRequest<T = any>(
+  url: string,
+  options: { method?: 'GET' | 'POST'; body?: unknown } = {}
+): Promise<T> {
+  const method = options.method ?? 'GET'
+  const res = await fetch(url, {
+    method,
+    credentials: 'same-origin',
+    headers:
+      method === 'GET'
+        ? undefined
+        : {
+            'Content-Type': 'application/json',
+            'X-Csrf-Token': getMeta('ol-csrfToken') ?? '',
+          },
+    body: options.body === undefined ? undefined : JSON.stringify(options.body),
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    throw new GitSyncRequestError(
+      data?.message ?? '',
+      data?.code ?? '',
+      res.status,
+      data?.retryAt
+    )
+  }
+  return data as T
+}
+
+// Local wall-clock time, in the page language, for "try again at" copy.
+export function formatRetryTime(retryAt: string): string {
+  return new Date(retryAt).toLocaleTimeString(
+    getMeta('ol-i18n')?.currentLangCode ?? 'en',
+    { hour: '2-digit', minute: '2-digit' }
+  )
+}
+
+type Translate = (
+  key: string,
+  defaultValue: string,
+  options?: Record<string, unknown>
+) => string
+
+// Maps a request error to the message shown in the UI.
+export function describeGitSyncError(
+  error: unknown,
+  t: Translate,
+  provider: GitProviderUi
+): string {
+  if (error instanceof GitSyncRequestError) {
+    if (error.code === 'reconnect_required') {
+      return t('git_sync_reconnect_required', 'Your __provider__ link needs to be renewed.', {
+        provider: provider.label,
+      })
+    }
+    if (error.code === 'rate_limited') {
+      return error.retryAt
+        ? t('git_sync_rate_limited_until', '__provider__ rate limit reached. Try again at __time__.', {
+            provider: provider.label,
+            time: formatRetryTime(error.retryAt),
+          })
+        : t('git_sync_rate_limited', '__provider__ rate limit reached. Try again later.', {
+            provider: provider.label,
+          })
+    }
+    if (error.code === 'busy') {
+      return t('git_sync_busy', 'A sync is already running. Try again in a moment.')
+    }
+  }
+  if (error instanceof Error && error.message) return error.message
+  return t('generic_something_went_wrong', 'Sorry, something went wrong')
+}
+
+export function isReconnectError(error: unknown): boolean {
+  return (
+    error instanceof GitSyncRequestError && error.code === 'reconnect_required'
+  )
+}

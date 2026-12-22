@@ -6,6 +6,7 @@ import { LanguageSupport } from '@codemirror/language'
 import { EditorSelection, EditorState } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import customLocalStorage from '@/infrastructure/local-storage'
+import { writeSettings, clearSettings, writeFastSettings } from '../../../../frontend/js/features/ai-assist/provider-store'
 import { LaTeXLanguage } from '@/features/source-editor/languages/latex/latex-language'
 import {
   CodeMirrorStateContext,
@@ -31,7 +32,7 @@ const DOC = 'Intro.\n\nMore.'
 function setMeta({ enabled = true } = {}) {
   window.metaAttributesCache?.clear()
   document.head.innerHTML = enabled
-    ? '<meta name="ol-aiAssistEnabled" data-type="boolean" content="">'
+    ? '<meta name="ol-aiAssistEnabled" data-type="boolean" content=""><meta name="ol-showAiFeatures" data-type="boolean" content="">'
     : ''
 }
 
@@ -90,15 +91,16 @@ describe('inline suggestions: popup', function () {
     setMeta()
     document.body.innerHTML = ''
     customLocalStorage.clear()
-    customLocalStorage.setItem('ai-assist:provider', {
+    fetchMock.removeRoutes().clearHistory()
+    fetchMock.put('/ai-assist/settings', {})
+    fetchMock.put('/ai-assist/preferences', { preferences: null })
+    writeSettings({
       type: 'anthropic',
       baseUrl: 'https://api.anthropic.com',
       apiKey: 'k',
       model: 'claude',
     })
     customLocalStorage.setItem('ai-assist:consent', true)
-    fetchMock.removeRoutes().clearHistory()
-    fetchMock.put('/ai-assist/preferences', { preferences: null })
   })
 
   afterEach(function () {
@@ -153,14 +155,15 @@ describe('inline suggestions: popup', function () {
     )
     expect(view.state.field(inlinePopupField)).to.equal(null)
     const body = JSON.parse(String(fetchMock.callHistory.calls(CHAT)[0].options.body))
+    expect(body.editorFeature).to.equal('texgpt')
     expect(body.request.messages[0].content).to.include('line="empty"')
     expect(body.request.messages[0].content).to.include('<request>\nadd a section on symbols\n</request>')
     expect(body.request.system).to.include('You are TeXGPT')
     view.destroy()
   })
 
-  it('sends fast model as primary and main model as fallback when both are set up', async function () {
-    customLocalStorage.setItem('ai-assist:fast-provider', {
+  it('sends main model when both models are set up', async function () {
+    writeFastSettings({
       type: 'ollama',
       baseUrl: 'http://ollama:11434',
       apiKey: '',
@@ -175,14 +178,14 @@ describe('inline suggestions: popup', function () {
       expect(view.state.field(suggestionField)).to.include({ text: '\\section{Symbols}', status: 'ready' })
     )
     const body = JSON.parse(String(fetchMock.callHistory.calls(CHAT)[0].options.body))
-    expect(body.providerSettings).to.include({ type: 'ollama', model: 'qwen3:4b' })
-    expect(body.fallbackProviderSettings).to.include({ type: 'anthropic', model: 'claude' })
+    expect(body.providerSettings).to.include({ type: 'anthropic', model: 'claude' })
+    expect(body.fallbackProviderSettings).to.be.undefined
     view.destroy()
   })
 
   it('sends fast model directly when main model is not configured', async function () {
-    customLocalStorage.removeItem('ai-assist:provider')
-    customLocalStorage.setItem('ai-assist:fast-provider', {
+    clearSettings()
+    writeFastSettings({
       type: 'ollama',
       baseUrl: 'http://ollama:11434',
       apiKey: '',
@@ -203,23 +206,23 @@ describe('inline suggestions: popup', function () {
   })
 
   it('says when no provider is set up', async function () {
-    customLocalStorage.removeItem('ai-assist:provider')
+    clearSettings()
     const view = renderEditor(DOC, 7)
     openBar(view)
     await screen.findByPlaceholderText(PLACEHOLDER)
     send('a table')
-    expect(await screen.findByText('TeXGPT uses your AI provider. Set one up in your account settings.')).to.exist
+    expect(await screen.findByText('AI is currently unavailable. Please contact your administrator.')).to.exist
     expect(document.querySelector('.ai-texgpt-popup.has-result .ai-texgpt-result-body')).to.not.equal(null)
   })
 
-  it('asks for consent, then sends on Allow and continue', async function () {
+  it('asks for consent, then sends on OK', async function () {
     customLocalStorage.removeItem('ai-assist:consent')
     fetchMock.post(CHAT, reply('<latex>x</latex>'))
     const view = renderEditor(DOC, 7)
     openBar(view)
     await screen.findByPlaceholderText(PLACEHOLDER)
     send('a table')
-    fireEvent.click(await screen.findByRole('button', { name: 'Allow and continue' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'OK' }))
     await waitFor(() => expect(fetchMock.callHistory.calls(CHAT)).to.have.length(1))
     await waitFor(() => expect(view.state.field(suggestionField)?.text).to.equal('x'))
   })
@@ -235,23 +238,26 @@ describe('inline suggestions: popup', function () {
     expect(view.state.field(suggestionField)).to.equal(null)
   })
 
-  it('shows the provider error under the bar', async function () {
+  it('shows clean user-facing copy under the bar without raw upstream error text', async function () {
     fetchMock.post(CHAT, { status: 500, body: { error: { code: 'providerError', message: 'Boom' } } })
     const view = renderEditor(DOC, 7)
     openBar(view)
     await screen.findByPlaceholderText(PLACEHOLDER)
     send('a table')
-    expect((await screen.findByRole('alert')).textContent).to.include('Boom')
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).to.include('Couldn’t finish this request.')
+    expect(alert.textContent).to.not.include('Boom')
     expect(view.state.field(suggestionField)).to.equal(null)
   })
 
   it('a consent notice from Shift+Space runs the completion after Allow', async function () {
+    writeFastSettings({ type: 'ollama', baseUrl: 'http://ollama:11434', apiKey: '', model: 'qwen3:4b' })
     customLocalStorage.removeItem('ai-assist:consent')
     fetchMock.post(CHAT, reply('outperforms it. More'))
     const view = renderEditor('Our method', 10)
     view.dispatch({ effects: openInlinePopup.of({ pos: 10, mode: 'notice', notice: { name: 'consent' } }) })
     expect(screen.queryByPlaceholderText(PLACEHOLDER)).to.equal(null)
-    fireEvent.click(await screen.findByRole('button', { name: 'Allow and continue' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'OK' }))
     await waitFor(() => expect(view.state.field(suggestionField)?.text).to.equal(' outperforms it.'))
     expect(view.state.field(inlinePopupField)).to.equal(null)
   })

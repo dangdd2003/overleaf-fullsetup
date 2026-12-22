@@ -129,6 +129,7 @@ const rawLinkedFileData = z.discriminatedUnion('provider', [
     // the Mixed linkedFileData (upserting over an existing file), where the
     // driver serializes it as null. Same for the zotero/papers branches.
     group_id: zz.routeSegment().nullish(),
+    collection_id: zz.routeSegment().nullish(),
     importer_id: z.string().optional(),
     v1_importer_id: z.number().optional(),
     importedAt: z.iso.datetime().optional(),
@@ -139,6 +140,9 @@ const rawLinkedFileData = z.discriminatedUnion('provider', [
     // default this to 'bibtex' (ZoteroAgent `_getFormat`)
     format: z.enum(['bibtex', 'biblatex']).optional(),
     group_id: zz.routeSegment().nullish(),
+    collection_id: zz.routeSegment().nullish(),
+    // Zotero library version of the import, sent on refresh to get a 304
+    library_version: z.number().optional(),
     importer_id: z.string().optional(),
     v1_importer_id: z.number().optional(),
     importedAt: z.iso.datetime().optional(),

@@ -1,8 +1,13 @@
+import { readdirSync, readFileSync } from 'node:fs'
+import path from 'node:path'
+import { loadFrontendLocale } from '../../../../../../../test/frontend/helpers/load-frontend-locale'
+import i18next from 'i18next'
 import { expect } from 'chai'
 import sinon from 'sinon'
-import { act, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import {
   STATUS_WORDS,
+  liveStatusLabel,
   formatElapsed,
   formatDuration,
   toPastTense,
@@ -14,7 +19,48 @@ import {
 } from '../../../../../frontend/js/features/ai-assist/components/agent/status-words'
 import { AgentStatusLine } from '../../../../../frontend/js/features/ai-assist/components/agent/agent-status-line'
 import { SubresultGroup } from '../../../../../frontend/js/features/ai-assist/components/agent/subresult-group'
-import { PopupStatusLine } from '../../../../../frontend/js/features/ai-assist/components/generator/streaming-text'
+import {
+  PopupStatusLine,
+  formatCompletedStatus as formatPopupCompletedStatus,
+} from '../../../../../frontend/js/features/ai-assist/components/generator/streaming-text'
+
+describe('popup status labels', function () {
+  it('ships every completion verb in every frontend bundle', async function () {
+    const directory = path.resolve(__dirname, '../../../../../../../locales')
+    for (const file of readdirSync(directory).filter(f => f.endsWith('.json'))) {
+      const catalog = await loadFrontendLocale(path.basename(file, '.json'))
+      for (const verb of ['written', 'generated', 'found', 'translated', 'rephrased', 'answered']) {
+        expect(catalog[`ai_assist_popup_past_${verb}`], `${file}: ${verb}`).to.be.a('string').and.not.empty
+      }
+    }
+  })
+
+  it('provides a readable running default', function () {
+    const { container } = render(<PopupStatusLine />)
+    expect(container.querySelector('.ai-assist-status-verb')?.textContent).to.equal('Writing…')
+  })
+
+  it('does not invent an elapsed time when none is available', function () {
+    const { container } = render(<PopupStatusLine completed />)
+    expect(container.querySelector('.ai-assist-status-text')?.textContent).to.equal('Written')
+  })
+
+  it('localizes completion verbs and never inflects an unknown translated label', async function () {
+    const previous = i18next.language
+    const catalog = await loadFrontendLocale('vi')
+    const loaded = i18next.hasResourceBundle('vi', 'translation')
+    if (!loaded) i18next.addResourceBundle('vi', 'translation', catalog)
+    try {
+      await i18next.changeLanguage('vi')
+      expect(formatPopupCompletedStatus('Written', 23000)).to.equal('Đã viết trong 23 giây')
+      expect(formatPopupCompletedStatus('Typeset', 23000)).to.equal(`${catalog.ai_assist_status_past_typesetting} trong 23 giây`)
+      expect(formatPopupCompletedStatus('Rédaction', 23000)).to.equal(`${catalog.ai_assist_status_past_working} trong 23 giây`)
+    } finally {
+      await i18next.changeLanguage(previous)
+      if (!loaded) i18next.removeResourceBundle('vi', 'translation')
+    }
+  })
+})
 
 describe('formatElapsed', function () {
   it('says nothing for a run that has barely started', function () {
@@ -53,8 +99,69 @@ describe('the status vocabulary', function () {
     }
   })
 
-  it('offers enough variety to not repeat quickly', function () {
-    expect(STATUS_WORDS.length).to.be.greaterThan(20)
+  it('retains the full TeX, publishing, academic, and editorial vocabulary', function () {
+    expect(new Set(STATUS_WORDS).size).to.equal(165)
+    expect(STATUS_WORDS).to.include.members([
+      'BibTeXing', 'Fleuron-sprinkling', 'Reviewer-2-appeasing', 'Frolicking',
+      'Overleafing', 'Refining',
+    ])
+  })
+
+  it('renders both forms of every verb from each shipped locale without fallback', async function () {
+    const directory = path.resolve(__dirname, '../../../../../../../locales')
+    const english = JSON.parse(readFileSync(path.join(directory, 'en.json'), 'utf8'))
+    const activityKeys = Object.keys(english).filter(key =>
+      /^ai_assist_(status_|recap_|inflight_|activity_|popup_past_|edited_code|thought_|thinking|completed_status|view_edited_code|connector_generic_name)/.test(key)
+    )
+    for (const file of readdirSync(directory).filter(f => f.endsWith('.json'))) {
+      const language = path.basename(file, '.json')
+      const source = JSON.parse(readFileSync(path.join(directory, file), 'utf8'))
+      const catalog = await loadFrontendLocale(language)
+      for (const key of activityKeys) {
+        expect(source[key], `${language}: ${key}`).to.be.a('string').and.not.empty
+        expect(catalog[key], `${language}: ${key} missing or changed in frontend bundle`).to.equal(source[key])
+      }
+      const previous = i18next.language
+      const loaded = i18next.hasResourceBundle(language, 'translation')
+      if (!loaded) i18next.addResourceBundle(language, 'translation', catalog)
+      try {
+        await i18next.changeLanguage(language)
+        expect(new Set(STATUS_WORDS.map(liveStatusLabel)).size, language).to.equal(165)
+        for (const key of ['waiting_approval', 'running_tools', 'token_tally']) {
+          expect(catalog[`ai_assist_status_${key}`], language).to.be.a('string').and.not.empty
+        }
+        expect(catalog.ai_assist_status_token_tally, language).to.include('__amount__')
+        if (language === 'vi') {
+          const ix = STATUS_WORDS.indexOf('PDFLaTeXing')
+          const pick = sinon.stub(Math, 'random').returns((ix + 0.5) / STATUS_WORDS.length)
+          try {
+            const { container, unmount } = render(<AgentStatusLine startedAt={Date.now()} />)
+            try {
+              expect(container.querySelector('.ai-assist-status-verb')?.textContent)
+                .to.equal('Đang xử lý bằng pdfLaTeX…')
+            } finally {
+              unmount()
+            }
+          } finally {
+            pick.restore()
+          }
+          expect(formatCompletedStatus('Composing', 23000)).to.equal('Đã soạn thảo trong 23 giây')
+          expect(formatCompletedStatus(catalog.ai_assist_status_word_composing, 23000))
+            .to.equal(formatCompletedStatus('Composing', 23000))
+        }
+        for (const word of STATUS_WORDS) {
+          const id = word.toLowerCase().replace(/-/g, '_')
+          for (const [form, label] of [['word', liveStatusLabel(word)], ['past', toPastTense(word)]]) {
+            const key = `ai_assist_status_${form}_${id}`
+            expect(catalog[key], `${language}: ${key}`).to.be.a('string').and.not.empty
+            expect(label, `${language}: ${key}`).to.equal(catalog[key])
+          }
+        }
+      } finally {
+        await i18next.changeLanguage(previous)
+        if (!loaded) i18next.removeResourceBundle(language, 'translation')
+      }
+    }
   })
 
   it('includes some Overleaf and LaTeX flavour', function () {
@@ -532,50 +639,60 @@ describe('AgentStatusLine: provider retries', function () {
     ...overrides,
   })
 
-  it('counts the retry down with its attempt, in place of the word', function () {
+  it('counts the retry down in place of the word and offers Cancel', function () {
     const started = Date.now()
     clock = sinon.useFakeTimers({
       now: started,
       toFake: ['setInterval', 'clearInterval', 'Date'],
     })
+    const onCancel = sinon.spy()
     const { container } = render(
-      <AgentStatusLine startedAt={started} retry={retry({ deadline: started + 7000 })} />
+      <AgentStatusLine
+        startedAt={started}
+        retry={retry({ deadline: started + 7000 })}
+        onCancel={onCancel}
+      />
     )
     const line = container.querySelector('.ai-assist-status-line')!
-    expect(line.textContent).to.include('Retrying in 7s · attempt 2/10')
+    expect(line.textContent).to.include('Retrying in 7s…')
+    const cancelButton = line.querySelector('button.ai-assist-retry-cancel') as HTMLButtonElement
+    expect(cancelButton).to.not.be.null
+    expect(cancelButton.textContent).to.equal('Cancel')
+    fireEvent.click(cancelButton)
+    expect(onCancel.calledOnce).to.equal(true)
 
     act(() => {
       clock!.tick(1000)
     })
-    expect(line.textContent).to.include('Retrying in 6s · attempt 2/10')
+    expect(line.textContent).to.include('Retrying in 6s…')
 
     act(() => {
       clock!.tick(6000)
     })
-    expect(line.textContent).to.include('Retrying now · attempt 2/10')
+    expect(line.textContent).to.include('Retrying now…')
   })
 
-  it('shows the reason in red from the third attempt on, not before', function () {
+  it('does not show raw upstream errors or HTTP statuses during retries', function () {
     const started = Date.now()
-    const { container, rerender } = render(
-      <AgentStatusLine startedAt={started} retry={retry({ attempt: 2, status: 503, message: 'Server error (503)' })} />
+    const { container } = render(
+      <AgentStatusLine
+        startedAt={started}
+        retry={retry({ attempt: 3, status: 503, message: 'Server error (503)' })}
+      />
     )
     expect(container.querySelector('.ai-assist-retry-error')).to.equal(null)
-
-    rerender(
-      <AgentStatusLine startedAt={started} retry={retry({ attempt: 3, status: 503, message: 'Server error (503)' })} />
-    )
-    const error = container.querySelector('.ai-assist-retry-error')
-    expect(error?.textContent).to.equal('Server error (503)')
+    expect(container.textContent).to.not.include('503')
   })
 
-  it('shows the reason at once when the provider rate limits', function () {
+  it('does not show raw rate limit details when the provider rate limits', function () {
     const { container } = render(
-      <AgentStatusLine startedAt={Date.now()} retry={retry({ attempt: 1, status: 429, message: 'Rate limited (429)' })} />
+      <AgentStatusLine
+        startedAt={Date.now()}
+        retry={retry({ attempt: 1, status: 429, message: 'Rate limited (429)' })}
+      />
     )
-    expect(container.querySelector('.ai-assist-retry-error')?.textContent).to.equal(
-      'Rate limited (429)'
-    )
+    expect(container.querySelector('.ai-assist-retry-error')).to.equal(null)
+    expect(container.textContent).to.not.include('429')
   })
 
   it('is amber, and never reads as a stall while the retry waits', function () {
@@ -604,13 +721,22 @@ describe('AgentStatusLine: provider retries', function () {
     expect(text).to.not.include('Compacting')
   })
 
-  it('shows the retry notice in an editor loading line too', function () {
+  it('shows the retry notice and Cancel in an editor loading line too', function () {
+    const onCancel = sinon.spy()
     const { container } = render(
-      <PopupStatusLine text="Writing…" retry={retry({ deadline: Date.now() + 3000, attempt: 2 })} />
+      <PopupStatusLine
+        text="Writing…"
+        retry={retry({ deadline: Date.now() + 3000, attempt: 2 })}
+        onCancel={onCancel}
+      />
     )
     expect(container.querySelector('.ai-assist-status-verb')?.textContent).to.equal(
-      'Retrying in 3s · attempt 2/10'
+      'Retrying in 3s…'
     )
     expect(container.querySelector('.ai-assist-status-line')!.classList.contains('is-retrying')).to.equal(true)
+    const cancelBtn = container.querySelector('button.ai-assist-retry-cancel') as HTMLButtonElement
+    expect(cancelBtn).to.not.be.null
+    fireEvent.click(cancelBtn)
+    expect(onCancel.calledOnce).to.equal(true)
   })
 })

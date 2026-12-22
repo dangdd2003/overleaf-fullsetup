@@ -7,11 +7,22 @@ import { useUserContext } from '@/shared/context/user-context'
 import { sendMB } from '@/infrastructure/event-tracking'
 import StartFreeTrialButton from '@/shared/components/start-free-trial-button'
 import OLButton from '@/shared/components/ol/ol-button'
+import CollaboratorsLimitAdminNotice from './collaborators-limit-admin-notice'
 
 export default function AddCollaboratorsUpgrade() {
   const { t } = useTranslation()
   const { features } = useProjectContext()
   const user = useUserContext()
+
+  if (features.collaboratorsSetByAdmin) {
+    return (
+      <CollaboratorsLimitAdminNotice
+        className="add-collaborators-upgrade"
+        type="warning"
+        title={t('editor_limit_exceeded_in_this_project')}
+      />
+    )
+  }
 
   return (
     <div className="add-collaborators-upgrade">

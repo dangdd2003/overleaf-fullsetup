@@ -3,6 +3,10 @@ import AcceptedInvite from '../../../../../../frontend/js/features/subscription/
 import { expect } from 'chai'
 
 describe('accepted group invite', function () {
+  beforeEach(function () {
+    window.metaAttributesCache.clear()
+  })
+
   it('renders', async function () {
     window.metaAttributesCache.set('ol-inviterName', 'example@overleaf.com')
     render(<AcceptedInvite />)

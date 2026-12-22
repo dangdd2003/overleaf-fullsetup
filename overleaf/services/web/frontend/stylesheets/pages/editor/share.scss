@@ -1,6 +1,16 @@
 .modal-body-share {
+  @include themed-links;
+
+  --bs-code-color: var(--content-secondary-themed);
+
+  // The Bootstrap defaults for these are too dim on the dark modal background
+  .tags-input .form-label,
+  #add-collaborator-help-text {
+    color: var(--content-secondary-themed);
+  }
+
   &:not(.modal-redesign) h3 {
-    border-bottom: 1px solid var(--neutral-30);
+    border-bottom: 1px solid var(--border-divider-themed);
     padding-bottom: calc(var(--line-height-03) / 4);
     margin: 0;
     font-size: var(--font-size-03);
@@ -19,7 +29,7 @@
   .public-access-level {
     font-size: var(--font-size-02);
     padding: calc(var(--line-height-03) / 2) 0;
-    border-bottom: 1px solid var(--neutral-30);
+    border-bottom: 1px solid var(--border-divider-themed);
   }
 
   .public-access-level {
@@ -35,8 +45,8 @@
 
         .access-token {
           margin-top: calc(var(--line-height-03) / 4);
-          background-color: var(--neutral-10);
-          border: 1px solid var(--neutral-30);
+          background-color: var(--bg-secondary-themed);
+          border: 1px solid var(--border-divider-themed);
           padding: var(--spacing-03) var(--spacing-05);
           display: flex;
           align-items: center;
@@ -48,12 +58,17 @@
     .btn-chevron {
       padding: 0 calc(var(--line-height-03) / 2);
       text-decoration: none;
-      color: var(--neutral-70);
+      color: var(--content-secondary-themed);
+
+      &:hover,
+      &:focus {
+        color: var(--content-primary-themed);
+      }
     }
   }
 
   .public-access-level.public-access-level-notice {
-    background-color: var(--neutral-10);
+    background-color: var(--bg-secondary-themed);
     border-bottom: none;
     margin-top: var(--spacing-07);
     padding-top: var(--spacing-07);
@@ -62,7 +77,7 @@
   .project-member,
   .project-invite {
     &:hover {
-      background-color: var(--neutral-10);
+      background-color: var(--bg-secondary-themed);
     }
   }
 
@@ -74,7 +89,7 @@
       margin-left: auto;
 
       .select-trigger {
-        color: var(--neutral-70);
+        color: var(--content-secondary-themed);
         border: none;
         background-color: transparent;
         text-align: right;
@@ -87,7 +102,12 @@
 
       .dropdown-menu {
         li:last-child .dropdown-item {
-          color: var(--bs-danger);
+          color: var(--dropdown-text-danger);
+
+          &:hover,
+          &:focus {
+            color: var(--dropdown-text-danger-hover);
+          }
         }
       }
     }
@@ -104,7 +124,7 @@
     }
 
     .project-member-warning {
-      color: var(--content-warning-dark);
+      color: var(--content-warning-themed);
     }
   }
 
@@ -120,7 +140,7 @@
     }
 
     padding: calc(var(--line-height-03) / 2);
-    background-color: var(--neutral-10);
+    background-color: var(--bg-secondary-themed);
     margin-top: calc(var(--line-height-03) / 2);
 
     form {
@@ -172,7 +192,7 @@
     }
 
     .access-token-wrapper-title {
-      color: var(--content-primary) !important;
+      color: var(--content-primary-themed) !important;
       font-weight: 400;
     }
 
@@ -186,6 +206,11 @@
 
 .copy-button:focus-within {
   outline: none;
+}
+
+// Keep a visible keyboard focus indicator now that the outline is removed
+.copy-button:focus-visible {
+  box-shadow: var(--bs-btn-focus-box-shadow);
 }
 
 .modal-link-share {
@@ -225,8 +250,10 @@
     justify-content: flex-end;
     gap: var(--spacing-03);
 
+    // Wide enough for longer translations of "Editor" (e.g. "Trình soạn thảo")
     .select-wrapper {
-      max-width: 130px;
+      width: 11rem;
+      max-width: none;
     }
 
     &:not(.add-collaborator-controls-legacy) .dropdown-menu {

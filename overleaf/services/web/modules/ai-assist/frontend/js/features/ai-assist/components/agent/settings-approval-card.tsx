@@ -1,7 +1,6 @@
-import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import OLButton from '@/shared/components/ol/ol-button'
-import OLFormControl from '@/shared/components/ol/ol-form-control'
+import type { ApprovalDecision } from '../../agent/agent-events'
+import { ProposalActions } from './proposal-actions'
 import OLBadge from '@/shared/components/ol/ol-badge'
 import MaterialIcon from '@/shared/components/material-icon'
 
@@ -13,13 +12,10 @@ export function SettingsApprovalCard({
 }: {
   toolName: string
   args: Record<string, unknown>
-  onDecision: (decision: { accepted: boolean; note?: string }) => void
+  onDecision: (decision: ApprovalDecision) => void
   decided?: 'accepted' | 'rejected'
 }) {
   const { t } = useTranslation()
-  const [note, setNote] = useState('')
-  const locked = Boolean(decided)
-
   const entries = Object.entries(args).filter(
     ([_, v]) => v !== undefined && v !== null
   )
@@ -54,7 +50,9 @@ export function SettingsApprovalCard({
       <div className="ai-assist-settings-list">
         <div className="ai-assist-settings-tool-name">{toolName}</div>
         {entries.length === 0 ? (
-          <div className="ai-assist-settings-empty">(no parameters)</div>
+          <div className="ai-assist-settings-empty">
+            {t('ai_assist_settings_no_parameters')}
+          </div>
         ) : (
           entries.map(([key, val]) => (
             <div key={key} className="ai-assist-settings-row">
@@ -65,40 +63,7 @@ export function SettingsApprovalCard({
         )}
       </div>
 
-      <OLFormControl
-        type="text"
-        size="sm"
-        value={note}
-        disabled={locked}
-        placeholder={t(
-          'ai_assist_reject_note_placeholder',
-          'Reason for rejection (optional — guides assistant what to do next)'
-        )}
-        onChange={event => setNote(event.target.value)}
-      />
-
-      <div className="ai-assist-edit-approval-actions">
-        <OLButton
-          type="button"
-          variant="secondary"
-          size="sm"
-          disabled={locked}
-          onClick={() =>
-            onDecision({ accepted: false, note: note || undefined })
-          }
-        >
-          {t('reject', 'Reject')}
-        </OLButton>
-        <OLButton
-          type="button"
-          variant="primary"
-          size="sm"
-          disabled={locked}
-          onClick={() => onDecision({ accepted: true })}
-        >
-          {t('accept', 'Accept')}
-        </OLButton>
-      </div>
+      <ProposalActions locked={Boolean(decided)} onDecision={onDecision} />
     </div>
   )
 }

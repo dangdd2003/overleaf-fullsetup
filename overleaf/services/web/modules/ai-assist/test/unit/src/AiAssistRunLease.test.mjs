@@ -7,7 +7,6 @@ import {
   AiAssistRunStore,
   OWNER_LEASE_TTL_SECONDS,
   ORPHAN_GRACE_MS,
-  RUN_TTL_SECONDS,
 } from '../../../app/src/AiAssistRunStore.mjs'
 import { AiAssistRunReaper } from '../../../app/src/AiAssistRunReaper.mjs'
 
@@ -101,7 +100,7 @@ describe('AiAssistRunStore owner lease and durable stop', function () {
     expect((await store.getRun('r1')).ownerId).to.equal('owner_a')
     expect(redis.expireCalls).to.deep.include({
       key: 'ai-assist:run:r1',
-      ttl: RUN_TTL_SECONDS,
+      ttl: 7 * 24 * 3600, // seven days of run retention
     })
 
     expect(await store.isOwnerAlive('owner_a')).to.be.false

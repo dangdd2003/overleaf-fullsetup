@@ -497,6 +497,15 @@ describe("oauth-popup", function () {
   });
 
   describe("authorize request", function () {
+    it("closes a stalled authorization even when discovery never returns a URL", async function () {
+      fetchMock.removeRoutes();
+      fetchMock.post(AUTHORIZE_URL, () => new Promise(() => {}));
+      const result = connectWithPopup(CONNECTOR_ID);
+      clock.tick(10 * 60 * 1000);
+      expect(await result).to.deep.equal({ status: "cancelled" });
+      expect(popup.close).to.have.been.calledOnce;
+    });
+
     it("resolves error with the server message and closes the popup", async function () {
       fetchMock.removeRoutes();
       fetchMock.post(AUTHORIZE_URL, {

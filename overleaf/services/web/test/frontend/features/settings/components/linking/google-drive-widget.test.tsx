@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import fetchMock from 'fetch-mock'
@@ -107,6 +107,21 @@ describe('<GoogleDriveLinkingWidget />', function () {
       })
     })
 
+    it('dismisses an OAuth action error after the notice timeout', function () {
+      const clock = sinon.useFakeTimers()
+      render(<GoogleDriveLinkingWidget initialIsLinked={false} />)
+      act(() => {
+        window.dispatchEvent(new MessageEvent('message', {
+          origin: window.location.origin,
+          data: { type: 'google-drive:oauth-error', error: 'google_drive_oauth_denied' },
+        }))
+      })
+      expect(screen.getByText('Google Drive access was not granted')).to.exist
+      act(() => { clock.tick(6000) })
+      expect(screen.queryByText('Google Drive access was not granted')).to.be.null
+      expect(screen.getByRole('button', { name: /Link/ })).to.exist
+    })
+
     it('displays error message when receiving oauth error postMessage', async function () {
       render(<GoogleDriveLinkingWidget initialIsLinked={false} />)
 
@@ -141,6 +156,36 @@ describe('<GoogleDriveLinkingWidget />', function () {
       await waitFor(() => {
         expect(screen.getByText('Failed to link Google Drive account')).to.exist
       })
+    })
+  })
+
+  describe('Turned off by a site admin', function () {
+    it('renders nothing when no account is linked', async function () {
+      fetchMock.get('/auth/google-drive/status', {
+        isLinked: false,
+        turnedOff: true,
+      })
+      render(<GoogleDriveLinkingWidget />)
+
+      await waitFor(() => {
+        expect(screen.queryByTestId('google-drive-linking-widget')).to.be.null
+      })
+    })
+
+    it('only offers to unlink a linked account', async function () {
+      fetchMock.get('/auth/google-drive/status', {
+        isLinked: true,
+        googleEmail: 'researcher@gmail.com',
+        turnedOff: true,
+      })
+      fetchMock.get('/auth/google-drive/bulk-sync', { job: null })
+      fetchMock.get('/auth/google-drive/import-job', { job: null })
+      render(<GoogleDriveLinkingWidget />)
+
+      await screen.findByText('researcher@gmail.com')
+      expect(screen.getByRole('button', { name: /Unlink/ })).to.exist
+      expect(screen.queryByTestId('google-drive-scan-button')).to.be.null
+      expect(screen.queryByTestId('google-drive-bulk-sync-button')).to.be.null
     })
   })
 

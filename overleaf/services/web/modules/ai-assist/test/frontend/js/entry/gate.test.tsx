@@ -42,6 +42,18 @@ describe('ai-assist entry gate', function () {
       expect(loaded).to.equal(false)
     })
 
+    it('requires explicit account enablement even when the instance is enabled', function () {
+      window.metaAttributesCache.set('ol-aiAssistEnabled', true)
+      window.metaAttributesCache.set('ol-showAiFeatures', false)
+      let loaded = false
+      const Comp = lazyComponent(async () => {
+        loaded = true
+        return { default: () => null as any }
+      })
+      expect(render(<Comp />).container.innerHTML).to.equal('')
+      expect(loaded).to.equal(false)
+    })
+
     it('returns an empty extension and never loads the real extension', function () {
       let loaded = false
       const ext = lazyExtension(async () => {
@@ -72,6 +84,7 @@ describe('ai-assist entry gate', function () {
   describe('when enabled', function () {
     beforeEach(function () {
       window.metaAttributesCache.set('ol-aiAssistEnabled', true)
+      window.metaAttributesCache.set('ol-showAiFeatures', true)
     })
 
     it('swaps the real extension into the editor after loading', async function () {

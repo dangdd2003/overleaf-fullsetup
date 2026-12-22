@@ -47,7 +47,7 @@ describe('AutoPullManager', () => {
     expect(ctx.dockerOpts).to.deep.equal({ host: '10.0.0.5', port: 2375 })
   })
 
-  it('should include TEXLIVE_IMAGE and ALLOWED_IMAGES in checkAndPullImages', async ctx => {
+  it('should pull clsi.docker.image and allowedImages in checkAndPullImages', async ctx => {
     const pulled = []
     vi.doMock('dockerode', () => ({
       default: class Docker {
@@ -66,29 +66,58 @@ describe('AutoPullManager', () => {
       },
     }))
 
-    const origEnv = {
-      TEX_LIVE_DOCKER_IMAGE: process.env.TEX_LIVE_DOCKER_IMAGE,
-      ALL_TEX_LIVE_DOCKER_IMAGES: process.env.ALL_TEX_LIVE_DOCKER_IMAGES,
-      TEXLIVE_IMAGE: process.env.TEXLIVE_IMAGE,
-      ALLOWED_IMAGES: process.env.ALLOWED_IMAGES,
-    }
-    delete process.env.TEX_LIVE_DOCKER_IMAGE
-    delete process.env.ALL_TEX_LIVE_DOCKER_IMAGES
-    process.env.TEXLIVE_IMAGE = 'repo/texlive-slim:1'
-    process.env.ALLOWED_IMAGES = 'repo/texlive-slim:1, repo/texlive-full:2'
+    ctx.Settings.clsi.docker.image = 'repo/texlive-slim:1'
+    ctx.Settings.clsi.docker.allowedImages = [
+      'repo/texlive-slim:1',
+      'repo/texlive-full:2',
+    ]
+    ctx.Settings.clsi.docker.autoPullImages = true
 
-    try {
-      const { checkAndPullImages } = await import(modulePath)
-      await checkAndPullImages()
-      expect(pulled).to.deep.equal([
-        'repo/texlive-slim:1',
-        'repo/texlive-full:2',
-      ])
-    } finally {
-      for (const [k, v] of Object.entries(origEnv)) {
-        if (v === undefined) delete process.env[k]
-        else process.env[k] = v
-      }
-    }
+    const { checkAndPullImages } = await import(modulePath)
+    await checkAndPullImages()
+    expect(pulled).to.deep.equal(['repo/texlive-slim:1', 'repo/texlive-full:2'])
+  })
+
+  it('should only warn about missing images when auto-pull is off', async ctx => {
+    const pulled = []
+    const warn = vi.fn()
+    vi.doMock('@overleaf/logger', () => ({
+      default: { info() {}, warn, error() {} },
+    }))
+    vi.doMock('dockerode', () => ({
+      default: class Docker {
+        pull(name, cb) {
+          pulled.push(name)
+          cb(null, {})
+        }
+        getImage(name) {
+          return {
+            inspect: async () => {
+              if (name === 'repo/texlive-full:2') {
+                throw Object.assign(new Error('no such image'), {
+                  statusCode: 404,
+                })
+              }
+            },
+          }
+        }
+      },
+    }))
+
+    ctx.Settings.clsi.docker.image = 'repo/texlive-slim:1'
+    ctx.Settings.clsi.docker.allowedImages = [
+      'repo/texlive-slim:1',
+      'repo/texlive-full:2',
+    ]
+    ctx.Settings.clsi.docker.autoPullImages = false
+
+    const { checkAndPullImages } = await import(modulePath)
+    await checkAndPullImages()
+    expect(pulled).to.deep.equal([])
+    expect(warn).toHaveBeenCalledOnce()
+    expect(warn.mock.calls[0][1]).to.contain('not on the Docker host')
+    expect(warn.mock.calls[0][0]).to.deep.include({
+      imageName: 'repo/texlive-full:2',
+    })
   })
 })

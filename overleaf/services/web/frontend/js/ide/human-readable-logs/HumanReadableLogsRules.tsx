@@ -1,4 +1,6 @@
 /* eslint-disable no-useless-escape */
+import i18n from 'i18next'
+import { Trans } from 'react-i18next'
 import {
   packageSuggestionsForCommands,
   packageSuggestionsForEnvironments,
@@ -73,10 +75,18 @@ const rules: Rule[] = [
       const suggestion = packageSuggestionsForCommands.get(command)
       if (suggestion) {
         return [
-          `Is ${suggestion.command} missing?`,
+          i18n.t('log_hint_is_package_missing_plain', {
+            package: suggestion.command,
+          }),
           // eslint-disable-next-line react/jsx-key
           <span>
-            Is <code>{suggestion.command}</code> missing?
+            <Trans
+              i18nKey="log_hint_is_package_missing"
+              values={{ package: suggestion.command }}
+              shouldUnescape
+              tOptions={{ interpolation: { escapeValue: true } }}
+              components={[<code key="code" />]}
+            />
           </span>,
         ]
       }
@@ -98,10 +108,18 @@ const rules: Rule[] = [
       const suggestion = packageSuggestionsForEnvironments.get(environment)
       if (suggestion) {
         return [
-          `Is ${suggestion.command} missing?`,
+          i18n.t('log_hint_is_package_missing_plain', {
+            package: suggestion.command,
+          }),
           // eslint-disable-next-line react/jsx-key
           <span>
-            Is <code>{suggestion.command}</code> missing?
+            <Trans
+              i18nKey="log_hint_is_package_missing"
+              values={{ package: suggestion.command }}
+              shouldUnescape
+              tOptions={{ interpolation: { escapeValue: true } }}
+              components={[<code key="code" />]}
+            />
           </span>,
         ]
       }

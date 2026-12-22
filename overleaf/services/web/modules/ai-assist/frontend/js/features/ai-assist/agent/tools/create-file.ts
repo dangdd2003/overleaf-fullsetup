@@ -75,7 +75,10 @@ export const createFileTool: AgentTool = {
         return {
           status: 'rejected',
           note: outcome.note,
-          message: `The user rejected creating ${path}${userNote}. Do not attempt to create the same file again in this turn. Acknowledge the rejection, address their feedback, and explain alternatives or ask how they would like to proceed.`,
+          ...(outcome.revise ? { revise: true } : {}),
+          message: outcome.revise
+            ? `The user declined creating ${path}; it was not created. Revise the proposal using their instruction: ${outcome.note}`
+            : `The user rejected creating ${path}${userNote}. Do not attempt to create the same file again in this turn. Acknowledge the rejection, address their feedback, and explain alternatives or ask how they would like to proceed.`,
         }
       }
       case 'timeout':

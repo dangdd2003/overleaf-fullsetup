@@ -1,6 +1,6 @@
 import { expect } from 'chai'
 import sinon from 'sinon'
-import { fireEvent, render, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import {
   MarkdownContent,
   copyTextToClipboard,
@@ -23,6 +23,30 @@ describe('MarkdownContent', function () {
     expect(container.querySelector('strong')?.textContent).to.equal('bold')
     expect(container.querySelector('em')?.textContent).to.equal('italic')
     expect(container.querySelector('p')).to.exist
+  })
+
+  it('shows a managed hint for a generated code action and cleans it up on replacement', async function () {
+    // jsdom-global doesn't expose the ShadowRoot constructor Bootstrap checks.
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'ShadowRoot')
+    Object.defineProperty(globalThis, 'ShadowRoot', { configurable: true, value: window.ShadowRoot })
+    try {
+      const { container, rerender } = render(<MarkdownContent content={'```tex\nx\n```'} />)
+      const button = container.querySelector<HTMLButtonElement>('.ai-assist-code-copy-btn')!
+      expect(button.hasAttribute('title')).to.equal(false)
+      fireEvent.focusIn(button)
+      const hint = await screen.findByRole('tooltip')
+      expect(hint.textContent).to.equal(button.dataset.bsTitle)
+      fireEvent.keyDown(button, { key: 'Escape' })
+      await waitFor(() => expect(screen.queryByRole('tooltip')).to.equal(null))
+      fireEvent.focusOut(button)
+      fireEvent.mouseOver(button)
+      await screen.findByRole('tooltip')
+      rerender(<MarkdownContent content="Plain text" />)
+      expect(screen.queryByRole('tooltip')).to.equal(null)
+    } finally {
+      if (original) Object.defineProperty(globalThis, 'ShadowRoot', original)
+      else Reflect.deleteProperty(globalThis, 'ShadowRoot')
+    }
   })
 
   it('renders inline code and code blocks', function () {

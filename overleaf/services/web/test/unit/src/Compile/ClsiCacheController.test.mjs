@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import sinon from 'sinon'
+import { setReqValidationModeForTests } from '@overleaf/validation-tools'
 import MockRequest from '../helpers/MockRequest.mjs'
 import MockResponse from '../helpers/MockResponse.mjs'
 import {
@@ -107,7 +108,21 @@ describe('ClsiCacheController', function () {
       ctx.res.sendStatus.calledWith(410).should.equal(true)
     })
 
-    it('should reject a malformed project id', async function (ctx) {
+    afterEach(function () {
+      setReqValidationModeForTests(null)
+    })
+
+    it('should defer a malformed project id to the cache lookup in log mode', async function (ctx) {
+      setReqValidationModeForTests('log')
+      ctx.req.params = { Project_id: 'not-an-object-id' }
+      ctx.ClsiCacheManager.getLatestCompileResult.rejects(new NotFoundError())
+      await ctx.controller.getLatestBuildFromCache(ctx.req, ctx.res)
+      sinon.assert.calledWithExactly(ctx.ClsiCacheManager.getLatestCompileResult, 'not-an-object-id', ctx.userId)
+      sinon.assert.calledWith(ctx.res.sendStatus, 404)
+    })
+
+    it('should reject a malformed project id before cache lookup in enforce mode', async function (ctx) {
+      setReqValidationModeForTests('enforce')
       ctx.req.params = { Project_id: 'not-an-object-id' }
       await expect(ctx.controller.getLatestBuildFromCache(ctx.req, ctx.res)).to
         .be.rejected

@@ -9,6 +9,8 @@ import {
 
 const create = (doc: string) => {
   window.metaAttributesCache.set('ol-aiAssistEnabled', true)
+  window.metaAttributesCache.set('ol-showAiFeatures', true)
+  window.metaAttributesCache.set('ol-cannot-use-ai', false)
   return EditorState.create({ doc, extensions: extension() })
 }
 

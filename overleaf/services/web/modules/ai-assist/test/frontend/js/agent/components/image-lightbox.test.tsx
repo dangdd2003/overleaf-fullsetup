@@ -1,7 +1,7 @@
 import { expect } from 'chai'
 import sinon from 'sinon'
 import React, { createRef } from 'react'
-import { render, fireEvent, act } from '@testing-library/react'
+import { render, screen, fireEvent, act } from '@testing-library/react'
 import {
   ImageLightbox,
   calculatePanBounds,
@@ -181,12 +181,18 @@ describe('ImageLightbox Component', function () {
       />
     )
 
-    const downloadBtn = document.querySelector('.ai-assist-lightbox-download-btn') as HTMLElement
-    expect(downloadBtn).to.exist
+    const downloadBtn = screen.getByRole('button', { name: 'Download image (Custom_Title_2026-10-17_15-00-00.png)' })
+    const click = sinon.stub(HTMLAnchorElement.prototype, 'click')
+    try {
+      fireEvent.click(downloadBtn)
+      expect(click.calledOnce).to.equal(true)
+      expect((click.firstCall.thisValue as HTMLAnchorElement).download).to.equal('Custom_Title_2026-10-17_15-00-00.png')
+    } finally {
+      click.restore()
+    }
 
     const img = document.querySelector('.ai-assist-lightbox-image') as HTMLImageElement
     expect(img).to.exist
-    expect(img.title).to.equal('Custom_Title_2026-10-17_15-00-00.png')
     expect(img.alt).to.equal('Custom_Title_2026-10-17_15-00-00.png')
   })
 

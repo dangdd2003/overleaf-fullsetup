@@ -1,11 +1,11 @@
-import React, { ElementType, FC } from 'react'
+import { ElementType } from 'react'
 import importOverleafModules from '../../../../../macros/import-overleaf-module.macro'
 
 const symbolPaletteComponents = importOverleafModules(
   'sourceEditorSymbolPalette'
 ) as { import: { default: ElementType }; path: string }[]
 
-const SymbolPalettePane: FC = () => {
+export default function SymbolPalettePane() {
   return (
     <div className="ide-react-symbol-palette">
       {symbolPaletteComponents.map(
@@ -16,5 +16,3 @@ const SymbolPalettePane: FC = () => {
     </div>
   )
 }
-
-export default SymbolPalettePane

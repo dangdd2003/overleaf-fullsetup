@@ -1,7 +1,9 @@
 extends ../layout/layout-no-js
 
 block vars
-	- metadata = {title: 'Something went wrong'}
+	//- Errors can be rendered before the i18n middleware has run
+	- var tr = function (key, fallback, vars) { return typeof translate === 'function' ? translate(key, vars) : fallback }
+	- metadata = {title: tr('something_went_wrong', 'Something went wrong')}
 
 block body
 	body.full-height
@@ -9,21 +11,21 @@ block body
 			.container.full-height
 				.error-container.full-height
 					.error-details
-						p.error-status Something went wrong, sorry.
+						p.error-status #{tr('something_went_wrong_sorry', 'Something went wrong, sorry.')}
 						if settings.statusPageUrl
-							p.error-description Our staff are probably looking into this, but if it continues, please check our status page at
+							p.error-description #{tr('staff_looking_into_this_check_status_page', 'Our staff are probably looking into this, but if it continues, please check our status page at')}
 								|
 								|
 								a(href=settings.statusPageUrl target='_blank') #{new URL(settings.statusPageUrl).hostname}
 								|
-								| or contact us at
+								| #{tr('or_contact_us_at', 'or contact us at')}
 								|
 								a(href='mailto:' + settings.adminEmail target='_blank') #{settings.adminEmail}
 								| .
 						else
-							| If the problem persists, please contact us at
+							| #{tr('if_problem_persists_contact_us_at', 'If the problem persists, please contact us at')}
 							|
 							a(href='mailto:' + settings.adminEmail target='_blank') #{settings.adminEmail}
 							| .
 						p.error-actions
-							a.error-btn(href='/') Home
+							a.error-btn(href='/') #{tr('home', 'Home')}

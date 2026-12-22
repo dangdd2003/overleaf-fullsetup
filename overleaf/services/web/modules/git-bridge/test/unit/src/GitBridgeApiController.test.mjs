@@ -1,4 +1,7 @@
-import { describe, it, beforeEach, afterEach, expect } from 'vitest'
+import { describe, it, beforeEach, afterEach, expect, vi } from 'vitest'
+const adminSwitch = vi.hoisted(() => vi.fn(async () => undefined))
+vi.mock('../../../../../app/src/Features/Subscription/AdminFeatureOverride.mjs', () => ({ getAdminFeatureOverride: adminSwitch }))
+import UserGetter from '../../../../../app/src/Features/User/UserGetter.mjs'
 import sinon from 'sinon'
 import Settings from '@overleaf/settings'
 import AuthorizationManager from '../../../../../app/src/Features/Authorization/AuthorizationManager.mjs'
@@ -22,6 +25,7 @@ describe('GitBridgeApiController', function () {
   let origProcessPush
 
   beforeEach(function () {
+    adminSwitch.mockReset().mockResolvedValue(undefined)
     statusCalls = []
     jsonCalls = []
 
@@ -104,6 +108,26 @@ describe('GitBridgeApiController', function () {
       await GitBridgeApiController.requireGitBridgeAuth(req, res, next)
       expect(next.calledOnce).toBe(true)
       expect(req.gitBridgeUserId).toBe('user-9')
+    })
+
+    it('answers a PAT whose owner has Git integration turned off with 403', async function () {
+      adminSwitch.mockResolvedValue(false)
+      req.headers.authorization = 'Bearer olp_turnedoff'
+      sinon
+        .stub(PersonalAccessTokenManager, 'validateToken')
+        .resolves({ userId: 'user-9', scopes: ['git_bridge'] })
+      await GitBridgeApiController.requireGitBridgeAuth(req, res, next)
+      expect(statusCalls[0]).toBe(403)
+      expect(jsonCalls[0].code).toBe('disabled_by_admin')
+      expect(next.called).toBe(false)
+    })
+
+    it('checks the admin switch for session callers', async function () {
+      req.session = { user: { _id: 'user-123' } }
+      adminSwitch.mockResolvedValue(false)
+      await GitBridgeApiController.requireGitBridgeAuth(req, res, next)
+      expect(statusCalls[0]).toBe(403)
+      expect(jsonCalls[0].code).toBe('disabled_by_admin')
     })
   })
 
@@ -211,17 +235,19 @@ describe('GitBridgeApiController', function () {
         body: {},
       }
       Settings.security = { sessionSecret: 'test-secret-12345' }
+      sinon.stub(UserGetter.promises, 'getUser').resolves({ _id: 'user-123' })
+      sinon.stub(AuthorizationManager.promises, 'canUserReadProject').resolves(true)
     })
 
     it('calls next() when a valid token is provided in query', async function () {
-      const token = GitBridgeFileTokenManager.createFileToken(projectId, fileId)
+      const token = GitBridgeFileTokenManager.createSubjectToken(projectId, fileId, 'user-123')
       req.query.token = token
       await GitBridgeApiController.requireFileAccess(req, res, next)
       expect(next.calledOnce).toBe(true)
     })
 
     it('redacts the token from the query and URL that get logged, and still accepts it', async function () {
-      const token = GitBridgeFileTokenManager.createFileToken(projectId, fileId)
+      const token = GitBridgeFileTokenManager.createSubjectToken(projectId, fileId, 'user-123')
       const url = `/api/v0/docs/${projectId}/file/${fileId}?token=${encodeURIComponent(token)}`
       req.url = url
       req.originalUrl = url
@@ -236,6 +262,30 @@ describe('GitBridgeApiController', function () {
       )
       expect(req.originalUrl).toBe(req.url)
       expect(req.url).not.toContain(token.split('.')[1])
+    })
+
+    it('rejects a signed file when Git integration is turned off', async function () {
+      req.query.token = GitBridgeFileTokenManager.createSubjectToken(projectId, fileId, 'user-123')
+      adminSwitch.mockResolvedValue(false)
+      await GitBridgeApiController.requireFileAccess(req, res, next)
+      expect(statusCalls[0]).toBe(403)
+      expect(next.called).toBe(false)
+    })
+
+    it('rechecks project access for signed files', async function () {
+      req.query.token = GitBridgeFileTokenManager.createSubjectToken(projectId, fileId, 'user-123')
+      AuthorizationManager.promises.canUserReadProject.resolves(false)
+      await GitBridgeApiController.requireFileAccess(req, res, next)
+      expect(statusCalls[0]).toBe(403)
+      expect(next.called).toBe(false)
+    })
+
+    it('rejects a signed file with a tampered subject', async function () {
+      const token = GitBridgeFileTokenManager.createSubjectToken(projectId, fileId, 'user-123')
+      req.query.token = `${Buffer.from('other-user').toString('base64url')}.${token.split('.').slice(1).join('.')}`
+      await GitBridgeApiController.requireFileAccess(req, res, next)
+      expect(statusCalls[0]).toBe(401)
+      expect(next.called).toBe(false)
     })
 
     it('redacts an invalid token from the logged URL too', async function () {
@@ -646,17 +696,27 @@ describe('GitBridgeApiController', function () {
         body: {},
       }
       Settings.security = { sessionSecret: 'test-secret-12345' }
+      sinon.stub(UserGetter.promises, 'getUser').resolves({ _id: 'user-123' })
+      sinon.stub(AuthorizationManager.promises, 'canUserReadProject').resolves(true)
     })
 
     it('calls next() when a valid blob token is provided in query', async function () {
-      req.query.token = GitBridgeFileTokenManager.createBlobToken(projectId, hash)
+      req.query.token = GitBridgeFileTokenManager.createSubjectToken(projectId, `blob:${hash}`, 'user-123')
       await GitBridgeApiController.requireBlobAccess(req, res, next)
       expect(next.calledOnce).toBe(true)
       expect(statusCalls).toEqual([])
     })
 
+    it('rejects a signed blob when Git integration is turned off', async function () {
+      req.query.token = GitBridgeFileTokenManager.createSubjectToken(projectId, `blob:${hash}`, 'user-123')
+      adminSwitch.mockResolvedValue(false)
+      await GitBridgeApiController.requireBlobAccess(req, res, next)
+      expect(statusCalls[0]).toBe(403)
+      expect(next.called).toBe(false)
+    })
+
     it('redacts the blob token from the logged query and URL', async function () {
-      const token = GitBridgeFileTokenManager.createBlobToken(projectId, hash)
+      const token = GitBridgeFileTokenManager.createSubjectToken(projectId, `blob:${hash}`, 'user-123')
       req.query.token = token
       req.url = `/api/v0/docs/${projectId}/blob/${hash}?token=${token}`
       await GitBridgeApiController.requireBlobAccess(req, res, next)
@@ -665,9 +725,10 @@ describe('GitBridgeApiController', function () {
     })
 
     it('does not accept a blob token for another hash', async function () {
-      req.query.token = GitBridgeFileTokenManager.createBlobToken(
+      req.query.token = GitBridgeFileTokenManager.createSubjectToken(
         projectId,
-        'b'.repeat(40)
+        `blob:${'b'.repeat(40)}`,
+        'user-123'
       )
       await GitBridgeApiController.requireBlobAccess(req, res, next)
       expect(next.called).toBe(false)

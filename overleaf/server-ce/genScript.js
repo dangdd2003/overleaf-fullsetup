@@ -21,6 +21,8 @@ switch (process.argv.pop()) {
 
           // install webpack and frontend dependencies
           console.log('yarn install')
+          // Pyodide is a dev dependency and is only available during compilation.
+          console.log('yarn pyodide:fetch')
           // run webpack
           console.log('yarn run webpack:production')
           // uninstall webpack and frontend dependencies

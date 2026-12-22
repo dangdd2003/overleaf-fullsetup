@@ -42,7 +42,7 @@ import {
   updateConnector,
 } from '../../connectors/api'
 import { connectWithPopup } from '../../connectors/oauth-popup'
-import { TEST_RESULT_MS, useAutoDismiss } from '../../hooks/use-auto-dismiss'
+import { ACTION_NOTICE_MS, useAutoDismiss } from '@/shared/hooks/use-auto-dismiss'
 import { isSensitiveHeaderKey } from '../mcp-options'
 
 export { isSensitiveHeaderKey }
@@ -105,14 +105,13 @@ export function ConnectorModal({
   // Saved, and the server asked for sign-in
   const [signInFor, setSignInFor] = useState<ConnectorView | null>(null)
   const [signingIn, setSigningIn] = useState(false)
-  // A passing result's banner goes away by itself; the result stays, since
-  // it picks the preset. A failure stays up until a test passes.
+  // Hide test feedback without discarding the result used to pick the preset.
   const [probeBannerHidden, setProbeBannerHidden] = useState(false)
   useAutoDismiss(
-    Boolean(probeResult?.ok) && !probeError && !probeBannerHidden,
+    Boolean(probeResult || probeError) && !probing && !probeBannerHidden,
     () => setProbeBannerHidden(true),
-    TEST_RESULT_MS.success,
-    probeResult
+    ACTION_NOTICE_MS,
+    probeError || probeResult
   )
 
   // Form submission state
@@ -254,12 +253,13 @@ export function ConnectorModal({
     if (!url.trim()) return
     setProbing(true)
     setProbeResult(null)
+    setProbeError(null)
     setProbeBannerHidden(false)
     try {
       const input = buildCurrentInput()
       const result = await probeConnector(input)
       setProbeResult(result)
-      // A failure stays up until a test passes
+      // Keep the failure available until its banner is dismissed
       if (result.ok) setProbeError(null)
       if (result.preset?.needsClient && !oauthClientId.trim()) {
         setOAuthClientMode('custom')
@@ -946,10 +946,10 @@ export function ConnectorModal({
                               {t('connector_token_auth_auto', 'Auto-detect')}
                             </option>
                             <option value="client_secret_basic">
-                              client_secret_basic (HTTP Basic Auth)
+                              {t('connector_token_auth_basic')}
                             </option>
                             <option value="client_secret_post">
-                              client_secret_post (Request Body)
+                              {t('connector_token_auth_post')}
                             </option>
                             <option value="none">
                               {t(

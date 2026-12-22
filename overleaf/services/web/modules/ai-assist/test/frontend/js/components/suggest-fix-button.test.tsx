@@ -1,13 +1,18 @@
 import { expect } from 'chai'
 import { render, screen, fireEvent } from '@testing-library/react'
-import customLocalStorage from '@/infrastructure/local-storage'
+import sinon from 'sinon'
+import {
+  _resetCachedSettings,
+  initServerSettings,
+} from '../../../../frontend/js/features/ai-assist/provider-store'
+import { takePendingSuggestFix } from '../../../../frontend/js/features/ai-assist/agent/suggest-fix-pending'
 import SuggestFixButton from '../../../../frontend/js/features/ai-assist/components/suggest-fix-button'
 import type { LogEntry } from '@/features/pdf-preview/util/types'
 
 function setMeta({ enabled = true } = {}) {
   window.metaAttributesCache?.clear()
   document.head.innerHTML = enabled
-    ? '<meta name="ol-aiAssistEnabled" data-type="boolean" content="">'
+    ? '<meta name="ol-aiAssistEnabled" data-type="boolean" content=""><meta name="ol-showAiFeatures" data-type="boolean" content="">'
     : ''
 }
 
@@ -38,20 +43,29 @@ function renderInEntry(ui: React.ReactElement, { collapsed = false } = {}) {
 }
 
 describe('SuggestFixButton', function () {
-  beforeEach(function () {
+  beforeEach(async function () {
     setMeta()
     document.body.innerHTML = ''
-    customLocalStorage.clear()
-    customLocalStorage.setItem('ai-assist:provider', {
-      type: 'openai',
-      baseUrl: 'https://api.openai.com/v1',
-      apiKey: 'sk-test',
-      model: 'gpt-4o-mini',
-    })
+    _resetCachedSettings()
+    // A Fast-only installation can still offer Suggest Fix without Advanced.
+    const fastProvider = { type: 'openai', model: 'test-fast' }
+    const fetchStub = sinon.stub(globalThis, 'fetch').resolves(
+      Response.json({
+        provider: null,
+        fastProvider,
+        editorProvider: { ...fastProvider, slot: 'fast' },
+      })
+    )
+    try {
+      await initServerSettings()
+    } finally {
+      fetchStub.restore()
+    }
   })
 
   afterEach(function () {
-    customLocalStorage.clear()
+    takePendingSuggestFix('entry-1')
+    _resetCachedSettings()
   })
 
   it('renders nothing when the feature is disabled', function () {
@@ -150,7 +164,7 @@ describe('SuggestFixButton', function () {
   })
 
   it('greys out and disables the button when upstream AI provider is not set', function () {
-    customLocalStorage.clear()
+    _resetCachedSettings()
     const { container } = render(<SuggestFixButton logEntry={LOG_ENTRY} />)
     const button = container.querySelector(
       'button[data-action="suggest-fix"]'
@@ -159,7 +173,7 @@ describe('SuggestFixButton', function () {
     expect(button.disabled).to.be.true
     expect(button.classList.contains('is-disabled')).to.be.true
     expect(button.getAttribute('aria-label')).to.include(
-      'Configure an AI provider'
+      'AI is currently unavailable'
     )
 
     const received: any[] = []

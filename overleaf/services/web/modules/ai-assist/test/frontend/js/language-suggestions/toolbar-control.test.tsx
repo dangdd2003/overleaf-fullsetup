@@ -3,12 +3,17 @@ import { useState } from 'react'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { EditorState } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
+import fetchMock from 'fetch-mock'
 import customLocalStorage from '@/infrastructure/local-storage'
 import {
   CodeMirrorStateContext,
   CodeMirrorViewContext,
 } from '@/features/source-editor/components/codemirror-context'
 import LanguageSuggestionsToolbarControl from '../../../../frontend/js/features/ai-assist/components/language-suggestions/toolbar-control'
+import {
+  _resetCachedSettings,
+  initServerSettings,
+} from '../../../../frontend/js/features/ai-assist/provider-store'
 import { editsForRewrite } from '../../../../frontend/js/features/ai-assist/language-suggestions/edits'
 import { forgetLanguageSuggestionsPreferences } from '../../../../frontend/js/features/ai-assist/language-suggestions/preferences'
 import {
@@ -23,7 +28,7 @@ const FIXED = 'The results show that the accuracy improves today.'
 
 function setMeta() {
   window.metaAttributesCache?.clear()
-  document.head.innerHTML = '<meta name="ol-aiAssistEnabled" data-type="boolean" content="">'
+  document.head.innerHTML = '<meta name="ol-aiAssistEnabled" data-type="boolean" content=""><meta name="ol-showAiFeatures" data-type="boolean" content="">'
 }
 
 function renderToolbar() {
@@ -66,24 +71,28 @@ function renderToolbar() {
 }
 
 describe('language suggestions: toolbar control', function () {
-  beforeEach(function () {
+  beforeEach(async function () {
     setMeta()
     document.body.innerHTML = ''
     customLocalStorage.clear()
+    _resetCachedSettings()
     forgetLanguageSuggestionsPreferences()
-    customLocalStorage.setItem('ai-assist:provider', { type: 'anthropic', baseUrl: 'https://api.anthropic.com', apiKey: 'k', model: 'claude' })
-    customLocalStorage.setItem('ai-assist:fast-provider', {
-      type: 'openai',
-      baseUrl: 'https://api.openai.com/v1',
-      apiKey: 'k',
-      model: 'gpt-mini',
+    fetchMock.get('/ai-assist/settings', {
+      status: 200,
+      body: {
+        provider: null,
+        editorProvider: { slot: 'fast', type: 'openai', model: 'gpt-mini' },
+      },
     })
+    await initServerSettings()
     customLocalStorage.setItem('ai-assist:consent', true)
     customLocalStorage.setItem('ai-assist:language-suggestions', { enabled: true })
   })
 
   afterEach(function () {
     customLocalStorage.clear()
+    fetchMock.removeRoutes().clearHistory()
+    _resetCachedSettings()
     forgetLanguageSuggestionsPreferences()
   })
 

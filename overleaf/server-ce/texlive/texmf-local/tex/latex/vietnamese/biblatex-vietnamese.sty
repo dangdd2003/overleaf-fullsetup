@@ -1,0 +1,181 @@
+% Vietnamese reference lists for biblatex. It may be distributed and/or modified
+% under the LaTeX Project Public License 1.3c or later
+% (https://www.latex-project.org/lppl.txt)
+%
+% The words (và, trong, tr., ...) come from vietnamese.lbx in any document in
+% Vietnamese. This package adds what theses at Vietnamese universities ask for:
+% - Vietnamese authors sort by given name, other authors by family name. They
+%   are known by their family name, so they are also found in works in English.
+%   A sortname field in the .bib file overrides this for its entry.
+% - In works in Vietnamese, their names are in full and in Vietnamese order,
+%   in citations too: Nguyễn Văn An, not An, N. V.
+% - With the option grouped, works in Vietnamese come before all others.
+% Works in Vietnamese are the entries with langid = {vietnamese}. It needs biber.
+%
+% Example, compiled with pdfLaTeX, XeLaTeX or LuaLaTeX:
+%
+%   \documentclass{report}
+%   \usepackage[T5]{fontenc}  % only for pdfLaTeX
+%   \usepackage[english,vietnamese]{babel}
+%   \usepackage{csquotes}
+%   % autolang=other: "pp." instead of "tr." in entries with langid = {english}
+%   \usepackage[style=numeric,sorting=nyt,autolang=other]{biblatex}
+%   \usepackage[grouped]{biblatex-vietnamese}
+%   \begin{filecontents}{refs.bib}
+%   @article{an, langid = {vietnamese}, author = {Nguyễn Văn An and Trần, Thị Bình},
+%     title = {Chọn giống lúa lai}, journaltitle = {Di truyền học ứng dụng},
+%     volume = {98}, number = {1}, pages = {10-16}, date = {2019}}
+%   @report{tk, langid = {vietnamese}, author = {{Tổng cục Thống kê}},
+%     title = {Niên giám thống kê}, type = {Báo cáo}, institution = {Hà Nội}, date = {2020}}
+%   @article{smith, langid = {english}, author = {Smith, John and Nguyen, Van An},
+%     title = {Hybrid rice}, journaltitle = {Euphytica}, volume = {5},
+%     pages = {1-9}, date = {2018}}
+%   \end{filecontents}
+%   \addbibresource{refs.bib}
+%   \begin{document}
+%   Theo \cite{smith,an,tk}.
+%   \printbibheading
+%   \printbibliography[heading=subbibliography,title={Tiếng Việt},check=vietnamese]
+%   \printbibliography[heading=subbibliography,title={Tiếng nước ngoài},check=foreign]
+%   \end{document}
+\NeedsTeXFormat{LaTeX2e}
+\ProvidesPackage{biblatex-vietnamese}
+[2026/12/22 v1.0 Vietnamese reference lists for biblatex (Overleaf)]
+
+\RequirePackage{biblatex}
+
+% Vietnamese family names, with and without their diacritics
+\edef\blxvn@names{\detokenize{%
+Nguyễn|Trần|Lê|Phạm|Huỳnh|Hoàng|Phan|Vũ|Võ|Đặng|Bùi|Đỗ|Hồ|Ngô|Dương|Lý|Đinh|%
+Trịnh|Trương|Đoàn|Lâm|Phùng|Tô|Tạ|Hà|Lương|Lưu|Thái|Đào|Quách|Đàm|Triệu|Nghiêm|%
+Kiều|Tăng|Vương|Từ|Thân|Bạch|Doãn|Khổng|Lã|Lữ|Tôn|Tống|Âu|Ông|Đồng|Khuất|Phí|%
+Thạch|Tiêu|Ứng|Cù|Châu|Chử|Chế|Đường|Hứa|Hàn|Lục|Mạc|Nhữ|Ngụy|Nông|Phó|Quản|Sầm|%
+Thẩm|Tiết|Lại|Diệp|Hầu|Liêu|Bế|Cấn|Đậu|Đới|Khúc|Khương|Lò|Lường|Quàng|Tòng|%
+Nguyen|Tran|Le|Pham|Huynh|Hoang|Vu|Vo|Dang|Bui|Ngo|Duong|Dinh|Trinh|Truong|Doan|%
+Phung|Luong|Luu|Dao|Trieu|Nghiem}}
+% Those without diacritics that other languages have too, only looked for in
+% works in Vietnamese
+\edef\blxvn@plainnames{\detokenize{%
+Cao|Chu|Mai|La|Ma|Vi|Ninh|Giang|Cung|Danh|Kha}}
+
+% A copy of the authors (or editors, if there are none) for sorting, in which
+% "Nguyễn, Văn An" and "Van An Nguyen" become "An, Nguyễn Văn". "Nguyen Van An"
+% needs no change, as to biber its last word is the family name
+\newcommand*{\blxvn@sortname}[3]{%
+  \map{%
+    \step[notfield=sortname,final]%
+    #3%
+    \step[fieldsource=#1,
+      match=\regexp{(^|\sand\s)(\s*(#2)\s*,|[^,{}=]*\s(#2)\s*($|\sand\s))},final]%
+    \step[fieldset=sortname,origfieldval]%
+    \step[fieldsource=sortname,
+      match=\regexp{(^|\sand\s+)(#2)\s*,\s*((?:[^\s,{}=]+\s+)*?)([^\s,{}=]+)(?=\s+and\s|\s*$)},
+      replace={$1$4, $2 $3}]%
+    \step[fieldsource=sortname,
+      match=\regexp{(^|\sand\s+)((?:(?!and\s)[^\s,{}=]+\s+)*?)((?!and\s)[^\s,{}=]+)\s+(#2)(?=\s+and\s|\s*$)},
+      replace={$1$3, $4 $2}]%
+  }}
+\newcommand*{\blxvn@isvietnamese}{%
+  \step[fieldsource=langid,match=\regexp{^vietnamese$},final]}
+
+\newcommand*{\blxvn@sourcemap}[2]{%
+  \DeclareStyleSourcemap{%
+    \maps[datatype=bibtex]{%
+      % "Nguyễn Văn An" is "Nguyễn, Văn An" in works in Vietnamese
+      \map[foreach={author,editor,translator,bookauthor}]{%
+        \blxvn@isvietnamese
+        \step[fieldsource=\regexp{$MAPLOOP},
+          match=\regexp{(^|\sand\s+)(#1|#2)\s+((?:(?!and\s)[^\s,{}=]+\s+)*?(?!and\s)[^\s,{}=]+)(?=\s+and\s|\s*$)},
+          replace={$1$2, $3}]%
+      }%
+      \blxvn@sortname{author}{#1|#2}{\blxvn@isvietnamese}%
+      \blxvn@sortname{author}{#1}{}%
+      \blxvn@sortname{editor}{#1|#2}{\step[notfield=author,final]\blxvn@isvietnamese}%
+      \blxvn@sortname{editor}{#1}{\step[notfield=author,final]}%
+    }}}
+\edef\blxvn@do{\noexpand\blxvn@sourcemap{\blxvn@names}{\blxvn@plainnames}}
+\blxvn@do
+
+% Vietnamese names in works in Vietnamese: in full, family name first, no comma
+\edef\blxvn@list{|\blxvn@names|\blxvn@plainnames|}
+\newcommand*{\blxvn@ifname}[2]{%
+  \iffieldequalstr{langid}{vietnamese}
+    {\ifdefvoid{#2}
+       {\@secondoftwo}
+       {\edef\blxvn@do{\noexpand\in@{|\expandafter\detokenize\expandafter{#1}|}{\blxvn@list}}%
+        \blxvn@do
+        \ifin@\expandafter\@firstoftwo\else\expandafter\@secondoftwo\fi}}
+    {\@secondoftwo}}
+\newcommand*{\blxvn@fullname}{\namepartfamily\bibnamedelimd\namepartgiven}
+% The name macros take the family name, the given name and more. To print the
+% full name as it is, a style gets it as a family name without a given name
+\newcommand*{\blxvn@patch}[1]{%
+  \ifcsdef{abx@macro@\detokenize{#1}}
+    {\csletcs{blxvn@macro@#1}{abx@macro@\detokenize{#1}}%
+     \renewbibmacro*{#1}[2]{%
+       \blxvn@ifname{##1}{##2}
+         {\csuse{blxvn@macro@#1}{\blxvn@fullname}{\@empty}}
+         {\csuse{blxvn@macro@#1}{##1}{##2}}}}
+    {}}
+\blxvn@patch{name:family}
+\blxvn@patch{name:given-family}
+\blxvn@patch{name:family-given}
+\blxvn@patch{name:apa:given-family}
+\blxvn@patch{name:apa:family-given}
+
+% Words that vietnamese.lbx leaves in English
+\DefineBibliographyStrings{vietnamese}{%
+  patent         = {bằng sáng chế},
+  patentde       = {bằng sáng chế Đức},
+  patenteu       = {bằng sáng chế châu Âu},
+  patentfr       = {bằng sáng chế Pháp},
+  patentuk       = {bằng sáng chế Anh},
+  patentus       = {bằng sáng chế Hoa Kỳ},
+  patreq         = {đơn đăng ký sáng chế},
+  patreqde       = {đơn đăng ký sáng chế Đức},
+  patreqeu       = {đơn đăng ký sáng chế châu Âu},
+  patreqfr       = {đơn đăng ký sáng chế Pháp},
+  patrequk       = {đơn đăng ký sáng chế Anh},
+  patrequs       = {đơn đăng ký sáng chế Hoa Kỳ},
+  countryde      = {Đức},
+  countryeu      = {Liên minh châu Âu},
+  countryep      = {Liên minh châu Âu},
+  countryfr      = {Pháp},
+  countryuk      = {Anh},
+  countryus      = {Hoa Kỳ},
+  collaborator   = {cộng tác},
+  collaborators  = {cộng tác},
+  bycollaborator = {với sự cộng tác của},
+  founder        = {sáng lập},
+  founders       = {sáng lập},
+  byfounder      = {sáng lập bởi},
+  reviser        = {hiệu đính},
+  revisers       = {hiệu đính},
+  byreviser      = {hiệu đính bởi},
+  confer         = {so sánh},
+}
+
+% csquotes has no Vietnamese quotes and prints "?" for them
+\newcommand*{\blxvn@quotes}{%
+  \ifcsundef{csq@qstyle@vietnamese}
+    {\DeclareQuoteAlias{english}{vietnamese}}
+    {}}
+\@ifpackageloaded{csquotes}
+  {\blxvn@quotes}
+  {\AtEndPreamble{\@ifpackageloaded{csquotes}{\blxvn@quotes}{}}}
+
+% For \printbibliography[check=...]
+\defbibcheck{vietnamese}{\iffieldequalstr{langid}{vietnamese}{}{\skipentry}}
+\defbibcheck{foreign}{\iffieldequalstr{langid}{vietnamese}{\skipentry}{}}
+
+% The default presort is mm, and ma comes before it
+\DeclareOption{grouped}{%
+  \DeclareStyleSourcemap{%
+    \maps[datatype=bibtex]{%
+      \map{%
+        \blxvn@isvietnamese
+        \step[fieldset=presort,fieldvalue=ma]%
+      }}}}
+\ProcessOptions\relax
+
+\endinput

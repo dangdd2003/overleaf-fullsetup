@@ -1,6 +1,6 @@
 # AI Assist Module (`ai-assist`)
 
-AI Assist adds an in-editor assistant and writing tools for Overleaf projects. It is off by default. Users supply their own language-model providers in **Account Settings → AI Features**; server-side model API keys are not required.
+AI Assist adds an in-editor assistant and writing tools for Overleaf projects. It is off by default. An administrator configures the model provider once for the installation. **Account Settings → AI Features** lets a user turn AI on or off for all their projects.
 
 ## Upstream CE comparison
 
@@ -45,11 +45,28 @@ The assistant can view a PDF page or overview, search rendered text, map a page 
 - **Quick actions and starters:** offer prompts based on selected content, project structure, and compile state.
 - **Edit glow:** highlight and scroll to recently applied AI changes.
 
-These features use the user's configured main or fast model. Their per-user preferences are in **Account Settings → AI Features**.
+These features use the server-managed models; they do not require a personal provider account.
 
 ### Web research and external tools
 
+Configure web search and page readers in **Manage AI → Web Tools**. Choose **Use deployment defaults** to remove saved overrides.
+
 When web tools are enabled, `web_search` returns cited results and `web_fetch` reads pages, PDFs, and text. `web_fetch` runs without asking only for URLs the user typed (or their host) and exact URLs returned by a search; any other URL asks first, so text planted in a project or web page cannot send project content to an arbitrary address. An optional browser sidecar can render JavaScript-heavy pages. Users can also connect external MCP servers in **Account Settings → AI Features → Connectors**; the assistant can call their tools when enabled for the chat. Connector setup supports OAuth, API-key headers, configuration import, and per-chat tool controls.
+
+#### Academic discovery and paper reading
+
+In **Manage AI → Web Tools**, enable **Enable academic search** to offer the following public indexes. This is off by default and works without configuring a general search provider. For example, `web_search({"source":"datacite","query":"stellar photometry"})` searches for datasets, not web pages. Each query goes to the selected index only; a failure does not send it elsewhere. With both kinds of search enabled, omit `source` for the existing general search. The existing AI and web-tool checks still apply.
+
+| Source | What you can search | What to open next |
+| --- | --- | --- |
+| [`arxiv`](https://info.arxiv.org/help/api/user-manual.html) | Preprint titles, authors and abstracts | The arXiv abstract link; the existing reader can retrieve HTML or PDF. |
+| [`openalex`](https://developers.openalex.org/) | Scholarly works across disciplines | The DOI if present, otherwise the public OpenAlex work record. |
+| [`pubmed`](https://www.ncbi.nlm.nih.gov/books/NBK25500/) | PubMed via NCBI ESearch, with one ESummary batch for the matched PMIDs | The PubMed article link, handled by the existing biomedical reader. |
+| [`crossref`](https://www.crossref.org/documentation/retrieve-metadata/rest-api/) | Publications by topic, author or title | The DOI record; a DOI is not a full-text entitlement. |
+| [`europepmc`](https://europepmc.org/RestfulWebService) | Biomedical literature, including available abstract text | The Europe PMC record; PubMed and PMCID article links use the same reader. |
+| [`datacite`](https://support.datacite.org/docs/api-queries) | Findable research **datasets** | The DOI record. The DOI reader also understands DataCite software and other resource types. A landing URL is not an OA copy. |
+
+With web fetch enabled, recognized PubMed, PMC and Europe PMC article URLs use the Europe PMC API. The reader retrieves JATS full text only when the matching record is marked open access and the designated XML service supplies an article body. Otherwise it labels the abstract/metadata and does not try a generic reader on the article. [PMC access policy](https://pmc.ncbi.nlm.nih.gov/tools/developers/): availability and reuse rights are distinct; check the article license. [bioRxiv and medRxiv](https://api.biorxiv.org/) supply metadata and abstracts from the details API; `v1`, `v2`, etc. select that version rather than silently reading the latest. ResearchGate is not a supported automated paper source; use a DOI or an authorized repository instead.
 
 ### Chats, background work, and recovery
 
@@ -57,7 +74,7 @@ Chats are saved and can be reopened from chat history. Runs continue if the user
 
 ## Developer architecture
 
-AI Assist has two execution paths. The main chat runs as a resumable server-side job; focused tasks such as **Suggest Fix** run in the editor page. Inline writing features make short, text-only model requests. All provider traffic is relayed by Overleaf, so the browser does not call model endpoints directly.
+Main chat and **Suggest Fix** use the same server-side agent runner, approval endpoint, and resumable event stream. A fix starts with the selected diagnostic, a restricted toolset, and mandatory manual approval. Inline writing features make short, text-only model requests. All provider traffic is relayed by Overleaf, so the browser does not call model endpoints directly.
 
 ### Agent workflows: chat and Suggest Fix
 
@@ -75,16 +92,11 @@ flowchart TD
     ControlAPI --> Manager
   end
 
-  subgraph FixFlow[Suggest Fix: focused in-page run]
+  subgraph FixFlow[Suggest Fix]
     Log[Compile log: Suggest Fix] --> Context[Focused log, source, and preamble]
-    Context --> FixAgent[In-page agent loop]
-    FixAgent -->|POST /ai-assist/providers/chat| RelayChat[Provider chat relay]
-    RelayChat --> ModelB[Configured model]
-    ModelB -->|tool calls| FixAgent
-    FixAgent -->|read project; propose edit| Review[Diff and user decision]
-    Review -->|accepted or rejected result| FixAgent
-    FixAgent -. optional web_search / web_fetch .-> WebAPI[Web tools API]
-    WebAPI --> FixAgent
+    Context -->|source: suggest-fix| RunAPI
+    Events --> Log
+    Log -->|accept, reject, or request a revision| ControlAPI
   end
 ```
 
@@ -134,7 +146,7 @@ flowchart TD
 | Path                     | API and owner                                                                                                                                                                        | Response and next step                                                                                                                                                                   |
 | :----------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Main chat**            | `POST /ai-assist/projects/:Project_id/runs`; the run manager calls the configured provider. The editor follows `GET .../runs/:runId/stream`.                                         | Streams assistant text, tool activity, approval requests, and compile requests. The editor performs compile requests and reports results; the user approves edits according to the mode. |
-| **Suggest Fix**          | The editor builds a focused transcript from the selected log entry, nearby source, preamble, and other compile diagnostics. The in-page agent uses `POST /ai-assist/providers/chat`. | Read-only project tools investigate the cause; `edit_file` returns a diff for the user to accept or reject. Optional research uses the project web-tools API.                            |
+| **Suggest Fix**          | The editor builds a focused transcript from the selected log entry, nearby source, preamble, and other compile diagnostics. It submits that transcript to the same run endpoint with `source: "suggest-fix"`. | Read-only project tools investigate the cause; `edit_file` presents the same review card as chat. Feedback requests another proposal; only Accept authorizes the edit.                            |
 | **Inline text**          | `POST /ai-assist/providers/editor`, used by completion, language checks, writing tools, and generators. This relay accepts text-only model requests without agent tools.             | Streams text to feature-specific parsers. Each feature validates, cleans, or masks the result before showing ghost text, a diff, or a generator preview.                                 |
 | **Language-check cache** | `POST /ai-assist/projects/:Project_id/language-checks/lookup` and `POST .../language-checks`.                                                                                        | Reuses checked sentence edits across project collaborators; cache misses call the inline text path. Dismissals remain local to each author.                                              |
 
@@ -145,7 +157,7 @@ The editor applies model output only through the feature's UI: chat mode gates a
 - `frontend/js/features/ai-assist/agent/`: chat context, tool loop, modes, approvals, background-run client, and fix workflow.
 - `frontend/js/features/ai-assist/providers/`: provider types, settings, and streaming clients for the chat and text-only APIs.
 - `frontend/js/features/ai-assist/{completion,language-suggestions,writing-tools,texgpt,equation,table,generator}/`: editor feature workflows and result handling.
-- `app/src/AiAssistRunRouter.mjs`: API routes; `AiAssistRunManager.mjs` owns background chat runs; `AiAssistProviderController.mjs` relays individual provider calls.
+- `app/src/AiAssistRunRouter.mjs`: API routes; `AiAssistRunManager.mjs` owns chat and compile-log runs; `AiAssistProviderController.mjs` relays individual provider calls.
 - `app/src/AiAssistTools.mjs` and `app/src/connectors/`: agent tool behavior and external MCP connectors.
 - `app/src/AiAssistChatHistoryStore.mjs`, `AiAssistCheckpointStore.mjs`, and `AiAssistLanguageCheckStore.mjs`: local-file persistence for chats, rewind snapshots, and shared language-check results.
 
@@ -158,7 +170,7 @@ Set these in `variable.env` (or the environment for the `overleaf` service). Res
 | `AI_ASSIST_ENABLED`                        | `false` | Enables the module and its editor features.                                                                                                        |
 | `AI_ASSIST_REQUEST_TIMEOUT_SECONDS`        | `180`   | Maximum wait for a model's first response.                                                                                                         |
 | `DOCKER_HOST_GATEWAY`                      | auto    | Docker host address for reaching a model at `localhost` from the Overleaf container; set it for host networking or Podman if auto-detection fails. |
-| `AI_ASSIST_WEB_TOOLS_ENABLED`              | `false` | Enables web search and fetch. Provider settings below supply server-side search.                                                                   |
+| `AI_ASSIST_WEB_TOOLS_ENABLED`              | AI Assist setting | Enables web search and fetch; set to `false` to disable. Search requires a configured provider.                                          |
 | `AI_ASSIST_SEARXNG_URLS`                   | —       | Comma-separated SearXNG instance URLs.                                                                                                             |
 | `AI_ASSIST_TAVILY_API_KEYS`                | —       | Tavily search keys.                                                                                                                                |
 | `AI_ASSIST_EXA_API_KEYS`                   | —       | Exa search keys.                                                                                                                                   |
@@ -176,12 +188,12 @@ Set these in `variable.env` (or the environment for the `overleaf` service). Res
 | `AI_ASSIST_WEB_SEARCH_CACHE_HOURS`         | `24`    | Cache lifetime for searches and fetched pages; `0` disables caching.                                                                               |
 | `AI_ASSIST_WEB_SEARCH_MAX_CACHED_SEARCHES` | `256`   | Maximum cached search results.                                                                                                                     |
 | `AI_ASSIST_WEB_SEARCH_MAX_CACHED_PAGES`    | `64`    | Maximum cached pages.                                                                                                                              |
-| `AI_ASSIST_BROWSER_URL`                    | —       | URL of the optional `overleaf-browser` service, e.g. `http://overleaf-browser:3000`.                                                               |
-| `AI_ASSIST_BROWSER_TOKEN`                  | —       | Shared token for `overleaf` and `overleaf-browser`; set the same value as `BROWSER_TOKEN`.                                                         |
+| `AI_ASSIST_BROWSER_URL`                    | —       | URL of the optional `browser` service, e.g. `http://browser:3000`.                                                               |
+| `AI_ASSIST_BROWSER_TOKEN`                  | —       | Shared token for `overleaf` and `browser`; set the same value as `BROWSER_TOKEN`.                                                         |
 
-Search keys and URLs can be comma-separated. Setting any server search key or URL makes that provider available to all users; users can also configure personal search providers in AI Features settings. Server search requires both `AI_ASSIST_ENABLED=true` and `AI_ASSIST_WEB_TOOLS_ENABLED=true`.
+Search keys and URLs can be comma-separated.
 
-For the optional `overleaf-browser` service, configure its container environment:
+For the optional `browser` service, configure its container environment:
 
 | Environment variable | Default | Purpose                                                       |
 | :------------------- | :------ | :------------------------------------------------------------ |
@@ -190,15 +202,17 @@ For the optional `overleaf-browser` service, configure its container environment
 | `BROWSER_LANG`       | `en-US` | Browser language.                                             |
 | `UPSTREAM_PROXY`     | —       | Optional outbound proxy URL.                                  |
 
-The `overleaf-browser` service and its `./data/browser-profile` volume are commented out by default in `docker-compose.yaml`. Uncomment them before using the profile, then start the sidecar with `docker compose --profile overleaf-browser up -d` after configuring the same token on both services.
+The `browser` service is commented out by default in `docker-compose.yaml`. Uncomment it before using the profile; its profile data lives in the named volume `browser-profile`, not in `./data/browser-profile`. Then start the sidecar with `docker compose --profile browser up -d` after configuring the same token on both services.
 
 ## Providers and user settings
 
-In **Account Settings → AI Features**, each user can configure a main model and an optional fast model for lightweight writing tasks. Supported model families are **OpenAI**, **Anthropic**, **Google Gemini**, and **Ollama**, including compatible endpoints where supported. Users set the provider, model, optional base URL, API key, context window, and output limit. They can also set reasoning/thinking preferences, inline feature behavior, personal web-search providers, and MCP connectors.
+Configure the Advanced (main) and Fast models at `/admin/ai` using a dedicated provider credential. Users pick Fast or Advanced per chat from the model picker in the composer, and the choice is remembered for that chat. The default is Advanced. If Advanced is not configured, chat and Suggest Fix use the configured Fast model. Language suggestions default to Fast, with Advanced selectable. Other editor tools prefer Advanced, except completion. Users opt in under **Account Settings → AI Features**. To allow a private provider endpoint, add its exact `host:port` to `aiAssist.trustedProviderHosts`.
 
-Provider base URLs must resolve to public addresses; private, loopback, metadata, and internal-service addresses are refused for every user. To let users reach a model on a private address (for example Ollama on the Docker host), an admin lists its exact `host:port` in `aiAssist.trustedProviderHosts` in the settings overrides file. There is no environment variable for this. Loopback and `169.254.0.0/16` stay refused even if listed. A stored API key is only sent to the provider type and base URL it was saved with.
+**Context budgets are per model.** Set the context window and maximum output for each model, even when Fast uses the same endpoint and credentials as Advanced. Select a model from the provider list to use its reported limits, or enter the deployment limits manually. For example, configure Advanced with `1000000` and Fast with `128000` if those are their actual windows. The backend checks capacity for the selected model at its configured endpoint and uses the lower of the reported and configured limits. Successful window lookups are cached for five minutes per endpoint, credential and model. When the provider cannot report capacity, a saved cap still applies; verify it against the deployment.
 
-Provider API keys and connector credentials are encrypted in MongoDB using the Overleaf session secret. Keep the session secret stable (or retain its configured rotation fallbacks) to preserve access to saved credentials. Server-configured web-search credentials come from the environment and are not user model-provider credentials.
+When metadata is unavailable the assistant uses a working budget of 32,768 context tokens and up to 4,096 output tokens, not an assumed provider maximum. Configure smaller models explicitly. The context meter and compaction use the selected model; switching models invalidates measurements from the previous model, not the conversation itself. Prompt token counts come from the provider's own count endpoint where it has one (Anthropic `/v1/messages/count_tokens`, OpenAI `/v1/responses/input_tokens`, Gemini `:countTokens`): the whole request is counted once before a step with no reported usage to go on (the first step of a run, and after a compaction or trim), and later steps build on the usage each response reports. Ollama has no count endpoint and is always counted locally. A count is a single request with no retry: if it fails, that request uses the local count, and later counts follow the cause: an endpoint without a count API or a rejected API key is counted locally for 24 hours (changing the key counts again at once), a rate limit for its `Retry-After` (at most 10 minutes), timeouts and server errors for 1, 2, 4… minutes up to 15, and a request the provider refused for its content only for that request. Local estimates are counted 10% high, so compaction starts early rather than late.
+
+**Reading the breakdown:** The counts come from Overleaf’s own request, not from the size of every feature installed on the server. Deferred tool schemas are shown separately because they have not been sent. **Other** groups smaller segments in the bar only; the individual counts remain in the list. **Compact buffer** replaces **Autocompact buffer** if automatic compaction has been disabled for the run. Custom agents and deferred system tools have no usage row unless there are actual definitions to count; restricted tools and ordinary agent-mode messages do not qualify.
 
 ## Data and persistence
 
@@ -206,7 +220,8 @@ Provider API keys and connector credentials are encrypted in MongoDB using the O
 
 | Collection                     | One record represents         | Purpose                                                                                 |
 | :----------------------------- | :---------------------------- | :-------------------------------------------------------------------------------------- |
-| `aiAssistUserSettings`         | One Overleaf user             | Main/fast model settings, encrypted provider keys, and personal web-search settings.    |
+| `aiAssistGlobalProvider`       | One installation              | Administrator-selected provider and models; encrypted API key.                          |
+| `aiAssistUserSettings`         | One legacy user record        | Old settings; not a source of hosted model credentials.                                |
 | `aiAssistConnectors`           | One user's MCP connector      | Endpoint, discovered tools, enabled-tool permissions, and connector status.             |
 | `aiAssistConnectorCredentials` | One connector's secret bundle | Encrypted API-key headers and OAuth credentials, kept separate from connector metadata. |
 | `aiAssistOAuthClients`         | One issuer and callback pair  | OAuth client registration reused for connector authorization.                           |
@@ -224,4 +239,4 @@ AI Assist creates no Overleaf project role. Existing account and project permiss
 | Web cache                         | `/var/lib/overleaf/data/ai-assist/web-cache.sqlite` | Cached search results and fetched pages; rebuildable.                            |
 | Active run status and events      | Redis                                               | Reconnectable run state; expires after up to 7 days and is not the chat archive. |
 
-Back up the Overleaf data volume and MongoDB to retain chat history, checkpoints, user configuration, and connectors. Preserve the Overleaf session secret so encrypted credentials remain readable. The model provider receives the prompt, selected context, and tool results needed for the request; configure user-selected providers according to your data policies.
+Back up the Overleaf data volume and MongoDB to retain chat history, checkpoints, user configuration, and connectors. Preserve the Overleaf session secret so encrypted credentials remain readable. The model provider receives the prompt, selected context, and tool results needed for the request; configure the hosted provider according to your data policies.

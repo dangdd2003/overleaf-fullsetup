@@ -16,7 +16,7 @@ type ViewActions = {
   setView: (newView: View) => void
 }
 
-const ReviewPanelViewActionsContext = createContext<ViewActions | undefined>(
+export const ReviewPanelViewActionsContext = createContext<ViewActions | undefined>(
   undefined
 )
 

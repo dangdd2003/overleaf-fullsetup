@@ -606,6 +606,18 @@ describe('UserController', function () {
       })
     })
 
+    it('rejects a non-boolean AI preference without saving', function (ctx) {
+      return new Promise(resolve => {
+        ctx.req.body = { aiFeatures: { enabled: 'false' } }
+        ctx.res.sendStatus = code => {
+          code.should.equal(400)
+          ctx.user.save.called.should.equal(false)
+          resolve()
+        }
+        ctx.UserController.updateUserSettings(ctx.req, ctx.res, ctx.next)
+      })
+    })
+
     it('should keep darkModePdf a boolean', function (ctx) {
       return new Promise(resolve => {
         ctx.req.body = { darkModePdf: 'foobar' }

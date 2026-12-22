@@ -62,6 +62,22 @@ function isGitBridgeUrl(url) {
   }
 }
 
+// git-bridge caps pushed files too; never hold more than one upload's worth here
+async function _readCapped(response, filePath) {
+  const limit = Settings.maxUploadSize
+  const tooLarge = () => new Error(`${filePath} is larger than ${limit} bytes`)
+  if (Number(response.headers?.get('content-length')) > limit) throw tooLarge()
+  if (!response.body) return Buffer.alloc(0)
+  const chunks = []
+  let size = 0
+  for await (const chunk of response.body) {
+    size += chunk.length
+    if (size > limit) throw tooLarge()
+    chunks.push(chunk)
+  }
+  return Buffer.concat(chunks, size)
+}
+
 async function _getProject(projectId, projection) {
   const fn =
     ProjectGetter.promises?.getProjectWithoutLock ||
@@ -91,13 +107,13 @@ async function _getUser(userId, projection) {
  * Link git-bridge fetches for a current binary file. The token is minted per
  * file and expires after an hour.
  */
-function _fileLink(baseUrl, projectId, fileId) {
+function _fileLink(baseUrl, projectId, fileId, userId) {
   // Git Bridge binary file endpoint. git-bridge fetches this URL itself with an
   // unauthenticated GET, so the URL carries a short-lived token scoped to this
   // project + file. The parameter must be named `token` for git-bridge's
   // resource cache to strip it from its cache keys.
   const url = `${baseUrl}/api/v0/docs/${projectId}/file/${fileId}`
-  const token = GitBridgeFileTokenManager.createFileToken(projectId, fileId)
+  const token = GitBridgeFileTokenManager.createSubjectToken(projectId, fileId, userId)
   return _appendToken(url, token)
 }
 
@@ -105,9 +121,9 @@ function _fileLink(baseUrl, projectId, fileId) {
  * Link git-bridge fetches for a binary file by content hash, used for files in
  * an older version that have no current copy. Same token rules as _fileLink.
  */
-function _blobLink(baseUrl, projectId, hash) {
+function _blobLink(baseUrl, projectId, hash, userId) {
   const url = `${baseUrl}/api/v0/docs/${projectId}/blob/${hash}`
-  const token = GitBridgeFileTokenManager.createBlobToken(projectId, hash)
+  const token = GitBridgeFileTokenManager.createSubjectToken(projectId, `blob:${hash}`, userId)
   return _appendToken(url, token)
 }
 
@@ -137,7 +153,7 @@ function _currentFileIdsByHash(folder, map = new Map()) {
  * @returns {Promise<{srcs: Array, atts: Array}|null>} null if history has no
  *   such version
  */
-async function _getSnapshotFromHistory(projectId, versionId, baseUrl, project) {
+async function _getSnapshotFromHistory(projectId, versionId, baseUrl, project, userId) {
   let raw
   try {
     raw = await HistoryManager.promises.getContentAtVersion(
@@ -176,8 +192,8 @@ async function _getSnapshotFromHistory(projectId, versionId, baseUrl, project) {
     }
     const fileId = currentFileIds.get(hash)
     const url = fileId
-      ? _fileLink(baseUrl, projectId, fileId)
-      : _blobLink(baseUrl, projectId, hash)
+      ? _fileLink(baseUrl, projectId, fileId, userId)
+      : _blobLink(baseUrl, projectId, hash, userId)
     atts.push([url, pathname])
   }
   return { srcs, atts }
@@ -260,8 +276,8 @@ const GitBridgeSnapshotManager = {
       baseProjectVersion
     )
 
-    let authorEmail = 'git@overleaf.com'
-    let authorName = 'Overleaf User'
+    let authorEmail = `git@${new URL(Settings.siteUrl).hostname}`
+    let authorName = `${Settings.appName} User`
 
     if (project.owner_ref) {
       let user = project.owner_ref
@@ -407,7 +423,7 @@ const GitBridgeSnapshotManager = {
    * @param {string} baseUrl the web origin git-bridge can reach this process at
    *   (see requestOrigin in GitBridgeApiController); file URLs are built on it
    */
-  async getSnapshotForVersion(projectId, versionId, baseUrl) {
+  async getSnapshotForVersion(projectId, versionId, baseUrl, userId) {
     if (!baseUrl) {
       throw new Error('getSnapshotForVersion needs the base URL for file links')
     }
@@ -442,7 +458,7 @@ const GitBridgeSnapshotManager = {
     // An older version that history cannot resolve returns null. Serving the
     // current tree in its place would import today's content as that version.
     if (versionId !== docInfo.latestVerId) {
-      return _getSnapshotFromHistory(projectId, versionId, baseUrl, project)
+      return _getSnapshotFromHistory(projectId, versionId, baseUrl, project, userId)
     }
 
     const srcs = []
@@ -513,7 +529,7 @@ const GitBridgeSnapshotManager = {
       for (const file of folder.fileRefs || []) {
         if (!file?._id) continue
         const filePath = currentPath ? `${currentPath}/${file.name}` : file.name
-        atts.push([_fileLink(baseUrl, projectId, file._id.toString()), filePath])
+        atts.push([_fileLink(baseUrl, projectId, file._id.toString(), userId), filePath])
       }
       for (const subFolder of folder.folders || []) {
         const subPath = currentPath
@@ -619,16 +635,6 @@ const GitBridgeSnapshotManager = {
         const filePath = rawPath.startsWith('/') ? rawPath : `/${rawPath}`
         const relativePath = filePath.replace(/^\/+/, '')
 
-        // Download updated file content from git-bridge raw URL. The URL is not
-        // in the error: it carries a key.
-        const response = await fetch(file.url, {
-          signal: AbortSignal.timeout(60_000),
-        })
-        if (!response.ok) {
-          throw new Error(`Failed to fetch ${filePath} from git-bridge`)
-        }
-        const buffer = Buffer.from(await response.arrayBuffer())
-
         // Avoid flat temp file collisions by preserving relative paths in temp dir
         const localTmpFile = path.join(tmpDir, relativePath)
         const resolvedTmp = path.resolve(localTmpFile)
@@ -639,6 +645,16 @@ const GitBridgeSnapshotManager = {
           )
           continue
         }
+
+        // Download updated file content from git-bridge raw URL. The URL is not
+        // in the error: it carries a key.
+        const response = await fetch(file.url, {
+          signal: AbortSignal.timeout(60_000),
+        })
+        if (!response.ok) {
+          throw new Error(`Failed to fetch ${filePath} from git-bridge`)
+        }
+        const buffer = await _readCapped(response, filePath)
         await fsPromises.mkdir(path.dirname(localTmpFile), { recursive: true })
         await fsPromises.writeFile(localTmpFile, buffer)
 

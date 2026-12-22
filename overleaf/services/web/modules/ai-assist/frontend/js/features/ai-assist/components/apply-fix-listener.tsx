@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useContext, useRef } from "react";
 import { EditorView } from "@codemirror/view";
+import { isolateHistory } from "@codemirror/commands";
 import { useCodeMirrorViewContext } from "@/features/source-editor/components/codemirror-context";
 import { useEditorOpenDocContext } from "@/features/ide-react/context/editor-open-doc-context";
 import { FileTreeDataContext } from "@/shared/context/file-tree-data-context";
@@ -8,7 +9,6 @@ import { pathInFolder } from "@/features/file-tree/util/path";
 import useEventListener from "@/shared/hooks/use-event-listener";
 import getMeta from "@/utils/meta";
 import { AgentMode } from "../agent/agent-mode";
-import { findUniqueSpan } from "../agent/use-project-handle";
 import { setCompileLogEntries } from "../log-entry-levels";
 import {
   aiEdit,
@@ -90,16 +90,9 @@ function normalizePath(path: string | null | undefined): string {
   return path.replace(/^\//, "");
 }
 
-function trimLineEnds(text: string): string {
-  return text
-    .split("\n")
-    .map((l: string) => l.trimEnd())
-    .join("\n");
-}
-
 function ApplyFixListenerInner() {
   const view = useCodeMirrorViewContext();
-  const { openDocName, currentDocumentId } = useEditorOpenDocContext();
+  const { openDocName, currentDocumentId, currentDocument } = useEditorOpenDocContext();
   const fileTreeContext = useContext(FileTreeDataContext);
   const fileTreeData = fileTreeContext?.fileTreeData;
   const logEntries = useContext(LocalCompileContext)?.logEntries;
@@ -132,11 +125,9 @@ function ApplyFixListenerInner() {
 
   // Full repo-relative path (e.g. 'sections/intro.tex') resolved via fileTreeData, falling back to openDocName
   const currentPath = normalizePath(
-    (currentDocumentId && fileTreeData
-      ? pathInFolder(fileTreeData, currentDocumentId)
-      : null) ??
-      openDocName ??
-      "main.tex",
+    fileTreeData
+      ? (currentDocumentId && pathInFolder(fileTreeData, currentDocumentId)) || ""
+      : openDocName || "",
   );
 
   useEffect(() => {
@@ -330,7 +321,7 @@ function ApplyFixListenerInner() {
     (event: Event) => {
       const detail = (
         event as
-          | CustomEvent<{ path?: string; docId?: string; requestId?: string }>
+          | CustomEvent<{ path?: string; docId?: string; requestId?: string; requireWritable?: boolean }>
           | undefined
       )?.detail;
       const requestedPath = normalizePath(detail?.path);
@@ -352,8 +343,11 @@ function ApplyFixListenerInner() {
       }
 
       if (
-        requestedDocId &&
-        (!currentDocumentId || requestedDocId !== currentDocumentId)
+        (detail?.requireWritable && view.state.readOnly) ||
+        !currentDocumentId ||
+        currentDocument?.doc_id !== currentDocumentId ||
+        currentDocument.cm6?.view !== view ||
+        (requestedDocId && requestedDocId !== currentDocumentId)
       ) {
         return window.dispatchEvent(
           new CustomEvent("aiAssist:agentReadDocResult", {
@@ -379,7 +373,7 @@ function ApplyFixListenerInner() {
         }),
       );
     },
-    [view, currentPath, currentDocumentId],
+    [view, currentPath, currentDocumentId, currentDocument],
   );
 
   const onAgentApplyEdit = useCallback(
@@ -396,6 +390,8 @@ function ApplyFixListenerInner() {
         oldText,
         replacement = "",
         isAppend,
+        expectedContent,
+        allowRelocation,
       } = detail;
 
       const respond = (status: string, message?: string) =>
@@ -416,24 +412,44 @@ function ApplyFixListenerInner() {
         );
       }
 
-      if (docId && (!currentDocumentId || docId !== currentDocumentId)) {
+      if (
+        !currentDocumentId ||
+        currentDocument?.doc_id !== currentDocumentId ||
+        currentDocument.cm6?.view !== view ||
+        (docId && docId !== currentDocumentId)
+      ) {
         return respond(
           "docIdMismatch",
           `Active editor document ID "${currentDocumentId}" does not match target ID "${docId}".`,
         );
       }
 
+      if (view.state.readOnly) {
+        return respond("error", "The editor is read-only.");
+      }
       const doc = view.state.doc;
+      if (allowRelocation === false && (typeof expectedContent !== "string" || doc.toString() !== expectedContent)) {
+        return respond("drifted", "Document content changed before the scoped edit.");
+      }
       // Single-character reads keep the common paths O(1); the whole
       // document is only materialised for the fallback search below.
       const charAt = (i: number) =>
         i < 0 || i >= doc.length ? "" : doc.sliceString(i, i + 1);
 
       const applyAiChange = (from: number, to: number, insert: string) => {
-        view.dispatch({
-          changes: { from, to, insert },
-          annotations: aiEdit.of(true),
-        });
+        const before = view.state.doc;
+        const changes = view.state.changes({ from, to, insert });
+        try {
+          view.dispatch({
+            changes,
+            annotations: [aiEdit.of(true), isolateHistory.of("full")],
+          });
+        } catch {
+          return respond("error", "The editor did not complete the edit.");
+        }
+        if (!view.state.doc.eq(changes.apply(before))) {
+          return respond("error", "The editor did not apply the reviewed change.");
+        }
         const end = from + insert.length;
         if (detail.mode !== "acceptEdits") {
           requestAnimationFrame(() => smoothScrollToEdit(view, from, end));
@@ -443,6 +459,9 @@ function ApplyFixListenerInner() {
 
       // 1. Append mode: when oldText is empty or isAppend is true
       if (isAppend || oldText === "") {
+        if (typeof expectedContent !== "string" || doc.toString() !== expectedContent) {
+          return respond("drifted", "Document content changed before append.");
+        }
         const docLen = doc.length;
         let insertText = replacement;
         // If the document is non-empty and does not end with a newline, prepend one
@@ -482,12 +501,7 @@ function ApplyFixListenerInner() {
           fromOffset <= toOffset
         ) {
           const slice = view.state.sliceDoc(fromOffset, toOffset);
-          if (
-            slice === oldText ||
-            slice.trimEnd() === oldText.trimEnd() ||
-            slice.trim() === oldText.trim() ||
-            trimLineEnds(slice) === trimLineEnds(oldText)
-          ) {
+          if (slice === oldText) {
             const { cFrom, cTo } = adjustForCleanLineDeletion(
               fromOffset,
               toOffset,
@@ -497,18 +511,24 @@ function ApplyFixListenerInner() {
         }
       }
 
+      // A scoped duplicate cannot safely be relocated to another occurrence.
+      if (allowRelocation === false) {
+        return respond("drifted", "The reviewed occurrence moved or changed.");
+      }
+
       // 3. Fallback: Search for oldText in live document (handles cursor/typing drift)
       if (typeof oldText === "string" && oldText.length > 0) {
-        const span = findUniqueSpan(doc.toString(), oldText);
-        if (span.status === "found") {
-          const cFrom = span.index;
-          const cTo = span.index + (span.matchedLength ?? oldText.length);
+        const text = doc.toString();
+        const index = text.indexOf(oldText);
+        if (index !== -1 && text.indexOf(oldText, index + 1) === -1) {
+          const cFrom = index;
+          const cTo = index + oldText.length;
           const { cFrom: adjFrom, cTo: adjTo } = adjustForCleanLineDeletion(
             cFrom,
             cTo,
           );
           return applyAiChange(adjFrom, adjTo, replacement);
-        } else if (span.status === "ambiguous") {
+        } else if (index !== -1) {
           return respond("drifted", "Anchor is ambiguous in the document.");
         }
       }
@@ -520,10 +540,7 @@ function ApplyFixListenerInner() {
           return respond("drifted", "Line range out of document bounds.");
 
         const currentSlice = view.state.sliceDoc(offsets.from, offsets.to);
-        if (
-          currentSlice === oldText ||
-          trimLineEnds(currentSlice) === trimLineEnds(oldText)
-        ) {
+        if (currentSlice === oldText) {
           const { cFrom, cTo } = adjustForCleanLineDeletion(
             offsets.from,
             offsets.to,
@@ -537,7 +554,7 @@ function ApplyFixListenerInner() {
         "Document content drifted before edit could be applied.",
       );
     },
-    [view, currentPath, currentDocumentId],
+    [view, currentPath, currentDocumentId, currentDocument],
   );
 
   const onAgentReadSelection = useCallback(() => {
@@ -791,7 +808,7 @@ function ApplyFixListenerInner() {
 export default function ApplyFixListener() {
   const isEnabled =
     Boolean(getMeta("ol-aiAssistEnabled")) &&
-    getMeta("ol-showAiFeatures") !== false;
+    getMeta("ol-showAiFeatures") === true;
 
   if (!isEnabled) {
     return null;

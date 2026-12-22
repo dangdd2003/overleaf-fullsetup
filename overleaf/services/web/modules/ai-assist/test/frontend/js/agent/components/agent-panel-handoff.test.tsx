@@ -1,6 +1,6 @@
 import { expect } from 'chai'
 import sinon from 'sinon'
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import fetchMock from 'fetch-mock'
 import customLocalStorage from '@/infrastructure/local-storage'
 import { ProjectSnapshot } from '@/infrastructure/project-snapshot'
@@ -17,6 +17,7 @@ import {
   PROJECT_ID,
 } from '../../../../../../../test/frontend/helpers/editor-providers'
 import { resetMeta } from '../../../../../../../test/frontend/helpers/reset-meta'
+import * as providerStore from '../../../../../frontend/js/features/ai-assist/provider-store'
 
 const STORED_PROVIDER = {
   type: 'openai' as const,
@@ -35,8 +36,16 @@ const HANDOFF = {
   contextText: '<prior-fix-run>the earlier run said graphicx</prior-fix-run>',
 }
 
-function sse(body: string) {
-  return { body, headers: { 'Content-Type': 'text/event-stream' } }
+class FakeEventSource {
+  static instances: FakeEventSource[] = []
+  onmessage: ((event: any) => void) | null = null
+  onerror = null
+  constructor(public url: string) { FakeEventSource.instances.push(this) }
+  addEventListener() {}
+  close() {}
+  finish() {
+    act(() => this.onmessage?.({ data: JSON.stringify({ seq: 1, event: { type: 'turnFinished', reason: 'stop' } }) }))
+  }
 }
 
 /** The request bodies the panel actually sent to the provider. */
@@ -44,7 +53,7 @@ function sentBodies() {
   return fetchMock
     .callHistory
     .calls()
-    .filter(call => call.url.includes('/runs') || call.url.includes('chat/completions'))
+    .filter(call => call.url.endsWith(`/ai-assist/projects/${PROJECT_ID}/runs`))
     .map(call => JSON.parse(String(call.options?.body ?? '{}')))
 }
 
@@ -83,12 +92,18 @@ function setMeta() {
 }
 
 describe('AgentPanel receiving a compile-error handoff', function () {
-  beforeEach(function () {
+  let originalEventSource: typeof EventSource
+  beforeEach(async function () {
     setMeta()
     clearConversation(PROJECT_ID)
     fetchMock.removeRoutes().clearHistory()
     customLocalStorage.clear()
-    customLocalStorage.setItem('ai-assist:provider', STORED_PROVIDER)
+    providerStore._resetCachedSettings()
+    fetchMock.get('/ai-assist/settings', { provider: STORED_PROVIDER })
+    await providerStore.initServerSettings()
+    originalEventSource = globalThis.EventSource
+    FakeEventSource.instances = []
+    globalThis.EventSource = FakeEventSource as any
     customLocalStorage.setItem('ai-assist:consent', true)
 
     sinon.stub(ProjectSnapshot.prototype, 'refresh').resolves()
@@ -98,18 +113,12 @@ describe('AgentPanel receiving a compile-error handoff', function () {
       .stub(ProjectSnapshot.prototype, 'getBinaryFilePathsWithHash')
       .returns([])
 
-    fetchMock.post(
-      '/ai-assist/providers/chat',
-      sse(
-        'data: {"choices":[{"delta":{"content":"Looking at it now."}}]}\n\n' +
-          'data: [DONE]\n\n'
-      )
-    )
     fetchMock.post(new RegExp('/ai-assist/projects/.*/runs'), { runId: 'run-1' })
   })
 
   afterEach(function () {
     sinon.restore()
+    globalThis.EventSource = originalEventSource
     clearConversation(PROJECT_ID)
     fetchMock.removeRoutes().clearHistory()
     customLocalStorage.clear()
@@ -231,6 +240,9 @@ describe('AgentPanel receiving a compile-error handoff', function () {
     await waitFor(() => {
       expect(screen.getByText(HANDOFF.text)).to.exist
     })
+    await waitFor(() => expect(FakeEventSource.instances).to.have.length(1))
+    expect(isChatBusy(PROJECT_ID)).to.equal(true)
+    FakeEventSource.instances[0].finish()
     await waitFor(() => {
       expect(isChatBusy(PROJECT_ID)).to.equal(false)
     })

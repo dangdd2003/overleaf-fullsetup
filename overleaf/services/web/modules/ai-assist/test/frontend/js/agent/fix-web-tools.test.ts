@@ -34,7 +34,6 @@ describe('fix web tools', function () {
     const tools = createFixWebTools({
       projectId: 'p1',
       specs: SPECS,
-      webSearchSettings: { sourceMode: 'server', providers: {} } as any,
       contextWindow: 100000,
       fetchImpl: impl,
     })
@@ -54,7 +53,6 @@ describe('fix web tools', function () {
     const tools = createFixWebTools({
       projectId: 'p1',
       specs: SPECS,
-      webSearchSettings: null,
       contextWindow: 100000,
       fetchImpl: impl,
     })
@@ -69,7 +67,6 @@ describe('fix web tools', function () {
     const tools = createFixWebTools({
       projectId: 'p1',
       specs: SPECS,
-      webSearchSettings: null,
       contextWindow: 100000,
       fetchImpl: impl,
     })
@@ -84,7 +81,6 @@ describe('fix web tools', function () {
     const tools = createFixWebTools({
       projectId: 'p1',
       specs: [SPECS[1]],
-      webSearchSettings: null,
       contextWindow: 100000,
     })
     expect(Object.keys(tools)).to.deep.equal(['web_fetch'])

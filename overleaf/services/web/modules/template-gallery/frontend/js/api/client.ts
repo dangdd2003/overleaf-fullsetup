@@ -6,6 +6,10 @@ import type {
   ItemDetailResponse,
   ListItemsParams,
   ListItemsResponse,
+  ListSubmissionsResponse,
+  PublishSettings,
+  SubmissionFilter,
+  SubmissionRow,
   SourceRefetchResult,
   StatusFull,
   StatusSummary,
@@ -176,4 +180,73 @@ export function crawlerSync(
 
 export function crawlerStop(): Promise<{ stopping: true }> {
   return request("/crawler/sync/stop", { method: "POST", body: {} });
+}
+
+export function listSubmissions(
+  params: { filter?: SubmissionFilter; owner?: string; page?: number; pageSize?: number },
+  signal?: AbortSignal,
+): Promise<ListSubmissionsResponse> {
+  const query = buildQuery({
+    filter: params.filter,
+    owner: params.owner,
+    page: params.page,
+    pageSize: params.pageSize,
+  });
+  return request<ListSubmissionsResponse>(`/submissions${query}`, { signal });
+}
+
+function submissionPath(token: string, action?: string): string {
+  const base = `/submissions/${encodeURIComponent(token)}`;
+  return action ? `${base}/${action}` : base;
+}
+
+export function approveSubmission(token: string, expectedVersion: number): Promise<{ item: SubmissionRow }> {
+  return request(submissionPath(token, "approve"), { method: "POST", body: { expectedVersion } });
+}
+
+export function rejectSubmission(
+  token: string,
+  expectedVersion: number,
+  reason: string,
+): Promise<{ item: SubmissionRow }> {
+  return request(submissionPath(token, "reject"), {
+    method: "POST",
+    body: { expectedVersion, reason },
+  });
+}
+
+export function unpublishSubmission(
+  token: string,
+  expectedVersion: number,
+): Promise<{ item: SubmissionRow }> {
+  return request(submissionPath(token, "unpublish"), {
+    method: "POST",
+    body: { expectedVersion },
+  });
+}
+
+export function deleteSubmission(token: string, expectedVersion: number): Promise<void> {
+  return request(submissionPath(token), { method: "DELETE", body: { expectedVersion } });
+}
+
+// Link to one file of a template version, for review
+export function submissionFileUrl(
+  token: string,
+  version: number,
+  format: "pdf" | "zip",
+): string {
+  return `${ADMIN_API}${submissionPath(token, `files/${version}/${format}`)}`;
+}
+
+export function getPublishSettings(): Promise<PublishSettings> {
+  return request<PublishSettings>("/publish-settings");
+}
+
+export function savePublishSettings(
+  settings: Partial<PublishSettings>,
+): Promise<PublishSettings> {
+  return request<PublishSettings>("/publish-settings", {
+    method: "POST",
+    body: settings,
+  });
 }

@@ -11,16 +11,33 @@ const SNAPSHOT_TIMEOUT_MS = 4000
 /** The open file's key when its path is unknown (outside the editor). */
 const UNKNOWN_OPEN_PATH = 'open-file.tex'
 
-function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+function throwIfAborted(signal?: AbortSignal) {
+  if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, signal?: AbortSignal): Promise<T> {
   return new Promise((resolve, reject) => {
-    const timer = window.setTimeout(() => reject(new Error('timeout')), ms)
+    const cleanup = () => {
+      window.clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+    }
+    const onAbort = () => {
+      cleanup()
+      reject(new DOMException('Aborted', 'AbortError'))
+    }
+    const timer = window.setTimeout(() => {
+      cleanup()
+      reject(new Error('timeout'))
+    }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
+    if (signal?.aborted) onAbort()
     promise.then(
       value => {
-        window.clearTimeout(timer)
+        cleanup()
         resolve(value)
       },
       error => {
-        window.clearTimeout(timer)
+        cleanup()
         reject(error)
       }
     )
@@ -34,13 +51,14 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
  * hook is only usable inside the CodeMirror provider. When the snapshot
  * cannot be read in time, only the open file is known and `complete` is false.
  */
-export function useProjectSource(): () => Promise<ProjectSource> {
+export function useProjectSource(): (signal?: AbortSignal) => Promise<ProjectSource> {
   const view = useCodeMirrorViewContext()
   const project = useContext(ProjectContext)
   const fileTree = useContext(FileTreeDataContext)
   const editorManager = useContext(EditorManagerContext)
 
-  return useCallback(async () => {
+  return useCallback(async (signal?: AbortSignal) => {
+    throwIfAborted(signal)
     const tree = fileTree?.fileTreeData
     const openId = editorManager?.getCurrentDocumentId() ?? null
     const openPath =
@@ -53,7 +71,8 @@ export function useProjectSource(): () => Promise<ProjectSource> {
     const snapshot = project?.projectSnapshot
     if (snapshot) {
       try {
-        await withTimeout(snapshot.refresh(), SNAPSHOT_TIMEOUT_MS)
+        await withTimeout(snapshot.refresh(), SNAPSHOT_TIMEOUT_MS, signal)
+        throwIfAborted(signal)
         for (const path of snapshot.getDocPaths()) {
           const content = snapshot.getDocContents(path)
           if (typeof content === 'string') {
@@ -65,6 +84,7 @@ export function useProjectSource(): () => Promise<ProjectSource> {
         // Only the open file, below
       }
     }
+    throwIfAborted(signal)
     docs[openPath] = view.state.doc.toString()
     return { docs, rootPath, openPath, complete }
   }, [view, project, fileTree, editorManager])

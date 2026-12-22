@@ -33,7 +33,7 @@ describe('ai-assist core wiring', () => {
     // to live in a source-editor slot rather than in the log-entry panel.
     const settings = read('config/settings.defaults.js')
     expect(settings).toMatch(
-      /sourceEditorComponents:[\s\S]{0,300}apply-fix-listener\.tsx/
+      /sourceEditorComponents:[\s\S]{0,600}apply-fix-listener\.tsx/
     )
   })
 

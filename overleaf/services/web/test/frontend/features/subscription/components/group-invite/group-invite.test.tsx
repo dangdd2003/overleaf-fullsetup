@@ -3,6 +3,9 @@ import { expect } from 'chai'
 import GroupInvite from '../../../../../../frontend/js/features/subscription/components/group-invite/group-invite'
 
 describe('group invite', function () {
+  beforeEach(function () {
+    window.metaAttributesCache.clear()
+  })
   const inviterName = 'example@overleaf.com'
   beforeEach(function () {
     window.metaAttributesCache.set('ol-inviterName', inviterName)

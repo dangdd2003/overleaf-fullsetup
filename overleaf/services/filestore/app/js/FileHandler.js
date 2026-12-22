@@ -21,6 +21,7 @@ const FileHandler = {
     getRedirectUrl,
     insertFile,
     getFileSize,
+    deleteFile,
   },
 }
 
@@ -88,6 +89,22 @@ async function getRedirectUrl(bucket, key, opts) {
   }
 
   return null
+}
+
+// Deletes a template file and the thumbnails and previews converted from it
+async function deleteFile(bucket, key) {
+  const convertedKey = KeyBuilder.getConvertedFolderKey(key)
+  if (!convertedKey.match(/^[0-9a-f]{24}\/v\/[0-9]+\/[a-z]+/i)) {
+    throw new InvalidParametersError('key does not match validation regex', {
+      bucket,
+      key,
+      convertedKey,
+    })
+  }
+  await Promise.all([
+    PersistorManager.deleteObject(bucket, key),
+    PersistorManager.deleteDirectory(bucket, convertedKey),
+  ])
 }
 
 async function getFileSize(bucket, key) {

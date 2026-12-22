@@ -1,4 +1,6 @@
 import { ProviderSettings } from '../providers/types'
+import { ServerProviderClient } from '../providers/server-client'
+import type { ModelSlot } from './preferences'
 import {
   runWritingTool,
   StreamingClient,
@@ -29,14 +31,15 @@ export function maxTokensForBatch(targets: CheckTarget[], style = false): number
 
 /**
  * Sends one batch and reports each target as soon as its sentence is
- * complete in the reply. Resolves `malformed` when the reply follows no part
- * of the contract (nothing reported then); a provider error rejects, after
- * the results already reported.
+ * complete in the reply. Resolves `malformed` when any record is broken, so
+ * unanswered targets are retried. A provider error rejects after the results
+ * already reported.
  */
 export async function checkBatch({
   request,
   targets,
   settings,
+  slot = 'fast',
   signal,
   client,
   onResult,
@@ -44,6 +47,7 @@ export async function checkBatch({
   request: PromptRequest
   targets: CheckTarget[]
   settings: ProviderSettings
+  slot?: ModelSlot
   signal?: AbortSignal
   client?: StreamingClient
   onResult: (result: CheckResult) => void
@@ -65,6 +69,7 @@ export async function checkBatch({
     const byTarget = new Map<string, { grammar?: string; style?: string }>()
     const order: Array<{ id: string; target: { grammar?: string; style?: string } }> = []
     for (const sentence of sentences) {
+      if (!byId.has(sentence.id)) break
       let record = byTarget.get(sentence.id)
       if (!record) {
         record = {}
@@ -81,13 +86,25 @@ export async function checkBatch({
     })
   }
 
+  const relay = new ServerProviderClient(settings)
+  const languageClient: StreamingClient = {
+    async *streamChat({ signal, retryPolicy, ...request }) {
+      yield* relay.streamNdjson('/ai-assist/providers/editor', {
+        providerSettings: settings,
+        editorFeature: 'language',
+        ...(slot === 'main' ? { chatModel: 'advanced' } : {}),
+        request,
+        ...(retryPolicy ? { retryPolicy } : {}),
+      }, signal)
+    },
+  }
   const reply = await runWritingTool({
     settings,
     system: LANGUAGE_SUGGESTIONS_SYSTEM,
     messages: [{ role: 'user', content: buildUserMessage(request) }],
     maxTokens: maxTokensForBatch(targets, request.style),
     signal,
-    client,
+    client: client ?? languageClient,
     cacheKey: LANGUAGE_CHECK_CACHE_KEY,
     // Ghost-style marks with no status line: a retry is shown as nothing
     retryPolicy: 'inline',
@@ -96,7 +113,9 @@ export async function checkBatch({
 
   const parsed = parseReply(reply, true)
   reportReady(parsed.sentences, true)
-  if (parsed.malformed) return { malformed: true }
+  if (parsed.malformed || parsed.sentences.some(sentence => !byId.has(sentence.id))) {
+    return { malformed: true }
+  }
   for (const target of targets) {
     if (!reported.has(target.id)) report(target.id, [])
   }

@@ -1,4 +1,5 @@
 import { expect } from 'chai'
+import fetchMock from 'fetch-mock'
 import {
   checkBatch,
   CheckResult,
@@ -66,6 +67,25 @@ function edits(result: CheckResult) {
 }
 
 describe('language suggestions: check batch', function () {
+  it('routes Fast and Advanced checks as language editor requests', async function () {
+    fetchMock.post('/ai-assist/providers/editor', {
+      body: '{"type":"done"}\n',
+    })
+    try {
+      for (const slot of ['fast', 'main'] as const) {
+        await checkBatch({
+          ...batchFor(DOC), settings: SETTINGS, slot, onResult: () => {},
+        })
+        const call = fetchMock.callHistory.lastCall('/ai-assist/providers/editor')
+        const body = JSON.parse(call?.options?.body as string)
+        expect(body.editorFeature).to.equal('language')
+        expect(body.chatModel).to.equal(slot === 'main' ? 'advanced' : undefined)
+      }
+    } finally {
+      fetchMock.removeRoutes().clearHistory()
+    }
+  })
+
   it('reports each sentence as soon as it is complete', async function () {
     const events: string[] = []
     const { client } = streaming(
@@ -119,6 +139,29 @@ describe('language suggestions: check batch', function () {
     const outcome = await checkBatch({ ...batchFor(DOC), settings: SETTINGS, client, onResult: r => results.push(r) })
     expect(outcome).to.deep.equal({ malformed: true })
     expect(results).to.deep.equal([])
+  })
+
+  it('does not publish or cache a clean result for nested reply markup', async function () {
+    const original =
+      "Usually the template you're using will have the page margins and paper size set correctly for that use-case."
+    const { client } = streaming([
+      text('<s id="s1">The results show a gain.</s><s id="s2"><s id="s2"'),
+      text(
+        ` kind="grammar" why="hyphenation: use caUsually, the template you're using will have the page margins and paperse">`
+      ),
+      text(
+        "Usually the template you're using will have th size set correctly for thate page margins and paper size set correctly for th use case.</s></s>"
+      ),
+    ])
+    const results: CheckResult[] = []
+    const outcome = await checkBatch({
+      ...batchFor(`The results shows a gain. ${original}`),
+      settings: SETTINGS,
+      client,
+      onResult: result => results.push(result),
+    })
+    expect(outcome).to.deep.equal({ malformed: true })
+    expect(results.map(edits)).to.deep.equal([['s1', [['shows', 'show']]]])
   })
 
   it('reports a sentence whose placeholders the model broke as clean', async function () {

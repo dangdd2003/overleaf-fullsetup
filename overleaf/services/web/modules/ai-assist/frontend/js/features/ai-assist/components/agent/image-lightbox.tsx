@@ -1,5 +1,7 @@
+import HoverHint from '@/shared/components/hover-hint'
 import React, { useEffect, useRef, useState, useCallback } from 'react'
 import { createPortal } from 'react-dom'
+import { useTranslation } from 'react-i18next'
 import {
   X,
   DownloadSimple,
@@ -61,12 +63,13 @@ export function clampPan(
 
 export const ImageLightbox: React.FC<ImageLightboxProps> = ({
   src,
-  alt = 'Image preview',
+  alt,
   title,
   downloadName,
   isOpen,
   onClose,
 }) => {
+  const { t } = useTranslation()
   const [isRendered, setIsRendered] = useState(isOpen)
   const [isClosing, setIsClosing] = useState(false)
   const [scale, setScale] = useState(1)
@@ -354,7 +357,7 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({
         className="ai-assist-lightbox-stage ai-assist-lightbox-container"
         role="dialog"
         aria-modal="true"
-        aria-label={title || alt}
+        aria-label={title || alt || t('ai_assist_lightbox_image_preview')}
         tabIndex={-1}
         onClick={e => {
           if (e.target === e.currentTarget) {
@@ -362,30 +365,31 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({
           }
         }}
       >
-        <img
-          ref={imageRef}
-          src={src}
-          alt={title || alt}
-          title={title || alt}
-          className={`ai-assist-lightbox-image${isDragging ? ' is-dragging' : ''}`}
-          style={{
-            transform: `translate(${pan.x}px, ${pan.y}px) scale(${scale})`,
-            cursor: isDragging ? 'grabbing' : scale > 1 ? 'grab' : 'zoom-in',
-          }}
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUp}
-          onPointerCancel={handlePointerUp}
-          onDoubleClick={handleDoubleClick}
-          draggable={false}
-        />
+        <HoverHint description={title || alt || t('ai_assist_lightbox_image_preview')}>
+          <img
+            ref={imageRef}
+            src={src}
+            alt={title || alt || t('ai_assist_lightbox_image_preview')}
+            className={`ai-assist-lightbox-image${isDragging ? ' is-dragging' : ''}`}
+            style={{
+              transform: `translate(${pan.x}px, ${pan.y}px) scale(${scale})`,
+              cursor: isDragging ? 'grabbing' : scale > 1 ? 'grab' : 'zoom-in',
+            }}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerUp}
+            onDoubleClick={handleDoubleClick}
+            draggable={false}
+          />
+        </HoverHint>
       </div>
 
       {/* Unified Bottom Action Dock: Centered at bottom, matching Overleaf theme */}
       <div
         className="ai-assist-lightbox-bottom-dock"
         role="toolbar"
-        aria-label="Image viewer controls"
+        aria-label={t('ai_assist_lightbox_controls')}
         onClick={e => e.stopPropagation()}
       >
         {/* Floating Manual Zoom Menu Popover */}
@@ -394,7 +398,7 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({
             ref={zoomMenuRef}
             className="ai-assist-lightbox-zoom-popover"
             role="menu"
-            aria-label="Set custom zoom size"
+            aria-label={t('ai_assist_lightbox_custom_zoom_menu')}
           >
             <form
               className="ai-assist-lightbox-zoom-input-form"
@@ -410,13 +414,13 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({
                 value={zoomInputValue}
                 onChange={e => setZoomInputValue(e.target.value)}
                 placeholder="100%"
-                aria-label="Custom zoom percentage"
+                aria-label={t('ai_assist_lightbox_custom_zoom_input')}
               />
               <button
                 type="submit"
                 className="btn btn-sm btn-primary ai-assist-lightbox-zoom-set-btn"
               >
-                Set
+                {t('ai_assist_lightbox_set')}
               </button>
             </form>
             <div className="ai-assist-lightbox-zoom-presets-grid">
@@ -439,79 +443,88 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({
           </div>
         )}
 
-        <button
-          type="button"
-          className="btn btn-ghost btn-sm ai-assist-lightbox-btn"
-          onClick={handleZoomOut}
-          disabled={scale <= 0.2}
-          aria-label="Zoom out"
-          title="Zoom out"
-        >
-          <Minus size={16} aria-hidden="true" />
-        </button>
+        <HoverHint description={t('zoom_out')} disabled={scale <= 0.2}>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm ai-assist-lightbox-btn"
+            onClick={handleZoomOut}
+            disabled={scale <= 0.2}
+            aria-label={t('zoom_out')}
+          >
+            <Minus size={16} aria-hidden="true" />
+          </button>
+        </HoverHint>
 
         {/* Percentage button opens manual size popover, does NOT auto-revert to 100% */}
-        <button
-          ref={zoomBadgeRef}
-          type="button"
-          className={`btn btn-ghost btn-sm ai-assist-lightbox-btn ai-assist-lightbox-zoom-badge ai-assist-lightbox-zoom-level${
-            isZoomMenuOpen ? ' is-active' : ''
-          }`}
-          onClick={handleToggleZoomMenu}
-          aria-expanded={isZoomMenuOpen}
-          aria-label="Set zoom size"
-          title="Click to manually set zoom size"
-        >
-          {Math.round(scale * 100)}%
-        </button>
+        <HoverHint description={t('ai_assist_lightbox_set_zoom_hint')}>
+          <button
+            ref={zoomBadgeRef}
+            type="button"
+            className={`btn btn-ghost btn-sm ai-assist-lightbox-btn ai-assist-lightbox-zoom-badge ai-assist-lightbox-zoom-level${
+              isZoomMenuOpen ? ' is-active' : ''
+            }`}
+            onClick={handleToggleZoomMenu}
+            aria-expanded={isZoomMenuOpen}
+            aria-label={t('ai_assist_lightbox_set_zoom')}
+          >
+            {Math.round(scale * 100)}%
+          </button>
+        </HoverHint>
 
-        <button
-          type="button"
-          className="btn btn-ghost btn-sm ai-assist-lightbox-btn"
-          onClick={handleZoomIn}
-          disabled={scale >= 5}
-          aria-label="Zoom in"
-          title="Zoom in"
-        >
-          <Plus size={16} aria-hidden="true" />
-        </button>
+        <HoverHint description={t('zoom_in')} disabled={scale >= 5}>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm ai-assist-lightbox-btn"
+            onClick={handleZoomIn}
+            disabled={scale >= 5}
+            aria-label={t('zoom_in')}
+          >
+            <Plus size={16} aria-hidden="true" />
+          </button>
+        </HoverHint>
 
         <span className="ai-assist-lightbox-dock-divider" aria-hidden="true" />
 
         {/* Dedicated Return / Fit-to-screen button: this reverts to 100% */}
-        <button
-          type="button"
-          className="btn btn-ghost btn-sm ai-assist-lightbox-btn ai-assist-lightbox-zoom-reset"
-          onClick={handleResetZoom}
+        <HoverHint
+          description={t('ai_assist_lightbox_reset_zoom')}
           disabled={scale === 1 && pan.x === 0 && pan.y === 0}
-          aria-label="Return to 100% (Fit to screen)"
-          title="Return to 100% (Fit to screen)"
         >
-          <ArrowCounterClockwise size={16} aria-hidden="true" />
-        </button>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm ai-assist-lightbox-btn ai-assist-lightbox-zoom-reset"
+            onClick={handleResetZoom}
+            disabled={scale === 1 && pan.x === 0 && pan.y === 0}
+            aria-label={t('ai_assist_lightbox_reset_zoom')}
+          >
+            <ArrowCounterClockwise size={16} aria-hidden="true" />
+          </button>
+        </HoverHint>
 
-        <button
-          type="button"
-          className="btn btn-ghost btn-sm ai-assist-lightbox-btn ai-assist-lightbox-download-btn"
-          onClick={handleDownload}
-          aria-label={`Download image (${defaultFilename})`}
-          title={`Download image (${defaultFilename})`}
-        >
-          <DownloadSimple size={16} aria-hidden="true" />
-        </button>
+        <HoverHint description={t('ai_assist_lightbox_download', { filename: defaultFilename })}>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm ai-assist-lightbox-btn ai-assist-lightbox-download-btn"
+            onClick={handleDownload}
+            aria-label={t('ai_assist_lightbox_download', { filename: defaultFilename })}
+          >
+            <DownloadSimple size={16} aria-hidden="true" />
+          </button>
+        </HoverHint>
 
         <span className="ai-assist-lightbox-dock-divider" aria-hidden="true" />
 
-        <button
-          ref={closeButtonRef}
-          type="button"
-          className="btn btn-ghost btn-sm ai-assist-lightbox-btn ai-assist-lightbox-close-btn"
-          onClick={onClose}
-          aria-label="Close preview (Esc)"
-          title="Close (Esc)"
-        >
-          <X size={16} aria-hidden="true" />
-        </button>
+        <HoverHint description={t('ai_assist_lightbox_close_hint')}>
+          <button
+            ref={closeButtonRef}
+            type="button"
+            className="btn btn-ghost btn-sm ai-assist-lightbox-btn ai-assist-lightbox-close-btn"
+            onClick={onClose}
+            aria-label={t('ai_assist_lightbox_close')}
+          >
+            <X size={16} aria-hidden="true" />
+          </button>
+        </HoverHint>
       </div>
     </div>,
     document.body

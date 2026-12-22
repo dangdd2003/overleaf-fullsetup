@@ -109,7 +109,7 @@ describe('S-P5 source acquisition backoff', () => {
       updateOne: vi.fn(async () => ({ matchedCount: 1, modifiedCount: 1 })),
     }
     const configCol = {
-      findOne: vi.fn(async () => configState.doc),
+      findOne: vi.fn(async ({ _id }) => _id === 'syncSettings' ? { autoSync: true } : configState.doc),
       updateOne: vi.fn(async () => ({ matchedCount: 1 })),
     }
     setCollectionOverrideForTests({
@@ -142,6 +142,18 @@ describe('S-P5 source acquisition backoff', () => {
     setCollectionOverrideForTests(null)
     resetRateGateForTests()
     await fsp.rm(tmpDir, { recursive: true, force: true })
+  })
+
+  it('uses local source only in manual mode, even with a valid upstream session', async () => {
+    const config = { findOne: async ({ _id }) => _id === 'syncSettings' ? null : configState.doc }
+    setCollectionOverrideForTests({ templateGalleryItems: itemsCol, templateGalleryConfig: config })
+    fakeUpstream()
+    const offline = await TemplateSourceAcquisitionService.acquire(makeItem({ token: 'abcdefghijkl' }), { cfg })
+    expect(offline.acquired).toBe(false)
+    expect(recordedBackoff()).toBeUndefined()
+    const result = await TemplateSourceAcquisitionService.acquire(makeItem({ mainText: MAIN_TEX }), { cfg })
+    expect(result).toMatchObject({ acquired: true, tier: 3 })
+    expect(requestRaw).not.toHaveBeenCalled()
   })
 
   describe('uncached items', () => {

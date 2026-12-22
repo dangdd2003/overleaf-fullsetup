@@ -1,0 +1,116 @@
+@import '../../../../frontend/stylesheets/foundations/all';
+@import '../../../../frontend/stylesheets/abstracts/variables';
+@import '../../../../frontend/stylesheets/abstracts/mixins';
+
+// The dialog itself uses upstream's references-search.scss
+
+@mixin light-reference-picker {
+  --reference-match-color: var(--red-50);
+  --reference-focused-bg: var(--yellow-10);
+  --reference-selected-bg: var(--green-10);
+  --reference-selected-color: var(--green-60);
+}
+
+:root {
+  @include light-reference-picker;
+}
+
+@include theme('default') {
+  --reference-match-color: var(--red-30);
+  --reference-focused-bg: var(--neutral-70);
+  --reference-selected-bg: var(--green-70);
+  --reference-selected-color: var(--green-30);
+
+  // An unthemed modal keeps light colours on a dark page
+  .modal:not(.modal-themed) {
+    @include light-reference-picker;
+  }
+}
+
+.references-search-modal {
+  .references-search-selected-keys {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--spacing-02);
+    max-height: 64px;
+    margin-bottom: var(--spacing-04);
+    padding-bottom: var(--spacing-04);
+    overflow-y: auto;
+    border-bottom: 1px solid var(--border-divider-themed);
+
+    .badge-tag {
+      background-color: var(--reference-selected-bg) !important;
+      color: var(--content-primary-themed);
+
+      .badge-close {
+        color: inherit;
+      }
+    }
+  }
+
+  .references-search-source {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-03);
+    padding: var(--spacing-04) var(--spacing-04) 0;
+    font-size: var(--font-size-01);
+    font-weight: 600;
+    text-transform: uppercase;
+    color: var(--content-secondary-themed);
+  }
+
+  .references-search-present {
+    font-size: var(--font-size-01);
+    color: var(--content-secondary-themed);
+  }
+
+  .search-results .search-result-hit {
+    color: var(--content-primary-themed);
+    border-bottom-color: var(--border-divider-themed);
+
+    &.selected-search-result-hit {
+      color: var(--reference-selected-color);
+      border-left-color: var(--reference-selected-color);
+    }
+
+    &:focus {
+      background-color: var(--reference-focused-bg);
+      outline: none;
+    }
+  }
+
+  mark {
+    padding: 0;
+    background: none;
+    color: var(--reference-match-color);
+    font-weight: 700;
+  }
+}
+
+.references-search-settings {
+  .form-label,
+  .form-check-label {
+    color: var(--content-primary-themed);
+  }
+
+  .form-text {
+    color: var(--content-secondary-themed);
+  }
+
+  // Looks like the selects around it
+  .select-wrapper.dropdown {
+    display: block;
+  }
+
+  .dropdown .select-trigger {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    text-align: left;
+
+    &::after {
+      content: none;
+    }
+  }
+}

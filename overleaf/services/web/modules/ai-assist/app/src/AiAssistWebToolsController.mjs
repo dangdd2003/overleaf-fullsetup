@@ -7,10 +7,12 @@ import {
   WEB_TOOL_NAMES,
 } from './AiAssistWebTools.mjs'
 import { renderToolResult } from './AiAssistToolRender.mjs'
-import { resolveWebSearchSettings } from './AiAssistRunController.mjs'
-import defaultUserSettingsStore, {
-  resolveStoredWebSearchSettings,
-} from './AiAssistUserSettingsStore.mjs'
+import { resolveWebSearchSettings } from './AiAssistWebSettings.mjs'
+import globalProviderStore from './AiAssistGlobalProviderStore.mjs'
+import {
+  isUpstreamAiSearchSupported,
+  upstreamAiSearchCacheIdentity,
+} from './web-fetch/upstream-ai-search.mjs'
 
 // Earlier web calls of one fix run; a fix is capped far below this
 const MAX_KNOWN_CALLS = 50
@@ -61,51 +63,79 @@ function knownCallsFrom(raw) {
  */
 export class AiAssistWebToolsController {
   constructor({
-    webToolsFactory = (settings, { userId, contextWindow } = {}) =>
+    providerStore = globalProviderStore,
+    webToolsFactory = (
+      settings,
+      { userId, contextWindow, upstreamProvider, upstreamProviders } = {},
+    ) =>
       new AiAssistWebTools(settings, {
         cacheOwner: userId,
+        userId: userId ?? '',
         contextWindow,
+        upstreamProvider,
+        upstreamProviders,
         prefetch: PREFETCH_RESULTS,
       }),
-    userSettingsStore = defaultUserSettingsStore,
   } = {}) {
+    this.providerStore = providerStore
     this.webToolsFactory = webToolsFactory
-    this.userSettingsStore = userSettingsStore
   }
 
-  async _tools(req, res) {
+  async _tools(req, res, { availabilityOnly = false } = {}) {
     const loggedIn = SessionManager.getLoggedInUserId(req.session)
     const userId =
       loggedIn && /^[0-9a-f]{24}$/i.test(String(loggedIn))
         ? String(loggedIn)
         : null
-    const clientSettings = await resolveStoredWebSearchSettings(
-      req.body?.webSearchSettings,
-      this.userSettingsStore,
-      userId
-    )
     let settings
     try {
-      settings = resolveWebSearchSettings(clientSettings)
+      settings = await resolveWebSearchSettings(req.body?.webSearchSettings, this.providerStore)
     } catch (err) {
-      res.status(400).json({ error: err.message })
+      res.status(503).json({ error: 'Web tool configuration is unavailable.' })
       return null
     }
     if (!settings) {
-      res.status(403).json({ error: 'Web search is turned off.' })
+      if (availabilityOnly) res.json({ available: false })
+      else res.status(403).json({ error: 'Web search is turned off.' })
       return null
     }
     const contextWindow =
       Number(req.body?.contextWindow) > 0
         ? Number(req.body.contextWindow)
         : undefined
-    return this.webToolsFactory(settings, { userId, contextWindow })
+    const upstreams = []
+    if (typeof this.providerStore?.getInternal === 'function') {
+      const [primary, fast] = await Promise.all([
+        this.providerStore.getInternal({ fast: false }).catch(() => null),
+        this.providerStore.getInternal({ fast: true, strictFast: true }).catch(() => null),
+      ])
+      const seen = new Set()
+      for (const candidate of [primary, fast]) {
+        if (!isUpstreamAiSearchSupported(candidate)) continue
+        const idKey = JSON.stringify(upstreamAiSearchCacheIdentity(candidate))
+        if (seen.has(idKey)) continue
+        seen.add(idKey)
+        upstreams.push(candidate)
+      }
+    }
+    return this.webToolsFactory(settings, {
+      userId,
+      contextWindow,
+      ...(upstreams.length > 0 ? { upstreamProvider: upstreams[0] } : {}),
+      ...(upstreams.length > 1 ? { upstreamProviders: upstreams } : {}),
+    })
+  }
+
+  // Reading the composer menu must not run a search.
+  searchAvailability = async (req, res) => {
+    res.set?.('Cache-Control', 'private, no-store')
+    const tools = await this._tools(req, res, { availabilityOnly: true })
+    if (tools) res.json({ available: tools.getToolSpecs().some(spec => spec.name === 'web_search') })
   }
 
   specs = async (req, res) => {
     const tools = await this._tools(req, res)
-    if (!tools) return
-    res.json({ specs: tools.getToolSpecs() })
+    if (tools) res.json({ specs: tools.getToolSpecs() })
   }
 
   execute = async (req, res) => {
@@ -126,7 +156,9 @@ export class AiAssistWebToolsController {
       const args =
         req.body?.args && typeof req.body.args === 'object' ? req.body.args : {}
       const result = await tools.execute(name, args, {
-        signal: controller.signal,
+        signal: req.aiRequestSignal
+          ? AbortSignal.any([controller.signal, req.aiRequestSignal])
+          : controller.signal,
       })
       res.json({ result, text: renderToolResult(name, result) })
     } catch (err) {

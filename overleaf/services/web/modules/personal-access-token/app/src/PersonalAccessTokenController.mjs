@@ -1,3 +1,4 @@
+import { getAdminFeatureOverride } from '../../../../app/src/Features/Subscription/AdminFeatureOverride.mjs'
 import PersonalAccessTokenManager, {
   ALLOWED_SCOPES,
 } from '../../../../app/src/Features/PersonalAccessToken/PersonalAccessTokenManager.mjs'
@@ -58,6 +59,25 @@ const PersonalAccessTokenController = {
     }
 
     try {
+      // A site admin can turn either scope off for one account
+      if (
+        scopes.includes('mcp') &&
+        (await getAdminFeatureOverride(userId, 'mcp')) === false
+      ) {
+        return res.status(403).json({
+          code: 'disabled_by_admin',
+          message: 'the MCP server is not available for this account',
+        })
+      }
+      if (
+        scopes.includes('git_bridge') &&
+        (await getAdminFeatureOverride(userId, 'gitBridge')) === false
+      ) {
+        return res.status(403).json({
+          code: 'disabled_by_admin',
+          message: 'Git integration is not available for this account',
+        })
+      }
       // Create first, then count, so concurrent requests cannot both pass the
       // check. If the new token pushed the user over the cap, it is revoked.
       const result = await PersonalAccessTokenManager.createToken(
@@ -65,7 +85,16 @@ const PersonalAccessTokenController = {
         name,
         scopes
       )
-      if ((await countActiveTokens(userId)) > MAX_ACTIVE_TOKENS_PER_USER) {
+      let count
+      try {
+        count = await countActiveTokens(userId)
+      } catch (err) {
+        // The client never received this secret. Do not leave an invisible
+        // token taking up a slot if quota verification failed.
+        await PersonalAccessTokenManager.revokeToken(userId, result.record._id)
+        throw err
+      }
+      if (count > MAX_ACTIVE_TOKENS_PER_USER) {
         await PersonalAccessTokenManager.revokeToken(userId, result.record._id)
         return res.status(409).json({
           code: 'token_limit_reached',

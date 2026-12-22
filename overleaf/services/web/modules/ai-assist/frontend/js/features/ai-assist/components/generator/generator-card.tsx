@@ -1,3 +1,4 @@
+import HoverHint from '@/shared/components/hover-hint'
 import { KeyboardEvent, ReactNode, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import classNames from 'classnames'
@@ -10,6 +11,8 @@ import { TexGptPromptBar } from '../texgpt/texgpt-prompt-bar'
 import type { RetryingState } from '../../agent/agent-state'
 import { PopupStatusLine } from './streaming-text'
 import { RevealBox } from '../reveal-box'
+import AiConsentNotice from '../ai-consent-notice'
+import { RequestFailureActions, UsingFastBadge } from '../retry-status'
 
 /** What one generator's card says; the shell is the same for all. */
 export type GeneratorCardText = {
@@ -25,6 +28,8 @@ export type GeneratorCardText = {
   followUpPlaceholder: string
   /** The label of the Retry button ("Retry", "Regenerate"). */
   retry: string
+  /** Stable status verb, independent of the translated kind label. */
+  completedVerb: 'Generated' | 'Typeset'
 }
 
 export type GeneratorCardProps = {
@@ -58,6 +63,9 @@ export type GeneratorCardProps = {
   onSendFollowUp: () => void
   onStop: () => void
   onRetry: () => void
+  onTryWithFast?: () => void
+  onRetryAdvanced?: () => void
+  usedFallbackFast?: boolean
   onEditPrompt: () => void
   onDiscard: () => void
   durationMs?: number
@@ -78,7 +86,10 @@ export function GeneratorCard(props: GeneratorCardProps) {
 
   const hasVersion = props.copyText !== null
   const streaming = phase.name === 'streaming'
-  const blocked = phase.name === 'consent' || phase.name === 'noProvider'
+  const blocked =
+    phase.name === 'consent' ||
+    phase.name === 'noProvider' ||
+    phase.name === 'error'
   const insertDisabled = phase.name !== 'ready' || !hasVersion || props.stale
 
   const copy = () => {
@@ -119,9 +130,12 @@ export function GeneratorCard(props: GeneratorCardProps) {
         <span className="ai-writing-tools-card-title ai-generator-card-title">
           <Sparkle aria-hidden="true" weight="fill" />
           {text.kind}
-          <span className="ai-generator-card-request" title={props.title}>
-            {props.title}
-          </span>
+          <HoverHint description={props.title}>
+            <span className="ai-generator-card-request">{props.title}</span>
+          </HoverHint>
+          {props.usedFallbackFast && (phase.name === 'streaming' || phase.name === 'ready') && (
+            <UsingFastBadge />
+          )}
         </span>
         <span className="ai-writing-tools-card-tools">
           {versionCount > 1 && (
@@ -167,25 +181,12 @@ export function GeneratorCard(props: GeneratorCardProps) {
         aria-live="polite"
       >
         {phase.name === 'consent' && (
-          <div className="ai-writing-tools-notice">
-            <p>
-              {t(
-                'ai_assist_consent_prompt',
-                'Using the assistant will send project contents and queries to your configured AI provider.'
-              )}
-            </p>
-            <OLButton variant="primary" size="sm" onClick={props.onConsent}>
-              {t('allow_and_continue', 'Allow and continue')}
-            </OLButton>
-          </div>
+          <AiConsentNotice variant="warning" onConsent={props.onConsent} />
         )}
 
         {phase.name === 'noProvider' && (
           <div className="ai-writing-tools-notice">
             <p>{text.noProvider}</p>
-            <a href="/user/settings" target="_blank" rel="noopener noreferrer">
-              {t('ai_assist_writing_tools_set_up_provider', 'Set up an AI provider')}
-            </a>
           </div>
         )}
 
@@ -194,6 +195,7 @@ export function GeneratorCard(props: GeneratorCardProps) {
             {props.streamingPreview}
             <PopupStatusLine
               retry={props.retry}
+              onCancel={props.onStop}
               text={
                 phase.repairing
                   ? text.repairing
@@ -240,7 +242,7 @@ export function GeneratorCard(props: GeneratorCardProps) {
             )}
             <PopupStatusLine
               completed
-              verb={text.kind === 'Table' ? 'Generated' : 'Typeset'}
+              verb={text.completedVerb}
               durationMs={props.durationMs}
             />
           </>
@@ -264,6 +266,13 @@ export function GeneratorCard(props: GeneratorCardProps) {
           <div className="ai-writing-tools-notice ai-writing-tools-error" role="alert">
             <p>{phase.message}</p>
             {phase.hint && <p>{phase.hint}</p>}
+            <RequestFailureActions
+              isAdvanced={Boolean(phase.isAdvanced)}
+              canTryWithFast={Boolean(phase.canTryWithFast)}
+              onTryWithFast={props.onTryWithFast}
+              onRetryAdvanced={props.onRetryAdvanced}
+              onRetry={props.onRetry}
+            />
           </div>
         )}
 

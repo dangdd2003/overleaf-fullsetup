@@ -194,13 +194,14 @@ function CommonNotification({ notification }: CommonNotificationProps) {
         <Notification
           type="warning"
           onDismiss={() => id && handleDismiss(id)}
-          title={`${notification?.messageOpts?.projectName || 'A project'} exceeds the 2000 file limit`}
-          content={
-            <>
-              You can't add more files to the project or sync it with any
-              integrations until you reduce the number of files.
-            </>
+          title={
+            notification?.messageOpts?.projectName
+              ? t('project_x_exceeds_file_limit', {
+                  projectName: notification.messageOpts.projectName,
+                })
+              : t('a_project_exceeds_file_limit')
           }
+          content={t('reduce_files_to_add_or_sync')}
           action={
             notification.messageOpts.projectId ? (
               <OLButton
@@ -208,7 +209,7 @@ function CommonNotification({ notification }: CommonNotificationProps) {
                 onClick={() => id && handleDismiss(id)}
                 href={`/project/${notification.messageOpts.projectId}`}
               >
-                Open project
+                {t('open_project')}
               </OLButton>
             ) : undefined
           }
@@ -301,8 +302,30 @@ function CommonNotification({ notification }: CommonNotificationProps) {
           onDismiss={() => id && handleDismiss(id)}
           title={
             notification.messageOpts?.isMention
-              ? `${notification.messageOpts?.userName || 'A collaborator'} mentioned you on ${notification.messageOpts?.projectName || 'a project'}`
-              : `${notification.messageOpts?.userName || 'A collaborator'} replied to a comment on ${notification.messageOpts?.projectName || 'a project'}`
+              ? t(
+                  'notification_project_comment_mention',
+                  '__userName__ mentioned you on __projectName__',
+                  {
+                    userName:
+                      notification.messageOpts?.userName ||
+                      t('a_collaborator', 'A collaborator'),
+                    projectName:
+                      notification.messageOpts?.projectName ||
+                      t('a_project', 'a project'),
+                  }
+                )
+              : t(
+                  'notification_project_comment_reply',
+                  '__userName__ replied to a comment on __projectName__',
+                  {
+                    userName:
+                      notification.messageOpts?.userName ||
+                      t('a_collaborator', 'A collaborator'),
+                    projectName:
+                      notification.messageOpts?.projectName ||
+                      t('a_project', 'a project'),
+                  }
+                )
           }
           content={
             <p className="mb-0 italic">

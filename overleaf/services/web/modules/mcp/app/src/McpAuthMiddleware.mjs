@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import logger from '@overleaf/logger'
 import PersonalAccessTokenManager from '../../../../app/src/Features/PersonalAccessToken/PersonalAccessTokenManager.mjs'
+import { getAdminFeatureOverride } from '../../../../app/src/Features/Subscription/AdminFeatureOverride.mjs'
 import UserGetter from '../../../../app/src/Features/User/UserGetter.mjs'
 import OAuth2KeyManager from './OAuth2/OAuth2KeyManager.mjs'
 import { OauthAccessToken } from '../../../../app/src/models/OauthAccessToken.mjs'
@@ -98,6 +99,19 @@ async function requireMcpAuth(req, res, next) {
 
   if (!info || !info.userId) {
     return McpErrors.send(res, McpErrors.CODES.UNAUTHORIZED)
+  }
+
+  // A site admin can turn the MCP server off for one account
+  try {
+    if ((await getAdminFeatureOverride(info.userId, 'mcp')) === false) {
+      return McpErrors.send(
+        res,
+        McpErrors.CODES.FORBIDDEN,
+        'the MCP server is not available for this account'
+      )
+    }
+  } catch (err) {
+    return next(err)
   }
 
   const scopes = Array.isArray(info.scopes) ? info.scopes : []

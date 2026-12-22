@@ -1,5 +1,7 @@
+import { useId } from 'react'
+import OLTooltip from '@/shared/components/ol/ol-tooltip'
 import { useTranslation } from 'react-i18next'
-import OLBadge from '@/shared/components/ol/ol-badge'
+import { AdminBadge, type BadgeVariant } from '@/shared/components/admin-panel'
 import type { SyncDetailStatus } from '../../api/types'
 
 // Keys are looked up with t() at render time, so each value must exist in en.json
@@ -11,25 +13,12 @@ export const DETAIL_STATUS_KEYS: Record<SyncDetailStatus, string> = {
   removed: 'template_gallery_admin_status_removed',
 }
 
-type BadgeTone = 'primary' | 'info' | 'warning' | 'danger' | 'neutral'
-
-const TONE_PROPS: Record<
-  BadgeTone,
-  { bg: string; text?: string; className?: string }
-> = {
-  primary: { bg: 'primary' },
-  info: { bg: 'info' },
-  warning: { bg: 'warning' },
-  danger: { bg: 'danger' },
-  neutral: { bg: 'transparent', text: 'body', className: 'border' },
-}
-
-const DETAIL_TONE: Record<SyncDetailStatus, BadgeTone> = {
-  ok: 'primary',
+const DETAIL_TONE: Record<SyncDetailStatus, BadgeVariant> = {
+  ok: 'positive',
   syncing: 'info',
-  queued: 'neutral',
+  queued: 'warning',
   failed: 'danger',
-  removed: 'warning',
+  removed: 'neutral',
 }
 
 // `title` shows on hover, e.g. the last error of a failed item
@@ -41,11 +30,16 @@ export function DetailStatusBadge({
   title?: string
 }) {
   const { t } = useTranslation()
+  const tooltipId = useId()
+  const badge = (
+    <AdminBadge variant={DETAIL_TONE[status]}>
+      {t(DETAIL_STATUS_KEYS[status])}
+    </AdminBadge>
+  )
+  if (!title) return badge
   return (
-    <span title={title}>
-      <OLBadge {...TONE_PROPS[DETAIL_TONE[status]]}>
-        {t(DETAIL_STATUS_KEYS[status])}
-      </OLBadge>
-    </span>
+    <OLTooltip id={tooltipId} description={title}>
+      <span tabIndex={0}>{badge}</span>
+    </OLTooltip>
   )
 }

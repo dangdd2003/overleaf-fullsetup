@@ -377,7 +377,8 @@ describe('Work Package C: Open Flow, Controller & Tier 3', () => {
       expect(res.redirectUrl).toBe('/login')
     })
 
-    it('renderOpenLoader returns 503 when Lifecycle is not ready', async () => {
+    it('renderOpenLoader returns 503 for a mirrored item when Lifecycle is not ready', async () => {
+      vi.spyOn(OpenService, 'isLocalTemplate').mockResolvedValue(false)
       Lifecycle.setReadyForTests(false)
 
       const req = mockRequest({ userId: 'user-1' })

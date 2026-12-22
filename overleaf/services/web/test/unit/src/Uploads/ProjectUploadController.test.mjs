@@ -21,6 +21,7 @@ import {
   FileTooLargeError,
   DocumentConversionError,
   TooManyFilesError,
+  UploadConflictError,
 } from '../../../../app/src/Features/Errors/Errors.js'
 
 vi.mock('../../../../app/src/Features/Errors/Errors.js', () =>
@@ -364,6 +365,61 @@ describe('ProjectUploadController', function () {
       ctx.req.query = { folder_id: ctx.folder_id }
       ctx.fs.unlink = sinon.stub()
       ctx.fsPromises.unlink = sinon.stub().resolves()
+    })
+
+    it('passes an upload precondition and reports conflicts', async function (ctx) {
+      ctx.req.body.expectedHash = 'new'
+      ctx.FileSystemImportManager.addEntity = sinon
+        .stub()
+        .yields(new UploadConflictError())
+      await ctx.ProjectUploadController.uploadFile(ctx.req, ctx.res)
+      expect(ctx.FileSystemImportManager.addEntity.firstCall.args[6]).to.equal(
+        'new'
+      )
+      expect(ctx.res.statusCode).to.equal(409)
+      expect(JSON.parse(ctx.res.body).error).to.equal('upload_conflict')
+    })
+
+    describe('with a replacement precondition and a nested path', function () {
+      beforeEach(function (ctx) {
+        ctx.req.body.expectedHash = `file:${'a'.repeat(40)}`
+        ctx.req.body.relativePath = 'foo/bar/' + ctx.fileName
+        ctx.ProjectLocator.promises.findElement = sinon.stub().resolves({
+          path: { fileSystem: '/test' },
+        })
+        ctx.EditorController.promises.mkdirp = sinon.stub()
+        ctx.FileSystemImportManager.addEntity = sinon
+          .stub()
+          .callsArgWith(7, null, { _id: '1234', type: 'file' })
+      })
+
+      it('uses the existing folder without creating one', async function (ctx) {
+        ctx.ProjectLocator.promises.findElementByPath = sinon
+          .stub()
+          .resolves({ element: { _id: 'existing-folder' }, type: 'folder' })
+        await ctx.ProjectUploadController.uploadFile(ctx.req, ctx.res)
+        ctx.ProjectLocator.promises.findElementByPath.should.be.calledWith({
+          project_id: ctx.project_id,
+          path: '/test/foo/bar',
+          exactCaseMatch: true,
+        })
+        ctx.EditorController.promises.mkdirp.should.not.have.been.called
+        expect(ctx.FileSystemImportManager.addEntity.firstCall.args[2]).to.equal(
+          'existing-folder'
+        )
+      })
+
+      it('answers a conflict when the folder is gone', async function (ctx) {
+        ctx.ProjectLocator.promises.findElementByPath = sinon
+          .stub()
+          .rejects(new Error('not found'))
+        await ctx.ProjectUploadController.uploadFile(ctx.req, ctx.res)
+        ctx.EditorController.promises.mkdirp.should.not.have.been.called
+        ctx.FileSystemImportManager.addEntity.should.not.have.been.called
+        ctx.fsPromises.unlink.should.have.been.calledWith(ctx.path)
+        expect(ctx.res.statusCode).to.equal(409)
+        expect(JSON.parse(ctx.res.body).error).to.equal('upload_conflict')
+      })
     })
 
     describe('successfully', function () {

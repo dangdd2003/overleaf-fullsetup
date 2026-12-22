@@ -1,0 +1,47 @@
+% Vietnamese module for glossaries, adapted from glossaries-french.ldf
+% (https://ctan.org/pkg/glossaries-french). It may be distributed and/or
+% modified under the LaTeX Project Public License 1.3c or later
+% (https://www.latex-project.org/lppl.txt)
+\ProvidesGlossariesLang{vietnamese}[2026/12/21 v1.0 (Overleaf)]
+
+\glsifusedtranslatordict{Vietnamese}
+{%
+  \addglossarytocaptions{\CurrentTrackedLanguage}%
+  \addglossarytocaptions{\CurrentTrackedDialect}%
+}
+{%
+  \newcommand*{\glossariescaptionsvietnamese}{%
+    \renewcommand*{\glossaryname}{Bảng thuật ngữ}%
+    \renewcommand*{\acronymname}{Danh mục từ viết tắt}%
+    \renewcommand*{\entryname}{Thuật ngữ}%
+    \renewcommand*{\descriptionname}{Mô tả}%
+    \renewcommand*{\symbolname}{Ký hiệu}%
+    \renewcommand*{\pagelistname}{Trang}%
+    \renewcommand*{\glssymbolsgroupname}{Ký hiệu}%
+    \renewcommand*{\glsnumbersgroupname}{Số}%
+  }%
+  \ifcsdef{captions\CurrentTrackedDialect}
+  {%
+    \csappto{captions\CurrentTrackedDialect}%
+    {%
+      \glossariescaptionsvietnamese
+    }%
+  }%
+  {%
+    \ifcsdef{captions\CurrentTrackedLanguage}
+    {%
+      \csappto{captions\CurrentTrackedLanguage}%
+      {%
+        \glossariescaptionsvietnamese
+      }%
+    }%
+    {%
+    }%
+  }%
+  \glossariescaptionsvietnamese
+}
+% Vietnamese nouns have no plural form
+\renewcommand*{\glspluralsuffix}{}
+\renewcommand*{\glsacrpluralsuffix}{}
+\renewcommand*{\glsupacrpluralsuffix}{}
+\endinput

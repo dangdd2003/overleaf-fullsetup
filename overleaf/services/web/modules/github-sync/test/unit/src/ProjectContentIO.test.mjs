@@ -6,7 +6,7 @@ import { Readable } from 'node:stream'
 
 describe('resolveSafeWritePath', { timeout: 20_000 }, function () {
   it('refuses excluded paths after resolving them inside the repository', async function () {
-    const { resolveSafeWritePath } = await import('../../../app/src/ProjectContentIO.mjs')
+    const { resolveSafeWritePath } = await import('../../../../git-sync/app/src/ProjectContentIO.mjs')
     const repo = await fs.mkdtemp(path.join(os.tmpdir(), 'ghsync-repo-'))
     try {
       for (const relPath of [
@@ -33,7 +33,7 @@ describe('resolveSafeWritePath', { timeout: 20_000 }, function () {
   })
 
   it('refuses a write that would go through a symlink in the working tree', async function () {
-    const { resolveSafeWritePath } = await import('../../../app/src/ProjectContentIO.mjs')
+    const { resolveSafeWritePath } = await import('../../../../git-sync/app/src/ProjectContentIO.mjs')
     const repo = await fs.mkdtemp(path.join(os.tmpdir(), 'ghsync-repo-'))
     const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'ghsync-outside-'))
     try {
@@ -64,8 +64,8 @@ describe('ProjectContentIO', function () {
     workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ghsync-io-test-'))
 
     mockEntities = {
-      docs: [{ path: 'main.tex', doc: { _id: 'doc1' } }],
-      files: [{ path: 'img/logo.png', file: { _id: 'f1', hash: 'h1' } }],
+      docs: [{ path: '/main.tex', doc: { _id: 'doc1' } }],
+      files: [{ path: '/img/logo.png', file: { _id: 'f1', hash: 'h1' } }],
       folders: [],
     }
 
@@ -80,8 +80,10 @@ describe('ProjectContentIO', function () {
 
     vi.resetModules()
     symlinkPaths = new Set()
-    vi.doMock('../../../app/src/SyncEngine.mjs', () => ({
-      default: { promises: { getSymlinkPaths: async () => symlinkPaths } },
+    vi.doMock('../../../../git-sync/app/src/SyncEngine.mjs', () => ({
+      default: {
+        promises: { getSymlinkPaths: async () => symlinkPaths, getBlobIds: async () => new Map() },
+      },
     }))
 
     const projectEntityHandlerMock = {
@@ -134,7 +136,7 @@ describe('ProjectContentIO', function () {
     )
 
     ;({ default: ProjectContentIO } = await import(
-      '../../../app/src/ProjectContentIO.mjs'
+      '../../../../git-sync/app/src/ProjectContentIO.mjs'
     ))
   })
 

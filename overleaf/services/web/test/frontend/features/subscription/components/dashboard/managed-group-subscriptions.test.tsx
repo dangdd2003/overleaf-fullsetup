@@ -90,6 +90,10 @@ const managedGroupSubscriptions4: ManagedGroupSubscription[] =
   getManagedGroupSubscriptions(false, true)
 
 describe('<ManagedGroupSubscriptions />', function () {
+  beforeEach(function () {
+    window.metaAttributesCache.clear()
+  })
+
   afterEach(function () {
     cleanUpContext()
   })

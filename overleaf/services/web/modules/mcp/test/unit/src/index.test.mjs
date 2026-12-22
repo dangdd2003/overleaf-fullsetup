@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import sinon from 'sinon'
 import Settings from '@overleaf/settings'
 import McpModule from '../../../index.mjs'
@@ -27,6 +27,23 @@ describe('mcp WebModule', () => {
       }
     } finally {
       Settings.enableMcp = orig
+    }
+  })
+
+  it('revokes deleted user grants while disabled and propagates failures', async () => {
+    const previous = Settings.enableMcp
+    Settings.enableMcp = false
+    const revokeUserGrants = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('database unavailable'))
+    vi.doMock('../../../app/src/OAuth2/OAuth2UserCleanup.mjs', () => ({ revokeUserGrants }))
+    try {
+      await McpModule.hooks.promises.deleteUser('user-1')
+      expect(revokeUserGrants).toHaveBeenCalledWith('user-1')
+      let error
+      try { await McpModule.hooks.promises.expireDeletedUser('user-1') } catch (err) { error = err }
+      expect(error?.message).toBe('database unavailable')
+    } finally {
+      Settings.enableMcp = previous
+      vi.doUnmock('../../../app/src/OAuth2/OAuth2UserCleanup.mjs')
     }
   })
 

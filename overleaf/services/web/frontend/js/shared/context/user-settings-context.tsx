@@ -14,6 +14,8 @@ export const defaultSettings: UserSettings = {
   pdfViewer: 'pdfjs',
   autoComplete: true,
   autoPairDelimiters: true,
+  symbolPaletteAutoImport: false,
+  symbolPaletteMathDelimiters: 'none',
   syntaxValidation: false,
   previewTabs: false,
   editorTheme: 'textmate',

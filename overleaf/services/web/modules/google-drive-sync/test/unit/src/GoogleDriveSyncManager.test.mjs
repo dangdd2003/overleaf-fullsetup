@@ -60,6 +60,8 @@ describe('GoogleDriveSyncManager', function () {
     getOrCreateSubfolder: vi.fn(),
     getOrCreateProjectFolder: vi.fn(),
     uploadFile: vi.fn(),
+    moveFile: vi.fn(),
+    escapeQueryString: vi.fn(value => value),
     downloadFile: vi.fn(),
     downloadFileBuffer: vi.fn(),
     deleteFile: vi.fn(),
@@ -145,6 +147,12 @@ describe('GoogleDriveSyncManager', function () {
       flushProjectToMongo: vi.fn(),
     },
   }
+
+  const hasGoogleDriveAccess = vi.fn().mockResolvedValue(true)
+  vi.doMock('../../../app/src/GoogleDriveAccess.mjs', () => ({
+    hasGoogleDriveAccess,
+    getGoogleDriveAdminOverride: async () => undefined,
+  }))
 
   vi.doMock('@overleaf/logger', () => ({ default: logger }))
   vi.doMock('@overleaf/settings', () => ({ default: Settings }))
@@ -257,6 +265,9 @@ describe('GoogleDriveSyncManager', function () {
 
   beforeEach(async () => {
     vi.clearAllMocks()
+    hasGoogleDriveAccess.mockResolvedValue(true)
+    ProjectGetter.promises.getProject.mockResolvedValue({ owner_ref: userId })
+    db.googleDriveProjectStates.find.mockReturnValue({ toArray: vi.fn().mockResolvedValue([]) })
     Settings.googleDrive = { folderName: 'Overleaf' }
     // Users can write to projects, and locks/leases are free, unless a test says otherwise.
     AuthorizationManager.promises.canUserWriteProjectContent.mockResolvedValue(
@@ -272,6 +283,67 @@ describe('GoogleDriveSyncManager', function () {
       undefined
     )
     GoogleDriveSyncManager = (await import(modulePath)).default
+  })
+
+  it('requires access for both owner and linked account', async () => {
+    const owner = 'owner-id'
+    ProjectGetter.promises.getProject.mockResolvedValue({ owner_ref: owner })
+    hasGoogleDriveAccess.mockImplementation(async id => String(id) !== owner)
+    expect(await GoogleDriveSyncManager.hasProjectAccess(projectId, userId)).toBe(false)
+    expect(ProjectGetter.promises.getProject).toHaveBeenCalledWith(projectId, { owner_ref: 1 })
+    hasGoogleDriveAccess.mockImplementation(async id => String(id) !== userId)
+    expect(await GoogleDriveSyncManager.hasProjectAccess(projectId, userId)).toBe(false)
+  })
+
+  it('checks manual sync access without touching the project', async () => {
+    const check = () => GoogleDriveSyncManager.assertUserMayManageProjectSync(projectId, userId).catch(err => err)
+    ProjectGetter.promises.getProject.mockResolvedValue({ owner_ref: 'owner-id' })
+    db.googleDriveProjectStates.findOne.mockResolvedValue({ userId: 'owner-id' })
+    expect((await check())?.code).toBe('forbidden')
+    ProjectGetter.promises.getProject.mockResolvedValue({ owner_ref: userId })
+    hasGoogleDriveAccess.mockResolvedValue(false)
+    expect((await check())?.code).toBe('disabled_by_admin')
+    hasGoogleDriveAccess.mockResolvedValue(true)
+    expect(await check()).toBeUndefined()
+  })
+
+  it('records a missing baseline and starts tracking even when a project owner has no access', async () => {
+    ProjectGetter.promises.getProject.mockResolvedValue({ owner_ref: 'denied-owner' })
+    hasGoogleDriveAccess.mockImplementation(async id => String(id) !== 'denied-owner')
+    db.googleDriveProjectStates.find.mockReturnValue({ toArray: vi.fn().mockResolvedValue([{ projectId, userId }]) })
+    db.googleDriveUserCredentials.findOne.mockResolvedValue({ rootFolderId, startPageToken: null })
+    GoogleDriveClient.getStartPageToken.mockResolvedValue('baseline')
+    const result = await GoogleDriveSyncManager.pollUserChanges(userId)
+    expect(result.initialized).toBe(true)
+    expect(db.googleDriveProjectStates.updateOne.mock.calls.some(([, update]) => update.$set?.reconciliationRequired)).toBe(true)
+    expect(db.googleDriveProjectStates.updateOne.mock.calls.some(([, update]) => update.$set?.deferredPageToken === 'baseline')).toBe(true)
+    expect(db.googleDriveUserCredentials.updateOne.mock.calls.some(([, update]) => update.$set?.startPageToken === 'baseline')).toBe(true)
+  })
+
+  it('does not initialize the cursor if durable reconciliation bookkeeping fails', async () => {
+    ProjectGetter.promises.getProject.mockResolvedValue({ owner_ref: 'denied-owner' })
+    hasGoogleDriveAccess.mockImplementation(async id => String(id) !== 'denied-owner')
+    db.googleDriveProjectStates.find.mockReturnValue({ toArray: vi.fn().mockResolvedValue([{ projectId, userId }]) })
+    db.googleDriveUserCredentials.findOne.mockResolvedValue({ rootFolderId, startPageToken: null })
+    db.googleDriveProjectStates.updateOne.mockRejectedValueOnce(new Error('database unavailable'))
+    let error
+    try { await GoogleDriveSyncManager.pollUserChanges(userId) } catch (err) { error = err }
+    expect(error?.message).toBe('database unavailable')
+    expect(GoogleDriveClient.getStartPageToken).not.toHaveBeenCalled()
+    expect(db.googleDriveUserCredentials.updateOne.mock.calls.some(([, update]) => update.$set?.startPageToken)).toBe(false)
+  })
+
+  it('does not resolve unknown descendants through a denied project folder', async () => {
+    GoogleDriveClient.getFileMetadata.mockResolvedValue({
+      id: 'nested', name: 'subfolder', parents: ['denied-root'],
+    })
+    const result = await GoogleDriveSyncManager.resolveDriveFolderHierarchy(
+      userId, 'nested', rootFolderId,
+      [{ projectId, driveFolderId: 'eligible-root', folderName: 'same-name' }],
+      {}, null, new Set(['denied-root'])
+    )
+    expect(result).toBe(null)
+    expect(GoogleDriveClient.getFileMetadata).toHaveBeenCalledTimes(1)
   })
 
   describe('isIgnoredFile', function () {
@@ -750,7 +822,20 @@ describe('GoogleDriveSyncManager', function () {
         syncStatus: 'idle',
         isSyncing: false,
         fileCount: 0,
+        turnedOff: false,
       })
+    })
+
+    it('reports turnedOff when the credential holder or owner has no access', async function () {
+      GoogleDriveOAuthManager.isLinked.mockResolvedValue({ isLinked: true })
+      db.googleDriveProjectStates.findOne.mockResolvedValue(null)
+      hasGoogleDriveAccess.mockResolvedValue(false)
+
+      const status = await GoogleDriveSyncManager.getProjectStatus(
+        projectId,
+        userId
+      )
+      expect(status).toMatchObject({ linked: true, turnedOff: true })
     })
 
     it('returns linked status with details when the account is linked and project state exists', async function () {
@@ -775,6 +860,7 @@ describe('GoogleDriveSyncManager', function () {
       )
       expect(status).toEqual({
         linked: true,
+        turnedOff: false,
         driveFolderId: projectFolderId,
         folderName: 'My Project',
         syncStatus: 'idle',
@@ -808,6 +894,32 @@ describe('GoogleDriveSyncManager', function () {
   })
 
   describe('Outbound Synchronization', function () {
+    describe('handleOutboundMove', function () {
+      it('moves the original file and retains its content baseline', async function () {
+        const entry = { driveFileId, entityId: docId, md5Checksum: 'old-md5', rev: 4 }
+        db.googleDriveProjectStates.findOne.mockResolvedValue({ userId, projectId, driveFolderId: projectFolderId, fileMap: { 'old.tex': entry } })
+        GoogleDriveClient.getFileMetadata.mockResolvedValue({ id: driveFileId, name: 'old.tex', parents: [projectFolderId], md5Checksum: 'remote-edit' })
+        GoogleDriveClient.getOrCreateSubfolder.mockResolvedValue('subfolder')
+        GoogleDriveClient.listFiles.mockResolvedValue({ files: [] })
+        GoogleDriveClient.moveFile.mockResolvedValue({ id: driveFileId })
+        const result = await GoogleDriveSyncManager.handleOutboundMove(projectId, 'old.tex', 'dir/new.tex', docId)
+        expect(result).toMatchObject({ success: true, entry })
+        expect(GoogleDriveClient.moveFile).toHaveBeenCalledWith(userId, driveFileId, 'new.tex', 'subfolder', [projectFolderId])
+        expect(GoogleDriveClient.deleteFile).not.toHaveBeenCalled()
+        expect(GoogleDriveClient.uploadFile).not.toHaveBeenCalled()
+        const update = db.googleDriveProjectStates.updateOne.mock.calls.find(([, u]) => u.$set?.fileMap)?.[1]
+        expect(update.$set.fileMap).toEqual({ 'dir/new.tex': entry })
+      })
+
+      it('does not overwrite a destination already on Drive', async function () {
+        db.googleDriveProjectStates.findOne.mockResolvedValue({ userId, projectId, driveFolderId: projectFolderId, fileMap: { 'old.tex': { driveFileId, entityId: docId } } })
+        GoogleDriveClient.getFileMetadata.mockResolvedValue({ id: driveFileId, name: 'old.tex', parents: [projectFolderId] })
+        GoogleDriveClient.listFiles.mockResolvedValue({ files: [{ id: 'another-file' }] })
+        expect(await GoogleDriveSyncManager.handleOutboundMove(projectId, 'old.tex', 'new.tex', docId)).toEqual({ skipped: 'target-exists' })
+        expect(GoogleDriveClient.moveFile).not.toHaveBeenCalled()
+      })
+    })
+
     describe('handleOutboundDocUpdate', function () {
       it('skips ignored files', async function () {
         const result = await GoogleDriveSyncManager.handleOutboundDocUpdate(
@@ -1033,6 +1145,7 @@ describe('GoogleDriveSyncManager', function () {
         })
 
         ProjectGetter.promises.getProject.mockResolvedValue({
+        owner_ref: userId,
           _id: new MockObjectId(projectId),
         })
 
@@ -1084,6 +1197,7 @@ describe('GoogleDriveSyncManager', function () {
         })
 
         ProjectGetter.promises.getProject.mockResolvedValue({
+        owner_ref: userId,
           _id: new MockObjectId(projectId),
         })
 
@@ -1108,6 +1222,8 @@ describe('GoogleDriveSyncManager', function () {
 
     describe('handleOutboundDelete', function () {
       it('deletes file in Google Drive and updates fileMap', async function () {
+      ProjectEntityHandler.promises.getAllEntities.mockResolvedValue({ docs: [], files: [] })
+      GoogleDriveClient.getFileMetadata.mockResolvedValue({ id: 'old-drive-id-999', trashed: false })
         db.googleDriveProjectStates.findOne.mockResolvedValue({
           projectId: new MockObjectId(projectId),
           userId: new MockObjectId(userId),
@@ -1145,7 +1261,9 @@ describe('GoogleDriveSyncManager', function () {
         )
       })
 
-      it('gracefully handles Google Drive delete error and removes from fileMap', async function () {
+      it('keeps the mapping when the Drive delete fails, so the next sync retries (bug 7)', async function () {
+        ProjectEntityHandler.promises.getAllEntities.mockResolvedValue({ docs: [], files: [] })
+        GoogleDriveClient.getFileMetadata.mockResolvedValue({ id: 'old-drive-id-999', trashed: false })
         db.googleDriveProjectStates.findOne.mockResolvedValue({
           projectId: new MockObjectId(projectId),
           userId: new MockObjectId(userId),
@@ -1169,9 +1287,9 @@ describe('GoogleDriveSyncManager', function () {
           'old.tex'
         )
 
-        expect(result).toEqual({ success: true })
+        expect(result).toEqual({ skipped: 'drive-delete-failed' })
         expect(logger.warn).toHaveBeenCalled()
-        expect(db.googleDriveProjectStates.updateOne).toHaveBeenCalled()
+        expect(db.googleDriveProjectStates.updateOne).not.toHaveBeenCalled()
       })
     })
   })
@@ -1204,6 +1322,35 @@ describe('GoogleDriveSyncManager', function () {
       expect(db.googleDriveProjectStates.findOneAndUpdate).not.toHaveBeenCalled()
       expect(db.googleDriveProjectStates.insertOne).not.toHaveBeenCalled()
       expect(db.googleDriveProjectStates.updateOne).not.toHaveBeenCalled()
+    })
+
+    it('does not re-link a project that was unlinked while a sync waited for its lock (bug 5)', async function () {
+      AuthorizationManager.promises.canUserWriteProjectContent.mockResolvedValue(true)
+      ProjectGetter.promises.getProject.mockResolvedValue({
+        _id: projectId,
+        name: 'Thesis',
+        owner_ref: userId,
+      })
+      const base = { projectId: new MockObjectId(projectId), userId: new MockObjectId(userId) }
+      // The pre-lock read sees a linked project; the read under the lock sees the unlink.
+      db.googleDriveProjectStates.findOne
+        .mockResolvedValueOnce({ ...base, driveFolderId: projectFolderId, fileMap: {} })
+        .mockResolvedValue({ ...base, unlinked: true, unlinkReason: 'drive_folder_trashed' })
+      db.googleDriveProjectStates.findOneAndUpdate.mockResolvedValue({ value: { projectId: new MockObjectId(projectId) } })
+      GoogleDriveClient.getOrCreateRootFolder.mockResolvedValue(rootFolderId)
+      GoogleDriveClient.getOrCreateProjectFolder.mockResolvedValue(projectFolderId)
+
+      let error
+      try {
+        await GoogleDriveSyncManager.syncProject(projectId, userId)
+      } catch (err) {
+        error = err
+      }
+
+      expect(error?.code).toBe('forbidden')
+      expect(
+        db.googleDriveProjectStates.updateOne.mock.calls.some(([, update]) => update.$set?.driveFolderId)
+      ).toBe(false)
     })
 
     it('refuses to sync a project unlinked because its Drive folder was trashed', async function () {
@@ -1370,6 +1517,176 @@ describe('GoogleDriveSyncManager', function () {
       const readOrder =
         DocstoreManager.promises.getAllDocs.mock.invocationCallOrder[0]
       expect(flushOrder).toBeLessThan(readOrder)
+    })
+
+    it('applies a Drive-only edit to the project before recording the new Drive checksum (bug 1)', async function () {
+      db.googleDriveProjectStates.findOneAndUpdate.mockResolvedValue({
+        value: { projectId: new MockObjectId(projectId) },
+      })
+      db.googleDriveProjectStates.updateOne.mockResolvedValue({ modifiedCount: 1 })
+      ProjectGetter.promises.getProject.mockResolvedValue({
+        _id: new MockObjectId(projectId),
+        name: 'My Project',
+        owner_ref: new MockObjectId(userId),
+      })
+      GoogleDriveClient.getOrCreateRootFolder.mockResolvedValue(rootFolderId)
+      GoogleDriveClient.getOrCreateProjectFolder.mockResolvedValue(projectFolderId)
+      db.googleDriveProjectStates.findOne.mockResolvedValue({
+        projectId: new MockObjectId(projectId),
+        userId: new MockObjectId(userId),
+        driveFolderId: projectFolderId,
+        fileMap: {
+          'main.tex': { driveFileId: 'drive-main-1', rev: 2, md5Checksum: 'chk1' },
+        },
+      })
+      ProjectEntityHandler.promises.getAllEntities.mockResolvedValue({
+        docs: [{ path: '/main.tex', doc: { _id: new MockObjectId(docId), name: 'main.tex' } }],
+        files: [],
+        folders: [],
+      })
+      DocstoreManager.promises.getAllDocs.mockResolvedValue([
+        { _id: docId, lines: ['Overleaf content'], rev: 2 },
+      ])
+      DocstoreManager.promises.getDoc.mockResolvedValue({ lines: ['Overleaf content'], rev: 2 })
+      GoogleDriveClient.listFiles.mockResolvedValue({
+        files: [
+          {
+            id: 'drive-main-1',
+            name: 'main.tex',
+            mimeType: 'text/plain',
+            md5Checksum: 'chk-drive-edit',
+            modifiedTime: '2026-09-22T10:00:00Z',
+          },
+        ],
+        nextPageToken: null,
+      })
+      GoogleDriveClient.downloadFileBuffer.mockResolvedValue(
+        Buffer.from('Edited in Drive', 'utf8')
+      )
+
+      const res = await GoogleDriveSyncManager.syncProject(projectId, userId)
+
+      expect(res.success).toBe(true)
+      // The Drive edit must be read and written into the project before the
+      // new checksum is recorded, otherwise the next poll skips it.
+      expect(GoogleDriveClient.downloadFileBuffer).toHaveBeenCalledWith(
+        userId,
+        'drive-main-1',
+        expect.anything()
+      )
+      expect(EditorController.promises.upsertDocWithPath).toHaveBeenCalledWith(
+        projectId,
+        '/main.tex',
+        ['Edited in Drive'],
+        'google-drive',
+        expect.anything(), expect.objectContaining({ id: String(docId), hash: expect.stringMatching(/^doc:[a-f0-9]{40}$/) })
+      )
+    })
+
+    it('keeps the file mapping when deleting a file from Drive fails, so the next sync can retry (bug 7)', async function () {
+      db.googleDriveProjectStates.findOneAndUpdate.mockResolvedValue({
+        value: { projectId: new MockObjectId(projectId) },
+      })
+      db.googleDriveProjectStates.updateOne.mockResolvedValue({ modifiedCount: 1 })
+      ProjectGetter.promises.getProject.mockResolvedValue({
+        _id: new MockObjectId(projectId),
+        name: 'My Project',
+        owner_ref: new MockObjectId(userId),
+      })
+      GoogleDriveClient.getOrCreateRootFolder.mockResolvedValue(rootFolderId)
+      GoogleDriveClient.getOrCreateProjectFolder.mockResolvedValue(projectFolderId)
+      db.googleDriveProjectStates.findOne.mockResolvedValue({
+        projectId: new MockObjectId(projectId),
+        userId: new MockObjectId(userId),
+        driveFolderId: projectFolderId,
+        fileMap: {
+          'gone.tex': { driveFileId: 'drive-gone', rev: 1, md5Checksum: 'chk-gone' },
+        },
+      })
+      ProjectEntityHandler.promises.getAllEntities.mockResolvedValue({ docs: [], files: [], folders: [] })
+      DocstoreManager.promises.getAllDocs.mockResolvedValue([])
+      GoogleDriveClient.listFiles.mockResolvedValue({
+        files: [{ id: 'drive-gone', name: 'gone.tex', mimeType: 'text/plain', md5Checksum: 'chk-gone' }],
+        nextPageToken: null,
+      })
+      GoogleDriveClient.deleteFile.mockRejectedValue(new Error('Drive unavailable'))
+
+      const res = await GoogleDriveSyncManager.syncProject(projectId, userId)
+
+      expect(res.success).toBe(true)
+      expect(GoogleDriveClient.deleteFile).toHaveBeenCalledWith(userId, 'drive-gone')
+      const lastFileMapWrite = db.googleDriveProjectStates.updateOne.mock.calls
+        .map(([, update]) => update.$set?.fileMap)
+        .filter(Boolean)
+        .at(-1)
+      expect(lastFileMapWrite['gone.tex']).toBeDefined()
+    })
+
+    it('keeps a Drive edit when the file was deleted in Overleaf, instead of deleting it in Drive (bug 1)', async function () {
+      db.googleDriveProjectStates.findOneAndUpdate.mockResolvedValue({ value: { projectId: new MockObjectId(projectId) } })
+      db.googleDriveProjectStates.updateOne.mockResolvedValue({ modifiedCount: 1 })
+      ProjectGetter.promises.getProject.mockResolvedValue({
+        _id: new MockObjectId(projectId), name: 'My Project', owner_ref: new MockObjectId(userId),
+      })
+      GoogleDriveClient.getOrCreateRootFolder.mockResolvedValue(rootFolderId)
+      GoogleDriveClient.getOrCreateProjectFolder.mockResolvedValue(projectFolderId)
+      db.googleDriveProjectStates.findOne.mockResolvedValue({
+        projectId: new MockObjectId(projectId),
+        userId: new MockObjectId(userId),
+        driveFolderId: projectFolderId,
+        fileMap: { 'gone.tex': { driveFileId: 'drive-gone', rev: 1, md5Checksum: 'chk-old' } },
+      })
+      ProjectEntityHandler.promises.getAllEntities.mockResolvedValue({ docs: [], files: [], folders: [] })
+      DocstoreManager.promises.getAllDocs.mockResolvedValue([])
+      GoogleDriveClient.listFiles.mockResolvedValue({
+        files: [{ id: 'drive-gone', name: 'gone.tex', mimeType: 'text/plain', md5Checksum: 'chk-edited' }],
+        nextPageToken: null,
+      })
+      GoogleDriveClient.downloadFileBuffer.mockResolvedValue(Buffer.from('Edited in Drive', 'utf8'))
+
+      await GoogleDriveSyncManager.syncProject(projectId, userId)
+
+      expect(GoogleDriveClient.deleteFile).not.toHaveBeenCalled()
+      expect(EditorController.promises.upsertDocWithPath).toHaveBeenCalledWith(
+        projectId, '/gone.tex', ['Edited in Drive'], 'google-drive', expect.anything(), 'new'
+      )
+    })
+
+    it('recreates an edited file in Drive as a new file when Drive deleted it (bug 1)', async function () {
+      GoogleDriveClient.getFileMetadata.mockImplementation(async (_userId, fileId) => {
+        if (fileId === projectFolderId) return { id: fileId, trashed: false }
+        throw Object.assign(new Error('not found'), { status: 404 })
+      })
+      db.googleDriveProjectStates.findOneAndUpdate.mockResolvedValue({ value: { projectId: new MockObjectId(projectId) } })
+      db.googleDriveProjectStates.updateOne.mockResolvedValue({ modifiedCount: 1 })
+      ProjectGetter.promises.getProject.mockResolvedValue({
+        _id: new MockObjectId(projectId), name: 'My Project', owner_ref: new MockObjectId(userId),
+      })
+      GoogleDriveClient.getOrCreateRootFolder.mockResolvedValue(rootFolderId)
+      GoogleDriveClient.getOrCreateProjectFolder.mockResolvedValue(projectFolderId)
+      db.googleDriveProjectStates.findOne.mockResolvedValue({
+        projectId: new MockObjectId(projectId),
+        userId: new MockObjectId(userId),
+        driveFolderId: projectFolderId,
+        fileMap: { 'main.tex': { driveFileId: 'drive-main-gone', rev: 1, md5Checksum: 'chk1' } },
+      })
+      ProjectEntityHandler.promises.getAllEntities.mockResolvedValue({
+        docs: [{ path: '/main.tex', doc: { _id: new MockObjectId(docId), name: 'main.tex' } }],
+        files: [],
+        folders: [],
+      })
+      DocstoreManager.promises.getAllDocs.mockResolvedValue([{ _id: docId, lines: ['Overleaf edit'], rev: 2 }])
+      DocstoreManager.promises.getDoc.mockResolvedValue({ lines: ['Overleaf edit'], rev: 2 })
+      GoogleDriveClient.listFiles.mockResolvedValue({ files: [], nextPageToken: null })
+      GoogleDriveClient.uploadFile.mockResolvedValue({ id: 'drive-main-new', md5Checksum: 'chk-new', modifiedTime: '2026-09-22T10:00:00Z' })
+
+      const res = await GoogleDriveSyncManager.syncProject(projectId, userId)
+
+      expect(res.success).toBe(true)
+      // The old Drive id is not reused; the edit is uploaded as a new file.
+      expect(GoogleDriveClient.uploadFile).toHaveBeenCalledWith(
+        expect.anything(), projectFolderId, 'main.tex', expect.any(Buffer), 'text/plain', null
+      )
     })
 
     it('pushes Overleaf documents to Google Drive without touching Overleaf', async function () {
@@ -1607,7 +1924,9 @@ describe('GoogleDriveSyncManager', function () {
 
       expect(res.success).toBe(true)
       // Must NEVER overwrite Overleaf on initial sync
-      expect(EditorController.promises.upsertDocWithPath).not.toHaveBeenCalled()
+      // Overleaf file is not overwritten; a Drive-side conflicting version is kept as a conflict copy.
+      expect(EditorController.promises.upsertDocWithPath).not.toHaveBeenCalledWith(projectId, '/main.tex', expect.anything(), expect.anything(), expect.anything(), expect.anything())
+      expect(EditorController.promises.upsertDocWithPath).toHaveBeenCalledWith(projectId, expect.stringContaining('Google Drive Conflict'), expect.anything(), expect.anything(), expect.anything(), 'new')
       // Instead pushes to Drive
       expect(GoogleDriveClient.uploadFile).toHaveBeenCalled()
     })
@@ -1655,7 +1974,9 @@ describe('GoogleDriveSyncManager', function () {
       const res = await GoogleDriveSyncManager.syncProject(projectId, userId)
 
       expect(res.success).toBe(true)
-      expect(EditorController.promises.upsertDocWithPath).not.toHaveBeenCalled()
+      // Overleaf file is not overwritten; a Drive-side conflicting version is kept as a conflict copy.
+      expect(EditorController.promises.upsertDocWithPath).not.toHaveBeenCalledWith(projectId, '/main.tex', expect.anything(), expect.anything(), expect.anything(), expect.anything())
+      expect(EditorController.promises.upsertDocWithPath).toHaveBeenCalledWith(projectId, expect.stringContaining('Google Drive Conflict'), expect.anything(), expect.anything(), expect.anything(), 'new')
       expect(GoogleDriveClient.uploadFile).toHaveBeenCalled()
     })
 
@@ -1692,11 +2013,15 @@ describe('GoogleDriveSyncManager', function () {
         stream: Buffer.from('NEWPNGDATA'),
       })
       GoogleDriveClient.uploadFile.mockResolvedValue({ id: 'drive-file-png', md5Checksum: 'pngmd5-uploaded' })
+      GoogleDriveClient.downloadFileBuffer.mockResolvedValue(Buffer.from('DRIVEPNG'))
 
       const res = await GoogleDriveSyncManager.syncProject(projectId, userId)
 
       expect(res.success).toBe(true)
-      expect(EditorController.promises.upsertFileWithPath).not.toHaveBeenCalled()
+      // Drive version is kept as a conflict copy; logo.png itself is not overwritten.
+      expect(EditorController.promises.upsertFileWithPath).toHaveBeenCalledTimes(1)
+      expect(EditorController.promises.upsertFileWithPath).toHaveBeenCalledWith(projectId, expect.stringContaining('Google Drive Conflict'), expect.anything(), null, 'google-drive', expect.anything(), 'new')
+      expect(EditorController.promises.upsertFileWithPath).not.toHaveBeenCalledWith(projectId, '/logo.png', expect.anything(), null, 'google-drive', expect.anything(), expect.anything())
       expect(GoogleDriveClient.uploadFile).toHaveBeenCalled()
     })
 
@@ -2009,7 +2334,7 @@ describe('GoogleDriveSyncManager', function () {
         }
         expect(EditorController.promises.upsertDocWithPath).toHaveBeenCalledWith(
           projectId, '/chapters/sections/intro.tex', ['Introduction'],
-          'google-drive', new MockObjectId(userId)
+          'google-drive', new MockObjectId(userId), 'new'
         )
       } finally {
         EditorController.promises.mkdirp.mockReset()
@@ -2060,16 +2385,46 @@ describe('GoogleDriveSyncManager', function () {
         expect.any(String),
         null,
         'google-drive',
-        expect.anything()
+        expect.anything(), 'new'
       )
       expect(EditorController.promises.upsertDocWithPath).toHaveBeenCalledWith(
         projectId,
         '/references.bib',
         ['@article{test, author={Test}}'],
         'google-drive',
-        expect.anything()
+        expect.anything(), 'new'
       )
       expect(ProjectRootDocManager.promises.setRootDocAutomatically).toHaveBeenCalledWith(projectId)
+    })
+
+    it('records the Overleaf blob hash of an imported binary file so the next poll does not report a false conflict (bug 2)', async function () {
+      const { createHash } = await import('node:crypto')
+      GoogleDriveClient.listFiles.mockResolvedValue({
+        files: [
+          {
+            id: 'drive-file-png',
+            name: 'logo.png',
+            mimeType: 'image/png',
+            md5Checksum: 'pngmd5',
+            relativePath: 'logo.png',
+            isFolder: false,
+          },
+        ],
+        nextPageToken: null,
+      })
+      GoogleDriveClient.downloadFileBuffer.mockResolvedValue(Buffer.from('PNGDATA'))
+      EditorController.promises.upsertFileWithPath.mockResolvedValue({ file: {} })
+
+      await GoogleDriveSyncManager.downloadDriveFolderToOverleaf(projectId, userId, projectFolderId)
+
+      const saved = db.googleDriveProjectStates.updateOne.mock.calls.find(
+        call => call[1]?.$set?.fileMap
+      )
+      const expectedHash = createHash('sha1')
+        .update(`blob ${Buffer.byteLength('PNGDATA')}\x00`)
+        .update('PNGDATA')
+        .digest('hex')
+      expect(saved[1].$set.fileMap['logo.png'].overleafHash).toBe(expectedHash)
     })
 
     it('deletes the file from Google Drive instead of resurrecting it in Overleaf, when a previously-synced file was deleted locally', async function () {
@@ -2150,6 +2505,11 @@ describe('GoogleDriveSyncManager', function () {
     })
 
     it('does not delete entity in Overleaf if removed from Drive during outbound sync', async function () {
+      // A 404 is proof only while the project folder is still readable.
+      GoogleDriveClient.getFileMetadata.mockImplementation(async (_userId, fileId) => {
+        if (fileId === projectFolderId) return { id: fileId, trashed: false }
+        throw Object.assign(new Error('not found'), { status: 404 })
+      })
       db.googleDriveProjectStates.findOneAndUpdate.mockResolvedValue({
         value: { projectId: new MockObjectId(projectId) },
       })
@@ -2187,8 +2547,10 @@ describe('GoogleDriveSyncManager', function () {
       const res = await GoogleDriveSyncManager.syncProject(projectId, userId)
 
       expect(res.success).toBe(true)
-      // Must NOT delete from Overleaf; pushes instead
-      expect(EditorController.promises.deleteEntityWithPath).not.toHaveBeenCalled()
+      // Deleted in Drive and unchanged in Overleaf: the deletion is propagated,
+      // and the file is not recreated in Drive.
+      expect(EditorController.promises.deleteEntityWithPath).toHaveBeenCalledWith(projectId, '/deleted.tex', 'google-drive', expect.anything(), expect.objectContaining({ id: String(docId), hash: expect.stringMatching(/^doc:[a-f0-9]{40}$/) }))
+      expect(GoogleDriveClient.uploadFile).not.toHaveBeenCalled()
     })
 
     it('guards pendingChanges clear in syncProject with timestamp captured before flushProjectToMongo', async function () {
@@ -2270,7 +2632,16 @@ describe('GoogleDriveSyncManager', function () {
         initialized: true,
         startPageToken: 'token-12345',
       })
-      expect(GoogleDriveClient.getStartPageToken).toHaveBeenCalledWith(userId)
+      expect(GoogleDriveClient.getStartPageToken).toHaveBeenCalledWith(userId, { persist: false })
+    })
+
+    it('does not mark eligible projects when initializing a cursor', async () => {
+      db.googleDriveProjectStates.find.mockReturnValue({ toArray: vi.fn().mockResolvedValue([{ projectId, userId }]) })
+      db.googleDriveUserCredentials.findOne.mockResolvedValue({ rootFolderId, startPageToken: null })
+      GoogleDriveClient.getStartPageToken.mockResolvedValue('baseline')
+      const result = await GoogleDriveSyncManager.pollUserChanges(userId)
+      expect(result.initialized).toBe(true)
+      expect(db.googleDriveProjectStates.updateOne.mock.calls.some(([, update]) => update.$set?.reconciliationRequired)).toBe(false)
     })
 
     it('handles empty changes list gracefully and updates startPageToken', async function () {
@@ -2489,6 +2860,11 @@ describe('GoogleDriveSyncManager', function () {
     })
 
     it('applies doc updates and deletions from incremental changes', async function () {
+      // A 404 is proof only while the project folder is still readable.
+      GoogleDriveClient.getFileMetadata.mockImplementation(async (_userId, fileId) => {
+        if (fileId === projectFolderId) return { id: fileId, trashed: false }
+        throw Object.assign(new Error('not found'), { status: 404 })
+      })
       db.googleDriveUserCredentials.findOne.mockResolvedValue({
         user_id: new MockObjectId(userId),
         rootFolderId,
@@ -2555,16 +2931,14 @@ describe('GoogleDriveSyncManager', function () {
         '/section1.tex',
         ['New section content'],
         'google-drive',
-        userId
+        userId, 'new'
       )
-      expect(
-        EditorController.promises.deleteEntityWithPath
-      ).toHaveBeenCalledWith(
-        expect.anything(),
-        '/old-section.tex',
-        'google-drive',
-        userId
-      )
+      // The snapshot contains no local entity. A blind path delete would
+      // remove a document created in the meantime.
+      expect(EditorController.promises.deleteEntityWithPath).not.toHaveBeenCalled()
+      expect(db.googleDriveProjectStates.updateOne.mock.calls
+        .map(([, update]) => update.$set?.fileMap).filter(Boolean).at(-1))
+        .not.toHaveProperty('old-section.tex')
       expect(db.googleDriveProjectStates.updateOne).toHaveBeenCalledWith(
         { projectId: expect.anything() },
         expect.objectContaining({
@@ -2642,7 +3016,7 @@ describe('GoogleDriveSyncManager', function () {
         '/chapters/intro.tex',
         ['\\section{Introduction}'],
         'google-drive',
-        userId
+        userId, 'new'
       )
       expect(db.googleDriveProjectStates.updateOne).toHaveBeenCalledWith(
         { projectId: expect.anything() },
@@ -2875,7 +3249,7 @@ describe('GoogleDriveSyncManager', function () {
         expect.any(String),
         null,
         'google-drive',
-        userId
+        userId, 'new'
       )
     })
 
@@ -2937,7 +3311,7 @@ describe('GoogleDriveSyncManager', function () {
         expect.any(String),
         null,
         'google-drive',
-        userId
+        userId, 'new'
       )
     })
 
@@ -3015,14 +3389,14 @@ describe('GoogleDriveSyncManager', function () {
         '/main.tex',
         expect.anything(),
         expect.anything(),
-        expect.anything()
+        expect.anything(), expect.anything()
       )
       expect(EditorController.promises.upsertDocWithPath).toHaveBeenCalledWith(
         expect.anything(),
         expect.stringMatching(/^\/main \(Google Drive Conflict .*\)\.tex$/),
         ['Drive remote edits'],
         'google-drive',
-        userId
+        userId, 'new'
       )
       expect(db.googleDriveProjectStates.updateOne).toHaveBeenCalledWith(
         { projectId: expect.anything() },
@@ -3121,7 +3495,7 @@ describe('GoogleDriveSyncManager', function () {
         expect.anything(),
         expect.anything(),
         expect.anything(),
-        expect.anything()
+        expect.anything(), expect.anything()
       )
       expect(EditorController.promises.upsertFileWithPath).toHaveBeenCalledWith(
         expect.anything(),
@@ -3129,7 +3503,7 @@ describe('GoogleDriveSyncManager', function () {
         expect.any(String),
         null,
         'google-drive',
-        userId
+        userId, 'new'
       )
       expect(db.googleDriveProjectStates.updateOne).toHaveBeenCalledWith(
         { projectId: expect.anything() },
@@ -3209,6 +3583,540 @@ describe('GoogleDriveSyncManager', function () {
       expect(res.success).toBe(true)
       expect(GoogleDriveClient.downloadFileBuffer).not.toHaveBeenCalled()
       expect(EditorController.promises.upsertDocWithPath).not.toHaveBeenCalled()
+    })
+
+    it('keeps an unmapped Overleaf file when a Drive file with the same path appears (bug 3)', async function () {
+      db.googleDriveUserCredentials.findOne.mockResolvedValue({
+        user_id: new MockObjectId(userId),
+        rootFolderId,
+        startPageToken: 'token-900',
+      })
+      GoogleDriveClient.getChanges.mockResolvedValue({
+        changes: [
+          {
+            fileId: 'drive-new-main',
+            removed: false,
+            file: {
+              id: 'drive-new-main',
+              name: 'main.tex',
+              mimeType: 'text/plain',
+              parents: [projectFolderId],
+              trashed: false,
+              md5Checksum: 'chk-drive',
+            },
+          },
+        ],
+        nextPageToken: null,
+        newStartPageToken: 'token-901',
+      })
+      db.googleDriveProjectStates.find.mockReturnValue({
+        toArray: vi.fn().mockResolvedValue([
+          {
+            projectId: new MockObjectId(projectId),
+            userId: new MockObjectId(userId),
+            driveFolderId: projectFolderId,
+            folderName: 'My Project',
+            fileMap: {},
+          },
+        ]),
+      })
+      ProjectEntityHandler.promises.getAllEntities.mockResolvedValue({
+        docs: [{ path: '/main.tex', doc: { _id: new MockObjectId(docId), name: 'main.tex' } }],
+        files: [],
+        folders: [],
+      })
+      DocstoreManager.promises.getAllDocs.mockResolvedValue([
+        { _id: docId, lines: ['Overleaf content'], rev: 2 },
+      ])
+      GoogleDriveClient.downloadFileBuffer.mockResolvedValue(Buffer.from('Drive content', 'utf8'))
+
+      await GoogleDriveSyncManager.pollUserChanges(userId)
+
+      // The Overleaf file must not be overwritten silently; the Drive copy goes to a conflict copy.
+      expect(EditorController.promises.upsertDocWithPath).not.toHaveBeenCalledWith(
+        expect.anything(), '/main.tex', expect.anything(), expect.anything(), expect.anything(), expect.anything()
+      )
+      expect(EditorController.promises.upsertDocWithPath).toHaveBeenCalledWith(
+        expect.anything(), expect.stringContaining('Google Drive Conflict'), ['Drive content'], expect.anything(), expect.anything(), 'new'
+      )
+    })
+
+    it('skips a Drive file whose name Overleaf rejects, records a warning, and still advances the cursor (bug 4)', async function () {
+      db.googleDriveUserCredentials.findOne.mockResolvedValue({
+        user_id: new MockObjectId(userId),
+        rootFolderId,
+        startPageToken: 'token-950',
+      })
+      GoogleDriveClient.getChanges.mockResolvedValue({
+        changes: [
+          {
+            fileId: 'drive-bad-name',
+            removed: false,
+            file: {
+              id: 'drive-bad-name',
+              name: ' leading-space.tex',
+              mimeType: 'text/plain',
+              parents: [projectFolderId],
+              trashed: false,
+              md5Checksum: 'chk-bad',
+            },
+          },
+          {
+            fileId: 'drive-good',
+            removed: false,
+            file: {
+              id: 'drive-good',
+              name: 'good.tex',
+              mimeType: 'text/plain',
+              parents: [projectFolderId],
+              trashed: false,
+              md5Checksum: 'chk-good',
+            },
+          },
+        ],
+        nextPageToken: null,
+        newStartPageToken: 'token-951',
+      })
+      db.googleDriveProjectStates.find.mockReturnValue({
+        toArray: vi.fn().mockResolvedValue([
+          {
+            projectId: new MockObjectId(projectId),
+            userId: new MockObjectId(userId),
+            driveFolderId: projectFolderId,
+            folderName: 'My Project',
+            fileMap: {},
+          },
+        ]),
+      })
+      ProjectEntityHandler.promises.getAllEntities.mockResolvedValue({ docs: [], files: [], folders: [] })
+      DocstoreManager.promises.getAllDocs.mockResolvedValue([])
+      GoogleDriveClient.downloadFileBuffer.mockResolvedValue(Buffer.from('content', 'utf8'))
+      EditorController.promises.upsertDocWithPath.mockResolvedValue({ doc: { rev: 1 } })
+
+      await GoogleDriveSyncManager.pollUserChanges(userId)
+
+      // The bad name is never sent to Overleaf.
+      expect(EditorController.promises.upsertDocWithPath).not.toHaveBeenCalledWith(
+        expect.anything(), '/ leading-space.tex', expect.anything(), expect.anything(), expect.anything(), expect.anything()
+      )
+      // The valid file is still applied.
+      expect(EditorController.promises.upsertDocWithPath).toHaveBeenCalledWith(
+        expect.anything(), '/good.tex', ['content'], expect.anything(), expect.anything(), 'new'
+      )
+      // The skip is recorded for the UI.
+      expect(
+        db.googleDriveProjectStates.updateOne.mock.calls.some(
+          ([, update]) => update.$push?.skippedFiles
+        )
+      ).toBe(true)
+      // The cursor moves past the bad file instead of stalling the account.
+      expect(db.googleDriveUserCredentials.updateOne).toHaveBeenCalledWith(
+        { user_id: expect.anything() },
+        { $set: expect.objectContaining({ startPageToken: 'token-951' }) }
+      )
+    })
+
+    it('skips a root folder whose project cannot be created, so the rest of the account still syncs (bug 4)', async function () {
+      db.googleDriveUserCredentials.findOne.mockResolvedValue({
+        user_id: new MockObjectId(userId),
+        rootFolderId,
+        startPageToken: 'token-960',
+      })
+      GoogleDriveClient.getChanges.mockResolvedValue({
+        changes: [
+          {
+            fileId: 'drive-folder-ab',
+            removed: false,
+            file: {
+              id: 'drive-folder-ab',
+              name: 'A/B',
+              mimeType: 'application/vnd.google-apps.folder',
+              parents: [rootFolderId],
+              trashed: false,
+            },
+          },
+        ],
+        nextPageToken: null,
+        newStartPageToken: 'token-961',
+      })
+      db.googleDriveProjectStates.find.mockReturnValue({ toArray: vi.fn().mockResolvedValue([]) })
+      ProjectCreationHandler.promises.createBlankProject.mockRejectedValue(new Error('invalid project name'))
+
+      const res = await GoogleDriveSyncManager.pollUserChanges(userId)
+
+      expect(res.success).toBe(true)
+      expect(db.googleDriveUserCredentials.updateOne).toHaveBeenCalledWith(
+        { user_id: expect.anything() },
+        { $set: expect.objectContaining({ startPageToken: 'token-961' }) }
+      )
+    })
+
+    it('releases the poll lease only for the holder that claimed it (bug 6)', async function () {
+      hasGoogleDriveAccess.mockResolvedValue(false)
+      db.googleDriveUserCredentials.updateOne.mockResolvedValue({ matchedCount: 1 })
+
+      await GoogleDriveSyncManager.pollUserChanges(userId)
+
+      const claim = db.googleDriveUserCredentials.updateOne.mock.calls.find(
+        ([, update]) => update.$set?.pollLeaseExpiresAt
+      )
+      const release = db.googleDriveUserCredentials.updateOne.mock.calls.find(
+        ([, update]) => update.$unset?.pollLeaseExpiresAt !== undefined
+      )
+      expect(claim).toBeDefined()
+      expect(release).toBeDefined()
+      expect(release[0].pollLeaseToken).toBeDefined()
+      expect(release[0].pollLeaseToken).toBe(claim[1].$set.pollLeaseToken)
+    })
+
+    it('renews the poll lease while a long poll runs (bug 6)', async function () {
+      vi.useFakeTimers()
+      hasGoogleDriveAccess.mockResolvedValue(true)
+      db.googleDriveUserCredentials.updateOne.mockResolvedValue({ matchedCount: 1 })
+      // The poll never finishes, so only renewal can keep its lease alive.
+      db.googleDriveProjectStates.find.mockReturnValue({
+        toArray: () => new Promise(() => {}),
+      })
+
+      GoogleDriveSyncManager.pollUserChanges(userId)
+      await vi.advanceTimersByTimeAsync(10 * 60 * 1000)
+
+      const renewals = db.googleDriveUserCredentials.updateOne.mock.calls.filter(
+        ([filter, update]) => filter.pollLeaseToken && update.$set?.pollLeaseExpiresAt
+      )
+      expect(renewals.length).toBeGreaterThanOrEqual(2)
+      vi.useRealTimers()
+    })
+
+    it('re-reads project state after taking the lock, so a poll write does not undo a sync that finished meanwhile (bug 5)', async function () {
+      db.googleDriveUserCredentials.findOne.mockResolvedValue({
+        user_id: new MockObjectId(userId),
+        rootFolderId,
+        startPageToken: 'token-970',
+      })
+      GoogleDriveClient.getChanges.mockResolvedValue({
+        changes: [
+          {
+            fileId: 'drive-other',
+            removed: false,
+            file: {
+              id: 'drive-other',
+              name: 'other.tex',
+              mimeType: 'text/plain',
+              parents: [projectFolderId],
+              trashed: false,
+              md5Checksum: 'chk-other',
+            },
+          },
+        ],
+        nextPageToken: null,
+        newStartPageToken: 'token-971',
+      })
+      const freshMain = { driveFileId: 'drive-main', md5Checksum: 'chk-main', rev: 3, entityType: 'doc' }
+      const base = {
+        projectId: new MockObjectId(projectId),
+        userId: new MockObjectId(userId),
+        driveFolderId: projectFolderId,
+        folderName: 'My Project',
+      }
+      // First read (before the lock) is stale; the read after locking sees the finished sync.
+      db.googleDriveProjectStates.find
+        .mockReturnValueOnce({ toArray: vi.fn().mockResolvedValue([{ ...base, fileMap: {} }]) })
+        .mockReturnValue({ toArray: vi.fn().mockResolvedValue([{ ...base, fileMap: { 'main.tex': freshMain } }]) })
+      ProjectEntityHandler.promises.getAllEntities.mockResolvedValue({ docs: [], files: [], folders: [] })
+      DocstoreManager.promises.getAllDocs.mockResolvedValue([])
+      GoogleDriveClient.downloadFileBuffer.mockResolvedValue(Buffer.from('content', 'utf8'))
+      EditorController.promises.upsertDocWithPath.mockResolvedValue({ doc: { rev: 1 } })
+
+      await GoogleDriveSyncManager.pollUserChanges(userId)
+
+      const fileMapWrites = db.googleDriveProjectStates.updateOne.mock.calls
+        .map(([, update]) => update.$set?.fileMap)
+        .filter(Boolean)
+      expect(fileMapWrites.length).toBeGreaterThan(0)
+      for (const written of fileMapWrites) {
+        expect(written['main.tex']).toEqual(freshMain)
+      }
+    })
+
+    it('returns skipped Drive files in the project status so the UI can show them', async function () {
+      db.googleDriveProjectStates.findOne.mockResolvedValue({
+        projectId: new MockObjectId(projectId), userId: new MockObjectId(userId), driveFolderId: projectFolderId,
+        skippedFiles: [{ path: 'big.bin', driveFileId: 'd1', reason: 'not_syncable' }],
+      })
+      ProjectGetter.promises.getProject.mockResolvedValue({ owner_ref: new MockObjectId(userId) })
+      hasGoogleDriveAccess.mockResolvedValue(true)
+      GoogleDriveOAuthManager.isLinked.mockResolvedValue({ isLinked: true })
+      const status = await GoogleDriveSyncManager.getProjectStatus(projectId, userId)
+      expect(status.skippedFiles).toEqual([{ path: 'big.bin', driveFileId: 'd1', reason: 'not_syncable' }])
+    })
+
+    describe('deletion safety', function () {
+      function primeSync({ fileMap, files = [], docs = [], folderId = projectFolderId, stateExtra = {}, folderResolved = folderId }) {
+        db.googleDriveProjectStates.findOneAndUpdate.mockResolvedValue({ value: { projectId: new MockObjectId(projectId) } })
+        db.googleDriveProjectStates.updateOne.mockResolvedValue({ modifiedCount: 1 })
+        ProjectGetter.promises.getProject.mockResolvedValue({ _id: new MockObjectId(projectId), name: 'My Project', owner_ref: new MockObjectId(userId) })
+        GoogleDriveClient.getOrCreateRootFolder.mockResolvedValue(rootFolderId)
+        GoogleDriveClient.getOrCreateProjectFolder.mockResolvedValue(folderResolved)
+        db.googleDriveProjectStates.findOne.mockResolvedValue({
+          projectId: new MockObjectId(projectId),
+          userId: new MockObjectId(userId),
+          driveFolderId: folderId,
+          fileMap,
+          ...stateExtra,
+        })
+        ProjectEntityHandler.promises.getAllEntities.mockResolvedValue({
+          docs: docs.map(d => ({ path: d.path, doc: { _id: new MockObjectId(d.id), name: d.path.slice(1) } })),
+          files: [],
+          folders: [],
+        })
+        DocstoreManager.promises.getAllDocs.mockResolvedValue(docs.map(d => ({ _id: d.id, lines: d.lines, rev: d.rev })))
+        DocstoreManager.promises.getDoc.mockResolvedValue({ lines: docs[0]?.lines || [], rev: docs[0]?.rev || 0 })
+        GoogleDriveClient.listFiles.mockResolvedValue({ files, nextPageToken: null })
+        GoogleDriveClient.uploadFile.mockResolvedValue({ id: 'new-id', md5Checksum: 'm', modifiedTime: '2026-09-22T10:00:00Z' })
+      }
+      const notFound = () => Object.assign(new Error('not found'), { status: 404 })
+      const oldMapping = { 'main.tex': { driveFileId: 'drive-main', rev: 2, md5Checksum: 'chk1', entityId: docId, entityType: 'doc' } }
+      const mainDoc = { path: '/main.tex', id: docId, lines: ['Overleaf content'], rev: 2 }
+
+      it('does not delete the project copy when the metadata check fails (no proof either way)', async function () {
+        primeSync({ fileMap: oldMapping, docs: [mainDoc] })
+        GoogleDriveClient.getFileMetadata.mockRejectedValue(new Error('Drive unavailable'))
+        await GoogleDriveSyncManager.syncProject(projectId, userId)
+        expect(EditorController.promises.deleteEntityWithPath).not.toHaveBeenCalled()
+        expect(GoogleDriveClient.uploadFile).not.toHaveBeenCalled()
+      })
+
+      it('deletes the project copy only on positive proof: the Drive file is gone (404) and the project folder is still readable', async function () {
+        primeSync({ fileMap: oldMapping, docs: [mainDoc] })
+        GoogleDriveClient.getFileMetadata.mockImplementation(async (_userId, fileId) => {
+          if (fileId === projectFolderId) return { id: fileId, trashed: false }
+          throw notFound()
+        })
+        await GoogleDriveSyncManager.syncProject(projectId, userId)
+        expect(EditorController.promises.deleteEntityWithPath).toHaveBeenCalledWith(projectId, '/main.tex', 'google-drive', expect.anything(), expect.objectContaining({ id: String(docId), hash: expect.stringMatching(/^doc:[a-f0-9]{40}$/) }))
+      })
+
+      it('keeps the project copy on a 404 when the project folder is unreadable too (lost access, no proof)', async function () {
+        primeSync({ fileMap: oldMapping, docs: [mainDoc] })
+        GoogleDriveClient.getFileMetadata.mockRejectedValue(notFound())
+        await GoogleDriveSyncManager.syncProject(projectId, userId)
+        expect(EditorController.promises.deleteEntityWithPath).not.toHaveBeenCalled()
+      })
+
+      it('deletes the project copy when the Drive file is trashed (proof)', async function () {
+        primeSync({ fileMap: oldMapping, docs: [mainDoc] })
+        GoogleDriveClient.getFileMetadata.mockResolvedValue({ id: 'drive-main', trashed: true })
+        await GoogleDriveSyncManager.syncProject(projectId, userId)
+        expect(EditorController.promises.deleteEntityWithPath).toHaveBeenCalledWith(projectId, '/main.tex', 'google-drive', expect.anything(), expect.objectContaining({ id: String(docId), hash: expect.stringMatching(/^doc:[a-f0-9]{40}$/) }))
+      })
+
+      it('keeps a file that still exists in the project folder but is not syncable (oversized or Google-native), and records a warning', async function () {
+        primeSync({ fileMap: oldMapping, docs: [mainDoc] })
+        GoogleDriveClient.getFileMetadata.mockResolvedValue({ id: 'drive-main', trashed: false, parents: [projectFolderId] })
+        await GoogleDriveSyncManager.syncProject(projectId, userId)
+        expect(EditorController.promises.deleteEntityWithPath).not.toHaveBeenCalled()
+        expect(GoogleDriveClient.uploadFile).not.toHaveBeenCalled()
+        expect(db.googleDriveProjectStates.updateOne.mock.calls.some(([, u]) => u.$push?.skippedFiles?.$each?.[0]?.reason === 'not_syncable')).toBe(true)
+      })
+
+      it('unmaps and keeps the project copy when the Drive file was moved outside the project folder', async function () {
+        primeSync({ fileMap: oldMapping, docs: [mainDoc] })
+        GoogleDriveClient.getFileMetadata.mockResolvedValue({ id: 'drive-main', trashed: false, parents: ['elsewhere-folder'] })
+        await GoogleDriveSyncManager.syncProject(projectId, userId)
+        expect(EditorController.promises.deleteEntityWithPath).not.toHaveBeenCalled()
+        const written = db.googleDriveProjectStates.updateOne.mock.calls.map(([, u]) => u.$set?.fileMap).filter(Boolean).at(-1)
+        expect(written['main.tex']).toBeUndefined()
+      })
+
+      it('moves the project copy when the same Drive file now has another name (history survives)', async function () {
+        primeSync({
+          fileMap: { 'old.tex': { driveFileId: 'drive-x', rev: 2, md5Checksum: 'chk1', entityId: docId, entityType: 'doc' } },
+          docs: [{ path: '/old.tex', id: docId, lines: ['Overleaf content'], rev: 2 }],
+          files: [{ id: 'drive-x', name: 'renamed.tex', mimeType: 'text/plain', md5Checksum: 'chk1', relativePath: 'renamed.tex', isFolder: false }],
+        })
+        GoogleDriveClient.downloadFileBuffer.mockResolvedValue(Buffer.from('Overleaf content'))
+        await GoogleDriveSyncManager.syncProject(projectId, userId)
+        expect(EditorController.promises.renameEntity).toHaveBeenCalledWith(projectId, expect.anything(), 'doc', 'renamed.tex', expect.anything(), 'google-drive')
+        expect(EditorController.promises.deleteEntityWithPath).not.toHaveBeenCalled()
+        expect(GoogleDriveClient.deleteFile).not.toHaveBeenCalled()
+      })
+
+      it('treats a recreated or replaced project folder as no base: pushes the full project and deletes nothing', async function () {
+        primeSync({
+          fileMap: oldMapping,
+          docs: [mainDoc],
+          folderId: 'old-folder',
+          folderResolved: 'new-empty-folder',
+          files: [],
+        })
+        await GoogleDriveSyncManager.syncProject(projectId, userId)
+        expect(EditorController.promises.deleteEntityWithPath).not.toHaveBeenCalled()
+        expect(GoogleDriveClient.deleteFile).not.toHaveBeenCalled()
+        // Created fresh: the old Drive id is never sent.
+        expect(GoogleDriveClient.uploadFile).toHaveBeenCalledWith(expect.anything(), expect.anything(), 'main.tex', expect.any(Buffer), 'text/plain', null)
+      })
+
+      it('does not delete a gone Drive file whose project copy has unsynced edits; it recreates it', async function () {
+        primeSync({ fileMap: oldMapping, docs: [mainDoc], stateExtra: { pendingChanges: { ['main%2Etex']: { queuedAt: new Date() } } } })
+        GoogleDriveClient.getFileMetadata.mockRejectedValue(notFound())
+        await GoogleDriveSyncManager.syncProject(projectId, userId)
+        expect(EditorController.promises.deleteEntityWithPath).not.toHaveBeenCalled()
+      })
+
+      it('handleOutboundDelete keeps the Drive file when the project entity still exists', async function () {
+        db.googleDriveProjectStates.findOne.mockResolvedValue({
+          projectId: new MockObjectId(projectId), userId: new MockObjectId(userId), driveFolderId: projectFolderId,
+          fileMap: { 'old.tex': { driveFileId: 'old-drive-id-999', md5Checksum: 'chk' } },
+        })
+        ProjectEntityHandler.promises.getAllEntities.mockResolvedValue({ docs: [{ path: '/old.tex', doc: { _id: docId } }], files: [] })
+        await GoogleDriveSyncManager.handleOutboundDelete(projectId, 'old.tex')
+        expect(GoogleDriveClient.deleteFile).not.toHaveBeenCalled()
+      })
+
+      it('handleOutboundDelete keeps the Drive file when it changed in Drive since the last sync', async function () {
+        db.googleDriveProjectStates.findOne.mockResolvedValue({
+          projectId: new MockObjectId(projectId), userId: new MockObjectId(userId), driveFolderId: projectFolderId,
+          fileMap: { 'old.tex': { driveFileId: 'old-drive-id-999', md5Checksum: 'chk' } },
+        })
+        ProjectEntityHandler.promises.getAllEntities.mockResolvedValue({ docs: [], files: [] })
+        GoogleDriveClient.getFileMetadata.mockResolvedValue({ id: 'old-drive-id-999', trashed: false, md5Checksum: 'chk-edited' })
+        const res = await GoogleDriveSyncManager.handleOutboundDelete(projectId, 'old.tex')
+        expect(res).toEqual({ skipped: 'drive-changed' })
+        expect(GoogleDriveClient.deleteFile).not.toHaveBeenCalled()
+      })
+    })
+
+    describe('poll removal handling', function () {
+      function primePoll({ mapping, removedFileId = 'drive-gone-1', metaResult, docLines, pending, rev = mapping.rev }) {
+        db.googleDriveUserCredentials.findOne.mockResolvedValue({ user_id: new MockObjectId(userId), rootFolderId, startPageToken: 'token-980' })
+        GoogleDriveClient.getChanges.mockResolvedValue({
+          changes: [{ fileId: removedFileId, removed: true, file: { id: removedFileId, name: 'main.tex', mimeType: 'text/plain', parents: [projectFolderId], trashed: false } }],
+          nextPageToken: null,
+          newStartPageToken: 'token-981',
+        })
+        db.googleDriveProjectStates.find.mockReturnValue({
+          toArray: vi.fn().mockResolvedValue([{
+            projectId: new MockObjectId(projectId), userId: new MockObjectId(userId), driveFolderId: projectFolderId, folderName: 'My Project',
+            fileMap: { 'main.tex': mapping }, ...(pending ? { pendingChanges: pending } : {}),
+          }]),
+        })
+        db.googleDriveProjectStates.findOne.mockResolvedValue({ projectId: new MockObjectId(projectId), userId: new MockObjectId(userId), driveFolderId: projectFolderId, fileMap: { 'main.tex': mapping } })
+        ProjectEntityHandler.promises.getAllEntities.mockResolvedValue({ docs: [{ path: '/main.tex', doc: { _id: new MockObjectId(docId), name: 'main.tex' } }], files: [], folders: [] })
+        DocstoreManager.promises.getAllDocs.mockResolvedValue([{ _id: docId, lines: docLines, rev }])
+        DocstoreManager.promises.getDoc.mockResolvedValue({ lines: docLines, rev })
+        if (metaResult instanceof Error) GoogleDriveClient.getFileMetadata.mockRejectedValue(metaResult)
+        else GoogleDriveClient.getFileMetadata.mockResolvedValue(metaResult)
+        GoogleDriveClient.downloadFileBuffer.mockResolvedValue(Buffer.from(docLines.join('\n')))
+        GoogleDriveClient.uploadFile.mockResolvedValue({ id: 'drive-recreated', md5Checksum: 'm', modifiedTime: '2026-09-22T10:00:00Z' })
+      }
+      const mapping = { driveFileId: 'drive-gone-1', rev: 2, md5Checksum: 'chk1', entityId: docId, entityType: 'doc' }
+
+      it('does not delete a removed file whose project copy changed since the last sync; recreates it in Drive', async function () {
+        primePoll({ mapping, metaResult: Object.assign(new Error('nf'), { status: 404 }), docLines: ['edited in Overleaf'], rev: 3 })
+        GoogleDriveClient.getFileMetadata.mockImplementation(async (_userId, fileId) => {
+          if (fileId === projectFolderId) return { id: fileId, trashed: false }
+          throw Object.assign(new Error('nf'), { status: 404 })
+        })
+        await GoogleDriveSyncManager.pollUserChanges(userId)
+        expect(EditorController.promises.deleteEntityWithPath).not.toHaveBeenCalled()
+        expect(GoogleDriveClient.uploadFile).toHaveBeenCalledWith(expect.anything(), projectFolderId, 'main.tex', expect.any(Buffer), 'text/plain', null)
+      })
+
+      it('deletes a removed file only on proof (404) when the project copy is unchanged and the folder is readable', async function () {
+        primePoll({ mapping, metaResult: Object.assign(new Error('nf'), { status: 404 }), docLines: ['Overleaf content'] })
+        GoogleDriveClient.getFileMetadata.mockImplementation(async (_userId, fileId) => {
+          if (fileId === projectFolderId) return { id: fileId, trashed: false }
+          throw Object.assign(new Error('nf'), { status: 404 })
+        })
+        // The project copy is unchanged only when its rev matches the mapping.
+        DocstoreManager.promises.getAllDocs.mockResolvedValue([{ _id: docId, lines: ['Overleaf content'], rev: 2 }])
+        await GoogleDriveSyncManager.pollUserChanges(userId)
+        expect(EditorController.promises.deleteEntityWithPath).toHaveBeenCalledWith(expect.anything(), '/main.tex', 'google-drive', expect.anything(), expect.objectContaining({ id: String(docId), hash: expect.stringMatching(/^doc:[a-f0-9]{40}$/) }))
+      })
+
+      it('keeps the project copy on a 404 when the project folder is unreadable too (no proof)', async function () {
+        primePoll({ mapping, metaResult: Object.assign(new Error('nf'), { status: 404 }), docLines: ['Overleaf content'] })
+        DocstoreManager.promises.getAllDocs.mockResolvedValue([{ _id: docId, lines: ['Overleaf content'], rev: 2 }])
+        await GoogleDriveSyncManager.pollUserChanges(userId)
+        expect(EditorController.promises.deleteEntityWithPath).not.toHaveBeenCalled()
+        expect(db.googleDriveProjectStates.updateOne.mock.calls.some(([, u]) => u.$set?.unlinked === true)).toBe(false)
+      })
+
+      it('deletes a removed file whose Drive copy is trashed (proof)', async function () {
+        primePoll({ mapping, metaResult: { id: 'drive-gone-1', trashed: true }, docLines: ['Overleaf content'] })
+        DocstoreManager.promises.getAllDocs.mockResolvedValue([{ _id: docId, lines: ['Overleaf content'], rev: 2 }])
+        await GoogleDriveSyncManager.pollUserChanges(userId)
+        expect(EditorController.promises.deleteEntityWithPath).toHaveBeenCalledWith(expect.anything(), '/main.tex', 'google-drive', expect.anything(), expect.objectContaining({ id: String(docId), hash: expect.stringMatching(/^doc:[a-f0-9]{40}$/) }))
+      })
+
+      it('unlinks instead of deleting when the feed reports removed but the file still exists (lost access)', async function () {
+        primePoll({ mapping, metaResult: { id: 'drive-gone-1', trashed: false, parents: [projectFolderId] }, docLines: ['Overleaf content'] })
+        await GoogleDriveSyncManager.pollUserChanges(userId)
+        expect(EditorController.promises.deleteEntityWithPath).not.toHaveBeenCalled()
+        expect(db.googleDriveProjectStates.updateOne.mock.calls.some(([, u]) => u.$set?.unlinked === true)).toBe(true)
+      })
+
+      it('keeps the project copy when the metadata check fails', async function () {
+        primePoll({ mapping, metaResult: new Error('Drive unavailable'), docLines: ['Overleaf content'] })
+        await GoogleDriveSyncManager.pollUserChanges(userId)
+        expect(EditorController.promises.deleteEntityWithPath).not.toHaveBeenCalled()
+      })
+    })
+
+    describe('poll content check before conflict copies', function () {
+      it('maps an unmapped file whose Drive contents already match, without a conflict copy', async function () {
+        db.googleDriveUserCredentials.findOne.mockResolvedValue({ user_id: new MockObjectId(userId), rootFolderId, startPageToken: 'token-990' })
+        GoogleDriveClient.getChanges.mockResolvedValue({
+          changes: [{ fileId: 'drive-same', removed: false, file: { id: 'drive-same', name: 'main.tex', mimeType: 'text/plain', parents: [projectFolderId], trashed: false, md5Checksum: 'chk-same' } }],
+          nextPageToken: null, newStartPageToken: 'token-991',
+        })
+        db.googleDriveProjectStates.find.mockReturnValue({
+          toArray: vi.fn().mockResolvedValue([{ projectId: new MockObjectId(projectId), userId: new MockObjectId(userId), driveFolderId: projectFolderId, folderName: 'My Project', fileMap: {} }]),
+        })
+        ProjectEntityHandler.promises.getAllEntities.mockResolvedValue({ docs: [{ path: '/main.tex', doc: { _id: new MockObjectId(docId), name: 'main.tex' } }], files: [], folders: [] })
+        DocstoreManager.promises.getAllDocs.mockResolvedValue([{ _id: docId, lines: ['same text'], rev: 4 }])
+        GoogleDriveClient.downloadFileBuffer.mockResolvedValue(Buffer.from('same text', 'utf8'))
+
+        await GoogleDriveSyncManager.pollUserChanges(userId)
+
+        expect(EditorController.promises.upsertDocWithPath).not.toHaveBeenCalled()
+        const saved = db.googleDriveProjectStates.updateOne.mock.calls.map(([, u]) => u.$set?.fileMap).filter(Boolean).at(-1)
+        expect(saved['main.tex']).toEqual(expect.objectContaining({ driveFileId: 'drive-same', entityType: 'doc', rev: 4 }))
+      })
+    })
+
+    describe('skip notices are cleared once resolved', function () {
+      it('clears a skipped-file notice when the poll syncs that file', async function () {
+        db.googleDriveUserCredentials.findOne.mockResolvedValue({ user_id: new MockObjectId(userId), rootFolderId, startPageToken: 'token-skip-1' })
+        GoogleDriveClient.getChanges.mockResolvedValue({
+          changes: [{ fileId: 'drive-same', removed: false, file: { id: 'drive-same', name: 'main.tex', mimeType: 'text/plain', parents: [projectFolderId], trashed: false, md5Checksum: 'chk-same' } }],
+          nextPageToken: null, newStartPageToken: 'token-skip-2',
+        })
+        db.googleDriveProjectStates.find.mockReturnValue({
+          toArray: vi.fn().mockResolvedValue([{ projectId: new MockObjectId(projectId), userId: new MockObjectId(userId), driveFolderId: projectFolderId, folderName: 'My Project', fileMap: {} }]),
+        })
+        ProjectEntityHandler.promises.getAllEntities.mockResolvedValue({ docs: [{ path: '/main.tex', doc: { _id: new MockObjectId(docId), name: 'main.tex' } }], files: [], folders: [] })
+        DocstoreManager.promises.getAllDocs.mockResolvedValue([{ _id: docId, lines: ['same text'], rev: 4 }])
+        GoogleDriveClient.downloadFileBuffer.mockResolvedValue(Buffer.from('same text', 'utf8'))
+
+        await GoogleDriveSyncManager.pollUserChanges(userId)
+
+        expect(db.googleDriveProjectStates.updateOne.mock.calls.some(([, u]) => u.$pull?.skippedFiles?.path === 'main.tex')).toBe(true)
+      })
+
+      it('clears a skipped-folder notice when the folder is trashed in Drive', async function () {
+        db.googleDriveUserCredentials.findOne.mockResolvedValue({ user_id: new MockObjectId(userId), rootFolderId, startPageToken: 'token-skip-3' })
+        GoogleDriveClient.getChanges.mockResolvedValue({
+          changes: [{ fileId: 'folder-old', removed: true, file: { id: 'folder-old', name: 'Old', mimeType: 'application/vnd.google-apps.folder', parents: [rootFolderId], trashed: true } }],
+          nextPageToken: null, newStartPageToken: 'token-skip-4',
+        })
+        db.googleDriveProjectStates.find.mockReturnValue({ toArray: vi.fn().mockResolvedValue([]) })
+
+        await GoogleDriveSyncManager.pollUserChanges(userId)
+
+        expect(db.googleDriveUserCredentials.updateOne.mock.calls.some(([, u]) => u.$pull?.skippedFolders?.driveFolderId === 'folder-old')).toBe(true)
+      })
     })
 
     describe('rename and move by stable Drive file ID', function () {
@@ -3551,7 +4459,7 @@ describe('GoogleDriveSyncManager', function () {
         '/main.tex',
         ['line1', 'line2', 'line3'],
         'google-drive',
-        userId
+        userId, 'new'
       )
     })
 
@@ -3613,8 +4521,66 @@ describe('GoogleDriveSyncManager', function () {
         expect.stringMatching(/^\/main \(Google Drive Conflict .*\)\.tex$/),
         ['Drive', 'CRLF', 'line'],
         'google-drive',
-        userId
+        userId, 'new'
       )
+    })
+
+    it('applies eligible changes while retaining denied changes for replay when access is back', async function () {
+      const deniedId = '60d5ecb8b392d40015b6d5f8'
+      const eligibleId = projectId
+      const states = [
+        { projectId: new MockObjectId(deniedId), userId: new MockObjectId(userId), driveFolderId: 'denied-folder', fileMap: {} },
+        { projectId: new MockObjectId(eligibleId), userId: new MockObjectId(userId), driveFolderId: 'eligible-folder', fileMap: {} },
+      ]
+      db.googleDriveProjectStates.find.mockReturnValue({ toArray: vi.fn().mockResolvedValue(states) })
+      db.googleDriveUserCredentials.findOne.mockResolvedValue({ rootFolderId, startPageToken: 'old-token' })
+      ProjectGetter.promises.getProject.mockImplementation(async id => ({ owner_ref: String(id) === deniedId ? 'denied-owner' : userId }))
+      hasGoogleDriveAccess.mockImplementation(async id => String(id) !== 'denied-owner')
+      GoogleDriveClient.getChanges.mockResolvedValue({
+        changes: [
+          { fileId: 'denied-file', file: { id: 'denied-file', name: 'denied.tex', mimeType: 'text/plain', parents: ['denied-folder'], md5Checksum: 'denied-hash' } },
+          { fileId: 'eligible-file', file: { id: 'eligible-file', name: 'eligible.tex', mimeType: 'text/plain', parents: ['eligible-folder'], md5Checksum: 'eligible-hash' } },
+        ],
+        newStartPageToken: 'new-token',
+      })
+      DocstoreManager.promises.getAllDocs.mockResolvedValue([])
+      ProjectEntityHandler.promises.getAllEntities.mockResolvedValue({ docs: [], files: [] })
+      GoogleDriveClient.downloadFileBuffer.mockResolvedValue(Buffer.from('content'))
+      EditorController.promises.upsertDocWithPath.mockResolvedValue({ doc: { _id: docId, rev: 1 } })
+
+      const first = await GoogleDriveSyncManager.pollUserChanges(userId)
+      expect(first.success).toBe(true)
+      expect(db.googleDriveProjectStates.updateOne.mock.calls.some(([, update]) => update.$set?.deferredPageToken === 'old-token')).toBe(true)
+      expect(EditorController.promises.upsertDocWithPath).toHaveBeenCalledTimes(1)
+      expect(EditorController.promises.upsertDocWithPath.mock.calls[0][1]).toBe('/eligible.tex')
+      expect(db.googleDriveUserCredentials.updateOne.mock.calls.some(([, update]) => update.$set?.startPageToken === 'new-token')).toBe(true)
+
+      states[0].deferredPageToken = 'old-token'
+      db.googleDriveUserCredentials.findOne.mockResolvedValue({ rootFolderId, startPageToken: 'new-token' })
+      GoogleDriveClient.getChanges.mockImplementation(async (id, token) => token === 'old-token' ? { changes: [
+        { fileId: 'denied-file', file: { id: 'denied-file', name: 'denied.tex', mimeType: 'text/plain', parents: ['denied-folder'], md5Checksum: 'denied-hash' } },
+      ], newStartPageToken: 'new-token' } : { changes: [], newStartPageToken: 'new-token' })
+      hasGoogleDriveAccess.mockResolvedValue(true)
+      EditorController.promises.upsertDocWithPath.mockClear()
+      const second = await GoogleDriveSyncManager.pollUserChanges(userId)
+      expect(second.success).toBe(true)
+      expect(db.googleDriveProjectStates.updateOne.mock.calls.some(([, update]) => update.$set?.deferredPageToken === 'new-token')).toBe(true)
+      expect(EditorController.promises.upsertDocWithPath.mock.calls.some(call => call[1] === '/denied.tex')).toBe(true)
+      expect(db.googleDriveUserCredentials.updateOne.mock.calls.some(([, update]) => update.$set?.startPageToken === 'new-token')).toBe(true)
+    })
+
+    it('retains a project cursor when replay fails while advancing other projects', async function () {
+      const states = [{ projectId: new MockObjectId(projectId), userId: new MockObjectId(userId), driveFolderId: projectFolderId, deferredPageToken: 'old-token', fileMap: {} }]
+      db.googleDriveProjectStates.find.mockReturnValue({ toArray: vi.fn().mockResolvedValue(states) })
+      db.googleDriveUserCredentials.findOne.mockResolvedValue({ rootFolderId, startPageToken: 'current-token' })
+      GoogleDriveClient.getChanges.mockImplementation(async (id, token) => {
+        if (token === 'old-token') throw new Error('Drive unavailable')
+        return { changes: [], newStartPageToken: 'next-token' }
+      })
+      const result = await GoogleDriveSyncManager.pollUserChanges(userId)
+      expect(result.replayFailures).toEqual([projectId])
+      expect(db.googleDriveProjectStates.updateOne.mock.calls.some(([, update]) => update.$set?.deferredPageToken)).toBe(false)
+      expect(db.googleDriveUserCredentials.updateOne.mock.calls.some(([, update]) => update.$set?.startPageToken === 'next-token')).toBe(true)
     })
 
     it('defers changes targeting a busy project while still applying changes to unlocked projects', async function () {
@@ -3717,7 +4683,7 @@ describe('GoogleDriveSyncManager', function () {
         '/unlocked.tex',
         ['unlocked content'],
         'google-drive',
-        userId
+        userId, 'new'
       )
       // Page token was NOT advanced because busy project's change was deferred
       expect(db.googleDriveUserCredentials.updateOne).not.toHaveBeenCalledWith(

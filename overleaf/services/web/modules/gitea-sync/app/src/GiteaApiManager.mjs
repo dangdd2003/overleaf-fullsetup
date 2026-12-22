@@ -1,0 +1,202 @@
+import {
+  validateOwner,
+  validateRepoName,
+  validateRepoRef,
+  validateSha,
+} from './GiteaRepoRef.mjs'
+import { apiBaseFor } from './GiteaServerUrl.mjs'
+import { retryAfterMs } from '../../../file-sync/app/src/GuardedHttpClient.mjs'
+
+// Gitea caps list endpoints at 50 items per page
+const PAGE_LIMIT = 50
+// Pages scanned for one search: at most 500 repos per request
+const MAX_SCAN_PAGES = 10
+const USER_AGENT = 'overleaf-gitea-sync'
+
+function _error(code, status, message) {
+  const err = new Error(message)
+  err.code = code
+  err.status = status
+  return err
+}
+
+// The client is injected: every call goes through the guarded HTTP client.
+// Its request({ url, method, headers, body, timeoutMs }) resolves to
+// { status, headers, body } where body is parsed JSON or null.
+export function createGiteaApiManager(client) {
+  async function _request(serverUrl, accessToken, method, apiPath, body) {
+    let res
+    try {
+      res = await client.request(`${apiBaseFor(serverUrl)}${apiPath}`, {
+        method,
+        headers: {
+          Authorization: `token ${accessToken}`,
+          Accept: 'application/json',
+          'User-Agent': USER_AGENT,
+          ...(body == null ? {} : { 'Content-Type': 'application/json' }),
+        },
+        body: body == null ? undefined : JSON.stringify(body),
+      })
+    } catch (err) {
+      if (err.status === 401) throw _error('reconnect_required', 401, 'Gitea authorization failed')
+      if (err.status === 403) throw _error('insufficient_scope', 403, 'Gitea denied access; check token permissions')
+      if (err.status === 429) {
+        const rate = _error('rate_limited', 429, 'Gitea rate limit reached')
+        rate.retryAt = new Date(Date.now() + (err.retryAfterMs ?? 60000)).toISOString()
+        throw rate
+      }
+      if (method === 'POST' && err.status === 409) {
+        throw _error('repo_exists', 409, 'Gitea repository already exists or could not be created')
+      }
+      throw err
+    }
+    if (method === 'POST' && res.status === 409) throw _error('repo_exists', 409, 'Gitea repository already exists or could not be created')
+    if (res.status === 401) throw _error('reconnect_required', 401, 'Gitea authorization failed')
+    if (res.status === 403) throw _error('insufficient_scope', 403, 'Gitea denied access; check token permissions')
+    if (res.status === 429) {
+      const err = _error('rate_limited', 429, 'Gitea rate limit reached')
+      err.retryAt = new Date(Date.now() + (retryAfterMs(res.headers) ?? 60000)).toISOString()
+      throw err
+    }
+    if (res.status < 200 || res.status >= 300) throw _error('gitea_api_error', res.status, `Gitea API responded ${res.status}`)
+    return Buffer.isBuffer(res.body) ? JSON.parse(res.body.toString('utf8') || 'null') : res.body
+  }
+
+  async function getUser(serverUrl, accessToken) {
+    const user = await _request(serverUrl, accessToken, 'GET', '/user')
+    if (!user || typeof user.login !== 'string') {
+      throw _error('gitea_api_error', 502, 'Gitea returned no user')
+    }
+    validateOwner(user.login)
+    return { id: user.id, username: user.login, email: user.email || null }
+  }
+
+  // Repos the user can access (owned, collaborated, via organization). Gitea's
+  // /repos/search with uid is not used: its exclusive=false mode does not
+  // document which repos it returns for a uid, so it could list repos that
+  // are not the user's. /user/repos returns the authenticated user's own set.
+  // Without a search term one page is returned. With a search term, up to
+  // MAX_SCAN_PAGES pages are scanned; scanTruncated says when the account is
+  // larger than that and the match list may be incomplete.
+  async function listRepos(serverUrl, accessToken, { search = '', page = 1 } = {}) {
+    const needle = search.trim().toLowerCase()
+    const startPage = Math.max(1, Number(page) || 1)
+    const pages = needle ? MAX_SCAN_PAGES : 1
+    const matches = []
+    let lastBatchFull = false
+    let lastPage = startPage
+    for (let p = startPage; p < startPage + pages; p++) {
+      const batch = await _request(
+        serverUrl,
+        accessToken,
+        'GET',
+        `/user/repos?limit=${PAGE_LIMIT}&page=${p}`
+      )
+      const list = Array.isArray(batch) ? batch : []
+      lastBatchFull = list.length === PAGE_LIMIT
+      lastPage = p
+      for (const r of list) {
+        try {
+          validateRepoRef({ owner: r.owner?.login, name: r.name, branch: r.default_branch })
+          if (!needle || r.name.toLowerCase().includes(needle)) matches.push(r)
+        } catch { /* Ignore malformed data supplied by the remote server */ }
+      }
+      if (!lastBatchFull) break
+    }
+    const scanTruncated = Boolean(needle) && lastBatchFull
+    return {
+      repos: matches.map(r => ({
+        name: r.name,
+        owner: { login: r.owner.login },
+        private: Boolean(r.private),
+        default_branch: r.default_branch || 'main',
+        empty: Boolean(r.empty),
+      })),
+      hasMore: lastBatchFull,
+      nextPage: lastBatchFull ? lastPage + 1 : null,
+      scanTruncated,
+    }
+  }
+
+  async function listOwners(serverUrl, accessToken, username) {
+    const orgs = await _request(
+      serverUrl,
+      accessToken,
+      'GET',
+      `/user/orgs?limit=${PAGE_LIMIT}`
+    )
+    const owners = []
+    if (username) owners.push({ login: username, personal: true })
+    for (const org of Array.isArray(orgs) ? orgs : []) {
+      try { validateOwner(org.username); owners.push({ login: org.username }) } catch { /* Ignore malformed names */ }
+    }
+    return owners
+  }
+
+  async function listBranches(serverUrl, accessToken, repo, page = 1) {
+    validateRepoRef({ ...repo, branch: null })
+    const batch = await _request(
+      serverUrl,
+      accessToken,
+      'GET',
+      `/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}/branches?limit=${PAGE_LIMIT}&page=${Math.max(1, Number(page) || 1)}`
+    )
+    const list = Array.isArray(batch) ? batch : []
+    return {
+      branches: list.map(b => b.name).filter(branch => {
+        try { validateRepoRef({ ...repo, branch }); return typeof branch === 'string' && branch.length > 0 } catch { return false }
+      }),
+      hasMore: list.length === PAGE_LIMIT,
+    }
+  }
+
+  async function getRepo(serverUrl, accessToken, repo) {
+    validateRepoRef(repo)
+    return _request(
+      serverUrl,
+      accessToken,
+      'GET',
+      `/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}`
+    )
+  }
+
+  // owner is a user or organization login, checked before the path is built
+  async function createRepo(serverUrl, accessToken, { name, owner, isPrivate, personalOwner }) {
+    validateRepoName(name)
+    validateOwner(owner)
+    const apiPath = personalOwner
+      ? '/user/repos'
+      : `/orgs/${encodeURIComponent(owner)}/repos`
+    return _request(serverUrl, accessToken, 'POST', apiPath, {
+      name,
+      private: Boolean(isPrivate),
+      auto_init: false,
+    })
+  }
+
+  // total_commits is the number of commits in head not in base
+  async function countIncoming(serverUrl, accessToken, repo, baseSha, headRef) {
+    validateRepoRef({ ...repo, branch: headRef })
+    validateSha(baseSha)
+    const body = await _request(
+      serverUrl,
+      accessToken,
+      'GET',
+      `/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}/compare/${baseSha}...${encodeURIComponent(headRef)}`
+    )
+    if (typeof body?.total_commits === 'number') return body.total_commits
+    return Array.isArray(body?.commits) ? body.commits.length : 0
+  }
+
+  return {
+    getUser,
+    listRepos,
+    listOwners,
+    listBranches,
+    getRepo,
+    createRepo,
+    countIncoming,
+  }
+}
+
+export default { createGiteaApiManager }

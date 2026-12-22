@@ -84,7 +84,7 @@ const PROMPTS: Record<SelectionActionId, (where: string) => string> = {
   explain_meaning: where =>
     `Explain what the selected text (${where}) means in plain language, including the technical terms it relies on. Do not edit any file.`,
   suggest_citation: where =>
-    `Suggest citations that would support the claims in the selected text (${where}). Check the project's .bib files first and prefer keys that already exist; for anything new give complete BibTeX entries only for works you are confident exist, and say plainly when you are unsure. Do not edit any file until I confirm.`,
+    `Suggest citations that would support the claims in the selected text (${where}). Use only entries already in the project's .bib files. Read candidate entries to check that they support the claim; if none fits, say so. Do not edit any file until I confirm.`,
   summarize_selection: where =>
     `Summarize the selected text (${where}) in two or three sentences. Do not edit any file.`,
   prose_to_table: where =>
@@ -154,7 +154,7 @@ const PROMPTS: Record<SelectionActionId, (where: string) => string> = {
   verify_citation: where =>
     `Check whether the selected citation (${where}) supports the sentence it is attached to: read its .bib entry and the surrounding text, then tell me what the source is, whether it fits, and whether a better one is likely needed. Do not edit any file.`,
   find_more_sources: where =>
-    `Find additional sources for the claim cited at ${where}, preferring well-known peer-reviewed work. Give complete BibTeX for each and say how confident you are that it exists. Do not edit any file.`,
+    `Find additional sources for the claim cited at ${where}, preferring well-known peer-reviewed work. Check the existing bibliography first, then use the scholarly tools to verify new sources. Give only bibliographic fields you could verify and link the records. Do not edit any file.`,
   explain_latex: where =>
     `Explain the LaTeX code in the selection (${where}): what each command and environment does and how it affects the output. Do not edit any file.`,
   fix_latex_errors: where =>

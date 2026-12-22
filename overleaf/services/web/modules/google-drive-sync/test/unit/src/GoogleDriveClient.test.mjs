@@ -34,6 +34,7 @@ describe('GoogleDriveClient', function () {
 
   const GoogleDriveOAuthManager = {
     getValidAccessToken: vi.fn(),
+    getCleanupAccessToken: vi.fn(),
   }
 
   const fetchUtils = {
@@ -106,6 +107,8 @@ describe('GoogleDriveClient', function () {
     vi.clearAllMocks()
     db.googleDriveUserCredentials.findOne.mockReset()
     db.googleDriveUserCredentials.updateOne.mockReset()
+    GoogleDriveOAuthManager.getCleanupAccessToken.mockReset()
+    GoogleDriveOAuthManager.getCleanupAccessToken.mockResolvedValue(validAccessToken)
     GoogleDriveOAuthManager.getValidAccessToken.mockReset()
     fetchUtils.fetchJson.mockReset()
     fetchUtils.fetchStream.mockReset()
@@ -119,6 +122,20 @@ describe('GoogleDriveClient', function () {
     })
 
     GoogleDriveClient = (await import(modulePath)).default
+  })
+
+  describe('moveFile', function () {
+    it('patches the existing ID and changes its parent without copying content', async function () {
+      fetchUtils.fetchJson.mockResolvedValue({ id: 'file-1', name: 'new.tex' })
+      await GoogleDriveClient.moveFile(userId, 'file-1', 'new.tex', 'new-parent', ['old-parent'])
+      const [url, options] = fetchUtils.fetchJson.mock.calls[0]
+      const parsed = new URL(url)
+      expect(parsed.pathname).toBe('/drive/v3/files/file-1')
+      expect(parsed.searchParams.get('addParents')).toBe('new-parent')
+      expect(parsed.searchParams.get('removeParents')).toBe('old-parent')
+      expect(options.method).toBe('PATCH')
+      expect(options.json).toEqual({ name: 'new.tex' })
+    })
   })
 
   describe('getOrCreateRootFolder', function () {
@@ -1091,6 +1108,8 @@ describe('GoogleDriveClient', function () {
       fetchUtils.fetchNothing.mockResolvedValue()
 
       await GoogleDriveClient.stopChannel(userId, 'chan-123', 'res-456')
+      expect(GoogleDriveOAuthManager.getCleanupAccessToken).toHaveBeenCalledWith(userId)
+      expect(GoogleDriveOAuthManager.getValidAccessToken).not.toHaveBeenCalled()
 
       expect(fetchUtils.fetchNothing).toHaveBeenCalledWith(
         'https://www.googleapis.com/drive/v3/channels/stop',

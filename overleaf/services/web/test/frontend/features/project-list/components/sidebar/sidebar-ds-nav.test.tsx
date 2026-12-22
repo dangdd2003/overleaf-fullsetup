@@ -40,7 +40,11 @@ describe('<SidebarDsNav />', function () {
   beforeEach(function () {
     global.localStorage.clear()
     window.metaAttributesCache.set('ol-tags', [])
-    window.metaAttributesCache.set('ol-ExposedSettings', { isOverleaf: true })
+    // The References module adds the Library link
+    window.metaAttributesCache.set('ol-ExposedSettings', {
+      isOverleaf: true,
+      references: { library: true },
+    })
     window.metaAttributesCache.set('ol-inactiveTutorials', [
       'library-new-badge',
     ])
@@ -109,13 +113,14 @@ describe('<SidebarDsNav />', function () {
   })
 
   describe('library "New" badge', function () {
-    it('shows the badge on the projects page when the tutorial is active', async function () {
+    // The Library link has no "New" badge or tutorial
+    it('shows no badge on the projects page even when the tutorial is active', async function () {
       window.metaAttributesCache.set('ol-inactiveTutorials', [])
 
       await renderSidebar({ activePage: 'projects' })
 
       const link = screen.getByRole('link', { name: /library/i })
-      expect(within(link).getByText('New')).to.exist
+      expect(within(link).queryByText('New')).to.be.null
     })
 
     it('hides the badge once the tutorial has been dismissed', async function () {

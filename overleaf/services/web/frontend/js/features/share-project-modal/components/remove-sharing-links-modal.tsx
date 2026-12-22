@@ -8,6 +8,7 @@ import {
 } from '@/shared/components/ol/ol-modal'
 import OLButton from '@/shared/components/ol/ol-button'
 import { PendingAccessType } from '@/features/share-project-modal/components/project-access'
+import { useFeatureFlag } from '@/shared/context/split-test-context'
 
 type RemoveSharingLinksModalProps = {
   pendingAccess: PendingAccessType
@@ -21,6 +22,7 @@ function RemoveSharingLinksModal({
   onConfirm,
 }: RemoveSharingLinksModalProps) {
   const { t } = useTranslation()
+  const themed = useFeatureFlag('themed-modals')
 
   let confirmationModalBodyText = null
   if (pendingAccess === 'onlyInvitedPeople') {
@@ -37,7 +39,7 @@ function RemoveSharingLinksModal({
   }
 
   return (
-    <OLModal show onHide={onCancel} size="sm" backdrop={false}>
+    <OLModal themed={themed} show onHide={onCancel} size="sm" backdrop={false}>
       <OLModalHeader>
         <OLModalTitle>{t('remove_original_sharing_links')}</OLModalTitle>
       </OLModalHeader>

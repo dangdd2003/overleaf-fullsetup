@@ -128,6 +128,35 @@ describe('TikzManager', () => {
           ctx.callback.calledWithExactly(null, true).should.equal(true)
         })
       })
+
+      describe('and the main file contains \\usepackage{auto-pst-pdf}', () => {
+        beforeEach(ctx => {
+          ctx.SafeReader.readFile = sinon
+            .stub()
+            .withArgs(`${ctx.compileDir}/${ctx.mainFile}`)
+            .callsArgWith(
+              3,
+              null,
+              'hello \\usepackage[random-options]{auto-pst-pdf}'
+            )
+          ctx.TikzManager.checkMainFile(
+            ctx.compileDir,
+            ctx.mainFile,
+            ctx.resources,
+            ctx.callback
+          )
+        })
+
+        it('should look at the file on disk', ctx => {
+          ctx.SafeReader.readFile
+            .calledWith(`${ctx.compileDir}/${ctx.mainFile}`)
+            .should.equal(true)
+        })
+
+        it('should call the callback with true ', ctx => {
+          ctx.callback.calledWithExactly(null, true).should.equal(true)
+        })
+      })
     })
   })
 

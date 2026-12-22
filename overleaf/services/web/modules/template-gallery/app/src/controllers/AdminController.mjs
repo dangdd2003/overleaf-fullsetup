@@ -76,15 +76,30 @@ const DAY_MS = 24 * 60 * 60 * 1000
 function nextAutoRunAt(settings, lastRun) {
   if (!settings.autoSync) return null
   if (lastRun?.state === 'running') return null
-  if (!lastRun?.startedAt) return new Date().toISOString()
+  const lastSync = lastRun?.finishedAt ?? lastRun?.startedAt
+  if (!lastSync) return new Date().toISOString()
   return iso(
-    new Date(lastRun.startedAt).getTime() + settings.refetchDays * DAY_MS
+    new Date(lastSync).getTime() + settings.refetchDays * DAY_MS
   )
+}
+
+function translateOrFallback(req, key, fallback) {
+  if (typeof req?.i18n?.translate === 'function') {
+    const translated = req.i18n.translate(key)
+    if (translated && translated !== key) {
+      return translated
+    }
+  }
+  return fallback
 }
 
 export function renderAdminPage(req, res) {
   return res.render(Path.join(VIEWS_DIR, 'admin'), {
-    title: 'Template Gallery Admin',
+    title: translateOrFallback(
+      req,
+      'template_gallery_admin_title',
+      'Template Gallery Admin'
+    ),
   })
 }
 
@@ -99,8 +114,12 @@ export async function renderItemPage(req, res, next) {
     if (!item) {
       return res.status(404).render(Path.join(VIEWS_DIR, 'error'), {
         statusCode: 404,
-        title: 'Template not found',
-        message: 'This template does not exist or is no longer available.',
+        title: translateOrFallback(req, 'template_not_found', 'Template not found'),
+        message: translateOrFallback(
+          req,
+          'template_not_found_message',
+          'This template does not exist or is no longer available.'
+        ),
       })
     }
     const canonicalId = String(item._id)
@@ -111,7 +130,11 @@ export async function renderItemPage(req, res, next) {
       )
     }
     return res.render(Path.join(VIEWS_DIR, 'item'), {
-      title: 'Template Gallery Item',
+      title: translateOrFallback(
+        req,
+        'template_gallery_item_title',
+        'Template Gallery Item'
+      ),
       itemId: canonicalId,
     })
   } catch (err) {
@@ -296,6 +319,7 @@ export async function triggerCrawlerSync(req, res) {
   if (!Scheduler.REQUEST_ACTIONS.includes(action)) {
     return sendCode(res, 400, 'invalid_action')
   }
+  if (!Lifecycle.isReady()) return sendCode(res, 503, 'mirror_not_ready')
   try {
     const result = await Scheduler.requestRun(action, adminId(req), {
       rescan: req.body?.rescan === true,

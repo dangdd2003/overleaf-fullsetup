@@ -486,6 +486,21 @@ describe('AgentMessageView Actions & Badges', function () {
       expect(badge.querySelector('.ai-assist-diff-stat-removed')).to.exist
     })
 
+    for (const status of [undefined, 'rejected', 'drifted', 'timeout', 'error']) {
+      it(`does not claim an edit with outcome ${status} was applied`, function () {
+        const entry: TranscriptEntry = {
+          id: 'a', role: 'assistant', text: '', toolCalls: [{
+            id: 'e', name: 'edit_file', args: { path: 'main.tex', oldText: 'x', newText: 'y' },
+            ...(status ? { result: { status } } : {}),
+          }],
+        }
+        const { container } = render(
+          <AgentMessageView entry={entry} pendingApprovalId={null} onDecision={sinon.stub()} isRunning={!status} />
+        )
+        expect(container.querySelector('.ai-assist-edited-code-badge')).not.to.exist
+      })
+    }
+
     it('does not render the Edited code badge when there are no file edit tool calls', function () {
       const assistantNoEdits: TranscriptEntry = {
         id: 'a3',
@@ -720,6 +735,49 @@ describe('AgentMessageView Actions & Badges', function () {
       )
 
       expect(container.querySelector('.ai-assist-user-images-grid')).to.not.exist
+    })
+  })
+
+  describe('Using Fast fallback indicator', function () {
+    it('shows "Using Fast" next to an assistant response that fell back from Advanced', function () {
+      const entry: TranscriptEntry = {
+        id: 'a-fast',
+        role: 'assistant',
+        text: 'Done.',
+        toolCalls: [],
+        modelRole: 'fast',
+        fallbackFrom: 'advanced',
+      }
+      const { container } = render(
+        <AgentMessageView
+          entry={entry}
+          pendingApprovalId={null}
+          onDecision={sinon.stub()}
+          isRunning={false}
+        />
+      )
+      expect(container.querySelector('.ai-assist-using-fast-badge')?.textContent).to.equal(
+        'Using Fast'
+      )
+    })
+
+    it('does not show "Using Fast" on a normal Advanced or user-selected Fast response', function () {
+      const entry: TranscriptEntry = {
+        id: 'a-adv',
+        role: 'assistant',
+        text: 'Done.',
+        toolCalls: [],
+        modelRole: 'advanced',
+      }
+      const { container } = render(
+        <AgentMessageView
+          entry={entry}
+          pendingApprovalId={null}
+          onDecision={sinon.stub()}
+          isRunning={false}
+        />
+      )
+      expect(container.querySelector('.ai-assist-using-fast-badge')).to.be.null
     })
   })
 })

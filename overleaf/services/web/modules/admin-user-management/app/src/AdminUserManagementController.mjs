@@ -4,30 +4,41 @@ import Settings from '@overleaf/settings'
 import logger from '@overleaf/logger'
 import SessionManager from '../../../../app/src/Features/Authentication/SessionManager.mjs'
 import UserSessionsManager from '../../../../app/src/Features/User/UserSessionsManager.mjs'
-import UserDeleter from '../../../../app/src/Features/User/UserDeleter.mjs'
 import UserAuditLogHandler from '../../../../app/src/Features/User/UserAuditLogHandler.mjs'
 import OneTimeTokenHandler from '../../../../app/src/Features/Security/OneTimeTokenHandler.mjs'
 import { db, ObjectId } from '../../../../app/src/infrastructure/mongodb.mjs'
 import {
+  countUsersByStatus,
   getActiveUsers,
   getDeletedUsers,
   getUserById,
+  getUserAuditLogCounts,
   escapeRegExp,
 } from './AdminUserQuery.mjs'
 import { Project } from '../../../../app/src/models/Project.mjs'
 import { User } from '../../../../app/src/models/User.mjs'
 import {
-  ensureCanModifyAdmin,
   ensureCanDeleteUser,
+  loadAccountAuth,
   BadRequestError,
   ForbiddenError,
   NotFoundError,
   ConflictError,
 } from './AdminUserGuards.mjs'
+import {
+  authMethodsOf,
+  hasPassword,
+  externalIdentifiersOf,
+} from './AdminUserSso.mjs'
+import {
+  setAdminStatus,
+  checkTransferTarget,
+  deleteAccount,
+  transferOwnedProjects,
+} from './AdminUserAccountController.mjs'
 import UserGetter from '../../../../app/src/Features/User/UserGetter.mjs'
 import UserUpdater from '../../../../app/src/Features/User/UserUpdater.mjs'
 import EmailHelper from '../../../../app/src/Features/Helpers/EmailHelper.mjs'
-import OwnershipTransferHandler from '../../../../app/src/Features/Collaborators/OwnershipTransferHandler.mjs'
 import { restoreUserAndProjects, purgeDeletedUser } from './AdminUserRestorer.mjs'
 import { UserAuditLogEntry } from '../../../../app/src/models/UserAuditLogEntry.mjs'
 import UserCreator from '../../../../app/src/Features/User/UserCreator.mjs'
@@ -36,6 +47,18 @@ import AuthenticationManager from '../../../../app/src/Features/Authentication/A
 const __dirname = Path.dirname(fileURLToPath(import.meta.url))
 
 const PASSWORD_LINK_TTL_SECONDS = 7 * 24 * 60 * 60
+
+const PROJECT_STATUSES = ['all', 'active', 'archived', 'trashed', 'deleted']
+const PROJECT_SORTS = ['name', 'lastUpdated', 'deletedAt']
+
+// trashed wins over archived, as in the user's own project list
+function projectStatusFor(project, ownerId) {
+  const has = list =>
+    Array.isArray(list) && list.some(id => String(id) === String(ownerId))
+  if (has(project.trashed)) return 'trashed'
+  if (has(project.archived)) return 'archived'
+  return 'active'
+}
 
 /**
  * A one-week password link for a user, in the token shape
@@ -53,6 +76,75 @@ async function createPasswordSetupLink(userId, email) {
   }
 }
 
+// The archived account fields the account page shows, as getUserById shows them
+const ADMIN_DELETED_USER_FIELDS = [
+  '_id',
+  'email',
+  'emails',
+  'first_name',
+  'last_name',
+  'isAdmin',
+  'signUpDate',
+  'lastActive',
+  'lastLoggedIn',
+  'loginCount',
+  'lastLoginIp',
+  'role',
+  'institution',
+]
+
+// A deleted user keeps its document in deletedUsers until it expires
+async function findDeletedUserRecord(userId) {
+  return await db.deletedUsers.findOne({
+    'deleterData.deletedUserId': new ObjectId(String(userId)),
+    user: { $type: 'object' },
+  })
+}
+
+// The page's view of a deleted user: the archived fields, with the deleter
+// resolved from users, then from deletedUsers. Never the password hash.
+async function getDeletedUserDetail(userId) {
+  const record = await findDeletedUserRecord(userId)
+  if (!record) return null
+  const { deleterData, user: archived } = record
+  const deleterId = deleterData?.deleterId
+  let deleterEmail
+  let deleterResolved = false
+  if (deleterId) {
+    const active = await db.users.findOne(
+      { _id: deleterId },
+      { projection: { email: 1 } }
+    )
+    const archivedDeleter = active
+      ? null
+      : await db.deletedUsers.findOne(
+          { 'deleterData.deletedUserId': deleterId },
+          { projection: { 'user.email': 1 } }
+        )
+    deleterResolved = Boolean(active || archivedDeleter?.user)
+    deleterEmail = active?.email ?? archivedDeleter?.user?.email
+  }
+  const fields = {}
+  for (const key of ADMIN_DELETED_USER_FIELDS) {
+    if (archived[key] !== undefined) fields[key] = archived[key]
+  }
+  return {
+    ...fields,
+    lastActive: archived.lastActive || archived.lastLoggedIn || null,
+    authMethods: authMethodsOf(archived),
+    hasPassword: hasPassword(archived),
+    identifiers: externalIdentifiersOf(archived),
+    deleted: true,
+    deletedAt: deleterData?.deletedAt,
+    deleter: {
+      id: deleterId?.toString(),
+      email: deleterEmail,
+      resolved: deleterResolved,
+      ipAddress: deleterData?.deleterIpAddress,
+    },
+  }
+}
+
 // Batch endpoints do work per item (deletes, bcrypt hashes, session sweeps),
 // so one request is bounded.
 const MAX_BATCH_SIZE = 500
@@ -61,9 +153,40 @@ function batchTooLarge(items) {
   return Array.isArray(items) && items.length > MAX_BATCH_SIZE
 }
 
+// A comma-separated list of action codes from the page, kept to code shapes
+function parseOperationList(value) {
+  if (typeof value !== 'string') return []
+  return value
+    .split(',')
+    .filter(code => /^[a-z0-9][a-z0-9-]{0,99}$/.test(code))
+    .slice(0, 200)
+}
+
 export const AdminUserManagementController = {
-  renderUserListPage(req, res) {
-    res.render(Path.resolve(__dirname, '../views/user_list'))
+  async renderUserListPage(req, res, next) {
+    try {
+      // The first page is rendered with the same query the list page asks for
+      const initialUsers = req.query.status === 'deleted'
+        ? undefined
+        : await getActiveUsers({ ...req.query, limit: req.query.pageSize ?? req.query.limit })
+      res.render(Path.resolve(__dirname, '../views/user_list'), {
+        initialUsers,
+      })
+    } catch (err) {
+      next(err)
+    }
+  },
+
+  renderOverviewPage(req, res) {
+    res.render(Path.resolve(__dirname, '../views/users_overview'))
+  },
+
+  async getOverview(req, res, next) {
+    try {
+      res.json({ users: await countUsersByStatus() })
+    } catch (err) {
+      next(err)
+    }
   },
 
   async renderUserDetailPage(req, res, next) {
@@ -74,12 +197,18 @@ export const AdminUserManagementController = {
       }
 
       const targetUser = await getUserById(userId)
-      if (!targetUser) {
+      if (!targetUser && !(await findDeletedUserRecord(userId))) {
         return res.status(404).render('general/404')
       }
 
       res.render(Path.resolve(__dirname, '../views/user_detail'), {
         targetUserId: userId,
+        aiEnabled: Boolean(Settings.aiAssist?.enabled),
+        driveEnabled: Boolean(Settings.enableGoogleDriveSync),
+        // the editor's TeX Live menu, for changing a project's version
+        imageNames: (Settings.allowedImageNames || []).map(
+          ({ imageName, imageDesc }) => ({ imageName, imageDesc, allowed: true })
+        ),
       })
     } catch (err) {
       return next(err)
@@ -88,13 +217,17 @@ export const AdminUserManagementController = {
 
   async getActiveUsers(req, res) {
     try {
-      const { search, page, limit, sortBy, sortOrder } = req.query
+      const { search, page, limit, sortBy, sortOrder, status, role, auth } =
+        req.query
       const result = await getActiveUsers({
         search,
         page,
         limit,
         sortBy,
         sortOrder,
+        status,
+        role,
+        auth,
       })
       res.json(result)
     } catch (err) {
@@ -105,11 +238,15 @@ export const AdminUserManagementController = {
 
   async getDeletedUsers(req, res) {
     try {
-      const { search, page, limit } = req.query
+      const { search, page, limit, role, auth, sortBy, sortOrder } = req.query
       const result = await getDeletedUsers({
         search,
         page,
         limit,
+        role,
+        auth,
+        sortBy,
+        sortOrder,
       })
       res.json(result)
     } catch (err) {
@@ -121,8 +258,7 @@ export const AdminUserManagementController = {
   async getUser(req, res) {
     try {
       const { userId } = req.params
-      const user = await getUserById(userId)
-      if (!user) {
+      if (!ObjectId.isValid(userId)) {
         return res.status(404).json({ error: 'user_not_found' })
       }
       const hardDeletionDelayMs =
@@ -130,7 +266,68 @@ export const AdminUserManagementController = {
       const retentionDays = Math.round(
         hardDeletionDelayMs / (1000 * 60 * 60 * 24)
       )
-      res.json({ user, config: { retentionDays } })
+      const user = await getUserById(userId)
+      if (!user) {
+        // a deleted user is read-only here, and can be restored or purged
+        const deletedUser = await getDeletedUserDetail(userId)
+        if (!deletedUser) {
+          return res.status(404).json({ error: 'user_not_found' })
+        }
+        return res.json({
+          user: deletedUser,
+          config: { retentionDays },
+          isSelf: false,
+        })
+      }
+      const callerUserId = SessionManager.getLoggedInUserId(req.session)
+      const isSelf = String(callerUserId) === String(userId)
+      const { user: login, locked } = await loadAccountAuth(userId)
+      const githubSync = Settings.enableGithubSync
+        ? await (await import('./AdminUserFeatures.mjs')).effectiveGithubSync(userId)
+        : undefined
+      const syncFeatures = Settings.enableGoogleDriveSync || Settings.enableGitlabSync || Settings.enableGiteaSync || Settings.enableDropboxSync || Settings.enableNextcloudSync
+        ? await (await import('./AdminUserFeatures.mjs')).effectiveSyncFeatures(userId)
+        : {}
+      const importExport =
+        Settings.enablePandocConversions ||
+        Settings.enableBulkImport ||
+        Settings.enablePythonRunner
+          ? await (
+              await import('./AdminUserFeatures.mjs')
+            ).effectiveImportExport(userId)
+          : {}
+      const references = Settings.enableReferences
+        ? await (
+            await import('./AdminUserFeatures.mjs')
+          ).effectiveReferences(userId)
+        : {}
+      const access = await (
+        await import('./AdminUserFeatures.mjs')
+      ).effectiveAccessFeatures(userId)
+      const adminPanel = (login?.featuresOverrides ?? []).find(
+        override => override.note === 'admin-panel'
+      )
+      res.json({
+        user: {
+          ...user,
+          authMethods: authMethodsOf(login ?? {}),
+          hasPassword: hasPassword(login),
+          identifiers: externalIdentifiersOf(login ?? {}),
+          ...(login?.lastLoginIp && { lastLoginIp: login.lastLoginIp }),
+          locked,
+          features: {
+            ...user.features,
+            ...(githubSync !== undefined && { githubSync }),
+            ...syncFeatures,
+            ...importExport,
+            ...references,
+            ...access,
+          },
+          adminFeatures: adminPanel?.features ?? {},
+        },
+        config: { retentionDays },
+        isSelf,
+      })
     } catch (err) {
       logger.error({ err, userId: req.params.userId }, 'Failed to fetch user')
       res.status(500).json({ error: 'failed_to_fetch_user' })
@@ -149,6 +346,16 @@ export const AdminUserManagementController = {
       const firstNameSafe = typeof first_name === 'string' ? first_name.trim().slice(0, 100) : ''
       const lastNameSafe = typeof last_name === 'string' ? last_name.trim().slice(0, 100) : ''
 
+      // The external login provider owns the name when it updates details on login
+      const { user: current, locked } = await loadAccountAuth(userId)
+      if (
+        locked.details &&
+        ((current?.first_name ?? '') !== firstNameSafe ||
+          (current?.last_name ?? '') !== lastNameSafe)
+      ) {
+        throw new BadRequestError('sso_locked')
+      }
+
       const result = await db.users.updateOne(
         { _id: new ObjectId(userId) },
         { $set: { first_name: firstNameSafe, last_name: lastNameSafe } }
@@ -165,9 +372,20 @@ export const AdminUserManagementController = {
         { first_name: firstNameSafe, last_name: lastNameSafe }
       )
 
+      // the session keeps a copy of the own name, as on the settings page
+      if (String(userId) === String(callerUserId)) {
+        SessionManager.setInSessionUser(req.session, {
+          first_name: firstNameSafe,
+          last_name: lastNameSafe,
+        })
+      }
+
       const updatedUser = await getUserById(userId)
       res.json({ success: true, user: updatedUser })
     } catch (err) {
+      if (err instanceof BadRequestError) {
+        return res.status(400).json({ error: err.message })
+      }
       if (err instanceof NotFoundError) {
         return res.status(404).json({ error: err.message })
       }
@@ -191,29 +409,7 @@ export const AdminUserManagementController = {
 
       const newIsAdmin = req.body.isAdmin
 
-      await ensureCanModifyAdmin(callerUserId, userId, newIsAdmin)
-
-      const result = await db.users.updateOne(
-        { _id: new ObjectId(userId) },
-        { $set: { isAdmin: newIsAdmin } }
-      )
-      if (result?.matchedCount === 0) {
-        throw new NotFoundError('user_not_found')
-      }
-
-      if (!newIsAdmin) {
-        await UserSessionsManager.promises.removeSessionsFromRedis({
-          _id: new ObjectId(userId),
-        })
-      }
-
-      await UserAuditLogHandler.promises.addEntry(
-        new ObjectId(userId),
-        'admin-set-admin-status',
-        callerUserId,
-        req.ip || '0.0.0.0',
-        { isAdmin: newIsAdmin }
-      )
+      await setAdminStatus(callerUserId, userId, newIsAdmin, req.ip || '0.0.0.0')
 
       res.json({ success: true, isAdmin: newIsAdmin })
     } catch (err) {
@@ -222,6 +418,9 @@ export const AdminUserManagementController = {
       }
       if (err instanceof ForbiddenError) {
         return res.status(403).json({ error: err.message })
+      }
+      if (err instanceof ConflictError) {
+        return res.status(409).json({ error: err.message })
       }
       if (err instanceof NotFoundError) {
         return res.status(404).json({ error: err.message })
@@ -235,9 +434,21 @@ export const AdminUserManagementController = {
     try {
       const { userId } = req.params
       const callerUserId = SessionManager.getLoggedInUserId(req.session)
-      const user = await getUserById(userId)
+      if (String(userId) === String(callerUserId)) {
+        return res.status(400).json({ error: 'cannot_reset_own_password' })
+      }
+      if (!ObjectId.isValid(userId)) {
+        return res.status(400).json({ error: 'invalid_user_id' })
+      }
+      const user = await db.users.findOne(
+        { _id: new ObjectId(userId) },
+        { projection: { email: 1, hashedPassword: 1, loginCount: 1, suspended: 1 } }
+      )
       if (!user) {
         return res.status(404).json({ error: 'user_not_found' })
+      }
+      if (!hasPassword(user) || user.suspended || !(user.loginCount > 0)) {
+        return res.status(400).json({ error: 'not_eligible_for_reset' })
       }
 
       const link = await createPasswordSetupLink(user._id, user.email)
@@ -269,20 +480,29 @@ export const AdminUserManagementController = {
       }
 
       await ensureCanDeleteUser(callerUserId, targetUser)
+      const { sendEmail, toUserId } = req.body || {}
+      const transferTo = await checkTransferTarget(toUserId, [userId])
 
-      await UserDeleter.promises.deleteUser(new ObjectId(userId), {
-        ipAddress: req.ip || '0.0.0.0',
-        deleterUser: { _id: callerUserId },
-        skipEmail: true,
-      })
+      const transferredCount = await deleteAccount(
+        callerUserId,
+        targetUser,
+        { sendEmail, toUserId: transferTo },
+        req.ip || '0.0.0.0'
+      )
 
-      res.json({ success: true })
+      res.json({ success: true, transferredCount })
     } catch (err) {
       if (err instanceof BadRequestError) {
         return res.status(400).json({ error: err.message })
       }
       if (err instanceof ForbiddenError) {
         return res.status(403).json({ error: err.message })
+      }
+      if (err instanceof ConflictError) {
+        return res.status(409).json({ error: err.message })
+      }
+      if (err instanceof NotFoundError) {
+        return res.status(404).json({ error: err.message })
       }
       logger.error({ err, userId: req.params.userId }, 'Failed to delete user')
       res.status(500).json({ error: 'failed_to_delete_user' })
@@ -494,7 +714,33 @@ export const AdminUserManagementController = {
 
       const targetUser = await getUserById(userId)
       if (!targetUser) {
-        return res.status(404).json({ error: 'user_not_found' })
+        // a deleted user: the archived copy loses the address, so that a
+        // restore does not fail on an address another account uses now
+        const archived = await findDeletedUserRecord(userId)
+        if (!archived) {
+          return res.status(404).json({ error: 'user_not_found' })
+        }
+        if (archived.user.email === parsedEmail) {
+          return res.status(400).json({ error: 'cannot_remove_primary_email' })
+        }
+        const { modifiedCount } = await db.deletedUsers.updateOne(
+          { _id: archived._id, 'user.emails.email': parsedEmail },
+          { $pull: { 'user.emails': { email: parsedEmail } } }
+        )
+        if (modifiedCount === 0) {
+          return res.status(404).json({ error: 'email_not_found' })
+        }
+        await UserAuditLogHandler.promises.addEntry(
+          new ObjectId(userId),
+          'admin-removed-email',
+          callerUserId,
+          req.ip || '0.0.0.0',
+          { email: parsedEmail }
+        )
+        return res.json({
+          success: true,
+          user: await getDeletedUserDetail(userId),
+        })
       }
 
       if (targetUser.email === parsedEmail) {
@@ -565,6 +811,11 @@ export const AdminUserManagementController = {
         { email: parsedEmail }
       )
 
+      // the session keeps a copy of the own email, as on the settings page
+      if (String(userId) === String(callerUserId)) {
+        SessionManager.setInSessionUser(req.session, { email: parsedEmail })
+      }
+
       const updatedUser = await getUserById(userId)
       res.json({ success: true, user: updatedUser })
     } catch (err) {
@@ -589,43 +840,122 @@ export const AdminUserManagementController = {
         Math.max(1, parseInt(req.query.limit, 10) || 10)
       )
       const search = (req.query.search || '').trim()
-      const sort = req.query.sort === 'name' ? 'name' : 'lastUpdated'
-      const order = req.query.order === 'asc' ? 1 : -1
-
-      const matchQuery = {
-        owner_ref: new ObjectId(userId),
-        archived: { $ne: true },
+      const status = PROJECT_STATUSES.includes(req.query.status)
+        ? req.query.status
+        : 'all'
+      let sort = PROJECT_SORTS.includes(req.query.sort)
+        ? req.query.sort
+        : 'lastUpdated'
+      if (sort === 'deletedAt' && status !== 'deleted') sort = 'lastUpdated'
+      const order =
+        req.query.order === 'asc' || req.query.order === 'desc'
+          ? req.query.order === 'asc'
+            ? 1
+            : -1
+          : sort === 'name'
+            ? 1
+            : -1
+      const nameRegex = search
+        ? new RegExp(escapeRegExp(search), 'i')
+        : null
+      const ownerId = new ObjectId(userId)
+      const searchId = ObjectId.isValid(search) ? new ObjectId(search) : null
+      const liveMatch = { owner_ref: ownerId }
+      const deletedMatch = {
+        project: { $type: 'object' },
+        'deleterData.deletedProjectOwnerId': ownerId,
       }
-      if (search) {
-        matchQuery.name = new RegExp(escapeRegExp(search), 'i')
+      if (nameRegex) {
+        liveMatch.$or = [{ name: nameRegex }, ...(searchId ? [{ _id: searchId }] : [])]
+        deletedMatch.$or = [
+          { 'project.name': nameRegex },
+          ...(searchId ? [{ 'deleterData.deletedProjectId': searchId }] : []),
+        ]
       }
-
-      const [projects, total] = await Promise.all([
-        Project.find(matchQuery, {
-          name: 1,
-          lastUpdated: 1,
-          collaberator_refs: 1,
-          readOnly_refs: 1,
-          publicAccesLevel: 1,
-        })
-          .sort({ [sort]: order })
-          .skip((page - 1) * limit)
-          .limit(limit),
-        Project.countDocuments(matchQuery),
+      const statusMatches = {
+        all: liveMatch,
+        active: { ...liveMatch, archived: { $ne: ownerId }, trashed: { $ne: ownerId } },
+        archived: { ...liveMatch, archived: ownerId, trashed: { $ne: ownerId } },
+        trashed: { ...liveMatch, trashed: ownerId },
+      }
+      const [all, active, archived, trashed, deleted] = await Promise.all([
+        ...Object.values(statusMatches).map(match => Project.countDocuments(match)),
+        db.deletedProjects.countDocuments(deletedMatch),
       ])
+      const counts = { all, active, archived, trashed, deleted }
 
-      const formattedProjects = (projects || []).map(p => ({
-        _id: p._id.toString(),
-        name: p.name || 'Untitled Project',
-        lastUpdated: p.lastUpdated || null,
-        collaboratorCount:
-          (p.collaberator_refs?.length || 0) + (p.readOnly_refs?.length || 0),
-        accessLevel: p.publicAccesLevel || 'private',
-      }))
+      let rows
+      let total
+      if (status === 'deleted') {
+        // Projects the owner had, deleted and not yet purged
+        const sortKey = {
+          name: 'project.name',
+          lastUpdated: 'project.lastUpdated',
+          deletedAt: 'deleterData.deletedAt',
+        }[sort]
+        const entries = await db.deletedProjects
+            .find(deletedMatch, {
+              projection: {
+                'deleterData.deletedProjectId': 1,
+                'deleterData.deletedAt': 1,
+                'project.name': 1,
+                'project.lastUpdated': 1,
+                'project.collaberator_refs': 1,
+                'project.readOnly_refs': 1,
+                'project.publicAccesLevel': 1,
+              },
+            })
+            .sort({ [sortKey]: order, _id: order })
+            .skip((page - 1) * limit)
+            .limit(limit)
+            .toArray()
+        total = counts.deleted
+        rows = (entries || []).map(entry => ({
+          _id: entry.deleterData.deletedProjectId.toString(),
+          name: entry.project.name || 'Untitled Project',
+          lastUpdated: entry.project.lastUpdated || null,
+          collaboratorCount:
+            (entry.project.collaberator_refs?.length || 0) +
+            (entry.project.readOnly_refs?.length || 0),
+          accessLevel: entry.project.publicAccesLevel || 'private',
+          status: 'deleted',
+          deletedAt: entry.deleterData.deletedAt || null,
+        }))
+      } else {
+        const projects = await Project.find(statusMatches[status], {
+            name: 1,
+            lastUpdated: 1,
+            collaberator_refs: 1,
+            readOnly_refs: 1,
+            publicAccesLevel: 1,
+            archived: 1,
+            trashed: 1,
+            imageName: 1,
+          })
+            .sort({ [sort]: order, _id: order })
+            .skip((page - 1) * limit)
+            .limit(limit)
+        total = counts[status]
+        rows = (projects || []).map(p => ({
+          _id: p._id.toString(),
+          name: p.name || 'Untitled Project',
+          lastUpdated: p.lastUpdated || null,
+          collaboratorCount:
+            (p.collaberator_refs?.length || 0) + (p.readOnly_refs?.length || 0),
+          accessLevel: p.publicAccesLevel || 'private',
+          status: projectStatusFor(p, ownerId),
+          deletedAt: null,
+          // the bare name the editor's TeX Live menu uses
+          imageName: p.imageName ? Path.basename(p.imageName) : null,
+        }))
+      }
+
+      const formattedProjects = rows
 
       return res.json({
         projects: formattedProjects,
         total,
+        counts,
         page,
         totalPages: Math.ceil(total / limit) || 1,
       })
@@ -667,90 +997,6 @@ export const AdminUserManagementController = {
     }
   },
 
-  async transferProject(req, res) {
-    try {
-      const { userId, projectId } = req.params
-      const { newOwnerId, toUserId } = req.body || {}
-      const destinationUserId = newOwnerId || toUserId
-
-      if (
-        !ObjectId.isValid(userId) ||
-        !ObjectId.isValid(projectId) ||
-        !destinationUserId ||
-        !ObjectId.isValid(destinationUserId)
-      ) {
-        return res.status(400).json({ error: 'invalid_id' })
-      }
-
-      if (String(userId) === String(destinationUserId)) {
-        return res.status(400).json({ error: 'cannot_transfer_to_self' })
-      }
-
-      const destinationUser = await getUserById(destinationUserId)
-      if (!destinationUser) {
-        return res.status(404).json({ error: 'user_not_found' })
-      }
-      if (destinationUser.holdingAccount || destinationUser.suspended) {
-        return res.status(400).json({ error: 'invalid_target_user' })
-      }
-
-      // transferOwnership does not check its fromUserId, so check it here
-      const owned = await Project.exists({
-        _id: new ObjectId(projectId),
-        owner_ref: new ObjectId(userId),
-      })
-      if (!owned) {
-        return res.status(404).json({ error: 'project_not_found' })
-      }
-
-      const handler =
-        OwnershipTransferHandler.promises || OwnershipTransferHandler
-      await handler.transferOwnership(projectId, destinationUserId, {
-        fromUserId: userId,
-        sessionUserId: SessionManager.getLoggedInUserId(req.session),
-        allowTransferToNonCollaborators: true,
-        ipAddress: req.ip,
-      })
-
-      return res.json({
-        success: true,
-        projectId,
-        newOwnerId: destinationUserId,
-      })
-    } catch (err) {
-      if (
-        err.message === 'cannot_transfer_to_self' ||
-        err.message?.includes('identical users')
-      ) {
-        return res.status(400).json({ error: 'cannot_transfer_to_self' })
-      }
-      if (
-        err.name === 'UserNotFoundError' ||
-        err.message?.includes('user not found') ||
-        err.message?.includes('missing destination user') ||
-        err.message?.includes('missing source user')
-      ) {
-        return res.status(404).json({ error: 'user_not_found' })
-      }
-      if (
-        err.name === 'ProjectNotFoundError' ||
-        err.message?.includes('project not found')
-      ) {
-        return res.status(404).json({ error: 'project_not_found' })
-      }
-      logger.error(
-        {
-          err,
-          userId: req.params.userId,
-          projectId: req.params.projectId,
-          body: req.body,
-        },
-        'Failed to transfer project'
-      )
-      return res.status(500).json({ error: 'failed_to_transfer_project' })
-    }
-  },
-
   async transferAllProjects(req, res) {
     try {
       const { userId } = req.params
@@ -765,6 +1011,11 @@ export const AdminUserManagementController = {
         return res.status(400).json({ error: 'invalid_id' })
       }
 
+      const callerUserId = SessionManager.getLoggedInUserId(req.session)
+      if (String(userId) === String(callerUserId)) {
+        return res.status(400).json({ error: 'cannot_change_own_account' })
+      }
+
       if (String(userId) === String(destinationUserId)) {
         return res.status(400).json({ error: 'cannot_transfer_to_self' })
       }
@@ -777,13 +1028,21 @@ export const AdminUserManagementController = {
         return res.status(400).json({ error: 'invalid_target_user' })
       }
 
-      const handler =
-        OwnershipTransferHandler.promises || OwnershipTransferHandler
-      const result = await handler.transferAllProjectsToUser({
-        fromUserId: userId,
-        toUserId: destinationUserId,
+      const result = await transferOwnedProjects(userId, destinationUserId, {
+        sessionUserId: callerUserId,
         ipAddress: req.ip,
       })
+
+      await UserAuditLogHandler.promises.addEntry(
+        new ObjectId(userId),
+        'admin-transfer-projects',
+        SessionManager.getLoggedInUserId(req.session),
+        req.ip || '0.0.0.0',
+        {
+          toUserId: destinationUserId,
+          projectCount: result?.projectCount ?? 0,
+        }
+      )
 
       return res.json({
         success: true,
@@ -827,14 +1086,42 @@ export const AdminUserManagementController = {
         Math.max(1, parseInt(req.query.limit, 10) || 10)
       )
 
+      const operation =
+        typeof req.query.operation === 'string'
+          ? req.query.operation.trim().slice(0, 100)
+          : ''
+      const search =
+        typeof req.query.search === 'string'
+          ? req.query.search.trim().slice(0, 100)
+          : ''
       const matchQuery = { userId: new ObjectId(userId) }
-      const [entries, total] = await Promise.all([
+      if (search) {
+        // the table shows change-features as "Change features"
+        matchQuery.$or = [
+          {
+            operation: new RegExp(
+              escapeRegExp(search.replace(/\s+/g, '-')),
+              'i'
+            ),
+          },
+          { ipAddress: new RegExp(escapeRegExp(search), 'i') },
+        ]
+        // actions whose translated label matched, sent by the page
+        const labelMatches = parseOperationList(req.query.searchOperations)
+        if (labelMatches.length) {
+          matchQuery.$or.push({ operation: { $in: labelMatches } })
+        }
+      }
+      const searchMatch = matchQuery.$or ? { $or: matchQuery.$or } : {}
+      if (operation) matchQuery.operation = operation
+      const [entries, total, counts] = await Promise.all([
         UserAuditLogEntry.find(matchQuery)
           .sort({ timestamp: -1, _id: -1 })
           .skip((page - 1) * limit)
           .limit(limit)
           .lean(),
         UserAuditLogEntry.countDocuments(matchQuery),
+        getUserAuditLogCounts(userId, searchMatch),
       ])
 
       const initiatorIds = [
@@ -861,6 +1148,38 @@ export const AdminUserManagementController = {
           },
         ])
       )
+      // an initiator who was deleted is found in deletedUsers until it expires
+      const deletedInitiatorIds = initiatorIds.filter(
+        id => !initiatorsById.has(id)
+      )
+      if (deletedInitiatorIds.length) {
+        const deletedInitiators = await db.deletedUsers
+          .find(
+            {
+              'deleterData.deletedUserId': {
+                $in: deletedInitiatorIds.map(id => new ObjectId(id)),
+              },
+            },
+            {
+              projection: {
+                'deleterData.deletedUserId': 1,
+                'user.email': 1,
+                'user.first_name': 1,
+                'user.last_name': 1,
+              },
+            }
+          )
+          .toArray()
+        for (const doc of deletedInitiators) {
+          initiatorsById.set(doc.deleterData.deletedUserId.toString(), {
+            name: [doc.user?.first_name, doc.user?.last_name]
+              .filter(Boolean)
+              .join(' '),
+            email: doc.user?.email,
+            deleted: true,
+          })
+        }
+      }
 
       return res.json({
         auditLogs: (entries || []).map(entry => ({
@@ -872,6 +1191,7 @@ export const AdminUserManagementController = {
         total,
         page,
         totalPages: Math.ceil(total / limit) || 1,
+        counts,
       })
     } catch (err) {
       logger.error(
@@ -908,101 +1228,132 @@ export const AdminUserManagementController = {
           continue
         }
 
-        const userGetter = UserGetter.promises || UserGetter
-        const existing = await (
-          userGetter.getUserByAnyEmail || UserGetter.getUserByAnyEmail
-        )(parsedEmail)
-        if (existing) {
-          skipped.push({ email: parsedEmail, reason: 'email_already_exists' })
-          continue
-        }
-
-        const firstName =
-          typeof row.first_name === 'string'
-            ? row.first_name.trim().slice(0, 100)
-            : ''
-        const lastName =
-          typeof row.last_name === 'string'
-            ? row.last_name.trim().slice(0, 100)
-            : ''
-        // Strict: Boolean("false") is true, so only a real true grants admin
-        const isAdmin = row.isAdmin === true
-        const rawPassword =
-          typeof row.password === 'string' ? row.password.trim() : ''
-
-        if (rawPassword.length > 0) {
-          // Same policy as a password the user sets (length, characters, not
-          // similar to the email); hashing alone would skip it
-          const validationError = AuthenticationManager.validatePassword(
-            rawPassword,
-            parsedEmail
-          )
-          if (validationError) {
-            failed.push({
-              email: parsedEmail,
-              reason: validationError.info?.code || 'invalid_password',
-            })
+        // One failing row must not abort the batch: the rows before it already exist
+        try {
+          const userGetter = UserGetter.promises || UserGetter
+          const existing = await (
+            userGetter.getUserByAnyEmail || UserGetter.getUserByAnyEmail
+          )(parsedEmail)
+          if (existing) {
+            skipped.push({ email: parsedEmail, reason: 'email_already_exists' })
             continue
           }
-        }
 
-        const userCreator = UserCreator.promises || UserCreator
-        const newUser = await userCreator.createNewUser(
-          {
+          const firstName =
+            typeof row.first_name === 'string'
+              ? row.first_name.trim().slice(0, 100)
+              : ''
+          const lastName =
+            typeof row.last_name === 'string'
+              ? row.last_name.trim().slice(0, 100)
+              : ''
+          // Strict: Boolean("false") is true, so only a real true grants admin
+          const isAdmin = row.isAdmin === true
+          // Strict: only a real true turns these on
+          const ssoOnly = row.ssoOnly === true
+          const sendActivation = row.sendActivation === true
+          const rawPassword =
+            !ssoOnly && typeof row.password === 'string'
+              ? row.password.trim()
+              : ''
+
+          if (rawPassword.length > 0) {
+            // Same policy as a password the user sets (length, characters, not
+            // similar to the email); hashing alone would skip it
+            const validationError = AuthenticationManager.validatePassword(
+              rawPassword,
+              parsedEmail
+            )
+            if (validationError) {
+              failed.push({
+                email: parsedEmail,
+                reason: validationError.info?.code || 'invalid_password',
+              })
+              continue
+            }
+          }
+
+          const userCreator = UserCreator.promises || UserCreator
+          const newUser = await userCreator.createNewUser(
+            {
+              email: parsedEmail,
+              first_name: firstName,
+              last_name: lastName,
+              isAdmin,
+              analyticsId: crypto.randomUUID(),
+              holdingAccount: false,
+            },
+            {}
+          )
+
+          let passwordSet = false
+          let emailSent = false
+          let setupUrl = null
+
+          if (ssoOnly) {
+            await User.updateOne(
+              { _id: newUser._id },
+              { $unset: { hashedPassword: '' } }
+            )
+          } else if (rawPassword.length > 0) {
+            const hashFn =
+              AuthenticationManager.promises?.hashPassword ||
+              AuthenticationManager.hashPassword
+            const hashedPassword = await hashFn(rawPassword)
+
+            await User.updateOne(
+              { _id: newUser._id },
+              {
+                $set: {
+                  hashedPassword,
+                  holdingAccount: false,
+                  loginCount: 0,
+                },
+              }
+            )
+            passwordSet = true
+          }
+
+          if (!ssoOnly && sendActivation) {
+            // The link is also shown, as the admin can pass it on if mail fails
+            const { sendActivationLink } = await import(
+              './AdminUserCredentialsController.mjs'
+            )
+            const sent = await sendActivationLink({
+              _id: newUser._id,
+              email: parsedEmail,
+            })
+            setupUrl = sent.link
+            emailSent = sent.emailSent
+          } else if (!ssoOnly && !passwordSet) {
+            setupUrl = (await createPasswordSetupLink(newUser._id, parsedEmail))
+              .url
+          }
+
+          const auditLogHandler =
+            UserAuditLogHandler.promises || UserAuditLogHandler
+          await auditLogHandler.addEntry(
+            newUser._id,
+            'admin-register',
+            callerUserId,
+            req.ip || '0.0.0.0',
+            { isAdmin, passwordSet, ssoOnly }
+          )
+
+          created.push({
+            _id: newUser._id ? newUser._id.toString() : '',
             email: parsedEmail,
             first_name: firstName,
             last_name: lastName,
             isAdmin,
-            analyticsId: crypto.randomUUID(),
-            holdingAccount: false,
-          },
-          {}
-        )
-
-        let passwordSet = false
-        let setupUrl = null
-
-        if (rawPassword.length > 0) {
-          const hashFn =
-            AuthenticationManager.promises?.hashPassword ||
-            AuthenticationManager.hashPassword
-          const hashedPassword = await hashFn(rawPassword)
-
-          await User.updateOne(
-            { _id: newUser._id },
-            {
-              $set: {
-                hashedPassword,
-                holdingAccount: false,
-                loginCount: 0,
-              },
-            }
-          )
-          passwordSet = true
-        } else {
-          setupUrl = (await createPasswordSetupLink(newUser._id, parsedEmail))
-            .url
+            passwordSet,
+            setupUrl,
+            emailSent,
+          })
+        } catch (err) {
+          logger.error({ err, email: parsedEmail }, 'Failed to create user in bulk')
+          failed.push({ email: parsedEmail, reason: 'create_failed' })
         }
-
-        const auditLogHandler =
-          UserAuditLogHandler.promises || UserAuditLogHandler
-        await auditLogHandler.addEntry(
-          newUser._id,
-          'admin-register',
-          callerUserId,
-          req.ip || '0.0.0.0',
-          { isAdmin, passwordSet }
-        )
-
-        created.push({
-          _id: newUser._id ? newUser._id.toString() : '',
-          email: parsedEmail,
-          first_name: firstName,
-          last_name: lastName,
-          isAdmin,
-          passwordSet,
-          setupUrl,
-        })
       }
 
       return res.json({
@@ -1025,13 +1376,14 @@ export const AdminUserManagementController = {
 
   async batchDeleteUsers(req, res) {
     try {
-      const { userIds } = req.body || {}
+      const { userIds, sendEmail, toUserId } = req.body || {}
       if (!Array.isArray(userIds) || userIds.length === 0) {
         return res.status(400).json({ error: 'invalid_user_ids' })
       }
       if (batchTooLarge(userIds)) {
         return res.status(400).json({ error: 'too_many_users' })
       }
+      const transferTo = await checkTransferTarget(toUserId, userIds)
 
       const callerUserId = SessionManager.getLoggedInUserId(req.session)
       let skippedSelf = false
@@ -1059,11 +1411,12 @@ export const AdminUserManagementController = {
 
           await ensureCanDeleteUser(callerUserId, targetUser)
 
-          await UserDeleter.promises.deleteUser(new ObjectId(userId), {
-            ipAddress: req.ip || '0.0.0.0',
-            deleterUser: { _id: callerUserId },
-            skipEmail: true,
-          })
+          await deleteAccount(
+            callerUserId,
+            targetUser,
+            { sendEmail, toUserId: transferTo },
+            req.ip || '0.0.0.0'
+          )
 
           deletedCount++
         } catch (err) {
@@ -1079,6 +1432,9 @@ export const AdminUserManagementController = {
         failed,
       })
     } catch (err) {
+      if (err instanceof BadRequestError) {
+        return res.status(400).json({ error: err.message })
+      }
       logger.error({ err, body: req.body }, 'Failed to process batch delete')
       return res.status(500).json({ error: 'failed_to_batch_delete' })
     }

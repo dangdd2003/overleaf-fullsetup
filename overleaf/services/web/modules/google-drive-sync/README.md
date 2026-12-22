@@ -33,7 +33,9 @@ The OAuth callback is derived from `OVERLEAF_SITE_URL`. The webhook URL is also 
 
 ## Data and recovery
 
-MongoDB stores account credentials, project-to-folder links, sync state, and import/bulk-sync jobs. OAuth tokens are encrypted. The encryption secret is persisted in `/var/lib/overleaf/secret/GOOGLE_DRIVE_TOKEN_ENCRYPTION_SECRET`, within the Overleaf data volume. Back up MongoDB and the Overleaf data volume together to preserve links and decrypt saved tokens.
+MongoDB stores account credentials, project-to-folder links, sync state, and import/bulk-sync jobs. OAuth tokens are encrypted with `@overleaf/access-token-encryptor`; tokens saved in the earlier format are still read and rewritten in this format on first use. The encryption secret is persisted in `/var/lib/overleaf/secret/GOOGLE_DRIVE_TOKEN_ENCRYPTION_SECRET`, within the Overleaf data volume. Back up MongoDB and the Overleaf data volume together to preserve links and decrypt saved tokens.
+
+If a Drive change cursor is missing or expired, back up and reconcile the project and Drive folder before clearing `reconciliationRequired` in `googleDriveProjectStates`. Keep `deferredPageToken` so queued changes can replay before outbound sync resumes.
 
 ## Developer design
 

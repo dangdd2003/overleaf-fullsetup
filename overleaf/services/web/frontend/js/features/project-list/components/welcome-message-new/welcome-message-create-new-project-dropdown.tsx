@@ -1,4 +1,5 @@
-import { useCallback, forwardRef } from 'react'
+import { useCallback, forwardRef, type JSXElementConstructor } from 'react'
+import importOverleafModules from '../../../../../macros/import-overleaf-module.macro'
 import { useTranslation } from 'react-i18next'
 import { sendMB } from '../../../../infrastructure/event-tracking'
 import getMeta from '../../../../utils/meta'
@@ -68,6 +69,19 @@ function WelcomeMessageCreateNewProjectDropdown({
     getMeta('ol-ExposedSettings').enablePandocConversions
 
   const { isOverleaf } = getMeta('ol-ExposedSettings')
+  const [githubMenu] = importOverleafModules('importProjectFromGithubMenu')
+  const GithubMenu: JSXElementConstructor<{
+    onClick: (e: React.MouseEvent) => void
+  }> = githubMenu?.import.default
+  const githubSyncEnabled = getMeta('ol-githubSyncEnabled')
+  const [gitlabMenu] = importOverleafModules('importProjectFromGitlabMenu')
+  const GitlabMenu: JSXElementConstructor<{
+    onClick: (e: React.MouseEvent) => void
+  }> = gitlabMenu?.import.default
+  const [giteaMenu] = importOverleafModules('importProjectFromGiteaMenu')
+  const GiteaMenu: JSXElementConstructor<{
+    onClick: (e: React.MouseEvent) => void
+  }> = giteaMenu?.import.default
 
   const handleDropdownItemClick = useCallback(
     (
@@ -167,7 +181,19 @@ function WelcomeMessageCreateNewProjectDropdown({
             </OLDropdownItem>
           </li>
         )}
-        {isOverleaf && (
+        {githubSyncEnabled && GithubMenu ? (
+          <li role="none">
+            <GithubMenu
+              onClick={e =>
+                handleDropdownItemClick(
+                  e,
+                  'import_from_github',
+                  'import-from-github'
+                )
+              }
+            />
+          </li>
+        ) : isOverleaf && !githubSyncEnabled ? (
           <li role="none">
             <OLDropdownItem
               as="button"
@@ -183,7 +209,25 @@ function WelcomeMessageCreateNewProjectDropdown({
               {t('import_from_github')}
             </OLDropdownItem>
           </li>
-        )}
+        ) : null}
+        {getMeta('ol-gitlabSyncEnabled') && GitlabMenu ? (
+          <li role="none">
+            <GitlabMenu
+              onClick={e =>
+                handleDropdownItemClick(e, 'import_from_gitlab', 'import-from-gitlab')
+              }
+            />
+          </li>
+        ) : null}
+        {getMeta('ol-giteaSyncEnabled') && GiteaMenu ? (
+          <li role="none">
+            <GiteaMenu
+              onClick={e =>
+                handleDropdownItemClick(e, 'import_from_gitea', 'import-from-gitea')
+              }
+            />
+          </li>
+        ) : null}
         {(portalTemplates?.length ?? 0) > 0 ? (
           <>
             <OLDropdownDivider />

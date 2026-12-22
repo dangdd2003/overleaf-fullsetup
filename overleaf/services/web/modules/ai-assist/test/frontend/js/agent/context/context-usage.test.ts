@@ -102,12 +102,14 @@ describe('computeContextUsage', function () {
       'messages',
       'systemTools',
       'mcpTools',
+      'customAgents',
       'skills',
       'systemPrompt',
       'memoryFiles',
       'mcpInstructions',
       'sinceLastUpdate',
       'reserved',
+      'compactBuffer',
       'free',
     ])
   })
@@ -383,6 +385,41 @@ describe('computeContextUsage', function () {
     expect(sumCategories(snapshot)).to.equal(200000)
   })
 
+  it('separates custom agent instructions from other fixed prompt rows and never adds deferred tools to usage', function () {
+    const snapshot = computeContextUsage({ limits: LIMITS, transcript: [assistant('r', {
+      contextBreakdown: breakdown({ systemPrompt: 10, customAgents: 30, userMessages: 20,
+        deferredSystemTools: 500, deferredSystemToolCount: 3, deferredConnectorTools: 900, deferredConnectorToolCount: 2 }),
+    })] })
+    expect(tokensOf(snapshot, 'customAgents')).to.equal(30)
+    expect(tokensOf(snapshot, 'messages')).to.equal(20)
+    expect(snapshot.usedTokens).to.equal(60)
+    expect(sumCategories(snapshot)).to.equal(LIMITS.contextWindow)
+    expect(snapshot.deferred).to.deep.equal([
+      { id: 'deferredConnectorTools', tokens: 900, count: 2 },
+      { id: 'deferredSystemTools', tokens: 500, count: 3 },
+    ])
+  })
+
+  it('replaces (never stacks) the auto buffer with block headroom when auto compaction is disabled', function () {
+    const snapshotOf = (b: Partial<ContextBreakdown>) => computeContextUsage({ limits: LIMITS,
+      transcript: [assistant('r', { contextBreakdown: breakdown(b) })] })
+    const old = snapshotOf({ userMessages: 100 })
+    expect(old.autoCompactEnabled).to.equal(true)
+    expect(tokensOf(old, 'reserved')).to.equal(33000)
+    expect(old.categories.some(c => c.id === 'compactBuffer')).to.equal(false)
+    const disabled = snapshotOf({ userMessages: 100, autoCompactEnabled: false })
+    expect(disabled.autoCompactEnabled).to.equal(false)
+    expect(disabled.categories.some(c => c.id === 'reserved')).to.equal(false)
+    expect(tokensOf(disabled, 'compactBuffer')).to.equal(23000)
+    expect(tokensOf(disabled, 'free')).to.equal(FALLBACK_BUDGET - 100)
+    for (const used of [190000, 200000, 220000]) {
+      const snapshot = snapshotOf({ userMessages: used, autoCompactEnabled: false })
+      expect(snapshot.usedTokens).to.equal(used)
+      expect(tokensOf(snapshot, 'compactBuffer')).to.equal(Math.max(0, LIMITS.contextWindow - used))
+      expect(sumCategories(snapshot)).to.equal(LIMITS.contextWindow)
+    }
+  })
+
   it('reports no deferred tools when the newest breakdown has none', function () {
     const transcript = [
       user('u1', 'hi'),
@@ -438,6 +475,29 @@ describe('computeContextUsage', function () {
     expect(sumCategories(snapshot)).to.equal(200000)
   })
 
+  it('rejects exact counts and thresholds from the other slot, even if its model ID matches', function () {
+    const model = 'custom-model'
+    const limits = { contextWindow: 128000, maxOutputTokens: 4096, provider: 'openai', model }
+    const identity = { ...limits, modelRole: 'fast' as const }
+    for (const wrong of [{ modelRole: 'advanced' as const }, { provider: 'google' }, { contextWindow: 1000000 }, { maxOutputTokens: 8192 }, { model: 'old-model' }, { modelRole: undefined }]) {
+      const prior = { ...identity, ...wrong }
+      const snapshot = computeContextUsage({ transcript: [
+        user('u', 'a'.repeat(400)), assistant('a', {
+          contextBreakdown: breakdown({ ...prior, builtinTools: 1000, step: 1 }),
+          usage: usage({ ...prior, inputTokens: 300000, step: 1 }),
+          contextUsage: { ...prior, step: 2, tokens: 300001, anchoredTokens: 300000, estimatedTokens: 1, exact: true,
+            thresholds: { effective: 400000, autoCompactAt: 350000, warnAt: 320000, blockAt: 390000 }, state: 'ok' },
+        }),
+      ], limits, model, modelRole: 'fast' })
+      expect(snapshot).to.include({ usedTokens: 100, contextWindow: 128000, exact: false, state: 'ok' })
+      expect(snapshot.breakdown).to.equal(undefined)
+      expect(snapshot.usage).to.equal(undefined)
+    }
+    const current = computeContextUsage({ transcript: [assistant('a', { usage: usage({ ...identity, inputTokens: 120000, step: 3 }) })], limits, model, modelRole: 'fast' })
+    expect(current.exact).to.equal(true)
+    expect(current.usedTokens).to.be.greaterThan(current.thresholds.autoCompactAt)
+  })
+
   it('takes the window from the breakdown when the saved limits have none', function () {
     const transcript = [
       user('u1', 'hi'),
@@ -487,6 +547,13 @@ describe('computeContextUsage', function () {
     expect(stateAt(167000)).to.equal('compact')
     expect(stateAt(176999)).to.equal('compact')
     expect(stateAt(177000)).to.equal('blocked')
+  })
+
+  it('preserves input headroom when a small model advertises output as large as its whole window', function () {
+    const snapshot = computeContextUsage({ transcript: [], limits: { contextWindow: 8000, maxOutputTokens: 8000 } })
+    expect(snapshot.thresholds).to.deep.equal({ effective: 4000, warnAt: 3200, autoCompactAt: 3400, blockAt: 3880 })
+    expect(snapshot.budget).to.equal(3880)
+    expect(snapshot.state).to.equal('ok')
   })
 
   it('exposes the window thresholds the state is read against', function () {

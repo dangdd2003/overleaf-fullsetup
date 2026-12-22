@@ -1,3 +1,4 @@
+import { ACTION_NOTICE_MS, useAutoDismiss } from '@/shared/hooks/use-auto-dismiss'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import OLButton from '@/shared/components/ol/ol-button'
@@ -30,6 +31,7 @@ export default function SourceCard({ item, onSynced }: SourceCardProps) {
   const [error, setError] = useState<TemplateAdminApiError | null>(null)
   const [confirming, setConfirming] = useState(false)
   const [notice, setNotice] = useState<Notice | null>(null)
+  useAutoDismiss(Boolean(notice), () => setNotice(null), ACTION_NOTICE_MS, notice)
   const sync = item.sync
 
   async function handleRefetch() {

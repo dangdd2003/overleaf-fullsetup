@@ -9,11 +9,25 @@ FROM $OVERLEAF_BASE_TAG
 # Essential runtime dependencies for control plane (without monolithic TeX Live)
 RUN apt-get update && apt-get upgrade -y && \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      git fontconfig pandoc python3 python3-pygments imagemagick ghostscript \
-      librsvg2-bin make chktex lacheck fonts-liberation fonts-linuxlibertine && \
-    sed -i 's/<policy domain="coder" rights="none" pattern="PDF" \/>/<policy domain="coder" rights="read|write" pattern="PDF" \/>/' /etc/ImageMagick-6/policy.xml 2>/dev/null || true && \
+      git fontconfig pandoc zip python3 python3-pygments imagemagick ghostscript \
+      librsvg2-bin make chktex lacheck fonts-liberation fonts-linuxlibertine fonts-wqy-zenhei && \
+    for policy in /etc/ImageMagick-*/policy.xml; do sed -i 's/<policy domain="coder" rights="none" pattern="PDF" \/>/<policy domain="coder" rights="read|write" pattern="PDF" \/>/' "$policy"; done && \
     fc-cache -f -v && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
+
+# Install curl-impersonate v2.2.3 for Chrome TLS fingerprinting
+ARG CURL_IMPERSONATE_VERSION=v2.2.3
+RUN case "$(dpkg --print-architecture)" in \
+      amd64) arch=x86_64; sha256=ca7c8aae49e33260d3a2400db16c7737aaf04692d606a843502056b42990f989 ;; \
+      arm64) arch=aarch64; sha256=5e71795b971f32be8f3d7785895f4dceb232f04414f5a067db266432a5b08657 ;; \
+      *) echo "Unsupported architecture" >&2; exit 1 ;; \
+    esac && \
+    mkdir -p /usr/local/lib/curl-impersonate && \
+    curl -fsSL "https://github.com/lexiforest/curl-impersonate/releases/download/${CURL_IMPERSONATE_VERSION}/curl-impersonate-${CURL_IMPERSONATE_VERSION}.${arch}-linux-gnu.tar.gz" -o /tmp/curl-impersonate.tar.gz && \
+    echo "${sha256}  /tmp/curl-impersonate.tar.gz" | sha256sum -c - && \
+    tar -xzf /tmp/curl-impersonate.tar.gz -C /usr/local/lib/curl-impersonate && \
+    rm -f /tmp/curl-impersonate.tar.gz && \
+    chmod +x /usr/local/lib/curl-impersonate/curl-impersonate
 
 WORKDIR /overleaf
 
@@ -22,9 +36,8 @@ ARG NODE_VERSION=v24.20.0
 
 # Ensure Node >= 24 is installed (Node.js 24 LTS with SHA256 verification)
 RUN if ! /usr/bin/node -e "if (parseInt(process.versions.node) < 24) process.exit(1)" 2>/dev/null; then \
-      NODE_VER="${NODE_VERSION:-v24.20.0}" && \
-      NODE_TAG="v${NODE_VER#v}" && \
-      NODE_TAR="node-${NODE_TAG}-linux-x64.tar.xz" && \
+      NODE_TAG="v${NODE_VERSION#v}" && \
+      NODE_TAR="node-${NODE_TAG}-linux-$(dpkg --print-architecture | sed s/amd64/x64/).tar.xz" && \
       curl -fsSL "https://nodejs.org/dist/${NODE_TAG}/${NODE_TAR}" -o "/tmp/${NODE_TAR}" && \
       curl -fsSL "https://nodejs.org/dist/${NODE_TAG}/SHASUMS256.txt" | grep "${NODE_TAR}" | (cd /tmp && sha256sum -c -) && \
       tar -xJf "/tmp/${NODE_TAR}" -C /usr/local --strip-components=1 && \
@@ -48,18 +61,18 @@ ENV COREPACK_ENABLE_NETWORK=0
 
 # Install yarn dependencies
 # -------------------------
-RUN --mount=type=cache,target=/root/.cache \
-    --mount=type=cache,target=/root/.yarn/berry/cache,id=server-ce-yarn-cache-pnp \
-    --mount=type=cache,target=/usr/local/share/.cache/yarn,id=server-ce-yarn-fallback-cache \
+RUN --mount=type=cache,target=/root/.cache,sharing=locked \
+    --mount=type=cache,target=/root/.yarn/berry/cache,id=server-ce-yarn-cache-pnp,sharing=locked \
+    --mount=type=cache,target=/usr/local/share/.cache/yarn,id=server-ce-yarn-fallback-cache,sharing=locked \
     --mount=type=tmpfs,target=/tmp node genScript install | bash
 
 # Add the actual source files
 # ---------------------------
 COPY --parents libraries/ services/ tools/migrations/ /overleaf/
-RUN --mount=type=cache,target=/root/.cache \
-    --mount=type=cache,target=/root/.yarn/berry/cache,id=server-ce-yarn-cache-pnp \
-    --mount=type=cache,target=/usr/local/share/.cache/yarn,id=server-ce-yarn-fallback-cache \
-    --mount=type=cache,target=/overleaf/services/web/.cache,id=server-ce-webpack-cache \
+RUN --mount=type=cache,target=/root/.cache,sharing=locked \
+    --mount=type=cache,target=/root/.yarn/berry/cache,id=server-ce-yarn-cache-pnp,sharing=locked \
+    --mount=type=cache,target=/usr/local/share/.cache/yarn,id=server-ce-yarn-fallback-cache,sharing=locked \
+    --mount=type=cache,target=/overleaf/services/web/.cache,id=server-ce-webpack-cache,sharing=locked \
     --mount=type=tmpfs,target=/tmp \
     node genScript compile | bash
 
@@ -97,7 +110,7 @@ ADD server-ce/config/crontab-deletion /etc/cron.d/crontab-deletion
 RUN chmod 600 /etc/cron.d/crontab-deletion
 
 # Ensure legacy sharelatex paths are cleaned up from base image
-RUN for d in /etc/sharelatex /var/lib/sharelatex /var/log/sharelatex; do [ -e "$d" ] && rm -rf "$d"; done; \
+RUN rm -rf /etc/sharelatex /var/lib/sharelatex /var/log/sharelatex && \
     mkdir -p /var/log/overleaf /var/lib/overleaf /etc/overleaf
 
 # Copy Phusion Image startup and shutdown scripts to their locations
@@ -145,6 +158,8 @@ ENV ADMIN_PRIVILEGE_AVAILABLE="true"
 ENV OVERLEAF_APP_NAME="Overleaf Community Edition"
 
 ENV OPTIMISE_PDF="true"
+
+ENV REQ_VALIDATION_MODE=enforce-log
 
 # Phusion Image timeouts before sending SIGKILL to processes
 # ----------------------------------------------------------

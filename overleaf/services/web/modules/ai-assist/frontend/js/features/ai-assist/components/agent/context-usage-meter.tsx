@@ -65,11 +65,12 @@ export const ContextUsageMeter = forwardRef<
     "Context: __used__ / __max__ tokens (__percent__)",
     { used, max, percent: usedPercent }
   );
-  const note = t(
-    "ai_assist_context_autocompact_note",
-    "Auto-compacts at __percent__%",
-    { percent: compactPercent }
-  );
+  const autoCompactEnabled = snapshot.autoCompactEnabled !== false;
+  const note = autoCompactEnabled
+    ? t("ai_assist_context_autocompact_note", "Auto-compacts at __percent__%", {
+        percent: compactPercent,
+      })
+    : t("ai_assist_context_compact_buffer_hint", "Automatic compaction is off for this run.");
   const ariaLabel = t("ai_assist_context_usage", "Context usage");
 
   const arcStyle: CSSProperties = {
@@ -118,11 +119,13 @@ export const ContextUsageMeter = forwardRef<
             d={tickPath(warnFraction)}
             strokeWidth={1.5}
           />
-          <path
-            className="ai-assist-context-meter-tick ai-assist-context-meter-tick-compact"
-            d={tickPath(compactFraction)}
-            strokeWidth={1.5}
-          />
+          {autoCompactEnabled && (
+            <path
+              className="ai-assist-context-meter-tick ai-assist-context-meter-tick-compact"
+              d={tickPath(compactFraction)}
+              strokeWidth={1.5}
+            />
+          )}
           <circle
             className="ai-assist-context-meter-arc"
             cx={RING_SIZE / 2}

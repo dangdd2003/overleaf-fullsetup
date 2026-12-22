@@ -106,9 +106,9 @@ function Right({
           (checked inside the switcher) controls the actual feature entitlement.
           Users with trackChangesVisible:true but trackChanges:false see the
           switcher and get an upgrade modal when clicking "Reviewing". */}
-      {isToolbarMigration &&
-        canUseWritefull !== false &&
-        features.trackChangesVisible && <ReviewModeSwitcher />}
+      {canUseWritefull !== false && features.trackChangesVisible && (
+        <ReviewModeSwitcher />
+      )}
       <div
         style={{
           display: 'flex',

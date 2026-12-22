@@ -111,6 +111,10 @@ export const compileResultTool: AgentTool = {
       }
     }
 
+    if (compile.status === 'still-building') {
+      return { status: 'still-building', message: 'Stopped waiting; the build may still be running. Its result is not yet known. Check the editor later.' }
+    }
+
     const rawErrors = compile.errors.slice(0, cap)
     const rawWarnings = compile.warnings.slice(0, cap)
 
@@ -149,6 +153,7 @@ export const compileResultTool: AgentTool = {
   },
 
   render(result: any) {
+    if (result?.status === 'still-building') return result.message || 'Stopped waiting; the build may still be running. Its result is not yet known. Check the editor later.'
     if (result?.status === 'none') return result.message
 
     const section = (title: string, entries: any[] = []) => {

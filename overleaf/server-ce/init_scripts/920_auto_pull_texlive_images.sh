@@ -1,16 +1,15 @@
 #!/bin/sh
 set -e
 
-# Default disabled per AGENTS.md
+# Same switch as settings.js: DOCKER_RUNNER, else SANDBOXED_COMPILES
+if [ "${DOCKER_RUNNER:-$SANDBOXED_COMPILES}" != "true" ]; then
+  exit 0
+fi
+
+# Auto-pull is off by default: then only warn about TeX Live images missing
+# from the Docker host (a quick check, logged with the startup output)
 if [ "$TEX_LIVE_AUTO_PULL_ENABLED" != "true" ]; then
-  exit 0
-fi
-
-if [ "$SANDBOXED_COMPILES" != "true" ]; then
-  exit 0
-fi
-
-if [ -z "$ALL_TEX_LIVE_DOCKER_IMAGES" ] && [ -z "$TEX_LIVE_DOCKER_IMAGE" ]; then
+  timeout 60 node /overleaf/services/clsi/bin/auto-pull-texlive.mjs || true
   exit 0
 fi
 

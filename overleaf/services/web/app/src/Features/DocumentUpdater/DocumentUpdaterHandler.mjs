@@ -9,6 +9,7 @@ import {
 import _ from 'lodash'
 import logger from '@overleaf/logger'
 import { callbackifyAll } from '@overleaf/promise-utils'
+import Errors from '../Errors/Errors.js'
 import ProjectGetter from '../Project/ProjectGetter.mjs'
 import Modules from '../../infrastructure/Modules.mjs'
 
@@ -68,6 +69,46 @@ async function flushDocToMongo(projectId, docId) {
   })
 }
 
+// A conditional deletion must never fall back to the ordinary cache-eviction
+// endpoint: it cannot check the snapshot or prevent subsequent edits.
+async function reserveDocDeletion(projectId, docId, expectedVersion) {
+  const url = `${BASE_URL}/project/${projectId}/doc/${docId}`
+  let result
+  try {
+    result = await fetchJson(`${url}/reserve-deletion`, {
+      method: 'POST',
+      json: { expectedVersion },
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    })
+  } catch (err) {
+    if (
+      err instanceof RequestFailedError &&
+      [404, 409].includes(err.response.status)
+    ) {
+      throw new Errors.UploadConflictError()
+    }
+    throw err
+  }
+  if (typeof result?.token !== 'string' || !result.token) {
+    throw new Errors.UploadConflictError()
+  }
+  return async () => {
+    try {
+      await fetchNothing(`${url}/release-deletion`, {
+        method: 'POST',
+        json: { token: result.token },
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      })
+    } catch {
+      // The reservation expires. Never mask the original mutation result.
+      logger.warn(
+        { projectId, docId },
+        'Failed to release document deletion reservation'
+      )
+    }
+  }
+}
+
 async function deleteDoc(projectId, docId, ignoreFlushErrors = false) {
   const url = new URL(`${BASE_URL}/project/${projectId}/doc/${docId}`)
   if (ignoreFlushErrors) {
@@ -109,21 +150,35 @@ async function setDocument(
   userId,
   docLines,
   source,
-  trackChanges = false
+  trackChanges = false,
+  expectedVersion
 ) {
-  const maybeJson = await fetchString(
-    `${BASE_URL}/project/${projectId}/doc/${docId}`,
-    {
-      method: 'POST',
-      json: {
-        lines: docLines,
-        source,
-        user_id: userId,
-        trackChanges,
-      },
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  let maybeJson
+  try {
+    maybeJson = await fetchString(
+      `${BASE_URL}/project/${projectId}/doc/${docId}`,
+      {
+        method: 'POST',
+        json: {
+          lines: docLines,
+          source,
+          user_id: userId,
+          trackChanges,
+          expectedVersion,
+        },
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      }
+    )
+  } catch (err) {
+    if (
+      expectedVersion !== undefined &&
+      err instanceof RequestFailedError &&
+      err.response.status === 409
+    ) {
+      return { versionConflict: true }
     }
-  )
+    throw err
+  }
 
   // The set document endpoint sometimes returns json and sometimes just an
   // empty response
@@ -517,6 +572,7 @@ const DocumentUpdaterHandler = {
   flushMultipleProjectsToMongo,
   flushProjectToMongoAndDelete,
   flushDocToMongo,
+  reserveDocDeletion,
   deleteDoc,
   getComment,
   getDocument,

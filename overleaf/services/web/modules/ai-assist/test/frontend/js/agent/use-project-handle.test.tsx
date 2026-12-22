@@ -34,7 +34,7 @@ describe('useProjectHandle & CodeMirror Bridge Integration', function () {
     render(
       <CodeMirrorViewContext.Provider value={view}>
         <EditorOpenDocContext.Provider
-          value={{ openDocName: 'main.tex', currentDocumentId: 'doc-1' } as any}
+          value={{ openDocName: 'main.tex', currentDocumentId: 'doc-1', currentDocument: { doc_id: 'doc-1', cm6: { view } } } as any}
         >
           <ApplyFixListener />
         </EditorOpenDocContext.Provider>
@@ -70,7 +70,7 @@ describe('useProjectHandle & CodeMirror Bridge Integration', function () {
     render(
       <CodeMirrorViewContext.Provider value={view}>
         <EditorOpenDocContext.Provider
-          value={{ openDocName: 'main.tex', currentDocumentId: 'doc-1' } as any}
+          value={{ openDocName: 'main.tex', currentDocumentId: 'doc-1', currentDocument: { doc_id: 'doc-1', cm6: { view } } } as any}
         >
           <ApplyFixListener />
         </EditorOpenDocContext.Provider>

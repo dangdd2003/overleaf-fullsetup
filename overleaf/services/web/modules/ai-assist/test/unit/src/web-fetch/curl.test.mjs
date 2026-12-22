@@ -11,6 +11,15 @@ import {
   parseDumpedHeaders,
 } from '../../../../app/src/web-fetch/curl.mjs'
 
+// Emulate curl's -w expansion, including the request-specific metadata marker.
+// Bare JSON on stderr is not a trusted status line.
+function writeOut(args, metadata) {
+  const format = args[args.indexOf('-w') + 1]
+  return format
+    .replace('%{stderr}', '')
+    .replace('%{json}', () => JSON.stringify(metadata))
+}
+
 describe('curl child environment', function () {
   it('passes only the allowlisted names, never the server secrets', function () {
     const env = curlChildEnv({
@@ -47,7 +56,7 @@ describe('curl child environment', function () {
       process.nextTick(() => {
         child.stdout.end('x')
         child.stderr.end(
-          JSON.stringify({ http_code: 200, content_type: 'text/plain' }) + '\n'
+          writeOut(args, { http_code: 200, content_type: 'text/plain' })
         )
         child.emit('close', 0)
       })
@@ -85,12 +94,12 @@ describe('curlFetch', function () {
       process.nextTick(() => {
         child.stdout.end('Hello world')
         child.stderr.end(
-          JSON.stringify({
+          writeOut(args, {
             http_code: 200,
             content_type: 'text/html; charset=utf-8',
             exitcode: 0,
             errormsg: '',
-          }) + '\n'
+          })
         )
         child.emit('close', 0)
       })
@@ -129,7 +138,7 @@ describe('curlFetch', function () {
       .yields(null, [{ address: '93.184.216.34', family: 4 }])
     let killCalled = false
 
-    const fakeSpawn = () => {
+    const fakeSpawn = (_bin, args) => {
       const child = new EventEmitter()
       child.stdout = new PassThrough()
       child.stderr = new PassThrough()
@@ -142,12 +151,12 @@ describe('curlFetch', function () {
         child.stdout.write('1234567890')
         child.stdout.write('extra bytes beyond cap')
         child.stderr.end(
-          JSON.stringify({
+          writeOut(args, {
             http_code: 200,
             content_type: 'text/plain',
             exitcode: 0,
             errormsg: '',
-          }) + '\n'
+          })
         )
       })
       return child
@@ -171,7 +180,7 @@ describe('curlFetch', function () {
       .stub()
       .yields(null, [{ address: '93.184.216.34', family: 4 }])
 
-    const fakeSpawn = () => {
+    const fakeSpawn = (_bin, args) => {
       const child = new EventEmitter()
       child.stdout = new PassThrough()
       child.stderr = new PassThrough()
@@ -180,13 +189,13 @@ describe('curlFetch', function () {
       process.nextTick(() => {
         child.stdout.end()
         child.stderr.end(
-          JSON.stringify({
+          writeOut(args, {
             http_code: 302,
             content_type: '',
             redirect_url: 'https://example.com/redirected',
             exitcode: 0,
             errormsg: '',
-          }) + '\n'
+          })
         )
         child.emit('close', 0)
       })
@@ -207,7 +216,7 @@ describe('curlFetch', function () {
       .stub()
       .yields(null, [{ address: '93.184.216.34', family: 4 }])
 
-    const fakeSpawn = () => {
+    const fakeSpawn = (_bin, args) => {
       const child = new EventEmitter()
       child.stdout = new PassThrough()
       child.stderr = new PassThrough()
@@ -216,12 +225,12 @@ describe('curlFetch', function () {
       process.nextTick(() => {
         child.stdout.end()
         child.stderr.end(
-          JSON.stringify({
+          writeOut(args, {
             http_code: 403,
             content_type: 'text/html',
             exitcode: 0,
             errormsg: '',
-          }) + '\n'
+          })
         )
         child.emit('close', 0)
       })
@@ -250,7 +259,7 @@ describe('curlFetch', function () {
       .stub()
       .yields(null, [{ address: '93.184.216.34', family: 4 }])
 
-    const fakeSpawn = () => {
+    const fakeSpawn = (_bin, args) => {
       const child = new EventEmitter()
       child.stdout = new PassThrough()
       child.stderr = new PassThrough()
@@ -259,13 +268,13 @@ describe('curlFetch', function () {
       process.nextTick(() => {
         child.stdout.end()
         child.stderr.end(
-          JSON.stringify({
+          writeOut(args, {
             http_code: 0,
             content_type: '',
             exitcode: 7,
             errormsg:
               'Failed to connect to example.com port 443: Connection refused',
-          }) + '\n'
+          })
         )
         child.emit('close', 7)
       })

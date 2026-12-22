@@ -1,4 +1,4 @@
-import { itemsCol, jobsCol } from './Collections.mjs'
+import { itemsCol, jobsCol, uploadsCol } from './Collections.mjs'
 import { logWarn } from '../observability/Log.mjs'
 
 // MongoDB error codes for an index that exists with other options/keys.
@@ -62,6 +62,52 @@ const ITEM_INDEXES = [
       'mirror.attempts': 1,
     },
     options: { name: 'admin_summary_counts' },
+  },
+  {
+    keys: {
+      title: 'text',
+      'tags.title': 'text',
+      author: 'text',
+      description: 'text',
+    },
+    options: {
+      name: 'tg_text',
+      weights: { title: 10, 'tags.title': 5, author: 3, description: 1 },
+      default_language: 'none',
+    },
+    text: true,
+  },
+]
+
+// Published templates: the public read paths use the same filters and sort
+// as the mirrored items, plus the owner's and the admin review's lookups.
+const UPLOAD_INDEXES = [
+  {
+    keys: { token: 1 },
+    options: { name: 'token_unique', unique: true },
+    essential: true,
+  },
+  {
+    keys: { sourceProjectId: 1 },
+    options: { name: 'sourceProjectId_unique', unique: true },
+    essential: true,
+  },
+  { keys: { owner: 1, updatedAt: -1 }, options: { name: 'owner_updated' } },
+  { keys: { state: 1, updatedAt: -1 }, options: { name: 'state_updated' } },
+  {
+    keys: { 'draft.submittedAt': 1 },
+    options: {
+      name: 'draft_submittedAt',
+      partialFilterExpression: { draft: { $type: 'object' } },
+    },
+  },
+  {
+    keys: { state: 1, family: 1, recentOrder: -1 },
+    options: { name: 'state_family_recent' },
+  },
+  {
+    keys: { 'tags.name': 1, state: 1, recentOrder: -1 },
+    options: { name: 'tags_state_recent' },
   },
   {
     keys: {
@@ -149,13 +195,20 @@ async function ensureCollectionIndexes(name, getCol, specs, report) {
   }
 }
 
-/**
- * Creates every index the gallery uses. A failed non-essential index is
- * reported but never blocks startup.
- *
- * @returns {Promise<{ essentialOk: boolean, textIndexOk: boolean, failed: Array<{ collection: string, keys: any, error: string }> }>}
- */
-export async function ensureAll() {
+// Local templates are never part of the mirror snapshot. They can be indexed
+// even when an interrupted restore requires leaving the mirror untouched.
+export async function ensureUploads() {
+  const report = { essentialOk: true, textIndexOk: true, failed: [] }
+  await ensureCollectionIndexes(
+    'templateGalleryUploads',
+    uploadsCol,
+    UPLOAD_INDEXES,
+    report
+  )
+  return report
+}
+
+export async function ensureMirror() {
   const report = { essentialOk: true, textIndexOk: true, failed: [] }
   await ensureCollectionIndexes(
     'templateGalleryItems',
@@ -173,5 +226,6 @@ export async function ensureAll() {
 }
 
 export default {
-  ensureAll,
+  ensureUploads,
+  ensureMirror,
 }

@@ -486,5 +486,7 @@ export {
   ConnectTimeoutError,
   CustomHttpAgent,
   CustomHttpsAgent,
+  httpAgent,
+  httpsAgent,
   setLogger,
 }

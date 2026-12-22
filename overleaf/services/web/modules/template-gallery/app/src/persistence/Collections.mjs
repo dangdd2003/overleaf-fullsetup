@@ -241,6 +241,39 @@ export async function listingsCol() {
   return getCol('templateGalleryListings')
 }
 
+export const UPLOADS_COLLECTION = 'templateGalleryUploads'
+
+function emptyCursor() {
+  const cursor = {
+    sort: () => cursor,
+    skip: () => cursor,
+    limit: () => cursor,
+    project: () => cursor,
+    toArray: async () => [],
+  }
+  return cursor
+}
+
+// Read-only stand-in for tests that override only the mirror's collections
+const EMPTY_UPLOADS = Object.freeze({
+  createIndex: async () => {},
+  countDocuments: async () => 0,
+  findOne: async () => null,
+  find: () => emptyCursor(),
+  aggregate: () => emptyCursor(),
+})
+
+/**
+ * Collection storing the templates users and admins published from their own
+ * projects. Kept apart from the mirrored items: the mirror jobs never touch it,
+ * and it is not part of the volume snapshot (its files live in filestore).
+ */
+export async function uploadsCol() {
+  const overrides = globalThis[COLLECTION_OVERRIDE_SYMBOL]
+  if (overrides && !overrides[UPLOADS_COLLECTION]) return EMPTY_UPLOADS
+  return getCol(UPLOADS_COLLECTION)
+}
+
 export default {
   setCollectionOverrideForTests,
   SNAPSHOT_COLLECTIONS,
@@ -253,4 +286,6 @@ export default {
   jobsCol,
   locksCol,
   configCol,
+  uploadsCol,
+  UPLOADS_COLLECTION,
 }

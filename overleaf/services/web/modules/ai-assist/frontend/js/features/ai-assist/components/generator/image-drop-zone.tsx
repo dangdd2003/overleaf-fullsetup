@@ -1,3 +1,4 @@
+import HoverHint from '@/shared/components/hover-hint'
 import { useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import classNames from 'classnames'
@@ -55,9 +56,9 @@ export function ImageDropZone({
         <div className="ai-generator-image has-image">
           <img src={imageSrc ?? undefined} alt={imageAlt} />
           <div className="ai-generator-image-meta">
-            <span className="ai-generator-image-name" title={image.name}>
-              {image.name}
-            </span>
+            <HoverHint description={image.name}>
+                <span className="ai-generator-image-name">{image.name}</span>
+            </HoverHint>
             <span>{formatBytes(image.size)}</span>
           </div>
           <button
@@ -70,54 +71,56 @@ export function ImageDropZone({
           </button>
         </div>
       ) : (
-        <div
-          className={classNames('ai-generator-image', {
-            'is-over': over,
-            'is-disabled': disabled,
-          })}
-          aria-disabled={disabled}
-          title={disabled ? t('ai_assist_generator_images_soon', 'Images are coming soon') : undefined}
-          onDragOver={event => {
-            if (disabled) return
-            event.preventDefault()
-            setOver(true)
-          }}
-          onDragLeave={() => setOver(false)}
-          onDrop={event => {
-            event.preventDefault()
-            setOver(false)
-            if (disabled) return
-            const file = event.dataTransfer?.files?.[0]
-            if (file) onFile(file)
-          }}
-        >
-          <p>
-            {reading ? t('ai_assist_generator_reading_image', 'Reading the image…') : dropText}
-          </p>
-          <p className="ai-generator-image-alternatives">
-            {t('ai_assist_generator_or_paste', 'or paste')}
-            {' · '}
-            <button
-              type="button"
-              className="btn-link ai-generator-image-browse"
-              disabled={disabled}
-              onClick={() => inputRef.current?.click()}
-            >
-              {t('ai_assist_generator_browse', 'browse')}
-            </button>
-          </p>
-          <input
-            ref={inputRef}
-            type="file"
-            hidden
-            accept={ACCEPT_ATTRIBUTE}
-            onChange={event => {
-              const file = event.target.files?.[0]
-              event.target.value = ''
-              if (file && !disabled) onFile(file)
+        <HoverHint description={disabled ? t('ai_assist_generator_images_soon', 'Images are coming soon') : undefined}>
+          <div
+            tabIndex={disabled ? 0 : undefined}
+            className={classNames('ai-generator-image', {
+              'is-over': over,
+              'is-disabled': disabled,
+            })}
+            aria-disabled={disabled}
+            onDragOver={event => {
+              if (disabled) return
+              event.preventDefault()
+              setOver(true)
             }}
-          />
-        </div>
+            onDragLeave={() => setOver(false)}
+            onDrop={event => {
+              event.preventDefault()
+              setOver(false)
+              if (disabled) return
+              const file = event.dataTransfer?.files?.[0]
+              if (file) onFile(file)
+            }}
+          >
+            <p>
+              {reading ? t('ai_assist_generator_reading_image', 'Reading the image…') : dropText}
+            </p>
+            <p className="ai-generator-image-alternatives">
+              {t('ai_assist_generator_or_paste', 'or paste')}
+              {' · '}
+              <button
+                type="button"
+                className="btn-link ai-generator-image-browse"
+                disabled={disabled}
+                onClick={() => inputRef.current?.click()}
+              >
+                {t('ai_assist_generator_browse', 'browse')}
+              </button>
+            </p>
+            <input
+              ref={inputRef}
+              type="file"
+              hidden
+              accept={ACCEPT_ATTRIBUTE}
+              onChange={event => {
+                const file = event.target.files?.[0]
+                event.target.value = ''
+                if (file && !disabled) onFile(file)
+              }}
+            />
+          </div>
+        </HoverHint>
       )}
       {errorText && (
         <p className="ai-generator-image-error" role="alert">

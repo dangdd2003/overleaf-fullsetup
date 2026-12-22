@@ -1,4 +1,5 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import fetchMock from 'fetch-mock'
 import WelcomeMessageComponent from '../../../../../frontend/js/features/project-list/components/welcome-message'
 import { expect } from 'chai'
 import getMeta from '@/utils/meta'
@@ -11,6 +12,38 @@ const WelcomeMessage = () => {
     </SplitTestProvider>
   )
 }
+
+describe('Git provider imports from the welcome page', function () {
+  afterEach(function () {
+    window.metaAttributesCache.delete('ol-gitlabSyncEnabled')
+    window.metaAttributesCache.delete('ol-giteaSyncEnabled')
+    fetchMock.removeRoutes().clearHistory()
+  })
+
+  for (const provider of ['gitlab', 'gitea'] as const) {
+    const label = provider === 'gitlab' ? 'GitLab' : 'Gitea'
+    const flag = provider === 'gitlab' ? 'ol-gitlabSyncEnabled' : 'ol-giteaSyncEnabled'
+
+    it(`opens the ${label} import modal`, async function () {
+      window.metaAttributesCache.set(flag, true)
+      fetchMock.get(`/auth/${provider}/status`, { linked: true })
+      fetchMock.get(`/auth/${provider}/repos?search=&page=1`, { repos: [], hasMore: false })
+      render(<WelcomeMessage />)
+      fireEvent.click(screen.getByRole('button', { name: 'Create a new project' }))
+      const menuItem = await screen.findByText(label)
+      await waitFor(() => expect(menuItem.closest('[aria-disabled="true"]')).to.be.null)
+      fireEvent.click(menuItem)
+      await screen.findByText(`Select a ${label} repository`)
+    })
+
+    it(`hides the ${label} import when its flag is off`, function () {
+      window.metaAttributesCache.set(flag, false)
+      render(<WelcomeMessage />)
+      fireEvent.click(screen.getByRole('button', { name: 'Create a new project' }))
+      expect(screen.queryByText(label)).to.be.null
+    })
+  }
+})
 
 describe('<WelcomeMessage />', function () {
   beforeEach(function () {
@@ -134,6 +167,29 @@ describe('<WelcomeMessage />', function () {
     })
 
     expect(link.getAttribute('href')).to.equal('/templates')
+  })
+
+  describe('GitHub sync on the welcome page', function () {
+    beforeEach(function () {
+      getMeta('ol-ExposedSettings').isOverleaf = false
+      window.metaAttributesCache.set('ol-githubSyncEnabled', true)
+    })
+
+    afterEach(function () {
+      fetchMock.removeRoutes().clearHistory()
+      window.metaAttributesCache.delete('ol-githubSyncEnabled')
+    })
+
+    it('opens the import flow', async function () {
+      fetchMock.get('/auth/github/status', { linked: true })
+      fetchMock.get('/auth/github/repos?search=&page=1', { repos: [], hasMore: false })
+      render(<WelcomeMessage />)
+      fireEvent.click(screen.getByRole('button', { name: 'Create a new project' }))
+      const item = screen.getByRole('menuitem', { name: 'GitHub' })
+      await waitFor(() => expect(item.classList.contains('disabled')).to.equal(false))
+      fireEvent.click(item)
+      expect(await screen.findByRole('dialog')).to.exist
+    })
   })
 
   describe('when not in SaaS', function () {

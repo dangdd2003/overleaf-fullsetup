@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useTranslation } from "react-i18next";
 import OLButton from "@/shared/components/ol/ol-button";
 import OLFormControl from "@/shared/components/ol/ol-form-control";
 import OLIconButton from "@/shared/components/ol/ol-icon-button";
@@ -65,6 +66,7 @@ export default function McpOptions({
   value: DraftMcpConfig;
   onChange: (value: DraftMcpConfig) => void;
 }) {
+  const { t } = useTranslation();
   const [revealedHeaders, setRevealedHeaders] = useState<
     Record<number, boolean>
   >({});
@@ -113,23 +115,31 @@ export default function McpOptions({
 
   return (
     <>
-      <SettingsGroup title="Instances">
+      <SettingsGroup title={t("ai_assist_ws_group_instances", "Instances")}>
         <ListSetting
           id="ai-web-search-mcp-url"
-          label="Instance URLs"
-          description="The address of each search endpoint. Requests rotate across them."
-          itemLabel="URL"
+          label={t("ai_assist_ws_instance_urls", "Instance URLs")}
+          description={t(
+            "ai_assist_ws_mcp_urls_desc",
+            "The address of each search endpoint. Requests rotate across them.",
+          )}
+          itemLabel={t("ai_assist_ws_item_url", "URL")}
           values={value.serverUrls}
           placeholder="http://localhost:8000/search"
           onChange={setServerUrls}
         />
       </SettingsGroup>
 
-      <SettingsGroup title="Authentication">
+      <SettingsGroup
+        title={t("ai_assist_ws_group_authentication", "Authentication")}
+      >
         <Setting
           controlId="ai-web-search-mcp-headers-add"
-          label="Custom headers"
-          description="Headers sent with each request, such as Authorization or API keys."
+          label={t("ai_assist_ws_mcp_custom_headers", "Custom headers")}
+          description={t(
+            "ai_assist_ws_mcp_custom_headers_desc",
+            "Headers sent with each request, such as Authorization or API keys.",
+          )}
         >
           <OLButton
             variant="secondary"
@@ -137,7 +147,7 @@ export default function McpOptions({
             type="button"
             onClick={addHeader}
           >
-            Add header
+            {t("ai_assist_ws_mcp_add_header", "Add header")}
           </OLButton>
         </Setting>
 
@@ -158,7 +168,10 @@ export default function McpOptions({
                     autoComplete="off"
                     className="web-search-setting-input"
                     value={header.key}
-                    placeholder="Header name"
+                    placeholder={t(
+                      "ai_assist_ws_mcp_header_name",
+                      "Header name",
+                    )}
                     onChange={(e) => updateHeader(idx, "key", e.target.value)}
                   />
                   <OLFormControl
@@ -168,14 +181,22 @@ export default function McpOptions({
                     autoComplete="off"
                     className="flex-grow-1"
                     value={header.value}
-                    placeholder="Value"
+                    placeholder={t("ai_assist_ws_mcp_header_value", "Value")}
                     onChange={(e) => updateHeader(idx, "value", e.target.value)}
                   />
                   {isSensitive && (
                     <OLTooltip
                       id={`ai-web-search-mcp-header-toggle-${idx}`}
                       description={
-                        isRevealed ? "Hide header value" : "Show header value"
+                        isRevealed
+                          ? t(
+                              "ai_assist_ws_mcp_hide_header",
+                              "Hide header value",
+                            )
+                          : t(
+                              "ai_assist_ws_mcp_show_header",
+                              "Show header value",
+                            )
                       }
                     >
                       <span>
@@ -192,8 +213,16 @@ export default function McpOptions({
                           }
                           accessibilityLabel={
                             isRevealed
-                              ? `Hide header value for ${header.key || idx + 1}`
-                              : `Show header value for ${header.key || idx + 1}`
+                              ? t(
+                                  "ai_assist_ws_mcp_hide_header_for",
+                                  "Hide header value for __name__",
+                                  { name: header.key || idx + 1 },
+                                )
+                              : t(
+                                  "ai_assist_ws_mcp_show_header_for",
+                                  "Show header value for __name__",
+                                  { name: header.key || idx + 1 },
+                                )
                           }
                           icon={isRevealed ? "visibility_off" : "visibility"}
                         />
@@ -202,7 +231,7 @@ export default function McpOptions({
                   )}
                   <OLTooltip
                     id={`ai-web-search-mcp-header-remove-${idx}`}
-                    description="Remove"
+                    description={t("ai_assist_remove", "Remove")}
                   >
                     <span>
                       <OLIconButton
@@ -210,7 +239,11 @@ export default function McpOptions({
                         size="sm"
                         type="button"
                         onClick={() => removeHeader(idx)}
-                        accessibilityLabel={`Remove header ${idx + 1}`}
+                        accessibilityLabel={t(
+                          "ai_assist_ws_mcp_remove_header_n",
+                          "Remove header __index__",
+                          { index: idx + 1 },
+                        )}
                         icon="delete"
                       />
                     </span>

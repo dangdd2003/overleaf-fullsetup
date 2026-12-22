@@ -1,3 +1,4 @@
+import HoverHint from '@/shared/components/hover-hint'
 import { useState, useCallback, useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 import OLButton from '@/shared/components/ol/ol-button'
@@ -31,7 +32,7 @@ import {
   updateConnector,
 } from '../../connectors/api'
 import { connectWithPopup } from '../../connectors/oauth-popup'
-import { TEST_RESULT_MS, useAutoDismiss } from '../../hooks/use-auto-dismiss'
+import { ACTION_NOTICE_MS, useAutoDismiss } from '@/shared/hooks/use-auto-dismiss'
 import { SiteIcon, connectorIconUrl } from '../agent/site-icon'
 
 type ConnectorCardProps = {
@@ -177,8 +178,7 @@ export function ConnectorCard({
   const [isAuthorizing, setIsAuthorizing] = useState(false)
   const [testing, setTesting] = useState(false)
   const [confirmingRemove, setConfirmingRemove] = useState(false)
-  // What the last action came to. A failure stays until something succeeds;
-  // a success goes away by itself.
+  // Action results are temporary; sign-in guidance stays visible.
   const [result, setResult] = useState<{
     type: 'success' | 'warning' | 'error'
     text: string
@@ -189,9 +189,9 @@ export function ConnectorCard({
   const [signInPending, setSignInPending] = useState(false)
 
   useAutoDismiss(
-    result?.type === 'success',
+    result?.type === 'success' || result?.type === 'error',
     () => setResult(null),
-    TEST_RESULT_MS.success,
+    ACTION_NOTICE_MS,
     result
   )
 
@@ -427,13 +427,11 @@ export function ConnectorCard({
               connectorId={connector.id}
             />
           </div>
-          <span
-            className="connector-card-url"
-            title={connector.url}
-            data-testid={`connector-url-${connector.id}`}
-          >
-            {connector.url}
-          </span>
+          <HoverHint description={connector.url}>
+            <span className="connector-card-url" data-testid={`connector-url-${connector.id}`}>
+              {connector.url}
+            </span>
+          </HoverHint>
           <span className="connector-card-meta small">
             {testing ? (
               <span className="connector-card-testing" role="status">

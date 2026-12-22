@@ -9,7 +9,7 @@ const HistoryManager = require('./HistoryManager')
 const Errors = require('./Errors')
 const RangesManager = require('./RangesManager')
 const HistoryConversions = require('./HistoryConversions')
-const { extractOriginOrSource } = require('./Utils')
+const { computeDocHash, extractOriginOrSource } = require('./Utils')
 const { getTotalSizeOfLines } = require('./Limits')
 const Settings = require('@overleaf/settings')
 const RangesTracker = require('@overleaf/ranges-tracker')
@@ -24,6 +24,15 @@ const {
 } = require('overleaf-editor-core/lib/diff_as_text_operation')
 
 const MAX_UNFLUSHED_AGE = Settings.maxUnflushedAgeMs // document should be flushed to mongo this time after a change
+
+function matchesVersion(expected, version, lines, file) {
+  if (expected == null) return true
+  const current =
+    typeof expected === 'string'
+      ? `doc:${computeDocHash(file ? file.getLines() : lines)}`
+      : version
+  return current === expected
+}
 
 const DocumentManager = {
   /**
@@ -41,7 +50,11 @@ const DocumentManager = {
       projectHistoryId,
       unflushedTime,
       historyRangesSupport,
+      deletionReserved,
     } = await RedisManager.promises.getDoc(projectId, docId)
+    if (deletionReserved) {
+      throw new Errors.DeletionReservedError('document pending deletion')
+    }
     if (lines == null || version == null) {
       logger.debug(
         { projectId, docId },
@@ -187,7 +200,8 @@ const DocumentManager = {
     userId,
     undoing,
     external,
-    trackChanges
+    trackChanges,
+    expectedVersion
   ) {
     if (newLines == null) {
       throw new Error('No lines were provided to setDoc')
@@ -204,14 +218,18 @@ const DocumentManager = {
       type,
     } = await DocumentManager.getDoc(projectId, docId)
 
+    const file = type === 'history-ot' ? StringFileData.fromRaw(oldLines) : null
+    if (!matchesVersion(expectedVersion, version, oldLines, file)) {
+      return { versionConflict: true }
+    }
+
     logger.debug(
       { docId, projectId, oldLines, newLines },
       'setting a document via http'
     )
 
     let op
-    if (type === 'history-ot') {
-      const file = StringFileData.fromRaw(oldLines)
+    if (file) {
       const operation = diffAsTextOperation(
         file,
         newLines.join('\n'),
@@ -666,7 +684,8 @@ const DocumentManager = {
     userId,
     undoing,
     external,
-    trackChanges
+    trackChanges,
+    expectedVersion
   ) {
     const UpdateManager = require('./UpdateManager')
     return await UpdateManager.promises.lockUpdatesAndDo(
@@ -678,7 +697,8 @@ const DocumentManager = {
       userId,
       undoing,
       external,
-      trackChanges
+      trackChanges,
+      expectedVersion
     )
   },
 
@@ -699,6 +719,46 @@ const DocumentManager = {
       source,
       userId,
       trackChanges
+    )
+  },
+
+  async reserveDocDeletion(projectId, docId, expectedVersion) {
+    const { lines, version, type } = await DocumentManager.getDoc(
+      projectId,
+      docId
+    )
+    const file = type === 'history-ot' ? StringFileData.fromRaw(lines) : null
+    if (
+      expectedVersion == null ||
+      !matchesVersion(expectedVersion, version, lines, file)
+    ) {
+      return null
+    }
+    // Eviction alone would let a later edit reload the document from web.
+    // Hold a separate marker through web's structure update and cleanup.
+    await DocumentManager.flushAndDeleteDoc(projectId, docId, {})
+    const token = await RedisManager.promises.reserveDocDeletion(docId)
+    if (!token) return null
+    // The lock drains one bounded batch. Do not reserve ahead of a queued
+    // edit of this doc from another batch, or one received while flushing to
+    // persistence. Edits of other docs in the project do not block it.
+    const queue = require('./RealTimeRedisManager').promises
+    let granted = false
+    try {
+      granted = !(await queue.hasPendingDocUpdates(projectId, docId))
+      return granted ? token : null
+    } finally {
+      if (!granted) await RedisManager.promises.releaseDocDeletion(docId, token)
+    }
+  },
+
+  async reserveDocDeletionWithLock(projectId, docId, expectedVersion) {
+    const UpdateManager = require('./UpdateManager')
+    return UpdateManager.promises.lockUpdatesAndDo(
+      DocumentManager.reserveDocDeletion,
+      projectId,
+      docId,
+      expectedVersion
     )
   },
 

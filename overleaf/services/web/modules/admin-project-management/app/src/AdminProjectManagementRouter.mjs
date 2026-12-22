@@ -42,6 +42,19 @@ export default {
       AdminProjectManagementController.renderProjectDetail
     )
 
+    webRouter.get(
+      '/admin/project/:projectId/audit-logs',
+      AuthorizationMiddleware.ensureUserIsSiteAdmin,
+      AdminProjectManagementController.getAuditLogs
+    )
+
+    webRouter.post(
+      '/admin/project/:projectId/tex-live',
+      rateLimit,
+      AuthorizationMiddleware.ensureUserIsSiteAdmin,
+      AdminProjectManagementController.setTexLiveImage
+    )
+
     webRouter.post(
       '/admin/project/:projectId/transfer',
       rateLimit,

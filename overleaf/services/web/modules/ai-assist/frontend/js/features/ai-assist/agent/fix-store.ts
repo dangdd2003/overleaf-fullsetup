@@ -12,7 +12,8 @@ export interface StoredFix {
   running?: boolean
   error?: { code: string; message: string } | null
   feedback?: 'up' | 'down' | null
-  decidedEdits: Record<
+  /** Legacy cached fixes only; new transcripts carry authoritative tool results. */
+  decidedEdits?: Record<
     string,
     { path: string; startLine: number; accepted: boolean }
   >

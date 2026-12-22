@@ -1,0 +1,271 @@
+import { expect } from 'chai'
+import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import fetchMock from 'fetch-mock'
+import GitSyncPanel from '@modules/git-sync/frontend/js/components/git-sync-panel'
+import { formatRetryTime } from '@modules/git-sync/frontend/js/utils/git-sync-request'
+import { EditorContext } from '@/shared/context/editor-context'
+import { SplitTestProvider } from '@/shared/context/split-test-context'
+import type { GitProviderUi } from '@modules/git-sync/frontend/js/types/git-sync-types'
+
+const provider: GitProviderUi = {
+  id: 'github',
+  label: 'GitHub',
+  linkUrl: '/auth/github/oauth',
+  enabled: () => true,
+  Logo: () => null,
+}
+
+const PROJECT = '/project/proj1/github'
+
+// The integration row, which opens the sync modal
+const ROW = /Sync with a GitHub repository\./
+
+function setMeta() {
+  window.metaAttributesCache?.clear()
+  document.head.innerHTML =
+    '<meta name="ol-project_id" content="proj1">' +
+    '<meta name="ol-csrfToken" content="csrf-token-123">'
+}
+
+function renderPanel({ isProjectOwner = true, p = provider } = {}) {
+  return render(
+    <SplitTestProvider>
+      <EditorContext.Provider value={{ isProjectOwner } as any}>
+        <GitSyncPanel provider={p} />
+      </EditorContext.Provider>
+    </SplitTestProvider>
+  )
+}
+
+async function openModal() {
+  fireEvent.click(await screen.findByRole('button', { name: ROW }))
+}
+
+const linkedStatus = {
+  linked: true,
+  repo: { owner: 'octo', name: 'paper' },
+  branch: 'main',
+  syncState: 'idle',
+  incoming: 0,
+  canSync: true,
+}
+
+function mockStatus(project: object, account: object = { linked: true, username: 'octo' }) {
+  fetchMock.get(`${PROJECT}/status`, project)
+  fetchMock.get('/auth/github/status', account)
+}
+
+describe('GitSyncPanel', function () {
+  let originalHead: string
+  let originalCache: typeof window.metaAttributesCache
+  beforeEach(function () {
+    originalHead = document.head.innerHTML
+    originalCache = new Map(window.metaAttributesCache)
+    fetchMock.removeRoutes().clearHistory()
+    setMeta()
+  })
+  afterEach(function () {
+    document.head.innerHTML = originalHead
+    window.metaAttributesCache = originalCache
+    fetchMock.removeRoutes().clearHistory()
+  })
+
+  it('renders nothing and makes no request when the provider is disabled', function () {
+    mockStatus(linkedStatus)
+    const off = { ...provider, enabled: () => false }
+    const { container } = renderPanel({ p: off })
+    expect(container.firstChild).to.equal(null)
+    expect(fetchMock.callHistory.called(`${PROJECT}/status`)).to.equal(false)
+  })
+
+  it('renders nothing when the account turned the integration off', async function () {
+    mockStatus(linkedStatus, { linked: true, username: 'octo', turnedOff: true })
+    renderPanel()
+    await waitFor(() =>
+      expect(fetchMock.callHistory.called('/auth/github/status')).to.equal(true)
+    )
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(screen.queryByRole('button', { name: ROW })).to.equal(null)
+  })
+
+  it('offers repository creation in the modal when the account is linked and the project is not', async function () {
+    mockStatus({ linked: false })
+    fetchMock.get('/auth/github/orgs', { username: 'octo', orgs: [{ login: 'acme' }] })
+    renderPanel()
+    await openModal()
+    expect(await screen.findByRole('option', { name: 'acme' })).to.exist
+    expect((screen.getByLabelText('Private') as HTMLInputElement).checked).to.equal(true)
+  })
+
+  it('posts the new repository with the CSRF token', async function () {
+    mockStatus({ linked: false })
+    fetchMock.get('/auth/github/orgs', { username: 'octo', orgs: [] })
+    fetchMock.post(`${PROJECT}/create-repo`, { linked: true })
+    renderPanel()
+    await openModal()
+    fireEvent.change(await screen.findByLabelText('Repository Name'), { target: { value: 'paper' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Create repository' }))
+    await waitFor(() =>
+      expect(fetchMock.callHistory.called(`${PROJECT}/create-repo`)).to.equal(true)
+    )
+    const call = fetchMock.callHistory.lastCall(`${PROJECT}/create-repo`)!
+    expect(new Headers(call.options.headers as HeadersInit).get('X-Csrf-Token')).to.equal('csrf-token-123')
+    expect(JSON.parse(call.options.body as string)).to.deep.equal({
+      name: 'paper',
+      owner: 'octo',
+      isPrivate: true,
+    })
+  })
+
+  it('asks the user to link the account in the modal when it is not linked', async function () {
+    mockStatus({ linked: false }, { linked: false })
+    renderPanel()
+    await openModal()
+    const link = await screen.findByRole('link', { name: /Go to account settings/ })
+    expect(link.getAttribute('href')).to.equal('/user/settings#project-sync')
+    expect(screen.queryByRole('button', { name: 'Create repository' })).to.equal(null)
+  })
+
+  it('tells a collaborator on an unlinked project that only the owner can set it up', async function () {
+    mockStatus({ linked: false })
+    renderPanel({ isProjectOwner: false })
+    await openModal()
+    expect(
+      await screen.findByText('Only the project owner can set up GitHub for this project.')
+    ).to.exist
+    expect(screen.queryByRole('button', { name: 'Create repository' })).to.equal(null)
+    expect(screen.queryByRole('link', { name: /Go to account settings/ })).to.equal(null)
+  })
+
+  it('keeps sync controls visible but disabled when sync is not allowed', async function () {
+    mockStatus({ ...linkedStatus, canSync: false })
+    renderPanel()
+    await openModal()
+    const pull = (await screen.findByRole('button', { name: 'Pull changes from GitHub' })) as HTMLButtonElement
+    expect(pull.disabled).to.equal(true)
+    const push = screen.getByRole('button', { name: 'Push changes to GitHub' }) as HTMLButtonElement
+    expect(push.disabled).to.equal(true)
+    expect((screen.getByRole('button', { name: 'Unlink' }) as HTMLButtonElement).disabled).to.equal(false)
+  })
+
+  it('disables sync for collaborators and hides unlink', async function () {
+    mockStatus(linkedStatus)
+    renderPanel({ isProjectOwner: false })
+    await openModal()
+    const pull = (await screen.findByRole('button', { name: 'Pull changes from GitHub' })) as HTMLButtonElement
+    expect(pull.disabled).to.equal(true)
+    expect(screen.queryByRole('button', { name: 'Unlink' })).to.equal(null)
+  })
+
+  it('shows a reconnect link in the modal when the link needs renewing', async function () {
+    mockStatus({ ...linkedStatus, canSync: false, reconnectRequired: true })
+    renderPanel()
+    await openModal()
+    const reconnect = await screen.findByRole('link', { name: 'Reconnect GitHub' })
+    expect(reconnect.getAttribute('href')).to.equal('/auth/github/oauth')
+  })
+
+  it('explains a changed server', async function () {
+    mockStatus({ ...linkedStatus, canSync: false, serverChanged: true })
+    renderPanel()
+    await openModal()
+    expect(
+      await screen.findByText('This project was linked to another GitHub server. Unlink it, then link it again.')
+    ).to.exist
+    expect(
+      (screen.getByRole('button', { name: 'Push changes to GitHub' }) as HTMLButtonElement).disabled
+    ).to.equal(true)
+  })
+
+  it('reports a push that conflicts', async function () {
+    mockStatus(linkedStatus)
+    fetchMock.post(`${PROJECT}/push`, { code: 'conflict', branchName: 'overleaf-sync-2' })
+    renderPanel()
+    await openModal()
+    fireEvent.click(await screen.findByRole('button', { name: 'Push changes to GitHub' }))
+    expect(
+      await screen.findByText('Changes conflict. They were pushed to overleaf-sync-2 for a manual merge.')
+    ).to.exist
+    expect(screen.queryByText('Changes pushed.')).to.equal(null)
+  })
+
+  it('shows the local retry time for a rate limit error', async function () {
+    const retryAt = '2026-12-17T15:30:00.000Z'
+    mockStatus(linkedStatus)
+    fetchMock.post(`${PROJECT}/pull`, {
+      status: 429,
+      body: { code: 'rate_limited', message: 'slow down', retryAt },
+    })
+    renderPanel()
+    await openModal()
+    fireEvent.click(await screen.findByRole('button', { name: 'Pull changes from GitHub' }))
+    const expected = formatRetryTime(retryAt)
+    expect(await screen.findByText(`GitHub rate limit reached. Try again at ${expected}.`)).to.exist
+  })
+
+  it('shows the busy message when a sync is already running', async function () {
+    mockStatus(linkedStatus)
+    fetchMock.post(`${PROJECT}/pull`, { status: 409, body: { code: 'busy', message: 'busy' } })
+    renderPanel()
+    await openModal()
+    fireEvent.click(await screen.findByRole('button', { name: 'Pull changes from GitHub' }))
+    expect(await screen.findByText('A sync is already running. Try again in a moment.')).to.exist
+  })
+
+  it('names the conflict branch after a pull that conflicts', async function () {
+    mockStatus(linkedStatus)
+    fetchMock.post(`${PROJECT}/pull`, { code: 'conflict', branchName: 'overleaf-sync-1' })
+    renderPanel()
+    await openModal()
+    fireEvent.click(await screen.findByRole('button', { name: 'Pull changes from GitHub' }))
+    expect(
+      await screen.findByText('Changes conflict. They were pushed to overleaf-sync-1 for a manual merge.')
+    ).to.exist
+  })
+
+  it('offers continue merge while in conflict', async function () {
+    mockStatus({ ...linkedStatus, syncState: 'conflict', conflictBranch: 'overleaf-sync-1' })
+    renderPanel()
+    await openModal()
+    expect(await screen.findByRole('button', { name: 'I have manually merged. Continue' })).to.exist
+    expect(screen.queryByRole('button', { name: 'Pull changes from GitHub' })).to.equal(null)
+  })
+
+  it('pushes with the commit message', async function () {
+    mockStatus(linkedStatus)
+    fetchMock.post(`${PROJECT}/push`, { ok: true })
+    renderPanel()
+    await openModal()
+    fireEvent.change(await screen.findByLabelText('Commit message'), { target: { value: 'fix typo' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Push changes to GitHub' }))
+    await waitFor(() => expect(fetchMock.callHistory.called(`${PROJECT}/push`)).to.equal(true))
+    const call = fetchMock.callHistory.lastCall(`${PROJECT}/push`)!
+    expect(JSON.parse(call.options.body as string)).to.deep.equal({ message: 'fix typo' })
+  })
+
+  it('explains a refusal returned by an action', async function () {
+    mockStatus(linkedStatus)
+    fetchMock.post(`${PROJECT}/pull`, {
+      status: 403,
+      body: { code: 'disabled_by_admin', message: 'GitHub sync is disabled by an administrator' },
+    })
+    renderPanel()
+    await openModal()
+    fireEvent.click(await screen.findByRole('button', { name: 'Pull changes from GitHub' }))
+    expect(await screen.findByText('GitHub sync is disabled by an administrator')).to.exist
+  })
+
+  it('confirms in the modal before unlinking', async function () {
+    mockStatus(linkedStatus)
+    fetchMock.post(`${PROJECT}/unlink`, { ok: true })
+    renderPanel()
+    await openModal()
+    fireEvent.click(await screen.findByRole('button', { name: 'Unlink' }))
+    expect(
+      await screen.findByText('This project will stop syncing with the repository. Your files and the repository stay as they are.')
+    ).to.exist
+    expect(fetchMock.callHistory.called(`${PROJECT}/unlink`)).to.equal(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Unlink' }))
+    await waitFor(() => expect(fetchMock.callHistory.called(`${PROJECT}/unlink`)).to.equal(true))
+  })
+})

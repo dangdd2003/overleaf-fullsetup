@@ -1,6 +1,8 @@
 import { useEffect } from 'react'
 import classNames from 'classnames'
+import { useTranslation } from 'react-i18next'
 import OLFormControl from '@/shared/components/ol/ol-form-control'
+import OLTooltip from '@/shared/components/ol/ol-tooltip'
 import MaterialIcon from '@/shared/components/material-icon'
 import { usePersistedResize } from '@/shared/hooks/use-resize'
 import { useScrolled } from '@/features/project-list/components/sidebar/use-scroll'
@@ -17,18 +19,18 @@ export function splitSharedPrefix(paths: string[]) {
   if (!paths.length) {
     return { prefix: '', suffixes: [] }
   }
-  const segments = paths.map(path => path.split('/').filter(Boolean))
-  const shortest = Math.min(...segments.map(parts => parts.length))
+  const segments = paths.map((path) => path.split('/').filter(Boolean))
+  const shortest = Math.min(...segments.map((parts) => parts.length))
   let shared = 0
   while (
     shared < shortest - 1 &&
-    segments.every(parts => parts[shared] === segments[0][shared])
+    segments.every((parts) => parts[shared] === segments[0][shared])
   ) {
     shared++
   }
   return {
     prefix: segments[0]?.slice(0, shared).join('/') ?? '',
-    suffixes: segments.map(parts => parts.slice(shared).join('/')),
+    suffixes: segments.map((parts) => parts.slice(shared).join('/')),
   }
 }
 
@@ -51,6 +53,7 @@ export default function ApiDocsSidebar({
   activeAnchor?: string | null
   onNavigate?: () => void
 }) {
+  const { t } = useTranslation()
   const filtering = query.trim().length > 0
   const { mousePos, getHandleProps, getTargetProps } = usePersistedResize({
     name: 'api-docs-sidebar',
@@ -63,7 +66,7 @@ export default function ApiDocsSidebar({
     const link = activeAnchor
       ? Array.from(
           container?.querySelectorAll<HTMLElement>('a[href^="#"]') ?? []
-        ).find(a => a.getAttribute('href') === `#${activeAnchor}`)
+        ).find((a) => a.getAttribute('href') === `#${activeAnchor}`)
       : null
     if (!container || !link) {
       return
@@ -84,28 +87,53 @@ export default function ApiDocsSidebar({
         },
       })}
     >
-      <nav aria-label="API reference" className="flex-grow flex-shrink">
+      <nav
+        aria-label={t('api_docs_nav_aria_label', 'API reference')}
+        className="flex-grow flex-shrink"
+      >
         <div className="project-list-sidebar-scroll" ref={containerRef}>
           <div className="api-docs-search">
             <form
               role="search"
               className="project-search"
-              onSubmit={event => event.preventDefault()}
+              onSubmit={(event) => event.preventDefault()}
             >
               <OLFormControl
                 type="search"
                 size="sm"
-                aria-label="Filter endpoints by path, summary, method or tag"
-                placeholder="Filter endpoints"
+                aria-label={t(
+                  'api_docs_filter_aria_label',
+                  'Filter endpoints by path, summary, method or tag'
+                )}
+                placeholder={t(
+                  'api_docs_filter_placeholder',
+                  'Filter endpoints'
+                )}
                 value={query}
-                onChange={event => onQueryChange(event.target.value)}
+                onChange={(event) => onQueryChange(event.target.value)}
                 prepend={<MaterialIcon type="search" />}
               />
             </form>
             <p className="api-docs-count" aria-live="polite">
               {filtering
-                ? `${matchCount} of ${totalCount} endpoints`
-                : `${totalCount} endpoints`}
+                ? totalCount === 1
+                  ? t(
+                      'api_docs_match_count_singular',
+                      '__matchCount__ of __totalCount__ endpoint',
+                      { matchCount, totalCount }
+                    )
+                  : t(
+                      'api_docs_match_count_plural',
+                      '__matchCount__ of __totalCount__ endpoints',
+                      { matchCount, totalCount }
+                    )
+                : totalCount === 1
+                  ? t('api_docs_endpoint_singular', '__count__ endpoint', {
+                      count: totalCount,
+                    })
+                  : t('api_docs_endpoint_plural', '__count__ endpoints', {
+                      count: totalCount,
+                    })}
             </p>
           </div>
 
@@ -113,7 +141,7 @@ export default function ApiDocsSidebar({
           {/* eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-noninteractive-element-interactions */}
           <ul
             className="api-docs-nav-list api-docs-nav"
-            onClick={event => {
+            onClick={(event) => {
               if ((event.target as HTMLElement).closest('a')) {
                 onNavigate?.()
               }
@@ -128,7 +156,7 @@ export default function ApiDocsSidebar({
                   })}
                 >
                   <MaterialIcon type="key" />
-                  Authentication schemes
+                  {t('api_docs_auth_schemes', 'Authentication schemes')}
                 </a>
               </li>
             )}
@@ -143,16 +171,13 @@ export default function ApiDocsSidebar({
                   </p>
                 )}
                 <ul className="api-docs-nav-list">
-                  {section.tags.map(tag => {
+                  {section.tags.map((tag) => {
                     const { prefix, suffixes } = splitSharedPrefix(
-                      tag.endpoints.map(endpoint => endpoint.path)
+                      tag.endpoints.map((endpoint) => endpoint.path)
                     )
                     return (
                       <li key={tag.anchor}>
-                        <a
-                          href={`#${tag.anchor}`}
-                          className="api-docs-nav-tag"
-                        >
+                        <a href={`#${tag.anchor}`} className="api-docs-nav-tag">
                           {tag.name}
                         </a>
                         {prefix && (
@@ -166,33 +191,35 @@ export default function ApiDocsSidebar({
                             const summary = endpoint.operation.summary
                             return (
                               <li key={endpoint.id}>
-                                <a
-                                  href={`#${endpoint.id}`}
-                                  title={summary || endpoint.path}
-                                  aria-label={
-                                    summary ? `${label}: ${summary}` : label
-                                  }
-                                  className={classNames(
-                                    'api-docs-nav-endpoint',
-                                    {
-                                      'is-active':
-                                        activeAnchor === endpoint.id,
-                                    }
-                                  )}
-                                  aria-current={
-                                    activeAnchor === endpoint.id
-                                      ? 'location'
-                                      : undefined
-                                  }
+                                <OLTooltip
+                                  id={`api-docs-nav-${endpoint.id}`}
+                                  description={summary || endpoint.path}
                                 >
-                                  <MethodBadge
-                                    method={endpoint.method}
-                                    className="api-docs-method-sm"
-                                  />
-                                  <NavPath
-                                    path={`/${suffixes[index]}`}
-                                  />
-                                </a>
+                                  <a
+                                    href={`#${endpoint.id}`}
+                                    aria-label={
+                                      summary ? `${label}: ${summary}` : label
+                                    }
+                                    className={classNames(
+                                      'api-docs-nav-endpoint',
+                                      {
+                                        'is-active':
+                                          activeAnchor === endpoint.id,
+                                      }
+                                    )}
+                                    aria-current={
+                                      activeAnchor === endpoint.id
+                                        ? 'location'
+                                        : undefined
+                                    }
+                                  >
+                                    <MethodBadge
+                                      method={endpoint.method}
+                                      className="api-docs-method-sm"
+                                    />
+                                    <NavPath path={`/${suffixes[index]}`} />
+                                  </a>
+                                </OLTooltip>
                               </li>
                             )
                           })}

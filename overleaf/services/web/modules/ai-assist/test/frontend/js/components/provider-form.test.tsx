@@ -445,14 +445,14 @@ describe('ProviderForm', function () {
     })
   })
 
-  it('hard fixes the ending /v1 when saving or testing OpenAI endpoints', function () {
+  it('preserves an OpenAI-compatible base URL when saving', function () {
     const onSave = sinon.spy()
     renderForm({
       initial: { type: 'openai', baseUrl: 'https://api.openai.com', apiKey: 'k', model: 'gpt-4o' },
       onSave,
     })
     fireEvent.submit(screen.getByRole('button', { name: 'Save' }).closest('form')!)
-    expect(onSave.firstCall.args[0].baseUrl).to.equal('https://api.openai.com/v1')
+    expect(onSave.firstCall.args[0].baseUrl).to.equal('https://api.openai.com')
   })
 
   it('cleans /v1 from Anthropic compatible endpoint', function () {

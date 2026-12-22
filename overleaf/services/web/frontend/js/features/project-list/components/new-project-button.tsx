@@ -172,6 +172,15 @@ function NewProjectButton({
     onClick: (e: React.MouseEvent) => void
   }> = importProjectFromGithubMenu?.import.default
 
+  const [gitlabMenu] = importOverleafModules('importProjectFromGitlabMenu')
+  const GitlabMenu: JSXElementConstructor<{
+    onClick: (e: React.MouseEvent) => void
+  }> = gitlabMenu?.import.default
+  const [giteaMenu] = importOverleafModules('importProjectFromGiteaMenu')
+  const GiteaMenu: JSXElementConstructor<{
+    onClick: (e: React.MouseEvent) => void
+  }> = giteaMenu?.import.default
+
   return (
     <>
       <OLDropdown
@@ -247,13 +256,37 @@ function NewProjectButton({
                 </OLDropdownItem>
               </li>
             )}
-            {ImportProjectFromGithubMenu && (
+            {ImportProjectFromGithubMenu && getMeta('ol-githubSyncEnabled') && (
               <li role="none">
                 <ImportProjectFromGithubMenu
                   onClick={e =>
                     handleModalMenuClick(e, {
                       modalVariant: 'import_from_github',
                       dropdownMenuEvent: 'import-from-github',
+                    })
+                  }
+                />
+              </li>
+            )}
+            {GitlabMenu && getMeta('ol-gitlabSyncEnabled') && (
+              <li role="none">
+                <GitlabMenu
+                  onClick={e =>
+                    handleModalMenuClick(e, {
+                      modalVariant: 'import_from_gitlab',
+                      dropdownMenuEvent: 'import-from-gitlab',
+                    })
+                  }
+                />
+              </li>
+            )}
+            {GiteaMenu && getMeta('ol-giteaSyncEnabled') && (
+              <li role="none">
+                <GiteaMenu
+                  onClick={e =>
+                    handleModalMenuClick(e, {
+                      modalVariant: 'import_from_gitea',
+                      dropdownMenuEvent: 'import-from-gitea',
                     })
                   }
                 />

@@ -19,7 +19,8 @@
   overflow: hidden;
   word-wrap: break-word;
   cursor: text;
-  background-color: var(--white);
+  background-color: var(--input-field-bg);
+  border-color: var(--input-field-border-color);
   height: 100%;
   display: flex;
   flex-wrap: wrap;
@@ -59,6 +60,7 @@
 }
 
 .tags-input .tags .input {
+  color: var(--input-field-color);
   border: 0;
   outline: none;
   flex-grow: 1;

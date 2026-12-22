@@ -56,6 +56,8 @@ class ResourceGoneError extends BackwardCompatibleError {}
 
 class DuplicateNameError extends OError {}
 
+class UploadConflictError extends OError {}
+
 class InvalidNameError extends BackwardCompatibleError {}
 
 class UnsupportedFileTypeError extends BackwardCompatibleError {}
@@ -397,6 +399,7 @@ module.exports = {
   TooManyFilesError,
   ResourceGoneError,
   DuplicateNameError,
+  UploadConflictError,
   InvalidNameError,
   UnsupportedFileTypeError,
   FileTooLargeError,

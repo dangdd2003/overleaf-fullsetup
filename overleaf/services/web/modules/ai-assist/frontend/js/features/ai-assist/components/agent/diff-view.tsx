@@ -1,4 +1,6 @@
+import HoverHint from '@/shared/components/hover-hint'
 import React, { useMemo } from 'react'
+import { useTranslation } from 'react-i18next'
 import { diffLines, diffWordsWithSpace, type Change } from 'diff'
 import { useEditorThemeStyles } from '../../hooks/use-editor-theme-styles'
 import {
@@ -120,6 +122,7 @@ export default function DiffView({
   path?: string
   onLineClick?: (line: number) => void
 }) {
+  const { t } = useTranslation()
   const { editorStyle, editorTheme, isDark } = useEditorThemeStyles()
   useEditorHighlightStyle(editorTheme)
   const safeOldText =
@@ -150,21 +153,30 @@ export default function DiffView({
   )
 
   const renderGutter = (kind: RowKind, lineNo: number) => (
-    <span
-      role={onLineClick ? 'button' : undefined}
-      tabIndex={onLineClick ? 0 : undefined}
-      className={`diff-gutter ${onLineClick ? 'diff-gutter-clickable' : ''}`}
-      onClick={onLineClick ? () => onLineClick(lineNo) : undefined}
-      onKeyDown={
-        onLineClick ? e => e.key === 'Enter' && onLineClick(lineNo) : undefined
+    <HoverHint
+      description={
+        onLineClick
+          ? t('ai_assist_jump_to_line', 'Jump to line __line__', {
+              line: lineNo,
+            })
+          : undefined
       }
-      title={onLineClick ? `Jump to line ${lineNo}` : undefined}
     >
-      <span className="diff-line-no">{lineNo}</span>
-      <span className="diff-sign" aria-hidden="true">
-        {SIGNS[kind]}
+      <span
+        role={onLineClick ? 'button' : undefined}
+        tabIndex={onLineClick ? 0 : undefined}
+        className={`diff-gutter ${onLineClick ? 'diff-gutter-clickable' : ''}`}
+        onClick={onLineClick ? () => onLineClick(lineNo) : undefined}
+        onKeyDown={
+          onLineClick ? e => e.key === 'Enter' && onLineClick(lineNo) : undefined
+        }
+      >
+        <span className="diff-line-no">{lineNo}</span>
+        <span className="diff-sign" aria-hidden="true">
+          {SIGNS[kind]}
+        </span>
       </span>
-    </span>
+    </HoverHint>
   )
 
   // The row keeps diff-del/diff-ins so a whole changed line can be found as one

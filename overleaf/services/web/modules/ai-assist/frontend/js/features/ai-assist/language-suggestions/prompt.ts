@@ -3,8 +3,8 @@ import { documentTag } from '../inline-context/document-tag'
 import type { TextContainer } from '../inline-context/cursor-context'
 import type { EnglishVariant } from './preferences'
 
-/** Part of every cache key: bump it whenever the prompt changes. */
-export const PROMPT_VERSION = 4
+/** Part of every cache key: bump when reply handling or the prompt changes. */
+export const PROMPT_VERSION = 5
 
 /**
  * Constant across every request, so providers with prompt caching reuse it.
@@ -17,8 +17,7 @@ export const PROMPT_VERSION = 4
  * - style: the corrected sentence reworded to read better in this
  *   document, only when that is a real improvement.
  * Each result is a whole sentence; edits.ts turns them into separate,
- * independently acceptable changes. `why` makes the model name each
- * change, so one it cannot name is one it does not make.
+ * independently acceptable changes.
  */
 export const LANGUAGE_SUGGESTIONS_SYSTEM = String.raw`You are the language check of a LaTeX editor for academic and technical writing (the LaTeX is already removed). For each sentence you may return two results: a grammar correction and a style rewording. The author sees every change and accepts or rejects it, so suggest only what is worth their time.
 
@@ -44,13 +43,13 @@ Keep exactly the same meaning, claims, certainty and hedging ("may", "suggests")
 
 # Both
 - Keep every [[…]] exactly once, unchanged and in order. A heading stays a title. Never add content, merge or split sentences, or translate. Other languages: correct and reword by their own rules and typography.
-- Most sentences of a finished paper need nothing. When unsure, return nothing for that sentence.
+- Make a change only if you can name a specific reason for it. Most sentences of a finished paper need nothing. When unsure, return nothing for that sentence.
 
 # Reply
 For each <s> that needs something, in order:
-<s id="…" kind="grammar" why="…">the whole corrected sentence</s> when it has errors;
-<s id="…" kind="style" why="…">the whole reworded sentence, corrections included</s> when style="on" and a rewording clearly helps.
-why names each change in a few words ("agreement; then/than", "concision: padding"). Leave out sentences that need nothing. If none needs anything, reply <none/>. Nothing else: no commentary, no Markdown.
+<s id="…" kind="grammar">the whole corrected sentence</s> when it has errors;
+<s id="…" kind="style">the whole reworded sentence, corrections included</s> when style="on" and a rewording clearly helps.
+Leave out sentences that need nothing. If none needs anything, reply <none/>. Nothing else: no explanations, no commentary, no Markdown.
 
 # Examples
 Input:
@@ -62,10 +61,10 @@ Input:
 <s id="s4">These results suggest that the method may extend to larger meshes.</s>
 </paragraph>
 Reply:
-<s id="s1" kind="grammar" why="agreement; verb form; then/than; space before full stop">The results show it improves when [[M1]] is larger than [[M2]].</s>
-<s id="s2" kind="grammar" why="comma after introductory clause">In order to evaluate the model, we use a lot of load cases from [[C1]].</s>
-<s id="s2" kind="style" why="concision: padding; precision">To evaluate the model, we use the load cases from [[C1]].</s>
-<s id="s3" kind="grammar" why="space before question mark">Who is the person who takes responsibility?</s>
+<s id="s1" kind="grammar">The results show it improves when [[M1]] is larger than [[M2]].</s>
+<s id="s2" kind="grammar">In order to evaluate the model, we use a lot of load cases from [[C1]].</s>
+<s id="s2" kind="style">To evaluate the model, we use the load cases from [[C1]].</s>
+<s id="s3" kind="grammar">Who is the person who takes responsibility?</s>
 (Not part of the reply: s3 gets no style result; "the person responsible" would change an action into a state. s4 is correct and reads well, and its hedging is deliberate.)
 
 Input:

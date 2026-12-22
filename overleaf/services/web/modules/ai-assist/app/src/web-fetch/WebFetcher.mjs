@@ -1,6 +1,7 @@
 import { ProviderError } from '../AiAssistErrors.mjs'
 import { connectorFetch } from '../connectors/ConnectorFetch.mjs'
 import { adapterContext } from './adapters/common.mjs'
+import { biomedicalAdapter, isRestrictedPmcUrl } from './adapters/biomedical.mjs'
 import { ADAPTERS, matchAdapter } from './adapters/index.mjs'
 import { documentFromResponse, makeDocument } from './document.mjs'
 import { assessContent } from './quality.mjs'
@@ -133,6 +134,10 @@ export class WebFetcher {
     this.hedgeMs = hedgeMs
     this.owner = String(owner ?? 'default')
     this.now = now
+  }
+
+  adapterContext(options) {
+    return adapterContext({ ...options, fetchPage: this.fetchPage })
   }
 
   /**
@@ -441,6 +446,25 @@ export class WebFetcher {
       return null
     }
 
+    // Never submit an explicit ResearchGate URL to a reader or an archive.
+    if (/(?:^|\.)researchgate\.net$/i.test(host.replace(/\.$/, ''))) {
+      throw webError('ResearchGate is not an automated paper source. Use a DOI, publisher or authorized repository link instead.')
+    }
+    const biomedical = biomedicalAdapter.match(parsed)
+    if (!biomedical && isRestrictedPmcUrl(parsed)) {
+      throw webError('Provide a PMC article link with a PMCID to read the designated record.')
+    }
+    if (biomedical) {
+      // Terminal even for an OA link discovered by the DOI reader. A public
+      // API failure is not permission to scrape the article page.
+      const remaining = deadline - this.now()
+      if (remaining <= 0) throw webError('The academic lookup timed out.', { kind: 'network' })
+      const step = AbortSignal.timeout(Math.min(STEP_TIMEOUT_MS.adapter, remaining))
+      const ctx = this.adapterContext({ fresh, signal: signal ? AbortSignal.any([signal, step]) : step })
+      const doc = await biomedicalAdapter.read(url, ctx)
+      return done({ ...doc, via: biomedicalAdapter.name })
+    }
+
     // 1. Paid provider readers run first if configured
     if (!gone && this.rotator) {
       const readerPlan = this.rotator.plan('read')
@@ -470,8 +494,7 @@ export class WebFetcher {
           stepSignal =>
             adapter.read(
               url,
-              adapterContext({
-                fetchPage: this.fetchPage,
+              this.adapterContext({
                 signal: stepSignal,
                 fresh,
                 ladder: target =>
@@ -531,7 +554,7 @@ export class WebFetcher {
     let errorMsg = `Could not read ${url}: ${tried.join(' · ')}.`
     if (sawBrowserChallenge && !this.browser) {
       errorMsg +=
-        ' This page needs a real browser (it runs a bot check or renders in JavaScript); the overleaf-browser sidecar can read it.'
+        ' This page needs a real browser (it runs a bot check or renders in JavaScript); the browser sidecar can read it.'
     }
 
     throw webError(errorMsg, {

@@ -1,8 +1,11 @@
+import HoverHint from '@/shared/components/hover-hint'
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   CaretRight,
+  Check,
   Crop,
+  Globe,
   Paperclip,
   PlugsConnected,
   Wrench,
@@ -11,8 +14,12 @@ import { useChatConnectors } from '../../connectors/use-chat-connectors'
 import { ConnectorView } from '../../connectors/types'
 import { placementSide, useFloatingBox } from '../../floating/use-floating-box'
 import { SiteIcon, connectorIconUrl } from './site-icon'
+import { isWebToolsAvailable } from '../../provider-store'
 
 export interface ComposerPlusMenuProps {
+  projectId?: string
+  webSearchEnabled?: boolean
+  onWebSearchEnabledChange?: (enabled: boolean) => void
   isOpen: boolean
   onClose: () => void
   onAddFiles: () => void
@@ -22,6 +29,8 @@ export interface ComposerPlusMenuProps {
   /** Starts or cancels drawing a box on the PDF; the item shows only with it. */
   onTogglePdfArea?: () => void
   /** Whether a box is being drawn, so the item offers to cancel it. */
+  pdfViewerAvailable?: boolean
+  pdfAreaDisabled?: boolean
   pdfAreaSelecting?: boolean
 }
 
@@ -126,15 +135,35 @@ function ConnectorAvatar({
 }
 
 export function ComposerPlusMenu({
+  projectId,
+  webSearchEnabled = false,
+  onWebSearchEnabledChange,
   isOpen,
   onClose,
   onAddFiles,
   onSlashCommands,
   chatId = null,
   onTogglePdfArea,
+  pdfViewerAvailable = true,
+  pdfAreaDisabled = false,
   pdfAreaSelecting = false,
 }: ComposerPlusMenuProps) {
   const { t } = useTranslation()
+  const [searchAvailable, setSearchAvailable] = useState(false)
+  useEffect(() => {
+    setSearchAvailable(false)
+    if (!isOpen || !projectId || !isWebToolsAvailable()) return
+    const controller = new AbortController()
+    fetch(`/ai-assist/projects/${encodeURIComponent(projectId)}/web-tools/search-availability`, {
+      signal: controller.signal,
+    })
+      .then(response => response.ok ? response.json() : null)
+      .then(data => {
+        if (!controller.signal.aborted) setSearchAvailable(data?.available === true)
+      })
+      .catch(() => {})
+    return () => controller.abort()
+  }, [isOpen, projectId])
   const menuRef = useRef<HTMLDivElement>(null)
   const connectorsItemRef = useRef<HTMLButtonElement | null>(null)
   const submenuRef = useRef<HTMLDivElement | null>(null)
@@ -375,29 +404,38 @@ export function ComposerPlusMenu({
       </button>
 
       {onTogglePdfArea && (
-        <button
-          type="button"
-          className="ai-assist-plus-menu-item"
-          role="menuitem"
-          aria-pressed={pdfAreaSelecting}
-          title={t(
-            'ai_assist_pdf_area_select_hint',
-            'Draw a box on the PDF to send that part to the AI'
-          )}
-          onClick={handlePdfArea}
+        <HoverHint
+          description={!pdfViewerAvailable && !pdfAreaSelecting
+            ? t('ai_assist_pdf_area_needs_preview', 'Open the built-in PDF preview to select an area')
+            : t('ai_assist_pdf_area_select_hint', 'Draw a box on the PDF to send that part to the AI')}
         >
-          <span className="ai-assist-plus-menu-icon" aria-hidden="true">
-            <Crop size={16} />
+          <span
+            className="d-block"
+            tabIndex={pdfAreaDisabled || (!pdfAreaSelecting && !pdfViewerAvailable) ? 0 : undefined}
+          >
+            <button
+              type="button"
+              className="ai-assist-plus-menu-item"
+              role="menuitem"
+              disabled={pdfAreaDisabled || (!pdfAreaSelecting && !pdfViewerAvailable)}
+              style={pdfAreaDisabled || (!pdfAreaSelecting && !pdfViewerAvailable) ? { pointerEvents: 'none' } : undefined}
+              aria-pressed={pdfAreaSelecting}
+              onClick={handlePdfArea}
+            >
+              <span className="ai-assist-plus-menu-icon" aria-hidden="true">
+                <Crop size={16} />
+              </span>
+              <span className="ai-assist-plus-menu-label">
+                {pdfAreaSelecting
+                  ? t('ai_assist_pdf_area_cancel', 'Cancel PDF area')
+                  : t('ai_assist_pdf_area_select', 'Select PDF area')}
+              </span>
+              {pdfAreaSelecting && (
+                <span className="ai-assist-plus-menu-shortcut">Esc</span>
+              )}
+            </button>
           </span>
-          <span className="ai-assist-plus-menu-label">
-            {pdfAreaSelecting
-              ? t('ai_assist_pdf_area_cancel', 'Cancel PDF area')
-              : t('ai_assist_pdf_area_select', 'Select PDF area')}
-          </span>
-          {pdfAreaSelecting && (
-            <span className="ai-assist-plus-menu-shortcut">Esc</span>
-          )}
-        </button>
+        </HoverHint>
       )}
 
       <button
@@ -437,6 +475,29 @@ export function ComposerPlusMenu({
             aria-hidden="true"
           />
         </button>
+      )}
+
+      {isWebToolsAvailable() && onWebSearchEnabledChange && (
+        <HoverHint
+          description={!searchAvailable ? t('ai_assist_web_search_unavailable', 'Web search is unavailable') : undefined}
+          disabled={!searchAvailable}
+          block
+        >
+          <button
+            type="button"
+            className="ai-assist-plus-menu-item"
+            role="menuitemcheckbox"
+            aria-checked={searchAvailable && webSearchEnabled}
+            disabled={!searchAvailable}
+            onClick={() => onWebSearchEnabledChange(!webSearchEnabled)}
+          >
+            <span className="ai-assist-plus-menu-icon" aria-hidden="true"><Globe size={16} /></span>
+            <span className="ai-assist-plus-menu-label">{t('ai_assist_web_search', 'Web search')}</span>
+            {searchAvailable && webSearchEnabled && (
+              <Check size={16} className="ai-assist-plus-menu-check" aria-hidden="true" />
+            )}
+          </button>
+        </HoverHint>
       )}
 
       {showConnectors && submenuOpen && (
@@ -484,32 +545,32 @@ export function ComposerPlusMenu({
               connectors.map(connector => {
                 const isActive = !disabledIds.includes(connector.id)
                 return (
-                  <div
-                    key={connector.id}
-                    role="menuitemcheckbox"
-                    aria-checked={isActive}
-                    tabIndex={0}
-                    title={connector.name}
-                    className="ai-assist-plus-menu-item ai-assist-plus-connector"
-                    onClick={event => {
-                      event.preventDefault()
-                      setConnectorEnabled(connector.id, !isActive)
-                    }}
-                    onKeyDown={event =>
-                      handleConnectorRowKeyDown(event, connector.id, isActive)
-                    }
-                  >
-                    <ConnectorAvatar connector={connector} />
-                    <span className="ai-assist-plus-connector-name">
-                      {connector.name}
-                    </span>
-                    <span
-                      className={`ai-assist-plus-switch ${isActive ? 'is-on' : ''}`}
-                      aria-hidden="true"
+                  <HoverHint key={connector.id} description={connector.name}>
+                    <div
+                      role="menuitemcheckbox"
+                      aria-checked={isActive}
+                      tabIndex={0}
+                      className="ai-assist-plus-menu-item ai-assist-plus-connector"
+                      onClick={event => {
+                        event.preventDefault()
+                        setConnectorEnabled(connector.id, !isActive)
+                      }}
+                      onKeyDown={event =>
+                        handleConnectorRowKeyDown(event, connector.id, isActive)
+                      }
                     >
-                      <span className="ai-assist-plus-switch-knob" />
-                    </span>
-                  </div>
+                      <ConnectorAvatar connector={connector} />
+                      <span className="ai-assist-plus-connector-name">
+                        {connector.name}
+                      </span>
+                      <span
+                        className={`ai-assist-plus-switch ${isActive ? 'is-on' : ''}`}
+                        aria-hidden="true"
+                      >
+                        <span className="ai-assist-plus-switch-knob" />
+                      </span>
+                    </div>
+                  </HoverHint>
                 )
               })
             )}

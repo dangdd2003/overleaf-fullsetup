@@ -155,9 +155,7 @@ function withDeadline(label, fn, callback) {
 // swallowed by withDeadline and leave the compile without a callback.
 function isInsideContainer() {
   try {
-    return (
-      fs.existsSync('/.dockerenv') || fs.existsSync('/run/.containerenv')
-    )
+    return fs.existsSync('/.dockerenv') || fs.existsSync('/run/.containerenv')
   } catch (err) {
     return false
   }
@@ -361,8 +359,12 @@ const DockerRunner = {
     // allowedImages; only that exact image is exempt
     const isPng2pdfRun =
       compileGroup === 'png2pdf' && selectedImage === Settings.png2pdfImage
+    // same for the pandoc image, which only runs document conversions
+    const isPandocRun =
+      compileGroup === 'conversions' && selectedImage === Settings.pandocImage
     if (
       !isPng2pdfRun &&
+      !isPandocRun &&
       Array.isArray(Settings.clsi?.docker?.allowedImages) &&
       Settings.clsi.docker.allowedImages.length > 0
     ) {
@@ -372,8 +374,11 @@ const DockerRunner = {
     }
 
     // allowedImages lists the canonical names, so the registry override is
-    // applied after validation (as in Server Pro)
-    selectedImage = AutoPullManager.resolveImageName(selectedImage)
+    // applied after validation (as in Server Pro). It is for TeX Live images
+    // only: the png2pdf and pandoc images keep their configured names.
+    if (!isPng2pdfRun && !isPandocRun) {
+      selectedImage = AutoPullManager.resolveImageName(selectedImage)
+    }
 
     getDetectedMounts(async (mountsErr, mounts) => {
       // Not fatal by itself: explicit SANDBOXED_COMPILES_HOST_DIR_* mappings
@@ -493,11 +498,11 @@ const DockerRunner = {
         (Settings.path?.sandboxedCompilesHostDirCache &&
           cacheDir &&
           directory.startsWith(cacheDir + '/')) ||
-          (Settings.path?.sandboxedCompilesHostDirOutput &&
-            directory.startsWith('/var/lib/overleaf/data/output')) ||
-          (Settings.path?.sandboxedCompilesHostDirCompiles &&
-            (directory.startsWith('/var/lib/overleaf/data/compile') ||
-              directory.startsWith('/local/compile/directory')))
+        (Settings.path?.sandboxedCompilesHostDirOutput &&
+          directory.startsWith('/var/lib/overleaf/data/output')) ||
+        (Settings.path?.sandboxedCompilesHostDirCompiles &&
+          (directory.startsWith('/var/lib/overleaf/data/compile') ||
+            directory.startsWith('/local/compile/directory')))
       )
       if (!explicitMapped && directResolved) {
         hostDirectory = directResolved
@@ -650,6 +655,9 @@ const DockerRunner = {
           : JSON.stringify(seccompProfile)
       securityOpts.push(`seccomp=${profileJson}`)
     }
+    if (Settings.clsi?.docker?.apparmor_profile) {
+      securityOpts.push(`apparmor=${Settings.clsi.docker.apparmor_profile}`)
+    }
 
     const hostConfig = {
       Binds: binds,
@@ -658,6 +666,16 @@ const DockerRunner = {
       NetworkMode: 'none',
       CapDrop: ['ALL'],
       SecurityOpt: securityOpts,
+    }
+    if (Settings.clsi?.docker?.runtime) {
+      hostConfig.Runtime = Settings.clsi.docker.runtime
+    }
+    // CPU time of one process, a backstop for the wall clock timeout.
+    if (timeout > 0) {
+      const seconds = Math.ceil(timeout / 1000)
+      hostConfig.Ulimits = [
+        { Name: 'cpu', Soft: seconds + 5, Hard: seconds + 10 },
+      ]
     }
 
     const envMap = {
@@ -711,6 +729,11 @@ const DockerRunner = {
           options[key] = value
         }
       }
+    }
+    // Docker otherwise lets a container swap as much again as its memory
+    // limit, so a runaway compile slows the whole host instead of being killed
+    if (options.HostConfig.Memory && options.HostConfig.MemorySwap == null) {
+      options.HostConfig.MemorySwap = options.HostConfig.Memory
     }
 
     return options
@@ -907,7 +930,7 @@ const DockerRunner = {
                   !pulled &&
                   createErr.statusCode === 404 &&
                   createErr.message?.includes('No such image') &&
-                  process.env.TEX_LIVE_AUTO_PULL_ENABLED === 'true'
+                  Settings.clsi?.docker?.autoPullImages
                 ) {
                   logger.info(
                     { image: options.Image },
@@ -920,39 +943,41 @@ const DockerRunner = {
                     return callback(err)
                   }
                   onPull(true)
-                  return AutoPullManager.pullImage(options.Image).then(
-                    () => {
-                      onPull(false)
-                      // killed while pulling: do not create the container now
-                      if (isAborted()) {
-                        const err = new Error('terminated')
-                        err.terminated = true
-                        return callback(err)
+                  return AutoPullManager.pullImage(options.Image)
+                    .then(
+                      () => {
+                        onPull(false)
+                        // killed while pulling: do not create the container now
+                        if (isAborted()) {
+                          const err = new Error('terminated')
+                          err.terminated = true
+                          return callback(err)
+                        }
+                        this.startContainer(
+                          options,
+                          volumes,
+                          attachStreamHandler,
+                          callback,
+                          true,
+                          isAborted,
+                          onPull
+                        )
+                      },
+                      pullErr => {
+                        onPull(false)
+                        logger.error(
+                          { pullErr, image: options.Image },
+                          '[AutoPull] On-demand pull failed'
+                        )
+                        callback(createErr)
                       }
-                      this.startContainer(
-                        options,
-                        volumes,
-                        attachStreamHandler,
-                        callback,
-                        true,
-                        isAborted,
-                        onPull
-                      )
-                    },
-                    pullErr => {
-                      onPull(false)
-                      logger.error(
-                        { pullErr, image: options.Image },
-                        '[AutoPull] On-demand pull failed'
-                      )
-                      callback(createErr)
-                    }
-                  ).catch(err => {
-                    logger.error(
-                      { err },
-                      '[AutoPull] error after on-demand pull'
                     )
-                  })
+                    .catch(err => {
+                      logger.error(
+                        { err },
+                        '[AutoPull] error after on-demand pull'
+                      )
+                    })
                 }
                 return callback(createErr)
               }
@@ -974,8 +999,7 @@ const DockerRunner = {
     const container = docker.getContainer(containerId)
     withDeadline(
       'attach',
-      cb =>
-        container.attach({ stream: true, stdout: true, stderr: true }, cb),
+      cb => container.attach({ stream: true, stdout: true, stderr: true }, cb),
       (err, stream) => {
         if (err) return callback(err)
         if (attachStreamHandler) {
@@ -1018,7 +1042,19 @@ const DockerRunner = {
         return callback(err)
       }
 
-      callback(null, data?.StatusCode ?? 0)
+      const exitCode = data?.StatusCode ?? 0
+      // 137 is SIGKILL: the kernel OOM killer or a resource limit, not the LaTeX error
+      if (exitCode !== 137 || options?.HostConfig?.AutoRemove === true) {
+        return callback(null, exitCode)
+      }
+      container.inspect((inspectErr, info) => {
+        if (!inspectErr && info?.State?.OOMKilled === true) {
+          const error = new Error('container killed: out of memory')
+          error.oomKilled = true
+          return callback(error)
+        }
+        callback(null, exitCode)
+      })
     })
   },
 
@@ -1051,10 +1087,7 @@ const DockerRunner = {
 
           const lastAccess =
             LastProjectAccess.getLastProjectAccessTime(projectId)
-          if (
-            lastAccess &&
-            Date.now() - lastAccess < this.MAX_CONTAINER_AGE
-          ) {
+          if (lastAccess && Date.now() - lastAccess < this.MAX_CONTAINER_AGE) {
             return false
           }
 
@@ -1181,9 +1214,7 @@ const DockerRunner = {
             (err.statusCode === 404 || err.message?.includes('is not running'))
           if (err && !ignore && !firstErr) firstErr = err
           if (--remaining === 0) {
-            process.nextTick(() =>
-              firstErr ? callback(firstErr) : callback()
-            )
+            process.nextTick(() => (firstErr ? callback(firstErr) : callback()))
           }
         }
       )

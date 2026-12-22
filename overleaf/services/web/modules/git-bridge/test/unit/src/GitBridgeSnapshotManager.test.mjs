@@ -229,8 +229,10 @@ describe('GitBridgeSnapshotManager', function () {
 
       const meta = await GitBridgeSnapshotManager.getDoc(projectId)
       expect(meta.latestVerId).toBe(1)
-      expect(meta.latestVerBy.email).toBe('git@overleaf.com')
-      expect(meta.latestVerBy.name).toBe('Overleaf User')
+      expect(meta.latestVerBy.email).toBe(
+        `git@${new URL(Settings.siteUrl).hostname}`
+      )
+      expect(meta.latestVerBy.name).toBe(`${Settings.appName} User`)
     })
 
     it('returns null if project does not exist', async function () {
@@ -316,7 +318,8 @@ describe('GitBridgeSnapshotManager', function () {
       const snapshot = await GitBridgeSnapshotManager.getSnapshotForVersion(
         projectId,
         12,
-        'http://overleaf:3000'
+        'http://overleaf:3000',
+        'user-123'
       )
       expect(flushed).toBe(true)
       expect(snapshot.srcs).toEqual([
@@ -347,7 +350,8 @@ describe('GitBridgeSnapshotManager', function () {
       const snapshot = await GitBridgeSnapshotManager.getSnapshotForVersion(
         projectId,
         12,
-        'http://overleaf:3000'
+        'http://overleaf:3000',
+        'user-123'
       )
       expect(snapshot).toBeNull()
     })
@@ -364,7 +368,8 @@ describe('GitBridgeSnapshotManager', function () {
           await GitBridgeSnapshotManager.getSnapshotForVersion(
             projectId,
             -1,
-            'http://overleaf:3000'
+            'http://overleaf:3000',
+        'user-123'
           )
         ).toBeNull()
         expect(getDocCalled).toBe(false)
@@ -373,7 +378,8 @@ describe('GitBridgeSnapshotManager', function () {
           await GitBridgeSnapshotManager.getSnapshotForVersion(
             projectId,
             -5,
-            'http://overleaf:3000'
+            'http://overleaf:3000',
+        'user-123'
           )
         ).toBeNull()
         expect(getDocCalled).toBe(false)
@@ -382,7 +388,8 @@ describe('GitBridgeSnapshotManager', function () {
           await GitBridgeSnapshotManager.getSnapshotForVersion(
             projectId,
             1.5,
-            'http://overleaf:3000'
+            'http://overleaf:3000',
+        'user-123'
           )
         ).toBeNull()
         expect(getDocCalled).toBe(false)
@@ -391,7 +398,8 @@ describe('GitBridgeSnapshotManager', function () {
           await GitBridgeSnapshotManager.getSnapshotForVersion(
             projectId,
             '12',
-            'http://overleaf:3000'
+            'http://overleaf:3000',
+        'user-123'
           )
         ).toBeNull()
         expect(getDocCalled).toBe(false)
@@ -400,7 +408,8 @@ describe('GitBridgeSnapshotManager', function () {
           await GitBridgeSnapshotManager.getSnapshotForVersion(
             projectId,
             NaN,
-            'http://overleaf:3000'
+            'http://overleaf:3000',
+        'user-123'
           )
         ).toBeNull()
         expect(getDocCalled).toBe(false)
@@ -429,7 +438,8 @@ describe('GitBridgeSnapshotManager', function () {
       const snapshot = await GitBridgeSnapshotManager.getSnapshotForVersion(
         projectId,
         12,
-        'http://overleaf:3000'
+        'http://overleaf:3000',
+        'user-123'
       )
       expect(snapshot).toEqual({ srcs: [], atts: [] })
     })
@@ -486,7 +496,8 @@ describe('GitBridgeSnapshotManager', function () {
         const snapshot = await GitBridgeSnapshotManager.getSnapshotForVersion(
           oldProjectId,
           5,
-          'http://overleaf:3000'
+          'http://overleaf:3000',
+        'user-123'
         )
 
         expect(requested).toEqual([[oldProjectId, 5]])
@@ -510,15 +521,16 @@ describe('GitBridgeSnapshotManager', function () {
         const snapshot = await GitBridgeSnapshotManager.getSnapshotForVersion(
           oldProjectId,
           5,
-          'http://overleaf:3000'
+          'http://overleaf:3000',
+        'user-123'
         )
 
         const [url] = snapshot.atts[0]
         expect(url.startsWith(`http://overleaf:3000/api/v0/docs/${oldProjectId}/file/file-same?token=`)).toBe(true)
         const token = new URL(url).searchParams.get('token')
         expect(
-          GitBridgeFileTokenManager.verifyFileToken(token, oldProjectId, 'file-same')
-        ).toBe(true)
+          GitBridgeFileTokenManager.verifySubjectToken(token, oldProjectId, 'file-same')
+        ).toBe('user-123')
       })
 
       it('links a binary file with no current copy by its hash, with a blob token', async function () {
@@ -530,7 +542,8 @@ describe('GitBridgeSnapshotManager', function () {
         const snapshot = await GitBridgeSnapshotManager.getSnapshotForVersion(
           oldProjectId,
           5,
-          'http://overleaf:3000'
+          'http://overleaf:3000',
+        'user-123'
         )
 
         const [url, filePath] = snapshot.atts[0]
@@ -540,8 +553,8 @@ describe('GitBridgeSnapshotManager', function () {
         expect(parsed.pathname).toBe(`/api/v0/docs/${oldProjectId}/blob/${otherHash}`)
         const token = parsed.searchParams.get('token')
         expect(
-          GitBridgeFileTokenManager.verifyBlobToken(token, oldProjectId, otherHash)
-        ).toBe(true)
+          GitBridgeFileTokenManager.verifySubjectToken(token, oldProjectId, `blob:${otherHash}`)
+        ).toBe('user-123')
       })
 
       it('handles historical snapshots with non-BMP/emojis or other editable extensions', async function () {
@@ -555,7 +568,8 @@ describe('GitBridgeSnapshotManager', function () {
         const snapshot = await GitBridgeSnapshotManager.getSnapshotForVersion(
           oldProjectId,
           5,
-          'http://overleaf:3000'
+          'http://overleaf:3000',
+        'user-123'
         )
 
         expect(snapshot.srcs).toEqual([
@@ -574,7 +588,8 @@ describe('GitBridgeSnapshotManager', function () {
         const snapshot = await GitBridgeSnapshotManager.getSnapshotForVersion(
           oldProjectId,
           5,
-          'http://overleaf:3000'
+          'http://overleaf:3000',
+        'user-123'
         )
 
         expect(snapshot).toBeNull()
@@ -588,7 +603,8 @@ describe('GitBridgeSnapshotManager', function () {
         const snapshot = await GitBridgeSnapshotManager.getSnapshotForVersion(
           oldProjectId,
           9,
-          'http://overleaf:3000'
+          'http://overleaf:3000',
+        'user-123'
         )
 
         expect(snapshot.srcs).toEqual([['current text only', 'main.tex']])
@@ -608,7 +624,8 @@ describe('GitBridgeSnapshotManager', function () {
         const snapshot = await GitBridgeSnapshotManager.getSnapshotForVersion(
           oldProjectId,
           2,
-          'http://overleaf:3000'
+          'http://overleaf:3000',
+        'user-123'
         )
 
         expect(snapshot).toBeNull()
@@ -629,7 +646,8 @@ describe('GitBridgeSnapshotManager', function () {
           await GitBridgeSnapshotManager.getSnapshotForVersion(
             oldProjectId,
             2,
-            'http://overleaf:3000'
+            'http://overleaf:3000',
+        'user-123'
           )
         } catch (e) {
           err = e
@@ -645,7 +663,8 @@ describe('GitBridgeSnapshotManager', function () {
         const snapshot = await GitBridgeSnapshotManager.getSnapshotForVersion(
           oldProjectId,
           NaN,
-          'http://overleaf:3000'
+          'http://overleaf:3000',
+        'user-123'
         )
 
         expect(snapshot).toBeNull()
@@ -696,7 +715,8 @@ describe('GitBridgeSnapshotManager', function () {
       const snapshot = await GitBridgeSnapshotManager.getSnapshotForVersion(
         batchProjectId,
         3,
-        'http://overleaf:3000'
+        'http://overleaf:3000',
+        'user-123'
       )
 
       expect(getAllDocsCalled).toBe(true)
@@ -740,7 +760,8 @@ describe('GitBridgeSnapshotManager', function () {
       const snapshot = await GitBridgeSnapshotManager.getSnapshotForVersion(
         projectId,
         1,
-        'http://overleaf:3000'
+        'http://overleaf:3000',
+        'user-123'
       )
 
       const mainDoc = snapshot.srcs.find(s => s[1] === 'main.tex')
@@ -821,17 +842,12 @@ describe('GitBridgeSnapshotManager', function () {
 
       globalThis.fetch = async url => {
         if (url === 'http://git-bridge/raw/main.tex') {
-          return {
-            ok: true,
-            arrayBuffer: async () =>
-              Buffer.from('\\documentclass{article}\n\\begin{document}Hello\\end{document}'),
-          }
+          return new Response(
+            Buffer.from('\\documentclass{article}\n\\begin{document}Hello\\end{document}')
+          )
         }
         if (url === 'http://git-bridge/raw/image.png') {
-          return {
-            ok: true,
-            arrayBuffer: async () => Buffer.from([0x89, 0x50, 0x4e, 0x47]),
-          }
+          return new Response(Buffer.from([0x89, 0x50, 0x4e, 0x47]))
         }
         throw new Error(`Unexpected fetch URL: ${url}`)
       }
@@ -938,10 +954,7 @@ describe('GitBridgeSnapshotManager', function () {
 
       globalThis.fetch = async () => {
         callOrder.push('fetch')
-        return {
-          ok: true,
-          arrayBuffer: async () => Buffer.from('hello'),
-        }
+        return new Response(Buffer.from('hello'))
       }
 
       const files = [
@@ -964,7 +977,7 @@ describe('GitBridgeSnapshotManager', function () {
       const fetched = []
       globalThis.fetch = async url => {
         fetched.push(url)
-        return { ok: true, arrayBuffer: async () => Buffer.from('x') }
+        return new Response(Buffer.from('x'))
       }
       const upserts = []
       EditorController.promises.upsertDocWithPath = async (...args) => {
@@ -1106,10 +1119,7 @@ describe('GitBridgeSnapshotManager', function () {
         ],
       }))
       DocstoreManager.promises.getAllDocVersions = async () => []
-      globalThis.fetch = async () => ({
-        ok: true,
-        arrayBuffer: async () => Buffer.from('\\section{Intro}'),
-      })
+      globalThis.fetch = async () => new Response(Buffer.from('\\section{Intro}'))
       EditorController.promises.upsertDocWithPath = async () => {}
       EditorController.promises.deleteEntityWithPath = async (pId, path) => {
         deletedPaths.push(path)
@@ -1143,10 +1153,7 @@ describe('GitBridgeSnapshotManager', function () {
       EditorController.promises.upsertDocWithPath = async () => {}
       globalThis.fetch = async (_url, opts) => {
         seenSignal = opts?.signal
-        return {
-          ok: true,
-          arrayBuffer: async () => Buffer.from('hello'),
-        }
+        return new Response(Buffer.from('hello'))
       }
 
       await GitBridgeSnapshotManager.processPush(
@@ -1159,6 +1166,69 @@ describe('GitBridgeSnapshotManager', function () {
       expect(seenSignal).toBeInstanceOf(AbortSignal)
     })
 
+    it('refuses a pushed file larger than the upload limit without buffering it', async function () {
+      const origLimit = Settings.maxUploadSize
+      Settings.maxUploadSize = 8
+      setMockProject(async () => ({
+        _id: projectId,
+        version: 1,
+        rootFolder: [{ _id: 'root-id', name: 'rootFolder', docs: [], fileRefs: [], folders: [] }],
+      }))
+      DocstoreManager.promises.getAllDocVersions = async () => []
+      const upserts = []
+      EditorController.promises.upsertDocWithPath = async (...args) => {
+        upserts.push(args)
+      }
+      // No content-length: the cap must hold while streaming
+      globalThis.fetch = async () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(Buffer.from('12345'))
+              controller.enqueue(Buffer.from('67890'))
+              controller.close()
+            },
+          })
+        )
+      try {
+        const err = await GitBridgeSnapshotManager.processPush(
+          projectId,
+          userId,
+          [{ name: 'big.tex', url: 'http://git-bridge/raw/big.tex' }],
+          null
+        ).catch(e => e)
+        expect(err).toBeInstanceOf(Error)
+        expect(err.message).toContain('/big.tex is larger than 8 bytes')
+        expect(upserts).toEqual([])
+      } finally {
+        Settings.maxUploadSize = origLimit
+      }
+    })
+
+    it('does not download a pushed file whose path escapes the push directory', async function () {
+      setMockProject(async () => ({
+        _id: projectId,
+        version: 1,
+        rootFolder: [{ _id: 'root-id', name: 'rootFolder', docs: [], fileRefs: [], folders: [] }],
+      }))
+      DocstoreManager.promises.getAllDocVersions = async () => []
+      EditorController.promises.upsertDocWithPath = async () => {}
+      const fetched = []
+      globalThis.fetch = async url => {
+        fetched.push(url)
+        return new Response(Buffer.from('x'))
+      }
+
+      await GitBridgeSnapshotManager.processPush(
+        projectId,
+        userId,
+        [{ name: '../../escape.tex', url: 'http://git-bridge/raw/escape.tex' }],
+        null
+      )
+
+      expect(fetched).toEqual([])
+    })
+
     it('propagates getAllEntities failure and sends an error postback instead of upToDate', async function () {
       const postbacks = []
       nock('http://git-bridge')
@@ -1168,10 +1238,7 @@ describe('GitBridgeSnapshotManager', function () {
           return {}
         })
       EditorController.promises.upsertDocWithPath = async () => {}
-      globalThis.fetch = async () => ({
-        ok: true,
-        arrayBuffer: async () => Buffer.from('hello'),
-      })
+      globalThis.fetch = async () => new Response(Buffer.from('hello'))
       // ProjectGetter.promises.getProject returning null makes
       // ProjectEntityHandler.promises.getAllEntities reject with NotFoundError.
       setMockProject(async () => null)
@@ -1213,10 +1280,7 @@ describe('GitBridgeSnapshotManager', function () {
           await firstGate
         }
         events.push(`end:${id}:${url}`)
-        return {
-          ok: true,
-          arrayBuffer: async () => Buffer.from('content'),
-        }
+        return new Response(Buffer.from('content'))
       }
 
       const serialProjectId = `${projectId}-serial`
@@ -1275,10 +1339,7 @@ describe('GitBridgeSnapshotManager', function () {
         if (attempt === 1) {
           return { ok: false }
         }
-        return {
-          ok: true,
-          arrayBuffer: async () => Buffer.from('recovered'),
-        }
+        return new Response(Buffer.from('recovered'))
       }
 
       const firstErr = GitBridgeSnapshotManager.processPush(

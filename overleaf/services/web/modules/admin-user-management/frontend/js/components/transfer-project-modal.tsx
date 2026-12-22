@@ -1,3 +1,5 @@
+import { useTranslation } from 'react-i18next'
+import { useActionNotice } from '@/shared/hooks/use-auto-dismiss'
 import { useState, useEffect } from 'react'
 import {
   OLModal,
@@ -30,6 +32,7 @@ export interface TransferProjectModalProps {
   projectId?: string
   projectName?: string
   isBulk?: boolean
+  projectIds?: string[]
   totalProjectCount?: number
   onSuccess: (message: string) => void
 }
@@ -42,15 +45,20 @@ export default function TransferProjectModal({
   projectId,
   projectName,
   isBulk = false,
+  projectIds,
   totalProjectCount = 0,
   onSuccess,
 }: TransferProjectModalProps) {
+  const { t } = useTranslation()
   const [searchQuery, setSearchQuery] = useState('')
   const [searchResults, setSearchResults] = useState<SearchedUser[]>([])
   const [isSearching, setIsSearching] = useState(false)
   const [selectedUser, setSelectedUser] = useState<SearchedUser | null>(null)
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [actionError, setActionError] = useActionNotice()
+  // Several projects picked on the Projects tab, not all of them
+  const isSubset = !isBulk && (projectIds?.length ?? 0) > 0
 
   useEffect(() => {
     if (!show) {
@@ -58,10 +66,11 @@ export default function TransferProjectModal({
       setSearchResults([])
       setSelectedUser(null)
       setError(null)
+      setActionError(null)
       setIsLoading(false)
       setIsSearching(false)
     }
-  }, [show])
+  }, [show, setActionError])
 
   useEffect(() => {
     const query = searchQuery.trim()
@@ -91,15 +100,53 @@ export default function TransferProjectModal({
 
   async function handleTransfer() {
     if (!selectedUser) {
-      setError('Please select a destination user.')
+      setError(
+        t('admin_select_destination_user', 'Please select a destination user.')
+      )
       return
     }
 
     setIsLoading(true)
     setError(null)
+    setActionError(null)
 
     try {
-      if (isBulk) {
+      if (isSubset) {
+        const res = await postJSON<{
+          succeeded: string[]
+          failed: { projectId: string; error: string }[]
+        }>(`/admin/users/api/users/${fromUserId}/projects/batch-transfer`, {
+          body: { projectIds, newOwnerId: selectedUser._id },
+        })
+        const movedCount = res.succeeded?.length || 0
+        const failedCount = res.failed?.length || 0
+        if (movedCount > 0) {
+          onSuccess(
+            movedCount === 1
+              ? t(
+                  'admin_transfer_selected_success_one',
+                  'Successfully transferred 1 project to __email__.',
+                  { email: selectedUser.email }
+                )
+              : t(
+                  'admin_transfer_selected_success_other',
+                  'Successfully transferred __count__ projects to __email__.',
+                  { count: movedCount, email: selectedUser.email }
+                )
+          )
+        }
+        if (failedCount > 0) {
+          setActionError(
+            t(
+              'admin_transfer_selected_partial_error',
+              '__count__ of the selected projects could not be transferred.',
+              { count: failedCount }
+            )
+          )
+        } else {
+          onHide()
+        }
+      } else if (isBulk) {
         const res = await postJSON<{
           success: boolean
           transferredCount?: number
@@ -110,17 +157,32 @@ export default function TransferProjectModal({
         })
 
         if (res.error) {
-          setError(res.error)
+          setActionError(res.error)
         } else {
           const count = res.transferredCount ?? totalProjectCount ?? 0
           onSuccess(
-            `Successfully transferred ${count} project(s) to ${selectedUser.email}.`
+            count === 1
+              ? t(
+                  'admin_transfer_all_success_one',
+                  'Successfully transferred 1 project to __email__.',
+                  { email: selectedUser.email }
+                )
+              : t(
+                  'admin_transfer_all_success_other',
+                  'Successfully transferred __count__ projects to __email__.',
+                  { count, email: selectedUser.email }
+                )
           )
           onHide()
         }
       } else {
         if (!projectId) {
-          setError('No project selected for transfer.')
+          setError(
+            t(
+              'admin_no_project_selected',
+              'No project selected for transfer.'
+            )
+          )
           return
         }
 
@@ -137,24 +199,45 @@ export default function TransferProjectModal({
         )
 
         if (res.error) {
-          setError(res.error)
+          setActionError(res.error)
         } else {
           onSuccess(
-            `Project "${projectName || 'project'}" transferred to ${selectedUser.email} successfully.`
+            t(
+              'admin_transfer_project_success',
+              'Project "__projectName__" transferred to __email__ successfully.',
+              {
+                projectName: projectName || t('admin_project_fallback', 'project'),
+                email: selectedUser.email,
+              }
+            )
           )
           onHide()
         }
       }
     } catch (err: any) {
-      setError(err?.message || 'Failed to transfer project ownership.')
+      setActionError(
+        err?.message ||
+          t(
+            'admin_transfer_project_failed',
+            'Failed to transfer project ownership.'
+          )
+      )
     } finally {
       setIsLoading(false)
     }
   }
 
-  const modalTitle = isBulk
-    ? 'Transfer All Projects Ownership'
-    : 'Transfer Project Ownership'
+  const modalTitle = isSubset
+    ? t(
+        'admin_transfer_selected_projects_ownership',
+        'Transfer Selected Projects Ownership'
+      )
+    : isBulk
+    ? t(
+        'admin_transfer_all_projects_ownership',
+        'Transfer All Projects Ownership'
+      )
+    : t('admin_transfer_project_ownership', 'Transfer Project Ownership')
 
   return (
     <OLModal show={show} onHide={onHide}>
@@ -162,42 +245,87 @@ export default function TransferProjectModal({
         <OLModalTitle>{modalTitle}</OLModalTitle>
       </OLModalHeader>
       <OLModalBody>
+        {actionError ? (
+          <Notification type="error" content={actionError} className="mb-3" />
+        ) : null}
         {error ? (
           <Notification type="error" content={error} className="mb-3" />
         ) : null}
 
-        {isBulk ? (
+        {isSubset ? (
           <>
             <p>
-              Transfer ownership of all{' '}
-              <strong>{totalProjectCount} project(s)</strong> owned by{' '}
-              <strong>{fromUserEmail}</strong> to another user.
+              {t(
+                'admin_transfer_selected_confirm',
+                'Transfer ownership of __count__ selected projects owned by __email__ to another user.',
+                { count: projectIds?.length ?? 0, email: fromUserEmail }
+              )}
             </p>
             <div className="alert alert-warning small">
-              <strong>Note:</strong> All transferred projects will be tagged in
-              the destination user's account for easy identification. The
-              current owner ({fromUserEmail}) will remain as a collaborator with
-              read-write access.
+              <strong>{t('admin_note_label', 'Note:')}</strong>{' '}
+              {t(
+                'admin_transfer_all_note',
+                "All transferred projects will be tagged in the destination user's account for easy identification. The current owner (__email__) will remain as a collaborator with read-write access.",
+                { email: fromUserEmail }
+              )}
+            </div>
+          </>
+        ) : isBulk ? (
+          <>
+            <p>
+              {totalProjectCount === 1
+                ? t(
+                    'admin_transfer_all_confirm_one',
+                    'Transfer ownership of 1 project owned by __email__ to another user.',
+                    { email: fromUserEmail }
+                  )
+                : t(
+                    'admin_transfer_all_confirm_other',
+                    'Transfer ownership of all __count__ projects owned by __email__ to another user.',
+                    { count: totalProjectCount, email: fromUserEmail }
+                  )}
+            </p>
+            <div className="alert alert-warning small">
+              <strong>{t('admin_note_label', 'Note:')}</strong>{' '}
+              {t(
+                'admin_transfer_all_note',
+                "All transferred projects will be tagged in the destination user's account for easy identification. The current owner (__email__) will remain as a collaborator with read-write access.",
+                { email: fromUserEmail }
+              )}
             </div>
           </>
         ) : (
           <>
             <p>
-              Transfer ownership of project{' '}
-              <strong>{projectName || 'this project'}</strong> from{' '}
-              <strong>{fromUserEmail}</strong> to another user.
+              {t(
+                'admin_transfer_single_confirm',
+                'Transfer ownership of project __projectName__ from __email__ to another user.',
+                {
+                  projectName:
+                    projectName || t('admin_this_project', 'this project'),
+                  email: fromUserEmail,
+                }
+              )}
             </p>
             <div className="alert alert-info small">
-              <strong>Note:</strong> The new owner will have full administrative
-              ownership of this project. The current owner ({fromUserEmail})
-              will remain as a collaborator with read-write access.
+              <strong>{t('admin_note_label', 'Note:')}</strong>{' '}
+              {t(
+                'admin_transfer_single_note',
+                'The new owner will have full administrative ownership of this project. The current owner (__email__) will remain as a collaborator with read-write access.',
+                { email: fromUserEmail }
+              )}{' '}
+              {t(
+                'admin_transfer_single_tag_note',
+                'The project will also be tagged transferred-from-__email__ in the new owner\'s account.',
+                { email: fromUserEmail }
+              )}
             </div>
           </>
         )}
 
         <div className="mb-3">
           <OLFormLabel htmlFor="destination-user-search">
-            Destination User
+            {t('admin_destination_user', 'Destination User')}
           </OLFormLabel>
 
           {selectedUser ? (
@@ -206,7 +334,9 @@ export default function TransferProjectModal({
                 <div className="d-flex align-items-center gap-2">
                   <strong>{selectedUser.email}</strong>
                   {selectedUser.isAdmin ? (
-                    <OLBadge bg="info">Admin</OLBadge>
+                    <OLBadge bg="info">
+                      {t('admin_menu_label', 'Admin')}
+                    </OLBadge>
                   ) : null}
                 </div>
                 {[selectedUser.first_name, selectedUser.last_name].filter(
@@ -219,7 +349,9 @@ export default function TransferProjectModal({
                   </div>
                 )}
                 <div className="text-muted small font-monospace">
-                  User ID: {selectedUser._id}
+                  {t('admin_user_id_value', 'User ID: __id__', {
+                    id: selectedUser._id,
+                  })}
                 </div>
               </div>
               <OLButton
@@ -232,7 +364,7 @@ export default function TransferProjectModal({
                 }}
                 disabled={isLoading}
               >
-                Change
+                {t('change', 'Change')}
               </OLButton>
             </div>
           ) : (
@@ -240,7 +372,10 @@ export default function TransferProjectModal({
               <OLFormControl
                 id="destination-user-search"
                 type="search"
-                placeholder="Search by email or name..."
+                placeholder={t(
+                  'admin_search_user_placeholder',
+                  'Search by email or name...'
+                )}
                 value={searchQuery}
                 onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
                   setSearchQuery(e.target.value)
@@ -279,7 +414,11 @@ export default function TransferProjectModal({
                             <small className="text-muted">{fullName}</small>
                           ) : null}
                         </div>
-                        {u.isAdmin ? <OLBadge bg="info">Admin</OLBadge> : null}
+                        {u.isAdmin ? (
+                          <OLBadge bg="info">
+                            {t('admin_menu_label', 'Admin')}
+                          </OLBadge>
+                        ) : null}
                       </button>
                     )
                   })}
@@ -289,7 +428,7 @@ export default function TransferProjectModal({
                 searchQuery.trim().length > 0 &&
                 searchResults.length === 0 && (
                   <div className="text-muted small mt-2">
-                    No matching users found.
+                    {t('admin_no_matching_users', 'No matching users found.')}
                   </div>
                 )}
             </div>
@@ -298,16 +437,23 @@ export default function TransferProjectModal({
       </OLModalBody>
       <OLModalFooter>
         <OLButton variant="secondary" onClick={onHide} disabled={isLoading}>
-          Cancel
+          {t('cancel', 'Cancel')}
         </OLButton>
         <OLButton
           variant="primary"
           onClick={handleTransfer}
           disabled={!selectedUser || isLoading}
           isLoading={isLoading}
-          loadingLabel="Transferring..."
+          loadingLabel={t('admin_transferring', 'Transferring...')}
         >
-          {isBulk ? 'Transfer All Projects' : 'Transfer Project'}
+          {isSubset
+            ? t(
+                'admin_transfer_selected_projects',
+                'Transfer Selected Projects'
+              )
+            : isBulk
+              ? t('admin_transfer_all_projects', 'Transfer All Projects')
+              : t('admin_transfer_project', 'Transfer Project')}
         </OLButton>
       </OLModalFooter>
     </OLModal>

@@ -30,6 +30,7 @@ describe('GoogleDriveController', () => {
     getProjectStatus: vi.fn(),
     syncProject: vi.fn(),
     enforceManualSyncCooldown: vi.fn(),
+    assertUserMayManageProjectSync: vi.fn(),
     reconcileExistingDriveProjects: vi.fn(),
   }
 
@@ -86,6 +87,12 @@ describe('GoogleDriveController', () => {
       return typeof id === 'string' && id.length === 24
     }
   }
+
+  const hasGoogleDriveAccess = vi.fn().mockResolvedValue(true)
+  vi.doMock('../../../app/src/GoogleDriveAccess.mjs', () => ({
+    hasGoogleDriveAccess,
+    getGoogleDriveAdminOverride: async () => undefined,
+  }))
 
   vi.doMock('@overleaf/logger', () => ({ default: logger }))
   vi.doMock('../../../../../app/src/infrastructure/mongodb.mjs', () => ({
@@ -144,6 +151,7 @@ describe('GoogleDriveController', () => {
 
   beforeEach(async () => {
     vi.clearAllMocks()
+    hasGoogleDriveAccess.mockResolvedValue(true)
 
     req = {
       session: { user: { _id: 'user-123' } },
@@ -177,6 +185,18 @@ describe('GoogleDriveController', () => {
   })
 
   describe('startOAuth', () => {
+    it('answers a user without access with the popup error page, not plain text', async () => {
+      hasGoogleDriveAccess.mockResolvedValueOnce(false)
+
+      await GoogleDriveController.startOAuth(req, res)
+
+      expect(GoogleDriveOAuthManager.getAuthorizationUrl).not.toHaveBeenCalled()
+      expect(res.redirect).not.toHaveBeenCalled()
+      const html = res.send.mock.calls[0][0]
+      expect(html).toContain('"type":"google-drive:oauth-error"')
+      expect(html).toContain('"error":"disabled_by_admin"')
+    })
+
     it('redirects to the authorization URL from GoogleDriveOAuthManager', async () => {
       const authUrl =
         'https://accounts.google.com/o/oauth2/v2/auth?client_id=client-123&state=state-xyz'
@@ -597,6 +617,20 @@ describe('GoogleDriveController', () => {
       )
     })
 
+    it.each(['forbidden', 'disabled_by_admin'])('refuses %s with 403 before spending the cooldown', async code => {
+      req.params.Project_id = 'proj-456'
+      GoogleDriveSyncManager.assertUserMayManageProjectSync.mockRejectedValueOnce(
+        Object.assign(new Error('no'), { code })
+      )
+
+      await GoogleDriveController.syncProjectNow(req, res)
+
+      expect(res.status).toHaveBeenCalledWith(403)
+      expect(res.json).toHaveBeenCalledWith({ code, message: 'no' })
+      expect(GoogleDriveSyncManager.enforceManualSyncCooldown).not.toHaveBeenCalled()
+      expect(GoogleDriveSyncManager.syncProject).not.toHaveBeenCalled()
+    })
+
     it('returns 429 without syncing when the cooldown is still active', async () => {
       req.params.Project_id = 'proj-456'
       GoogleDriveSyncManager.enforceManualSyncCooldown.mockResolvedValue({
@@ -713,6 +747,20 @@ describe('GoogleDriveController', () => {
         message: 'Drive API error',
       })
     })
+
+    it('returns 403 when the user has no Drive access', async () => {
+      GoogleDriveImportManager.createScanJob.mockRejectedValue(
+        Object.assign(new Error('denied'), { code: 'disabled_by_admin' })
+      )
+
+      await GoogleDriveController.scanExistingProjects(req, res)
+
+      expect(res.status).toHaveBeenCalledWith(403)
+      expect(res.json).toHaveBeenCalledWith({
+        code: 'disabled_by_admin',
+        message: 'denied',
+      })
+    })
   })
 
   describe('listImportableFolders', () => {
@@ -736,6 +784,20 @@ describe('GoogleDriveController', () => {
       await GoogleDriveController.listImportableFolders(req, res)
 
       expect(res.status).toHaveBeenCalledWith(500)
+    })
+
+    it('returns 403 when the user has no Drive access', async () => {
+      GoogleDriveImportManager.listImportableFolders.mockRejectedValue(
+        Object.assign(new Error('denied'), { code: 'disabled_by_admin' })
+      )
+
+      await GoogleDriveController.listImportableFolders(req, res)
+
+      expect(res.status).toHaveBeenCalledWith(403)
+      expect(res.json).toHaveBeenCalledWith({
+        code: 'disabled_by_admin',
+        message: 'denied',
+      })
     })
   })
 
@@ -787,6 +849,18 @@ describe('GoogleDriveController', () => {
 
       expect(res.status).toHaveBeenCalledWith(409)
     })
+
+    it('returns 403 when Drive sync is disabled by an administrator', async () => {
+      GoogleDriveOAuthManager.isLinked.mockResolvedValue({ isLinked: true })
+      GoogleDriveImportManager.createImportJob.mockRejectedValue(
+        Object.assign(new Error('disabled'), { code: 'disabled_by_admin' })
+      )
+      req.body = { folderIds: ['f-1'] }
+
+      await GoogleDriveController.startImportJob(req, res)
+
+      expect(res.status).toHaveBeenCalledWith(403)
+    })
   })
 
   describe('cancelImportJob', () => {
@@ -802,6 +876,19 @@ describe('GoogleDriveController', () => {
   })
 
   describe('dismissConflicts', () => {
+    it('lets only the linked owner clear the conflicts', async () => {
+      req.params.Project_id = 'proj-456'
+      GoogleDriveSyncManager.assertUserMayManageProjectSync.mockRejectedValueOnce(
+        Object.assign(new Error('Only the project owner can link this project to Google Drive'), { code: 'forbidden' })
+      )
+
+      await GoogleDriveController.dismissConflicts(req, res)
+
+      expect(GoogleDriveSyncManager.assertUserMayManageProjectSync).toHaveBeenCalledWith('proj-456', 'user-123')
+      expect(res.status).toHaveBeenCalledWith(403)
+      expect(db.googleDriveProjectStates.updateOne).not.toHaveBeenCalled()
+    })
+
     it('clears conflicts on googleDriveProjectStates and returns updated status', async () => {
       req.params.Project_id = 'proj-456'
       const updatedStatus = {
@@ -881,6 +968,24 @@ describe('GoogleDriveController', () => {
     beforeEach(() => {
       GoogleDriveOAuthManager.isLinked.mockResolvedValue({ isLinked: true })
       req.body = { projectIds: ['p1', 'p2'] }
+    })
+
+    it('does not enqueue or kick without access', async () => {
+      hasGoogleDriveAccess.mockResolvedValue(false)
+      await GoogleDriveController.startBulkSync(req, res)
+      expect(res.status).toHaveBeenCalledWith(403)
+      expect(res.json).toHaveBeenCalledWith(
+        expect.objectContaining({ code: 'disabled_by_admin' })
+      )
+      expect(GoogleDriveBulkSyncManager.createJob).not.toHaveBeenCalled()
+      expect(GoogleDriveBulkSyncWorker.kick).not.toHaveBeenCalled()
+    })
+
+    it('does not enqueue when the access lookup fails', async () => {
+      hasGoogleDriveAccess.mockRejectedValue(new Error('unavailable'))
+      await GoogleDriveController.startBulkSync(req, res)
+      expect(res.status).toHaveBeenCalledWith(500)
+      expect(GoogleDriveBulkSyncManager.createJob).not.toHaveBeenCalled()
     })
 
     it('queues a job, kicks the worker and responds 202', async () => {

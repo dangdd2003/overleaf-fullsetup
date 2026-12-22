@@ -1,0 +1,30 @@
+extends ../../../../app/views/layout-website-redesign
+
+block vars
+	- isWebsiteRedesign = true
+
+block content
+	main#main-content.content.content-alt(role='main')
+		.container
+			.row
+				.col-lg-6.offset-lg-3
+					.card
+						.card-body
+							h1= translate('open_in_app_confirm_title')
+							p= translate('open_in_app_confirm_help')
+							dl
+								dt= translate('project_name')
+								dd.text-break= projectName || translate('open_in_app_detect')
+								dt= translate('source')
+								dd.text-break= hosts.length ? hosts.join(', ') : translate('open_in_app_embedded')
+								dt= translate('open_in_app_file_count')
+								dd= fileCount
+								dt= translate('compiler')
+								dd= engine || translate('open_in_app_detect')
+								dt= translate('main_document')
+								dd.text-break= mainDocument || translate('open_in_app_detect')
+							form(data-ol-regular-form method='post' action='/docs/confirm')
+								input(type='hidden' name='_csrf' value=csrfToken)
+								input(type='hidden' name='token' value=token)
+								button.btn.btn-primary.me-2(type='submit' name='action' value='import')= translate('import')
+								button.btn.btn-secondary(type='submit' name='action' value='cancel')= translate('cancel')

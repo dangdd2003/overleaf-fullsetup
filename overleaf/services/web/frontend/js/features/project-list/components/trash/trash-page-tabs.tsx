@@ -8,7 +8,7 @@ export type TrashTab = 'projects' | 'references'
 export type TrashPageTab = { key: TrashTab; label: string; href: string }
 
 type TrashPageTabModule = {
-  import: { default: (t: TFunction) => TrashPageTab }
+  import: { default: (t: TFunction) => TrashPageTab | null }
   path: string
 }
 
@@ -20,7 +20,9 @@ function TrashPageTabs({ activeTab }: { activeTab: TrashTab }) {
 
   const tabs: TrashPageTab[] = [
     { key: 'projects', label: t('projects'), href: '/project/trashed' },
-    ...trashPageTabModules.map(({ import: getTab }) => getTab.default(t)),
+    ...trashPageTabModules
+      .map(({ import: getTab }) => getTab.default(t))
+      .filter((tab): tab is TrashPageTab => tab !== null),
   ]
 
   if (tabs.length < 2) {

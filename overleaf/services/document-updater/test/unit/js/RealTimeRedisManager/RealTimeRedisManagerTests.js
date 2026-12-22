@@ -140,6 +140,51 @@ describe('RealTimeRedisManager', function () {
     })
   })
 
+  describe('hasPendingDocUpdates', function () {
+    beforeEach(function () {
+      this.rclient.llen = sinon.stub()
+      this.rclient.lrange = sinon.stub()
+      this.queued = (...docs) =>
+        this.rclient.exec.yields(null, [
+          docs.length,
+          docs.map(doc => JSON.stringify({ doc, op: [] })),
+        ])
+    })
+
+    it('reads a bounded slice of the per-project queue', function () {
+      this.queued()
+      this.RealTimeRedisManager.hasPendingDocUpdates(this.project_id, 'doc-a', this.callback)
+      this.rclient.lrange
+        .calledWith(`PendingProjectUpdates:${this.project_id}`, 0, 999)
+        .should.equal(true)
+      this.callback.calledWith(null, false).should.equal(true)
+    })
+
+    it('ignores updates for other docs', function () {
+      this.queued('doc-b', 'doc-c')
+      this.RealTimeRedisManager.hasPendingDocUpdates(this.project_id, 'doc-a', this.callback)
+      this.callback.calledWith(null, false).should.equal(true)
+    })
+
+    it('finds an update for the doc', function () {
+      this.queued('doc-b', 'doc-a')
+      this.RealTimeRedisManager.hasPendingDocUpdates(this.project_id, 'doc-a', this.callback)
+      this.callback.calledWith(null, true).should.equal(true)
+    })
+
+    it('treats a queue longer than the scan as holding the doc', function () {
+      this.rclient.exec.yields(null, [1001, []])
+      this.RealTimeRedisManager.hasPendingDocUpdates(this.project_id, 'doc-a', this.callback)
+      this.callback.calledWith(null, true).should.equal(true)
+    })
+
+    it('treats an unparseable entry as holding the doc', function () {
+      this.rclient.exec.yields(null, [1, ['{bad']])
+      this.RealTimeRedisManager.hasPendingDocUpdates(this.project_id, 'doc-a', this.callback)
+      this.callback.calledWith(null, true).should.equal(true)
+    })
+  })
+
   return describe('sendData', function () {
     beforeEach(function () {
       this.message_id = 'doc:somehost:01020304-0'

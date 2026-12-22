@@ -1,0 +1,131 @@
+@import '../../../../frontend/stylesheets/abstracts/mixins';
+
+// The visual mode of .bib files. The rows and the panel are the Library's.
+
+.bib-editor {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background-color: var(--bg-primary-themed);
+  color: var(--content-primary-themed);
+  container-type: inline-size;
+
+  .bib-editor-toolbar {
+    display: flex;
+    flex-shrink: 0;
+    border-bottom: 1px solid var(--border-divider-themed);
+    color: var(--toolbar-btn-color);
+
+    // The mode menu opens below it
+    overflow: visible;
+
+    // As in the code view, where the editor's theme sets these
+    .ol-toolbar-layout-right .ol-cm-toolbar-button {
+      border: 0;
+      border-radius: var(--border-radius-base);
+      background-color: transparent;
+      color: inherit;
+
+      &:hover,
+      &:focus-visible {
+        background-color: rgb(125 125 125 / 10%);
+      }
+    }
+  }
+
+  .bib-editor-actions {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--spacing-05);
+    padding: var(--spacing-04);
+    border-bottom: 1px solid var(--border-divider-themed);
+  }
+
+  .bibtex-search {
+    flex: 0 1 320px;
+    min-width: 0;
+  }
+
+  .bibtex-bulk-actions-bar {
+    flex-shrink: 0;
+    min-height: 48px;
+    margin: 0;
+    border-width: 0 0 1px;
+    border-radius: 0;
+    background-color: var(--bg-primary-themed);
+
+    &.bibtex-bulk-actions-bar-selected {
+      background-color: var(--bibtex-card-selected-bg);
+    }
+  }
+
+  .bib-editor-body {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+  }
+
+  .bib-editor-list {
+    flex: 1;
+    min-width: 0;
+    overflow-y: auto;
+  }
+
+  // Rows instead of cards
+  .bibtex-entry-list-body {
+    gap: 0;
+  }
+
+  .bibtex-entry-card {
+    border-width: 0 0 1px;
+    border-radius: 0;
+
+    &.bibtex-entry-card-previewing::before {
+      border-radius: 0;
+    }
+  }
+
+  // Next to the list, not over the page
+  .bibtex-entry-preview-panel {
+    position: static;
+    inset: auto;
+    z-index: auto;
+    flex: 0 0 40%;
+    width: auto;
+    min-width: 0;
+    border-top: 0;
+    border-left: 1px solid var(--border-divider-themed);
+    border-radius: 0;
+    box-shadow: none;
+    transform: none;
+    transition: none;
+
+    &:not(.bibtex-entry-preview-panel-open) {
+      display: none;
+    }
+  }
+
+  .bibtex-entry-preview-summary {
+    padding-right: var(--spacing-06);
+    padding-left: var(--spacing-06);
+  }
+
+  .bibtex-entry-preview-body {
+    padding-right: var(--spacing-06);
+    padding-left: var(--spacing-06);
+  }
+}
+
+// No room for both
+@container (max-width: 560px) {
+  .bib-editor-list:has(+ .bibtex-entry-preview-panel-open) {
+    display: none;
+  }
+
+  .bib-editor .bibtex-entry-preview-panel {
+    flex-basis: 100%;
+  }
+}

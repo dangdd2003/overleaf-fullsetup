@@ -25,8 +25,9 @@ async function codeOf(promise) {
 }
 
 describe('EgressSettings', () => {
-  let col
+  let col, previousSecurity
   beforeEach(async () => {
+    previousSecurity = Settings.security
     col = createFakeCollection()
     setCollectionOverrideForTests({ templateGalleryConfig: col })
     Settings.security = { sessionSecret: 'unit-test-session-secret' }
@@ -35,7 +36,7 @@ describe('EgressSettings', () => {
   })
   afterEach(() => {
     setCollectionOverrideForTests(null)
-    delete Settings.security
+    Settings.security = previousSecurity
     EgressSettings.resetEgressSettingsForTests()
   })
 

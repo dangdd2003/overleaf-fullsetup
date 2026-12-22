@@ -16,7 +16,7 @@ import {
   ContextBreakdown,
   ContextCategory,
   ContextCategoryId,
-  ContextUsageRecord,
+  ContextModelIdentity,
   ContextUsageSnapshot,
   ProviderUsage,
 } from './context-usage-types'
@@ -29,27 +29,30 @@ export const CONTEXT_CATEGORY_ORDER: ContextCategoryId[] = [
   'messages',
   'systemTools',
   'mcpTools',
+  'customAgents',
   'skills',
   'systemPrompt',
   'memoryFiles',
   'mcpInstructions',
   'sinceLastUpdate',
   'reserved',
+  'compactBuffer',
   'free',
 ]
 
-/** The rows that hold tokens of the window, i.e. every row but the reserve and free space. */
-type Part = Exclude<ContextCategoryId, 'reserved' | 'free'>
+/** Used rows exclude either buffer and free space. */
+type Part = Exclude<ContextCategoryId, 'reserved' | 'compactBuffer' | 'free'>
 type Parts = Record<Part, number>
 
 const PARTS: Part[] = CONTEXT_CATEGORY_ORDER.filter(
-  (id): id is Part => id !== 'reserved' && id !== 'free'
+  (id): id is Part => id !== 'reserved' && id !== 'compactBuffer' && id !== 'free'
 )
 
 /** Rows fixed by the system prompt and tool specs; they do not grow with the chat. */
 const FIXED_PARTS: Part[] = [
   'systemTools',
   'mcpTools',
+  'customAgents',
   'skills',
   'systemPrompt',
   'memoryFiles',
@@ -108,6 +111,7 @@ function fixedRows(breakdown: ContextBreakdown): Parts {
   const parts = emptyParts()
   parts.systemPrompt = count(breakdown.systemPrompt)
   parts.skills = count(breakdown.skills)
+  parts.customAgents = count(breakdown.customAgents)
   parts.memoryFiles = count(breakdown.projectInstructions)
   parts.mcpInstructions = count(breakdown.connectorInstructions)
   parts.systemTools =
@@ -298,15 +302,25 @@ export function computeContextUsage({
   transcript,
   limits,
   model,
+  modelRole,
 }: {
   transcript: TranscriptEntry[]
   limits: Limits
   model?: string
+  modelRole?: ContextModelIdentity['modelRole']
 }): ContextUsageSnapshot {
   const ref: TokenizerModel = {
     provider: limits.provider,
     model: model ?? limits.model,
   }
+  // Historical numbers (also from another slot with the same model ID) cannot
+  // calibrate this route. On a switch, estimate the transcript until we get
+  // matching telemetry; never treat an unidentified legacy count as exact.
+  const matches = (record?: ContextModelIdentity) => !modelRole || (
+    record?.modelRole === modelRole && record.model === ref.model &&
+    record.provider === ref.provider && record.contextWindow === limits.contextWindow &&
+    record.maxOutputTokens === limits.maxOutputTokens
+  )
   // Usage and breakdowns from before the newest compact boundary describe a
   // request that no longer exists, so only what follows it counts.
   const boundary = latestCompactIndex(transcript)
@@ -335,14 +349,14 @@ export function computeContextUsage({
   const usageEntry = assistantAt(transcript, usageIndex)
   const contextEntry = assistantAt(transcript, contextIndex)
   const breakdownEntry = assistantAt(transcript, breakdownIndex)
-  const usage: ProviderUsage | undefined = usageEntry?.usage
-  const contextRecord: ContextUsageRecord | undefined = contextEntry?.contextUsage
-  const breakdown: ContextBreakdown | undefined =
-    breakdownEntry?.contextBreakdown
+  const usage = matches(usageEntry?.usage) ? usageEntry?.usage : undefined
+  const contextRecord = matches(contextEntry?.contextUsage) ? contextEntry?.contextUsage : undefined
+  const breakdown = matches(breakdownEntry?.contextBreakdown) ? breakdownEntry?.contextBreakdown : undefined
   // Before the first request after a boundary: the system prompt and tools
   // of the last request still hold, its messages do not
   const staleIndex = boundary !== -1 && breakdownIndex === -1 ? lastBreakdown : -1
-  const staleBreakdown = assistantAt(transcript, staleIndex)?.contextBreakdown
+  const priorBreakdown = assistantAt(transcript, staleIndex)?.contextBreakdown
+  const staleBreakdown = matches(priorBreakdown) ? priorBreakdown : undefined
 
   // The record is newer than the usage when its request is later; a step
   // tie is the usage (it reports the request after the record was sent).
@@ -350,9 +364,9 @@ export function computeContextUsage({
     contextRecord !== undefined &&
     (usage === undefined
       ? true
-      : usage.step !== undefined
-        ? contextRecord.step > usage.step
-        : contextIndex > usageIndex)
+      : contextIndex !== usageIndex
+        ? contextIndex > usageIndex
+        : usage.step !== undefined && contextRecord.step > usage.step)
 
   // The saved provider's limits, not the last request's: the next request is
   // sent under them, so a model switch moves the meter at once. The server
@@ -386,7 +400,7 @@ export function computeContextUsage({
     const outputSide = count(usage.outputTokens)
     const trailing = entriesMessages(transcript.slice(usageIndex + 1), ref)
     const paired = pairedBreakdown(usage, usageEntry?.usageBreakdown)
-    const fixedSource = paired ?? breakdown
+    const fixedSource = matches(paired) && paired ? paired : breakdown
     const fixed = fixedSource ? fixedRows(fixedSource) : emptyParts()
     const fixedTotal = sumParts(fixed, FIXED_PARTS)
 
@@ -433,20 +447,27 @@ export function computeContextUsage({
   const shown = used > contextWindow ? distribute(parts, contextWindow) : parts
   const shownTotal = Math.min(used, contextWindow)
 
-  // The autocompact buffer: the window above the auto-compact threshold.
-  const reserveWanted = Math.max(0, contextWindow - thresholds.autoCompactAt)
-  const reserved = Math.min(reserveWanted, contextWindow - shownTotal)
+  // When auto-compaction is explicitly disabled for this request only the
+  // hard stop limits usable space. Old/missing/mismatched breakdowns retain
+  // the normal automatic buffer. The buffers never occupy the same tokens.
+  const autoCompactEnabled = breakdown?.autoCompactEnabled !== false
+  const limit = autoCompactEnabled ? thresholds.autoCompactAt : thresholds.blockAt
+  const reserved = Math.min(contextWindow - limit, contextWindow - shownTotal)
   const free = contextWindow - shownTotal - reserved
 
-  const categories: ContextCategory[] = CONTEXT_CATEGORY_ORDER.map(id => {
-    const tokens =
-      id === 'reserved' ? reserved : id === 'free' ? free : shown[id]
-    return { id, tokens, percent: percentOf(tokens, contextWindow) }
-  })
+  const categories: ContextCategory[] = []
+  for (const id of CONTEXT_CATEGORY_ORDER) {
+    if ((id === 'compactBuffer' && autoCompactEnabled) || (id === 'reserved' && !autoCompactEnabled)) continue
+    const tokens = id === 'reserved' || id === 'compactBuffer' ? reserved : id === 'free' ? free : shown[id]
+    categories.push({ id, tokens, percent: percentOf(tokens, contextWindow) })
+  }
 
   const percentOfBudget = percentOf(used, budget)
-  const deferredTokens = count(breakdown?.deferredConnectorTools)
-  const deferredCount = count(breakdown?.deferredConnectorToolCount)
+  const deferred: ContextUsageSnapshot['deferred'] = []
+  const connectorTokens = count(breakdown?.deferredConnectorTools)
+  if (connectorTokens > 0) deferred.push({ id: 'deferredConnectorTools', tokens: connectorTokens, count: count(breakdown?.deferredConnectorToolCount) })
+  const systemTokens = count(breakdown?.deferredSystemTools)
+  if (systemTokens > 0) deferred.push({ id: 'deferredSystemTools', tokens: systemTokens, count: count(breakdown?.deferredSystemToolCount) })
 
   return {
     usedTokens: used,
@@ -461,16 +482,8 @@ export function computeContextUsage({
     usage,
     categories,
     breakdown,
-    deferred:
-      deferredTokens > 0
-        ? [
-            {
-              id: 'deferredConnectorTools',
-              tokens: deferredTokens,
-              count: deferredCount,
-            },
-          ]
-        : [],
+    autoCompactEnabled,
+    deferred,
     model: model ?? breakdown?.model,
     empty: !transcript.some(entry => entry.role === 'user'),
   }

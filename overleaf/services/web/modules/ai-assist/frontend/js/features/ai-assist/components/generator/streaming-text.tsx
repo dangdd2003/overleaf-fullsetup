@@ -8,7 +8,7 @@ import classNames from 'classnames'
 import { useTranslation } from 'react-i18next'
 import type { RetryingState } from '../../agent/agent-state'
 import { useRetryCountdown } from '../../hooks/use-retry-countdown'
-import { RetryError, retryLabel } from '../retry-status'
+import { retryLabel } from '../retry-status'
 import {
   MAX_FADE_LEAD_MS,
   STREAM_FADE_MS,
@@ -20,8 +20,9 @@ import {
   SYSTEM_CODE_CLASS,
   useSystemHighlightStyle,
 } from '../../hooks/use-editor-code-highlight'
-import { renderMarkdown } from '../agent/markdown-content'
-import { formatDuration, regularPastTense } from '../agent/status-words'
+import { renderMarkdown, reconcileContainerHtml, useMarkdownTooltips } from '../agent/markdown-content'
+import i18next from 'i18next'
+import { formatDuration, toPastTense as agentPastTense } from '../agent/status-words'
 
 export { formatDuration }
 
@@ -38,54 +39,33 @@ export const OVERLEAF_MARK =
   '-66.53 94.636-75.799-12.207 6.458-34.227 17.074-49.626 28.63 44.924 17.341 ' +
   '52.184-20.517 73.217-37.459C114.038-3.07 37.33-6.117 37.205 39.652z'
 
-const PAST_TENSE_WORDS: Record<string, string> = {
-  Write: 'Written',
-  Writing: 'Written',
-  Generate: 'Generated',
-  Generating: 'Generated',
-  Brew: 'Brewed',
-  Brewing: 'Brewed',
-  Boil: 'Boiled',
-  Boiling: 'Boiled',
-  Bioled: 'Boiled',
-  Typeset: 'Typeset',
-  Typesetting: 'Typeset',
-  Translate: 'Translated',
-  Translating: 'Translated',
-  Rephrase: 'Rephrased',
-  Rephrasing: 'Rephrased',
-  Proofread: 'Proofread',
-  Proofreading: 'Proofread',
-  Find: 'Found',
-  Finding: 'Found',
-  Fix: 'Fixed',
-  Fixing: 'Fixed',
-  Repair: 'Repaired',
-  Repairing: 'Repaired',
-  Shorten: 'Shortened',
-  Shortening: 'Shortened',
-  Lengthen: 'Lengthened',
-  Lengthening: 'Lengthened',
-  Simplify: 'Simplified',
-  Simplifying: 'Simplified',
+// Canonical verbs are kept separate from their display labels: translated
+// text must never be passed through English inflection rules.
+const POPUP_PAST_WORDS: Record<string, [string, string]> = {
+  Write: ['written', 'Written'], Writing: ['written', 'Written'], Written: ['written', 'Written'],
+  Generate: ['generated', 'Generated'], Generating: ['generated', 'Generated'], Generated: ['generated', 'Generated'],
+  Find: ['found', 'Found'], Finding: ['found', 'Found'], Found: ['found', 'Found'],
+  Translate: ['translated', 'Translated'], Translating: ['translated', 'Translated'], Translated: ['translated', 'Translated'],
+  Rephrase: ['rephrased', 'Rephrased'], Rephrasing: ['rephrased', 'Rephrased'], Rephrased: ['rephrased', 'Rephrased'],
+  Answer: ['answered', 'Answered'], Answering: ['answered', 'Answered'], Answered: ['answered', 'Answered'],
 }
 
-const PAST_TENSE_FORMS = new Set(Object.values(PAST_TENSE_WORDS))
-
 export function toPastTense(word: string): string {
-  if (!word) return 'Written'
   const trimmed = word.replace(/…$/, '').trim()
-  if (Object.prototype.hasOwnProperty.call(PAST_TENSE_WORDS, trimmed)) {
-    return PAST_TENSE_WORDS[trimmed]
+  if (trimmed === 'Typeset' || trimmed === 'Typesetting') {
+    return agentPastTense('Typesetting')
   }
-  if (PAST_TENSE_FORMS.has(trimmed)) return trimmed
-  return regularPastTense(trimmed)
+  const entry = POPUP_PAST_WORDS[trimmed]
+  if (entry) return i18next.t(`ai_assist_popup_past_${entry[0]}`, entry[1])
+  // Handles the shared rotating vocabulary, including legacy translated labels.
+  return agentPastTense(trimmed || 'Working')
 }
 
 export function formatCompletedStatus(word: string, elapsedMs: number): string {
-  const pastWord = toPastTense(word)
-  const duration = formatDuration(elapsedMs)
-  return `${pastWord} for ${duration}`
+  return i18next.t('ai_assist_completed_status', '__action__ for __duration__', {
+    action: toPastTense(word),
+    duration: formatDuration(elapsedMs),
+  })
 }
 
 /**
@@ -102,6 +82,8 @@ export const PopupStatusLine: FC<{
   durationMs?: number
   /** A provider retry in progress; its countdown replaces the text. */
   retry?: RetryingState | null
+  /** Called when the user cancels a retry wait. */
+  onCancel?: () => void
 }> = ({
   text,
   subtext,
@@ -110,13 +92,15 @@ export const PopupStatusLine: FC<{
   verb,
   durationMs,
   retry = null,
+  onCancel,
 }) => {
   const { t } = useTranslation()
   const retrySeconds = useRetryCountdown(retry?.deadline ?? null)
 
   if (completed) {
-    const statusText =
-      text || formatCompletedStatus(verb || 'Written', durationMs ?? 1000)
+    const statusText = text || (durationMs == null
+      ? toPastTense(verb || 'Written')
+      : formatCompletedStatus(verb || 'Written', durationMs))
     return (
       <div
         className={classNames(
@@ -159,9 +143,17 @@ export const PopupStatusLine: FC<{
       </span>
       <span className="ai-assist-status-body">
         <span className="ai-assist-status-verb">
-          {retry ? retryLabel(t, retry, retrySeconds ?? 0) : text}
+          {retry ? retryLabel(t, retry, retrySeconds ?? 0) : (text || t('ai_assist_writing_tools_writing', 'Writing…'))}
         </span>
-        {retry && <RetryError retry={retry} />}
+        {retry && onCancel && (
+          <button
+            type="button"
+            className="ai-assist-retry-cancel"
+            onClick={onCancel}
+          >
+            {t('cancel', 'Cancel')}
+          </button>
+        )}
         {subtext && (
           <span className="ai-assist-status-subtext"> · {subtext}</span>
         )}
@@ -492,7 +484,7 @@ export const StreamingMarkdownAnswer: FC<{
     const container = containerRef.current
     if (!container) return
 
-    reconcilePopupContainerHtml(container, html)
+    reconcileContainerHtml(container, html)
 
     if (animating) {
       fadeState.current ??= createPopupFadeState(container)
@@ -502,6 +494,7 @@ export const StreamingMarkdownAnswer: FC<{
       fadeState.current = null
     }
   }, [html, animating])
+  useMarkdownTooltips(containerRef, true)
 
   return (
     <div

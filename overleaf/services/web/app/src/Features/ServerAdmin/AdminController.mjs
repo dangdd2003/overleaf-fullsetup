@@ -1,6 +1,7 @@
 import logger from '@overleaf/logger'
 import http from 'node:http'
 import https from 'node:https'
+import { httpAgent, httpsAgent } from '@overleaf/fetch-utils'
 import Settings from '@overleaf/settings'
 import TpdsUpdateSender from '../ThirdPartyDataStore/TpdsUpdateSender.mjs'
 import TpdsProjectFlusher from '../ThirdPartyDataStore/TpdsProjectFlusher.mjs'
@@ -57,7 +58,48 @@ const createMessageSchema = z.object({
   }),
 })
 
+function getOpenSockets() {
+  const openSockets = {}
+  for (const agent of [http.globalAgent, https.globalAgent, httpAgent, httpsAgent]) {
+    for (const [key, sockets] of Object.entries(agent.sockets)) {
+      // Agent keys append local-address and TLS options after host and port.
+      const match = key.match(/^(.+?):(\d+):/)
+      let host = match?.[1]
+      const port = match?.[2]
+      if (host && /^[\da-f:]+$/i.test(host) && host.includes(':')) {
+        host = `[${host}]`
+      }
+      const url = host && /^[\w.\-[\]:]+$/.test(host) && port
+        ? `${agent.protocol}//${host}:${port}`
+        : `${agent.protocol}//unknown`
+      openSockets[url] ??= []
+      for (const socket of sockets) {
+        const path = socket._httpMessage?.path
+        let safePath = ''
+        if (typeof path === 'string') {
+          try {
+            if (/^https?:\/\//i.test(path)) {
+              safePath = new URL(path).pathname
+            } else if (path.startsWith('/') && !path.startsWith('//') && !path.includes('\\')) {
+              safePath = path.split(/[?#]/, 1)[0]
+            }
+          } catch {
+            // Do not expose malformed absolute URLs.
+          }
+        }
+        openSockets[url].push(safePath)
+      }
+    }
+  }
+  return openSockets
+}
+
 const AdminController = {
+  openSockets(req, res) {
+    if (Settings.enableLiveSocketMonitor !== true) return res.sendStatus(404)
+    res.set('Cache-Control', 'private, no-store')
+    res.json({ openSockets: getOpenSockets() })
+  },
   _sendDisconnectAllUsersMessage: delay => {
     return EditorRealTimeController.emitToAll(
       'forceDisconnect',
@@ -66,18 +108,22 @@ const AdminController = {
     )
   },
   index: expressify(async (req, res, next) => {
-    let url
-    const openSockets = {}
-    for (url in http.globalAgent.sockets) {
-      openSockets[`http://${url}`] = http.globalAgent.sockets[url].map(
-        socket => socket._httpMessage.path
-      )
-    }
-
-    for (url in https.globalAgent.sockets) {
-      openSockets[`https://${url}`] = https.globalAgent.sockets[url].map(
-        socket => socket._httpMessage.path
-      )
+    const liveSocketMonitor = Settings.enableLiveSocketMonitor === true
+    let openSockets
+    if (liveSocketMonitor) {
+      openSockets = getOpenSockets()
+    } else {
+      openSockets = {}
+      for (const url in http.globalAgent.sockets) {
+        openSockets[`http://${url}`] = http.globalAgent.sockets[url].map(
+          socket => socket._httpMessage.path
+        )
+      }
+      for (const url in https.globalAgent.sockets) {
+        openSockets[`https://${url}`] = https.globalAgent.sockets[url].map(
+          socket => socket._httpMessage.path
+        )
+      }
     }
 
     const systemMessages =
@@ -90,10 +136,22 @@ const AdminController = {
     const privilegesMatrix = privilegesMatrixResults[0] || null
 
     const toRender = {
-      title: 'System Admin',
+      title: req.i18n?.translate?.('system_admin') ?? 'System Admin',
       openSockets,
+      liveSocketMonitor,
       systemMessages,
       privilegesMatrix,
+      aiRequestsAvailable:
+        !Features.hasFeature('saas') &&
+        Features.hasFeature('ai-assist') &&
+        Settings.moduleImportSequence?.includes('ai-assist'),
+    }
+
+    if (toRender.aiRequestsAvailable) {
+      const { default: control } = await import(
+        '../../../../modules/ai-assist/app/src/AiAssistRunControl.mjs'
+      )
+      toRender.aiRequestsClosed = await control.requestsClosed()
     }
 
     if (Features.hasFeature('saas')) {

@@ -29,8 +29,10 @@ module.exports = {
 
   conversionTimeoutSeconds:
     parseInt(process.env.CLSI_CONVERSION_TIMEOUT_SECONDS, 10) || 60,
-  pandocImage: process.env.PANDOC_IMAGE || 'quay.io/sharelatex/pandoc:3.9',
-  enablePandocConversions: process.env.ENABLE_PANDOC_CONVERSIONS === 'true',
+  pandocImage: process.env.PANDOC_IMAGE || 'pandoc:3.9',
+  enablePandocConversions:
+    process.env.PANDOC_CONVERSIONS_ENABLED === 'true' ||
+    process.env.ENABLE_PANDOC_CONVERSIONS === 'true',
   pdftocairoImage:
     process.env.PDFTOCAIRO_IMAGE || 'quay.io/sharelatex/pdftocairo:24.02',
   enablePdfConversions: process.env.ENABLE_PDF_CONVERSIONS === 'true',
@@ -167,12 +169,25 @@ if ((process.env.DOCKER_RUNNER || process.env.SANDBOXED_COMPILES) === 'true') {
     const compileGroupConfig = JSON.parse(
       process.env.COMPILE_GROUP_DOCKER_CONFIGS || '{}'
     )
+    // Uploaded documents are not trusted, so one conversion must not be able to
+    // take the memory or CPUs of the host.
+    const conversionMemory = Math.max(
+      256 * 1024 * 1024,
+      Math.min(1024 * 1024 * 1024, Math.floor(os.totalmem() * 0.5))
+    )
     // Automatically clean up wordcount and synctex containers
     const defaultCompileGroupConfig = {
       wordcount: { 'HostConfig.AutoRemove': true },
       synctex: { 'HostConfig.AutoRemove': true },
       'synctex-output': { 'HostConfig.AutoRemove': true },
-      conversions: { 'HostConfig.AutoRemove': true },
+      conversions: {
+        'HostConfig.AutoRemove': true,
+        'HostConfig.NanoCpus': 1_000_000_000,
+        'HostConfig.Memory': conversionMemory,
+        // The same value as Memory: no swap on top, which Docker allows by default
+        'HostConfig.MemorySwap': conversionMemory,
+        'HostConfig.PidsLimit': 256,
+      },
       // The png2pdf image is built FROM scratch and has no 'tex' user, so run
       // it as the same uid/gid as this clsi process, which owns the cache files
       // it converts in place.

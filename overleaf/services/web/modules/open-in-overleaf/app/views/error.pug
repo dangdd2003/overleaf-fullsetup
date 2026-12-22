@@ -1,0 +1,14 @@
+extends ../../../../app/views/layout-website-redesign
+
+block vars
+	- isWebsiteRedesign = true
+
+block content
+	main#main-content.content.content-alt(role='main')
+		.container
+			.row
+				.col-md-8.offset-md-2.text-center
+					h1= translate('open_in_app')
+					p.lead= message
+					p
+						a.btn.btn-primary(href='/devs')= translate('open_in_app_view_docs')

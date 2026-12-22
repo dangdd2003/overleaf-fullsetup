@@ -1,6 +1,6 @@
 import { expect } from 'chai'
 import { SYSTEM_PROMPT } from '../../../../frontend/js/features/ai-assist/agent/context/system-prompt'
-import { FIX_SYSTEM_PROMPT } from '../../../../frontend/js/features/ai-assist/agent/context/fix-system-prompt'
+import { FIX_SYSTEM_PROMPT } from '../../../../app/src/AiAssistFixSystemPrompt.mjs'
 import { TOOLS } from '../../../../frontend/js/features/ai-assist/agent/tools/registry'
 
 // The PDF guidance (highlight_in_pdf, the pdf-viewer, pdf-selection and

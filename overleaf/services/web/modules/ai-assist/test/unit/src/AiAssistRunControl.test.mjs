@@ -13,6 +13,7 @@ async function startAndWait(manager, args) {
 describe('AiAssistRunControl', function () {
   function createFakeRedis() {
     const listeners = []
+    const keys = new Map()
     const publishSpy = sinon.stub().callsFake(async (chan, msg) => {
       for (const l of listeners) {
         l(chan, msg)
@@ -26,6 +27,22 @@ describe('AiAssistRunControl', function () {
         const clientListeners = new Map()
         return {
           publish: publishSpy,
+          get: async key => keys.get(key),
+          multi() {
+            const commands = []
+            return {
+              set(key, value) {
+                commands.push(() => keys.set(key, value))
+                return this
+              },
+              publish(channel, message) {
+                commands.push(() => publishSpy(channel, message))
+                return this
+              },
+              exec: () => Promise.all(commands.map(command => command())),
+            }
+          },
+          del: async key => keys.delete(key),
           subscribe: sinon.stub().resolves(),
           unsubscribe: sinon.stub().resolves(),
           on: sinon.stub().callsFake((ev, fn) => {
@@ -46,6 +63,37 @@ describe('AiAssistRunControl', function () {
       },
     }
   }
+
+  it('aborts active work on every worker and blocks even a new worker until reopened', async function () {
+    const { createClient: clientFactory } = createFakeRedis()
+    const admin = new AiAssistRunControl({ clientFactory })
+    const worker = new AiAssistRunControl({ clientFactory })
+    const manager = new AiAssistRunManager()
+    const controller = new AbortController()
+    const resolve = sinon.spy()
+    manager.activeRuns.set('pending', { controller, approvalResolver: { resolve } })
+    const stop = await worker.start({ onCommand: cmd => manager.onCommand(cmd) })
+    const active = await worker.requestSignal()
+    await admin.setRequestsClosed(true)
+    expect(active.aborted).to.be.true
+    expect(controller.signal.aborted).to.be.true
+    expect(resolve.calledOnceWith({ accepted: false })).to.be.true
+    expect(await worker.requestSignal()).to.be.null
+    const fresh = new AiAssistRunControl({ clientFactory })
+    expect(await fresh.requestSignal()).to.be.null
+    await admin.setRequestsClosed(false)
+    expect((await worker.requestSignal()).aborted).to.be.false
+    expect(active.aborted).to.be.true
+    stop()
+  })
+
+  it('does not admit a request whose Redis read raced with a shutdown', async function () {
+    const { createClient: clientFactory } = createFakeRedis()
+    const worker = new AiAssistRunControl({ clientFactory })
+    const pending = worker.requestSignal()
+    worker.abortRequests()
+    expect(await pending).to.be.null
+  })
 
   it('publishes stop command to the control channel', async function () {
     const fakeRedis = createFakeRedis()
@@ -166,7 +214,11 @@ describe('AiAssistRunControl', function () {
       getRun: sinon.stub().resolves({ status: 'running' }),
       touchHeartbeat: sinon.stub().resolves(),
     }
-    const mockTools = { execute: sinon.stub().resolves({ content: 'edited' }) }
+    const mockTools = {
+      execute: sinon.stub().resolves({ content: 'edited' }),
+      readLiveDocument: sinon.stub().resolves({ docId: 'doc-1', path: 'a.tex', content: 'original' }),
+    }
+    const checkpointStore = { saveCheckpoint: sinon.stub().resolves({}) }
     let callCount = 0
     const mockClient = {
       streamChat: sinon.stub().callsFake(async function* () {
@@ -197,6 +249,22 @@ describe('AiAssistRunControl', function () {
       clientFactory: () => mockClient,
     })
 
+    let pendingRun = { status: 'running' }
+    let approvalResult
+    mockStore.getRun.callsFake(async () => pendingRun)
+    mockStore.setPendingApproval.callsFake(async (runId, approval) => {
+      pendingRun = { status: 'awaitingApproval', pendingApproval: JSON.stringify(approval) }
+      // Redis has accepted the write, but its response has not yet reached A.
+      // B must be able to deliver the decision during that interval.
+      expect(await managerB.approveEdit(runId, { accepted: true })).to.be.false
+      approvalResult = await managerB.approveEdit(runId, { accepted: true, id: approval.id })
+    })
+    mockStore.clearPendingApproval.callsFake(async () => {
+      pendingRun = { status: 'running' }
+    })
+
+    managerA.checkpointStore = checkpointStore
+    managerA.chatHistoryStore = { saveChat: sinon.stub().resolves() }
     managerA.attachControl(controlA)
     managerB.attachControl(controlB)
 
@@ -211,17 +279,17 @@ describe('AiAssistRunControl', function () {
       runId: 'run-approve-cross',
       projectId: 'p1',
       userId: 'u1',
-      transcript: [{ role: 'user', content: 'test' }],
+      chatId: 'chat-1',
+      transcript: [{ id: 'user-1', role: 'user', content: 'test' }],
       providerSettings: { type: 'openai', apiKey: 'k' },
     })
 
-    await new Promise(r => setTimeout(r, 10))
-
-    // Manager B receives the approval decision
-    await managerB.approveEdit('run-approve-cross', { accepted: true, id: 'edit-1' })
     await runPromise
 
+    expect(approvalResult).to.be.true
+    expect(checkpointStore.saveCheckpoint.calledOnce).to.be.true
     expect(mockTools.execute.calledWith('edit_file')).to.be.true
+    expect(checkpointStore.saveCheckpoint.calledBefore(mockTools.execute)).to.be.true
 
     stopA()
     stopB()

@@ -46,14 +46,12 @@ const McpModule = {
       // Fired by UserDeleter when an account is deleted and again when it
       // expires; revoking twice is a no-op
       async deleteUser(userId) {
-        if (!isEnabled()) return
         const { revokeUserGrants } = await import(
           './app/src/OAuth2/OAuth2UserCleanup.mjs'
         )
         await revokeUserGrants(userId)
       },
       async expireDeletedUser(userId) {
-        if (!isEnabled()) return
         const { revokeUserGrants } = await import(
           './app/src/OAuth2/OAuth2UserCleanup.mjs'
         )

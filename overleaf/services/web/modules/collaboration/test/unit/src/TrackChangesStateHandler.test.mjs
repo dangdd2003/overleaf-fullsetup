@@ -6,6 +6,7 @@ const {
   mockCollaboratorsGetter,
   mockCollaboratorsHandler,
   mockEditorRealTimeController,
+  mockAdminOverride,
 } = vi.hoisted(() => ({
   mockProject: {
     updateOne: vi.fn(() => ({ exec: vi.fn().mockResolvedValue() })),
@@ -18,6 +19,7 @@ const {
     promises: { convertTrackChangesToExplicitFormat: vi.fn() },
   },
   mockEditorRealTimeController: { emitToRoom: vi.fn() },
+  mockAdminOverride: vi.fn(),
 }))
 
 vi.mock('../../../../../app/src/models/Project.mjs', () => ({
@@ -26,6 +28,10 @@ vi.mock('../../../../../app/src/models/Project.mjs', () => ({
 vi.mock('../../../../../app/src/Features/Project/ProjectGetter.mjs', () => ({
   default: mockProjectGetter,
 }))
+vi.mock(
+  '../../../../../app/src/Features/Subscription/AdminFeatureOverride.mjs',
+  () => ({ getAdminFeatureOverride: mockAdminOverride })
+)
 vi.mock(
   '../../../../../app/src/Features/Collaborators/CollaboratorsGetter.mjs',
   () => ({ default: mockCollaboratorsGetter })
@@ -163,6 +169,24 @@ describe('setTrackChangesState', () => {
     mockCollaboratorsGetter.promises.getMemberIdsWithPrivilegeLevels.mockResolvedValue(
       members
     )
+    mockAdminOverride.mockResolvedValue(undefined)
+  })
+
+  it('refuses to turn tracking on when an admin turned reviewing off for the owner', async () => {
+    mockAdminOverride.mockResolvedValue(false)
+    mockCollaboratorsHandler.promises.convertTrackChangesToExplicitFormat.mockResolvedValue(
+      {}
+    )
+    await expect(
+      setTrackChangesState('project1', OWNER, { on_for: { [OWNER]: true } })
+    ).to.be.rejectedWith(Errors.ForbiddenError)
+    expect(mockProject.updateOne).not.toHaveBeenCalled()
+  })
+
+  it('still lets tracking be turned off when reviewing is off for the owner', async () => {
+    mockAdminOverride.mockResolvedValue(false)
+    const state = await setTrackChangesState('project1', OWNER, { on: false })
+    expect(state).toEqual({ [REVIEWER]: true })
   })
 
   it('persists the explicit state and broadcasts it to the project', async () => {

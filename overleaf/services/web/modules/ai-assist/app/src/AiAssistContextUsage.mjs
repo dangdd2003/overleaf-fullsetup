@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { contextThresholds } from '../../shared/context-thresholds.mjs'
 import { IMAGE_TOKEN_ESTIMATE, imageDimensions } from './AiAssistImages.mjs'
 import { imageTokenCost } from './AiAssistImagePolicy.mjs'
 import { toolWireSpec } from './AiAssistProviders.mjs'
@@ -323,54 +324,11 @@ export function estimateRequestTokens({
   return total
 }
 
-/**
- * The context thresholds, as Claude Code sets them. The window less a reserve
- * for the reply is the effective window; three buffers below it mark when the
- * meter warns, when a chat is compacted, and when the run is blocked. Each
- * buffer is a share of the effective window, capped, and the caps keep the
- * small windows of local models usable (an 8k window gets a 900-token buffer
- * for compaction, not 13,000).
- */
-const RESERVE_CAP_TOKENS = 20000
-export const AUTO_COMPACT_BUFFER_CAP = 13000
-export const AUTO_COMPACT_BUFFER_SHARE = 0.15
-export const WARN_BUFFER_CAP = 20000
-export const WARN_BUFFER_SHARE = 0.2
-export const BLOCK_BUFFER_CAP = 3000
-export const BLOCK_BUFFER_SHARE = 0.03
-
-export function contextThresholds({ contextWindow, maxOutputTokens }) {
-  const window =
-    Number.isFinite(contextWindow) && contextWindow > 0 ? contextWindow : 0
-  const rawReserve =
-    Number.isFinite(maxOutputTokens) && maxOutputTokens > 0
-      ? maxOutputTokens
-      : 0
-  const reserve = Math.min(
-    rawReserve,
-    RESERVE_CAP_TOKENS,
-    Math.floor(window * 0.5)
-  )
-  const effective = Math.max(0, window - reserve)
-  const autoCompactBuffer = Math.min(
-    AUTO_COMPACT_BUFFER_CAP,
-    Math.floor(effective * AUTO_COMPACT_BUFFER_SHARE)
-  )
-  const warnBuffer = Math.min(
-    WARN_BUFFER_CAP,
-    Math.floor(effective * WARN_BUFFER_SHARE)
-  )
-  const blockBuffer = Math.min(
-    BLOCK_BUFFER_CAP,
-    Math.floor(effective * BLOCK_BUFFER_SHARE)
-  )
-  return {
-    effective,
-    autoCompactAt: effective - autoCompactBuffer,
-    warnAt: effective - warnBuffer,
-    blockAt: effective - blockBuffer,
-  }
-}
+export { contextThresholds }
+export {
+  AUTO_COMPACT_BUFFER_CAP, AUTO_COMPACT_BUFFER_SHARE,
+  WARN_BUFFER_CAP, WARN_BUFFER_SHARE, BLOCK_BUFFER_CAP, BLOCK_BUFFER_SHARE,
+} from '../../shared/context-thresholds.mjs'
 
 /** 'blocked', 'compact', 'warn' or 'ok', for a count against the thresholds. */
 export function contextState(tokens, thresholds) {
@@ -434,10 +392,14 @@ export function contextBreakdownFor({
   connectorToolNames = [],
   helperToolNames = [],
   connectorCatalog = [],
+  // Only specs registered for deferred loading, never denied/filtered tools.
+  deferredSystemToolSpecs = [],
+  autoCompactEnabled = true,
   trim = null,
   limits = {},
   model,
   provider,
+  modelRole,
   step,
 }) {
   const pricing = { provider, model }
@@ -460,6 +422,18 @@ export function contextBreakdownFor({
       webTools += tokens
     } else {
       builtinTools += tokens
+    }
+  }
+
+  let deferredSystemTools = 0
+  let deferredSystemToolCount = 0
+  if (deferredSystemToolSpecs.length) {
+    const seen = new Set([...tools.map(t => t.name), ...connectorToolNames, ...helperToolNames])
+    for (const spec of deferredSystemToolSpecs) {
+      if (!spec?.name || seen.has(spec.name)) continue
+      seen.add(spec.name)
+      deferredSystemTools += estimateToolTokens(spec, provider, model)
+      deferredSystemToolCount++
     }
   }
 
@@ -528,12 +502,18 @@ export function contextBreakdownFor({
   // apart and taken out of the system prompt
   const skills = estimateTokens(slashCommandsSection(system), pricing)
 
+  // A future custom agent catalog contributes only if its actual prompt block
+  // was sent; an agent-mode run, AGENTS.md or an installed agent is not one.
+  const sharedRemainder = Math.max(0, estimateTokens(system.shared, pricing) - connectorInstructions - skills)
+  const customAgents = system.customAgents && system.shared?.includes(system.customAgents)
+    ? Math.min(sharedRemainder, estimateTokens(system.customAgents, pricing)) : 0
+
   return {
-    systemPrompt: Math.max(
-      0,
-      estimateTokens(system.shared, pricing) - connectorInstructions - skills
-    ),
+    systemPrompt: sharedRemainder - customAgents,
     skills,
+    ...(customAgents ? { customAgents } : {}),
+    ...(deferredSystemTools ? { deferredSystemTools, deferredSystemToolCount } : {}),
+    autoCompactEnabled,
     projectInstructions: estimateTokens(system.instructions, pricing),
     connectorInstructions,
     builtinTools,
@@ -562,6 +542,8 @@ export function contextBreakdownFor({
     maxOutputTokens: limits.maxOutputTokens,
     budget,
     ...(modelName ? { model: modelName } : {}),
+    ...(provider ? { provider } : {}),
+    ...(modelRole ? { modelRole } : {}),
     ...(Number.isInteger(step) ? { step } : {}),
   }
 }
@@ -591,8 +573,9 @@ export function withExactFixed(
     out.systemPrompt + skillsEstimate,
     out.projectInstructions,
     out.connectorInstructions,
+    out.customAgents ?? 0,
   ])
-  const [promptAndSkills, projectInstructions, connectorInstructions] =
+  const [promptAndSkills, projectInstructions, connectorInstructions, customAgents] =
     systemSplit
   const [systemPrompt, skills] = allocateByShare(promptAndSkills, [
     out.systemPrompt,
@@ -604,6 +587,7 @@ export function withExactFixed(
     connectorInstructions,
   })
   if (breakdown.skills !== undefined) out.skills = skills
+  if (breakdown.customAgents !== undefined) out.customAgents = customAgents
 
   const toolKeys = [
     'builtinTools',
@@ -635,9 +619,20 @@ export function withExactFixed(
   return out
 }
 
-// Exact counts: the provider's own count of the system prompt and the tool
-// specs, measured in the background and kept in a small LRU.
-const EXACT_COUNT_TIMEOUT_MS = 5000
+// Sum only what is sent. Detail arrays, deferred tools, and limit metadata
+// are not additional input. Works for both estimated and exact-fixed counts.
+export function breakdownInputTokens(b) {
+  return b.systemPrompt + (b.skills ?? 0) + (b.customAgents ?? 0) + b.projectInstructions + b.connectorInstructions +
+    b.builtinTools + b.webTools + b.connectorHelperTools + b.connectorTools + b.overhead +
+    b.userMessages + b.projectContext + b.assistantMessages + b.toolResults + b.images
+}
+
+// Exact counts: the provider's own count of a whole request before a step
+// that has no reported usage to go on (countRequestTokens), and of the system
+// prompt and the tool specs for the breakdown, measured in the background and
+// kept in a small LRU. A count is one request: when it fails, the local count
+// stands (see countFailureHoldMs).
+const EXACT_COUNT_TIMEOUT_MS = 3000
 const EXACT_CACHE_LIMIT = 16
 const exactCache = new Map()
 
@@ -655,22 +650,13 @@ function knownExact(key) {
   return counts ?? null
 }
 
-/** A count API this long unsupported on its endpoint stays so (see rememberCountFailure). */
-const COUNT_UNSUPPORTED_TTL_MS = 24 * 60 * 60 * 1000
-/** A failed count is not asked again for this long, so a busy step is not made slower. */
-const COUNT_FAILURE_TTL_MS = 10 * 60 * 1000
 const BASE_COUNT_LIMIT = 32
-// (type, baseURL) -> the time until which its count API is not asked
-const unsupportedUntil = new Map()
-// exact key -> the time until which that count is not asked again
-const failedUntil = new Map()
 // (type, baseURL, model) -> the provider's count of the base (no system, no tools)
 const baseCounts = new Map()
 
 export function clearExactCountCache() {
   exactCache.clear()
-  unsupportedUntil.clear()
-  failedUntil.clear()
+  countHolds.clear()
   baseCounts.clear()
 }
 
@@ -702,44 +688,106 @@ export function isCountUnsupported(err) {
   )
 }
 
-function countEndpointKey(type, baseUrl) {
-  return `${type}|${baseUrl}`
+// After a failed count the request uses the local count. What happens to the
+// next counts depends on why it failed (countFailureHoldMs): the provider is
+// left alone for a while, and asked again after that.
+const COUNT_UNSUPPORTED_HOLD_MS = 24 * 60 * 60 * 1000
+const COUNT_AUTH_HOLD_MS = 24 * 60 * 60 * 1000
+const COUNT_RATE_LIMIT_CAP_MS = 10 * 60 * 1000
+const COUNT_BACKOFF_BASE_MS = 60 * 1000
+const COUNT_BACKOFF_CAP_MS = 15 * 60 * 1000
+const COUNT_HOLD_MAX_ENTRIES = 500
+// count key -> { until, failures }: kept past `until`, so the next failure
+// waits longer, and dropped by the next count that succeeds
+const countHolds = new Map()
+
+/**
+ * How long a failed count keeps the provider's counts local, from the reason
+ * it failed and how many have failed in a row (`failures`, this one included):
+ *   no count API (see isCountUnsupported)   a day
+ *   401 or 403                              a day; a new API key is a new key
+ *   429                                     its Retry-After, at most 10 minutes
+ *   any other 4xx but 408                   0: only this request was refused
+ *   timeout, network, 408, 5xx              1, 2, 4... minutes, at most 15
+ */
+export function countFailureHoldMs(err, failures = 1) {
+  if (isCountUnsupported(err)) return COUNT_UNSUPPORTED_HOLD_MS
+  const status = err?.status
+  if (status === 401 || status === 403) return COUNT_AUTH_HOLD_MS
+  const backoff = Math.min(
+    COUNT_BACKOFF_CAP_MS,
+    COUNT_BACKOFF_BASE_MS * 2 ** Math.max(0, failures - 1)
+  )
+  if (status === 429) {
+    return Number.isFinite(err?.retryAfterMs) && err.retryAfterMs > 0
+      ? Math.min(COUNT_RATE_LIMIT_CAP_MS, err.retryAfterMs)
+      : backoff
+  }
+  if (status >= 400 && status < 500 && status !== 408) return 0
+  return backoff
 }
 
-// Sets a hold-off and drops the expired ones, which lookup treats as absent.
-// Each map has one TTL, so re-inserting keeps it in expiry order and the scan
-// stops at the first live entry.
-const HOLD_OFF_MAX_ENTRIES = 500
+// The provider settings a count is held off for: type, endpoint, model and a
+// digest of the API key, so that fixing the settings counts again at once
+function countKey(type, client) {
+  const keyDigest = createHash('sha256')
+    .update(String(client.apiKey ?? ''))
+    .digest('hex')
+    .slice(0, 16)
+  return `${type}|${client.baseURL}|${client.model}|${keyDigest}`
+}
 
-function holdOff(map, key, until, now) {
-  for (const [held, heldUntil] of map) {
-    if (heldUntil > now) break
-    map.delete(held)
+/** Whether the client's counts are local for now (see countFailureHoldMs). */
+function countHeldOff(type, client, now) {
+  return (countHolds.get(countKey(type, client))?.until ?? 0) > now
+}
+
+function rememberCountFailure(type, client, err, now) {
+  const key = countKey(type, client)
+  const failures = (countHolds.get(key)?.failures ?? 0) + 1
+  const holdMs = countFailureHoldMs(err, failures)
+  if (!holdMs) return
+  countHolds.delete(key)
+  if (countHolds.size >= COUNT_HOLD_MAX_ENTRIES) {
+    countHolds.delete(countHolds.keys().next().value)
   }
-  map.delete(key)
-  while (map.size >= HOLD_OFF_MAX_ENTRIES) {
-    const oldest = map.keys().next().value
-    if (oldest === undefined) break
-    map.delete(oldest)
-  }
-  map.set(key, until)
+  countHolds.set(key, { until: now + holdMs, failures })
+}
+
+function rememberCountSuccess(type, client) {
+  countHolds.delete(countKey(type, client))
 }
 
 /**
- * Records why a count failed. An endpoint without a count API is marked
- * unsupported for COUNT_UNSUPPORTED_TTL_MS. Any other failure holds that
- * request's count back for COUNT_FAILURE_TTL_MS. Estimates stand meanwhile.
+ * The provider's count of a whole request, the system prompt, the messages
+ * and the tools as they are sent, or null when the local count stands: the
+ * client has no count API (Ollama), its counts are held off after a failure,
+ * or this request fails or takes longer than EXACT_COUNT_TIMEOUT_MS. A stop
+ * of the run (`signal`) ends the wait without counting as a failure.
  */
-function rememberCountFailure({ type, baseUrl, key, err, now }) {
-  if (isCountUnsupported(err)) {
-    holdOff(
-      unsupportedUntil,
-      countEndpointKey(type, baseUrl),
-      now + COUNT_UNSUPPORTED_TTL_MS,
-      now
-    )
-  } else {
-    holdOff(failedUntil, key, now + COUNT_FAILURE_TTL_MS, now)
+export async function countRequestTokens(
+  client,
+  { type, system = '', messages = [], tools = [], signal }
+) {
+  if (typeof client?.countTokens !== 'function' || client.exactCountsSupported !== true) {
+    return null
+  }
+  if (signal?.aborted || countHeldOff(type, client, Date.now())) return null
+  const controller = new AbortController()
+  const stop = () => controller.abort()
+  const timer = setTimeout(stop, EXACT_COUNT_TIMEOUT_MS)
+  timer.unref?.()
+  signal?.addEventListener('abort', stop, { once: true })
+  try {
+    const count = await client.countTokens({ system, messages, tools, signal: controller.signal })
+    rememberCountSuccess(type, client)
+    return count
+  } catch (err) {
+    if (!signal?.aborted) rememberCountFailure(type, client, err, Date.now())
+    return null
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', stop)
   }
 }
 
@@ -797,9 +845,8 @@ async function countFixedTokens(
  * with a measure started in the background. When that measure lands and its
  * key is still the one asked for, `onReady(counts, key)` runs, so the run can
  * emit the breakdown again. It never waits, and a failure is only reported
- * to `onError`. A client without a count API, or an endpoint marked
- * unsupported or a key in its failure hold-off (see rememberCountFailure),
- * gets null from lookup.
+ * to `onError`. A client without a count API, or one whose counts are held
+ * off after a failure (see countFailureHoldMs), gets null from lookup.
  */
 export function createExactCounter({ client, type, onReady, onError }) {
   const supported =
@@ -819,15 +866,12 @@ export function createExactCounter({ client, type, onReady, onError }) {
       })
       const known = knownExact(key)
       if (known) return { key, counts: known }
-      const now = Date.now()
-      if ((unsupportedUntil.get(countEndpointKey(type, client.baseURL)) ?? 0) > now) {
-        return null
-      }
-      if ((failedUntil.get(key) ?? 0) > now) return null
+      if (countHeldOff(type, client, Date.now())) return null
       if (inFlight !== key) {
         inFlight = key
         countFixedTokens(client, { type, system, tools }).then(
           counts => {
+            rememberCountSuccess(type, client)
             rememberLru(exactCache, EXACT_CACHE_LIMIT, key, counts)
             if (inFlight === key) {
               inFlight = null
@@ -836,13 +880,7 @@ export function createExactCounter({ client, type, onReady, onError }) {
           },
           err => {
             if (inFlight === key) inFlight = null
-            rememberCountFailure({
-              type,
-              baseUrl: client.baseURL,
-              key,
-              err,
-              now: Date.now(),
-            })
+            rememberCountFailure(type, client, err, Date.now())
             onError?.(err)
           }
         )

@@ -62,6 +62,12 @@ describe('LimitationsManager', function () {
       default: (ctx.Settings = {}),
     }))
 
+    ctx.getAdminFeatureOverride = sinon.stub().resolves(undefined)
+    vi.doMock(
+      '../../../../app/src/Features/Subscription/AdminFeatureOverride',
+      () => ({ getAdminFeatureOverride: ctx.getAdminFeatureOverride })
+    )
+
     vi.doMock(
       '../../../../app/src/Features/Collaborators/CollaboratorsGetter',
       () => ({
@@ -87,6 +93,15 @@ describe('LimitationsManager', function () {
   })
 
   describe('allowedNumberOfCollaboratorsInProject', function () {
+    it("applies a site admin's limit first", async function (ctx) {
+      ctx.project.owner_ref = ctx.userId
+      ctx.user.features = { collaborators: -1 }
+      ctx.getAdminFeatureOverride.withArgs(ctx.userId, 'collaborators').resolves(4)
+      expect(
+        await ctx.LimitationsManager.promises.allowedNumberOfCollaboratorsInProject(ctx.projectId)
+      ).to.equal(4)
+    })
+
     describe('when the project is owned by a user without a subscription', function () {
       beforeEach(function (ctx) {
         ctx.Settings.defaultFeatures = { collaborators: 23 }

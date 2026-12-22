@@ -3,6 +3,9 @@ import Features from '../../../../app/src/infrastructure/Features.mjs'
 import { db, ObjectId } from '../../../../app/src/infrastructure/mongodb.mjs'
 import GoogleDriveSyncManager from './GoogleDriveSyncManager.mjs'
 import ProjectEntityHandler from '../../../../app/src/Features/Project/ProjectEntityHandler.mjs'
+import { checkPath, createProjectQueue } from '../../../file-sync/app/src/FileSyncCore.mjs'
+
+const projectQueue = createProjectQueue()
 
 /**
  * Consumes Overleaf's entity-mutation hooks and records which paths need
@@ -65,16 +68,16 @@ async function _queueChange(projectId, rawPath, entry, source) {
   }
 
   const cleanPath = GoogleDriveSyncManager.normalizePath(rawPath)
-  if (!cleanPath || GoogleDriveSyncManager.isIgnoredFile(cleanPath)) {
+  if (!cleanPath || checkPath(cleanPath, GoogleDriveSyncManager.isIgnoredFile)) {
     return
   }
 
   const projectObjectId = _toObjectId(projectId)
   const state = await db.googleDriveProjectStates.findOne(
     { projectId: projectObjectId },
-    { projection: { _id: 1 } }
+    { projection: { _id: 1, userId: 1, unlinked: 1 } }
   )
-  if (!state) {
+  if (!state || state.unlinked || !(await GoogleDriveSyncManager.hasProjectAccess(projectId, state.userId))) {
     // Project isn't linked to Drive; nothing to track.
     return
   }
@@ -143,6 +146,37 @@ const GoogleDriveHookHandler = {
         'GoogleDriveSync: failed to queue outbound delete'
       )
     }
+  },
+
+  // The project notification has no entity details. Compare stable IDs with
+  // the last synced map to discover renames and moves missed by file hooks.
+  async onProjectModified(projectId) {
+    return projectQueue.run(String(projectId), async () => {
+    try {
+      if (!Features.hasFeature('google-drive-sync') || !projectId) return
+      const state = await db.googleDriveProjectStates.findOne({ projectId: _toObjectId(projectId) })
+      if (!state || state.unlinked || !(await GoogleDriveSyncManager.hasProjectAccess(projectId, state.userId))) return
+      const entities = await ProjectEntityHandler.promises.getAllEntities(projectId)
+      const byId = new Map()
+      for (const entry of entities.docs || []) {
+        if (entry.doc?._id) byId.set(String(entry.doc._id), { path: entry.path, entityId: entry.doc._id, entityType: 'doc' })
+      }
+      for (const entry of entities.files || []) {
+        if (entry.file?._id) byId.set(String(entry.file._id), { path: entry.path, entityId: entry.file._id, entityType: 'file' })
+      }
+      for (const [oldPath, mapped] of Object.entries(state.fileMap || {})) {
+        const entity = mapped.entityId && byId.get(String(mapped.entityId))
+        if (!entity) continue
+        const newPath = GoogleDriveSyncManager.normalizePath(entity.path)
+        if (!newPath || newPath === GoogleDriveSyncManager.normalizePath(oldPath) || checkPath(newPath, GoogleDriveSyncManager.isIgnoredFile) || state.fileMap?.[newPath]) continue
+        // The worker discovers the old mapping by entity ID and moves the
+        // existing Drive file before applying any content edit.
+        await _queueChange(projectId, entity.path, { op: 'upsert', entityId: entity.entityId, entityType: entity.entityType }, 'projectModified')
+      }
+    } catch (err) {
+      logger.error({ err, projectId }, 'GoogleDriveSync: failed to queue project changes')
+    }
+    })
   },
 
   /**

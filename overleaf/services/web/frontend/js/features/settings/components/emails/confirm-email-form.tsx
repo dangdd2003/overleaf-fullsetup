@@ -292,7 +292,7 @@ export function ConfirmEmailForm({
             </OLButton>
           )}
         </div>
-        {isCiam && flow === 'registration' && (
+        {flow === 'registration' && (
           <div className="mt-4 mb-2 text-center ">
             <Trans
               i18nKey="use_a_different_email"

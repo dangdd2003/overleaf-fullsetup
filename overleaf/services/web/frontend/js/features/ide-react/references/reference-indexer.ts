@@ -2,6 +2,7 @@ import { ProjectSnapshot } from '@/infrastructure/project-snapshot'
 import { generateSHA1Hash } from '@/shared/utils/sha1'
 import { AdvancedReferenceSearchResult, Changes } from './types'
 import { debugConsole } from '@/utils/debugging'
+import getMeta from '@/utils/meta'
 import type { ReferenceWorkerResponse } from './references.worker'
 import { v4 as uuid } from 'uuid'
 
@@ -24,6 +25,10 @@ export class ReferenceIndexer {
       { type: 'module' }
     )
     this.worker.addEventListener('message', evt => this.handleMessage(evt))
+    // Without the References features, the index is upstream's
+    if (getMeta('ol-ExposedSettings')?.references) {
+      this.worker.postMessage({ type: 'use-module-index' })
+    }
   }
 
   private handleMessage(event: MessageEvent) {

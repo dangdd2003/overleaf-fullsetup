@@ -1,4 +1,5 @@
 import {
+  act,
   render,
   screen,
   fireEvent,
@@ -6,6 +7,7 @@ import {
   within,
 } from '@testing-library/react'
 import { expect } from 'chai'
+import { ACTION_NOTICE_MS } from '@/shared/hooks/use-auto-dismiss'
 import sinon from 'sinon'
 import fetchMock from 'fetch-mock'
 import { GitTokensWidget } from '@/features/settings/components/linking/git-tokens-widget'
@@ -13,11 +15,70 @@ import { GitTokensWidget } from '@/features/settings/components/linking/git-toke
 describe('<GitTokensWidget />', function () {
   beforeEach(function () {
     fetchMock.removeRoutes().clearHistory()
+    window.metaAttributesCache.set('ol-mcpServerAccess', true)
+    window.metaAttributesCache.set('ol-gitBridgeEnabled', true)
   })
 
   afterEach(function () {
+    window.metaAttributesCache.delete('ol-gitBridgeAccess')
+    window.metaAttributesCache.delete('ol-gitBridgeTurnedOffByAdmin')
+    window.metaAttributesCache.delete('ol-mcpTurnedOffByAdmin')
+    window.metaAttributesCache.delete('ol-mcpServerAccess')
+    window.metaAttributesCache.delete('ol-gitBridgeEnabled')
+    window.metaAttributesCache.delete('ol-mcpEnabled')
     fetchMock.removeRoutes().clearHistory()
     sinon.restore()
+  })
+
+  it('disables the Git scope when a site admin turned Git off', async function () {
+    window.metaAttributesCache.set('ol-gitBridgeAccess', false)
+    window.metaAttributesCache.set('ol-gitBridgeTurnedOffByAdmin', true)
+    window.metaAttributesCache.set('ol-mcpEnabled', true)
+    fetchMock.get('/user/personal-access-tokens', [])
+    render(<GitTokensWidget />)
+    await screen.findByRole('button', { name: 'Generate token' })
+    const gitScope = screen.getByLabelText('Git integration') as HTMLInputElement
+    expect(gitScope.disabled).to.equal(true)
+    expect(gitScope.checked).to.equal(false)
+    expect((screen.getByLabelText('AI assistant (MCP)') as HTMLInputElement).disabled).to.equal(false)
+    expect(screen.getByText('Git integration is not available for this account.')).to.exist
+  })
+
+  it('links the Git help to the documentation, not the home page', async function () {
+    fetchMock.get('/user/personal-access-tokens', [])
+    render(<GitTokensWidget />)
+    await screen.findByRole('button', { name: 'Generate token' })
+    for (const link of document.querySelectorAll('a[target="_blank"]')) {
+      expect(link.getAttribute('href')).to.not.equal('/')
+    }
+  })
+
+  it('disables the MCP scope when a site admin turned the MCP server off', async function () {
+    window.metaAttributesCache.set('ol-gitBridgeAccess', true)
+    window.metaAttributesCache.set('ol-mcpServerAccess', false)
+    window.metaAttributesCache.set('ol-mcpTurnedOffByAdmin', true)
+    window.metaAttributesCache.set('ol-mcpEnabled', true)
+    fetchMock.get('/user/personal-access-tokens', [])
+    render(<GitTokensWidget />)
+    await screen.findByRole('button', { name: 'Generate token' })
+    expect((screen.getByLabelText('AI assistant (MCP)') as HTMLInputElement).disabled).to.equal(true)
+    expect(screen.getByText('The MCP server is not available for this account.')).to.exist
+  })
+
+  it('creates an MCP-only token when Git Bridge is disabled', async function () {
+    window.metaAttributesCache.set('ol-gitBridgeEnabled', false)
+    window.metaAttributesCache.set('ol-mcpEnabled', true)
+    fetchMock.get('/user/personal-access-tokens', [])
+    fetchMock.post('/user/personal-access-tokens', { token: 'olp_test' })
+    render(<GitTokensWidget />)
+    const button = await screen.findByRole('button', { name: 'Generate token' })
+    expect(screen.queryByLabelText('Git integration')).to.be.null
+    expect((screen.getByLabelText('AI assistant (MCP)') as HTMLInputElement).checked).to.equal(true)
+    fireEvent.click(button)
+    await waitFor(() => {
+      const post = fetchMock.callHistory.calls('/user/personal-access-tokens').find(c => c.options?.method?.toUpperCase() === 'POST')
+      expect(JSON.parse(post?.options?.body as string).scopes).to.deep.equal(['mcp'])
+    })
   })
 
   it('renders section heading "Git integration" and empty state generate button', async function () {
@@ -219,13 +280,15 @@ describe('<GitTokensWidget />', function () {
     await waitFor(() => {
       expect(screen.getByRole('button', { name: 'Generate token' })).to.exist
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Generate token' }))
-
-    await waitFor(() => {
-      expect(screen.getByRole('alert').textContent).to.match(
-        /Too many requests/
-      )
+    const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Generate token' }))
     })
+    expect(screen.getByRole('alert').textContent).to.match(/Too many requests/)
+    act(() => {
+      clock.tick(ACTION_NOTICE_MS)
+    })
+    expect(screen.queryByRole('alert')).to.be.null
   })
 
   it('shows a generic error when the create request fails unexpectedly', async function () {

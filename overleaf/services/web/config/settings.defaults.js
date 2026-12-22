@@ -1,9 +1,25 @@
 const Path = require('node:path')
+const fs = require('node:fs')
 const { merge } = require('@overleaf/settings/merge')
 const {
   DEFAULT_TEXT_EXTENSIONS,
   DEFAULT_EDITABLE_FILENAMES,
 } = require('overleaf-editor-core/lib/text_file_defaults.js')
+
+const symbolPaletteComponent = Path.resolve(
+  __dirname,
+  '../modules/symbol-palette/frontend/js/components/symbol-palette.tsx'
+)
+const symbolPaletteToasts = Path.resolve(
+  __dirname,
+  '../modules/symbol-palette/frontend/js/components/symbol-palette-toasts.tsx'
+)
+
+const hasSymbolPalette = fs.existsSync(symbolPaletteComponent)
+const enablePythonRunner = process.env.PYTHON_RUNNER_ENABLED === 'true'
+const pythonRunnerImport = file => [
+  Path.resolve(__dirname, '../modules/python-runner/frontend/js', file),
+]
 
 let defaultFeatures, siteUrl
 
@@ -207,7 +223,9 @@ module.exports = {
       url: `http://${process.env.FILESTORE_HOST || '127.0.0.1'}:3009`,
     },
     clsi: {
-      url: `http://${process.env.CLSI_HOST || '127.0.0.1'}:3013`,
+      url: process.env.CLSI_HOST?.startsWith('https://')
+        ? process.env.CLSI_HOST
+        : `http://${process.env.CLSI_HOST || '127.0.0.1'}:3013`,
       downloadHost:
         process.env.CLSI_LB_IP || process.env.CLSI_LB_HOST
           ? `http://${process.env.CLSI_LB_IP || process.env.CLSI_LB_HOST}:80`
@@ -456,12 +474,17 @@ module.exports = {
     ? process.env.DEFAULT_LATEX_COMPILER
     : 'pdflatex',
   enableSubscriptions: false,
+  enableLiveSocketMonitor: false,
+  enablePublicRegistration: process.env.PUBLIC_REGISTRATION_ENABLED === 'true',
   restrictedCountries: [],
   enableOnboardingEmails: process.env.ENABLE_ONBOARDING_EMAILS === 'true',
 
-  enabledLinkedFileTypes: (process.env.ENABLED_LINKED_FILE_TYPES || '').split(
-    ','
-  ),
+  // As upstream Server CE ships. 'url' makes this server download any URL a
+  // user enters, so it is only on when the operator lists it.
+  enabledLinkedFileTypes: (
+    process.env.ENABLED_LINKED_FILE_TYPES ??
+    'project_file,project_output_file'
+  ).split(','),
 
   // i18n
   // ------
@@ -603,6 +626,7 @@ module.exports = {
     ru: 'Русский',
     sv: 'Svenska',
     tr: 'Türkçe',
+    vi: 'Tiếng Việt',
     'zh-CN': '简体中文',
   },
 
@@ -812,6 +836,8 @@ module.exports = {
   //   header_extras: [{text: "Some Page", url: "http://example.com/some/page", class: "subdued"}]
 
   recaptcha: {
+    siteKey: process.env.RECAPTCHA_SITE_KEY,
+    secretKey: process.env.RECAPTCHA_SECRET_KEY,
     endpoint:
       process.env.RECAPTCHA_ENDPOINT ||
       'https://www.google.com/recaptcha/api/siteverify',
@@ -827,7 +853,7 @@ module.exports = {
       invite: true,
       login: true,
       passwordReset: true,
-      register: true,
+      register: false,
       addEmail: true,
     },
   },
@@ -1004,20 +1030,63 @@ module.exports = {
     //
     // Restart webpack after making changes.
     //
-    createFileModes: [],
+    createFileModes: [
+      Path.resolve(
+        __dirname,
+        '../modules/references/frontend/js/entry/create-file-mode.tsx'
+      ),
+    ],
     devToolbar: [],
-    dsNavLibraryLink: [],
-    trashPageTabs: [],
+    dsNavLibraryLink: [
+      Path.resolve(
+        __dirname,
+        '../modules/references/frontend/js/entry/ds-nav-library-link.tsx'
+      ),
+    ],
+    trashPageTabs: [
+      Path.resolve(
+        __dirname,
+        '../modules/references/frontend/js/entry/trash-page-tab.ts'
+      ),
+    ],
     adminUserLibrary: [],
     gitBridge: [],
     publishModalDropdownButton: [],
     publishModalToolbarButton: [],
-    tprFileViewInfo: [],
-    tprFileViewRefreshError: [],
-    tprFileViewRefreshButton: [],
-    tprFileViewNotOriginalImporter: [],
+    tprFileViewInfo: [
+      Path.resolve(
+        __dirname,
+        '../modules/references/frontend/js/entry/file-view.tsx'
+      ),
+    ],
+    tprFileViewRefreshError: [
+      Path.resolve(
+        __dirname,
+        '../modules/references/frontend/js/entry/file-view.tsx'
+      ),
+    ],
+    tprFileViewRefreshButton: [
+      Path.resolve(
+        __dirname,
+        '../modules/references/frontend/js/entry/file-view.tsx'
+      ),
+    ],
+    tprFileViewNotOriginalImporter: [
+      Path.resolve(
+        __dirname,
+        '../modules/references/frontend/js/entry/file-view.tsx'
+      ),
+    ],
     contactUsModal: [],
     sourceEditorExtensions: [
+      ...(hasSymbolPalette
+        ? [
+            Path.resolve(
+              __dirname,
+              '../modules/symbol-palette/frontend/js/entry/extension-symbol-palette.ts'
+            ),
+          ]
+        : []),
       Path.resolve(
         __dirname,
         '../modules/ai-assist/frontend/js/features/ai-assist/entry/extension-ai-edit-glow.ts'
@@ -1046,9 +1115,26 @@ module.exports = {
         __dirname,
         '../modules/ai-assist/frontend/js/features/ai-assist/entry/extension-inline-suggestion.ts'
       ),
+      Path.resolve(
+        __dirname,
+        '../modules/references/frontend/js/entry/extension-reference-picker.ts'
+      ),
     ],
-    sourceEditorVisualExtensions: [],
+    sourceEditorVisualExtensions: [
+      Path.resolve(
+        __dirname,
+        '../modules/r-markdown/frontend/js/visual-extensions.ts'
+      ),
+    ],
     sourceEditorComponents: [
+      ...(hasSymbolPalette
+        ? [
+            Path.resolve(
+              __dirname,
+              '../modules/symbol-palette/frontend/js/entry/component-symbol-quick-picker.tsx'
+            ),
+          ]
+        : []),
       Path.resolve(
         __dirname,
         '../modules/ai-assist/frontend/js/features/ai-assist/entry/component-apply-fix-listener.tsx'
@@ -1072,6 +1158,10 @@ module.exports = {
       Path.resolve(
         __dirname,
         '../modules/ai-assist/frontend/js/features/ai-assist/entry/component-inline-popup.tsx'
+      ),
+      Path.resolve(
+        __dirname,
+        '../modules/references/frontend/js/entry/component-reference-picker.tsx'
       ),
     ],
     pdfLogEntryHeaderActionComponents: [
@@ -1100,7 +1190,15 @@ module.exports = {
       ),
     ],
     sourceEditorCompletionSources: [],
-    sourceEditorSymbolPalette: [],
+    sourceEditorLiveReferenceSearch: [
+      Path.resolve(
+        __dirname,
+        '../modules/references/frontend/js/entry/live-reference-search.ts'
+      ),
+    ],
+    sourceEditorSymbolPalette: hasSymbolPalette
+      ? [symbolPaletteComponent]
+      : [],
     sourceEditorToolbarStartButtons: [
       Path.resolve(
         __dirname,
@@ -1127,7 +1225,7 @@ module.exports = {
         '../modules/ai-assist/frontend/js/features/ai-assist/entry/generator-table.ts'
       ),
     ],
-    rootContextProviders: [],
+    rootContextProviders: pythonRunnerImport('context/python-execution-context.tsx'),
     mainEditorLayoutModals: [],
     mainEditorLayoutPanels: [
       Path.resolve(
@@ -1135,7 +1233,7 @@ module.exports = {
         '../modules/ai-assist/frontend/js/features/ai-assist/entry/component-right-panel.tsx'
       ),
     ],
-    pythonRunner: [],
+    pythonRunner: pythonRunnerImport('components/layout/python-editor-split.tsx'),
     langFeedbackLinkingWidgets: [
       Path.resolve(
         __dirname,
@@ -1148,8 +1246,33 @@ module.exports = {
         __dirname,
         '../modules/github-sync/frontend/js/features/github-sync/components/github-settings-widget.tsx'
       ),
+      Path.resolve(
+        __dirname,
+        '../modules/gitlab-sync/frontend/js/features/gitlab-sync/components/gitlab-settings-widget.tsx'
+      ),
+      Path.resolve(
+        __dirname,
+        '../modules/gitea-sync/frontend/js/features/gitea-sync/components/gitea-settings-widget.tsx'
+      ),
+      Path.resolve(
+        __dirname,
+        '../modules/dropbox-sync/frontend/js/features/dropbox-sync/components/dropbox-settings-widget.tsx'
+      ),
+      Path.resolve(
+        __dirname,
+        '../modules/nextcloud-sync/frontend/js/features/nextcloud-sync/components/nextcloud-settings-widget.tsx'
+      ),
     ],
-    referenceLinkingWidgets: [],
+    referenceLinkingWidgets: [
+      Path.resolve(
+        __dirname,
+        '../modules/references/frontend/js/entry/zotero-linking-widget.tsx'
+      ),
+      Path.resolve(
+        __dirname,
+        '../modules/references/frontend/js/entry/mendeley-linking-widget.tsx'
+      ),
+    ],
     importProjectFromGithubModalWrapper: [
       Path.resolve(
         __dirname,
@@ -1162,9 +1285,44 @@ module.exports = {
         '../modules/github-sync/frontend/js/features/github-sync/components/new-project-github-menu.tsx'
       ),
     ],
+    importProjectFromGitlabModalWrapper: [
+      Path.resolve(
+        __dirname,
+        '../modules/gitlab-sync/frontend/js/features/gitlab-sync/components/new-project-gitlab-modal-wrapper.tsx'
+      ),
+    ],
+    importProjectFromGitlabMenu: [
+      Path.resolve(
+        __dirname,
+        '../modules/gitlab-sync/frontend/js/features/gitlab-sync/components/new-project-gitlab-menu.tsx'
+      ),
+    ],
+    importProjectFromGiteaModalWrapper: [
+      Path.resolve(
+        __dirname,
+        '../modules/gitea-sync/frontend/js/features/gitea-sync/components/new-project-gitea-modal-wrapper.tsx'
+      ),
+    ],
+    importProjectFromGiteaMenu: [
+      Path.resolve(
+        __dirname,
+        '../modules/gitea-sync/frontend/js/features/gitea-sync/components/new-project-gitea-menu.tsx'
+      ),
+    ],
+    bulkImportModal: [
+      Path.resolve(
+        __dirname,
+        '../modules/bulk-import/frontend/js/components/bulk-import-modal-entry.tsx'
+      ),
+    ],
     editorLeftMenuSync: [],
     editorLeftMenuManageTemplate: [],
-    menubarExtraComponents: [],
+    menubarExtraComponents: [
+      Path.resolve(
+        __dirname,
+        '../modules/template-gallery/frontend/js/components/publish/menubar-publish-template.tsx'
+      ),
+    ],
     insertMenuSections: [],
     oauth2Server: [],
     managedGroupSubscriptionEnrollmentNotification: [],
@@ -1174,7 +1332,12 @@ module.exports = {
     domainVerificationToken: [],
     v1ImportDataScreen: [],
     snapshotUtils: [],
-    visualEditorProviders: [],
+    visualEditorProviders: [
+      Path.resolve(
+        __dirname,
+        '../modules/references/frontend/js/entry/visual-bib-editor.tsx'
+      ),
+    ],
     usGovBanner: [],
     rollingBuildsUpdatedAlert: [],
     offlineModeToolbarButtons: [],
@@ -1185,6 +1348,16 @@ module.exports = {
       Path.resolve(
         __dirname,
         '../frontend/js/features/pdf-preview/components/synctex-toasts'
+      ),
+      Path.resolve(
+        __dirname,
+        '../modules/pandoc-conversions/frontend/js/conversion-toasts.tsx'
+      ),
+      ...pythonRunnerImport('components/editor/python/python-output-toasts.tsx'),
+      ...(hasSymbolPalette ? [symbolPaletteToasts] : []),
+      Path.resolve(
+        __dirname,
+        '../modules/references/frontend/js/entry/toast-generators.tsx'
       ),
     ],
     editorSidebarComponents: [
@@ -1212,11 +1385,43 @@ module.exports = {
       ),
       Path.resolve(
         __dirname,
+        '../modules/gitlab-sync/frontend/js/features/gitlab-sync/components/gitlab-sync-panel.tsx'
+      ),
+      Path.resolve(
+        __dirname,
+        '../modules/gitea-sync/frontend/js/features/gitea-sync/components/gitea-sync-panel.tsx'
+      ),
+      Path.resolve(
+        __dirname,
+        '../modules/dropbox-sync/frontend/js/features/dropbox-sync/components/dropbox-sync-panel.tsx'
+      ),
+      Path.resolve(
+        __dirname,
+        '../modules/nextcloud-sync/frontend/js/features/nextcloud-sync/components/nextcloud-sync-panel.tsx'
+      ),
+      Path.resolve(
+        __dirname,
         '../modules/google-drive-sync/frontend/js/features/google-drive-sync/components/google-drive-panel.tsx'
       ),
+      Path.resolve(
+        __dirname,
+        '../modules/references/frontend/js/entry/zotero-integration-card.tsx'
+      ),
+      Path.resolve(
+        __dirname,
+        '../modules/references/frontend/js/entry/mendeley-integration-card.tsx'
+      ),
     ],
-    referenceSearchSetting: [],
+    referenceSearchSetting: [
+      Path.resolve(
+        __dirname,
+        '../modules/references/frontend/js/entry/reference-search-setting.tsx'
+      ),
+    ],
     settingsModalEditorTabSections: [
+      ...(hasSymbolPalette
+        ? [Path.resolve(__dirname, '../modules/symbol-palette/frontend/js/entry/section-symbol-palette.tsx')]
+        : []),
       Path.resolve(
         __dirname,
         '../modules/ai-assist/frontend/js/features/ai-assist/entry/section-ai-assistance.ts'
@@ -1235,7 +1440,12 @@ module.exports = {
         '../modules/ai-assist/frontend/js/features/ai-assist/entry/component-writing-tools-action.tsx'
       ),
     ],
-    referenceIndices: [],
+    referenceIndices: [
+      Path.resolve(
+        __dirname,
+        '../modules/references/frontend/js/entry/reference-index.ts'
+      ),
+    ],
     railEntries: [
       Path.resolve(
         __dirname,
@@ -1244,7 +1454,12 @@ module.exports = {
     ],
     railPopovers: [],
     railActions: [],
-    railModals: [],
+    railModals: [
+      Path.resolve(
+        __dirname,
+        '../modules/references/frontend/js/entry/reference-search-modal.ts'
+      ),
+    ],
   },
 
   moduleImportSequence: [
@@ -1255,6 +1470,10 @@ module.exports = {
     'admin-project-management',
     'user-activate',
     'github-sync',
+    'gitlab-sync',
+    'gitea-sync',
+    'dropbox-sync',
+    'nextcloud-sync',
     'google-drive-sync',
     'personal-access-token',
     'git-bridge',
@@ -1262,8 +1481,13 @@ module.exports = {
     'collaboration',
     'ai-assist',
     'api-docs',
-    'legal',
+    'open-in-overleaf',
+    'bulk-import',
+    'pandoc-conversions',
+    'python-runner',
+    'references',
     'template-gallery',
+    ...(hasSymbolPalette ? ['symbol-palette'] : []),
   ],
   viewIncludes: {},
 
@@ -1293,13 +1517,31 @@ module.exports = {
 
   aiAssist: {
     enabled: process.env.AI_ASSIST_ENABLED === 'true',
-    // web_search / web_fetch for the agent; each user picks Ollama or SearXNG.
-    webToolsEnabled: process.env.AI_ASSIST_WEB_TOOLS_ENABLED === 'true',
+    // Web tools default on with AI Assist, but can be disabled independently.
+    webToolsEnabled:
+      process.env.AI_ASSIST_WEB_TOOLS_ENABLED == null
+        ? process.env.AI_ASSIST_ENABLED === 'true'
+        : process.env.AI_ASSIST_WEB_TOOLS_ENABLED === 'true',
   },
 
-  enablePandocConversions: process.env.ENABLE_PANDOC_CONVERSIONS === 'true',
+  enablePythonRunner,
+  enablePandocConversions:
+    process.env.PANDOC_CONVERSIONS_ENABLED === 'true' ||
+    process.env.ENABLE_PANDOC_CONVERSIONS === 'true',
 
   enableGoogleDriveSync: process.env.GOOGLE_DRIVE_ENABLED === 'true',
+}
+
+// Modules may be omitted from a checkout or build.
+if (!fs.existsSync(Path.resolve(__dirname, '../modules/ai-assist/index.mjs'))) {
+  for (const [slot, imports] of Object.entries(module.exports.overleafModuleImports)) {
+    module.exports.overleafModuleImports[slot] = imports.filter(
+      path => !path.includes(`${Path.sep}modules${Path.sep}ai-assist${Path.sep}`)
+    )
+  }
+  module.exports.moduleImportSequence = module.exports.moduleImportSequence.filter(
+    name => name !== 'ai-assist'
+  )
 }
 
 module.exports.mergeWith = function (overrides) {

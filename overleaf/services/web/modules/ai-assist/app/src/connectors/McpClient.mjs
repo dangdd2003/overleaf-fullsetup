@@ -1,5 +1,11 @@
 import { StringDecoder } from 'node:string_decoder'
-import { connectorFetch } from './ConnectorFetch.mjs'
+import { connectorFetch, validateUserConnectorUrl } from './ConnectorFetch.mjs'
+
+// An MCP connector's URL is the user's: checked before it is dialled
+async function userConnectorFetch(url, init) {
+  validateUserConnectorUrl(url)
+  return connectorFetch(url, init)
+}
 
 export const MODERN_ERA = 'modern'
 export const LEGACY_ERA = 'legacy'
@@ -280,8 +286,9 @@ function waitForResponse(promise, { timeoutMs, signal } = {}) {
   if (signal) {
     waits.push(
       new Promise((_, reject) => {
-        if (signal.aborted) return reject(new Error('Aborted'))
-        onAbort = () => reject(new Error('Aborted'))
+        const abortedError = () => Object.assign(new Error('Aborted'), { code: 'aborted' })
+        if (signal.aborted) return reject(abortedError())
+        onAbort = () => reject(abortedError())
         signal.addEventListener('abort', onAbort, { once: true })
       })
     )
@@ -300,7 +307,7 @@ export class McpClient {
     this.transport = options.transport || 'auto' // 'auto' | 'streamable-http' | 'sse'
     this.customHeaders = options.headers || {}
     this.accessToken = options.accessToken || null
-    this.fetch = options.fetch || connectorFetch
+    this.fetch = options.fetch || userConnectorFetch
 
     this.sessionId = null
     this.protocolVersion = null
@@ -761,6 +768,15 @@ export class McpClient {
       return json.result
     } catch (err) {
       this._pendingRequests.delete(id)
+      // Stopped by the user: tell the server to cancel the request it may still
+      // be running (MCP notifications/cancelled). Best effort; the outcome of
+      // the call is unknown to us either way
+      if (method === 'tools/call' && signal?.aborted) {
+        this._sendNotification('notifications/cancelled', {
+          requestId: id,
+          reason: 'Stopped by the user',
+        }).catch(() => {})
+      }
       throw err
     }
   }

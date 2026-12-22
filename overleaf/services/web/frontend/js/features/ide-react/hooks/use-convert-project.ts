@@ -49,6 +49,22 @@ export default function useConvertProject(
       }
     } catch (error) {
       hidePreparingToast()
+      // Refusals from the pandoc-conversions module have their own toast
+      if (
+        error instanceof FetchError &&
+        error.data?.code === 'conversion_unavailable'
+      ) {
+        window.dispatchEvent(
+          new CustomEvent('ide:show-toast', {
+            // Same handle as the error toast, so a new export replaces it
+            detail: {
+              key: 'pandoc-conversions:unavailable',
+              handle: 'export-document-error',
+            },
+          })
+        )
+        return
+      }
       let errorMessage
       if (
         error instanceof FetchError &&

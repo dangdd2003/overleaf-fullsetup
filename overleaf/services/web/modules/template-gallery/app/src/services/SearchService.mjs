@@ -1,9 +1,14 @@
-// Local gallery search over the mirrored catalogue. Mirrors the official
+// Local gallery search over the mirrored catalogue and the templates published
+// on this instance. Mirrors the official
 // Algolia query the overleaf.com gallery widget sends (hitsPerPage 10,
 // attributesToSnippet ["description:64"], 1000-hit pagination limit) using the
 // Mongo `tg_text` index instead of Algolia.
 
-import { itemsCol } from '../persistence/Collections.mjs'
+import {
+  itemsCol,
+  uploadsCol,
+  UPLOADS_COLLECTION,
+} from '../persistence/Collections.mjs'
 import GalleryUrls from '../util/GalleryUrls.mjs'
 import { logWarn } from '../observability/Log.mjs'
 
@@ -22,6 +27,8 @@ const MONGO_INDEX_NOT_FOUND = 27
 const FALLBACK_MAX_TIME_MS = 2_000
 
 const PROJECTION = {
+  origin: 1,
+  version: 1,
   token: 1,
   family: 1,
   slug: 1,
@@ -213,6 +220,38 @@ function isMissingTextIndex(err) {
   )
 }
 
+// The same page over mirrored items and published templates, used only when
+// a published template matches. Text scores are comparable: both collections
+// have the same text index.
+async function findUnionPage(col, filter, sort, projection, skip, limit, timing) {
+  if (limit <= 0) return []
+  const unionProjection = { ...projection, recentOrder: 1, objectIDNum: 1 }
+  const unionSort = Object.fromEntries(
+    Object.entries(sort).map(([key, value]) => [
+      key,
+      typeof value === 'object' ? -1 : value,
+    ])
+  )
+  return col
+    .aggregate(
+      [
+        { $match: filter },
+        { $project: unionProjection },
+        {
+          $unionWith: {
+            coll: UPLOADS_COLLECTION,
+            pipeline: [{ $match: filter }, { $project: unionProjection }],
+          },
+        },
+        { $sort: unionSort },
+        { $skip: skip },
+        { $limit: limit },
+      ],
+      timing
+    )
+    .toArray()
+}
+
 // `bounded` is for the unindexed regex fallback: the time budget applies to the
 // page and the count, and the count stops at MAX_RESULTS matches.
 async function findPage(
@@ -225,6 +264,21 @@ async function findPage(
   bounded = false
 ) {
   const timing = bounded ? { maxTimeMS: FALLBACK_MAX_TIME_MS } : {}
+  const uploads = await uploadsCol()
+  const uploadHits = await uploads.countDocuments(
+    filter,
+    bounded ? { limit: MAX_RESULTS, ...timing } : {}
+  )
+  if (uploadHits > 0) {
+    const [docs, itemHits] = await Promise.all([
+      findUnionPage(col, filter, sort, projection, skip, limit, timing),
+      col.countDocuments(
+        filter,
+        bounded ? { limit: MAX_RESULTS, ...timing } : {}
+      ),
+    ])
+    return { docs, nbHits: itemHits + uploadHits }
+  }
   const [docs, nbHits] = await Promise.all([
     limit > 0
       ? col

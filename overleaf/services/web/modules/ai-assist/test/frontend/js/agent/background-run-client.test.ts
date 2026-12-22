@@ -3,6 +3,7 @@ import sinon from 'sinon'
 import customLocalStorage from '@/infrastructure/local-storage'
 import {
   startBackgroundRun,
+  sendBackgroundRunMessage,
   stopBackgroundRun,
   approveBackgroundEdit,
   connectRunStream,
@@ -56,8 +57,64 @@ describe('background-run-client', function () {
       },
     })
 
+    expect(JSON.parse(fakeFetch.firstCall.args[1].body).webSearchEnabled).to.equal(false)
     expect(runId).to.equal('run-abc')
     expect(fakeFetch.firstCall.args[0]).to.equal('/ai-assist/projects/proj-1/runs')
+  })
+
+  it('sends an enabled search choice for a new run', async function () {
+    fakeFetch.resolves({ ok: true, json: sinon.stub().resolves({ runId: 'run-1' }) })
+    await startBackgroundRun({
+      projectId: 'proj-1', transcript: [], webSearchEnabled: true,
+      providerSettings: { type: 'openai', model: 'gpt-4o', apiKey: 'k', baseUrl: '' },
+    })
+    expect(JSON.parse(fakeFetch.firstCall.args[1].body).webSearchEnabled).to.equal(true)
+  })
+
+  it('sends the search choice with queued messages', async function () {
+    fakeFetch.resolves({ ok: true, status: 200 })
+    await sendBackgroundRunMessage('proj-1', 'run-1', {
+      id: 'q1', text: 'test', webSearchEnabled: true,
+    })
+    expect(JSON.parse(fakeFetch.firstCall.args[1].body).webSearchEnabled).to.equal(true)
+  })
+
+  for (const trigger of ['manual', 'auto'] as const) {
+    it(`sends the selected model for ${trigger} compaction`, async function () {
+      fakeFetch.resolves({ ok: true, json: sinon.stub().resolves({ runId: 'run-abc' }) })
+      await startBackgroundRun({
+        projectId: 'proj-1', transcript: [{ id: 'a1', role: 'assistant', text: 'Completed answer', toolCalls: [] }],
+        providerSettings: { type: 'openai', model: 'gpt-4o', apiKey: 'k', baseUrl: '' },
+        modelOverride: 'fast', kind: 'compact', trigger,
+      })
+      const body = JSON.parse(fakeFetch.firstCall.args[1].body)
+      expect(body.modelOverride).to.equal('fast')
+      expect(body.trigger).to.equal(trigger)
+      expect(body.transcript.at(-1).text).to.equal('Completed answer')
+    })
+  }
+
+  for (const chatModel of ['fast', 'advanced'] as const) {
+    it(`sends the chat's ${chatModel} model with the run`, async function () {
+      fakeFetch.resolves({ ok: true, json: sinon.stub().resolves({ runId: 'run-abc' }) })
+      await startBackgroundRun({
+        projectId: 'proj-1', transcript: [{ id: 'q1', role: 'user', text: 'hi' }],
+        providerSettings: { type: 'openai', model: 'gpt-4o', apiKey: 'k', baseUrl: '' },
+        chatModel,
+      })
+      const body = JSON.parse(fakeFetch.firstCall.args[1].body)
+      expect(body.chatModel).to.equal(chatModel)
+      expect(body).not.to.have.property('modelOverride')
+    })
+  }
+
+  it('omits the chat model when the chat has no stored choice', async function () {
+    fakeFetch.resolves({ ok: true, json: sinon.stub().resolves({ runId: 'run-abc' }) })
+    await startBackgroundRun({
+      projectId: 'proj-1', transcript: [{ id: 'q1', role: 'user', text: 'hi' }],
+      providerSettings: { type: 'openai', model: 'gpt-4o', apiKey: 'k', baseUrl: '' },
+    })
+    expect(JSON.parse(fakeFetch.firstCall.args[1].body)).not.to.have.property('chatModel')
   })
 
   it('surfaces server error message when create run endpoint returns non-ok with error json', async function () {
@@ -116,7 +173,7 @@ describe('background-run-client', function () {
 
   it('posts approval decisions', async function () {
     fakeFetch.resolves({ ok: true, json: sinon.stub().resolves({ ok: true }) })
-    await approveBackgroundEdit('run-abc', { accepted: true })
+    await approveBackgroundEdit('run-abc', { id: 'call-1', accepted: true })
     expect(fakeFetch.firstCall.args[0]).to.equal('/ai-assist/runs/run-abc/approve')
   })
 
@@ -200,7 +257,7 @@ describe('background-run-client', function () {
       }
       instances.push(this)
     }
-    ;(FakeEventSource as any).OPEN = 1
+    Object.assign(FakeEventSource, { CONNECTING: 0, OPEN: 1, CLOSED: 2 })
     globalThis.EventSource = FakeEventSource as any
     return instances
   }
@@ -368,33 +425,35 @@ describe('background-run-client', function () {
     }
   })
 
-  it('arms the heartbeat watchdog only after the first heartbeat', function () {
+  it('reconnects even if the first heartbeat never arrives and ignores stale frames', function () {
     const clock = sinon.useFakeTimers()
     try {
       const instances = installFakeEventSource()
+      const onEvent = sinon.spy()
       connect({
         runId: 'run-1',
         projectId: 'proj-1',
-        onEvent: () => {},
+        onEvent,
         onDone: () => {},
         onError: () => {},
       })
-      // A quiet stream with no heartbeats is left alone (older servers)
-      clock.tick(120_000)
-      expect(instances).to.have.length(1)
+      clock.tick(46_000)
+      expect(instances).to.have.length(2)
+      instances[0].onmessage({ data: JSON.stringify({ seq: 1, event: { type: 'turnFinished' } }) })
+      expect(onEvent.called).to.equal(false)
 
-      instances[0].listeners.heartbeat({ data: '{}' })
+      instances[1].listeners.heartbeat({ data: '{}' })
       clock.tick(30_000)
-      instances[0].listeners.heartbeat({ data: '{}' })
+      instances[1].listeners.heartbeat({ data: '{}' })
       clock.tick(30_000)
-      expect(instances).to.have.length(1)
+      expect(instances).to.have.length(2)
 
       // Silent for 45s after the last heartbeat: dropped and reconnected
       clock.tick(46_000)
-      expect(instances[0].close.called).to.equal(true)
+      expect(instances[1].close.called).to.equal(true)
       clock.tick(1000)
-      expect(instances).to.have.length(2)
-      expect(instances[1].url).to.equal(
+      expect(instances).to.have.length(3)
+      expect(instances[2].url).to.equal(
         '/ai-assist/projects/proj-1/runs/run-1/stream?since=0'
       )
     } finally {

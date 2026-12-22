@@ -1,4 +1,7 @@
 import { AgentMessage, Limits, ToolSpec } from '../../providers/types'
+import { contextThresholds } from '../../../../../../shared/context-thresholds.mjs'
+
+export { contextThresholds }
 
 /**
  * Text kinds the estimator tells apart. Mirrors the server's
@@ -132,46 +135,8 @@ export function estimateJsonTokens(
   return estimateTokens(JSON.stringify(value) ?? '', ref, 'json')
 }
 
-/** The context thresholds for a window, as the server computes them. */
-export type ContextThresholds = {
-  /** The window less the output reservation. */
-  effective: number
-  /** At or above this, the chat is compacted before (or during) the next request. */
-  autoCompactAt: number
-  /** At or above this, the meter warns. */
-  warnAt: number
-  /** At or above this, the request is blocked unless compacted. */
-  blockAt: number
-}
-
-/** Where a count sits against the thresholds. */
+export type ContextThresholds = ReturnType<typeof contextThresholds>
 export type ContextState = 'ok' | 'warn' | 'compact' | 'blocked'
-
-/**
- * Claude Code's thresholds: the output reservation (capped at 20k) comes off
- * the window, and the warn, auto-compact and block buffers are taken from the
- * rest, each capped so a small window (Ollama 8k/32k) keeps its headroom.
- * Mirrors `contextThresholds` in the server's AiAssistContextUsage.mjs.
- */
-export function contextThresholds({
-  contextWindow,
-  maxOutputTokens,
-}: {
-  contextWindow: number
-  maxOutputTokens: number
-}): ContextThresholds {
-  const reserve = Math.min(Math.max(0, maxOutputTokens), 20000)
-  const effective = contextWindow - reserve
-  const autoCompactBuf = Math.min(13000, Math.floor(effective * 0.15))
-  const warnBuf = Math.min(20000, Math.floor(effective * 0.2))
-  const blockBuf = Math.min(3000, Math.floor(effective * 0.03))
-  return {
-    effective,
-    autoCompactAt: effective - autoCompactBuf,
-    warnAt: effective - warnBuf,
-    blockAt: effective - blockBuf,
-  }
-}
 
 /** The state of a token count: blocked, compact, warn, or ok. */
 export function contextStateFor(

@@ -1,4 +1,6 @@
+import HoverHint from '@/shared/components/hover-hint'
 import type { ReactNode } from 'react'
+import { useTranslation } from 'react-i18next'
 
 /**
  * One item of context waiting in the composer: editor code, a file, an image,
@@ -31,12 +33,11 @@ export function ContextChip({
   onRemove?: () => void
   className?: string
 }) {
+  const { t } = useTranslation()
+  const resolvedRemoveLabel = removeLabel ?? t('remove', 'Remove')
   const label = detail ? `${source}: ${detail}` : source
   return (
-    <span
-      className={`ai-assist-selection-chip ${className}`.trim()}
-      title={title ?? label}
-    >
+    <span className={`ai-assist-selection-chip ${className}`.trim()}>
       <span className="ai-assist-selection-chip-icon" aria-hidden="true">
         {thumbnail ? (
           <img className="ai-assist-selection-chip-thumb" src={thumbnail} alt="" />
@@ -44,33 +45,36 @@ export function ContextChip({
           icon
         )}
       </span>
-      <span className="ai-assist-selection-chip-label">{label}</span>
+      <HoverHint description={title ?? label}>
+          <span className="ai-assist-selection-chip-label">{label}</span>
+      </HoverHint>
       {onRemove && (
-        <button
-          type="button"
-          className="ai-assist-selection-chip-close"
-          onClick={event => {
-            event.preventDefault()
-            event.stopPropagation()
-            onRemove()
-          }}
-          aria-label={removeLabel}
-          title={removeLabel}
-        >
-          <svg
-            viewBox="0 0 16 16"
-            width="12"
-            height="12"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            aria-hidden="true"
+        <HoverHint description={resolvedRemoveLabel}>
+          <button
+            type="button"
+            className="ai-assist-selection-chip-close"
+            onClick={event => {
+              event.preventDefault()
+              event.stopPropagation()
+              onRemove()
+            }}
+            aria-label={resolvedRemoveLabel}
           >
-            <line x1="4" y1="4" x2="12" y2="12" />
-            <line x1="12" y1="4" x2="4" y2="12" />
-          </svg>
-        </button>
+            <svg
+              viewBox="0 0 16 16"
+              width="12"
+              height="12"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              aria-hidden="true"
+            >
+              <line x1="4" y1="4" x2="12" y2="12" />
+              <line x1="12" y1="4" x2="4" y2="12" />
+            </svg>
+          </button>
+        </HoverHint>
       )}
     </span>
   )

@@ -16,11 +16,15 @@ import {
   useCodeMirrorStateContext,
   useCodeMirrorViewContext,
 } from '@/features/source-editor/components/codemirror-context'
-import { AgentMessage } from '../../providers/types'
+import { AgentMessage, ModelRole } from '../../providers/types'
+import {
+  failedEditorRole,
+  canOfferTryWithFast,
+  resolvePreferredEditorModel,
+} from '../../providers/model-fallback'
 import {
   hasConsented,
   readReasoningEffort,
-  readSettings,
   recordConsent,
 } from '../../provider-store'
 import { MAX_SELECTION_CHARS, WritingActionId } from '../../writing-tools/actions'
@@ -136,7 +140,13 @@ type Plan = {
  * generators or the Writing tools list, then — once something is asked —
  * the result with its actions. Open while `texGptField` is set.
  */
-export function TexGptPopup({ anchorRef }: { anchorRef: RefObject<HTMLElement> }) {
+export function TexGptPopup({
+  anchorRef,
+  initialGenerator,
+}: {
+  anchorRef: RefObject<HTMLElement>
+  initialGenerator?: GeneratorId
+}) {
   const { t } = useTranslation()
   const view = useCodeMirrorViewContext()
   const state = useCodeMirrorStateContext()
@@ -223,6 +233,7 @@ export function TexGptPopup({ anchorRef }: { anchorRef: RefObject<HTMLElement> }
     fallbackPlacements: ['top-start'],
   })
   const abortRef = useRef<AbortController | null>(null)
+  const [usedFallbackFast, setUsedFallbackFast] = useState(false)
   const popupRef = useRef<HTMLDivElement | null>(null)
   const setPopup = useCallback(
     (node: HTMLDivElement | null) => {
@@ -277,9 +288,13 @@ export function TexGptPopup({ anchorRef }: { anchorRef: RefObject<HTMLElement> }
     return () => document.removeEventListener('mousedown', onMouseDown)
   }, [run, writing, close, anchorRef])
 
-  const start = async (request: Request) => {
-    const base = readSettings()
-    if (!base?.type || !base.model) {
+  const start = async (
+    request: Request,
+    options?: { modelOverride?: ModelRole }
+  ) => {
+    const modelOverride = options?.modelOverride
+    const resolved = resolvePreferredEditorModel({ modelOverride })
+    if (!resolved) {
       setPhase({ name: 'noProvider' })
       return
     }
@@ -288,6 +303,9 @@ export function TexGptPopup({ anchorRef }: { anchorRef: RefObject<HTMLElement> }
       setPhase({ name: 'consent' })
       return
     }
+    const base = resolved.settings
+    let activeModelRole: ModelRole = resolved.modelRole
+    setUsedFallbackFast(resolved.usedFallbackFast)
     const now = view.state.field(texGptField, false)
     if (!now) return
 
@@ -333,7 +351,7 @@ export function TexGptPopup({ anchorRef }: { anchorRef: RefObject<HTMLElement> }
           },
         ]
       } else {
-        const source = await loadSource()
+        const source = await loadSource(controller.signal)
         if (controller.signal.aborted) return
         const loaded = projectPackages(source)
         const docClass = projectClass(source)
@@ -404,6 +422,14 @@ export function TexGptPopup({ anchorRef }: { anchorRef: RefObject<HTMLElement> }
         docClass: projectRef.current.docClass,
         settings: writingToolsSettings(base, readReasoningEffort(base.type)),
         signal: controller.signal,
+        modelOverride,
+        onMeta: meta => {
+          if (controller.signal.aborted) return
+          activeModelRole = meta.modelSlot
+          if (meta.fallbackFrom === 'advanced') {
+            setUsedFallbackFast(true)
+          }
+        },
         onRetry: next => setProviderRetry(retryingState(next)),
         onProgress: progress => {
           if (controller.signal.aborted) return
@@ -479,10 +505,15 @@ export function TexGptPopup({ anchorRef }: { anchorRef: RefObject<HTMLElement> }
       }
     } catch (error: any) {
       if (controller.signal.aborted) return
+      const errorRole: ModelRole = error?.modelRole ?? activeModelRole
       setPhase({
         name: 'error',
-        message: error?.message || t('ai_assist_texgpt_failed', 'The request failed.'),
-        hint: error?.hint,
+        message: t('ai_assist_request_failed', 'Couldn’t finish this request.'),
+        isAdvanced: errorRole === 'advanced',
+        canTryWithFast: canOfferTryWithFast({
+          modelRole: errorRole,
+          errorCode: code,
+        }),
       })
     }
   }
@@ -501,7 +532,10 @@ export function TexGptPopup({ anchorRef }: { anchorRef: RefObject<HTMLElement> }
     start({ kind: 'prompt', text })
   }
 
-  const runGenerator = (id: GeneratorId) => {
+  const runGenerator = (
+    id: GeneratorId,
+    options?: { modelOverride?: ModelRole }
+  ) => {
     // Find the block to replace now, from the open file, so the footer shows
     // its final buttons (Insert at cursor, Replace …) from the first frame
     // instead of switching once the project has loaded. start() checks again
@@ -523,8 +557,14 @@ export function TexGptPopup({ anchorRef }: { anchorRef: RefObject<HTMLElement> }
     setRun({ title: generatorLabel(id), prompt: '', generator: id })
     setVersions([])
     setIndex(0)
-    start({ kind: 'generator', id })
+    start({ kind: 'generator', id }, options)
   }
+
+  useEffect(() => {
+    if (initialGenerator) runGenerator(initialGenerator)
+    // Each Insert command mounts a fresh popup. Editor changes must not resubmit.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialGenerator])
 
   const back = () => {
     abortRef.current?.abort()
@@ -544,11 +584,11 @@ export function TexGptPopup({ anchorRef }: { anchorRef: RefObject<HTMLElement> }
     else back()
   }
 
-  const retry = () => {
+  const retry = (modelOverride?: ModelRole) => {
     if (!run || streaming) return
     if (run.generator) {
-      if (current) start({ kind: 'retry' })
-      else runGenerator(run.generator)
+      if (current) start({ kind: 'retry' }, { modelOverride })
+      else runGenerator(run.generator, { modelOverride })
       return
     }
     const now = view.state.field(texGptField, false)
@@ -559,10 +599,13 @@ export function TexGptPopup({ anchorRef }: { anchorRef: RefObject<HTMLElement> }
       })
       setVersions([])
       setIndex(0)
-      start({ kind: 'prompt', text: run.prompt })
+      start({ kind: 'prompt', text: run.prompt }, { modelOverride })
       return
     }
-    start(current ? { kind: 'retry' } : { kind: 'prompt', text: run.prompt })
+    start(
+      current ? { kind: 'retry' } : { kind: 'prompt', text: run.prompt },
+      { modelOverride }
+    )
   }
 
   const allow = () => {
@@ -771,7 +814,7 @@ export function TexGptPopup({ anchorRef }: { anchorRef: RefObject<HTMLElement> }
         'has-result': Boolean(run || writing),
       })}
       role="dialog"
-      aria-label="TeXGPT"
+      aria-label={t('ai_assist_texgpt_label', 'TeXGPT')}
       style={{
         ...floatingStyles,
         width:
@@ -893,7 +936,11 @@ export function TexGptPopup({ anchorRef }: { anchorRef: RefObject<HTMLElement> }
             current?.kind === 'answer' ? current.text : (primaryPlan?.text ?? null)
           }
           durationMs={durationMs ?? undefined}
-          onRetry={retry}
+          usedFallbackFast={usedFallbackFast}
+          onRetry={() => retry(failedEditorRole(phase))}
+          onTryWithFast={() => retry('fast')}
+          onRetryAdvanced={() => retry('advanced')}
+          onStop={stop}
           onCancel={close}
           onBack={back}
           onConsent={allow}
@@ -905,10 +952,9 @@ export function TexGptPopup({ anchorRef }: { anchorRef: RefObject<HTMLElement> }
               <MaterialIcon type="smart_toy" unfilled />
             )
           }
-          // A tool's result always ends unlike its stream (chips become
-          // \keywords{…}, code becomes the diff); a typed prompt's only in a diff
+          // Lists change presentation on completion; prose only does so for a diff.
           reveal={
-            generator !== null ||
+            generator === 'title' || generator === 'keywords' ||
             (code !== null && primaryPlan?.range != null && showDiff)
           }
           // The chat bar belongs to a typed prompt; a chosen tool is its own card

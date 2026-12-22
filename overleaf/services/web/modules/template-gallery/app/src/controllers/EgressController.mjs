@@ -1,6 +1,6 @@
 import EgressSettings from '../egress/EgressSettings.mjs'
 import GuardedHttps from '../transport/GuardedHttps.mjs'
-import { getHostStatus } from '../transport/RateGate.mjs'
+import { getHostStatus, withHostSlot } from '../transport/RateGate.mjs'
 import { logError, logWarn } from '../observability/Log.mjs'
 
 // Admin API for outbound proxies. Error envelope: { error: <code> }, as in
@@ -183,7 +183,7 @@ export async function deleteProxy(req, res) {
 }
 
 function probeErrorCode(err) {
-  if (err?.status === 403) return 'upstream_blocked'
+  if (err?.status === 403 || err?.hostThrottled || err?.blocked) return 'upstream_blocked'
   if (err?.status) return 'unexpected_status'
   if (String(err?.code || '').startsWith('ERR_TLS')) return 'tls_failed'
   return PROBE_ERROR_BY_CODE[err?.code] || 'unreachable'
@@ -191,20 +191,22 @@ function probeErrorCode(err) {
 
 /**
  * One GET of the gallery's own origin through this proxy only. No redirects,
- * no rate-gate slot, so the result is not affected by blocked sync routes.
+ * and the same host budget and cooldown as gallery synchronization.
  */
 async function probe(egress) {
   const started = Date.now()
   const proxyAddress = `${egress.scheme}://${egress.host}:${egress.port}`
   try {
-    const res = await GuardedHttps.requestRaw(PROBE_URL, {
-      egress,
-      headers: PROBE_HEADERS,
-      allowedHosts: [PROBE_HOST],
-      followRedirects: false,
-      timeoutMs: PROBE_TIMEOUT_MS,
-      maxBytes: PROBE_MAX_BYTES,
-    })
+    const res = await withHostSlot('overleaf', { priority: 'admin', probe: egress }, () =>
+      GuardedHttps.requestRaw(PROBE_URL, {
+        egress,
+        headers: PROBE_HEADERS,
+        allowedHosts: [PROBE_HOST],
+        followRedirects: false,
+        timeoutMs: PROBE_TIMEOUT_MS,
+        maxBytes: PROBE_MAX_BYTES,
+      })
+    )
     const ok = res.status >= 200 && res.status < 300
     return {
       ok,

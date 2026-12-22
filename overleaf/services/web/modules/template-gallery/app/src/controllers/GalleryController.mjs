@@ -1,10 +1,12 @@
 import Path from 'node:path'
-import moment from 'moment'
 import Settings from '@overleaf/settings'
 import SessionManager from '../../../../../app/src/Features/Authentication/SessionManager.mjs'
 import AuthorizationManager from '../../../../../app/src/Features/Authorization/AuthorizationManager.mjs'
+import mongodb from 'mongodb-legacy'
 import GalleryReadService from '../services/GalleryReadService.mjs'
 import BlobStore from '../storage/BlobStore.mjs'
+import TemplateFiles from '../publish/TemplateFiles.mjs'
+import { LICENSES } from '../publish/Licenses.mjs'
 import { cachedSourceKey } from '../storage/BlobRefs.mjs'
 import {
   isValidToken,
@@ -26,6 +28,8 @@ import {
 } from '../util/GalleryCopy.mjs'
 import { isTransientError } from '../transport/RateGate.mjs'
 import { logError } from '../observability/Log.mjs'
+
+const { ObjectId } = mongodb
 
 const VIEWS_DIR = Path.resolve(import.meta.dirname, '../../views')
 
@@ -50,6 +54,26 @@ async function isSiteAdmin(req) {
   } catch {
     return false
   }
+}
+
+// The signed-in user as an ObjectId, which owns the templates they published
+function viewerIdOf(req) {
+  const userId = SessionManager.getLoggedInUserId(req.session)
+  return userId && ObjectId.isValid(String(userId))
+    ? new ObjectId(String(userId))
+    : null
+}
+
+function isLocal(item) {
+  return item?.origin === 'local'
+}
+
+function localLicenseLabel(req, item) {
+  const label = LICENSES[item.license]
+  if (label) return label
+  return req.i18n?.translate
+    ? req.i18n.translate('template_gallery_license_other')
+    : null
 }
 
 function canonicalUrl(path) {
@@ -233,13 +257,37 @@ export function renderTagged(scope) {
 // Detail page: /<family base>/:slug/:token
 // ---------------------------------------------------------------------------
 
-function lastUpdated(value) {
+function formatRelativeTime(date, locale) {
+  const diffSeconds = Math.round((date.getTime() - Date.now()) / 1000)
+  const units = [
+    ['year', 31536000],
+    ['month', 2592000],
+    ['day', 86400],
+    ['hour', 3600],
+    ['minute', 60],
+    ['second', 1],
+  ]
+  let rtf
+  try {
+    rtf = new Intl.RelativeTimeFormat(locale || 'en', { numeric: 'auto' })
+  } catch {
+    rtf = new Intl.RelativeTimeFormat('en', { numeric: 'auto' })
+  }
+  for (const [unit, secondsInUnit] of units) {
+    if (Math.abs(diffSeconds) >= secondsInUnit || unit === 'second') {
+      return rtf.format(Math.round(diffSeconds / secondsInUnit), unit)
+    }
+  }
+  return rtf.format(0, 'second')
+}
+
+function lastUpdated(value, locale) {
   if (!value) return null
   const date = value instanceof Date ? value : new Date(value)
   if (Number.isNaN(date.getTime())) return null
   return {
     epoch: Math.floor(date.getTime() / 1000),
-    relative: moment(date).fromNow(),
+    relative: formatRelativeTime(date, locale),
   }
 }
 
@@ -251,8 +299,11 @@ export async function renderDetail(req, res, next) {
     const isAdmin = await isSiteAdmin(req)
     const item = await GalleryReadService.getItemByToken(token, {
       includeUnpublished: isAdmin,
+      viewerId: viewerIdOf(req),
     })
     if (!item) return next()
+    const local = isLocal(item)
+    const notPublic = item.state !== 'published'
 
     const scope = scopeForFamily(item.family)
     const href = itemHref(item)
@@ -265,18 +316,24 @@ export async function renderDetail(req, res, next) {
       metaDescription: description,
       backHref: scopeBase(scope),
       adminPreviewState:
-        isAdmin && item.state !== 'published' ? String(item.state || '') : null,
+        isAdmin && notPublic && !local ? String(item.state || '') : null,
+      // A published template that is not listed, shown to its owner or an admin
+      privateStateKey:
+        local && notPublic ? `template_gallery_state_${item.state}` : null,
       item: {
         token: item.token,
         title: item.title || '',
         author: item.author || '',
         official: item.official === true,
-        licenseLabel: item.licenseLabel || null,
+        licenseLabel: local
+          ? localLicenseLabel(req, item)
+          : item.licenseLabel || null,
         abstractHtml: item.abstractHtml || null,
         description: item.description || '',
         mainText: typeof item.mainText === 'string' ? item.mainText : null,
         lastUpdated: lastUpdated(
-          item.lastUpdatedAt || item.updatedAt || item.createdAt
+          item.lastUpdatedAt || item.updatedAt || item.createdAt,
+          req.language || req.locale || req.lng
         ),
         tags: (item.tags || [])
           .filter(tag => tag?.name)
@@ -286,7 +343,9 @@ export async function renderDetail(req, res, next) {
             href: taggedHref('gallery', tag.name),
           })),
         openHref:
-          item.mirror?.hasOpenTemplate === false && !cachedSourceKey(item)
+          !local &&
+          item.mirror?.hasOpenTemplate === false &&
+          !cachedSourceKey(item)
             ? null
             : itemOpenHref(item),
         pdfHref: itemPdfHref(item),
@@ -306,7 +365,41 @@ async function lookupMediaItem(req) {
   const token = req.params?.token
   if (!isValidToken(token)) return null
   const isAdmin = await isSiteAdmin(req)
-  return GalleryReadService.getMediaItem(token, { includeUnpublished: isAdmin })
+  return GalleryReadService.getMediaItem(token, {
+    includeUnpublished: isAdmin,
+    viewerId: viewerIdOf(req),
+  })
+}
+
+// Media of a published template, streamed from filestore. Images are the
+// PDF's first page, which filestore converts (and caches) on request.
+async function streamLocalFile(req, res, item, { format, style, mime, extraHeaders = {} }) {
+  const etag = `"${item._id}-${item.version}-${style || format}"`
+  res.setHeader('X-Content-Type-Options', 'nosniff')
+  // A moderator can withdraw a public file at any time. Recheck visibility before a 304.
+  res.setHeader('Cache-Control', 'private, no-cache')
+  res.setHeader('ETag', etag)
+  for (const [name, value] of Object.entries(extraHeaders)) {
+    res.setHeader(name, value)
+  }
+  if (req.headers?.['if-none-match'] === etag) {
+    return res.status(304).end()
+  }
+  let file
+  try {
+    file = await TemplateFiles.getStream(item._id, item.version, format, { style })
+  } catch (err) {
+    logError('tg.media.local_failed', err, { token: item.token, format, style })
+    return res.sendStatus(404)
+  }
+  res.setHeader('Content-Type', mime || file.contentType || 'application/octet-stream')
+  file.stream.on('error', err => {
+    logError('tg.media.stream_failed', err, { token: item.token })
+    if (!res.headersSent) res.status(404).end()
+    else res.destroy(err)
+  })
+  res.on('close', () => file.stream.destroy?.())
+  file.stream.pipe(res)
 }
 
 async function existingBlob(sha) {
@@ -359,6 +452,14 @@ function serveImage(kind) {
     try {
       const item = await lookupMediaItem(req)
       if (!item) return res.sendStatus(404)
+      if (isLocal(item)) {
+        // filestore renders the page as PNG
+        return streamLocalFile(req, res, item, {
+          format: 'pdf',
+          style: kind === 'thumb' ? 'thumbnail' : 'preview',
+          mime: 'image/png',
+        })
+      }
       const media = item.media || {}
 
       for (const k of [primary, secondary]) {
@@ -406,6 +507,15 @@ export async function servePdf(req, res, next) {
   try {
     const item = await lookupMediaItem(req)
     if (!item) return next()
+    if (isLocal(item)) {
+      return streamLocalFile(req, res, item, {
+        format: 'pdf',
+        mime: 'application/pdf',
+        extraHeaders: {
+          'Content-Disposition': `inline; filename="${item.token}.pdf"`,
+        },
+      })
+    }
 
     let sha = await existingBlob(item.media?.pdfSha)
     if (!sha) {

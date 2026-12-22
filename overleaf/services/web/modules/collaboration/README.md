@@ -18,6 +18,8 @@ Set this in `variable.env`:
 COLLABORATION_ENABLED=true
 ```
 
+With collaboration enabled, track changes is available in every project, including existing ones. In the source editor, an owner or signed-in editor can press **Ctrl+Shift+A** (**Cmd+Shift+A** on macOS) to switch between editing and suggesting edits. Reviewers always suggest edits.
+
 No additional environment variables are required. Email digests require Overleaf email delivery to be configured. When disabled, the module registers no collaboration routes and does not enable the review controls.
 
 ## Upstream CE comparison

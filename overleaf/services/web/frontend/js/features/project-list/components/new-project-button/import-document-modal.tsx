@@ -53,7 +53,11 @@ function ImportDocumentModal({
     allowedFileTypes: config.allowedFileTypes,
     onSuccess: (projectId: string) => openProject(projectId, type),
     onError: response => {
-      const message = response?.body?.error
+      const message =
+        // An admin turned conversions off for this account
+        response?.body?.code === 'conversion_unavailable'
+          ? t('document_conversion_unavailable_for_account')
+          : response?.body?.error
       if (message) {
         setError(message)
       }

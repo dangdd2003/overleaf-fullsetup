@@ -1,5 +1,5 @@
 import { FC, useState, useEffect, useCallback } from 'react'
-import { useTranslation } from 'react-i18next'
+import { Trans, useTranslation } from 'react-i18next'
 import { Info, WarningCircle } from '@phosphor-icons/react'
 import {
   OLModal,
@@ -13,6 +13,7 @@ import {
   checkRewind,
   RewindCheckResponse,
 } from '../../agent/rewind-client'
+import { useThemedModals } from '../language-suggestions/blocked-suggestions-modal'
 
 export type RewindChoice = 'both' | 'conversation' | 'code'
 
@@ -47,6 +48,7 @@ export const RewindDialog: FC<RewindDialogProps> = ({
   onConfirm,
 }) => {
   const { t } = useTranslation()
+  const themed = useThemedModals()
   const [choice, setChoice] = useState<RewindChoice>(initialChoice)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -156,6 +158,7 @@ export const RewindDialog: FC<RewindDialogProps> = ({
 
   return (
     <OLModal
+      themed={themed}
       show={isOpen}
       onHide={onClose}
       className="ai-assist-rewind-dialog"
@@ -229,15 +232,32 @@ export const RewindDialog: FC<RewindDialogProps> = ({
             {hasCodeChanges ? (
               <div className="ai-assist-rewind-changes">
                 <p className="ai-assist-rewind-summary">
-                  <span className="ai-assist-rewind-deletions">
-                    {deletions} {deletions === 1 ? 'line' : 'lines'}
-                  </span>{' '}
-                  will be removed and{' '}
-                  <span className="ai-assist-rewind-additions">
-                    {insertions} {insertions === 1 ? 'line' : 'lines'}
-                  </span>{' '}
-                  will be added across {filesChanged.length}{' '}
-                  {filesChanged.length === 1 ? 'file' : 'files'}:
+                  <Trans
+                    i18nKey="ai_assist_rewind_summary"
+                    values={{
+                      removed: t('ai_assist_rewind_line_count', {
+                        count: deletions,
+                      }),
+                      added: t('ai_assist_rewind_line_count', {
+                        count: insertions,
+                      }),
+                      files: t('ai_assist_rewind_file_count', {
+                        count: filesChanged.length,
+                      }),
+                    }}
+                    shouldUnescape
+                    tOptions={{ interpolation: { escapeValue: true } }}
+                    components={[
+                      <span
+                        className="ai-assist-rewind-deletions"
+                        key="deletions"
+                      />,
+                      <span
+                        className="ai-assist-rewind-additions"
+                        key="additions"
+                      />,
+                    ]}
+                  />
                 </p>
                 <ul className="ai-assist-rewind-file-list">
                   {filesChanged.map(file => (

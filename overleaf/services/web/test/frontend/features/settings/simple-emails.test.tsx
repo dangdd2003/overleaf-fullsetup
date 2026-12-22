@@ -98,6 +98,45 @@ describe('SimpleEmailsRow', function () {
 
     expect(screen.getByText('unconfirmed@example.com')).to.exist
     expect(screen.getByText('(Unconfirmed)')).to.exist
+    expect(screen.getByRole('button', { name: 'Send confirmation code' })).to
+      .exist
+  })
+
+  it('hides the send code link when email confirmation is disabled', function () {
+    const exposed = window.metaAttributesCache.get('ol-ExposedSettings')
+    window.metaAttributesCache.set('ol-ExposedSettings', {
+      ...exposed,
+      emailConfirmationDisabled: true,
+    })
+    try {
+      const ctx = mockContextValue()
+      render(
+        <UserEmailsContext.Provider value={ctx as any}>
+          <SimpleEmailsRow
+            userEmailData={unconfirmedEmail}
+            primary={primaryEmail}
+          />
+        </UserEmailsContext.Provider>
+      )
+
+      expect(screen.getByText('(Unconfirmed)')).to.exist
+      expect(screen.queryByRole('button', { name: 'Send confirmation code' }))
+        .to.not.exist
+    } finally {
+      window.metaAttributesCache.set('ol-ExposedSettings', exposed)
+    }
+  })
+
+  it('does not offer a send code link for confirmed emails', function () {
+    const ctx = mockContextValue()
+    render(
+      <UserEmailsContext.Provider value={ctx as any}>
+        <SimpleEmailsRow userEmailData={primaryEmail} primary={primaryEmail} />
+      </UserEmailsContext.Provider>
+    )
+
+    expect(screen.queryByRole('button', { name: 'Send confirmation code' })).to
+      .not.exist
   })
 })
 

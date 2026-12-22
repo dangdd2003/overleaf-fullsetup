@@ -7,7 +7,8 @@
 import { parseLatexLog } from '../../../../app/src/Features/PdfInspection/LatexLogParser.mjs'
 
 // Anchored entries strip a prefix; unanchored ones cut the name at the match
-const DEFAULT_FILE_BASE_NAMES = [/^compiles\/[^/]+\//, /\/usr\/local/]
+const TEX_INSTALL_PREFIX = /\/usr\/local/
+const DEFAULT_FILE_BASE_NAMES = [/^compiles\/[^/]+\//, TEX_INSTALL_PREFIX]
 
 /**
  * Strip the compile directory and leading "./" from a log file name, and the
@@ -22,17 +23,27 @@ function normalizeFilePath(
   // Strip leading ./
   cleaned = cleaned.replace(/^\.\//, '')
   // Strip container compile prefixes like /compiles/<id>/ or /tmp/<id>/
+  let compileRelative = /^\/(?:compiles|tmp)\/[^/]+\//.test(cleaned)
   cleaned = cleaned.replace(/^\/compiles\/[^/]+\//, '')
   cleaned = cleaned.replace(/^\/tmp\/[^/]+\//, '')
   for (const regex of fileBaseNames) {
     if (regex.source.startsWith('^')) {
+      if (regex.test(cleaned)) compileRelative = true
       cleaned = cleaned.replace(regex, '')
     } else if (regex.test(cleaned)) {
+      // The caller's own compile directory, or the TeX install prefix
+      if (regex !== TEX_INSTALL_PREFIX) compileRelative = true
       const parts = cleaned.split(regex)
       cleaned = parts[parts.length - 1].replace(/^\/+/, '')
     }
   }
-  return cleaned.replace(/^\/+/, '')
+  cleaned = cleaned.replace(/^\/+/, '')
+  // Any other absolute path is a TeX or system file: its name is enough, not
+  // the install's directories and versions
+  if (!compileRelative && filePath.trim().startsWith('/') && cleaned.includes('/')) {
+    cleaned = cleaned.split('/').pop()
+  }
+  return cleaned
 }
 
 export class LatexLogParser {

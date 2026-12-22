@@ -10,6 +10,7 @@ export type DefaultNavbarMetadata = {
   canDisplayAdminMenu: boolean
   canDisplayAdminUserManagement?: boolean
   canDisplayAdminTemplates?: boolean
+  canDisplayAdminAi?: boolean
   canDisplayAdminRedirect: boolean
   canDisplayProjectUrlLookup: boolean
   canDisplaySplitTestMenu: boolean

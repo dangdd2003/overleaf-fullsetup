@@ -52,7 +52,7 @@ describe('S-P5 stored session cookie after a secret rotation', () => {
   beforeEach(async () => {
     tmpDir = await fsp.mkdtemp(Path.join(os.tmpdir(), 'tg-p5-decrypt-'))
     configCol = {
-      findOne: vi.fn(async () => undecryptableDoc()),
+      findOne: vi.fn(async ({ _id }) => _id === 'syncSettings' ? { autoSync: true } : undecryptableDoc()),
       updateOne: vi.fn(async () => ({ matchedCount: 1 })),
     }
     itemsCol = { updateOne: vi.fn(async () => ({ matchedCount: 1 })) }

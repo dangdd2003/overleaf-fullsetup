@@ -38,18 +38,20 @@ export function ConnectorApprovalCard({
   args?: Record<string, unknown>
   /** Off where the server cannot keep "don't ask again" (web pages). */
   allowAlways?: boolean
-  onDecision: (decision: ConnectorDecision) => void
+  onDecision: (decision: ConnectorDecision) => void | Promise<void>
 }) {
   const { t } = useTranslation()
   const [selected, setSelected] = useState(YES)
   const [feedbackOpen, setFeedbackOpen] = useState(false)
   const [note, setNote] = useState('')
   const [submitted, setSubmitted] = useState(false)
+  const [submitError, setSubmitError] = useState(false)
+  const submittingRef = useRef(false)
   const cardRef = useRef<HTMLDivElement>(null)
   const noteRef = useRef<HTMLInputElement>(null)
 
   const shortName = toolName.replace(/^mcp__[a-zA-Z0-9_-]+__/, '')
-  const displayName = `${connectorName} — ${toolTitle || shortName}`
+  const displayName = `${connectorName} — ${toolTitle || (toolName === 'web_fetch' ? t('ai_assist_web_fetch_open_page', 'Open a web page') : shortName)}`
   const entries = Object.entries(args).filter(
     ([, v]) => v !== undefined && v !== null
   )
@@ -75,7 +77,7 @@ export function ConnectorApprovalCard({
     if (
       !active ||
       active === document.body ||
-      active.closest('.ai-assist-panel')
+      (active.closest('.ai-assist-panel') && !active.closest('input, textarea, [contenteditable="true"]'))
     ) {
       cardRef.current?.focus({ preventScroll: true })
     }
@@ -90,14 +92,23 @@ export function ConnectorApprovalCard({
     }
   }, [showFeedback])
 
-  const submit = (index: number, feedback?: string) => {
-    if (submitted) return
+  const submit = async (index: number, feedback?: string) => {
+    if (submittingRef.current) return
+    submittingRef.current = true
     setSubmitted(true)
+    setSubmitError(false)
     const text = feedback?.trim() || undefined
     const choice = choices[index]
-    if (choice === YES) onDecision({ accepted: true, always: false, note: text })
-    else if (choice === ALWAYS) onDecision({ accepted: true, always: true })
-    else onDecision({ accepted: false, note: text })
+    try {
+      if (text) await onDecision({ accepted: false, revise: true, note: text })
+      else if (choice === YES) await onDecision({ accepted: true, always: false, note: text })
+      else if (choice === ALWAYS) await onDecision({ accepted: true, always: true })
+      else await onDecision({ accepted: false, note: text })
+    } catch {
+      submittingRef.current = false
+      setSubmitted(false)
+      setSubmitError(true)
+    }
   }
 
   const select = (index: number) => {
@@ -108,6 +119,8 @@ export function ConnectorApprovalCard({
   }
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.repeat) return
+    if (event.target === noteRef.current && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) return
     switch (event.key) {
       case 'ArrowDown':
         event.preventDefault()
@@ -118,7 +131,7 @@ export function ConnectorApprovalCard({
         select((selected + options.length - 1) % options.length)
         break
       case 'Tab':
-        if (!canAmend || event.shiftKey) return
+        if (!canAmend || event.shiftKey || (showFeedback && note.trim())) return
         event.preventDefault()
         setFeedbackOpen(open => !open)
         break
@@ -153,7 +166,9 @@ export function ConnectorApprovalCard({
       <div className="ai-assist-connector-approval-call">
         <div className="ai-assist-connector-approval-name">
           <span>{displayName}</span>
-          <span className="ai-assist-connector-approval-tag">MCP</span>
+          {toolName !== 'web_fetch' && (
+            <span className="ai-assist-connector-approval-tag">MCP</span>
+          )}
         </div>
         {entries.length > 0 ? (
           <dl className="ai-assist-connector-approval-args">
@@ -171,6 +186,14 @@ export function ConnectorApprovalCard({
         {t('ai_assist_connector_approve_question', 'Do you want to proceed?')}
       </div>
 
+      {submitError && (
+        <div role="alert" className="text-danger">
+          {t('ai_assist_connector_approve_error', 'Could not submit your decision. Please try again.')}
+        </div>
+      )}
+      {submitted && (
+        <div role="status">{t('ai_assist_connector_approve_submitting', 'Submitting decision…')}</div>
+      )}
       <ol className="ai-assist-connector-approval-options" role="listbox">
         {options.map((label, index) => {
           const isSelected = index === selected
@@ -179,8 +202,9 @@ export function ConnectorApprovalCard({
               key={index}
               role="option"
               aria-selected={isSelected}
+              aria-disabled={submitted}
               className={isSelected ? 'is-selected' : undefined}
-              onMouseEnter={() => select(index)}
+              onMouseEnter={() => { if (!showFeedback) select(index) }}
               onClick={() =>
                 submit(index, isSelected && showFeedback ? note : undefined)
               }
@@ -195,7 +219,7 @@ export function ConnectorApprovalCard({
                 {index + 1}.
               </span>
               <span className="ai-assist-connector-approval-label">
-                {label}
+                {isSelected && showFeedback && note.trim() ? t('send_feedback', 'Send feedback') : label}
               </span>
             </li>
           )
@@ -210,17 +234,7 @@ export function ConnectorApprovalCard({
           value={note}
           disabled={submitted}
           aria-label={t('ai_assist_connector_approve_feedback', 'Feedback')}
-          placeholder={
-            selected === YES
-              ? t(
-                  'ai_assist_connector_approve_next',
-                  'and tell the assistant what to do next'
-                )
-              : t(
-                  'ai_assist_connector_approve_differently',
-                  'and tell the assistant what to do differently'
-                )
-          }
+          placeholder={t('ai_assist_edit_revision_placeholder', 'What should the assistant change? (optional)')}
           onChange={event => setNote(event.target.value)}
         />
       ) : null}

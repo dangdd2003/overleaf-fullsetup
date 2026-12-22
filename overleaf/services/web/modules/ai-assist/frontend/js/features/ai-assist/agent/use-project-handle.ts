@@ -1,3 +1,4 @@
+import type { ApprovalDecision } from './agent-events'
 import { useCallback, useContext, useEffect, useMemo, useRef } from 'react'
 import { buildProjectIndex, ProjectIndex } from './context/project-index'
 import { Text } from '@codemirror/state'
@@ -56,7 +57,7 @@ function replyTimeoutMs(): number {
     ? REPLY_TIMEOUT_HIDDEN_MS
     : REPLY_TIMEOUT_MS
 }
-const COMPILE_TIMEOUT_MS = 120000
+const COMPILE_TIMEOUT_MS = 300000
 const POLL_INTERVAL_MS = 500
 /**
  * How long to wait for an editor compile that was already running to finish —
@@ -348,7 +349,7 @@ export function resolveCompileOutcome(
   const failure = error && error !== 'clear-cache' ? error : undefined
 
   if (observation.kind === 'no-response') {
-    if (observation.timedOut) return toCompileOutcome(null, 'timedout')
+    if (observation.timedOut) return toCompileOutcome(null, 'still-building')
     // CLSI unreachable, rate limited, a 429 on the POST: the editor's error
     // already names it, and nothing else is coming.
     return toCompileOutcome(null, failure ?? 'failure')
@@ -427,11 +428,13 @@ export function toCompileOutcome(
 export async function ensureFolderPath(
   projectId: string,
   rootFolder: Folder,
-  segments: string[]
+  segments: string[],
+  signal?: AbortSignal
 ): Promise<string> {
   if (!segments || segments.length === 0) return rootFolder._id
   let currentFolder = rootFolder
   for (const segment of segments) {
+    signal?.throwIfAborted()
     if (!segment) continue
     const existing: Folder | undefined = currentFolder.folders?.find(
       f => f.name === segment
@@ -517,7 +520,8 @@ function snapshotDocs(projectSnapshot: any): Record<string, string> {
 export function readDocOverBridge(
   targetPath?: string,
   docId?: string,
-  timeoutMs = replyTimeoutMs()
+  timeoutMs = replyTimeoutMs(),
+  requireWritable = false
 ): Promise<string | null> {
   return new Promise(resolve => {
     let resolved = false
@@ -525,7 +529,7 @@ export function readDocOverBridge(
     const onResult = (event: Event) => {
       if (resolved) return
       const detail = (event as CustomEvent)?.detail
-      if (detail?.requestId && detail.requestId !== requestId) return
+      if (detail?.requestId !== requestId) return
       resolved = true
       window.removeEventListener('aiAssist:agentReadDocResult', onResult)
       clearTimeout(timer)
@@ -542,7 +546,7 @@ export function readDocOverBridge(
     }, timeoutMs)
     window.dispatchEvent(
       new CustomEvent('aiAssist:agentReadDoc', {
-        detail: { path: targetPath, docId, requestId },
+        detail: { path: targetPath, docId, requestId, ...(requireWritable ? { requireWritable } : {}) },
       })
     )
   })
@@ -558,6 +562,8 @@ export type BridgeEditDetail = {
   oldText: string
   replacement: string
   isAppend?: boolean
+  expectedContent?: string
+  allowRelocation?: boolean
 }
 
 type BridgeEditStatus =
@@ -578,7 +584,7 @@ export function applyEditOverBridge(
     const onResult = (event: Event) => {
       if (resolved) return
       const result = (event as CustomEvent)?.detail
-      if (result?.requestId && result.requestId !== requestId) return
+      if (result?.requestId !== requestId) return
       resolved = true
       window.removeEventListener('aiAssist:agentApplyEditResult', onResult)
       clearTimeout(timer)
@@ -701,14 +707,19 @@ const DEFAULT_EDITOR_THEMES: Array<{
   { name: 'xcode', dark: false },
 ]
 
+// Interactive mutations go through the server approval endpoint. Local callers
+// without an explicit approval handler can never grant permission to edit.
+const declineLocalEdit = async () => ({ accepted: false })
+
 export function useProjectHandle({
-  requestApproval,
+  requestApproval = declineLocalEdit,
 }: {
-  requestApproval: (
+  requestApproval?: (
     edit: EditRequest,
-    context: { startLine: number }
-  ) => Promise<{ accepted: boolean; note?: string }>
-}): ProjectHandle {
+    context: { startLine: number },
+    signal?: AbortSignal
+  ) => Promise<ApprovalDecision>
+} = {}): ProjectHandle {
   const { projectSnapshot, project, updateProject } = useProjectContext()
   const {
     startCompile,
@@ -1082,9 +1093,28 @@ export function useProjectHandle({
     return selectionRef.current
   }, [])
 
+  const prepareFileForServerEdit = useCallback(async (path: string) => {
+    const entity = fileTreeData && findEntityByPath(fileTreeData, path)
+    if (entity?.type !== 'doc') return false
+    const docId = entity.entity._id
+    if (getCurrentDocumentId() !== docId) {
+      // Opening a tab does not mean its realtime editor is attached yet. Do
+      // not let an unresponsive open operation hold the decision indefinitely.
+      void openDocWithId(docId).catch(() => {})
+    }
+    const deadline = Date.now() + REPLY_TIMEOUT_MS
+    do {
+      if (await readDocOverBridge(path, docId, 150, true) !== null) return true
+      await new Promise(resolve => setTimeout(resolve, 60))
+    } while (Date.now() < deadline)
+    return false
+  }, [fileTreeData, getCurrentDocumentId, openDocWithId])
+
   const proposeEdit = useCallback(
-    async (edit: EditRequest): Promise<EditOutcome> => {
+    async (edit: EditRequest, signal?: AbortSignal): Promise<EditOutcome> => {
       const norm = edit.path.replace(/^\//, '')
+      const targetEntity = fileTreeData && findEntityByPath(fileTreeData, norm)
+      const targetDocId = targetEntity?.type === 'doc' ? targetEntity.entity._id : undefined
       const open = openFile()
       const isTargetOpen = Boolean(
         open?.path && open.path.replace(/^\//, '') === norm
@@ -1092,7 +1122,7 @@ export function useProjectHandle({
 
       let content: string | null = null
       if (isTargetOpen) {
-        content = await readDocOverBridge(norm)
+        content = await readDocOverBridge(norm, targetDocId)
       }
 
       if (content === null) {
@@ -1177,35 +1207,37 @@ export function useProjectHandle({
           action,
           toolName: 'edit_file',
         },
-        { startLine }
+        { startLine },
+        signal
       )
-      if (!approval.accepted) {
-        return { status: 'rejected', note: approval.note }
+      if (!approval.accepted || signal?.aborted) {
+        return {
+          status: 'rejected',
+          note: approval.note,
+          ...(!signal?.aborted && approval.revise && approval.note?.trim()
+            ? { revise: true }
+            : {}),
+        }
       }
 
-      let targetDocId: string | undefined
-      if (fileTreeData) {
-        const entity = findEntityByPath(fileTreeData, norm)
-        if (entity?.type === 'doc') {
-          targetDocId = entity.entity._id
-          if (!isTargetOpen && openDocWithId) {
-            try {
-              await openDocWithId(targetDocId)
-            } catch {}
-            // Wait for CodeMirror view to mount the new document
-            const deadline = Date.now() + 3000
-            while (Date.now() < deadline) {
-              const live = await readDocOverBridge(norm, targetDocId, 150)
-              if (live !== null) break
-              await new Promise(r => setTimeout(r, 60))
-            }
-          }
+      if (targetDocId && !isTargetOpen && openDocWithId) {
+        void openDocWithId(targetDocId).catch(() => {})
+        // Wait for CodeMirror view to mount the new document
+        const deadline = Date.now() + 3000
+        while (!signal?.aborted && Date.now() < deadline) {
+          const live = await readDocOverBridge(norm, targetDocId, 150)
+          if (live !== null) break
+          await new Promise(r => setTimeout(r, 60))
         }
       }
 
       const fromOffset = span.index
       const toOffset = span.index + matchedLen
+      const allowRelocation =
+        resolvedOldText.length > 0 &&
+        content.indexOf(resolvedOldText, content.indexOf(resolvedOldText) + 1) === -1
 
+      if (signal?.aborted) return { status: 'rejected' }
       let applied = await applyEditOverBridge({
         path: norm,
         docId: targetDocId,
@@ -1216,6 +1248,8 @@ export function useProjectHandle({
         oldText: isAppend ? '' : resolvedOldText,
         replacement: edit.newText,
         isAppend,
+        expectedContent: isAppend || !allowRelocation ? content : undefined,
+        allowRelocation,
       })
 
       if (
@@ -1223,6 +1257,7 @@ export function useProjectHandle({
         applied.status === 'docIdMismatch'
       ) {
         await new Promise(r => setTimeout(r, 150))
+        if (signal?.aborted) return { status: 'rejected' }
         applied = await applyEditOverBridge({
           path: norm,
           docId: targetDocId,
@@ -1233,6 +1268,8 @@ export function useProjectHandle({
           oldText: isAppend ? '' : resolvedOldText,
           replacement: edit.newText,
           isAppend,
+          expectedContent: isAppend || !allowRelocation ? content : undefined,
+          allowRelocation,
         })
       }
 
@@ -1336,7 +1373,7 @@ export function useProjectHandle({
           signal,
         })
         if (!idle) {
-          return toCompileOutcome(null, COMPILE_SKIPPED)
+          return toCompileOutcome(null, 'still-building')
         }
       }
 
@@ -1441,6 +1478,9 @@ export function useProjectHandle({
   )
 
   const lastCompile = useCallback((): LastCompile | null => {
+    if (compilingRef.current) {
+      return { status: 'still-building', errors: [], warnings: [], rawLog: null }
+    }
     const last = toLastCompile(logEntriesRef.current, rawLogRef.current)
     if (!last) return last
     const produced = lastPdfProducedRef.current
@@ -1513,7 +1553,7 @@ export function useProjectHandle({
     async (request: {
       path: string
       content: string
-    }): Promise<EditOutcome> => {
+    }, signal?: AbortSignal): Promise<EditOutcome> => {
       // Each segment must name a folder or the file itself: no empty, "." or
       // ".." part, so the path cannot wander outside the project tree
       const pathSegments = request.path.replace(/^\//, '').split('/')
@@ -1537,10 +1577,17 @@ export function useProjectHandle({
           toolName: 'create_file',
           startLine: 1,
         },
-        { startLine: 1 }
+        { startLine: 1 },
+        signal
       )
-      if (!approval.accepted) {
-        return { status: 'rejected', note: approval.note }
+      if (!approval.accepted || signal?.aborted) {
+        return {
+          status: 'rejected',
+          note: approval.note,
+          ...(!signal?.aborted && approval.revise && approval.note?.trim()
+            ? { revise: true }
+            : {}),
+        }
       }
 
       const norm = request.path.replace(/^\//, '')
@@ -1556,7 +1603,8 @@ export function useProjectHandle({
         parentFolderId = await ensureFolderPath(
           project._id,
           fileTreeData,
-          segments
+          segments,
+          signal
         )
       } catch (err: any) {
         return {
@@ -1565,6 +1613,7 @@ export function useProjectHandle({
         }
       }
 
+      if (signal?.aborted) return { status: 'rejected' }
       let createdDoc: any
       try {
         createdDoc = await syncCreateEntity(project._id, parentFolderId, {
@@ -1599,13 +1648,15 @@ export function useProjectHandle({
       }
 
       // If openDoc is available, switch to the newly created document and populate initial content
+      const notPopulated = { status: 'error' as const, message: `Created ${norm}, but its contents were not applied.` }
+      if (signal?.aborted) return notPopulated
       if (openDoc) {
         try {
-          await openDoc(createdDoc)
+          void openDoc(createdDoc).catch(() => {})
 
           // Wait for CodeMirror view to mount the new document
           const deadline = Date.now() + 3000
-          while (Date.now() < deadline) {
+          while (!signal?.aborted && Date.now() < deadline) {
             const live = await readDocOverBridge(norm, createdDoc._id, 150)
             if (live !== null) break
             await new Promise(r => setTimeout(r, 60))
@@ -1618,7 +1669,9 @@ export function useProjectHandle({
             to: 1,
             oldText: '',
             replacement: request.content,
+            expectedContent: '',
           }
+          if (signal?.aborted) return notPopulated
           let applied = await applyEditOverBridge(editArgs)
 
           if (
@@ -1626,6 +1679,7 @@ export function useProjectHandle({
             applied.status === 'docIdMismatch'
           ) {
             await new Promise(r => setTimeout(r, 150))
+            if (signal?.aborted) return notPopulated
             applied = await applyEditOverBridge(editArgs)
           }
 
@@ -1667,7 +1721,7 @@ export function useProjectHandle({
         }
       }
 
-      return createdOutcome
+      return notPopulated
     },
     [fileTreeData, project?._id, openDoc, requestApproval, invalidateSnapshot]
   )
@@ -1961,6 +2015,7 @@ export function useProjectHandle({
       readFile,
       search,
       currentSelection,
+      prepareFileForServerEdit,
       proposeEdit,
       compile,
       openFile,
@@ -1981,6 +2036,7 @@ export function useProjectHandle({
       readFile,
       search,
       currentSelection,
+      prepareFileForServerEdit,
       proposeEdit,
       compile,
       openFile,

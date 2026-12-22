@@ -1,43 +1,27 @@
 import logger from '@overleaf/logger'
-import defaultStore from './AiAssistUserSettingsStore.mjs'
+import globalProviderStore from './AiAssistGlobalProviderStore.mjs'
 import SessionManager from '../../../../app/src/Features/Authentication/SessionManager.mjs'
 
 export class AiAssistUserSettingsController {
-  constructor({ store = defaultStore } = {}) {
-    this.store = store
+  constructor({ providerStore = globalProviderStore } = {}) {
+    this.providerStore = providerStore
   }
 
   get = async (req, res) => {
     const userId = String(SessionManager.getLoggedInUserId(req.session) || '')
-    if (!userId) {
-      return res.status(401).json({ error: 'unauthorized' })
-    }
+    if (!userId) return res.status(401).json({ error: 'unauthorized' })
     try {
-      const settings = await this.store.getUserSettings(userId)
-      res.json(settings)
+      res.json(await this.providerStore.getPublicSettings())
     } catch (err) {
-      logger.error({ err, userId }, '[AiAssist] read user settings failed')
-      res.status(500).json({ error: 'Failed to read user settings' })
+      logger.error({ err, userId }, '[AiAssist] read public provider failed')
+      res.status(500).json({ error: 'Failed to read AI settings' })
     }
   }
 
   save = async (req, res) => {
-    const userId = String(SessionManager.getLoggedInUserId(req.session) || '')
-    if (!userId) {
-      return res.status(401).json({ error: 'unauthorized' })
-    }
-    const { provider, fastProvider, webSearch } = req.body || {}
-    try {
-      const settings = await this.store.saveUserSettings(userId, {
-        provider,
-        fastProvider,
-        webSearch,
-      })
-      res.json(settings)
-    } catch (err) {
-      logger.error({ err, userId }, '[AiAssist] save user settings failed')
-      res.status(500).json({ error: 'Failed to save user settings' })
-    }
+    return res
+      .status(403)
+      .json({ error: 'AI configuration is managed by administrators' })
   }
 }
 

@@ -3,26 +3,23 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import { InlineNotice } from '../../../../frontend/js/features/ai-assist/components/texgpt/texgpt-notices'
 
 describe('texgpt: notices', function () {
-  it('asks for consent and calls back on Allow and continue', function () {
+  it('asks for consent and calls back on OK', function () {
     let allowed = 0
     render(<InlineNotice notice={{ name: 'consent' }} onConsent={() => allowed++} />)
+    expect(screen.getByText('Terms of Service')).to.exist
     expect(
-      screen.getByText(
-        'Using the assistant will send project contents and queries to your configured AI provider.'
-      )
+      screen.getByText('Supporting your writing and protecting your privacy')
     ).to.exist
-    fireEvent.click(screen.getByRole('button', { name: 'Allow and continue' }))
+    fireEvent.click(screen.getByRole('button', { name: 'OK' }))
     expect(allowed).to.equal(1)
   })
 
-  it('points to the provider settings', function () {
+  it('advises contacting the administrator when no provider is available', function () {
     render(<InlineNotice notice={{ name: 'noProvider' }} />)
     expect(
-      screen.getByText('TeXGPT uses your AI provider. Set one up in your account settings.')
+      screen.getByText('AI is currently unavailable. Please contact your administrator.')
     ).to.exist
-    expect(
-      screen.getByRole('link', { name: 'Set up an AI provider' }).getAttribute('href')
-    ).to.equal('/user/settings')
+    expect(screen.queryByRole('link', { name: 'Set up an AI provider' })).to.equal(null)
   })
 
   it('shows an error with its hint as an alert', function () {

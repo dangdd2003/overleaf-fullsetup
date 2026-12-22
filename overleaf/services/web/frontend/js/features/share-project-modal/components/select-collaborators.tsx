@@ -293,7 +293,7 @@ export default function SelectCollaborators({
                 }
                 {...getInputProps(
                   getDropdownProps({
-                    className: classnames('input', {
+                    className: classnames('input bg-transparent', {
                       'invalid-tag': !isSharingUpdatesEnabled && !isValidInput,
                       'is-invalid': !isSharingUpdatesEnabled && !isValidInput,
                     }),

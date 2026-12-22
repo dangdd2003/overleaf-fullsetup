@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import path from 'node:path'
 import sinon from 'sinon'
 
@@ -8,6 +8,8 @@ const MODULE_PATH = path.join(
 )
 
 describe('EmailSender', function () {
+  afterEach(() => vi.unstubAllEnvs())
+
   beforeEach(async function (ctx) {
     ctx.rateLimiter = {
       consume: sinon.stub().resolves(),
@@ -30,7 +32,7 @@ describe('EmailSender', function () {
 
     ctx.sesClient = { sendMail: sinon.stub().resolves() }
 
-    ctx.ses = { createTransport: () => ctx.sesClient }
+    ctx.ses = { createTransport: sinon.stub().returns(ctx.sesClient) }
 
     ctx.SESv2Client = sinon.stub()
     ctx.SendEmailCommand = sinon.stub()
@@ -53,8 +55,6 @@ describe('EmailSender', function () {
       () => ctx.RateLimiter
     )
 
-    ctx.EmailSender = (await import(MODULE_PATH)).default
-
     ctx.opts = {
       to: 'bob@bob.com',
       subject: 'new email',
@@ -62,7 +62,24 @@ describe('EmailSender', function () {
     }
   })
 
+  it.each(['development', 'test'])('does not create a transport in %s', async mode => {
+    vi.stubEnv('NODE_ENV', mode)
+    if (mode === 'development') {
+      const settings = (await import('@overleaf/settings')).default
+      settings.email.parameters = { host: 'smtp.example.org', port: 587 }
+    }
+    const { default: sender } = await import(MODULE_PATH)
+    await sender.promises.sendEmail({ to: 'customer@example.org' }, 'securityAlert')
+    const nodemailer = (await import('nodemailer')).default
+    expect(nodemailer.createTransport).not.to.have.been.called
+  })
+
   describe('sendEmail', function () {
+    beforeEach(async function (ctx) {
+      vi.stubEnv('NODE_ENV', 'production')
+      ctx.EmailSender = (await import(MODULE_PATH)).default
+    })
+
     it('should set the properties on the email to send', async function (ctx) {
       await ctx.EmailSender.promises.sendEmail(ctx.opts)
       expect(ctx.sesClient.sendMail).to.have.been.calledWithMatch({

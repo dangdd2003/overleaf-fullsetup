@@ -40,7 +40,7 @@ This document defines the architectural boundary, security perimeter, authorizat
    - IPv4 Loopback (`127.0.0.0/8`), Private (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), Link-Local (`169.254.0.0/16`), Broadcast, and CGNAT (`100.64.0.0/10`).
    - IPv6 Loopback (`::1`), Link-Local (`fe80::/10`), Unique Local (`fc00::/7`), IPv4-mapped (`::ffff:0:0/96`), 6to4 (`2002::/16`), Teredo (`2001:0::/32`), and Site-Local (`fec0::/10`).
    - Cloud metadata endpoints (AWS/GCP/Azure `169.254.169.254`, Azure WireServer `168.63.129.16`).
-   - Overleaf internal container endpoints (`redis`, `mongo`, `clsi`, `real-time`, `overleaf-browser`, `git-bridge`).
+   - Overleaf internal container endpoints (`redis`, `mongo`, `clsi`, `real-time`, `browser`, `git-bridge`).
 2. **DNS Rebinding & Pinning**:
    - Hostnames are resolved to IP addresses prior to connection and verified against the blocklist. Connections are pinned to the verified IP.
    - HTTP redirect chains re-validate every target hop against the SSRF filter.

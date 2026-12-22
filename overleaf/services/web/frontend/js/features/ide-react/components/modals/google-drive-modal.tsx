@@ -1,12 +1,7 @@
+import { useAutoDismiss, ACTION_NOTICE_MS } from '@/shared/hooks/use-auto-dismiss'
 import { useState, useCallback, useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
-import {
-  OLModal,
-  OLModalBody,
-  OLModalFooter,
-  OLModalHeader,
-  OLModalTitle,
-} from '@/shared/components/ol/ol-modal'
+import Notification from '@/shared/components/notification'
 import OLButton from '@/shared/components/ol/ol-button'
 import OLSpinner from '@/shared/components/ol/ol-spinner'
 import MaterialIcon from '@/shared/components/material-icon'
@@ -14,6 +9,9 @@ import GoogleDriveLogo from '@/shared/svgs/google-drive-logo'
 import { useProjectContext } from '@/shared/context/project-context'
 import { useRailContext } from '@/features/ide-react/context/rail-context'
 import getMeta from '@/utils/meta'
+import IntegrationModal, {
+  AccountSettingsButton,
+} from '@/features/integrations-panel/integration-modal'
 
 export interface GoogleDriveConflict {
   path: string
@@ -35,6 +33,9 @@ export interface GoogleDriveStatus {
   conflicts?: Array<GoogleDriveConflict> | Array<any> | boolean
   syncSuspended?: boolean
   suspendReason?: string
+  // A site admin turned Google Drive off for the credential holder or project owner
+  turnedOff?: boolean
+  skippedFiles?: Array<{ path: string; reason: string }>
 }
 
 const MANUAL_SYNC_COOLDOWN_MS = 60000
@@ -77,7 +78,9 @@ export default function GoogleDriveModal({
   const [loading, setLoading] = useState<boolean>(false)
   const [syncing, setSyncing] = useState<boolean>(false)
   const [dismissing, setDismissing] = useState<boolean>(false)
+  const [statusError, setStatusError] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
+  useAutoDismiss(Boolean(actionError), () => setActionError(null), ACTION_NOTICE_MS, actionError)
   const [cooldownSecondsLeft, setCooldownSecondsLeft] = useState<number>(0)
 
   const projectId = project?._id || ctxProjectId || ''
@@ -94,7 +97,7 @@ export default function GoogleDriveModal({
   const fetchStatus = useCallback(async () => {
     if (!projectId) return
     setLoading(true)
-    setActionError(null)
+    setStatusError(null)
     try {
       const res = await fetch(`/project/${projectId}/google-drive/status`)
       if (res.ok) {
@@ -103,7 +106,7 @@ export default function GoogleDriveModal({
         setCooldownSecondsLeft(secondsRemaining(data?.lastManualSyncAt))
       } else {
         const errData = await res.json().catch(() => ({}))
-        setActionError(
+        setStatusError(
           errData.message ||
             t(
               'failed_to_fetch_status',
@@ -112,7 +115,7 @@ export default function GoogleDriveModal({
         )
       }
     } catch (err: any) {
-      setActionError(
+      setStatusError(
         err?.message ||
           t(
             'failed_to_fetch_status',
@@ -218,13 +221,14 @@ export default function GoogleDriveModal({
     }
   }, [projectId, dismissing, t])
 
+  const turnedOff = Boolean(status?.turnedOff)
   const isUnlinked = !status?.linked || status?.syncStatus === 'unlinked'
   const isSyncInProgress =
     syncing || status?.isSyncing || status?.syncStatus === 'syncing'
   const isErrorState =
     Boolean(status?.lastError) ||
     status?.syncStatus === 'error' ||
-    Boolean(actionError)
+    Boolean(statusError || actionError)
   const neverSynced =
     !isUnlinked && !isSyncInProgress && !isErrorState && !status?.lastSyncedAt
   const isUpToDate =
@@ -240,6 +244,15 @@ export default function GoogleDriveModal({
     Boolean(status?.conflicts) &&
     (Array.isArray(status?.conflicts) ? status.conflicts.length > 0 : true)
 
+  const skippedFiles = status?.skippedFiles || []
+
+  const reasonLabel = (reason: string) =>
+    reason === 'not_syncable'
+      ? t('skipped_reason_not_syncable', 'Too large, or a Google Docs file')
+      : reason === 'moved_outside_project'
+        ? t('skipped_reason_moved_outside_project', 'Moved out of the project folder')
+        : t('skipped_reason_invalid_name', 'The name cannot be used in Overleaf')
+
   const folderUrl =
     status?.folderUrl ||
     (status?.driveFolderId
@@ -247,236 +260,273 @@ export default function GoogleDriveModal({
       : null)
 
   return (
-    <OLModal
+    <IntegrationModal
+      id="google-drive"
       show={show}
       onHide={handleClose}
-      className="google-drive-modal"
-      animation={true}
-      data-testid="google-drive-modal"
-      aria-labelledby="google-drive-modal-title"
+      icon={<GoogleDriveLogo size={24} />}
+      title={t('google_drive_sync_title', 'Google Drive')}
+      actions={
+        status && isUnlinked ? (
+          <AccountSettingsButton section="project-sync" />
+        ) : turnedOff ? null : (
+          <OLButton
+            variant="primary"
+            className="google-drive-sync-btn"
+            onClick={handleSyncNow}
+            disabled={
+              syncing ||
+              loading ||
+              isSyncInProgress ||
+              Boolean(status?.syncSuspended) ||
+              cooldownSecondsLeft > 0
+            }
+            isLoading={syncing}
+            loadingLabel={t('syncing', 'Syncing...')}
+            data-testid="sync-now-button"
+            aria-label={t('sync_now', 'Sync now')}
+          >
+            {cooldownSecondsLeft > 0
+              ? `${t('sync_now', 'Sync now')} (${cooldownSecondsLeft}s)`
+              : t('sync_now', 'Sync now')}
+          </OLButton>
+        )
+      }
     >
-      <OLModalHeader closeButton>
-        <OLModalTitle id="google-drive-modal-title" as="h2">
-          {t('google_drive_sync_title', 'Google Drive')}
-        </OLModalTitle>
-      </OLModalHeader>
-
-      <OLModalBody>
-        <div className="d-flex align-items-center mb-3">
-          <div className="me-3">
-            <GoogleDriveLogo size={36} />
-          </div>
-          <div>
-            <h4 className="mb-0">
-              {t('google_drive_sync', 'Google Drive Synchronization')}
-            </h4>
-            <p className="small text-muted mb-0">
-              {t(
-                'google_drive_modal_desc',
-                'Synchronize this project with your Google Drive folder.'
-              )}
-            </p>
-          </div>
-        </div>
-
-        {/* Loading status */}
-        {loading && !status && (
-          <div
-            className="d-flex align-items-center py-3"
-            data-testid="google-drive-loading-status"
-          >
-            <OLSpinner size="sm" className="me-2" />
-            <span>{t('loading_status', 'Loading sync status...')}</span>
-          </div>
+      <p className="integration-modal-description">
+        {t(
+          'google_drive_modal_desc',
+          'Synchronize this project with your Google Drive folder.'
         )}
+      </p>
 
-        {/* Unlinked State */}
-        {!loading && isUnlinked && (
-          <div
-            className="alert alert-info py-2 px-3 d-flex align-items-start my-3"
-            data-testid="google-drive-unlinked-status"
-          >
-            <MaterialIcon type="info" className="me-2 mt-1 text-info" />
-            <div>
-              <p className="mb-1">
+      {/* Loading status */}
+      {loading && !status && (
+        <div
+          className="integration-modal-status"
+          data-testid="google-drive-loading-status"
+        >
+          <OLSpinner size="sm" />
+          <span>{t('loading_status', 'Loading sync status...')}</span>
+        </div>
+      )}
+
+      {/* Unlinked State */}
+      {!loading && !statusError && isUnlinked && (
+        <div className="my-3" data-testid="google-drive-unlinked-status">
+          <Notification
+            type="info"
+            content={
+              <p className="mb-0">
                 {t(
                   'google_drive_not_linked',
                   'Not linked to Google Drive. Link your account in Account Settings.'
                 )}
               </p>
-              <a
-                href="/user/settings#project-sync"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="small fw-bold"
-              >
-                {t('go_to_account_settings', 'Go to Account Settings')} &rarr;
-              </a>
-            </div>
-          </div>
-        )}
+            }
+          />
+        </div>
+      )}
 
-        {/* Sync in progress */}
-        {!loading && !isUnlinked && isSyncInProgress && (
-          <div
-            className="d-flex align-items-center py-2 my-2 text-primary"
-            data-testid="google-drive-syncing-status"
-          >
-            <OLSpinner size="sm" className="me-2" />
-            <span className="fw-semibold">{t('syncing', 'Syncing...')}</span>
-          </div>
-        )}
+      {/* Sync in progress */}
+      {!loading && !isUnlinked && isSyncInProgress && (
+        <div
+          className="integration-modal-status"
+          data-testid="google-drive-syncing-status"
+        >
+          <OLSpinner size="sm" />
+          <span>{t('syncing', 'Syncing...')}</span>
+        </div>
+      )}
 
-        {/* Never synced yet notice */}
-        {!loading && neverSynced && (
-          <div
-            className="alert alert-info py-2 px-3 d-flex align-items-start my-3"
-            data-testid="google-drive-never-synced-status"
-          >
-            <MaterialIcon type="info" className="me-2 mt-1 text-info" />
-            <div>
-              <p className="mb-1">
-                {t(
-                  'google_drive_never_synced',
-                  "This project hasn't been synced with Google Drive yet."
-                )}
-              </p>
-              <p className="small mb-0">
-                {t(
-                  'google_drive_never_synced_hint',
-                  'Click "Sync now" below to start.'
-                )}
-              </p>
-            </div>
-          </div>
-        )}
+      {/* Turned off by a site admin */}
+      {!loading && turnedOff && (
+        <div className="my-3" data-testid="google-drive-turned-off-status">
+          <Notification
+            type="info"
+            content={t(
+              'feature_currently_unavailable',
+              'This feature is currently unavailable.'
+            )}
+          />
+        </div>
+      )}
 
-        {/* Up to date status */}
-        {!loading && isUpToDate && (
-          <div
-            className="d-flex align-items-center py-2 my-2 text-success"
-            data-testid="google-drive-up-to-date-status"
-          >
-            <MaterialIcon
-              type="check_circle"
-              className="me-2 text-success fs-5"
-            />
-            <div>
-              <span className="fw-semibold text-success">
-                {t('up_to_date', 'Up to date')}
+      {/* Never synced yet notice */}
+      {!loading && !turnedOff && neverSynced && (
+        <div className="my-3" data-testid="google-drive-never-synced-status">
+          <Notification
+            type="info"
+            content={
+              <>
+                <p className="mb-1">
+                  {t(
+                    'google_drive_never_synced',
+                    "This project hasn't been synced with Google Drive yet."
+                  )}
+                </p>
+                <p className="small mb-0">
+                  {t(
+                    'google_drive_never_synced_hint',
+                    'Click "Sync now" below to start.'
+                  )}
+                </p>
+              </>
+            }
+          />
+        </div>
+      )}
+
+      {/* Up to date status */}
+      {!loading && isUpToDate && (
+        <div
+          className="integration-modal-status"
+          data-testid="google-drive-up-to-date-status"
+        >
+          <MaterialIcon type="check_circle" className="fs-5" />
+          <div>
+            <span className="fw-semibold">{t('up_to_date', 'Up to date')}</span>
+            {status?.lastSyncedAt && (
+              <span className="integration-modal-description small ms-2">
+                ({t('last_synced', 'Last synced')}:{' '}
+                {formatDate(status.lastSyncedAt)})
               </span>
-              {status?.lastSyncedAt && (
-                <span className="small text-muted ms-2 google-drive-original-muted">
-                  ({t('last_synced', 'Last synced')}:{' '}
-                  {formatDate(status.lastSyncedAt)})
-                </span>
-              )}
-            </div>
+            )}
           </div>
-        )}
+        </div>
+      )}
 
         {/* Error notification */}
         {isErrorState && (
-          <div
-            className="alert alert-danger py-2 px-3 d-flex align-items-start my-3"
-            data-testid="google-drive-error-alert"
-          >
-            <MaterialIcon type="error" className="me-2 mt-1 text-danger" />
-            <div>
-              <strong>{t('sync_error_title', 'Sync Error')}:</strong>{' '}
-              <span>
-                {actionError ||
-                  status?.lastError ||
-                  t(
-                    'sync_error_unknown',
-                    'An error occurred during synchronization.'
-                  )}
-              </span>
-            </div>
+          <div className="my-3" data-testid="google-drive-error-alert">
+            <Notification
+              type="error"
+              content={
+                <>
+                  <strong>{t('sync_error_title', 'Sync Error')}:</strong>{' '}
+                  <span>
+                    {actionError ||
+                      statusError ||
+                      status?.lastError ||
+                      t(
+                        'sync_error_unknown',
+                        'An error occurred during synchronization.'
+                      )}
+                  </span>
+                </>
+              }
+            />
           </div>
         )}
 
         {/* Suspended notification */}
         {status?.syncSuspended && (
-          <div
-            className="alert alert-danger py-2 px-3 d-flex align-items-start my-3"
-            data-testid="google-drive-suspended-alert"
-          >
-            <MaterialIcon type="error" className="me-2 mt-1 text-danger" />
-            <div>
-              <strong>{t('sync_suspended_title', 'Sync Suspended')}:</strong>{' '}
-              <span>
-                {status.suspendReason
-                  ? `${t('sync_suspended_reason', 'Synchronization has been suspended')}: ${status.suspendReason}`
-                  : t(
-                      'sync_suspended_message',
-                      'Synchronization has been suspended for this project.'
-                    )}
-              </span>
-            </div>
+          <div className="my-3" data-testid="google-drive-suspended-alert">
+            <Notification
+              type="error"
+              content={
+                <>
+                  <strong>{t('sync_suspended_title', 'Sync Suspended')}:</strong>{' '}
+                  <span>
+                    {status.suspendReason
+                      ? `${t('sync_suspended_reason', 'Synchronization has been suspended')}: ${status.suspendReason}`
+                      : t(
+                          'sync_suspended_message',
+                          'Synchronization has been suspended for this project.'
+                        )}
+                  </span>
+                </>
+              }
+            />
+          </div>
+        )}
+
+        {skippedFiles.length > 0 && (
+          <div className="my-3" data-testid="google-drive-skipped-alert">
+            <Notification
+              type="warning"
+              content={
+                <>
+                  <div>
+                    <strong>
+                      {t('skipped_files_title', 'Some files were not synced')}:
+                    </strong>{' '}
+                    <span>
+                      {t('skipped_files_message', 'These Google Drive files were skipped. Their project copies were left unchanged.')}
+                    </span>
+                  </div>
+                  <ul className="mb-0 mt-2 ps-3 small" data-testid="google-drive-skipped-list">
+                    {skippedFiles.map(entry => (
+                      <li key={entry.path}>
+                        {entry.path} ({reasonLabel(entry.reason)})
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              }
+            />
           </div>
         )}
 
         {/* Conflict notification */}
         {hasConflicts && (
-          <div
-            className="alert alert-warning py-2 px-3 my-3"
-            data-testid="google-drive-conflict-alert"
-          >
-            <div className="d-flex align-items-start">
-              <MaterialIcon type="warning" className="me-2 mt-1 text-warning" />
-              <div className="flex-grow-1">
-                <div>
-                  <strong>
-                    {t('conflict_warning_title', 'Conflicts detected')}:
-                  </strong>{' '}
-                  <span>
-                    {t(
-                      'conflict_warning_message',
-                      'Overleaf preserved your live edits and created timestamped conflict copies for conflicting Google Drive files.'
+          <div className="my-3" data-testid="google-drive-conflict-alert">
+            <Notification
+              type="warning"
+              content={
+                <>
+                  <div>
+                    <strong>
+                      {t('conflict_warning_title', 'Conflicts detected')}:
+                    </strong>{' '}
+                    <span>
+                      {t(
+                        'conflict_warning_message',
+                        'Overleaf preserved your live edits and created timestamped conflict copies for conflicting Google Drive files.'
+                      )}
+                    </span>
+                  </div>
+                  {Array.isArray(status?.conflicts) &&
+                    status.conflicts.length > 0 && (
+                      <ul
+                        className="mb-2 mt-2 ps-3 small"
+                        data-testid="google-drive-conflict-list"
+                      >
+                        {status.conflicts.map((conflict: any, idx: number) => {
+                          const conflictText =
+                            typeof conflict === 'string'
+                              ? conflict
+                              : conflict.conflictPath
+                                ? `${conflict.path} → ${conflict.conflictPath}`
+                                : conflict.path || JSON.stringify(conflict)
+                          return <li key={idx}>{conflictText}</li>
+                        })}
+                      </ul>
                     )}
-                  </span>
-                </div>
-                {Array.isArray(status?.conflicts) &&
-                  status.conflicts.length > 0 && (
-                    <ul
-                      className="mb-2 mt-2 ps-3 small"
-                      data-testid="google-drive-conflict-list"
+                  <div className="mt-2">
+                    <OLButton
+                      variant="secondary"
+                      size="sm"
+                      onClick={handleDismissConflicts}
+                      disabled={dismissing}
+                      isLoading={dismissing}
+                      data-testid="dismiss-conflicts-button"
                     >
-                      {status.conflicts.map((conflict: any, idx: number) => {
-                        const conflictText =
-                          typeof conflict === 'string'
-                            ? conflict
-                            : conflict.conflictPath
-                              ? `${conflict.path} → ${conflict.conflictPath}`
-                              : conflict.path || JSON.stringify(conflict)
-                        return <li key={idx}>{conflictText}</li>
-                      })}
-                    </ul>
-                  )}
-                <div className="mt-2">
-                  <OLButton
-                    variant="secondary"
-                    size="sm"
-                    onClick={handleDismissConflicts}
-                    disabled={dismissing}
-                    isLoading={dismissing}
-                    data-testid="dismiss-conflicts-button"
-                  >
-                    {t('dismiss_conflicts', 'Dismiss conflicts')}
-                  </OLButton>
-                </div>
-              </div>
-            </div>
+                      {t('dismiss_conflicts', 'Dismiss conflicts')}
+                    </OLButton>
+                  </div>
+                </>
+              }
+            />
           </div>
         )}
 
         {/* Google Drive folder link */}
         {folderUrl && (
-          <div className="mt-3 pt-3 border-top">
-            <h6 className="google-drive-folder-heading small text-uppercase fw-bold mb-2">
+          <div className="integration-modal-section">
+            <h3 className="integration-modal-section-title">
               {t('google_drive_folder', 'Google Drive Folder')}
-            </h6>
+            </h3>
             <OLButton
               variant="secondary"
               size="sm"
@@ -490,39 +540,6 @@ export default function GoogleDriveModal({
             </OLButton>
           </div>
         )}
-      </OLModalBody>
-
-      <OLModalFooter>
-        <OLButton
-          variant="secondary"
-          onClick={handleClose}
-          aria-label={t('close', 'Close')}
-        >
-          {t('close', 'Close')}
-        </OLButton>
-
-        <OLButton
-          variant="primary"
-          className="google-drive-sync-btn"
-          onClick={handleSyncNow}
-          disabled={
-            syncing ||
-            loading ||
-            isUnlinked ||
-            isSyncInProgress ||
-            Boolean(status?.syncSuspended) ||
-            cooldownSecondsLeft > 0
-          }
-          isLoading={syncing}
-          loadingLabel={t('syncing', 'Syncing...')}
-          data-testid="sync-now-button"
-          aria-label={t('sync_now', 'Sync now')}
-        >
-          {cooldownSecondsLeft > 0
-            ? `${t('sync_now', 'Sync now')} (${cooldownSecondsLeft}s)`
-            : t('sync_now', 'Sync now')}
-        </OLButton>
-      </OLModalFooter>
-    </OLModal>
+    </IntegrationModal>
   )
 }

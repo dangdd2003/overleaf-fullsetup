@@ -610,6 +610,7 @@ export const LocalCompileProvider: FC<React.PropsWithChildren> = ({
         case 'failure':
         case 'project-too-large':
         case 'rate-limited':
+        case 'resource-limit':
         case 'terminated':
         case 'too-recently-compiled':
           setError(data.status)

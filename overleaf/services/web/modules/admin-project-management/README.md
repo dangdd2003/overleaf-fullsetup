@@ -6,13 +6,23 @@ Overleaf CE until you turn it on.
 
 ## What it does
 
+- **List** every project on the site, newest activity first, 50 per page,
+  with a search by project name. Each row links to the project's admin page.
 - **Look up** a project by pasting a project URL or a bare 24-char ID.
 - **View** project name, ID, owner email, collaborator count, last-updated,
   with a link to open the project.
+- **Members** tab: the owner, invited and link-sharing members with their
+  role, pending editors and reviewers marked.
+- **Deleted files** tab: the project's deleted documents, from the docstore.
+- **Audit log** tab: the latest 100 project audit log entries, with the
+  initiator's email and IP address.
 - **Transfer ownership** to a new owner by email. The previous owner stays on
   as a read-and-write collaborator; the new owner need not already be one.
+- **Change the TeX Live version** the project compiles with, from the images
+  in `ALL_TEX_LIVE_DOCKER_IMAGES`, like the editor's Settings → Compiler menu.
+  Open editors switch to the new version. Shown only when images are configured.
 
-No project create / delete / archive / settings editing here — those live in
+No project create / delete / archive or other settings editing here — those live in
 other admin panels.
 
 ## Upstream CE comparison
@@ -84,8 +94,9 @@ call its controller, which reuses `ProjectGetter`, `UserGetter`, and
 `CollaboratorsGetter` for lookup, and `OwnershipTransferHandler` for transfers.
 The transfer carries the acting admin's user ID and IP for audit logging.
 
-**MongoDB:** No collections are added. Lookup reads existing `projects` and
-`users`; transfer updates ownership and collaborators through the core handler
+**MongoDB:** No collections are added. The list and lookup read existing
+`projects` and `users`, the audit log tab reads `projectAuditLogEntries`, and
+the deleted files tab asks the docstore; transfer updates ownership and collaborators through the core handler
 and records the action in `projectAuditLogEntries`.
 
 **Access:** No role is added. Routes require the module flag, enabled site-admin

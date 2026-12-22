@@ -87,6 +87,8 @@ describe('texgpt: prompt', function () {
       'line="middle": write only words that fit into the sentence',
       'Cite only keys listed in cite_keys',
       '% TODO: cite',
+      '"tell me a story"',
+      'Fiction, examples, analogies',
       '<latex>\\item Latency is measured end to end~\\cite{smith2021}.</latex>',
     ]) {
       expect(TEXGPT_SYSTEM).to.include(phrase)

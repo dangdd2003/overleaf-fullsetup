@@ -1,0 +1,36 @@
+# -----------------------------------------------------------
+# Overleaf Pandoc Sibling Image
+# Runs Word/Markdown/HTML conversions when SANDBOXED_COMPILES=true
+# (PANDOC_IMAGE). Upstream's quay.io/sharelatex/pandoc is not public.
+#
+#   docker build -t pandoc:3.9 - < overleaf/server-ce/Dockerfile.pandoc
+#
+# Keep Alpine on the release pandoc/core is built on (it supplies the shared
+# libraries).
+# -----------------------------------------------------------
+
+# Official multi-arch build (amd64, arm64)
+FROM pandoc/core:3.9-alpine AS pandoc
+
+# Only the pandoc binary is copied over: no pandoc-crossref, and no entrypoint,
+# as clsi passes the whole command itself
+FROM alpine:3.23
+
+# gmp, libffi, lua: pandoc's shared libraries. zip: packs conversion results.
+# rsvg-convert and a font: SVG images, with their text, in Word exports.
+RUN apk add --no-cache gmp libffi lua5.4-libs zip rsvg-convert font-dejavu
+
+COPY --from=pandoc /usr/local/bin/pandoc /usr/local/bin/pandoc
+
+# clsi runs the container as tex, or as TEXLIVE_IMAGE_USER. Both names get the
+# uid of www-data, which runs clsi in the app image and has to delete the
+# directories pandoc creates.
+RUN delgroup www-data && \
+    addgroup -g 33 www-data && \
+    adduser -D -H -h /tmp -u 33 -G www-data tex && \
+    echo 'www-data:x:33:33::/tmp:/sbin/nologin' >> /etc/passwd && \
+    install -d -o tex -g www-data /compile && \
+    pandoc --version
+
+USER tex
+WORKDIR /compile

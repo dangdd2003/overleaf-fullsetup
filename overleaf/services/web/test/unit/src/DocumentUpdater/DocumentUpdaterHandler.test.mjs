@@ -94,6 +94,34 @@ describe('DocumentUpdaterHandler', function () {
     nock.cleanAll()
   })
 
+  describe('reserveDocDeletion', function () {
+    const expectedVersion = 'doc:' + 'a'.repeat(40)
+    const token = '39f36936-62a8-49f8-bb87-2f14662904e7'
+    beforeEach(function (ctx) {
+      ctx.base = `/project/${ctx.project_id}/doc/${ctx.doc_id}`
+      ctx.reserve = () => ctx.handler.promises.reserveDocDeletion(
+        ctx.project_id, ctx.doc_id, expectedVersion
+      )
+    })
+
+    it('releases exactly the reservation granted for the snapshot', async function (ctx) {
+      ctx.docUpdaterMock.post(`${ctx.base}/reserve-deletion`, { expectedVersion }).reply(200, { token })
+      ctx.docUpdaterMock.post(`${ctx.base}/release-deletion`, { token }).reply(204)
+      const release = await ctx.reserve()
+      await release()
+      expect(ctx.docUpdaterMock.isDone()).to.be.true
+    })
+
+    for (const status of [404, 409, 200]) {
+      it(`fails closed on an unsupported, stale or missing grant (${status})`, async function (ctx) {
+        ctx.docUpdaterMock.post(`${ctx.base}/reserve-deletion`, { expectedVersion }).reply(status, {})
+        const err = await ctx.reserve().catch(err => err)
+        expect(err.name).to.equal('UploadConflictError')
+        expect(ctx.docUpdaterMock.isDone()).to.be.true
+      })
+    }
+  })
+
   describe('flushProjectToMongo', function () {
     describe('successfully', function () {
       beforeEach(async function (ctx) {
@@ -275,6 +303,24 @@ describe('DocumentUpdaterHandler', function () {
   })
 
   describe('setDocument', function () {
+    it('sends the expected version and reports a conflict', async function (ctx) {
+      ctx.docUpdaterMock
+        .post(`/project/${ctx.project_id}/doc/${ctx.doc_id}`, {
+          lines: ctx.lines,
+          source: ctx.source,
+          user_id: ctx.user_id,
+          trackChanges: false,
+          expectedVersion: ctx.version,
+        })
+        .reply(409)
+      const result = await ctx.handler.promises.setDocument(
+        ctx.project_id, ctx.doc_id, ctx.user_id, ctx.lines, ctx.source,
+        false, ctx.version
+      )
+      expect(result).to.deep.equal({ versionConflict: true })
+      expect(ctx.docUpdaterMock.isDone()).to.be.true
+    })
+
     describe('successfully', function () {
       beforeEach(function (ctx) {
         ctx.docUpdaterMock

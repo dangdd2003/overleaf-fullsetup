@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import { Card } from 'react-bootstrap'
 import classNames from 'classnames'
+import { useTranslation } from 'react-i18next'
 import MaterialIcon from '@/shared/components/material-icon'
 import OLBadge from '@/shared/components/ol/ol-badge'
 import Description from './description'
@@ -56,10 +57,11 @@ function AuthBadge({
   spec: OpenApiSpec
   operation: OperationObject
 }) {
+  const { t } = useTranslation()
   if (isPublic(spec, operation)) {
     return (
       <OLBadge bg="success" prepend={<MaterialIcon type="public" />}>
-        Public
+        {t('api_docs_public', 'Public')}
       </OLBadge>
     )
   }
@@ -76,7 +78,7 @@ function AuthBadge({
       className="badge-themed api-docs-badge-neutral"
       prepend={<MaterialIcon type="lock" />}
     >
-      {labels.join(' or ')}
+      {labels.join(` ${t('api_docs_or', 'or')} `)}
     </OLBadge>
   )
 }
@@ -132,6 +134,7 @@ function ResponseBlock({
   content?: Record<string, MediaTypeObject>
   showExample: boolean
 }) {
+  const { t } = useTranslation()
   const media = Object.entries(content || {})
   const example = showExample ? jsonExample(spec, content) : undefined
   const expandable = media.length > 0
@@ -162,7 +165,9 @@ function ResponseBlock({
           <div key={mediaType} className="api-docs-media">
             <span className="api-docs-media-type">{mediaType}</span>
             {isBinaryMedia(spec, mediaType, mediaObject) ? (
-              <p className="api-docs-muted">Binary file download.</p>
+              <p className="api-docs-muted">
+                {t('api_docs_binary_download', 'Binary file download.')}
+              </p>
             ) : (
               <SchemaTable spec={spec} schema={mediaObject.schema} />
             )}
@@ -170,7 +175,9 @@ function ResponseBlock({
         ))}
         {example !== undefined && (
           <CodeBlock
-            label={`Example ${status}`}
+            label={t('api_docs_example_status', 'Example __status__', {
+              status,
+            })}
             code={JSON.stringify(example, null, 2)}
           />
         )}
@@ -188,6 +195,7 @@ export default function EndpointSection({
   endpoint: Endpoint
   origin: string
 }) {
+  const { t } = useTranslation()
   const { id, path, method, operation } = endpoint
   const samples = useMemo(
     () => buildSamples(spec, endpoint, origin),
@@ -218,7 +226,7 @@ export default function EndpointSection({
           {operation.summary || `${method.toUpperCase()} ${path}`}
           {operation.deprecated && (
             <OLBadge bg="warning" className="api-docs-title-badge">
-              Deprecated
+              {t('api_docs_deprecated', 'Deprecated')}
             </OLBadge>
           )}
         </h3>
@@ -237,7 +245,7 @@ export default function EndpointSection({
 
           {parameters.length > 0 && (
             <section className="api-docs-subsection">
-              <h4>Parameters</h4>
+              <h4>{t('api_docs_parameters', 'Parameters')}</h4>
               <ParameterTable spec={spec} parameters={parameters} />
             </section>
           )}
@@ -245,7 +253,7 @@ export default function EndpointSection({
           {requestBody && (
             <section className="api-docs-subsection">
               <h4>
-                Request body
+                {t('api_docs_request_body', 'Request body')}
                 <OLBadge
                   bg={requestBody.required ? 'danger' : 'light'}
                   className={classNames('api-docs-title-badge', {
@@ -253,7 +261,9 @@ export default function EndpointSection({
                       !requestBody.required,
                   })}
                 >
-                  {requestBody.required ? 'required' : 'optional'}
+                  {requestBody.required
+                    ? t('api_docs_required', 'required')
+                    : t('api_docs_optional', 'optional')}
                 </OLBadge>
               </h4>
               <Description text={requestBody.description} />
@@ -262,7 +272,10 @@ export default function EndpointSection({
                   <span className="api-docs-media-type">{mediaType}</span>
                   {isBinarySchema(spec, media.schema) ? (
                     <p className="api-docs-muted">
-                      Raw body, sent as the file contents.
+                      {t(
+                        'api_docs_raw_body',
+                        'Raw body, sent as the file contents.'
+                      )}
                     </p>
                   ) : (
                     <SchemaTable spec={spec} schema={media.schema} />
@@ -274,7 +287,7 @@ export default function EndpointSection({
 
           {responses.length > 0 && (
             <section className="api-docs-subsection">
-              <h4>Responses</h4>
+              <h4>{t('api_docs_responses', 'Responses')}</h4>
               <div className="api-docs-responses">
                 {responses.map(([status, response]) => (
                   <ResponseBlock
@@ -293,10 +306,17 @@ export default function EndpointSection({
 
         <div className="api-docs-endpoint-code">
           <div className="api-docs-code-stack">
-            <CodeSamples samples={samples} title="Request" />
+            <CodeSamples
+              samples={samples}
+              title={t('api_docs_request', 'Request')}
+            />
             {featured && (
               <CodeBlock
-                label={`Response ${featured.status}`}
+                label={t(
+                  'api_docs_response_status',
+                  'Response __status__',
+                  { status: featured.status }
+                )}
                 code={JSON.stringify(featured.example, null, 2)}
               />
             )}

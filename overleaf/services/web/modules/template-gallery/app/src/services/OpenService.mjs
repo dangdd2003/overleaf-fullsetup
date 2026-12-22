@@ -1,11 +1,13 @@
 import fsp from 'node:fs/promises'
+import os from 'node:os'
 import Path from 'node:path'
 import ProjectUploadManager from '../../../../../app/src/Features/Uploads/ProjectUploadManager.mjs'
 import ProjectRootDocManager from '../../../../../app/src/Features/Project/ProjectRootDocManager.mjs'
 import ProjectDetailsHandler from '../../../../../app/src/Features/Project/ProjectDetailsHandler.mjs'
 import { InvalidZipFileError } from '../../../../../app/src/Features/Uploads/ArchiveErrors.mjs'
 import { DEFAULTS } from '../TemplateGalleryDefaults.mjs'
-import { itemsCol } from '../persistence/Collections.mjs'
+import { itemsCol, uploadsCol } from '../persistence/Collections.mjs'
+import TemplateFiles from '../publish/TemplateFiles.mjs'
 import BlobStore from '../storage/BlobStore.mjs'
 import { cachedSourceKey } from '../storage/BlobRefs.mjs'
 import { scratchPath } from '../storage/Paths.mjs'
@@ -28,15 +30,22 @@ function codedError(code, message) {
 
 /**
  * Lookup an item that the requesting user may open. Only published items are
- * public; site admins (allowUnpublished) may open any state.
+ * public; site admins (allowUnpublished) may open any state, and the owner of
+ * a template published on this instance (viewerId) may open it in any state.
  *
  * @param {string} token
- * @param {{ allowUnpublished?: boolean }} [opts]
+ * @param {{ allowUnpublished?: boolean, viewerId?: string }} [opts]
  * @returns {Promise<object|null>}
  */
-export async function findOpenableItem(token, { allowUnpublished = false } = {}) {
+export async function findOpenableItem(
+  token,
+  { allowUnpublished = false, viewerId = null } = {}
+) {
   if (!token || typeof token !== 'string') return null
   const item = await findItemDoc(token, { allowUnpublished })
+  if (!item && isValidToken(token)) {
+    return findUploadDoc(token, { allowUnpublished, viewerId })
+  }
   if (!item?.duplicateOf) return withOpenAction(item)
   // A tombstoned duplicate opens its canonical item (one hop)
   const col = await itemsCol()
@@ -68,6 +77,30 @@ async function findItemDoc(token, { allowUnpublished }) {
   return col.findOne(filter)
 }
 
+/**
+ * Whether the token is a template published on this instance. Those open from
+ * filestore, so they do not need the mirror's storage to be ready.
+ */
+export async function isLocalTemplate(token) {
+  if (!isValidToken(token)) return false
+  const col = await uploadsCol()
+  return Boolean(await col.findOne({ token }, { projection: { _id: 1 } }))
+}
+
+async function findUploadDoc(token, { allowUnpublished, viewerId }) {
+  const col = await uploadsCol()
+  const doc = await col.findOne({ token })
+  if (!doc) return null
+  if (
+    doc.state === 'published' ||
+    allowUnpublished ||
+    (viewerId && String(doc.owner) === String(viewerId))
+  ) {
+    return doc
+  }
+  return null
+}
+
 function projectAttributes(item) {
   const { compiler } = ImageMapper.resolveCompiler(
     item.latexEngine || item.openParams?.latexEngine
@@ -92,7 +125,7 @@ async function setMainFile(projectId, mainFile) {
 
 async function recordOpen(item) {
   try {
-    const col = await itemsCol()
+    const col = item.origin === 'local' ? await uploadsCol() : await itemsCol()
     await col.updateOne(
       { _id: item._id },
       { $inc: { 'stats.opens': 1 }, $set: { 'stats.lastOpenedAt': new Date() } }
@@ -113,8 +146,10 @@ export async function openTemplate(token, userId, opts = {}) {
 
   const item = await findOpenableItem(token, {
     allowUnpublished: opts.allowUnpublished,
+    viewerId: userId,
   })
   if (!item) throw codedError('item_not_found', `no openable item ${token}`)
+  if (item.origin === 'local') return openLocalTemplate(item, userId)
 
   const storageDir = resolveStorageDir(DEFAULTS, opts.storageDir)
 
@@ -183,7 +218,52 @@ export async function openTemplate(token, userId, opts = {}) {
   }
 }
 
+// A template published on this instance: its zip comes from filestore, with
+// the compiler, image and main file of the project it was published from.
+async function openLocalTemplate(item, userId) {
+  const dir = await fsp.mkdtemp(Path.join(os.tmpdir(), 'tg-open-'))
+  const zipPath = Path.join(dir, 'template.zip')
+  try {
+    try {
+      await TemplateFiles.downloadTo(item._id, item.version, 'zip', zipPath)
+    } catch (err) {
+      throw codedError('bundle_unavailable', `template zip unavailable: ${err.message}`)
+    }
+    let project
+    try {
+      ;({ project } =
+        await ProjectUploadManager.promises.createProjectFromZipArchiveWithName(
+          userId,
+          ProjectDetailsHandler.fixProjectName(item.title || 'Template'),
+          zipPath,
+          projectAttributes({ latexEngine: item.compiler, texImage: item.imageName })
+        ))
+    } catch (err) {
+      if (err instanceof InvalidZipFileError) {
+        throw codedError('bundle_invalid', `template zip rejected: ${err.message}`)
+      }
+      throw err
+    }
+    await setMainFile(project._id, item.mainFile)
+    await recordOpen(item)
+    logInfo('template_opened', {
+      token: item.token,
+      userId: String(userId),
+      projectId: String(project._id),
+      tier: 'local',
+    })
+    return {
+      projectId: String(project._id),
+      acquisitionTier: 0,
+      hasMissingDependencies: false,
+    }
+  } finally {
+    await fsp.rm(dir, { recursive: true, force: true })
+  }
+}
+
 export default {
   findOpenableItem,
+  isLocalTemplate,
   openTemplate,
 }

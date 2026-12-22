@@ -1,19 +1,35 @@
 import { expect } from 'chai'
-import customLocalStorage from '@/infrastructure/local-storage'
+import fetchMock from 'fetch-mock'
 import {
+  _resetCachedSettings,
   clearFastSettings,
+  initServerSettings,
   readFastSettings,
   readSettings,
   writeFastSettings,
 } from '../../../../frontend/js/features/ai-assist/provider-store'
 
+async function loadFastSettings(fastProvider: {
+  type: string
+  baseUrl: string
+  model: string
+}) {
+  fetchMock.get('/ai-assist/settings', {
+    status: 200,
+    body: { provider: null, fastProvider },
+  })
+  await initServerSettings()
+}
+
 describe('language suggestions: fast model slot', function () {
   beforeEach(function () {
-    customLocalStorage.clear()
+    _resetCachedSettings()
+    fetchMock.put('/ai-assist/settings', { success: true })
   })
 
   afterEach(function () {
-    customLocalStorage.clear()
+    fetchMock.removeRoutes().clearHistory()
+    _resetCachedSettings()
   })
 
   it('has nothing until a fast model is saved', function () {
@@ -42,26 +58,24 @@ describe('language suggestions: fast model slot', function () {
     expect(readSettings()).to.equal(null)
   })
 
-  it('takes every provider, Anthropic included', function () {
-    customLocalStorage.setItem('ai-assist:fast-provider', {
+  it('takes every provider, Anthropic included', async function () {
+    await loadFastSettings({
       type: 'anthropic',
       baseUrl: '',
-      apiKey: 'k',
       model: 'claude-haiku',
     })
     expect(readFastSettings()).to.deep.equal({
       type: 'anthropic',
       baseUrl: 'https://api.anthropic.com',
-      apiKey: 'k',
+      apiKey: '',
       model: 'claude-haiku',
     })
   })
 
-  it('fills in the native default URL when none was saved', function () {
-    customLocalStorage.setItem('ai-assist:fast-provider', {
+  it('fills in the native default URL when none was saved', async function () {
+    await loadFastSettings({
       type: 'google',
       baseUrl: '',
-      apiKey: 'k',
       model: 'gemini-flash',
     })
     expect(readFastSettings()?.baseUrl).to.equal(
@@ -69,11 +83,10 @@ describe('language suggestions: fast model slot', function () {
     )
   })
 
-  it('moves an old Gemini fast model off the OpenAI-compatible URL', function () {
-    customLocalStorage.setItem('ai-assist:fast-provider', {
+  it('moves an old Gemini fast model off the OpenAI-compatible URL', async function () {
+    await loadFastSettings({
       type: 'google',
       baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
-      apiKey: 'k',
       model: 'gemini-flash',
     })
     expect(readFastSettings()?.baseUrl).to.equal(
@@ -81,11 +94,10 @@ describe('language suggestions: fast model slot', function () {
     )
   })
 
-  it('ignores a provider type that does not exist', function () {
-    customLocalStorage.setItem('ai-assist:fast-provider', {
+  it('ignores a provider type that does not exist', async function () {
+    await loadFastSettings({
       type: 'bogus',
       baseUrl: 'https://example.com',
-      apiKey: 'k',
       model: 'm',
     })
     expect(readFastSettings()).to.equal(null)

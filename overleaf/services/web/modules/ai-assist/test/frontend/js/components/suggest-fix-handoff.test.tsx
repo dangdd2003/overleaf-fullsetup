@@ -19,6 +19,7 @@ import {
 import { takePendingHandoff } from '../../../../frontend/js/features/ai-assist/agent/chat-handoff'
 import { setChatBusy } from '../../../../frontend/js/features/ai-assist/agent/chat-activity'
 import SuggestFixPanel from '../../../../frontend/js/features/ai-assist/components/suggest-fix-panel'
+import * as providerStore from '../../../../frontend/js/features/ai-assist/provider-store'
 
 const LOG_ENTRY = {
   key: 'entry-1',
@@ -84,7 +85,7 @@ const MockEditorManagerProvider: React.FC<React.PropsWithChildren> = ({
     setIgnoringExternalUpdates: () => {},
     openDocWithId: async () => undefined,
     openDoc: async () => undefined,
-    openDocs: {},
+    openDocs: { unsavedDocs: () => [] },
     openFileWithId: () => {},
     openInitialDoc: async () => undefined,
     isLoading: false,
@@ -143,12 +144,14 @@ function storeFinishedFix() {
 }
 
 describe('SuggestFixPanel handoff to the main chat', function () {
-  beforeEach(function () {
+  beforeEach(async function () {
     clearFixStore()
     setChatBusy(PROJECT_ID, false)
     fetchMock.removeRoutes().clearHistory()
     customLocalStorage.clear()
-    customLocalStorage.setItem('ai-assist:provider', STORED_PROVIDER)
+    providerStore._resetCachedSettings()
+    fetchMock.get('/ai-assist/settings', { provider: STORED_PROVIDER })
+    await providerStore.initServerSettings()
     customLocalStorage.setItem('ai-assist:consent', true)
     setMeta()
     document.body.innerHTML = ''
@@ -180,7 +183,7 @@ describe('SuggestFixPanel handoff to the main chat', function () {
   })
 
   it('shows Stop instead while the run is still going', async function () {
-    fetchMock.post('/ai-assist/providers/chat', () => {
+    fetchMock.post(`/ai-assist/projects/${PROJECT_ID}/runs`, () => {
       return new Promise(() => {}) as any
     })
 

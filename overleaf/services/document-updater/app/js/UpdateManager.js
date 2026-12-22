@@ -71,10 +71,16 @@ const UpdateManager = {
     }
     for (const update of updates) {
       const docId = update.doc
-      if (HistoryOTUpdateManager.isHistoryOTEditOperationUpdate(update)) {
-        await HistoryOTUpdateManager.applyUpdate(projectId, docId, update)
-      } else {
-        await UpdateManager.applyUpdate(projectId, docId, update)
+      try {
+        if (HistoryOTUpdateManager.isHistoryOTEditOperationUpdate(update)) {
+          await HistoryOTUpdateManager.applyUpdate(projectId, docId, update)
+        } else {
+          await UpdateManager.applyUpdate(projectId, docId, update)
+        }
+      } catch (err) {
+        // Both edit handlers have notified real-time. Do not abandon the
+        // other documents in this already-popped batch during a deletion.
+        if (!(err instanceof Errors.DeletionReservedError)) throw err
       }
       profile.log('applyProjectUpdate')
     }

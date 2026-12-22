@@ -33,7 +33,7 @@ export type AgentTool = {
   execute(
     args: any,
     handle: ProjectHandle,
-    options?: { signal?: AbortSignal }
+    options?: { signal?: AbortSignal; callId?: string }
   ): Promise<unknown>
   /**
    * Optional plain-text rendering of a result for the model.

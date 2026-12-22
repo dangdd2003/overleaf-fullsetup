@@ -11,7 +11,12 @@ import { isWritingToolsAvailable } from '../../writing-tools/availability'
 import type { RetryingState } from '../../agent/agent-state'
 import { RetryNotice, retryingState } from '../retry-status'
 import { hasConsented, recordConsent } from '../../provider-store'
-import { resolveSlotModel } from '../../language-suggestions/model-choice'
+import {
+  failedEditorRole,
+  canOfferTryWithFast,
+  resolvePreferredEditorModel,
+} from '../../providers/model-fallback'
+import type { ModelRole } from '../../providers/types'
 import { TEXGPT_SYSTEM } from '../../texgpt/prompt'
 import { TEXGPT_MAX_TOKENS } from '../../texgpt/generate'
 import { useProjectSource } from '../../texgpt/use-project-source'
@@ -107,14 +112,11 @@ function InlinePopupContent({ popup }: { popup: InlinePopup }) {
       effects: openInlinePopup.of({ pos, mode: 'prompt', prompt: text, notice: problem }),
     })
 
-  const send = async () => {
+  const send = async (modelOverride?: ModelRole) => {
     const text = prompt.trim()
     if (!text || runningRef.current) return
-    const fastModel = resolveSlotModel('fast')
-    const mainModel = resolveSlotModel('main')
-    const primaryModel = fastModel ?? mainModel
-    const fallbackModel = fastModel ? mainModel : null
-    if (!primaryModel) {
+    const resolved = resolvePreferredEditorModel({ modelOverride })
+    if (!resolved) {
       setNotice({ name: 'noProvider' })
       return
     }
@@ -122,6 +124,7 @@ function InlinePopupContent({ popup }: { popup: InlinePopup }) {
       setNotice({ name: 'consent' })
       return
     }
+    let activeModelRole: ModelRole = resolved.modelRole
     setNotice(null)
     const run = ++runRef.current
     setRunningState(true)
@@ -136,8 +139,12 @@ function InlinePopupContent({ popup }: { popup: InlinePopup }) {
         source: 'prompt',
         pos,
         stream: chatTextStream({
-          settings: primaryModel.settings,
-          fallbackSettings: fallbackModel?.settings ?? null,
+          settings: resolved.settings,
+          editorFeature: 'texgpt',
+          modelOverride,
+          onMeta: meta => {
+            activeModelRole = meta.modelSlot
+          },
           system: TEXGPT_SYSTEM,
           messages: [
             {
@@ -165,10 +172,16 @@ function InlinePopupContent({ popup }: { popup: InlinePopup }) {
       else if (outcome.status === 'cancelled') setRunningState(false)
     } catch (error: any) {
       if (run !== runRef.current) return
+      const code = typeof error?.code === 'string' ? error.code : undefined
+      const errorRole: ModelRole = error?.modelRole ?? activeModelRole
       reopen(pos, text, {
         name: 'error',
-        message: error?.message || t('ai_assist_texgpt_failed', 'The request failed.'),
-        hint: error?.hint,
+        message: t('ai_assist_request_failed', 'Couldn’t finish this request.'),
+        isAdvanced: errorRole === 'advanced',
+        canTryWithFast: canOfferTryWithFast({
+          modelRole: errorRole,
+          errorCode: code,
+        }),
       })
     }
   }
@@ -237,11 +250,30 @@ function InlinePopupContent({ popup }: { popup: InlinePopup }) {
           onStop={stop}
         />
       )}
-      {running && providerRetry && <RetryNotice retry={providerRetry} />}
+      {running && providerRetry && (
+        <RetryNotice retry={providerRetry} onCancel={stop} />
+      )}
       {notice && (
         <div className="ai-texgpt-result">
           <div className="ai-texgpt-result-body">
-            <InlineNotice notice={notice} onConsent={allow} />
+            <InlineNotice
+              notice={notice}
+              onConsent={allow}
+              onTryWithFast={
+                popup.mode === 'prompt' ? () => void send('fast') : undefined
+              }
+              onRetryAdvanced={
+                popup.mode === 'prompt' ? () => void send('advanced') : undefined
+              }
+              onRetry={() => {
+                if (popup.mode === 'notice') {
+                  close(true)
+                  requestCompletion(view, { manual: true })
+                } else {
+                  void send(failedEditorRole(notice))
+                }
+              }}
+            />
           </div>
         </div>
       )}

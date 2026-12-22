@@ -5,6 +5,7 @@ import fetchMock from 'fetch-mock'
 import customLocalStorage from '@/infrastructure/local-storage'
 import { ProjectSnapshot } from '@/infrastructure/project-snapshot'
 import { AgentPanel } from '../../../../../frontend/js/features/ai-assist/components/agent/agent-panel'
+import * as providerStore from '../../../../../frontend/js/features/ai-assist/provider-store'
 import { clearConversation } from '../../../../../frontend/js/features/ai-assist/agent/conversation-store'
 import { LocalCompileContext } from '@/shared/context/local-compile-context'
 import {
@@ -116,14 +117,16 @@ async function startRun(text = 'fix the preamble') {
 describe('AgentPanel messages sent while a run is going', function () {
   let originalEventSource: any
 
-  beforeEach(function () {
+  beforeEach(async function () {
     resetMeta()
     window.metaAttributesCache.set('ol-aiAssistEnabled', true)
     window.metaAttributesCache.set('ol-showAiFeatures', true)
     clearConversation(PROJECT_ID)
     fetchMock.removeRoutes().clearHistory()
     customLocalStorage.clear()
-    customLocalStorage.setItem('ai-assist:provider', STORED_PROVIDER)
+    providerStore._resetCachedSettings()
+    fetchMock.get('/ai-assist/settings', { provider: STORED_PROVIDER })
+    await providerStore.initServerSettings()
     customLocalStorage.setItem('ai-assist:consent', true)
 
     sinon.stub(ProjectSnapshot.prototype, 'refresh').resolves()
@@ -146,6 +149,129 @@ describe('AgentPanel messages sent while a run is going', function () {
     clearConversation(PROJECT_ID)
     fetchMock.removeRoutes().clearHistory()
     customLocalStorage.clear()
+  })
+
+  it('waits for the target editor before accepting and for the server before showing Edited code', async function () {
+    window.metaAttributesCache.set('ol-ExposedSettings', {
+      ...window.metaAttributesCache.get('ol-ExposedSettings'), validRootDocExtensions: ['tex'],
+    })
+    routes()
+    const approve = /\/ai-assist\/runs\/run-1\/approve$/
+    fetchMock.post(approve, { ok: true })
+    renderPanel()
+    const stream = await startRun()
+    const edit = { path: 'main.tex', oldText: 'hi', newText: 'hello', startLine: 1, action: 'edit' }
+    stream.emit({ type: 'toolCallStarted', id: 'e', name: 'edit_file', args: edit })
+    stream.emit({ type: 'awaitingApproval', id: 'e', kind: 'edit', edit })
+    let requestId: string | undefined
+    const read = (event: Event) => { requestId = (event as CustomEvent).detail.requestId }
+    window.addEventListener('aiAssist:agentReadDoc', read)
+    try {
+      fireEvent.click(await screen.findByRole('button', { name: 'Accept' }))
+      await waitFor(() => expect(requestId).to.be.a('string'))
+      expect(callsTo(approve)).to.have.length(0)
+      act(() => { window.dispatchEvent(new CustomEvent('aiAssist:agentReadDocResult', {
+        detail: { requestId, text: 'hi', path: 'main.tex', docId: '_root_doc_id' },
+      })) })
+      await waitFor(() => expect(bodiesTo(approve)).to.deep.equal([{ accepted: true, id: 'e' }]))
+      expect(screen.queryByText('Edited code')).not.to.exist
+      stream.emit({ type: 'toolCallFinished', id: 'e', name: 'edit_file', result: { ...edit, status: 'applied' }, isError: false })
+      expect(await screen.findByText('Edited code')).to.exist
+      stream.emit({ type: 'turnFinished', reason: 'stop' })
+    } finally {
+      window.removeEventListener('aiAssist:agentReadDoc', read)
+    }
+  })
+
+  it('posts feedback for the exact edit without opening the editor or accepting the write', async function () {
+    routes()
+    const approve = /\/ai-assist\/runs\/run-1\/approve$/
+    fetchMock.post(approve, { ok: true })
+    renderPanel()
+    const stream = await startRun()
+    const edit = { path: 'main.tex', oldText: 'a', newText: 'b', startLine: 1, action: 'edit' }
+    stream.emit({ type: 'toolCallStarted', id: 'original', name: 'edit_file', args: edit })
+    stream.emit({ type: 'awaitingApproval', id: 'original', kind: 'edit', edit })
+    fireEvent.change(await screen.findByPlaceholderText(/what should the assistant change/i), {
+      target: { value: '  Giữ nguyên tiêu đề  ' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Send feedback' }))
+    await waitFor(() => expect(bodiesTo(approve)).to.deep.equal([
+      { accepted: false, revise: true, note: 'Giữ nguyên tiêu đề', id: 'original' },
+    ]))
+    expect(screen.queryByText('Edited code')).not.to.exist
+  })
+
+  it('submits web page approval for the exact pending tool and keeps the card on failure', async function () {
+    routes()
+    const approve = /\/ai-assist\/runs\/run-1\/approve$/
+    let attempts = 0
+    fetchMock.post(approve, () => ++attempts === 1 ? { status: 503 } : { ok: true })
+    renderPanel()
+    const stream = await startRun()
+    const args = { url: 'https://example.org/paper' }
+    stream.emit({ type: 'toolCallStarted', id: 'fetch-one', name: 'web_fetch', args, step: 1 })
+    stream.emit({ type: 'awaitingApproval', id: 'fetch-one', kind: 'connector', connector: {
+      connectorId: 'web', connectorName: 'Web', toolName: 'web_fetch', toolTitle: 'Open a web page', args,
+    } })
+    fireEvent.click(await screen.findByRole('option', { name: /yes/i }))
+    await screen.findByText(/could not submit your decision/i)
+    fireEvent.click(screen.getByRole('option', { name: /yes/i }))
+    await waitFor(() => expect(bodiesTo(approve)).to.have.length(2))
+    for (const body of bodiesTo(approve)) expect(body).to.include({ id: 'fetch-one', accepted: true })
+    await waitFor(() => expect(screen.queryByTestId('connector-approval-card')).to.equal(null))
+    stream.emit({ type: 'toolCallFinished', id: 'fetch-one', name: 'web_fetch', result: { url: args.url }, isError: false })
+    stream.emit({ type: 'turnFinished', reason: 'stop' })
+  })
+
+  it('shows one approval card when a later assistant turn reuses a call id', async function () {
+    routes()
+    renderPanel()
+    const stream = await startRun()
+    const args = { url: 'https://example.org/paper' }
+    stream.emit({ type: 'toolCallStarted', id: 'same-id', name: 'web_fetch', args })
+    stream.emit({ type: 'toolCallFinished', id: 'same-id', name: 'web_fetch', result: { status: 'rejected' }, isError: false })
+    stream.emit({ type: 'userMessage', id: 'follow-up', text: 'Try again' })
+    stream.emit({ type: 'toolCallStarted', id: 'same-id', name: 'web_fetch', args })
+    stream.emit({ type: 'awaitingApproval', id: 'same-id', kind: 'connector', connector: {
+      connectorId: 'web', connectorName: 'Web', toolName: 'web_fetch', args,
+    } })
+    expect(await screen.findAllByTestId('connector-approval-card')).to.have.length(1)
+  })
+
+  it('keeps the actual run mode when a manual-mode request fails', async function () {
+    routes()
+    const mode = /\/runs\/run-1\/mode$/
+    fetchMock.post(mode, { status: 503 })
+    renderPanel()
+    const stream = await startRun()
+    stream.emit({ type: 'modeChanged', mode: 'acceptEdits', source: 'user' })
+    const toggle = screen.getByRole('button', { name: /select mode/i })
+    await waitFor(() => expect(toggle.textContent).to.contain('Accept edits'))
+    fireEvent.click(toggle)
+    fireEvent.click(screen.getByText('Manual'))
+    await waitFor(() => expect(callsTo(mode)).to.have.length(1))
+    await screen.findByRole('alert')
+    expect(toggle.textContent).to.contain('Accept edits')
+    expect((toggle as HTMLButtonElement).disabled).to.equal(false)
+  })
+
+  it('waits for the run mode event, not just HTTP success, before showing manual mode', async function () {
+    routes()
+    const mode = /\/runs\/run-1\/mode$/
+    fetchMock.post(mode, { ok: true })
+    renderPanel()
+    const stream = await startRun()
+    stream.emit({ type: 'modeChanged', mode: 'acceptEdits', source: 'user' })
+    const toggle = screen.getByRole('button', { name: /select mode/i })
+    await waitFor(() => expect(toggle.textContent).to.contain('Accept edits'))
+    fireEvent.click(toggle)
+    fireEvent.click(screen.getByText('Manual'))
+    await waitFor(() => expect(callsTo(mode)).to.have.length(1))
+    expect(toggle.textContent).to.contain('Submitting')
+    expect((toggle as HTMLButtonElement).disabled).to.equal(true)
+    stream.emit({ type: 'modeChanged', mode: 'manual', source: 'user' })
+    await waitFor(() => expect(toggle.textContent).to.contain('Manual'))
   })
 
   it('queues the message and stores the turn the run was sent, for the next run to resend', async function () {
@@ -273,6 +399,51 @@ describe('AgentPanel messages sent while a run is going', function () {
     expect(transcript.at(-1)).to.deep.include({ text: 'do this instead' })
     expect(transcript.at(-1).pending).to.equal(undefined)
   })
+
+  it('keeps the chat and draft when the search availability request fails', async function () {
+    window.metaAttributesCache.set('ol-aiAssistWebToolsEnabled', true)
+    fetchMock.get(/\/web-tools\/search-availability$/, 500)
+    routes()
+    renderPanel()
+    await startRun('keep this conversation')
+    fireEvent.change(composer(), { target: { value: 'keep this draft' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add files or actions' }))
+    await waitFor(() => expect(callsTo(/\/web-tools\/search-availability$/)).to.have.length(1))
+    expect((screen.getByRole('menuitemcheckbox', { name: 'Web search' }) as HTMLButtonElement).disabled).to.equal(true)
+    expect(screen.getByText('keep this conversation')).to.exist
+    expect(composer().value).to.equal('keep this draft')
+  })
+
+  for (const searchEnabled of [true, false]) {
+    it(`restores web search ${searchEnabled ? 'enabled' : 'disabled'} when taking back a queued prompt`, async function () {
+      window.metaAttributesCache.set('ol-aiAssistWebToolsEnabled', true)
+      fetchMock.get(/\/web-tools\/search-availability$/, { available: true })
+      routes()
+      renderPanel()
+      await startRun()
+
+      const menu = () => fireEvent.click(screen.getByRole('button', { name: 'Add files or actions' }))
+      const search = () => screen.getByRole('menuitemcheckbox', { name: 'Web search' })
+      menu()
+      await waitFor(() => expect((search() as HTMLButtonElement).disabled).to.equal(false))
+      expect(search().getAttribute('aria-checked')).to.equal('true')
+      if (!searchEnabled) fireEvent.click(search())
+      menu()
+      typeAndSend('restore my choice')
+      await waitFor(() => expect(callsTo(MESSAGE)).to.have.length(1))
+
+      expect(bodiesTo(MESSAGE)[0].webSearchEnabled).to.equal(searchEnabled)
+      menu()
+      await waitFor(() => expect((search() as HTMLButtonElement).disabled).to.equal(false))
+      fireEvent.click(search())
+      menu()
+      fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+      await waitFor(() => expect(composer().value).to.equal('restore my choice'))
+      menu()
+      await waitFor(() => expect((search() as HTMLButtonElement).disabled).to.equal(false))
+      expect(search().getAttribute('aria-checked')).to.equal(String(searchEnabled))
+    })
+  }
 
   it('takes a queued message back into the composer before the run reads it', async function () {
     routes()

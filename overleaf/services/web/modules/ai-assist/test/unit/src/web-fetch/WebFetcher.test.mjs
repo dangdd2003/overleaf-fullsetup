@@ -91,6 +91,35 @@ describe('WebFetcher', function () {
     clearWorkingSet()
   })
 
+  it('checks cached landing URLs before returning a document', async function () {
+    const cache = memoryCache()
+    cache.set(PAGE, { url: 'https://arxiv.org/abs/1234.5678', text: ARTICLE_TEXT })
+    const fetcher = new WebFetcher({ fetchPage: site(), cache, cacheHours: 24 })
+    const checkUrl = url => {
+      if (url.includes('arxiv.org')) throw new Error('academic blocked')
+    }
+    let error
+    try { await fetcher.read(PAGE, { checkUrl }) } catch (err) { error = err }
+    expect(error?.message).to.equal('academic blocked')
+  })
+
+  it('uses only redirect-aware direct transport for restricted reads', async function () {
+    const blocked = new Error('academic blocked')
+    blocked.code = 'academicPlanRequired'
+    const checkUrl = url => { if (url.includes('arxiv.org')) throw blocked }
+    const fetchPage = sinon.stub().callsFake(async (url, options) => {
+      await options.checkUrl('https://arxiv.org/abs/1234.5678')
+    })
+    const browser = { fetchPage: sinon.stub(), render: sinon.stub() }
+    const fetcher = new WebFetcher({ fetchPage, browser })
+    let error
+    try { await fetcher.read(PAGE, { checkUrl }) } catch (err) { error = err }
+    expect(error).to.equal(blocked)
+    expect(fetchPage.calledOnce).to.equal(true)
+    expect(browser.fetchPage.called).to.equal(false)
+    expect(browser.render.called).to.equal(false)
+  })
+
   it('returns the direct read when it is real content', async function () {
     const fetcher = new WebFetcher({ fetchPage: site({ page: articlePage() }) })
     const doc = await fetcher.read(PAGE)
@@ -676,7 +705,7 @@ describe('WebFetcher', function () {
     }
     expect(error).to.exist
     expect(error.message).to.include(
-      'This page needs a real browser (it runs a bot check or renders in JavaScript); the overleaf-browser sidecar can read it.'
+      'This page needs a real browser (it runs a bot check or renders in JavaScript); the browser sidecar can read it.'
     )
   })
 })

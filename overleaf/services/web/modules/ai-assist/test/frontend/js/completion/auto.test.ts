@@ -5,6 +5,7 @@ import { LanguageSupport } from '@codemirror/language'
 import { EditorSelection, EditorState, Extension, Transaction } from '@codemirror/state'
 import { autocompletion, completionStatus, startCompletion } from '@codemirror/autocomplete'
 import { EditorView } from '@codemirror/view'
+import { python } from '@codemirror/lang-python'
 import customLocalStorage from '@/infrastructure/local-storage'
 import { LaTeXLanguage } from '@/features/source-editor/languages/latex/latex-language'
 import {
@@ -25,10 +26,15 @@ import {
   autoDelay,
 } from '../../../../frontend/js/features/ai-assist/completion/auto'
 import { resetCompletionRate } from '../../../../frontend/js/features/ai-assist/completion/rate'
+import { clearFastSettings, writeFastSettings } from '../../../../frontend/js/features/ai-assist/provider-store'
 
 const CHAT = '/ai-assist/providers/editor'
 
-function makeView(doc: string, extra: Extension[] = []) {
+function makeView(
+  doc: string,
+  extra: Extension[] = [],
+  support = new LanguageSupport(LaTeXLanguage)
+) {
   const parent = document.createElement('div')
   document.body.appendChild(parent)
   return new EditorView({
@@ -36,7 +42,7 @@ function makeView(doc: string, extra: Extension[] = []) {
       doc,
       selection: EditorSelection.single(doc.length),
       extensions: [
-        new LanguageSupport(LaTeXLanguage),
+        support,
         inlineSuggestionEngine(),
         inlinePopupExtension(),
         autoCompletion,
@@ -73,14 +79,10 @@ describe('completion: Automatic', function () {
     customLocalStorage.clear()
     forgetInlineSuggestionsPreferences()
     resetCompletionRate()
-    customLocalStorage.setItem('ai-assist:provider', {
-      type: 'anthropic',
-      baseUrl: 'https://api.anthropic.com',
-      apiKey: 'k',
-      model: 'claude',
-    })
     customLocalStorage.setItem('ai-assist:consent', true)
     fetchMock.removeRoutes().clearHistory()
+    fetchMock.put('/ai-assist/settings', {})
+    writeFastSettings({ type: 'ollama', baseUrl: '', apiKey: '', model: 'test-fast' })
     fetchMock.put('/ai-assist/preferences', { preferences: null })
     fetchMock.post(CHAT, {
       body: [{ type: 'text', text: 'works.' }, { type: 'done' }].map(c => JSON.stringify(c) + '\n').join(''),
@@ -172,10 +174,11 @@ describe('completion: Automatic', function () {
   })
 
   it('stays silent when no model is set up', async function () {
-    customLocalStorage.removeItem('ai-assist:provider')
+    clearFastSettings()
     const view = makeView(TEXT)
     type(view, ' ')
     await clock.tickAsync(1000)
+    expect(requests()).to.equal(0)
     expect(view.state.field(inlinePopupField)).to.equal(null)
     view.destroy()
   })
@@ -342,6 +345,19 @@ describe('completion: Automatic', function () {
     })
     const view = makeView(`${TEXT}\n\\ite`, [list])
     type(view, 'm')
+    startCompletion(view)
+    await clock.tickAsync(1000)
+    expect(completionStatus(view.state)).to.not.equal(null)
+    expect(requests()).to.equal(0)
+    view.destroy()
+  })
+
+  it('leaves the list open in other languages', async function () {
+    const list = autocompletion({
+      override: [context => ({ from: context.pos, options: [{ label: 'DataFrame' }], filter: false })],
+    })
+    const view = makeView(`# ${TEXT}\npd`, [list], python())
+    type(view, '.')
     startCompletion(view)
     await clock.tickAsync(1000)
     expect(completionStatus(view.state)).to.not.equal(null)

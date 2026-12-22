@@ -100,6 +100,7 @@ globalThis.BroadcastChannel =
   global.BroadcastChannel =
   window.BroadcastChannel =
     class BroadcastChannel {
+      close() {}
       // Unused arguments left to document the signature of the stubbed function.
       // eslint-disable-next-line @typescript-eslint/no-unused-vars
       addEventListener(type, listener) {}
@@ -153,8 +154,15 @@ Object.defineProperty(navigator, 'onLine', {
 // push navigation state into the URL via history.pushState; because the jsdom
 // window is shared across the whole run, a dirty path would otherwise leak into
 // the next test's initial state and into the `page` field of analytics events.
+// Meta a test sets, or a cache it replaces, would leak into the next test the
+// same way, so the cache is put back as it was before the test.
+let metaBeforeTest
 exports.mochaHooks = {
+  beforeEach() {
+    metaBeforeTest = new Map(window.metaAttributesCache)
+  },
   afterEach() {
     window.history.replaceState(null, '', '/')
+    window.metaAttributesCache = metaBeforeTest
   },
 }

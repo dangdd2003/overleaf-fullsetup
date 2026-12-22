@@ -163,14 +163,15 @@ describe('ContextUsagePopover', function () {
     ])
   })
 
-  it('colours the four largest rows by rank and greys the rest', function () {
+  it('colours the largest individual rows by rank and greys the grouped ones', function () {
     render(<Harness value={snapshot()} />)
     const swatch = (name: string) =>
       (screen.getByText(name).closest('li') as HTMLElement).querySelector(
         '.ai-assist-context-popover-swatch'
       ) as HTMLElement
     expect(swatch('Messages').classList.contains('ai-assist-context-cat-rank-1')).to.equal(true)
-    expect(swatch('Skills').classList.contains('ai-assist-context-cat-rank-4')).to.equal(true)
+    expect(swatch('System prompt').classList.contains('ai-assist-context-cat-rank-3')).to.equal(true)
+    expect(swatch('Skills').classList.contains('ai-assist-context-cat-other')).to.equal(true)
     expect(swatch('MCP tools').classList.contains('ai-assist-context-cat-other')).to.equal(true)
     expect(swatch('Since last update').classList.contains('ai-assist-context-cat-other')).to.equal(true)
     expect(swatch('Autocompact buffer').classList.contains('ai-assist-context-cat-reserved')).to.equal(true)
@@ -185,12 +186,58 @@ describe('ContextUsagePopover', function () {
     expect(row.querySelector('.ai-assist-context-popover-swatch')).to.exist
   })
 
-  it('draws one bar segment per non-free row with tokens, none for free space', function () {
+  it('groups smaller content in the crowded bar only and preserves each token in the legend', async function () {
     render(<Harness value={snapshot()} />)
-    const segments = document.querySelectorAll('.ai-assist-context-popover-bar > span')
-    // messages, system tools, mcp tools, skills, system prompt, since last update, buffer
-    expect(segments.length).to.equal(7)
-    expect((segments[0] as HTMLElement).style.width).to.equal('9%')
+    const segments = Array.from(document.querySelectorAll<HTMLElement>('.ai-assist-context-popover-bar > span'))
+    expect(segments.length).to.equal(6)
+    expect(segments[0].style.width).to.equal('9%')
+    // Only Skills and MCP tools are combined. The reserve and the delta remain separate.
+    const other = document.querySelector<HTMLElement>('.ai-assist-context-popover-bar .ai-assist-context-cat-other')!
+    expect(other.style.width).to.equal('0.42%')
+    fireEvent.mouseOver(other)
+    expect((await screen.findByRole('tooltip')).textContent).to.equal('Other: 4.2k (0.4%)')
+    expect(segments.reduce((n, el) => n + parseFloat(el.style.width), 0)).to.be.closeTo(13.92, 0.00001)
+    expect(rowNames()).to.include.members(['Skills', 'MCP tools', 'Since last update', 'Free space'])
+    expect(rowNames()).not.to.include('Other')
+  })
+
+  it('does not aggregate an uncrowded bar or show absent custom agents', async function () {
+    render(<Harness value={snapshot({ categories: snapshot().categories.filter(c => c.id !== 'skills') })} />)
+    expect(document.querySelectorAll('.ai-assist-context-popover-bar > span')).to.have.length(6)
+    expect(screen.queryByText('Custom agents')).to.equal(null)
+    const segment = document.querySelectorAll<HTMLElement>('.ai-assist-context-popover-bar > span')[3]
+    fireEvent.mouseOver(segment)
+    expect((await screen.findByRole('tooltip')).textContent).to.equal('MCP tools: 1.2k (0.1%)')
+  })
+
+  it('shows custom agents only when supplied and uses one applicable buffer without exposing the model', async function () {
+    render(<Harness value={snapshot({
+      model: 'private-model-id', autoCompactEnabled: false,
+      categories: [
+        { id: 'customAgents', tokens: 900, percent: 0.09 },
+        { id: 'compactBuffer', tokens: 20000, percent: 2 },
+        { id: 'free', tokens: 979100, percent: 97.91 },
+      ],
+      deferred: [
+        { id: 'deferredSystemTools', tokens: 21000, count: 7 },
+        { id: 'deferredConnectorTools', tokens: 3000, count: 2 },
+      ],
+    })} />)
+    expect(rowNames()).to.deep.equal(['Custom agents', 'Compact buffer', 'Free space'])
+    expect(screen.queryByText('Autocompact buffer')).to.equal(null)
+    expect(screen.queryByText('private-model-id')).to.equal(null)
+    const deferred = screen.getByText('System tools (deferred)').closest('li')!
+    expect(deferred.textContent).to.include('21k—')
+    expect(screen.getByText('MCP tools (deferred)').closest('li')!.textContent).to.include('3k—')
+    expect(document.querySelectorAll('.ai-assist-context-popover-bar > span')).to.have.length(2)
+    const summary = document.querySelector<HTMLElement>('.ai-assist-context-popover-summary')!
+    fireEvent.mouseOver(summary)
+    const hint = (await screen.findByRole('tooltip')).textContent!
+    expect(hint).not.to.include('Auto-compacts at')
+    expect(hint).to.include('Automatic compaction is off')
+    fireEvent.click(screen.getByRole('button', { name: /^Context/ }))
+    expect(screen.queryByText('Custom agents')).to.equal(null)
+    expect(screen.queryByText('System tools (deferred)')).to.equal(null)
   })
 
   it('shows deferred MCP tools muted with their tokens and a dash for the share', function () {
@@ -278,16 +325,18 @@ describe('ContextUsagePopover', function () {
     expect(detail.querySelector('.ai-assist-context-popover-tokens')?.textContent).to.equal('700')
   })
 
-  it('puts the auto-compact threshold and the count basis in the summary tooltip', function () {
+  it('puts the auto-compact threshold and the count basis in the summary tooltip', async function () {
     const summary = () =>
       document.querySelector('.ai-assist-context-popover-summary') as HTMLElement
     const { unmount } = render(<Harness value={snapshot()} />)
-    expect(summary().title).to.contain('Auto-compacts at 978.8k (97.9%)')
-    expect(summary().title).to.contain("provider's reported usage")
-    expect(screen.queryByText(/^Auto-compacts at/)).to.equal(null)
+    fireEvent.mouseOver(summary())
+    const hint = (await screen.findByRole('tooltip')).textContent!
+    expect(hint).to.contain('Auto-compacts at 978.8k (97.9%)')
+    expect(hint).to.contain("provider's reported usage")
     unmount()
     render(<Harness value={snapshot({ exact: false })} />)
-    expect(summary().title).to.contain('Estimated from the text')
+    fireEvent.mouseOver(summary())
+    expect((await screen.findByRole('tooltip')).textContent).to.contain('Estimated from the text')
   })
 
   it('notes trimming only when messages were elided or dropped', function () {
@@ -330,7 +379,7 @@ describe('ContextUsagePopover', function () {
     expect(dialog.querySelectorAll('[style*="border"]').length).to.equal(0)
   })
 
-  it('lists sent MCP tools before deferred ones, the deferred muted and truncated with a title', function () {
+  it('lists sent MCP tools before deferred ones, the deferred muted and truncated with a tooltip', async function () {
     render(
       <Harness
         value={snapshot({
@@ -355,7 +404,8 @@ describe('ContextUsagePopover', function () {
     expect(rows[0].classList.contains('is-deferred')).to.equal(false)
     expect(rows[1].classList.contains('is-deferred')).to.equal(true)
     const name = rows[1].querySelector('.ai-assist-context-popover-detail-name') as HTMLElement
-    expect(name.getAttribute('title')).to.equal('tracker · list_items')
+    fireEvent.mouseOver(name)
+    expect((await screen.findByRole('tooltip')).textContent).to.equal('tracker · list_items')
   })
 
   it('hides the MCP section when the newest breakdown lists no tools', function () {

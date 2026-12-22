@@ -3,11 +3,14 @@ import { expect } from 'chai'
 import sinon from 'sinon'
 import {
   allocateByShare,
+  breakdownInputTokens,
   clearExactCountCache,
   contextBreakdownFor,
   charsPerToken,
   contextState,
   contextThresholds,
+  countFailureHoldMs,
+  countRequestTokens,
   createExactCounter,
   isCountUnsupported,
   usesNewerTokenizer,
@@ -357,6 +360,35 @@ describe('AiAssistContextUsage', function () {
       expect(breakdown.systemPrompt + breakdown.skills).to.equal(
         estimateTokens(system.shared)
       )
+    })
+
+    it('attributes only an embedded custom agent block, conserving the estimated and measured prompt', function () {
+      const description = 'a'.repeat(80)
+      const shared = 'x'.repeat(120) + description
+      const normal = breakdownOf({ system: { shared, instructions: 'z'.repeat(20) } })
+      const accounted = breakdownOf({ system: { shared, customAgents: description, instructions: 'z'.repeat(20) } })
+      expect(accounted.customAgents).to.equal(20)
+      expect(accounted.systemPrompt + accounted.customAgents).to.equal(normal.systemPrompt)
+      expect(accounted.projectInstructions).to.equal(normal.projectInstructions)
+      expect(breakdownInputTokens(accounted)).to.equal(breakdownInputTokens(normal))
+      expect(breakdownOf({ system: { shared, customAgents: 'not embedded' } })).not.to.have.property('customAgents')
+      const exact = withExactFixed(accounted, { system: 100, tools: 0 })
+      expect(exact.customAgents).to.be.greaterThan(0)
+      expect(exact.systemPrompt + exact.projectInstructions + exact.customAgents).to.equal(100)
+    })
+
+    it('counts only genuinely deferred unsent system schemas, never inside input', function () {
+      const sent = spec('read_file')
+      const deferred = spec('deferred_tool', 'a'.repeat(100))
+      const options = { tools: [sent], autoCompactEnabled: false }
+      const normal = breakdownOf(options)
+      expect(normal.autoCompactEnabled).to.equal(false)
+      expect(normal).not.to.have.property('deferredSystemTools')
+      const b = breakdownOf({ ...options, deferredSystemToolSpecs: [sent, deferred, deferred] })
+      expect(b.deferredSystemToolCount).to.equal(1)
+      expect(b.deferredSystemTools).to.equal(estimateToolTokens(deferred, 'openai'))
+      expect(breakdownInputTokens(b)).to.equal(breakdownInputTokens(normal))
+      expect(withExactFixed(b, { system: 10, tools: 11 }).deferredSystemTools).to.equal(b.deferredSystemTools)
     })
 
     it('never takes the system prompt below zero', function () {
@@ -746,7 +778,7 @@ describe('AiAssistContextUsage', function () {
       expect(createExactCounter({ client: { baseURL: 'x' }, type: 'openai' }).lookup({ system: 'S', tools: [] })).to.equal(null)
     })
 
-    it('reports a failed measure to onError and holds that count back for ten minutes', async function () {
+    it('reports a failed measure to onError and holds the counts back for a minute', async function () {
       const clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['Date'] })
       try {
         const client = countingClient({
@@ -763,7 +795,7 @@ describe('AiAssistContextUsage', function () {
         counter.lookup({ system: 'S', tools: [] })
         expect(client.countTokens.callCount).to.equal(failedCalls)
 
-        clock.tick(10 * 60 * 1000 + 1)
+        clock.tick(60 * 1000 + 1)
         counter.lookup({ system: 'S', tools: [] })
         expect(client.countTokens.callCount).to.be.above(failedCalls)
       } finally {
@@ -797,6 +829,120 @@ describe('AiAssistContextUsage', function () {
       } finally {
         clock.restore()
       }
+    })
+
+    it('counts a whole request with the provider when it has a count API', async function () {
+      const client = countingClient({ countTokens: sinon.stub().resolves(1234) })
+      const messages = [{ role: 'user', content: 'hello' }]
+
+      const count = await countRequestTokens(client, {
+        type: 'anthropic',
+        system: 'S',
+        messages,
+        tools: [spec('read_file')],
+      })
+
+      expect(count).to.equal(1234)
+      expect(client.countTokens.calledOnce).to.equal(true)
+      expect(client.countTokens.firstCall.args[0]).to.deep.include({ system: 'S', messages })
+    })
+
+    it('leaves a request without a count API to the local count', async function () {
+      const ollama = { model: 'llama3.1', baseURL: 'http://ollama:11434' }
+      const unsupported = countingClient({ exactCountsSupported: false })
+
+      expect(await countRequestTokens(ollama, { type: 'ollama', messages: [] })).to.equal(null)
+      expect(await countRequestTokens(unsupported, { type: 'openai', messages: [] })).to.equal(null)
+      expect(unsupported.countTokens.called).to.equal(false)
+    })
+
+    it('falls back to the local count after one failed request, waiting longer after each', async function () {
+      const clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['Date'] })
+      try {
+        const client = countingClient({ countTokens: sinon.stub().rejects(new Error('timeout')) })
+        const request = { type: 'openai', system: 'S', messages: [{ role: 'user', content: 'a' }] }
+
+        expect(await countRequestTokens(client, request)).to.equal(null)
+        expect(await countRequestTokens(client, { ...request, system: 'OTHER' })).to.equal(null)
+        // The background breakdown count is held back too
+        expect(createExactCounter({ client, type: 'openai' }).lookup({ system: 'X', tools: [] })).to.equal(null)
+        expect(client.countTokens.callCount).to.equal(1)
+
+        // One minute, then the provider is tried once; it fails again: two minutes
+        clock.tick(60 * 1000 + 1)
+        await countRequestTokens(client, request)
+        expect(client.countTokens.callCount).to.equal(2)
+        clock.tick(60 * 1000 + 1)
+        await countRequestTokens(client, request)
+        expect(client.countTokens.callCount).to.equal(2)
+        clock.tick(60 * 1000)
+        client.countTokens = sinon.stub().resolves(7)
+        expect(await countRequestTokens(client, request)).to.equal(7)
+
+        // A success starts the backoff over
+        client.countTokens = sinon.stub().rejects(new Error('timeout'))
+        await countRequestTokens(client, request)
+        clock.tick(60 * 1000 + 1)
+        await countRequestTokens(client, request)
+        expect(client.countTokens.callCount).to.equal(2)
+      } finally {
+        clock.restore()
+      }
+    })
+
+    it('holds a refused key for a day, but counts again at once with a new key', async function () {
+      const forbidden = Object.assign(new Error('bad key'), { status: 401 })
+      const client = countingClient({ apiKey: 'old', countTokens: sinon.stub().rejects(forbidden) })
+      const request = { type: 'anthropic', messages: [{ role: 'user', content: 'a' }] }
+
+      await countRequestTokens(client, request)
+      await countRequestTokens(client, request)
+      expect(client.countTokens.callCount).to.equal(1)
+
+      const fixed = countingClient({ apiKey: 'new', countTokens: sinon.stub().resolves(9) })
+      expect(await countRequestTokens(fixed, request)).to.equal(9)
+    })
+
+    it('keeps counting with the provider after a refusal of one request only', async function () {
+      const invalid = Object.assign(new Error('invalid tool schema'), { status: 400 })
+      const client = countingClient({ countTokens: sinon.stub().rejects(invalid) })
+      const request = { type: 'anthropic', messages: [{ role: 'user', content: 'a' }] }
+
+      expect(await countRequestTokens(client, request)).to.equal(null)
+      client.countTokens = sinon.stub().resolves(11)
+      expect(await countRequestTokens(client, request)).to.equal(11)
+    })
+
+    it('holds the counts back by the cause of the failure', function () {
+      const minute = 60 * 1000
+      const day = 24 * 60 * minute
+      expect(countFailureHoldMs({ status: 404 })).to.equal(day)
+      expect(countFailureHoldMs({ status: 400, message: 'model not found' })).to.equal(day)
+      expect(countFailureHoldMs({ status: 401 })).to.equal(day)
+      expect(countFailureHoldMs({ status: 403 })).to.equal(day)
+      expect(countFailureHoldMs({ status: 429, retryAfterMs: 30_000 })).to.equal(30_000)
+      expect(countFailureHoldMs({ status: 429, retryAfterMs: day })).to.equal(10 * minute)
+      expect(countFailureHoldMs({ status: 429 }, 2)).to.equal(2 * minute)
+      expect(countFailureHoldMs({ status: 400, message: 'invalid tool schema' })).to.equal(0)
+      expect(countFailureHoldMs({ status: 413 })).to.equal(0)
+      expect(countFailureHoldMs({ status: 408 })).to.equal(minute)
+      expect(countFailureHoldMs({ status: 503 }, 3)).to.equal(4 * minute)
+      expect(countFailureHoldMs(new Error('timeout'), 10)).to.equal(15 * minute)
+    })
+
+    it('does not hold the provider back when the run is stopped during a count', async function () {
+      const controller = new AbortController()
+      const client = countingClient({
+        countTokens: sinon.stub().callsFake(async ({ signal }) => {
+          controller.abort()
+          throw Object.assign(new Error('aborted'), { name: 'AbortError', signal })
+        }),
+      })
+      const request = { type: 'anthropic', messages: [{ role: 'user', content: 'a' }] }
+
+      expect(await countRequestTokens(client, { ...request, signal: controller.signal })).to.equal(null)
+      client.countTokens = sinon.stub().resolves(5)
+      expect(await countRequestTokens(client, request)).to.equal(5)
     })
 
     it('treats a 400 that says the route or model is not found as unsupported', function () {

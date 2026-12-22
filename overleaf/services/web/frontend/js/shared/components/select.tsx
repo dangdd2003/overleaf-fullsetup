@@ -16,6 +16,7 @@ import MaterialIcon from '@/shared/components/material-icon'
 import { CaretUp, CaretDown, Check } from '@phosphor-icons/react'
 import { OLDropdownItem } from '@/shared/components/ol/ol-dropdown-menu'
 import OLOverlay from '@/shared/components/ol/ol-overlay'
+import OLTooltip from '@/shared/components/ol/ol-tooltip'
 import OLSpinner from './ol/ol-spinner'
 import DSFormLabel from '@/shared/components/ds/ds-form-label'
 import DSFormGroup from '@/shared/components/ds/ds-form-group'
@@ -77,6 +78,7 @@ export type SelectProps<T> = {
   defaultItem?: T | null
   // Stringifies an item. The resulting string is rendered as a subtitle in a dropdown option.
   itemToSubtitle?: (item: T | null | undefined) => string
+  itemToTitle?: (item: T | null | undefined) => string | undefined
   // Stringifies an item. The resulting string is rendered as a React `key` for each item.
   itemToKey: (item: T) => string
   // Maps an item to a leading icon.
@@ -120,6 +122,7 @@ export const Select = <T,>({
   defaultText = 'Items',
   defaultItem,
   itemToSubtitle,
+  itemToTitle,
   itemToKey,
   itemToLeadingIcon,
   onSelectedItemChanged,
@@ -137,6 +140,7 @@ export const Select = <T,>({
   id,
 }: SelectProps<T>) => {
   const toggleButtonId = id ? { id } : {}
+  const tooltipIdPrefix = useId()
   const [selectedItem, setSelectedItem] = useState<T | undefined | null>(
     defaultItem
   )
@@ -233,7 +237,8 @@ export const Select = <T,>({
             item,
             index,
           })
-          return (
+          const itemTitle = itemToTitle?.(item)
+          const listItem = (
             <li role="none" key={itemToKey(item)}>
               <OLDropdownItem
                 as="button"
@@ -255,6 +260,18 @@ export const Select = <T,>({
                 {itemToString(item)}
               </OLDropdownItem>
             </li>
+          )
+          return itemTitle ? (
+            <OLTooltip
+              key={itemToKey(item)}
+              id={`${tooltipIdPrefix}-item-${index}`}
+              description={itemTitle}
+              overlayProps={{ placement: 'top' }}
+            >
+              {listItem}
+            </OLTooltip>
+          ) : (
+            listItem
           )
         })}
     </ul>

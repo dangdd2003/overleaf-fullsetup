@@ -1,4 +1,5 @@
 import { lazy, memo } from 'react'
+import { useTranslation } from 'react-i18next'
 import { useDetachCompileContext as useCompileContext } from '../../../shared/context/detach-compile-context'
 
 const PdfJsViewer = lazy(
@@ -6,6 +7,7 @@ const PdfJsViewer = lazy(
 )
 
 function PdfViewer() {
+  const { t } = useTranslation()
   const { pdfUrl, pdfFile, pdfViewer } = useCompileContext()
 
   if (!pdfUrl) {
@@ -14,7 +16,7 @@ function PdfViewer() {
 
   switch (pdfViewer) {
     case 'native':
-      return <iframe title="PDF Preview" src={pdfUrl} />
+      return <iframe title={t('pdf_preview')} src={pdfUrl} />
 
     case 'pdfjs':
     default:

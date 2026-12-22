@@ -1,9 +1,29 @@
 extends ../layout-website-redesign
+include ../_mixins/recaptcha
 
 block vars
 	- isWebsiteRedesign = true
 
 block content
+	- var publicRegistration = hasFeature('public-registration')
+	- var showCaptcha = publicRegistration && settings.recaptcha && settings.recaptcha.siteKey && !(settings.recaptcha.disabled && settings.recaptcha.disabled.register)
+	- var minPasswordLength = settings.passwordStrengthOptions?.length?.min || 8
+	- var maxPasswordLength = settings.passwordStrengthOptions?.length?.max || 72
+
+	if showCaptcha
+		script(
+			type='text/javascript'
+			nonce=scriptNonce
+			src='https://www.recaptcha.net/recaptcha/api.js?render=explicit'
+		)
+		div(
+			id='recaptcha'
+			class='g-recaptcha'
+			data-sitekey=settings.recaptcha.siteKey
+			data-size='invisible'
+			data-badge='inline'
+		)
+
 	main#main-content.content
 		.container
 			.row
@@ -24,13 +44,58 @@ block content
 							|
 							a(href='/login') #{translate("login_here")}
 
-			.row
-				.col-lg-8.offset-lg-2.col-xl-6.offset-xl-3
-					.page-header
-						h1 #{translate("register")}
-					p
-						| Please contact
-						|
-						strong #{settings.adminEmail}
-						|
-						| to create an account.
+			if publicRegistration
+				.row(data-ol-captcha-retry-trigger-area='')
+					.col-lg-6.offset-lg-3.col-xl-4.offset-xl-4
+						.page-header
+							h1 #{translate("create_your_account")}
+						form(
+							name='registerForm'
+							captcha-action-name=showCaptcha ? 'register' : false
+							data-ol-async-form
+							action='/register'
+							method='POST'
+							captcha=showCaptcha ? '' : false
+						)
+							input(name='_csrf' type='hidden' value=csrfToken)
+							+formMessagesNewStyle
+							+customFormMessageNewStyle('password-must-be-strong', 'danger')
+								| !{translate('password_was_detected_on_a_public_list_of_known_compromised_passwords', {}, [{name: 'a', attrs: {href: 'https://haveibeenpwned.com/passwords', rel: 'noopener noreferrer', target: '_blank'}}])}
+								| #{translate('use_a_different_password')}.
+							.form-group
+								label(for='email') #{translate("email")}
+								input#email.form-control(
+									name='email'
+									type='email'
+									required
+									autofocus='true'
+									autocomplete='email'
+								)
+							.form-group
+								label(for='password') #{translate("password")}
+								input#password.form-control(
+									name='password'
+									type='password'
+									autocomplete='new-password'
+									required
+									minlength=minPasswordLength
+									maxlength=maxPasswordLength
+									aria-describedby='passwordRequirements'
+								)
+								p.small(id='passwordRequirements') #{translate('must_be_at_least_n_characters', {n: minPasswordLength})}
+							.actions
+								button.btn-primary.btn(type='submit' data-ol-disabled-inflight)
+									span(data-ol-inflight='idle') #{translate("create_account")}
+									span(hidden data-ol-inflight='pending') #{translate("registering")}…
+							p.mt-3
+								| #{translate("already_have_an_account")}
+								|
+								a(href='/login') #{translate("log_in")}
+						if showCaptcha
+							+recaptchaConditions
+			else
+				.row
+					.col-lg-8.offset-lg-2.col-xl-6.offset-xl-3
+						.page-header
+							h1 #{translate("register")}
+						p !{translate('contact_admin_to_create_account', {adminEmail: settings.adminEmail}, ['strong'])}

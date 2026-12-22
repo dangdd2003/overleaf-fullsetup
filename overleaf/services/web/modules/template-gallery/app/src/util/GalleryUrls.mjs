@@ -51,8 +51,12 @@ export function itemHref(item) {
   return `${base}/${seg(item?.slug || 'template')}/${item?.token}`
 }
 
+function mediaVersion(item) {
+  return item?.origin === 'local' ? `?v=${item.version}` : ''
+}
+
 export function itemPdfHref(item) {
-  return `${itemHref(item)}.pdf`
+  return `${itemHref(item)}.pdf${mediaVersion(item)}`
 }
 
 export function itemOpenHref(item) {
@@ -60,11 +64,11 @@ export function itemOpenHref(item) {
 }
 
 export function thumbHref(item) {
-  return `/gallery/_media/${item?.token}/thumb.jpg`
+  return `/gallery/_media/${item?.token}/thumb.jpg${mediaVersion(item)}`
 }
 
 export function previewHref(item) {
-  return `/gallery/_media/${item?.token}/preview.jpg`
+  return `/gallery/_media/${item?.token}/preview.jpg${mediaVersion(item)}`
 }
 
 export function recentHref(scope, page = 1) {

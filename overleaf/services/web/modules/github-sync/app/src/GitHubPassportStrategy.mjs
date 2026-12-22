@@ -7,18 +7,32 @@ import GitHubApiManager from './GitHubApiManager.mjs'
 import GitHubCredentialsManager from './GitHubCredentialsManager.mjs'
 
 const PROVIDER = 'github'
+// read:org lets the project import list organisation repositories. Links made
+// before it was requested keep syncing; only the organisation list is missing.
+export const SCOPES = ['repo', 'user:email', 'read:org']
 const OAuth2Strategy = OAuth2Module?.Strategy || OAuth2Module
 
 // Core of the OAuth verify callback; exported separately for unit testing.
-export async function handleOAuthVerify(req, accessToken, refreshToken, profile) {
+// `params` is the token response: expires_in and refresh_token_expires_in are
+// present only when GitHub issues expiring user tokens.
+export async function handleOAuthVerify(req, accessToken, refreshToken, profile, params = {}) {
   const userId = req.user._id
+  await GitHubCredentialsManager.promises.requireAccess(userId)
   const email = await GitHubApiManager.promises.getPrimaryEmail(accessToken)
+  const now = Date.now()
   await GitHubCredentialsManager.promises.storeCredentials(userId, {
     githubUserId: profile.id,
     githubUsername: profile.login,
     email,
     accessToken,
-    scope: ['repo', 'user:email'],
+    refreshToken: refreshToken || null,
+    accessTokenExpiresAt: params?.expires_in
+      ? new Date(now + Number(params.expires_in) * 1000)
+      : null,
+    refreshTokenExpiresAt: params?.refresh_token_expires_in
+      ? new Date(now + Number(params.refresh_token_expires_in) * 1000)
+      : null,
+    scope: SCOPES,
   })
   // Mongo rejects $pull and $push on one field in a single update, so drop any
   // previous github entry first — otherwise re-linking appends a duplicate.
@@ -45,7 +59,10 @@ export async function handleOAuthVerify(req, accessToken, refreshToken, profile)
     req.ip,
     { providerId: PROVIDER, githubUsername: profile.login }
   )
-  req.session.projectSyncSuccessMessage = 'GitHub account linked'
+  req.session.projectSyncSuccessMessage =
+    req.i18n?.translate?.('github_account_linked', {
+      defaultValue: 'GitHub account linked',
+    }) || 'GitHub account linked'
   return true
 }
 
@@ -75,7 +92,9 @@ export function createStrategy(passport) {
           callbackURL:
             Settings.githubSync?.redirectUri ||
             `${Settings.siteUrl}/auth/github/callback`,
-          scope: ['repo', 'user:email'],
+          scope: SCOPES,
+          // PKCE (S256): the code verifier is kept in the session next to the state
+          pkce: 'S256',
           passReqToCallback: true,
           // The callback is mounted on the non-CSRF router, so the OAuth state
           // parameter is the only thing stopping an attacker from replaying
@@ -84,11 +103,15 @@ export function createStrategy(passport) {
         },
         async (req, accessToken, refreshToken, params, profile, done) => {
           try {
+            await GitHubCredentialsManager.promises.requireAccess(req.user._id)
             const user = await GitHubApiManager.promises.getUser(accessToken)
-            const ok = await handleOAuthVerify(req, accessToken, refreshToken, {
-              id: user.id,
-              login: user.login,
-            })
+            const ok = await handleOAuthVerify(
+              req,
+              accessToken,
+              refreshToken,
+              { id: user.id, login: user.login },
+              params
+            )
             done(null, ok)
           } catch (err) {
             done(err)

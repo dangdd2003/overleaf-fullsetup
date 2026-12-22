@@ -1,3 +1,4 @@
+import i18next from 'i18next'
 import {
   authorizeConnector,
   listConnectors,
@@ -16,7 +17,13 @@ const CLOSED_GRACE_MS = 1500
 const GIVE_UP_MS = 10 * 60 * 1000
 const POPUP_WIDTH = 520
 const POPUP_HEIGHT = 720
-const AUTH_FAILED = 'Authorization with the MCP server failed'
+
+function authFailedMessage(): string {
+  return i18next.t(
+    'ai_assist_connector_auth_failed',
+    'Authorization with the MCP server failed'
+  )
+}
 
 /**
  * Window features that put the popup in the middle of the user's window,
@@ -101,7 +108,7 @@ function listenForCallback(
         ? { status: 'connected' }
         : {
             status: 'error',
-            error: data.error || AUTH_FAILED,
+            error: data.error || authFailedMessage(),
           }
     )
   }
@@ -255,6 +262,9 @@ export function connectWithPopup(
     detach = listenForCallback(connectorId, outcome => finish(outcome))
     signal?.addEventListener('abort', onAbort)
 
+    if (signal?.aborted) return onAbort()
+    // Discovery can hang before a URL exists; cover the whole attempt.
+    giveUpTimer = window.setTimeout(() => finish({ status: 'cancelled' }), GIVE_UP_MS)
     authorizeConnector(connectorId)
       .then(({ authorizationUrl }) => {
         if (settled) return
@@ -264,7 +274,10 @@ export function connectWithPopup(
         if (!href) {
           finish({
             status: 'error',
-            error: 'The MCP server returned an invalid authorization URL',
+            error: i18next.t(
+              'ai_assist_connector_invalid_auth_url',
+              'The MCP server returned an invalid authorization URL'
+            ),
           })
           return
         }
@@ -272,8 +285,10 @@ export function connectWithPopup(
           // Never navigate the current tab: that would drop unsaved edits.
           finish({
             status: 'error',
-            error:
-              'The sign-in window was blocked. Allow pop-ups for this site and click Sign in again.',
+            error: i18next.t(
+              'ai_assist_connector_popup_blocked',
+              'The sign-in window was blocked. Allow pop-ups for this site and click Sign in again.'
+            ),
           })
           return
         }
@@ -320,10 +335,7 @@ export function connectWithPopup(
               )
           }, CLOSED_GRACE_MS)
         }, CLOSED_CHECK_MS)
-        giveUpTimer = window.setTimeout(
-          () => finish({ status: 'cancelled' }),
-          GIVE_UP_MS
-        )
+
       })
       .catch(error => {
         finish({
@@ -331,7 +343,7 @@ export function connectWithPopup(
           error:
             error?.data?.error ||
             error?.message ||
-            AUTH_FAILED,
+            authFailedMessage(),
         })
       })
   })

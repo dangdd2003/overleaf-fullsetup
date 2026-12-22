@@ -26,6 +26,7 @@ describe('Translations', function () {
             www: { lngCode: 'en', url: 'https://www.overleaf.com' },
             fr: { lngCode: 'fr', url: 'https://fr.overleaf.com' },
             da: { lngCode: 'da', url: 'https://da.overleaf.com' },
+            vi: { lngCode: 'vi', url: 'https://vi.overleaf.com' },
           },
         },
       },
@@ -116,6 +117,17 @@ describe('Translations', function () {
       expect(req.lng).to.equal('fr')
     })
 
+    it('should set the lang to vietnamese if the domain is vi', async function () {
+      req.headers.host = 'vi.overleaf.com'
+      await runMiddlewares()
+      expect(req.lng).to.equal('vi')
+    })
+
+    it('translates to vietnamese', async function () {
+      await runMiddlewares()
+      expect(req.i18n.translate('log_in', { lng: 'vi' })).to.equal('Đăng nhập')
+    })
+
     describe('suggestedLanguageSubdomainConfig', function () {
       it('should set suggestedLanguageSubdomainConfig if the detected lang is different to subdomain lang', async function () {
         req.headers['accept-language'] = 'da, en-gb;q=0.8, en;q=0.7'
@@ -124,6 +136,16 @@ describe('Translations', function () {
         expect(res.locals.suggestedLanguageSubdomainConfig).to.exist
         expect(res.locals.suggestedLanguageSubdomainConfig.lngCode).to.equal(
           'da'
+        )
+      })
+
+      it('should set suggestedLanguageSubdomainConfig if the detected lang is vi and subdomain is fr', async function () {
+        req.headers['accept-language'] = 'vi, en;q=0.7'
+        req.headers.host = 'fr.overleaf.com'
+        await runMiddlewares()
+        expect(res.locals.suggestedLanguageSubdomainConfig).to.exist
+        expect(res.locals.suggestedLanguageSubdomainConfig.lngCode).to.equal(
+          'vi'
         )
       })
 

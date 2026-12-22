@@ -149,6 +149,40 @@ describe('writing tools: history cache', function () {
     }
   })
 
+  it('does not restore selection history from another project or account', function () {
+    const originalText = 'Introduction'
+    const meta = window.metaAttributesCache
+    const previous = new Map(meta)
+    try {
+      meta.set('ol-project_id', 'project-a')
+      meta.set('ol-user_id', 'user-a')
+      customSessionStorage.setItem('ai-assist:selection-history', {
+        entries: [[originalText, { kind: 'texgpt' }]],
+      })
+      expect(getSelectionHistory(originalText)).to.be.null
+      expect(customSessionStorage.getItem('ai-assist:selection-history')).to.be.null
+      const entry = {
+        kind: 'writing-tool' as const,
+        originalText,
+        action: 'shorten' as const,
+        history: { versions: [], index: 0 },
+        synonyms: [],
+        durationMs: null,
+        timestamp: 1000,
+      }
+      saveWritingToolHistory(entry)
+      expect(hasSelectionHistory(originalText)).to.be.true
+      meta.set('ol-project_id', 'project-b')
+      expect(getSelectionHistory(originalText)).to.be.null
+      saveWritingToolHistory(entry)
+      meta.set('ol-user_id', 'user-b')
+      expect(getSelectionHistory(originalText)).to.be.null
+    } finally {
+      window.metaAttributesCache = previous
+      customSessionStorage.clear()
+    }
+  })
+
   it('manages signalMenuRequested flag correctly', function () {
     expect(consumeMenuRequested()).to.be.false
     signalMenuRequested()

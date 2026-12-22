@@ -1,6 +1,6 @@
 import type { EditorView } from '@codemirror/view'
 import { cacheKey, suggestionCache } from './cache'
-import { containsEdit, MaskedEdit, sourceChange } from './edits'
+import { containsEdit, editIsSafe, MaskedEdit, sourceChange } from './edits'
 import { keyContext } from './model-choice'
 import {
   blockSuggestion,
@@ -110,6 +110,7 @@ export function acceptEdits(
   const dropped = new Set(editsAt(unit, dropIndexes))
   const accepted = editsAt(unit, indexes).sort((a, b) => a.from - b.from)
   if (accepted.length === 0) return
+  if (accepted.some(edit => !editIsSafe(unit.masked, edit))) return
 
   const delta = unitDelta(unit)
   const changes = accepted.map(edit => sourceChange(unit.masked, edit, delta))
@@ -121,7 +122,7 @@ export function acceptEdits(
     ? rebaseEdits(
         unit.edits.filter(edit => !accepted.includes(edit) && !dropped.has(edit)),
         accepted
-      ).filter(edit => next.masked.text.slice(edit.from, edit.to) === edit.original)
+      ).filter(edit => editIsSafe(next.masked, edit))
     : []
 
   noteAccepted(accepted)

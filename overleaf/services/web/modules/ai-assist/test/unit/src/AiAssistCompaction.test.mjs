@@ -30,6 +30,7 @@ import {
   transcriptMessages,
 } from '../../../app/src/AiAssistCompaction.mjs'
 import { ProviderError } from '../../../app/src/AiAssistErrors.mjs'
+import { toAgentMessages } from '../../../app/src/AiAssistRunManager.mjs'
 
 // ---------------------------------------------------------------- fixtures
 
@@ -941,18 +942,41 @@ describe('AiAssistCompaction pipeline', () => {
     })
     expect(entry.role).to.equal('compact')
     expect(entry.trigger).to.equal('manual')
-    expect(entry.tailFromId).to.equal('u5')
-    expect(entry.summarizedEntries).to.equal(8)
+    // The tail must fit the next CHAT request, whose reply reserve here is
+    // 8000 tokens (larger than the summarizer's own maxTokens).
+    expect(entry.tailFromId).to.equal('u6')
+    expect(entry.summarizedEntries).to.equal(10)
     expect(entry.preTokens).to.be.above(entry.postTokens)
     expect(entry.summary).to.include('### Intent')
     expect(entry.summary).to.not.include('<summary>')
-    expect(entry.ledger.userMessages).to.have.length(4)
+    expect(entry.ledger.userMessages).to.have.length(5)
     expect(entry.model).to.equal('claude-x')
     expect(entry.durationMs).to.be.a('number')
     expect(entry.retention.score).to.equal(1)
     expect(entry.retention.repaired).to.equal(false)
     expect(entry).to.not.have.property('fallback')
     expect(entry).to.not.have.property('chunks')
+  })
+
+  it('forwards the selected context and never exceeds its configured output cap', async () => {
+    const client = standardClient()
+    await compactConversation({ client, transcript: longChat(),
+      limits: { contextWindow: 128000, maxOutputTokens: 96 }, providerType: 'ollama', model: 'small',
+    })
+    expect(client.calls.length).to.be.above(0)
+    for (const request of client.calls) {
+      expect(request.contextWindow).to.equal(128000)
+      expect(request.maxTokens).to.be.within(1, 96)
+    }
+  })
+
+  it('keeps impossible summary prompts local rather than submitting even one oversized request', async () => {
+    const client = standardClient()
+    const entry = await compactConversation({ client, transcript: longChat({ turns: 4, size: 6000 }),
+      limits: { contextWindow: 256, maxOutputTokens: 64 },
+    })
+    expect(entry.fallback).to.equal(true)
+    expect(client.calls).to.have.length(0)
   })
 
   it('anchors a second compaction on the first summary and its tail', async () => {
@@ -1386,20 +1410,22 @@ describe('AiAssistCompaction mid-run tail', () => {
     expect(rendered).to.include('attached editor context was dropped')
   })
 
-  it('keeps the live request verbatim without an id by marking the tail with tail: true', async () => {
+  it('summarizes a live request without an id rather than claiming an unrecoverable tail', async () => {
     const transcript = [
       ...longChat({ turns: 4, size: 6000 }),
       { role: 'user', text: 'Now fix the table' },
     ]
+    const client = standardClient()
     const entry = await compactConversation({
-      client: standardClient(),
+      client,
       transcript,
       limits: WINDOW_LIMITS,
       midRun: true,
     })
     expect(entry).to.not.have.property('tailFromId')
-    expect(entry.tail).to.equal(true)
-    expect(renderCompactionMessage(entry)).to.include('follow verbatim after this block')
+    expect(entry.tail).to.equal(false)
+    expect(client.calls[0].messages[0].content).to.include('Now fix the table')
+    expect(renderCompactionMessage(entry)).to.include('no message follows verbatim')
   })
 
   it('keeps the default (not midRun) behaviour: no tail when the last turn is too big', async () => {
@@ -1517,5 +1543,138 @@ describe('AiAssistCompaction cancellation and retry policy', () => {
     })
     expect(entry).to.not.have.property('fallback')
     expect(client.calls.length).to.be.above(1)
+  })
+})
+
+// ---------------------------------------------------------------- live turn
+
+/**
+ * One user message and a run of steps on it, stored the way recordRunStep
+ * keeps them: one assistant entry with step-numbered calls and blocks.
+ */
+function stepsEntry(id, steps, size, prefix) {
+  const toolCalls = []
+  const blocks = []
+  for (let s = 0; s < steps; s++) {
+    const c = {
+      id: `${id}-${s}`,
+      name: 'read_file',
+      args: { path: `${prefix}${s}.tex` },
+      step: s,
+      result: { path: `${prefix}${s}.tex`, content: `${s}`.repeat(size) },
+    }
+    toolCalls.push(c)
+    blocks.push({ type: 'text', text: `step ${s} text` }, { type: 'tool_call', call: c })
+  }
+  return { ...assistant(id, '', toolCalls), blocks }
+}
+
+function liveTurn(steps, size) {
+  return [user('u1', 'Review the whole manuscript for consistency.'), stepsEntry('a1', steps, size, 's')]
+}
+
+function pairingIsValid(messages) {
+  const open = new Set()
+  for (const msg of messages) {
+    if (msg.role === 'assistant' && msg.toolCalls) {
+      expect(open.size).to.equal(0)
+      for (const c of msg.toolCalls) open.add(c.id)
+    } else if (msg.role === 'tool') {
+      expect(open.has(msg.toolCallId)).to.equal(true)
+      open.delete(msg.toolCallId)
+    } else {
+      expect(open.size).to.equal(0)
+    }
+  }
+  expect(open.size).to.equal(0)
+}
+
+describe('AiAssistCompaction live turn', () => {
+  const LIVE_LIMITS = { contextWindow: 16000, maxOutputTokens: 1024 }
+
+  it('summarizes the older steps of a long live turn and keeps the last one verbatim', async function () {
+    // Each step is far above the tail share, so only the last one stays
+    const transcript = liveTurn(8, 20000)
+    const client = standardClient()
+    const entry = await compactConversation({
+      client,
+      transcript,
+      limits: LIVE_LIMITS,
+      midRun: true,
+      providerType: 'openai',
+      model: 'gpt-test',
+    })
+    expect(entry.tailFromId).to.equal('u1')
+    expect(entry.dropSteps).to.deep.equal({ a1: 7 })
+    // The steps summarized are in the summarizer's input
+    expect(client.calls[0].messages[0].content).to.include('s0.tex')
+    expect(client.calls[0].messages[0].content).to.include('s6.tex')
+    expect(client.calls[0].messages[0].content).to.not.include('s7.tex')
+
+    const messages = toAgentMessages([...transcript, entry])
+    expect(messages[0].role).to.equal('user')
+    expect(messages[0].content).to.include(SUMMARY.split('\n')[2].trim())
+    expect(messages[1]).to.deep.include({ role: 'user' })
+    expect(messages[1].content).to.include('Review the whole manuscript')
+    const calls = messages.flatMap(m => m.toolCalls ?? []).map(c => c.id)
+    expect(calls).to.deep.equal(['a1-7'])
+    pairingIsValid(messages.slice(1))
+    const tool = messages.find(m => m.role === 'tool')
+    expect(tool.toolCallId).to.equal('a1-7')
+    expect(tool.content).to.include('7777')
+    expect(tool.content).to.not.include('0000')
+  })
+
+  it('replays the same messages from the stored transcript, and survives a save round trip', async function () {
+    const transcript = liveTurn(8, 20000)
+    const entry = await compactConversation({
+      client: standardClient(),
+      transcript,
+      limits: LIVE_LIMITS,
+      midRun: true,
+    })
+    const stored = JSON.parse(JSON.stringify([...transcript, entry]))
+    const first = toAgentMessages(stored)
+    expect(toAgentMessages(stored)).to.deep.equal(first)
+    expect(JSON.stringify(first)).to.equal(JSON.stringify(toAgentMessages([...transcript, entry])))
+  })
+
+  it('compacts the live turn again later in the same turn, without summarizing a step twice', async function () {
+    const transcript = liveTurn(8, 20000)
+    const first = await compactConversation({
+      client: standardClient(),
+      transcript,
+      limits: LIVE_LIMITS,
+      midRun: true,
+    })
+    // The run goes on: its later steps are a new assistant entry after the compaction
+    const later = stepsEntry('a2', 6, 20000, 't')
+    const client = standardClient()
+    const second = await compactConversation({
+      client,
+      transcript: [...transcript, first, later],
+      limits: LIVE_LIMITS,
+      midRun: true,
+    })
+    // The first compaction's steps are not summarized again; the rest of the turn is
+    expect(second.dropSteps).to.deep.equal({ a1: 8, a2: 5 })
+    expect(client.calls[0].messages[0].content).to.not.include('s3.tex')
+    expect(client.calls[0].messages[0].content).to.include('s7.tex')
+    expect(client.calls[0].messages[0].content).to.include('t0.tex')
+    const messages = toAgentMessages([...transcript, first, later, second])
+    expect(messages.flatMap(m => m.toolCalls ?? []).map(c => c.id)).to.deep.equal(['a2-5'])
+    pairingIsValid(messages.slice(1))
+  })
+
+  it('leaves a short live turn alone when there is no earlier user message', async function () {
+    await expectCode(
+      compactConversation({
+        client: standardClient(),
+        transcript: liveTurn(2, 100),
+        limits: LIVE_LIMITS,
+        midRun: true,
+      }),
+      'compactNothing'
+    )
   })
 })

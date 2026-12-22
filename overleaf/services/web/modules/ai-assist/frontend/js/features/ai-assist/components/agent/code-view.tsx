@@ -1,3 +1,5 @@
+import HoverHint from '@/shared/components/hover-hint'
+import { useTranslation } from 'react-i18next'
 import { useEditorThemeStyles } from '../../hooks/use-editor-theme-styles'
 
 const NUMBERED_LINE = /^(\d+):\s?(.*)$/
@@ -13,6 +15,7 @@ export default function CodeView({
   startLine = 1,
   onLineClick,
 }: CodeViewProps) {
+  const { t } = useTranslation()
   const { editorStyle, gutterStyle, isDark } = useEditorThemeStyles()
 
   const rawLines = Array.isArray(lines) ? lines : []
@@ -38,23 +41,32 @@ export default function CodeView({
 
             return (
               <div key={index} className="diff-line diff-line-context">
-                <span
-                  role={onLineClick ? 'button' : undefined}
-                  tabIndex={onLineClick ? 0 : undefined}
-                  className={`diff-gutter ${
-                    onLineClick ? 'diff-gutter-clickable' : ''
-                  }`}
-                  style={gutterStyle}
-                  onClick={onLineClick ? () => onLineClick(lineNo) : undefined}
-                  onKeyDown={
+                <HoverHint
+                  description={
                     onLineClick
-                      ? e => e.key === 'Enter' && onLineClick(lineNo)
+                      ? t('ai_assist_jump_to_line', 'Jump to line __line__', {
+                          line: lineNo,
+                        })
                       : undefined
                   }
-                  title={onLineClick ? `Jump to line ${lineNo}` : undefined}
                 >
-                  {lineNo}
-                </span>
+                  <span
+                    role={onLineClick ? 'button' : undefined}
+                    tabIndex={onLineClick ? 0 : undefined}
+                    className={`diff-gutter ${
+                      onLineClick ? 'diff-gutter-clickable' : ''
+                    }`}
+                    style={gutterStyle}
+                    onClick={onLineClick ? () => onLineClick(lineNo) : undefined}
+                    onKeyDown={
+                      onLineClick
+                        ? e => e.key === 'Enter' && onLineClick(lineNo)
+                        : undefined
+                    }
+                  >
+                    {lineNo}
+                  </span>
+                </HoverHint>
                 <span className="diff-content">{codeText}</span>
                 {match && <span style={{ display: 'none' }}>{line}</span>}
               </div>

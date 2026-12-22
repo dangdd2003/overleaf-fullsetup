@@ -19,6 +19,8 @@ It remains 100% backward-compatible with upstream Overleaf CE. Every extension i
 
 ## Deployment Guide
 
+The editor includes the symbol palette out of the box. Automatic package imports remain opt-in per user.
+
 ### Prerequisites
 
 - **Docker Engine**: Version 20.10.0 or later.
@@ -65,14 +67,14 @@ Stateful data across all services is mapped cleanly to persistent directories or
 | `./data/overleaf/log`            | `/var/log/overleaf`         | Service application and access logs                                                          |
 | `./data/mongo`                   | `/data/db`                  | MongoDB replica set database storage                                                         |
 | `./data/redis`                   | `/data`                     | Redis in-memory datastore persistence files                                                  |
-| `./data/browser-profile`         | `/data/profile`             | Ephemeral user profile storage for the `overleaf-browser` service (commented out by default) |
+| Docker volume `browser-profile`  | `/data/profile`             | Ephemeral user profile storage for the `browser` service (commented out by default)          |
 
 ### Running the Browser Service (Optional for AI Web Fetch)
 
 Renders dynamic JavaScript pages for the AI Assist `web_fetch` tool using two services:
 
 - **`overleaf`**: Main Overleaf application container (formerly `sharelatex`) that makes outbound HTTP rendering requests.
-- **`overleaf-browser`**: Sandboxed headless Chrome (Patchright) behind an SSRF-filtering proxy. Disabled by default; only runs when passing `--profile overleaf-browser`.
+- **`browser`**: Sandboxed headless Chrome (Patchright) behind an SSRF-filtering proxy. Disabled by default; only runs when passing `--profile browser`.
 
 To start the deployment with the browser service enabled:
 
@@ -80,30 +82,42 @@ To start the deployment with the browser service enabled:
    ```bash
    openssl rand -hex 32
    ```
-2. **Set the token for service `overleaf-browser`** in your root `.env` file or compose environment:
+2. **Set the token for service `browser`** in your root `.env` file or compose environment:
    ```env
    BROWSER_TOKEN=<your_generated_token>
    ```
 3. **Configure service `overleaf`** in `variable.env` to connect to the browser service:
    ```env
-   AI_ASSIST_BROWSER_URL=http://overleaf-browser:3000
+   AI_ASSIST_BROWSER_URL=http://browser:3000
    AI_ASSIST_BROWSER_TOKEN=<your_generated_token>
    ```
-4. **Uncomment the `overleaf-browser` service** in `docker-compose.yaml` (it is commented out by default; its volume is a bind mount to `./data/browser-profile`).
+4. **Uncomment the `browser` service** in `docker-compose.yaml` (it is commented out by default; its profile volume is the named Docker volume `browser-profile`).
 5. **Start the containers** with the browser profile:
    ```bash
-   docker compose --profile overleaf-browser up -d
+   docker compose --profile browser up -d
    ```
 
-### Enabling Sandboxed Compilers (Optional Sibling Container Sandbox)
+### Public registration safety
 
-The standard image (`dangdoan2003/sharelatex:latest`) compiles LaTeX natively inside the container (`SANDBOXED_COMPILES=false`).
+Self-service signup at `/register` is off by default; when disabled, `/register` shows the upstream "contact the admin" page. Enabling `PUBLIC_REGISTRATION_ENABLED=true` requires outbound email, `EMAIL_CONFIRMATION_DISABLED=false`, and an isolated compiler (`SANDBOXED_COMPILES=true`), and stays off when LDAP or SAML is configured. New users confirm their email address with a 6-digit code at `/register/confirm-email` before logging in.
 
-For production multi-tenant environments or the lightweight slim image (`dangdoan2003/sharelatex-slim:latest`), enable **Sandboxed Compilers**. Each compile job runs in an ephemeral sibling Docker container with dropped capabilities (`CapDrop: ALL`), `no-new-privileges`, and custom seccomp profiles.
+| Environment Variable          | Default | Description                                                                |
+| :---------------------------- | :------ | :------------------------------------------------------------------------- |
+| `PUBLIC_REGISTRATION_ENABLED` | `false` | Turn on self-service signup at `/register` (requires prerequisites above). |
+| `RECAPTCHA_SITE_KEY`          | —       | Optional Google reCAPTCHA v2 (invisible) site key for `/register`.         |
+| `RECAPTCHA_SECRET_KEY`        | —       | Optional Google reCAPTCHA v2 (invisible) secret key for `/register`.       |
 
-To enable sandboxed compilation:
+Web checks the runner selected by the configured CLSI on every registration and confirmation request; if it cannot verify the Docker runner, it returns HTTP 503. Supported deployments use either the trusted co-located CLSI at `http://127.0.0.1:3013` or a dedicated CLSI at an HTTPS origin with a valid, trusted server certificate matching its hostname. For a dedicated remote service, set `CLSI_HOST` to its full HTTPS origin (for example, `https://compiler.example:3013`). Remote HTTP, alternate compiler backends and backend groups are rejected. TLS must terminate at the single CLSI or its dedicated gateway, without pooling or routing health and compile requests to different backends; similarly, do not put a proxy or load balancer at the loopback address. This check relies on those deployment trust boundaries and does not independently prove sandbox strength. Configure the compiler sandbox as described below; a web-side setting alone is insufficient. Existing users and administrative invitations are unaffected.
 
-1. **Mount the Docker socket** in `docker-compose.yaml`:
+### Sandboxed Compilers (Sibling Container Sandbox)
+
+`docker-compose.yaml` and `docker-stack.yaml` run the slim image (`dangdoan2003/sharelatex-slim:latest`) with **Sandboxed Compilers** on and the Docker socket mounted. The socket gives the app container control of the Docker host, so do not share that host with other workloads.
+
+The full image (`dangdoan2003/sharelatex:latest`) can also compile LaTeX natively inside the container (`SANDBOXED_COMPILES=false`), without isolation between users. With sandboxed compilers, each compile job runs in an ephemeral sibling Docker container with dropped capabilities (`CapDrop: ALL`), `no-new-privileges`, and custom seccomp profiles.
+
+To set up sandboxed compilation:
+
+1. **Mount the Docker socket** (already done in `docker-compose.yaml`):
 
    ```yaml
    services:
@@ -121,12 +135,13 @@ To enable sandboxed compilation:
 
    # Production TeX Live full images (required)
    TEX_LIVE_DOCKER_IMAGE='dangdoan2003/texlive-full:2026'
-   ALL_TEX_LIVE_DOCKER_IMAGES='dangdoan2003/texlive-full:2026,dangdoan2003/texlive-full:2025,dangdoan2003/texlive-full:2024,dangdoan2003/texlive-full:2023,dangdoan2003/texlive-full:2022'
-   ALL_TEX_LIVE_DOCKER_IMAGE_NAMES='2026 (Latest),2025,2024,2023,2022'
+   ALL_TEX_LIVE_DOCKER_IMAGES='dangdoan2003/texlive-full:2026,dangdoan2003/texlive-full:2025,dangdoan2003/texlive-full:2024,dangdoan2003/texlive-full:2023,dangdoan2003/texlive-full:2022,dangdoan2003/texlive-full:2021,dangdoan2003/texlive-full:2020,dangdoan2003/texlive-full:2019'
+   ALL_TEX_LIVE_DOCKER_IMAGE_NAMES='2026 (Latest),2025,2024,2023,2022,2021,2020,2019'
    ```
 
-3. **Restart the containers**:
+3. **Pull the default TeX Live image and restart the containers**. Pull the other years you offer too, or set `TEX_LIVE_AUTO_PULL_ENABLED=true`:
    ```bash
+   docker pull dangdoan2003/texlive-full:2026
    docker compose up -d
    ```
 
@@ -170,7 +185,7 @@ Module guide: [AI Assist](overleaf/services/web/modules/ai-assist/README.md).
 - **Compiled PDF Tools**: The agent looks at the compiled PDF (page images, layout overview, text search, visual diff between builds, typographic style) and points the user's viewer at a place. Built into AI Assist and enabled with it; no extra environment variables.
 - **Checkpoint Rewind & Forking**: Every turn snapshots modified project files. Roll back code, conversation, or both to any previous turn, or fork a chat into an independent branch.
 - **Optional Web Tools (`web_search` & `web_fetch`)**: Live web research across 10+ providers (SearXNG, Tavily, Exa, Jina, Firecrawl, etc.) and custom MCP WebSearch endpoints, featuring result caching, key rotation, and cited markdown summaries.
-- **Optional Browser Service (`overleaf-browser`)**: Dedicated sandboxed headless Chrome for JavaScript-heavy web pages, protected by egress SSRF filtering and dropped capabilities.
+- **Optional Browser Service (`browser`)**: Dedicated sandboxed headless Chrome for JavaScript-heavy web pages, protected by egress SSRF filtering and dropped capabilities.
 
 #### Core AI Assist Configuration
 
@@ -184,7 +199,7 @@ Module guide: [AI Assist](overleaf/services/web/modules/ai-assist/README.md).
 
 | Environment Variable                       | Default | Description                                                         |
 | :----------------------------------------- | :------ | :------------------------------------------------------------------ |
-| `AI_ASSIST_WEB_TOOLS_ENABLED`\*            | `false` | Turn on web search and fetch.                                       |
+| `AI_ASSIST_WEB_TOOLS_ENABLED`             | Follows `AI_ASSIST_ENABLED` | Set to `false` to disable web search and fetch. |
 | `AI_ASSIST_SEARXNG_URLS`                   | —       | SearXNG URLs.                                                       |
 | `AI_ASSIST_TAVILY_API_KEYS`                | —       | Tavily keys.                                                        |
 | `AI_ASSIST_EXA_API_KEYS`                   | —       | Exa keys.                                                           |
@@ -203,23 +218,23 @@ Module guide: [AI Assist](overleaf/services/web/modules/ai-assist/README.md).
 | `AI_ASSIST_WEB_SEARCH_MAX_CACHED_SEARCHES` | `256`   | Max cached searches.                                                |
 | `AI_ASSIST_WEB_SEARCH_MAX_CACHED_PAGES`    | `64`    | Max cached pages.                                                   |
 
-Names are plural (`…_API_KEYS`, `…_URLS`). Any key or URL set makes that provider available to all users, but server web search only runs when `AI_ASSIST_ENABLED=true` and `AI_ASSIST_WEB_TOOLS_ENABLED=true` (default `false`). Users can also add their own in **Account Settings → AI Features → Web search**.
+Configure web tools in **Manage AI → Web Tools**. Environment variables supply the defaults.
 
-#### Optional Browser Integration (Service `overleaf` & Service `overleaf-browser`)
+#### Optional Browser Integration (Service `overleaf` & Service `browser`)
 
 The browser capability is divided between two separate services running in independent containers:
 
-- **Service `overleaf`**: The main application server. When an AI agent executes a `web_fetch` tool call on a dynamic JavaScript page, `overleaf` dispatches an authenticated HTTP rendering request to `overleaf-browser`.
-- **Service `overleaf-browser`**: A dedicated sandboxed container running headless Google Chrome (Patchright). To protect the host and internal network, all Chrome outbound traffic is forced through an internal guarded proxy (`127.0.0.1:8080`) that strictly blocks requests to internal/private IP ranges (RFC-1918, link-local, loopback, and cloud metadata endpoints).
+- **Service `overleaf`**: The main application server. When an AI agent executes a `web_fetch` tool call on a dynamic JavaScript page, `overleaf` dispatches an authenticated HTTP rendering request to `browser`.
+- **Service `browser`**: A dedicated sandboxed container running headless Google Chrome (Patchright). To protect the host and internal network, all Chrome outbound traffic is forced through an internal guarded proxy (`127.0.0.1:8080`) that strictly blocks requests to internal/private IP ranges (RFC-1918, link-local, loopback, and cloud metadata endpoints).
 
 ##### Environment Variables for Service `overleaf` (in `variable.env`)
 
 | Environment Variable        | Default | Description                                               |
 | :-------------------------- | :------ | :-------------------------------------------------------- |
-| `AI_ASSIST_BROWSER_URL`\*   | —       | Browser service URL, e.g. `http://overleaf-browser:3000`. |
+| `AI_ASSIST_BROWSER_URL`\*   | —       | Browser service URL, e.g. `http://browser:3000`. |
 | `AI_ASSIST_BROWSER_TOKEN`\* | —       | Browser service token. Same as `BROWSER_TOKEN`.           |
 
-##### Environment Variables for Service `overleaf-browser` (in `docker-compose.yaml` / `.env`)
+##### Environment Variables for Service `browser` (in `docker-compose.yaml` / `.env`)
 
 | Environment Variable | Default | Description                                                     |
 | :------------------- | :------ | :-------------------------------------------------------------- |
@@ -283,7 +298,7 @@ The agent has access to 25 tools (15 project tools, 7 PDF tools, 2 web research 
 
 **External MCP Connectors**:
 
-Users can connect external Model Context Protocol (MCP) servers (HTTP / SSE) in **Account Settings → AI Features → Connectors** to supply custom tools to the assistant. Supports OAuth 2.1 and API key headers, config import (from Claude Desktop, Cursor, or VS Code), and per-chat tool toggles.
+External MCP connectors support OAuth, API-key headers, and per-chat tool selection.
 
 **Mode tool** (1):
 
@@ -360,9 +375,9 @@ Place an `AGENTS.md` file in the **project root** to give the agent project-spec
 | **Errors**          | Failure to read is silently ignored; the run continues without instructions.                                                                   |
 | **Prompt position** | Injected as a second system block after the base prompt. Overrides general style guidance but not tool contract, modes, or the user's request. |
 
-#### BYO Model Provider & Vision
+#### Managed Model Provider & Vision
 
-Users configure their own LLM provider and API keys directly in the user settings panel—no provider API keys are stored in server environment variables.
+Admins configure models at `/admin/ai`. Users opt in under **Account Settings → AI Features**.
 
 | Feature                            | Description                                                                                                                                                       |
 | :--------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -428,6 +443,22 @@ Module guide: [GitHub Sync](overleaf/services/web/modules/github-sync/README.md)
 | `GITHUB_GIT_BASE`        | `https://github.com`     | GitHub URL. Change for GitHub Enterprise.     |
 
 Callback URL to register: `<OVERLEAF_SITE_URL>/auth/github/callback`. The token encryption secret is generated automatically.
+
+Git sync merges against the last synced commit before pushing. Resolve conflicts on the `overleaf-sync-*` branch, merge it into the linked branch, then continue in the editor. Existing GitHub grants may need reconnecting for `read:org`.
+
+#### Optional sync providers
+
+These extensions are disabled by default. An administrator can switch a provider off for a user, which blocks sync. Keep the generated encryption secrets on the persistent secret volume and back them up with the database. Never put real credentials in the example file.
+
+| Provider | Enable | Registration and account setup |
+| --- | --- | --- |
+| GitLab.com | `GITLAB_SYNC_ENABLED=true` | Set `GITLAB_CLIENT_ID` and `GITLAB_CLIENT_SECRET`. Register `<OVERLEAF_SITE_URL>/auth/gitlab/callback` with scope `api`. |
+| Gitea | `GITEA_SYNC_ENABLED=true` | Users provide a public HTTPS server and a personal token with user and organization read access and repository write access. Git must support `http.curloptResolve` (2.37+). |
+| Dropbox | `DROPBOX_ENABLED=true` | Set `DROPBOX_CLIENT_ID` and `DROPBOX_CLIENT_SECRET` for an App Folder app. Register `<OVERLEAF_SITE_URL>/oauth/dropbox/callback` and webhook `<OVERLEAF_SITE_URL>/dropbox/webhook`. Enable `account_info.read`, `files.metadata.read`, `files.content.read`, `files.content.write`. Obtain production approval before broad rollout. |
+| Nextcloud | `NEXTCLOUD_ENABLED=true` | Users enter their own public HTTPS base URL (including any subpath) and authorize via Login Flow v2. No site-wide Nextcloud URL or OAuth app is needed. |
+
+For Dropbox and Nextcloud, link the account in settings, then use **Sync now** as the project owner to initialize an `Overleaf-<projectId>` folder. Polling reconciles subsequent edits. Remote folder deletion is intentionally not recursive. Test with disposable projects before rollout. Gitea and Nextcloud require public addresses, trusted TLS certificates and port 443 or 8443; redirects are not followed.
+
 
 ---
 
@@ -533,6 +564,17 @@ Executes LaTeX compilation jobs in isolated sibling Docker containers with dropp
 | **2024**         | `dangdoan2003/texlive-full:2024` | `2024`          | Supported        |
 | **2023**         | `dangdoan2003/texlive-full:2023` | `2023`          | Supported        |
 | **2022**         | `dangdoan2003/texlive-full:2022` | `2022`          | Supported        |
+| **2021**         | `dangdoan2003/texlive-full:2021` | `2021`          | Supported        |
+| **2020**         | `dangdoan2003/texlive-full:2020` | `2020`          | Supported        |
+| **2019**         | `dangdoan2003/texlive-full:2019` | `2019`          | Supported        |
+
+Each image holds the full TeX Live scheme of its year, the Microsoft core fonts, Google Fonts, R with knitr (`.Rtex`), and prebuilt font caches. It runs on amd64 and arm64. To build a year yourself, run from `overleaf/`. Years before the mirror's current release install from TUG's frozen archive of that year, and the installer is verified (GPG and SHA-512). The GitHub workflow builds the current year from a dated snapshot, set by `TEXLIVE_MIRROR`, so rebuilds install the same packages:
+
+```bash
+docker build -f server-ce/Dockerfile.texlive-full \
+  --build-arg TEXLIVE_YEAR=2021 \
+  -t dangdoan2003/texlive-full:2021 .
+```
 
 #### Configuration Variables
 
@@ -542,9 +584,16 @@ Executes LaTeX compilation jobs in isolated sibling Docker containers with dropp
 | `TEX_LIVE_DOCKER_IMAGE`\*              | —       | Default TeX Live image. Must be in the list below.     |
 | `ALL_TEX_LIVE_DOCKER_IMAGES`\*         | —       | TeX Live images users can pick.                        |
 | `ALL_TEX_LIVE_DOCKER_IMAGE_NAMES`\*    | —       | Display names for those images, same order.            |
+| `SKIP_TEX_LIVE_CHECK`                  | `false` | Skip the startup check of the images above.            |
 | `TEX_LIVE_AUTO_PULL_ENABLED`           | `false` | Pull missing TeX Live images automatically.            |
+| `APPARMOR_PROFILE`                     | —       | AppArmor profile for compiles, loaded on the host.     |
+| `DOCKER_RUNTIME`                       | —       | Container runtime for compiles, e.g. `runsc`.          |
 | `SANDBOXED_COMPILES_HOST_DIR_COMPILES` | auto    | Host path of the compiles dir. Set if detection fails. |
 | `SANDBOXED_COMPILES_HOST_DIR_OUTPUT`   | auto    | Host path of the output dir. Set if detection fails.   |
+
+All images in `ALL_TEX_LIVE_DOCKER_IMAGES` must share the registry and namespace of `TEX_LIVE_DOCKER_IMAGE` (for example all under `dangdoan2003/`). Projects store the image under that prefix, so an image from another registry cannot be compiled.
+
+On every start with sandboxed compiles on, Overleaf checks the images: the default image is in the list, all images share one registry, and every project's image is still listed. If the check fails, the container stops starting and the log names the script that fixes it (`scripts/backfill_project_image_name.mjs` or `scripts/update_project_image_name.mjs`). Set `SKIP_TEX_LIVE_CHECK=true` while you run it.
 
 See the [CLSI sandboxed compile guide](overleaf/services/clsi/README.md#extended-ce-sandboxed-tex-live-compiles).
 
@@ -560,23 +609,88 @@ Interactive Swagger UI and OpenAPI 3.0 specification viewer at `/api-docs` (and 
 
 Module guide: [API Docs](overleaf/services/web/modules/api-docs/README.md).
 
+#### Open in Overleaf import API
+
+Lets other websites open LaTeX snippets, files or zipped projects as a new project in the visitor's account, through links or forms to `/docs`. Usage guide at `/devs`. Off by default.
+
+| Environment Variable        | Default | Description                                    |
+| :-------------------------- | :------ | :--------------------------------------------- |
+| `OPEN_IN_APP_API_ENABLED`\* | `false` | Turn on the import API at `/docs` and `/devs`. |
+
+Module guide: [Open in Overleaf](overleaf/services/web/modules/open-in-overleaf/README.md).
+
+#### Word, Markdown and HTML conversion
+
+Overleaf CE's own conversions, powered by Pandoc: **New project** imports Word and Markdown files; the editor exports Word, Markdown and HTML. Off by default.
+
+| Environment Variable                   | Default                           | Description                                                          |
+| :------------------------------------- | :-------------------------------- | :------------------------------------------------------------------- |
+| `PANDOC_CONVERSIONS_ENABLED`\*         | `false`                           | Turn on conversions. The legacy `ENABLE_PANDOC_CONVERSIONS=true` also enables them. |
+| `PANDOC_IMAGE`                         | `pandoc:3.9`                        | Pandoc image for `SANDBOXED_COMPILES=true`. Build it locally or specify a published image. |
+| `CLSI_CONVERSION_TIMEOUT_SECONDS`      | `60`                              | Time limit of one conversion.                                        |
+
+The standard image also works with `SANDBOXED_COMPILES=false`: it runs its own Pandoc inside the app container, with nothing to build, but without the limits and network block below. That suits a private instance; use sandboxed compiles when others can sign up.
+
+With `SANDBOXED_COMPILES=true`, build the default image on the Docker host (amd64 or arm64):
+
+```bash
+docker build -t pandoc:3.9 - < overleaf/server-ce/Dockerfile.pandoc
+```
+
+Each conversion container gets at most 1 GB of memory (half the host's memory if that is less), one CPU and 256 processes; change this with the `conversions` group of `COMPILE_GROUP_DOCKER_CONFIGS`.
+
+Module guide: [Pandoc Conversions](overleaf/services/web/modules/pandoc-conversions/README.md).
+
+#### Bulk project import
+
+Upload several project ZIPs at once, such as Overleaf exports. Each one gets its compiler and main document detected and a test compile. Off by default.
+
+| Environment Variable      | Default | Description                  |
+| :------------------------ | :------ | :--------------------------- |
+| `BULK_IMPORT_ENABLED`\*   | `false` | Turn on bulk project import. |
+
+Module guide: [Bulk Import](overleaf/services/web/modules/bulk-import/README.md).
+
+#### Add files from another project or a URL
+
+Sources offered by the editor's **Add files** and **Insert figure** menus besides a new file and upload. Project files and compiled output are on by default, as in upstream Overleaf CE; add `url` to allow external URLs. Set an empty value to turn them all off.
+
+| Environment Variable        | Default | Description                                                                                                        |
+| :-------------------------- | :------ | :----------------------------------------------------------------------------------------------------------------- |
+| `ENABLED_LINKED_FILE_TYPES` | `project_file,project_output_file` | Comma-separated: `project_file` (source files), `project_output_file` (compiled output), `url` (external URL). |
+
+The server downloads external URLs itself: public addresses only, 30 seconds and 50 MB at most.
+
+#### Python runner
+
+Open a `.py` file in the editor and press **Run**. The script runs in the user's browser, so it uses no server resources, and the figures and tables it writes are saved to the project. Off by default.
+
+| Environment Variable        | Default | Description                |
+| :-------------------------- | :------ | :------------------------- |
+| `PYTHON_RUNNER_ENABLED`\*   | `false` | Turn on the Python runner, and code completion, linting and formatting for `.py` files. |
+
+The full and slim images always include the runner; this runtime variable alone turns it on.
+
+Module guide: [Python Runner](overleaf/services/web/modules/python-runner/README.md).
+
+#### References
+
+My Library, citation search in the editor, a visual `.bib` editor, and Zotero and Mendeley: import and refresh `.bib` files in projects, or sync collections to the Library.
+
+| Environment variable                           | Default | Description                                                          |
+| :--------------------------------------------- | :------ | :------------------------------------------------------------------- |
+| `REFERENCES_ENABLED`\*                         | `false` | Turn on the References features.                                     |
+| `ZOTERO_CLIENT_KEY`, `ZOTERO_CLIENT_SECRET`    | —       | Zotero app. Zotero is hidden without them.                           |
+| `MENDELEY_CLIENT_ID`, `MENDELEY_CLIENT_SECRET` | —       | Mendeley app. Mendeley is hidden without them.                       |
+| `REFERENCES_LIBRARY_SIZE_LIMIT_MB`             | —       | Storage limit of My Library for each user, in MB. No limit if unset. |
+
+Module guide: [References](overleaf/services/web/modules/references/README.md).
+
 ---
 
-### 10. Legal Page
+### 10. Template Gallery
 
-Serves a Privacy & Terms page at `/legal` and adds a "Privacy & Terms" link to the footer. Off by default.
-
-| Environment Variable   | Default | Description                         |
-| :--------------------- | :------ | :---------------------------------- |
-| `LEGAL_PAGE_ENABLED`\* | `false` | Turn on the legal page at `/legal`. |
-
-Module guide: [Legal Page](overleaf/services/web/modules/legal/README.md).
-
----
-
-### 11. Template Gallery
-
-A local mirror of the overleaf.com template gallery, served at `/latex/templates` (the old `/templates` URLs redirect there). It syncs templates from overleaf.com and serves cached content from `/var/lib/template-gallery`. That path is its own Docker volume (`template-gallery`), separate from the main Overleaf volume, so the large mirror is backed up on its own. Admins manage sync and outbound proxies from the Templates page. Off by default. See the [module documentation](overleaf/services/web/modules/template-gallery/README.md).
+A local mirror of the overleaf.com template gallery, served at `/latex/templates` (the old `/templates` URLs redirect there). It syncs templates from overleaf.com and serves cached content from `/var/lib/template-gallery`. That path is its own Docker volume (`template-gallery`), separate from the main Overleaf volume, so the large mirror is backed up on its own. Sync is manual by default. Admins can enable scheduled sync and manage outbound proxies from the Templates page. Off by default. See the [module documentation](overleaf/services/web/modules/template-gallery/README.md).
 
 **Upgrading from an earlier version** that stored the gallery at `./data/overleaf/data/template-gallery`. Skip this if you never enabled `TEMPLATE_GALLERY_ENABLED`. Run these from the compose directory, with the new image already pulled:
 
@@ -595,4 +709,4 @@ rm -rf ./data/overleaf/data/template-gallery
 | Environment Variable         | Default | Description                                                                                                                        |
 | :--------------------------- | :------ | :--------------------------------------------------------------------------------------------------------------------------------- |
 | `TEMPLATE_GALLERY_ENABLED`\* | `false` | Turn on the template gallery at `/latex/templates`.                                                                                |
-| `TEMPLATE_GALLERY_FETCH_RPM` | `30`    | Requests a minute to overleaf.com per outbound route (direct or proxy), shared by the sync and gallery pages. Whole number, 1-120. |
+| `TEMPLATE_GALLERY_FETCH_RPM` | `30`    | Requests a minute to overleaf.com per web process, shared by all routes, syncs and gallery pages. Whole number, 1-120. |

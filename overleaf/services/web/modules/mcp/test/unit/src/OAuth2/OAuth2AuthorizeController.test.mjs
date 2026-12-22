@@ -1,4 +1,9 @@
 import { describe, it, vi, beforeEach } from 'vitest'
+const adminOverride = vi.hoisted(() => vi.fn(async () => undefined))
+vi.mock(
+  '../../../../../../app/src/Features/Subscription/AdminFeatureOverride.mjs',
+  () => ({ getAdminFeatureOverride: adminOverride })
+)
 import { expect } from 'chai'
 import crypto from 'node:crypto'
 import OAuth2AuthorizeController from '../../../../app/src/OAuth2/OAuth2AuthorizeController.mjs'
@@ -49,6 +54,7 @@ describe('OAuth2AuthorizeController', () => {
 
   beforeEach(() => {
     vi.restoreAllMocks()
+    adminOverride.mockReset().mockResolvedValue(undefined)
     Settings.siteUrl = 'http://localhost:3000'
     // There are no pre-trusted client ids any more: every client is a row
     // created by dynamic client registration, so the lookup must be mocked.
@@ -349,6 +355,22 @@ describe('OAuth2AuthorizeController', () => {
 
       await OAuth2AuthorizeController.handleAuthorize(req, res)
       expect(res.redirectUrl.startsWith('/login?redir=')).to.be.true
+    })
+
+    it('does not issue an authorization code when an admin turned the MCP server off for the account', async () => {
+      vi.spyOn(SessionManager, 'getSessionUser').mockReturnValue(dummyUser)
+      const create = vi.spyOn(OauthAuthorizationCode, 'create')
+      adminOverride.mockResolvedValue(false)
+      const res = createMockRes()
+      await OAuth2AuthorizeController.handleAuthorize({ body: {
+        action: 'authorize', client_id: 'client_registered',
+        redirect_uri: 'http://localhost:8080/callback', response_type: 'code',
+        code_challenge: 'E9Melhoa2OwvFrGMTJguCH5rtx64LxPU67A5CdFbW74',
+        code_challenge_method: 'S256', state: 'xyz',
+      } }, res)
+      expect(create.mock.calls.length).to.equal(0)
+      expect(new URL(res.redirectUrl).searchParams.get('error')).to.equal('access_denied')
+      expect(adminOverride.mock.calls[0]).to.deep.equal([dummyUser._id, 'mcp'])
     })
 
     it('issues an authorization code (oac_ prefix, 5m TTL) and redirects with code, state, and iss', async () => {

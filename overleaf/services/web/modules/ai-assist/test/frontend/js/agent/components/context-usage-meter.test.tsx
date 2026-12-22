@@ -89,6 +89,17 @@ describe('ContextUsageMeter', function () {
     expect(button.classList.contains('is-blocked')).to.equal(true)
   })
 
+  it('does not promise an automatic compact when the run disabled it', async function () {
+    const { container } = render(
+      <ContextUsageMeter snapshot={snapshot({ autoCompactEnabled: false })} onToggle={sinon.stub()} />
+    )
+    expect(container.querySelector('.ai-assist-context-meter-tick-compact')).to.equal(null)
+    fireEvent.mouseOver(screen.getByRole('button', { name: 'Context usage' }))
+    const tooltip = await screen.findByRole('tooltip')
+    expect(tooltip.textContent).to.include('Automatic compaction is off for this run.')
+    expect(tooltip.textContent).not.to.include('Auto-compacts at')
+  })
+
   it('draws the arc in proportion to the share used', function () {
     render(<ContextUsageMeter snapshot={snapshot()} onToggle={sinon.stub()} />)
     const circumference = 2 * Math.PI * 6.5

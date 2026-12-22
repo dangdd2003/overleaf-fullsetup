@@ -31,7 +31,10 @@ const FIXED = 'The results show that the accuracy improves today.'
 
 function setMeta() {
   window.metaAttributesCache?.clear()
-  document.head.innerHTML = '<meta name="ol-aiAssistEnabled" data-type="boolean" content="">'
+  document.head.innerHTML = `
+    <meta name="ol-aiAssistEnabled" data-type="boolean" content="">
+    <meta name="ol-showAiFeatures" data-type="boolean" content="">
+  `
 }
 
 function suggestionsFor(doc: string, rewrite: string): UnitSuggestions {
@@ -77,14 +80,18 @@ describe('language suggestions: card', function () {
     expect([...card.querySelectorAll('ins')].map(e => e.textContent)).to.deep.equal(['show', 'improves'])
   })
 
-  it('toggles each change, then accepts the choices or rejects them all', function () {
+  it('toggles each change, then accepts the choices or rejects them all', async function () {
     const spies = handlers()
     render(<SuggestionCard unit={suggestionsFor(SENTENCE, FIXED)} active={1} {...spies} />)
     const change = screen.getByRole('button', { name: /Change "improve" to "improves"/ })
-    expect(change.getAttribute('title')).to.equal('Click to keep your text')
+    expect(change.hasAttribute('title')).to.equal(false)
+    fireEvent.focus(change)
+    expect((await screen.findByRole('tooltip')).textContent).to.equal('Click to keep your text')
     fireEvent.click(change)
     expect(change.getAttribute('aria-pressed')).to.equal('false')
-    expect(change.getAttribute('title')).to.equal('Click to accept this suggestion')
+    fireEvent.blur(change)
+    fireEvent.focus(change)
+    await waitFor(() => expect(screen.getByRole('tooltip').textContent).to.equal('Click to accept this suggestion'))
     expect(spies.onAccept).not.to.have.been.called
     fireEvent.click(screen.getByRole('button', { name: 'Accept 1' }))
     expect(spies.onAccept).to.have.been.calledWith([0], [1])

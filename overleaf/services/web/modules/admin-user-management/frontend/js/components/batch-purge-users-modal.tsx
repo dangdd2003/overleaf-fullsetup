@@ -1,3 +1,5 @@
+import { useTranslation } from 'react-i18next'
+import { useActionNotice } from '@/shared/hooks/use-auto-dismiss'
 import { useState } from 'react'
 import {
   OLModal,
@@ -28,8 +30,9 @@ export default function BatchPurgeUsersModal({
   onHide,
   onSuccess,
 }: BatchPurgeUsersModalProps) {
+  const { t } = useTranslation()
   const [isLoading, setIsLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useActionNotice()
 
   async function handlePurge() {
     setIsLoading(true)
@@ -52,7 +55,13 @@ export default function BatchPurgeUsersModal({
         onHide()
       }
     } catch (err: any) {
-      setError(err?.message || 'Failed to permanently purge selected accounts')
+      setError(
+        err?.message ||
+          t(
+            'admin_batch_purge_failed',
+            'Failed to permanently purge selected accounts'
+          )
+      )
     } finally {
       setIsLoading(false)
     }
@@ -63,8 +72,13 @@ export default function BatchPurgeUsersModal({
       <OLModalHeader className="bg-danger text-white" closeVariant="white">
         <OLModalTitle className="text-white d-flex align-items-center gap-2">
           <MaterialIcon type="warning" />
-          Permanently Purge {records.length} Account
-          {records.length !== 1 ? 's' : ''}
+          {records.length === 1
+            ? t('admin_batch_purge_title_one', 'Permanently Purge 1 Account')
+            : t(
+                'admin_batch_purge_title_other',
+                'Permanently Purge __count__ Accounts',
+                { count: records.length }
+              )}
         </OLModalTitle>
       </OLModalHeader>
       <OLModalBody>
@@ -72,14 +86,28 @@ export default function BatchPurgeUsersModal({
           <Notification type="error" content={error} className="mb-3" />
         ) : null}
         <div className="alert alert-danger py-2">
-          <strong>Warning: This action is irreversible!</strong> All associated
-          metadata and backup archives will be permanently wiped from the
-          database.
+          <strong>
+            {t(
+              'admin_batch_purge_warning_title',
+              'Warning: This action is irreversible!'
+            )}
+          </strong>{' '}
+          {t(
+            'admin_batch_purge_warning_body',
+            'All associated metadata and backup archives will be permanently wiped from the database.'
+          )}
         </div>
         <p>
-          Are you sure you want to purge the following{' '}
-          <strong>{records.length}</strong> deleted user record
-          {records.length !== 1 ? 's' : ''}?
+          {records.length === 1
+            ? t(
+                'admin_batch_purge_confirm_one',
+                'Are you sure you want to purge the following 1 deleted user record?'
+              )
+            : t(
+                'admin_batch_purge_confirm_other',
+                'Are you sure you want to purge the following __count__ deleted user records?',
+                { count: records.length }
+              )}
         </p>
         <div
           className="border rounded p-2 mb-3 bg-light"
@@ -96,12 +124,18 @@ export default function BatchPurgeUsersModal({
       </OLModalBody>
       <OLModalFooter>
         <OLButton variant="secondary" onClick={onHide} disabled={isLoading}>
-          Cancel
+          {t('cancel', 'Cancel')}
         </OLButton>
         <OLButton variant="danger" onClick={handlePurge} disabled={isLoading}>
           {isLoading
-            ? 'Purging...'
-            : `Purge ${records.length} Account${records.length !== 1 ? 's' : ''} Permanently`}
+            ? t('admin_purging', 'Purging...')
+            : records.length === 1
+              ? t('admin_batch_purge_button_one', 'Purge 1 Account Permanently')
+              : t(
+                  'admin_batch_purge_button_other',
+                  'Purge __count__ Accounts Permanently',
+                  { count: records.length }
+                )}
         </OLButton>
       </OLModalFooter>
     </OLModal>

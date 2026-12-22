@@ -5,6 +5,7 @@ import fetchMock from 'fetch-mock'
 import customLocalStorage from '@/infrastructure/local-storage'
 import { ProjectSnapshot } from '@/infrastructure/project-snapshot'
 import { AgentPanel } from '../../../../../frontend/js/features/ai-assist/components/agent/agent-panel'
+import * as providerStore from '../../../../../frontend/js/features/ai-assist/provider-store'
 import { clearConversation } from '../../../../../frontend/js/features/ai-assist/agent/conversation-store'
 import { LocalCompileContext } from '@/shared/context/local-compile-context'
 import {
@@ -42,19 +43,23 @@ function sentBodies() {
 }
 
 describe('AgentPanel first prompt before consent is given', function () {
-  beforeEach(function () {
+  beforeEach(async function () {
     resetMeta()
     window.metaAttributesCache.set('ol-aiAssistEnabled', true)
     window.metaAttributesCache.set('ol-showAiFeatures', true)
     clearConversation(PROJECT_ID)
     fetchMock.removeRoutes().clearHistory()
     customLocalStorage.clear()
-    customLocalStorage.setItem('ai-assist:provider', {
-      type: 'openai',
-      baseUrl: 'https://api.openai.com/v1',
-      apiKey: 'sk-test',
-      model: 'gpt-4o-mini',
+    providerStore._resetCachedSettings()
+    fetchMock.get('/ai-assist/settings', {
+      provider: {
+        type: 'openai',
+        baseUrl: 'https://api.openai.com/v1',
+        apiKey: 'sk-test',
+        model: 'gpt-4o-mini',
+      },
     })
+    await providerStore.initServerSettings()
 
     sinon.stub(ProjectSnapshot.prototype, 'refresh').resolves()
     sinon.stub(ProjectSnapshot.prototype, 'getDocPaths').returns(['main.tex'])
@@ -73,13 +78,14 @@ describe('AgentPanel first prompt before consent is given', function () {
   })
 
   afterEach(function () {
+    providerStore._resetCachedSettings()
     sinon.restore()
     clearConversation(PROJECT_ID)
     fetchMock.removeRoutes().clearHistory()
     customLocalStorage.clear()
   })
 
-  it('shows the prompt once, and sends it once, after Allow is clicked', async function () {
+  it('shows the prompt once, and sends it once, after consent is accepted', async function () {
     render(
       <EditorProviders
         mockCompileOnLoad
@@ -94,7 +100,9 @@ describe('AgentPanel first prompt before consent is given', function () {
     fireEvent.keyDown(input, { key: 'Enter' })
 
     // Blocked on consent: nothing goes to the provider yet.
-    const allow = await screen.findByRole('button', { name: /allow/i })
+    const allow = await screen.findByRole('button', {
+      name: /accept and continue/i,
+    })
     expect(sentBodies()).to.have.length(0)
 
     fireEvent.click(allow)

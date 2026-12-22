@@ -7,12 +7,18 @@ import {
   readSettings,
   writeSettings,
   readFastSettings,
+  readChatProviderSettings,
+  resolveChatModel,
+  isFastChatModelAvailable,
   writeFastSettings,
   clearFastSettings,
   readWebSearchSettings,
   writeWebSearchSettings,
   clearWebSearchSettings,
   initServerSettings,
+  loadComposerPreferences,
+  readReasoningEffort,
+  writeReasoningEffort,
   _resetCachedSettings,
   SETTINGS_KEY,
   FAST_SETTINGS_KEY,
@@ -39,6 +45,40 @@ describe('provider-store', function () {
     fetchMock.removeRoutes().clearHistory()
     _resetCachedSettings()
     customLocalStorage.clear()
+  })
+
+  it('migrates only an explicit academic search opt-in, including without providers', function () {
+    customLocalStorage.setItem(WEB_SEARCH_KEY, { sourceMode: 'custom', providers: {}, academicSearch: true })
+    expect(readWebSearchSettings()?.academicSearch).to.equal(true)
+    customLocalStorage.setItem(WEB_SEARCH_KEY, { sourceMode: 'custom', providers: { ollama: { enabled: true, apiKeys: ['key'] } }, academicSearch: 'true' })
+    expect(readWebSearchSettings()).not.to.have.property('academicSearch')
+  })
+
+  it('loads None per provider and saves Auto without reviving a previous switch', async function () {
+    customLocalStorage.setItem('ai-assist:thinking', { google: false })
+    fetchMock.get('/ai-assist/preferences', {
+      preferences: { reasoningEffort: { google: 'none', ollama: 'low' } },
+    })
+    fetchMock.put('/ai-assist/preferences', { success: true })
+    await loadComposerPreferences()
+    expect(readReasoningEffort('google')).to.equal('none')
+    writeReasoningEffort('google', undefined)
+    expect(readReasoningEffort('google')).to.equal(undefined)
+    const save = fetchMock.callHistory.calls('/ai-assist/preferences')[1]
+    expect(JSON.parse(save.options.body as string).preferences).to.deep.equal({
+      reasoningEffort: { ollama: 'low' },
+    })
+  })
+
+  it('does not replace a newly chosen None with an older in-flight account preference', async function () {
+    fetchMock.get('/ai-assist/preferences', {
+      preferences: { reasoningEffort: { anthropic: 'high' } },
+    })
+    fetchMock.put('/ai-assist/preferences', { success: true })
+    const loading = loadComposerPreferences()
+    writeReasoningEffort('anthropic', 'none')
+    await loading
+    expect(readReasoningEffort('anthropic')).to.equal('none')
   })
 
   describe('_resetCachedSettings', function () {
@@ -75,6 +115,72 @@ describe('provider-store', function () {
   })
 
   describe('initServerSettings', function () {
+    it('does not report the advanced provider as unavailable Fast metadata', async function () {
+      fetchMock.removeRoutes().clearHistory()
+      fetchMock.get('/ai-assist/settings', {
+        body: {
+          provider: { type: 'openai', model: 'advanced' },
+          editorProvider: null,
+        },
+      })
+      await initServerSettings()
+      expect(readFastSettings()).to.equal(null)
+      expect(readChatProviderSettings()?.model).to.equal('advanced')
+    })
+
+    it('falls back to Fast before dispatch when Advanced is absent', async function () {
+      fetchMock.removeRoutes().clearHistory()
+      fetchMock.get('/ai-assist/settings', { body: {
+        provider: null,
+        fastProvider: { type: 'openai', model: 'fast' },
+        editorProvider: null,
+      } })
+      await initServerSettings()
+      expect(resolveChatModel()).to.equal('fast')
+      expect(readChatProviderSettings()?.model).to.equal('fast')
+      writeSettings({ type: 'openai', baseUrl: '', apiKey: '', model: 'advanced' })
+      expect(resolveChatModel()).to.equal('advanced')
+    })
+
+    it('runs the slot a chat chose when it is configured', async function () {
+      fetchMock.removeRoutes().clearHistory()
+      fetchMock.get('/ai-assist/settings', { body: {
+        provider: { type: 'openai', model: 'advanced' },
+        fastProvider: { type: 'openai', model: 'fast' },
+      } })
+      await initServerSettings()
+      expect(resolveChatModel()).to.equal('advanced')
+      expect(resolveChatModel('advanced')).to.equal('advanced')
+      expect(resolveChatModel('fast')).to.equal('fast')
+      expect(readChatProviderSettings('fast')?.model).to.equal('fast')
+      expect(readChatProviderSettings('advanced')?.model).to.equal('advanced')
+      expect(isFastChatModelAvailable()).to.equal(true)
+    })
+
+    it('falls back to the configured slot when the chosen one is missing', async function () {
+      fetchMock.removeRoutes().clearHistory()
+      fetchMock.get('/ai-assist/settings', { body: {
+        provider: { type: 'openai', model: 'advanced' },
+        fastProvider: null,
+      } })
+      await initServerSettings()
+      expect(resolveChatModel('fast')).to.equal('advanced')
+      expect(isFastChatModelAvailable()).to.equal(false)
+      fetchMock.removeRoutes().clearHistory()
+      fetchMock.get('/ai-assist/settings', { body: {
+        provider: null,
+        fastProvider: { type: 'openai', model: 'fast' },
+      } })
+      await initServerSettings({ refresh: true })
+      expect(resolveChatModel('advanced')).to.equal('fast')
+    })
+
+    it('clears stale provider metadata when the server reports no provider', async function () {
+      writeSettings({ type: 'openai', baseUrl: '', apiKey: '', model: 'old' })
+      await initServerSettings()
+      expect(readSettings()).to.equal(null)
+    })
+
     it('loads server-backed settings into memory cache', async function () {
       fetchMock.removeRoutes().clearHistory()
       fetchMock.get('/ai-assist/settings', {
@@ -126,7 +232,7 @@ describe('provider-store', function () {
       ])
     })
 
-    it('migrates legacy localStorage settings to the server and removes them from localStorage', async function () {
+    it('discards legacy credentials without uploading them', async function () {
       customLocalStorage.setItem(SETTINGS_KEY, {
         type: 'openai',
         baseUrl: 'https://api.openai.com/v1',
@@ -157,24 +263,29 @@ describe('provider-store', function () {
 
       await initServerSettings()
 
-      expect(putCallPayload).to.not.be.null
-      expect(putCallPayload.provider).to.deep.include({
-        type: 'openai',
-        apiKey: 'sk-legacy-key',
-        model: 'gpt-4o',
-      })
-      expect(putCallPayload.fastProvider).to.deep.include({
-        type: 'google',
-        apiKey: 'gemini-legacy-key',
-        model: 'gemini-1.5-flash',
-      })
-      expect(putCallPayload.webSearch.providers.searxng.baseUrls).to.deep.equal([
-        'https://searx.legacy.org',
-      ])
+      expect(putCallPayload).to.be.null
 
       expect(customLocalStorage.getItem(SETTINGS_KEY)).to.be.null
       expect(customLocalStorage.getItem(FAST_SETTINGS_KEY)).to.be.null
       expect(customLocalStorage.getItem(WEB_SEARCH_KEY)).to.be.null
+    })
+
+    it('refreshes the fast window in an open tab and retains it if a later refresh fails', async function () {
+      let contextWindow = 1000000
+      fetchMock.removeRoutes().clearHistory()
+      fetchMock.get('/ai-assist/settings', () => ({
+        body: { provider: { type: 'openai', model: 'advanced', contextWindow: 1000000 },
+          editorProvider: { slot: 'fast', type: 'openai', model: 'fast', contextWindow } },
+      }))
+      await initServerSettings()
+      contextWindow = 128000
+      await Promise.all([initServerSettings({ refresh: true }), initServerSettings({ refresh: true })])
+      expect(fetchMock.callHistory.calls('/ai-assist/settings')).to.have.length(2)
+      expect(readFastSettings()?.contextWindow).to.equal(128000)
+      expect(readChatProviderSettings()?.contextWindow).to.equal(1000000)
+      fetchMock.removeRoutes().get('/ai-assist/settings', 503)
+      await initServerSettings({ refresh: true })
+      expect(readFastSettings()?.contextWindow).to.equal(128000)
     })
 
     it('deduplicates concurrent initServerSettings calls', async function () {
@@ -252,55 +363,9 @@ describe('provider-store', function () {
       })
     })
 
-    it('normalizes legacy compatible types', function () {
-      customLocalStorage.setItem(SETTINGS_KEY, {
-        type: 'openai-compatible',
-        baseUrl: 'https://example.com/v1',
-        apiKey: 'sk-test',
-        model: 'custom-model',
-      })
-      expect(readSettings()).to.deep.include({
-        type: 'openai',
-        baseUrl: 'https://example.com/v1',
-        apiKey: 'sk-test',
-        model: 'custom-model',
-      })
-    })
-
-    it('normalizes endpoint URLs according to provider requirements', function () {
-      customLocalStorage.setItem(SETTINGS_KEY, {
-        type: 'openai',
-        baseUrl: 'https://api.openai.com',
-        apiKey: 'sk-test',
-        model: 'gpt-4o',
-      })
-      expect(readSettings()?.baseUrl).to.equal('https://api.openai.com/v1')
-
-      customLocalStorage.setItem(SETTINGS_KEY, {
-        type: 'anthropic',
-        baseUrl: 'https://api.deepseek.com/v1',
-        apiKey: 'sk-test',
-        model: 'deepseek-chat',
-      })
-      expect(readSettings()?.baseUrl).to.equal('https://api.deepseek.com')
-
-      customLocalStorage.setItem(SETTINGS_KEY, {
-        type: 'google',
-        baseUrl: 'https://generativelanguage.googleapis.com',
-        apiKey: 'sk-test',
-        model: 'gemini-2.0-flash',
-      })
-      expect(readSettings()?.baseUrl).to.equal(
-        'https://generativelanguage.googleapis.com/v1beta'
-      )
-
-      customLocalStorage.setItem(SETTINGS_KEY, {
-        type: 'ollama',
-        baseUrl: 'http://localhost:11434/v1',
-        apiKey: '',
-        model: 'llama3.2',
-      })
-      expect(readSettings()?.baseUrl).to.equal('http://localhost:11434')
+    it('ignores legacy browser model settings', function () {
+      customLocalStorage.setItem(SETTINGS_KEY, { type: 'openai', model: 'legacy' })
+      expect(readSettings()).to.be.null
     })
   })
 
@@ -373,51 +438,9 @@ describe('provider-store', function () {
       })
     })
 
-    it('normalizes openai-compatible and anthropic-compatible types', function () {
-      customLocalStorage.setItem(FAST_SETTINGS_KEY, {
-        type: 'openai-compatible',
-        baseUrl: 'http://localhost:11434/v1',
-        apiKey: 'k',
-        model: 'qwen2.5-coder',
-      })
-      expect(readFastSettings()).to.deep.include({
-        type: 'openai',
-        baseUrl: 'http://localhost:11434/v1',
-        apiKey: 'k',
-        model: 'qwen2.5-coder',
-      })
-
-      _resetCachedSettings()
-
-      customLocalStorage.setItem(FAST_SETTINGS_KEY, {
-        type: 'anthropic-compatible',
-        baseUrl: 'http://localhost:8080',
-        apiKey: 'k',
-        model: 'claude-local',
-      })
-      expect(readFastSettings()).to.deep.include({
-        type: 'anthropic',
-        baseUrl: 'http://localhost:8080',
-        apiKey: 'k',
-        model: 'claude-local',
-      })
-    })
-
-    it('strips /openai suffix for google provider and preserves contextWindow and maxOutputTokens', function () {
-      customLocalStorage.setItem(FAST_SETTINGS_KEY, {
-        type: 'google',
-        baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai/',
-        apiKey: 'gem-key',
-        model: 'gemini-2.0-flash',
-        contextWindow: 1000000,
-        maxOutputTokens: 8192,
-      })
-      const fast = readFastSettings()
-      expect(fast?.baseUrl).to.equal(
-        'https://generativelanguage.googleapis.com/v1beta'
-      )
-      expect(fast?.contextWindow).to.equal(1000000)
-      expect(fast?.maxOutputTokens).to.equal(8192)
+    it('ignores legacy browser fast model settings', function () {
+      customLocalStorage.setItem(FAST_SETTINGS_KEY, { type: 'openai', model: 'legacy' })
+      expect(readFastSettings()).to.be.null
     })
   })
 
@@ -676,12 +699,7 @@ describe('provider-store', function () {
 
       await initServerSettings()
 
-      expect(migrationPayload).to.not.be.null
-      expect(migrationPayload.provider.apiKey).to.equal(providerKey)
-      expect(migrationPayload.fastProvider.apiKey).to.equal(fastKey)
-      expect(
-        migrationPayload.webSearch.providers.tavily.apiKeys
-      ).to.deep.equal([searchKey])
+      expect(migrationPayload).to.be.null
 
       expect(customLocalStorage.getItem(SETTINGS_KEY)).to.be.null
       expect(customLocalStorage.getItem(FAST_SETTINGS_KEY)).to.be.null

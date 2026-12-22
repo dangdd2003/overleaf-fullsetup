@@ -19,7 +19,15 @@ export default {
   },
 }
 
-async function addDoc(userId, projectId, folderId, name, lines, replace) {
+async function addDoc(
+  userId,
+  projectId,
+  folderId,
+  name,
+  lines,
+  replace,
+  expectedHash
+) {
   if (replace) {
     const doc = await EditorController.promises.upsertDoc(
       projectId,
@@ -27,7 +35,8 @@ async function addDoc(userId, projectId, folderId, name, lines, replace) {
       name,
       lines,
       'upload',
-      userId
+      userId,
+      expectedHash
     )
     return doc
   } else {
@@ -43,7 +52,15 @@ async function addDoc(userId, projectId, folderId, name, lines, replace) {
   }
 }
 
-async function addFile(userId, projectId, folderId, name, path, replace) {
+async function addFile(
+  userId,
+  projectId,
+  folderId,
+  name,
+  path,
+  replace,
+  expectedHash
+) {
   if (replace) {
     const file = await EditorController.promises.upsertFile(
       projectId,
@@ -52,7 +69,8 @@ async function addFile(userId, projectId, folderId, name, path, replace) {
       path,
       null,
       'upload',
-      userId
+      userId,
+      expectedHash
     )
     return file
   } else {
@@ -111,7 +129,15 @@ async function addFolderContents(
   }
 }
 
-async function addEntity(userId, projectId, folderId, name, fsPath, replace) {
+async function addEntity(
+  userId,
+  projectId,
+  folderId,
+  name,
+  fsPath,
+  replace,
+  expectedHash
+) {
   if (!(await _isSafeOnFileSystem(fsPath))) {
     logger.debug(
       { userId, projectId, folderId, fsPath },
@@ -147,7 +173,8 @@ async function addEntity(userId, projectId, folderId, name, fsPath, replace) {
         folderId,
         name,
         importInfo.fsPath,
-        replace
+        replace,
+        expectedHash
       )
       if (entity != null) {
         entity.type = 'file'
@@ -161,7 +188,8 @@ async function addEntity(userId, projectId, folderId, name, fsPath, replace) {
         folderId,
         name,
         importInfo.lines,
-        replace
+        replace,
+        expectedHash
       )
       if (entity != null) {
         entity.type = 'doc'

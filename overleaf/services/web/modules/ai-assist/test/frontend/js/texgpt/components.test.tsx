@@ -1,14 +1,27 @@
 import { expect } from 'chai'
 import { ReactNode, useState } from 'react'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import fetchMock from 'fetch-mock'
-import { EditorSelection, EditorState } from '@codemirror/state'
+import { EditorSelection, EditorState, Extension } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import customLocalStorage from '@/infrastructure/local-storage'
+import { writeSettings, clearSettings, writeFastSettings, clearFastSettings, WRITING_TOOLS_KEY } from '../../../../frontend/js/features/ai-assist/provider-store'
 import {
   CodeMirrorStateContext,
   CodeMirrorViewContext,
 } from '@/features/source-editor/components/codemirror-context'
+import { CommandRegistryProvider } from '@/features/ide-react/context/command-registry-context'
+import { EditorPropertiesContext } from '@/features/ide-react/context/editor-properties-context'
+import { PermissionsContext } from '@/features/ide-react/context/permissions-context'
+import { InsertMenu } from '@/features/ide-react/components/toolbar/insert-menu'
+import { useToolbarMenuBarEditorCommands } from '@/features/source-editor/hooks/use-toolbar-menu-editor-commands'
+import { LaTeXLanguage } from '@/features/source-editor/languages/latex/latex-language'
+import { MenuBar } from '@/shared/components/menu-bar/menu-bar'
+import { EditorContext } from '@/shared/context/editor-context'
+import { LayoutContext } from '@/shared/context/layout-context'
+import { equationExtension, equationField } from '../../../../frontend/js/features/ai-assist/equation/session'
+import { tableExtension, tableField } from '../../../../frontend/js/features/ai-assist/table/session'
+import TexGptButtonEntry from '../../../../frontend/js/features/ai-assist/entry/component-texgpt-button'
 import TexGptButton from '../../../../frontend/js/features/ai-assist/components/texgpt/texgpt-button'
 import {
   texGptExtension,
@@ -29,7 +42,7 @@ const CHAT = '/ai-assist/providers/editor'
 function setMeta({ enabled = true } = {}) {
   window.metaAttributesCache?.clear()
   document.head.innerHTML = enabled
-    ? '<meta name="ol-aiAssistEnabled" data-type="boolean" content="">'
+    ? '<meta name="ol-aiAssistEnabled" data-type="boolean" content=""><meta name="ol-showAiFeatures" data-type="boolean" content="">'
     : ''
 }
 
@@ -50,7 +63,8 @@ function reply(text: string) {
 function renderEditor(
   doc: string,
   selection: { from: number; to: number },
-  ui: ReactNode
+  ui: ReactNode,
+  extensions: Extension = []
 ) {
   const parent = document.createElement('div')
   document.body.appendChild(parent)
@@ -59,7 +73,7 @@ function renderEditor(
     state: EditorState.create({
       doc,
       selection: EditorSelection.single(selection.from, selection.to),
-      extensions: [writingToolsExtension(), texGptExtension()],
+      extensions: [writingToolsExtension(), texGptExtension(), extensions],
     }),
     parent,
     dispatchTransactions: transactions => {
@@ -80,8 +94,45 @@ function renderEditor(
     )
   }
 
-  render(<Harness />)
+  render(
+    <CommandRegistryProvider>
+      <LayoutContext.Provider value={{ view: 'editor' } as any}>
+        <PermissionsContext.Provider value={{ write: true, trackedWrite: true } as any}>
+          <Harness />
+        </PermissionsContext.Provider>
+      </LayoutContext.Provider>
+    </CommandRegistryProvider>
+  )
   return view
+}
+
+function EditorMenu() {
+  useToolbarMenuBarEditorCommands()
+  return (
+    <MenuBar id="test-toolbar">
+      <InsertMenu />
+    </MenuBar>
+  )
+}
+
+function renderInsertMenu(language: Extension = LaTeXLanguage) {
+  window.metaAttributesCache.set('ol-ExposedSettings', {})
+  return renderEditor(
+    'Paper body.',
+    { from: 0, to: 5 },
+    <EditorContext.Provider value={{ writefullInstance: null } as any}>
+      <EditorPropertiesContext.Provider value={{} as any}>
+        <EditorMenu />
+        <TexGptButtonEntry />
+      </EditorPropertiesContext.Provider>
+    </EditorContext.Provider>,
+    [language, equationExtension(), tableExtension()]
+  )
+}
+
+function openInsert() {
+  const menu = within(screen.getByRole('menubar'))
+  fireEvent.click(menu.getByRole('button', { name: 'Insert' }))
 }
 
 function openPopup() {
@@ -107,18 +158,20 @@ function requestBody(call = 0) {
 describe('texgpt: components', function () {
   beforeEach(function () {
     clearSelectionHistory()
+    clearFastSettings()
     setMeta()
     document.body.innerHTML = ''
     customLocalStorage.clear()
-    customLocalStorage.setItem('ai-assist:provider', {
+    fetchMock.removeRoutes().clearHistory()
+    fetchMock.put('/ai-assist/settings', {})
+    fetchMock.put('/ai-assist/preferences', { preferences: null })
+    writeSettings({
       type: 'anthropic',
       baseUrl: 'https://api.anthropic.com',
       apiKey: 'k',
       model: 'claude',
     })
     customLocalStorage.setItem('ai-assist:consent', true)
-    fetchMock.removeRoutes().clearHistory()
-    fetchMock.put('/ai-assist/preferences', { preferences: null })
   })
 
   afterEach(function () {
@@ -126,6 +179,94 @@ describe('texgpt: components', function () {
     fetchMock.removeRoutes().clearHistory()
     customLocalStorage.clear()
   })
+
+  it('does not register Insert generators for non-LaTeX files', function () {
+    renderInsertMenu([])
+    expect(screen.queryByRole('button', { name: 'Insert' })).to.equal(null)
+  })
+
+  it('does not offer generators while the editor is read-only', function () {
+    renderInsertMenu([LaTeXLanguage, EditorState.readOnly.of(true)])
+    openInsert()
+    expect(screen.queryByText('Keywords')).to.equal(null)
+    fireEvent.mouseEnter(screen.getByText('Math'))
+    expect(screen.queryByText('From text or image')).to.equal(null)
+  })
+
+  it('starts a document generator directly from Insert without replacing the selection', async function () {
+    fetchMock.post(CHAT, reply('<latex>New abstract.</latex>'))
+    const view = renderInsertMenu()
+    openInsert()
+    const abstract = await screen.findByText('Abstract')
+    const labels = screen.getAllByRole('menuitem').map(item => item.textContent)
+    expect(labels.slice(-4)).to.deep.equal(['Comment', 'Abstract', 'Keywords', 'Title'])
+    fireEvent.click(abstract)
+    const dialog = within(await screen.findByRole('dialog'))
+    const insert = await dialog.findByRole('button', { name: 'Insert' })
+    await waitFor(() => expect(insert.hasAttribute('disabled')).to.equal(false))
+    expect(view.state.doc.toString()).to.equal('Paper body.')
+    expect(fetchMock.callHistory.calls(CHAT)).to.have.length(1)
+    fireEvent.click(insert)
+    expect(view.state.doc.toString()).to.include('\\begin{abstract}')
+    expect(view.state.doc.toString()).to.include('Paper')
+  })
+
+  it('switches from Keywords to Title without applying the previous result', async function () {
+    fetchMock.postOnce(CHAT, reply('<keywords><k>first</k><k>second</k></keywords>'))
+    fetchMock.post(CHAT, reply('<titles><t>New title</t><t>Alternative</t></titles>'))
+    const view = renderInsertMenu()
+    openInsert()
+    fireEvent.click(await screen.findByText('Keywords'))
+    await screen.findByText('Keywords Generator')
+    await waitFor(() => expect(fetchMock.callHistory.calls(CHAT)).to.have.length(1))
+    openInsert()
+    fireEvent.click(screen.getByText('Title'))
+    await screen.findByRole('radio', { name: 'New title' })
+    expect(fetchMock.callHistory.calls(CHAT)).to.have.length(2)
+    expect(view.state.doc.toString()).to.equal('Paper body.')
+  })
+
+  it('keeps the manual 3×3 table action next to the generator', function () {
+    const view = renderInsertMenu()
+    openInsert()
+    fireEvent.mouseEnter(screen.getByText('Table'))
+    fireEvent.click(screen.getByText('Insert 3×3 table'))
+    expect(view.state.doc.toString()).to.include('\\begin{tabular}{ccc}')
+  })
+
+  for (const [name, field] of [
+    ['Math', equationField],
+    ['Table', tableField],
+  ] as const) {
+    it(`opens Insert > ${name} > From text or image on the selection`, async function () {
+      const view = renderInsertMenu()
+      openInsert()
+      fireEvent.mouseEnter(screen.getByText(name))
+      fireEvent.click(await screen.findByText('From text or image'))
+      await waitFor(() => {
+        expect(view.state.field(field)?.anchor).to.deep.equal({ from: 0, to: 5 })
+      })
+    })
+  }
+
+  for (const [flag, value] of [
+    ['ol-aiAssistEnabled', false],
+    ['ol-showAiFeatures', false],
+    ['ol-showAiFeaturesDisabled', true],
+    ['ol-cannot-use-ai', true],
+  ] as const) {
+    it(`keeps the plain CE Insert menu with ${flag}=${value}`, function () {
+      window.metaAttributesCache.set(flag, value)
+      const view = renderInsertMenu()
+      openInsert()
+      expect(screen.queryByText('Abstract')).to.equal(null)
+      fireEvent.mouseEnter(screen.getByText('Math'))
+      expect(screen.getByText('Inline math')).to.exist
+      expect(screen.queryByText('From text or image')).to.equal(null)
+      fireEvent.click(screen.getByText('Table'))
+      expect(view.state.doc.toString()).to.include('\\begin{tabular}{ccc}')
+    })
+  }
 
   it('shows no button when AI is off', function () {
     setMeta({ enabled: false })
@@ -189,6 +330,8 @@ describe('texgpt: components', function () {
     expect(content).to.include('<context>\nIntro text.\n<cursor/>\nEnd.\n</context>')
     expect(content).to.include('<request>\nMake a list\n</request>')
     expect(requestBody().providerSettings.thinking).to.equal(false)
+    expect(requestBody().providerSettings.model).to.equal('claude')
+    expect(requestBody().editorFeature).to.equal('texgpt')
     fireEvent.click(insert)
     expect(view.state.doc.toString()).to.equal(
       'Intro text.\n\\begin{itemize}\n\\item A\n\\end{itemize}\nEnd.'
@@ -236,6 +379,25 @@ describe('texgpt: components', function () {
     expect(screen.getByRole('button', { name: /Copy/ })).to.exist
   })
 
+  for (const { existing, showDiff } of [
+    { existing: true, showDiff: true },
+    { existing: true, showDiff: false },
+    { existing: false, showDiff: true },
+  ]) {
+    it(`gates the finished abstract reveal (existing=${existing}, showDiff=${showDiff})`, async function () {
+      customLocalStorage.setItem(WRITING_TOOLS_KEY, { showDiff })
+      fetchMock.post(CHAT, reply('<latex>New abstract.</latex>'))
+      const doc = existing ? '\\begin{abstract}Old abstract.\\end{abstract}' : 'Paper body.'
+      renderEditor(doc, { from: 0, to: 0 }, <TexGptButton />)
+      openPopup()
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Abstract Generator' }))
+      await enabled(existing ? 'Replace abstract' : 'Insert')
+      const result = screen.getByRole('dialog').querySelector('.ai-reveal-box')!
+      expect(result.classList.contains('ai-assist-reveal')).to.equal(existing && showDiff)
+      expect(Boolean(result.querySelector('.ai-texgpt-diff'))).to.equal(existing && showDiff)
+    })
+  }
+
   it('suggests titles and replaces the existing one with the chosen title', async function () {
     fetchMock.post(CHAT, reply('<titles><t>First Title</t><t>Second Title</t></titles>'))
     const doc =
@@ -252,6 +414,47 @@ describe('texgpt: components', function () {
       doc.replace('\\title{Old}', '\\title{Second Title}')
     )
   })
+
+  it('offers numbered titles in an answer and replaces the whole existing title', async function () {
+    fetchMock.post(CHAT, reply(
+      '<answer>Here are some suggested titles for your paper:\n\n1. Graph Learning for Traffic Forecasting\n2. Reliable Forecasting with Graph Networks\n3. Traffic Prediction at Scale</answer>'
+    ))
+    const oldTitle = 'A Very Long Existing Title with {Nested Details} That Must Be Replaced Entirely'
+    const doc = `\\documentclass{article}\n\\title{${oldTitle}}\n\\begin{document}\nWe forecast traffic using graph networks.\n\\end{document}`
+    const view = renderEditor(doc, { from: doc.length, to: doc.length }, <TexGptButton />)
+    openPopup()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Title Generator' }))
+    const replace = await enabled('Replace title')
+    const content = requestBody().request.messages[0].content
+    expect(content).to.include('<paper>')
+    expect(content).to.include('We forecast traffic using graph networks.')
+    expect(screen.getAllByRole('radio')).to.have.length(3)
+    fireEvent.click(screen.getByRole('radio', { name: 'Reliable Forecasting with Graph Networks' }))
+    fireEvent.click(replace)
+    expect(view.state.doc.toString()).to.equal(
+      doc.replace(oldTitle, 'Reliable Forecasting with Graph Networks')
+    )
+  })
+
+  for (const [docClass, block] of [
+    ['article', '\\noindent\\textbf{Keywords:} học máy, dự báo giao thông, mạng nơ-ron'],
+    ['IEEEtran', '\\begin{IEEEkeywords}\nhọc máy, dự báo giao thông, mạng nơ-ron\n\\end{IEEEkeywords}'],
+  ]) {
+    it(`inserts answer-wrapped Vietnamese keywords for ${docClass}`, async function () {
+      fetchMock.post(CHAT, reply('<answer>Keywords: học máy, dự báo giao thông, mạng nơ-ron</answer>'))
+      const doc = `\\documentclass{${docClass}}\n\\begin{document}\nNghiên cứu dự báo giao thông bằng học máy.\n\n\\end{document}`
+      const pos = doc.indexOf('\n\n') + 1
+      const view = renderEditor(doc, { from: pos, to: pos }, <TexGptButton />)
+      openPopup()
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Keywords Generator' }))
+      const insert = await enabled(/^Insert/)
+      expect(requestBody().request.messages[0].content).to.include('Nghiên cứu dự báo giao thông bằng học máy.')
+      expect(screen.queryByText(/^Answered/)).to.equal(null)
+      expect(view.state.doc.toString()).to.equal(doc)
+      fireEvent.click(insert)
+      expect(view.state.doc.toString()).to.equal(doc.replace('\n\n\\end{document}', `\n${block}\n\\end{document}`))
+    })
+  }
 
   it('refines the result with a follow-up', async function () {
     fetchMock.post(CHAT, reply('<latex>\\textbf{A}</latex>'))
@@ -288,12 +491,23 @@ describe('texgpt: components', function () {
   })
 
   it('asks for a provider before sending anything', async function () {
-    customLocalStorage.removeItem('ai-assist:provider')
+    clearSettings()
     renderEditor('Text', { from: 0, to: 0 }, <TexGptButton />)
     openPopup()
     send('x')
-    await screen.findByText('Set up an AI provider')
+    await screen.findByText('AI is currently unavailable. Please contact your administrator.')
     expect(fetchMock.callHistory.calls(CHAT)).to.have.length(0)
+  })
+
+  it('runs with Fast metadata when Advanced is not configured', async function () {
+    clearSettings()
+    writeFastSettings({ type: 'openai', model: 'fast-model', baseUrl: '', apiKey: '' })
+    fetchMock.post(CHAT, reply('<latex>x</latex>'))
+    renderEditor('Text', { from: 0, to: 0 }, <TexGptButton />)
+    openPopup()
+    send('x')
+    await waitFor(() => expect(fetchMock.callHistory.calls(CHAT)).to.have.length(1))
+    expect(requestBody().providerSettings.model).to.equal('fast-model')
   })
 
   it('asks for consent first when it was never given', async function () {
@@ -302,7 +516,7 @@ describe('texgpt: components', function () {
     renderEditor('Text', { from: 0, to: 0 }, <TexGptButton />)
     openPopup()
     send('x')
-    fireEvent.click(await screen.findByRole('button', { name: 'Allow and continue' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'OK' }))
     await waitFor(() =>
       expect(fetchMock.callHistory.calls(CHAT)).to.have.length(1)
     )
@@ -313,6 +527,22 @@ describe('texgpt: components', function () {
     openPopup()
     fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
     expect(view.state.field(texGptField)).to.equal(null)
+  })
+
+  it('opens tone settings outside the TeXGPT scroll container', async function () {
+    const doc = 'Our results show that the treatment works.'
+    fetchMock.post(CHAT, reply('<rewrite>The treatment is effective.</rewrite>'))
+    renderEditor(doc, { from: 0, to: doc.length }, <TexGptButton />)
+    openPopup()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Rephrase' }))
+    await enabled(/^Replace/)
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+    const chip = await screen.findByRole('button', { name: 'scientific' })
+    expect(chip.closest('.ai-texgpt-popup')).to.equal(null)
+    fireEvent.mouseDown(chip)
+    fireEvent.click(chip)
+    expect(screen.getByRole('button', { name: 'Settings' })).to.exist
+    expect(fetchMock.callHistory.calls(CHAT)).to.have.length(1)
   })
 
   it('directly shows previous Writing Tools generation when opened on cached text', async function () {
@@ -359,7 +589,7 @@ describe('texgpt: components', function () {
       ],
       index: 0,
       choice: 0,
-      durationMs: 200,
+      durationMs: 23000,
       showDiff: true,
       addPackages: false,
       timestamp: Date.now(),
@@ -368,6 +598,7 @@ describe('texgpt: components', function () {
     renderEditor(doc, { from, to }, <TexGptButton />)
     openPopup()
     expect(await screen.findByText(/make bold/)).to.exist
+    expect(screen.getByText('Written for 23s')).to.exist
     expect(fetchMock.callHistory.calls(CHAT)).to.have.length(0)
   })
 })

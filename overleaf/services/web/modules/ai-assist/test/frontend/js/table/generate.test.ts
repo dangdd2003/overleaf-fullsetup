@@ -13,7 +13,7 @@ import {
 } from '../../../../frontend/js/features/ai-assist/table/generate'
 import { parseTableReply } from '../../../../frontend/js/features/ai-assist/table/parse-output'
 
-const settings: ProviderSettings = { type: 'anthropic', baseUrl: '', apiKey: 'k', model: 'm' }
+const settings: ProviderSettings = { type: 'anthropic', baseUrl: '', apiKey: 'k', model: 'm', maxOutputTokens: 16384 }
 
 const facts: TableFacts = {
   where: { kind: 'float' },

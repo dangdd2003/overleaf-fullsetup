@@ -4,6 +4,7 @@ import React from 'react'
 import { render, cleanup } from '@testing-library/react'
 import { EditorState, EditorSelection } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
+import { history, undo } from '@codemirror/commands'
 import { CodeMirrorViewContext } from '@/features/source-editor/components/codemirror-context'
 import { EditorOpenDocContext } from '@/features/ide-react/context/editor-open-doc-context'
 import { FileTreeDataContext } from '@/shared/context/file-tree-data-context'
@@ -22,14 +23,14 @@ describe('ApplyFixListener', function () {
   let container: HTMLDivElement
   let view: EditorView
 
-  function setupEditor(docText: string, openDocName = 'main.tex') {
+  function setupEditor(docText: string, openDocName = 'main.tex', attachedDocId = 'doc-1', readOnly = false) {
     cleanup()
     container = document.createElement('div')
     document.body.appendChild(container)
 
     const state = EditorState.create({
       doc: docText,
-      extensions: [EditorState.allowMultipleSelections.of(true)],
+      extensions: [EditorState.allowMultipleSelections.of(true), EditorState.readOnly.of(readOnly), history()],
     })
     view = new EditorView({ state, parent: container })
 
@@ -39,7 +40,7 @@ describe('ApplyFixListener', function () {
     const openDocContextValue: any = {
       openDocName,
       currentDocumentId: 'doc-1',
-      currentDocument: { id: 'doc-1' },
+      currentDocument: { doc_id: attachedDocId, cm6: { view } },
       isPending: false,
       isPendingEditor: false,
     }
@@ -112,6 +113,20 @@ describe('ApplyFixListener', function () {
     expect(result.error).to.equal('pathMismatch')
   })
 
+  it('refuses programmatic writes to a read-only editor', async function () {
+    setupEditor('original', 'main.tex', 'doc-1', true)
+    expect((await dispatchReadDoc({ path: 'main.tex', requireWritable: true })).text).to.equal(null)
+    expect(await dispatchApplyEdit({ oldText: 'original', replacement: 'new' })).to.equal('error')
+    expect(view.state.doc.toString()).to.equal('original')
+  })
+
+  it('refuses reads and writes while a different document is attached', async function () {
+    setupEditor('old document', 'main.tex', 'doc-2')
+    expect((await dispatchReadDoc({ path: 'main.tex' })).error).to.equal('docIdMismatch')
+    expect(await dispatchApplyEdit({ oldText: 'old document', replacement: 'new' })).to.equal('docIdMismatch')
+    expect(view.state.doc.toString()).to.equal('old document')
+  })
+
   it('refuses an edit that names no document instead of editing the open one', async function () {
     setupEditor('line 1\nline 2\n')
 
@@ -130,6 +145,7 @@ describe('ApplyFixListener', function () {
 
     const status = await dispatchApplyEdit({
       oldText: '',
+      expectedContent: 'line 1\nline 2',
       replacement: '\\section{Conclusion}',
       isAppend: true,
     })
@@ -145,6 +161,7 @@ describe('ApplyFixListener', function () {
 
     const status = await dispatchApplyEdit({
       oldText: '',
+      expectedContent: 'line 1\nline 2\n',
       replacement: '\\section{Conclusion}\n',
       isAppend: true,
     })
@@ -160,12 +177,41 @@ describe('ApplyFixListener', function () {
 
     const status = await dispatchApplyEdit({
       oldText: '',
+      expectedContent: '',
       replacement: '\\documentclass{article}',
       isAppend: true,
     })
 
     expect(status).to.equal('applied')
     expect(view.state.doc.toString()).to.equal('\\documentclass{article}')
+  })
+
+  it('rejects an append when the reviewed document has changed or is missing', async function () {
+    setupEditor('original\nnew user text')
+    for (const expectedContent of ['original', undefined]) {
+      expect(await dispatchApplyEdit({ oldText: '', expectedContent, replacement: 'AI' })).to.equal('drifted')
+      expect(view.state.doc.toString()).to.equal('original\nnew user text')
+    }
+  })
+
+  it('does not overwrite whitespace changed after review', async function () {
+    setupEditor('  target  ')
+    const status = await dispatchApplyEdit({
+      fromOffset: 0, toOffset: 10, oldText: 'target', replacement: 'AI',
+    })
+    expect(status).to.equal('applied')
+    expect(view.state.doc.toString()).to.equal('  AI  ')
+  })
+
+  it('keeps AI changes isolated in native undo history', async function () {
+    setupEditor('hello')
+    view.dispatch({ changes: { from: 5, insert: '!' }, userEvent: 'input.type' })
+    expect(await dispatchApplyEdit({ oldText: 'hello', replacement: 'goodbye' })).to.equal('applied')
+    expect(view.state.doc.toString()).to.equal('goodbye!')
+    expect(undo(view)).to.equal(true)
+    expect(view.state.doc.toString()).to.equal('hello!')
+    expect(undo(view)).to.equal(true)
+    expect(view.state.doc.toString()).to.equal('hello')
   })
 
   it('performs surgical sub-line replacement without wiping surrounding text', async function () {
@@ -253,6 +299,16 @@ describe('ApplyFixListener', function () {
     expect(view.state.doc.toString()).to.equal('alpha\nbeta\ngamma')
   })
 
+  it('does not apply a scoped duplicate after the reviewed document changes', async function () {
+    setupEditor('beta\nbeta')
+    const status = await dispatchApplyEdit({
+      fromOffset: 0, toOffset: 4, oldText: 'beta', replacement: 'BETA',
+      allowRelocation: false, expectedContent: 'beta\nbeta\nbeta',
+    })
+    expect(status).to.equal('drifted')
+    expect(view.state.doc.toString()).to.equal('beta\nbeta')
+  })
+
   it('returns drifted if oldText is ambiguous and offsets do not match', async function () {
     setupEditor('alpha\nbeta\ngamma\nbeta\n')
 
@@ -329,7 +385,7 @@ describe('ApplyFixListener', function () {
     const openDocContextValue: any = {
       openDocName: 'main.tex',
       currentDocumentId: 'doc-1',
-      currentDocument: { id: 'doc-1' },
+      currentDocument: { doc_id: 'doc-1', cm6: { view } },
       isPending: false,
       isPendingEditor: false,
     }
@@ -374,7 +430,7 @@ describe('ApplyFixListener', function () {
     const newOpenDocContextValue: any = {
       openDocName: 'chapters/intro.tex',
       currentDocumentId: 'doc-2',
-      currentDocument: { id: 'doc-2' },
+      currentDocument: { doc_id: 'doc-2', cm6: { view } },
       isPending: false,
       isPendingEditor: false,
     }
@@ -443,7 +499,7 @@ describe('ApplyFixListener', function () {
     const openDocContextValue: any = {
       openDocName: 'main.tex',
       currentDocumentId: 'doc-1',
-      currentDocument: { id: 'doc-1' },
+      currentDocument: { doc_id: 'doc-1', cm6: { view } },
       isPending: false,
       isPendingEditor: false,
     }
@@ -556,7 +612,7 @@ describe('ApplyFixListener', function () {
     const openDocContextValue: any = {
       openDocName: 'main.tex',
       currentDocumentId: 'doc-1',
-      currentDocument: { id: 'doc-1' },
+      currentDocument: { doc_id: 'doc-1', cm6: { view } },
       isPending: false,
       isPendingEditor: false,
     }
@@ -634,7 +690,7 @@ describe('ApplyFixListener', function () {
     const openDocContextValue: any = {
       openDocName: 'main.tex',
       currentDocumentId: 'doc-1',
-      currentDocument: { id: 'doc-1' },
+      currentDocument: { doc_id: 'doc-1', cm6: { view } },
       isPending: false,
       isPendingEditor: false,
     }
@@ -706,7 +762,7 @@ describe('ApplyFixListener', function () {
       const openDocContextValue: any = {
         openDocName: 'created.tex',
         currentDocumentId: 'doc-1',
-        currentDocument: { id: 'doc-1' },
+        currentDocument: { doc_id: 'doc-1', cm6: { view } },
         isPending: false,
         isPendingEditor: false,
       }
@@ -890,7 +946,7 @@ describe('ApplyFixListener', function () {
       const openDocContextValue: any = {
         openDocName: 'main.tex',
         currentDocumentId: 'doc-1',
-        currentDocument: { id: 'doc-1' },
+        currentDocument: { doc_id: 'doc-1', cm6: { view } },
         isPending: false,
         isPendingEditor: false,
       }
@@ -950,7 +1006,7 @@ describe('ApplyFixListener', function () {
       const openDocContextValue: any = {
         openDocName: 'main.tex',
         currentDocumentId: 'doc-1',
-        currentDocument: { id: 'doc-1' },
+        currentDocument: { doc_id: 'doc-1', cm6: { view } },
       }
 
       render(
@@ -1004,7 +1060,7 @@ describe('ApplyFixListener', function () {
       const openDocContextValue: any = {
         openDocName: 'main.tex',
         currentDocumentId: 'doc-1',
-        currentDocument: { id: 'doc-1' },
+        currentDocument: { doc_id: 'doc-1', cm6: { view } },
       }
 
       render(

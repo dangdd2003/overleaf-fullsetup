@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next'
 import ToggleSetting from '@/features/ide-settings/components/toggle-setting'
 import DropdownSetting from '@/features/ide-settings/components/dropdown-setting'
 import { ApiHeading, SettingsGroup, TextSetting } from './web-search-settings'
@@ -150,6 +151,7 @@ export default function ParallelOptions({
   draft: ParallelDraft
   onChange: (next: ParallelDraft) => void
 }) {
+  const { t } = useTranslation()
   const setFlag = (key: FlagKey, value: boolean) =>
     onChange({ ...draft, [key]: value })
   const setText = (key: StringKey<ParallelDraft>, value: string) =>
@@ -210,132 +212,215 @@ export default function ParallelOptions({
   return (
     <>
       <ApiHeading
-        title="Search API"
-        description="Used for every web_search. Blank fields use the default each one names."
+        title={t('ai_assist_ws_api_search', 'Search API')}
+        description={t(
+          'ai_assist_ws_api_search_desc',
+          'Used for every web_search. Blank fields use the default each one names.'
+        )}
       />
-      <SettingsGroup title="Essentials">
+      <SettingsGroup title={t('ai_assist_ws_group_essentials', 'Essentials')}>
         {text(
           'maxResults',
-          'Results per search',
-          'Number of results to return, from 1 to 20. Default 10.',
+          t('ai_assist_ws_results_per_search', 'Results per search'),
+          t(
+            'ai_assist_ws_parallel_max_results_desc',
+            'Number of results to return, from 1 to 20. Default 10.'
+          ),
           '10',
           { type: 'number', min: 1, max: 20 }
         )}
         {dropdown(
           'mode',
-          'Search mode',
-          'Search speed and depth mode. Fast (~700ms) is recommended for agents.',
+          t('ai_assist_ws_parallel_mode', 'Search mode'),
+          t(
+            'ai_assist_ws_parallel_mode_desc',
+            'Search speed and depth mode. Fast (~700ms) is recommended for agents.'
+          ),
           [
-            { value: '', label: 'Advanced (default)' },
-            { value: 'turbo', label: 'Turbo (~300ms)' },
-            { value: 'fast', label: 'Fast (~700ms)' },
-            { value: 'basic', label: 'Basic (~500ms)' },
-            { value: 'advanced', label: 'Advanced' },
+            {
+              value: '',
+              label: t(
+                'ai_assist_ws_opt_advanced_default',
+                'Advanced (default)'
+              ),
+            },
+            {
+              value: 'turbo',
+              label: t('ai_assist_ws_opt_turbo', 'Turbo (~300ms)'),
+            },
+            {
+              value: 'fast',
+              label: t('ai_assist_ws_opt_fast_700ms', 'Fast (~700ms)'),
+            },
+            {
+              value: 'basic',
+              label: t('ai_assist_ws_opt_basic_500ms', 'Basic (~500ms)'),
+            },
+            {
+              value: 'advanced',
+              label: t('ai_assist_ws_opt_advanced', 'Advanced'),
+            },
           ]
         )}
         {text(
           'location',
-          'Country',
-          'Two-letter country code for geo-targeting, such as us or gb.',
+          t('ai_assist_ws_country', 'Country'),
+          t(
+            'ai_assist_ws_parallel_country_desc',
+            'Two-letter country code for geo-targeting, such as us or gb.'
+          ),
           'us'
         )}
         {text(
           'afterDate',
-          'Published after',
-          'Only results published on or after this date (YYYY-MM-DD).',
+          t('ai_assist_ws_parallel_published_after', 'Published after'),
+          t(
+            'ai_assist_ws_parallel_published_after_desc',
+            'Only results published on or after this date (YYYY-MM-DD).'
+          ),
           'YYYY-MM-DD'
         )}
         {text(
           'maxCharsTotal',
-          'Total characters',
-          'Maximum combined characters across all returned excerpts.',
-          'Unlimited',
+          t('ai_assist_ws_parallel_total_chars', 'Total characters'),
+          t(
+            'ai_assist_ws_parallel_total_chars_desc',
+            'Maximum combined characters across all returned excerpts.'
+          ),
+          t('ai_assist_ws_unlimited', 'Unlimited'),
           { type: 'number', min: 1 }
         )}
         {text(
           'maxCharsPerResult',
-          'Characters per excerpt',
-          'Maximum character length for each returned excerpt.',
-          'Unlimited',
+          t('ai_assist_ws_parallel_chars_per_excerpt', 'Characters per excerpt'),
+          t(
+            'ai_assist_ws_parallel_chars_per_excerpt_desc',
+            'Maximum character length for each returned excerpt.'
+          ),
+          t('ai_assist_ws_unlimited', 'Unlimited'),
           { type: 'number', min: 1 }
         )}
       </SettingsGroup>
 
-      <SettingsGroup title="Domains">
+      <SettingsGroup title={t('ai_assist_ws_group_domains', 'Domains')}>
         {text(
           'includeDomains',
-          'Only these domains',
-          'Return results from these domains, separated by commas.',
+          t('ai_assist_ws_only_these_domains', 'Only these domains'),
+          t(
+            'ai_assist_ws_only_these_domains_desc',
+            'Return results from these domains, separated by commas.'
+          ),
           'arxiv.org, ctan.org',
           { wide: true }
         )}
         {text(
           'excludeDomains',
-          'Never these domains',
-          'Leave out results from these domains, separated by commas.',
+          t('ai_assist_ws_never_these_domains', 'Never these domains'),
+          t(
+            'ai_assist_ws_never_these_domains_desc',
+            'Leave out results from these domains, separated by commas.'
+          ),
           'pinterest.com',
           { wide: true }
         )}
       </SettingsGroup>
 
-      <SettingsGroup title="Timing & cache">
+      <SettingsGroup
+        title={t('ai_assist_ws_group_timing_cache', 'Timing & cache')}
+      >
         {text(
           'timeoutSeconds',
-          'Fetch timeout',
-          'Seconds to wait for real-time page fetches (1–120). Default 15.',
+          t('ai_assist_ws_parallel_fetch_timeout', 'Fetch timeout'),
+          t(
+            'ai_assist_ws_parallel_fetch_timeout_desc',
+            'Seconds to wait for real-time page fetches (1–120). Default 15.'
+          ),
           '15',
           { type: 'number', min: 1, max: 120 }
         )}
         {text(
           'maxAgeSeconds',
-          'Max cache age',
-          'Seconds a cached page copy may be kept (minimum 600).',
+          t('ai_assist_ws_max_cache_age', 'Max cache age'),
+          t(
+            'ai_assist_ws_parallel_max_cache_age_desc',
+            'Seconds a cached page copy may be kept (minimum 600).'
+          ),
           '86400',
           { type: 'number', min: 600 }
         )}
         {toggle(
           'disableCacheFallback',
-          'Disable cache fallback',
-          'Require real-time live fetches only; fail if live crawl fails rather than returning cached copy.'
+          t(
+            'ai_assist_ws_parallel_disable_cache_fallback',
+            'Disable cache fallback'
+          ),
+          t(
+            'ai_assist_ws_parallel_disable_cache_fallback_desc',
+            'Require real-time live fetches only; fail if live crawl fails rather than returning cached copy.'
+          )
         )}
       </SettingsGroup>
 
       <ApiHeading
-        title="Extract API"
-        description="Used when web_fetch reads a page."
+        title={t('ai_assist_ws_api_extract', 'Extract API')}
+        description={t(
+          'ai_assist_ws_api_read_page_desc',
+          'Used when web_fetch reads a page.'
+        )}
       />
-      <SettingsGroup title="Essentials">
+      <SettingsGroup title={t('ai_assist_ws_group_essentials', 'Essentials')}>
         {toggle(
           'readFullContent',
-          'Full page content',
-          'Extract full markdown content of the page. Turn off to retrieve excerpts only.'
+          t('ai_assist_ws_parallel_full_page_content', 'Full page content'),
+          t(
+            'ai_assist_ws_parallel_full_page_content_desc',
+            'Extract full markdown content of the page. Turn off to retrieve excerpts only.'
+          )
         )}
         {!draft.readFullContent &&
           text(
             'readMaxCharsPerResult',
-            'Characters per excerpt',
-            'Maximum characters per excerpt when full content is disabled.',
-            'Unlimited',
+            t(
+              'ai_assist_ws_parallel_chars_per_excerpt',
+              'Characters per excerpt'
+            ),
+            t(
+              'ai_assist_ws_parallel_read_chars_desc',
+              'Maximum characters per excerpt when full content is disabled.'
+            ),
+            t('ai_assist_ws_unlimited', 'Unlimited'),
             { type: 'number', min: 1 }
           )}
         {text(
           'readTimeoutSeconds',
-          'Timeout',
-          'Seconds to wait for page extraction (1–120). Default 30.',
+          t('ai_assist_ws_timeout', 'Timeout'),
+          t(
+            'ai_assist_ws_parallel_read_timeout_desc',
+            'Seconds to wait for page extraction (1–120). Default 30.'
+          ),
           '30',
           { type: 'number', min: 1, max: 120 }
         )}
         {text(
           'readMaxAgeSeconds',
-          'Max cache age',
-          'Seconds a cached page extract may be kept (minimum 600).',
+          t('ai_assist_ws_max_cache_age', 'Max cache age'),
+          t(
+            'ai_assist_ws_parallel_read_cache_age_desc',
+            'Seconds a cached page extract may be kept (minimum 600).'
+          ),
           '86400',
           { type: 'number', min: 600 }
         )}
         {toggle(
           'readDisableCacheFallback',
-          'Disable cache fallback for extraction',
-          'Require real-time live extraction only without cached fallback.'
+          t(
+            'ai_assist_ws_parallel_disable_cache_fallback_extract',
+            'Disable cache fallback for extraction'
+          ),
+          t(
+            'ai_assist_ws_parallel_disable_cache_fallback_extract_desc',
+            'Require real-time live extraction only without cached fallback.'
+          )
         )}
       </SettingsGroup>
     </>

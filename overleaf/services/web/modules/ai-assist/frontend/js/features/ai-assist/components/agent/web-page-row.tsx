@@ -1,3 +1,4 @@
+import HoverHint from '@/shared/components/hover-hint'
 import { hostOf, safeHttpHref } from '../../agent/web-sources'
 import { SiteIcon } from './site-icon'
 
@@ -25,20 +26,21 @@ export function WebPageRow({
   // The URL came from a model or a web page: a non-http(s) one is never a link
   if (!href) {
     return (
-      <span className="ai-assist-web-row" title={hint || title || url}>
-        {body}
-      </span>
+      <HoverHint description={hint || title || url}>
+        <span className="ai-assist-web-row">{body}</span>
+      </HoverHint>
     )
   }
   return (
-    <a
-      className="ai-assist-web-row"
-      href={href}
-      target="_blank"
-      rel="noopener noreferrer"
-      title={hint || title || url}
-    >
-      {body}
-    </a>
+    <HoverHint description={hint || title || url}>
+      <a
+        className="ai-assist-web-row"
+        href={href}
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        {body}
+      </a>
+    </HoverHint>
   )
 }

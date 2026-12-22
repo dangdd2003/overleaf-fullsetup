@@ -8,6 +8,7 @@ import {
   FC,
 } from 'react'
 import getMeta from '../../utils/meta'
+import { isValidDetachMessage } from '../utils/detach-message'
 import { buildUrlWithDetachRole } from '../utils/url-helper'
 import useCallbackHandlers from '../hooks/use-callback-handlers'
 import { debugConsole } from '@/utils/debugging'
@@ -59,6 +60,14 @@ export const DetachProvider: FC<React.PropsWithChildren> = ({ children }) => {
   useEffect(() => {
     if (detachChannel) {
       const listener = (event: MessageEvent) => {
+        if (
+          !isValidDetachMessage(
+            event.data,
+            projectId,
+            window.location.origin,
+            getMeta('ol-compilesUserContentDomain')
+          )
+        ) return
         if (debugPdfDetach) {
           debugConsole.warn(`Receiving:`, event.data)
         }

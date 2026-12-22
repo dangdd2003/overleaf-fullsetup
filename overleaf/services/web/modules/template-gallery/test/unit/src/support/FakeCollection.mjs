@@ -34,7 +34,22 @@ function unsetPath(doc, dotted) {
   if (target && typeof target === 'object') delete target[keys[keys.length - 1]]
 }
 
+// An ObjectId, or the { buffer } object structuredClone leaves of one, as hex
+function objectIdHex(value) {
+  if (value == null || typeof value !== 'object') return null
+  if (typeof value.toHexString === 'function') return value.toHexString()
+  const keys = Object.keys(value)
+  if (keys.length === 1 && keys[0] === 'buffer' && value.buffer && typeof value.buffer === 'object') {
+    const bytes = Object.values(value.buffer)
+    if (bytes.length === 12) return Buffer.from(bytes).toString('hex')
+  }
+  return null
+}
+
 const same = (a, b) => {
+  const idA = objectIdHex(a)
+  const idB = objectIdHex(b)
+  if (idA || idB) return idA === idB
   if (a === null || a === undefined) return b === null || b === undefined
   if (a instanceof Date && b instanceof Date) return a.getTime() === b.getTime()
   if (typeof a === 'object' || typeof b === 'object') return JSON.stringify(a) === JSON.stringify(b)
@@ -51,6 +66,9 @@ function typeOk(value, type) {
   if (type === 'string') return typeof value === 'string'
   if (type === 'date') return value instanceof Date
   if (type === 'number') return typeof value === 'number'
+  if (type === 'object') {
+    return value !== null && typeof value === 'object' && !Array.isArray(value) && !(value instanceof Date)
+  }
   throw new Error(`FakeCollection: unsupported $type ${type}`)
 }
 
@@ -100,6 +118,8 @@ function applyUpdate(doc, update) {
   for (const [op, fields] of Object.entries(update)) {
     if (op === '$set') {
       for (const [path, value] of Object.entries(fields)) setPath(doc, path, clone(value))
+    } else if (op === '$setOnInsert') {
+      // applied by updateOne only when it inserts
     } else if (op === '$unset') {
       for (const path of Object.keys(fields)) unsetPath(doc, path)
     } else if (op === '$addToSet') {
@@ -140,6 +160,11 @@ class Cursor {
 
   sort(spec) {
     this.docs = sortDocs(this.docs, spec)
+    return this
+  }
+
+  skip(n) {
+    this.docs = this.docs.slice(n)
     return this
   }
 
@@ -196,10 +221,20 @@ export class FakeCollection {
       }
       if (created._id === undefined) created._id = randomUUID()
       applyUpdate(created, update)
+      for (const [path, value] of Object.entries(update.$setOnInsert || {})) {
+        setPath(created, path, clone(value))
+      }
       this.docs.push(created)
       return { matchedCount: 0, modifiedCount: 0, upsertedCount: 1 }
     }
     return { matchedCount: 0, modifiedCount: 0, upsertedCount: 0 }
+  }
+
+  async deleteOne(filter) {
+    const index = this.docs.findIndex(doc => matchDoc(doc, filter))
+    if (index === -1) return { deletedCount: 0 }
+    this.docs.splice(index, 1)
+    return { deletedCount: 1 }
   }
 
   // Test helper: the stored doc by id or token, without cloning

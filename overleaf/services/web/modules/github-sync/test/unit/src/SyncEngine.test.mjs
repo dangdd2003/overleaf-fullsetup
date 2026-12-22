@@ -6,6 +6,8 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 
 const execFileP = promisify(execFile)
+// Local repositories need the file transport, which production git config blocks
+const LOCAL = { gitConfig: ['protocol.file.allow=always'] }
 
 describe('SyncEngine', function () {
   let SyncEngine
@@ -24,7 +26,7 @@ describe('SyncEngine', function () {
       },
       __esModule: true,
     }))
-    ;({ default: SyncEngine } = await import('../../../app/src/SyncEngine.mjs'))
+    ;({ default: SyncEngine } = await import('../../../../git-sync/app/src/SyncEngine.mjs'))
     workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ghsync-test-'))
     upstreamDir = path.join(workDir, 'upstream.git')
     await execFileP('git', ['init', '--bare', '-b', 'main', upstreamDir])
@@ -53,7 +55,7 @@ describe('SyncEngine', function () {
   it('cloneRepo clones with a clean remote URL and disables core.symlinks', async function () {
     await commitUpstream('main.tex', 'hello v1\n')
     const repoDir = path.join(workDir, 'clone-1')
-    await SyncEngine.promises.cloneRepo(repoDir, upstreamUrl, 'main', 'unused')
+    await SyncEngine.promises.cloneRepo(repoDir, upstreamUrl, 'main', 'unused', LOCAL)
     const content = await fs.readFile(path.join(repoDir, 'main.tex'), 'utf8')
     expect(content).to.equal('hello v1\n')
     const { stdout } = await execFileP('git', ['remote', 'get-url', 'origin'], { cwd: repoDir })
@@ -77,7 +79,7 @@ describe('SyncEngine', function () {
     await fs.writeFile(path.join(repoDir, 'main.tex'), 'local edit\n')
     await SyncEngine.promises.commitAll(repoDir, 'local', 'a', 'a@e.c')
     await commitUpstream('main.tex', 'upstream edit\n')
-    await SyncEngine.promises.fetchOrigin(repoDir, 'unused')
+    await SyncEngine.promises.fetchOrigin(repoDir, 'unused', LOCAL)
     const result = await SyncEngine.promises.mergeOrigin(repoDir, 'main')
     expect(result.conflict).to.equal(true)
     expect(result.merged).to.equal(false)
@@ -87,7 +89,7 @@ describe('SyncEngine', function () {
 
   it('diffChangeSet reports added, modified, deleted, and renamed paths between shas', async function () {
     const repoDir = path.join(workDir, 'clone-diff')
-    await SyncEngine.promises.cloneRepo(repoDir, upstreamUrl, 'main', 'unused')
+    await SyncEngine.promises.cloneRepo(repoDir, upstreamUrl, 'main', 'unused', LOCAL)
 
     // Make changes upstream: add, modify, delete, rename
     const seed = path.join(workDir, 'seed')
@@ -98,7 +100,7 @@ describe('SyncEngine', function () {
     await execFileP('git', ['commit', '-m', 'prep diff files'], { cwd: seed })
     await execFileP('git', ['push', 'origin', 'main'], { cwd: seed })
 
-    await SyncEngine.promises.fetchOrigin(repoDir, 'unused')
+    await SyncEngine.promises.fetchOrigin(repoDir, 'unused', LOCAL)
 
     await fs.writeFile(path.join(seed, 'file-to-modify.tex'), 'v2\n')
     await fs.unlink(path.join(seed, 'file-to-delete.tex'))
@@ -108,7 +110,7 @@ describe('SyncEngine', function () {
     await execFileP('git', ['commit', '-m', 'make diff changes'], { cwd: seed })
     await execFileP('git', ['push', 'origin', 'main'], { cwd: seed })
 
-    await SyncEngine.promises.fetchOrigin(repoDir, 'unused')
+    await SyncEngine.promises.fetchOrigin(repoDir, 'unused', LOCAL)
 
     const { stdout: targetPrepSha } = await execFileP('git', ['rev-parse', 'origin/main~1'], { cwd: repoDir })
     const changes = await SyncEngine.promises.diffChangeSet(repoDir, targetPrepSha.trim(), 'origin/main')
@@ -125,12 +127,12 @@ describe('SyncEngine', function () {
 
   it('diffChangeSet returns unescaped non-ASCII paths', async function () {
     const repoDir = path.join(workDir, 'clone-unicode')
-    await SyncEngine.promises.cloneRepo(repoDir, upstreamUrl, 'main', 'unused')
+    await SyncEngine.promises.cloneRepo(repoDir, upstreamUrl, 'main', 'unused', LOCAL)
     const { stdout: baseSha } = await execFileP('git', ['rev-parse', 'origin/main'], { cwd: repoDir })
 
     // git's default core.quotePath=true would report this as "caf\303\251.tex"
     await commitUpstream('caf\u00e9.tex', 'unicode\n')
-    await SyncEngine.promises.fetchOrigin(repoDir, 'unused')
+    await SyncEngine.promises.fetchOrigin(repoDir, 'unused', LOCAL)
 
     const changes = await SyncEngine.promises.diffChangeSet(
       repoDir,
@@ -141,6 +143,24 @@ describe('SyncEngine', function () {
       type: 'A',
       path: 'caf\u00e9.tex',
     })
+  })
+
+  it('diffChangeSet preserves special paths, renames and file type changes', async function () {
+    const repoDir = path.join(workDir, 'clone-special')
+    await SyncEngine.promises.cloneRepo(repoDir, upstreamUrl, 'main', 'unused', LOCAL)
+    await fs.writeFile(path.join(repoDir, 'old\tname.tex'), 'rename contents')
+    await fs.writeFile(path.join(repoDir, 'type.tex'), 'regular file')
+    await SyncEngine.promises.commitAll(repoDir, 'prepare', 'a', 'a@e.c')
+    const base = await SyncEngine.promises.getHeadSha(repoDir)
+    await fs.rename(path.join(repoDir, 'old\tname.tex'), path.join(repoDir, 'new\nname.tex'))
+    await fs.unlink(path.join(repoDir, 'type.tex'))
+    await fs.symlink('target', path.join(repoDir, 'type.tex'))
+    await fs.writeFile(path.join(repoDir, 'quote"name.tex'), 'new')
+    await SyncEngine.promises.commitAll(repoDir, 'change', 'a', 'a@e.c')
+    const changes = await SyncEngine.promises.diffChangeSet(repoDir, base, 'HEAD')
+    expect(changes).to.deep.include({ type: 'R', oldPath: 'old\tname.tex', path: 'new\nname.tex' })
+    expect(changes).to.deep.include({ type: 'M', path: 'type.tex' })
+    expect(changes).to.deep.include({ type: 'A', path: 'quote"name.tex' })
   })
 
   it('runGit rejects with stderr on failure', async function () {
@@ -161,7 +181,8 @@ describe('SyncEngine', function () {
   it('writeAskpassScript creates executable script', async function () {
     const scriptPath = await SyncEngine.promises.writeAskpassScript(workDir)
     const content = await fs.readFile(scriptPath, 'utf8')
-    expect(content).to.equal('#!/bin/sh\nprintf "%s" "$GH_SYNC_TOKEN"\n')
+    expect(content).to.contain('"$GH_SYNC_TOKEN"')
+    expect(content).to.contain('Username*) printf "%s" "$GH_SYNC_USERNAME"')
     const stat = await fs.stat(scriptPath)
     expect(stat.mode & 0o777).to.equal(0o700)
   })
@@ -178,10 +199,10 @@ describe('SyncEngine', function () {
 
   it('pushRef pushes local ref to remote ref', async function () {
     const repoDir = path.join(workDir, 'clone-push')
-    await SyncEngine.promises.cloneRepo(repoDir, upstreamUrl, 'main', 'unused')
+    await SyncEngine.promises.cloneRepo(repoDir, upstreamUrl, 'main', 'unused', LOCAL)
     await fs.writeFile(path.join(repoDir, 'pushed.tex'), 'pushed\n')
     await SyncEngine.promises.commitAll(repoDir, 'push commit', 'Pusher', 'pusher@example.com')
-    await SyncEngine.promises.pushRef(repoDir, 'main', 'main', 'unused')
+    await SyncEngine.promises.pushRef(repoDir, 'main', 'main', 'unused', LOCAL)
 
     const seed = path.join(workDir, 'seed')
     await execFileP('git', ['pull', 'origin', 'main'], { cwd: seed })
@@ -191,14 +212,14 @@ describe('SyncEngine', function () {
 
   it('pushRescueBranch creates and pushes rescue branch with unique timestamp suffix', async function () {
     const repoDir = path.join(workDir, 'clone-rescue')
-    await SyncEngine.promises.cloneRepo(repoDir, upstreamUrl, 'main', 'unused')
+    await SyncEngine.promises.cloneRepo(repoDir, upstreamUrl, 'main', 'unused', LOCAL)
     await fs.writeFile(path.join(repoDir, 'rescue.tex'), 'rescue\n')
     await SyncEngine.promises.commitAll(repoDir, 'rescue commit', 'Rescuer', 'rescuer@example.com')
-    const branchName = await SyncEngine.promises.pushRescueBranch(repoDir, 'unused')
+    const branchName = await SyncEngine.promises.pushRescueBranch(repoDir, 'unused', LOCAL)
     expect(branchName).to.match(
       /^overleaf-sync-\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2}-\d{3}-[0-9a-f]{6}$/
     )
-    const branchName2 = await SyncEngine.promises.pushRescueBranch(repoDir, 'unused')
+    const branchName2 = await SyncEngine.promises.pushRescueBranch(repoDir, 'unused', LOCAL)
     expect(branchName2).to.not.equal(branchName)
 
     const seed = path.join(workDir, 'seed')
@@ -229,9 +250,9 @@ describe('SyncEngine', function () {
 
   it('fetchOrigin and token-bearing operations do not write askpass script into working tree', async function () {
     const repoDir = path.join(workDir, 'clone-clean-tree')
-    await SyncEngine.promises.cloneRepo(repoDir, upstreamUrl, 'main', 'gho_secret_token')
+    await SyncEngine.promises.cloneRepo(repoDir, upstreamUrl, 'main', 'gho_secret_token', LOCAL)
     await commitUpstream('clean-check.tex', 'clean check\n')
-    await SyncEngine.promises.fetchOrigin(repoDir, 'gho_secret_token')
+    await SyncEngine.promises.fetchOrigin(repoDir, 'gho_secret_token', LOCAL)
 
     const files = await fs.readdir(repoDir)
     expect(files.some(f => f.includes('gh-askpass'))).to.equal(false)

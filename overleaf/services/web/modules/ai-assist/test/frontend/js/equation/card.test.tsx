@@ -132,7 +132,7 @@ describe('equation: card', function () {
     render(<EquationCard {...props({ phase: { name: 'imageUnsupported' }, versions: [] })} />)
     expect(
       screen.getByText(
-        "This model can't read images. Choose a vision-capable model in AI settings, or describe the equation in words."
+        "AI cannot read images here. Please describe the equation in words."
       )
     ).to.exist
   })
@@ -140,7 +140,7 @@ describe('equation: card', function () {
   it('asks for consent before the first request', function () {
     const onConsent = sinon.spy()
     render(<EquationCard {...props({ phase: { name: 'consent' }, versions: [], onConsent })} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Allow and continue' }))
+    fireEvent.click(screen.getByRole('button', { name: 'OK' }))
     expect(onConsent.calledOnce).to.equal(true)
   })
 

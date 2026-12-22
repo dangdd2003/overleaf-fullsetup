@@ -1,10 +1,15 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
+const access = { allowed: true }
 const state = { doc: null, engine: {}, fileOps: {}, contentIO: {}, creds: {}, api: {}, mockBusy: false }
 
 const syncEngineMock = () => ({
   default: {
-    promises: new Proxy({}, { get: (_, prop) => state.engine[prop] }),
+    promises: new Proxy({}, { get: (_, prop) => prop === 'runGit'
+      ? async (dir, args) => args.includes('remote.origin.url')
+        ? { stdout: 'https://github.com/octo/paper.git\n', stderr: '' }
+        : state.engine.runGit(dir, args)
+      : state.engine[prop] }),
   },
   __esModule: true,
 })
@@ -99,9 +104,9 @@ vi.doMock('@overleaf/logger', () => ({
   },
   __esModule: true,
 }))
-vi.doMock('../../../app/src/SyncEngine.mjs', syncEngineMock)
-vi.doMock('../../../app/src/SyncFileOps.mjs', syncFileOpsMock)
-vi.doMock('../../../app/src/ProjectContentIO.mjs', projectContentIOMock)
+vi.doMock('../../../../git-sync/app/src/SyncEngine.mjs', syncEngineMock)
+vi.doMock('../../../../git-sync/app/src/SyncFileOps.mjs', syncFileOpsMock)
+vi.doMock('../../../../git-sync/app/src/ProjectContentIO.mjs', projectContentIOMock)
 vi.doMock('../../../app/src/GitHubCredentialsManager.mjs', credsMock)
 vi.doMock('../../../app/src/GitHubApiManager.mjs', apiMock)
 vi.doMock('../../../app/src/models/GithubSyncModels.mjs', modelsMock)
@@ -130,6 +135,10 @@ vi.doMock('../../../../../app/src/Features/Project/DeletedProjectReasons.mjs', (
 function resetEngine() {
   state.mockBusy = false
   state.engine = {
+    setRepoAuth: async () => {},
+    clearRepoAuth: async () => {},
+    isAncestor: async () => true,
+    resetToCommit: async () => {},
     ensureRepoExists: async () => true,
     fetchOrigin: async () => {},
     setConfig: async () => {},
@@ -146,8 +155,13 @@ function resetEngine() {
     deleteRepoDir: async () => {},
   }
   state.fileOps = { applyChangeSet: async () => [], applyImportTree: async () => [] }
-  state.contentIO = { materializeProject: async () => ['main.tex'] }
+  state.contentIO = {
+    materializeProject: async () => ['main.tex'],
+    snapshotProject: async () => new Map(),
+  }
   state.creds = {
+    hasAccess: async () => access.allowed,
+    requireAccess: async () => {},
     getCredentials: async () => ({ githubUsername: 'octo', email: 'o@e.c' }),
     getAccessToken: async () => 'tok',
     touch: async () => {},
@@ -178,10 +192,25 @@ describe('GitHubSyncManager', function () {
     manager = (await import('../../../app/src/GitHubSyncManager.mjs')).default
   })
 
+  for (const denied of ['user1', 'linked-user']) {
+    it(`rejects sync when ${denied} has no access without changing state`, async function () {
+      state.doc.user_id = 'linked-user'
+      state.creds.requireAccess = async userId => {
+        if (userId === denied) throw Object.assign(new Error('access denied'), { status: 403 })
+      }
+      await expect(manager.promises.pull('proj1')).to.be.rejectedWith('access denied')
+      expect(state.doc.syncState).to.equal('idle')
+      expect(state.doc.syncLock).to.equal(undefined)
+    })
+  }
+
+
   it('pull merges, applies the change set and stores the new sha', async function () {
+    state.engine.runGit = async () => ({ stdout: 'sha-merged\n', stderr: '' })
     const result = await manager.promises.pull('proj1')
     expect(result.code).to.equal('ok')
     expect(result.sha).to.equal('sha-merged')
+    // A successful pull stores origin's commit as the base
     expect(state.doc.lastSyncedCommitSha).to.equal('sha-merged')
     expect(state.doc.syncState).to.equal('idle')
     expect(state.doc.outgoing).to.equal(false)
@@ -199,6 +228,7 @@ describe('GitHubSyncManager', function () {
     state.engine.commitAll = async () => null
     state.engine.getHeadSha = async () => 'sha-base'
     state.engine.runGit = async () => ({ stdout: 'sha-base\n', stderr: '' })
+    state.engine.diffChangeSet = async () => []
     const result = await manager.promises.push('proj1', null)
     expect(result.code).to.equal('upToDate')
   })
@@ -313,21 +343,25 @@ describe('GitHubSyncManager', function () {
     let headCall = 0
     state.engine.getHeadSha = async () => {
       headCall += 1
-      return headCall === 1 ? 'sha-local' : 'sha-remote-squash'
+      // sync's own head read, then the reset's before-reset head, then the remote head
+      return headCall <= 2 ? 'sha-local' : 'sha-remote-squash'
     }
     state.engine.diffChangeSet = async () => [
       { type: 'D', path: 'removed-on-github.tex' },
       { type: 'M', path: 'main.tex' },
     ]
+    const original = new Map([['removed-on-github.tex', 'old'], ['main.tex', 'old']])
+    state.contentIO.materializeProject = async (_, __, { snapshot }) => {
+      for (const [path, hash] of original) snapshot.set(path, hash)
+    }
+    state.contentIO.snapshotProject = async () => new Map(original)
     const appliedChangeSets = []
     state.fileOps.applyChangeSet = async (_pid, _uid, _dir, changes) => {
       appliedChangeSets.push(changes)
-      return []
-    }
-    let importedTree = false
-    state.fileOps.applyImportTree = async () => {
-      importedTree = true
       return [{ path: 'skip.bin', code: 'github_large_files_error' }]
+    }
+    state.fileOps.applyImportTree = async () => {
+      throw new Error('A full reimport would overwrite concurrent edits')
     }
 
     const result = await manager.promises.continueAfterManualMerge('proj1')
@@ -341,9 +375,8 @@ describe('GitHubSyncManager', function () {
     expect(rescuedBeforeReset).to.equal(true)
     expect(gitCalls).to.deep.include(['reset', '--hard', 'origin/main'])
     expect(appliedChangeSets).to.deep.equal([
-      [{ type: 'D', path: 'removed-on-github.tex' }],
+      [{ type: 'D', path: 'removed-on-github.tex' }, { type: 'M', path: 'main.tex' }],
     ])
-    expect(importedTree).to.equal(true)
     expect(state.doc.syncState).to.equal('idle')
     expect(state.doc.lastSyncedCommitSha).to.equal('sha-remote-squash')
     expect(state.doc.outgoing).to.equal(false)
@@ -454,6 +487,30 @@ describe('GitHubSyncManager', function () {
     state.api.compareCommits = async () => ({ ahead_by: 3, behind_by: 1 })
     const status = await manager.promises.getStatus('proj1')
     expect(status.incoming).to.equal(3)
+  })
+
+  it('getStatus preserves linked details when the credential holder has no access', async function () {
+    state.doc.status = { incomingCommits: 2, checkedAt: new Date(0) }
+    state.creds.getAccessToken = async () => {
+      throw new Error('access denied')
+    }
+    const status = await manager.promises.getStatus('proj1')
+    expect(status.linked).to.equal(true)
+    expect(status.repo).to.deep.equal(state.doc.repo)
+    expect(status.incoming).to.equal(2)
+  })
+
+  it('getStatus blocks sync when the credential holder has no access', async function () {
+    state.doc.status = { incomingCommits: 2, checkedAt: new Date() }
+    state.doc.lastSyncedCommitSha = 'sha-1'
+    access.allowed = false
+    try {
+      const status = await manager.promises.getStatus('proj1')
+      expect(status.canSync).to.equal(false)
+      expect(status.linked).to.equal(true)
+    } finally {
+      access.allowed = true
+    }
   })
 
   it('getStatus returns linked: false when project has no state', async function () {

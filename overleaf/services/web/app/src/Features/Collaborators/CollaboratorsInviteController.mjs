@@ -311,9 +311,9 @@ const _renderInvalidPage = function (res, projectId, sharingUpdates) {
   res.status(404)
   logger.debug({ projectId }, 'invite not valid, rendering not-valid page')
   if (sharingUpdates === 'enabled') {
-    res.render('project/invite/not-valid', { title: 'Invalid Invite' })
+    res.render('project/invite/not-valid', { title: 'invalid_invite' })
   } else {
-    res.render('project/invite/not-valid-legacy', { title: 'Invalid Invite' })
+    res.render('project/invite/not-valid-legacy', { title: 'invalid_invite' })
   }
 }
 
@@ -398,7 +398,7 @@ async function viewInvite(req, res) {
       token,
       projectName: project.name,
       projectId: invite.projectId,
-      title: 'Project Invite',
+      title: 'project_invite',
     })
   } else {
     res.render('project/invite/show-legacy', {
@@ -406,7 +406,7 @@ async function viewInvite(req, res) {
       token,
       project,
       owner,
-      title: 'Project Invite',
+      title: 'project_invite',
     })
   }
 }
@@ -450,7 +450,7 @@ async function viewSharingLink(req, res) {
 
   res.render('project/invite/show', {
     projectId,
-    title: 'Project Invite',
+    title: 'project_invite',
   })
 }
 

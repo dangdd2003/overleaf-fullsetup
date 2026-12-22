@@ -1,34 +1,23 @@
 // overleaf/services/web/modules/template-gallery/app/src/jobs/SyncSettings.mjs
 import { configCol } from '../persistence/Collections.mjs'
 
-// Admin settings, stored in the config collection and read through a short
-// cache because the sync asks often:
-//   autoSync     off by default: nothing is fetched from overleaf.com unless
-//                an admin clicks "Sync now". When on, a sync runs every
-//                refetchDays days.
-//   refetchDays  a template synced longer ago than this is fetched again
+// Read the persisted switch at each decision, including on another web worker.
+// Only an explicit boolean true opts in to automatic sync.
 const DOC_ID = 'syncSettings'
 const DAY = 24 * 60 * 60 * 1000
 export const DEFAULT_REFETCH_DAYS = 7
 export const MIN_REFETCH_DAYS = 1
 export const MAX_REFETCH_DAYS = 365
-const CACHE_MS = 30_000
-
-let cached = null
-
 /**
  * @returns {Promise<{ autoSync: boolean, refetchDays: number }>}
  */
 export async function get() {
-  if (cached && Date.now() - cached.at < CACHE_MS) return cached.value
   const col = await configCol()
   const doc = await col.findOne({ _id: DOC_ID })
-  const value = {
+  return {
     autoSync: doc?.autoSync === true,
     refetchDays: parseRefetchDays(doc?.refetchDays) ?? DEFAULT_REFETCH_DAYS,
   }
-  cached = { at: Date.now(), value }
-  return value
 }
 
 export async function refetchIntervalMs() {
@@ -39,6 +28,8 @@ export async function refetchIntervalMs() {
  * A whole number of days within the allowed range, or null.
  */
 export function parseRefetchDays(value) {
+  if (typeof value === 'string' && !/^\d+$/.test(value.trim())) return null
+  if (typeof value !== 'number' && typeof value !== 'string') return null
   const days = Number(value)
   if (!Number.isInteger(days)) return null
   if (days < MIN_REFETCH_DAYS || days > MAX_REFETCH_DAYS) return null
@@ -69,7 +60,6 @@ export async function save({ autoSync, refetchDays } = {}) {
     { $set: { ...set, updatedAt: new Date() } },
     { upsert: true }
   )
-  cached = null
   return get()
 }
 
@@ -79,16 +69,11 @@ function codedError(code, message) {
   return err
 }
 
-export function resetForTests() {
-  cached = null
-}
-
 export default {
   get,
   refetchIntervalMs,
   parseRefetchDays,
   save,
-  resetForTests,
   DEFAULT_REFETCH_DAYS,
   MIN_REFETCH_DAYS,
   MAX_REFETCH_DAYS,

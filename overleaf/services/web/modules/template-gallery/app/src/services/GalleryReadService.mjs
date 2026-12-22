@@ -4,7 +4,14 @@
 // fields, media) it asks MirrorService for it at interactive priority, but
 // never waits longer than a short timeout: the page renders with what we have.
 
-import { itemsCol, tagsCol, listingsCol } from '../persistence/Collections.mjs'
+import {
+  itemsCol,
+  tagsCol,
+  listingsCol,
+  uploadsCol,
+  UPLOADS_COLLECTION,
+} from '../persistence/Collections.mjs'
+import SyncSettings from '../jobs/SyncSettings.mjs'
 import * as MirrorService from './mirror/MirrorService.mjs'
 import {
   PAGE_SIZE,
@@ -25,6 +32,8 @@ const LISTING_SORT = Object.freeze({ recentOrder: -1, objectIDNum: -1 })
 
 // Fields a listing card needs. Never ship mainText/abstractHtml on listings.
 const CARD_PROJECTION = Object.freeze({
+  origin: 1,
+  version: 1,
   _id: 0,
   token: 1,
   family: 1,
@@ -38,6 +47,19 @@ const CARD_PROJECTION = Object.freeze({
 
 const DETAIL_PROJECTION = Object.freeze({
   thumbDataUri: 0,
+})
+
+// Published templates (templateGalleryUploads) are read with their filestore
+// id and version, which the media handlers need.
+const UPLOAD_MEDIA_PROJECTION = Object.freeze({
+  _id: 1,
+  token: 1,
+  slug: 1,
+  family: 1,
+  state: 1,
+  origin: 1,
+  owner: 1,
+  version: 1,
 })
 
 const MEDIA_PROJECTION = Object.freeze({
@@ -72,6 +94,43 @@ function visibilityFilter({ includeUnpublished = false } = {}) {
   return includeUnpublished ? {} : { state: 'published' }
 }
 
+// A published template is public; its owner and site admins also see it
+// while it is pending, rejected or unpublished.
+function uploadVisibilityFilter({ includeUnpublished = false, viewerId = null } = {}) {
+  if (includeUnpublished) return {}
+  if (!viewerId) return { state: 'published' }
+  return { $or: [{ state: 'published' }, { owner: viewerId }] }
+}
+
+async function findUpload(token, opts, projection) {
+  const col = await uploadsCol()
+  return col.findOne(
+    { token, ...uploadVisibilityFilter(opts) },
+    { projection }
+  )
+}
+
+// Aggregation that lists mirrored items and published templates together.
+// Both collections share the listing fields and sort keys.
+function unionPipeline(filter, projection) {
+  return [
+    { $match: filter },
+    { $project: projection },
+    {
+      $unionWith: {
+        coll: UPLOADS_COLLECTION,
+        pipeline: [{ $match: filter }, { $project: projection }],
+      },
+    },
+  ]
+}
+
+const UNION_CARD_PROJECTION = Object.freeze({
+  ...CARD_PROJECTION,
+  recentOrder: 1,
+  objectIDNum: 1,
+})
+
 // Tombstoned duplicates (duplicateOf set) are never listed or counted.
 function listingFilter(scope, tagName = null) {
   const filter = { state: 'published', 'mirror.removedAt': null, duplicateOf: null }
@@ -87,7 +146,11 @@ function listingFilter(scope, tagName = null) {
 async function settleWithin(label, ms, task) {
   let timer
   const pending = Promise.resolve()
-    .then(task)
+    .then(async () => {
+      // A public cache miss is not a request to start a manual sync.
+      if (!(await SyncSettings.get()).autoSync) return null
+      return task()
+    })
     .catch(err => {
       logWarn('tg.read.mirror_failed', { label, message: err?.message })
       return null
@@ -132,15 +195,30 @@ export async function listPage({ scope, tagName = null, page = 1 }) {
   const current = clampPage(page)
   const col = await itemsCol()
   const filter = listingFilter(scope, tagName)
-  const total = await col.countDocuments(filter)
+  const uploads = await uploadsCol()
+  const [itemTotal, uploadTotal] = await Promise.all([
+    col.countDocuments(filter),
+    uploads.countDocuments(filter),
+  ])
+  const total = itemTotal + uploadTotal
   const totalPages = totalPagesFor(total, PAGE_SIZE)
   let items = []
-  if (current <= totalPages) {
+  if (current <= totalPages && uploadTotal === 0) {
     items = await col
       .find(filter, { projection: CARD_PROJECTION })
       .sort(LISTING_SORT)
       .skip((current - 1) * PAGE_SIZE)
       .limit(PAGE_SIZE)
+      .toArray()
+  } else if (current <= totalPages) {
+    items = await col
+      .aggregate([
+        ...unionPipeline(filter, UNION_CARD_PROJECTION),
+        { $sort: LISTING_SORT },
+        { $skip: (current - 1) * PAGE_SIZE },
+        { $limit: PAGE_SIZE },
+        { $project: CARD_PROJECTION },
+      ])
       .toArray()
   }
   return { items, total, totalPages, page: current }
@@ -212,8 +290,7 @@ export async function computeTagFallback(scope, tagName) {
   const col = await itemsCol()
   const rows = await col
     .aggregate([
-      { $match: listingFilter(scope, tagName) },
-      { $project: { _id: 0, tags: 1 } },
+      ...unionPipeline(listingFilter(scope, tagName), { _id: 0, tags: 1 }),
       { $unwind: '$tags' },
       {
         $group: {
@@ -296,10 +373,19 @@ export async function getTagView({ scope, tagName, page = 1, count }) {
  * callers only see published items; site admins see every state. Detail
  * fields missing from the mirror are fetched on demand, bounded by a timeout.
  */
-export async function getItemByToken(requestedToken, { includeUnpublished = false } = {}) {
+export async function getItemByToken(
+  requestedToken,
+  { includeUnpublished = false, viewerId = null } = {}
+) {
   if (!isValidToken(requestedToken)) return null
   const token = await servedToken(requestedToken, { includeUnpublished })
-  if (!token) return null
+  if (!token) {
+    return findUpload(
+      requestedToken,
+      { includeUnpublished, viewerId },
+      DETAIL_PROJECTION
+    )
+  }
   const col = await itemsCol()
   const filter = { token, ...visibilityFilter({ includeUnpublished }) }
   const item = await col.findOne(filter, { projection: DETAIL_PROJECTION })
@@ -318,10 +404,19 @@ export async function getItemByToken(requestedToken, { includeUnpublished = fals
 /**
  * Small projection used by the thumbnail/preview/PDF handlers.
  */
-export async function getMediaItem(requestedToken, { includeUnpublished = false } = {}) {
+export async function getMediaItem(
+  requestedToken,
+  { includeUnpublished = false, viewerId = null } = {}
+) {
   if (!isValidToken(requestedToken)) return null
   const token = await servedToken(requestedToken, { includeUnpublished })
-  if (!token) return null
+  if (!token) {
+    return findUpload(
+      requestedToken,
+      { includeUnpublished, viewerId },
+      UPLOAD_MEDIA_PROJECTION
+    )
+  }
   const col = await itemsCol()
   return col.findOne(
     { token, ...visibilityFilter({ includeUnpublished }) },

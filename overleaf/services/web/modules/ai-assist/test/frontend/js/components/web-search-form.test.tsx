@@ -5,6 +5,7 @@ import { render, screen, fireEvent } from '@testing-library/react'
 import fetchMock from 'fetch-mock'
 import WebSearchForm from '../../../../frontend/js/features/ai-assist/components/web-search-form'
 import { MultiWebSearchSettings } from '../../../../frontend/js/features/ai-assist/providers/types'
+import { draftFromFirecrawl, firecrawlOptionsFromDraft } from '../../../../frontend/js/features/ai-assist/components/firecrawl-options'
 
 function setMeta() {
   window.metaAttributesCache?.clear()
@@ -24,6 +25,71 @@ describe('WebSearchForm', function () {
   afterEach(function () {
     fetchMock.removeRoutes().clearHistory()
     customLocalStorage.clear()
+    document.head.innerHTML = ''
+    window.metaAttributesCache?.clear()
+  })
+
+  it('lets an admin configure rotation with one active provider and reopen the saved choice', function () {
+    const onSave = sinon.spy()
+    const { unmount } = render(<WebSearchForm admin initial={{ sourceMode: 'custom', providers: {
+      tavily: { enabled: true, apiKeys: ['saved-key'] },
+    } }} onSave={onSave} onCancel={() => {}} />)
+    fireEvent.change(screen.getByLabelText('Rotation strategy'), { target: { value: 'provider-priority' } })
+    expect((screen.getByLabelText('Primary provider') as HTMLSelectElement).value).to.equal('tavily')
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    const saved = onSave.firstCall.args[0]
+    expect(saved).to.include({ rotationStrategy: 'provider-priority', primaryProvider: 'tavily' })
+    unmount()
+    render(<WebSearchForm admin initial={saved} onSave={onSave} onCancel={() => {}} />)
+    expect((screen.getByLabelText('Rotation strategy') as HTMLSelectElement).value).to.equal('provider-priority')
+    fireEvent.change(screen.getByLabelText('Rotation strategy'), { target: { value: 'sticky' } })
+    expect((screen.getByLabelText('Initial provider') as HTMLSelectElement).value).to.equal('tavily')
+  })
+
+  it('opts in to academic search without another provider and can turn it off', function () {
+    const onSave = sinon.spy()
+    const { unmount } = render(<WebSearchForm admin initial={{ sourceMode: 'custom', providers: {} }} onSave={onSave} onCancel={() => {}} />)
+    const checkbox = screen.getByLabelText('Enable academic search') as HTMLInputElement
+    expect(checkbox.checked).to.equal(false)
+    fireEvent.click(checkbox)
+    expect(screen.queryByRole('button', { name: /test search/i })).to.equal(null)
+    expect(screen.getByText(/queries are sent only to the selected public academic index/i)).to.exist
+    fireEvent.click(screen.getByRole('button', { name: /^save$/i }))
+    expect(onSave.firstCall.args[0].academicSearch).to.equal(true)
+    unmount()
+    render(<WebSearchForm admin initial={onSave.firstCall.args[0]} onSave={onSave} onCancel={() => {}} />)
+    const restored = screen.getByLabelText('Enable academic search') as HTMLInputElement
+    expect(restored.checked).to.equal(true)
+    fireEvent.click(restored)
+    expect(restored.checked).to.equal(false)
+    fireEvent.click(screen.getByRole('button', { name: /^save$/i }))
+    expect(onSave.secondCall.args[0]).not.to.have.property('academicSearch')
+  })
+
+  it('removes the opt-in when disabled with a configured provider', function () {
+    const onSave = sinon.spy()
+    render(<WebSearchForm admin initial={{ sourceMode: 'custom', providers: { ollama: { enabled: true, apiKeys: ['key'] } }, academicSearch: true }} onSave={onSave} onCancel={() => {}} />)
+    fireEvent.click(screen.getByLabelText('Enable academic search'))
+    fireEvent.click(screen.getByRole('button', { name: /^save$/i }))
+    expect(onSave.firstCall.args[0]).not.to.have.property('academicSearch')
+  })
+
+  it('preserves and edits admin cache preferences, including zero', function () {
+    const onSave = sinon.spy()
+    render(<WebSearchForm admin initial={{ sourceMode: 'custom', providers: { ollama: { enabled: true, apiKeys: ['key'] } }, cacheHours: 0, maxCachedSearches: 23, maxCachedPages: 7 }} onSave={onSave} onCancel={() => {}} />)
+    expect((screen.getByLabelText('Cache duration (hours)') as HTMLInputElement).value).to.equal('0')
+    fireEvent.change(screen.getByLabelText('Maximum cached pages'), { target: { value: '12' } })
+    fireEvent.click(screen.getByRole('button', { name: /^save$/i }))
+    expect(onSave.firstCall.args[0]).to.include({ cacheHours: 0, maxCachedSearches: 23, maxCachedPages: 12 })
+  })
+
+  it('round trips all Firecrawl source choices and explicit auto options', function () {
+    for (const sources of [['web'], ['news'], ['web', 'news']] as Array<Array<'web' | 'news'>>) {
+      const config = { search: { sources }, scrape: { pdfMode: 'auto' as const, proxy: 'auto' as const } }
+      const result = firecrawlOptionsFromDraft(draftFromFirecrawl(config), { cloud: true })
+      expect(result.search?.sources).to.deep.equal(sources)
+      expect(result.scrape).to.include({ pdfMode: 'auto', proxy: 'auto' })
+    }
   })
 
   it('renders an add provider box rather than listing all providers in full', function () {

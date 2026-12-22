@@ -364,7 +364,7 @@ export const SLASH_COMMANDS: SlashCommandDefinition[] = [
     aliases: ['lint', 'consistency'],
     label: 'Check consistency',
     description: 'Find broken refs, missing citations and notation drift',
-    argumentHint: '[refs|cites|notation|terms]',
+    argumentHint: '[refs|cites|claims|notation|terms]',
     params: [
       {
         name: 'categories',
@@ -375,6 +375,7 @@ export const SLASH_COMMANDS: SlashCommandDefinition[] = [
           labels: 'references and labels',
           cites: 'citations',
           citations: 'citations',
+          claims: 'claims against their sources',
           notation: 'notation and units',
           units: 'notation and units',
           terms: 'terms and acronyms',

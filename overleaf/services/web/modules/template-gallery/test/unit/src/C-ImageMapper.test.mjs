@@ -52,6 +52,16 @@ describe('C ImageMapper', () => {
     )
   })
 
+  it('reads the TeX Live year of dated monthly builds', () => {
+    Settings.allowedImageNames = [
+      { imageName: 'texlive-full:2024_2026-12-01', imageDesc: 'TeX Live 2024' },
+      { imageName: 'texlive-full:2026', imageDesc: 'TeX Live 2026' },
+    ]
+    const res = ImageMapper.resolveImage({ texImage: 'texlive-full:2024.1' }, DEFAULTS)
+    expect(res.imageBasename).toBe('texlive-full:2024_2026-12-01')
+    expect(res.source).toBe('closest')
+  })
+
   it('never throws for legacy or unknown images', () => {
     const legacy = ImageMapper.resolveImage({ texImage: 'wl_texlive:2018.1' }, DEFAULTS)
     expect(legacy.ok).toBe(true)

@@ -1,0 +1,60 @@
+.bulk-import-results {
+  margin-top: var(--spacing-06);
+  max-height: 300px;
+  overflow: auto;
+  border: 1px solid var(--border-divider-themed);
+  border-radius: var(--border-radius-base);
+
+  // Tables outside the project list page are light only: follow the modal theme
+  .table {
+    --bs-table-color: var(--content-primary-themed);
+    --bs-table-bg: transparent;
+    --bs-border-divider: var(--border-divider-themed);
+
+    margin-bottom: 0;
+  }
+
+  th,
+  td {
+    vertical-align: middle;
+    overflow-wrap: anywhere;
+  }
+
+  .bulk-import-open {
+    white-space: nowrap;
+
+    a {
+      color: var(--link-web-themed);
+
+      &:hover {
+        color: var(--link-web-hover-themed);
+      }
+    }
+  }
+}
+
+.bulk-import-status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-02);
+
+  .material-symbols {
+    font-size: var(--font-size-04);
+  }
+}
+
+.bulk-import-status-secondary {
+  color: var(--content-secondary-themed);
+}
+
+.bulk-import-status-positive {
+  color: var(--content-positive-themed);
+}
+
+.bulk-import-status-warning {
+  color: var(--content-warning-themed);
+}
+
+.bulk-import-status-danger {
+  color: var(--content-danger-themed);
+}

@@ -1,27 +1,28 @@
+import { resolveChatModel } from '../provider-store'
 import { useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { UserSettingsContext } from '@/shared/context/user-settings-context'
 import { ProjectContext } from '@/shared/context/project-context'
 import { applyLiveSettingsUpdate } from '../agent/live-settings-updater'
 import { debugConsole } from '@/utils/debugging'
 import { AiAssistant } from '../assistant'
+import { type ChatModel, getStoredChatModel } from '../agent/chat-history-client'
 import {
   hasConsented,
   isWebToolsAvailable,
-  readWebSearchSettings,
   recordConsent,
 } from '../provider-store'
 import { isConnectorsEnabled } from '../connectors/api'
 import { getChatConnectorIds } from '../connectors/chat-selection'
-import { runAgent } from '../agent/run-agent'
-import { resolveLimits } from '../providers/types'
+import { type ProviderSettings } from '../providers/types'
 import { useProjectHandle } from '../agent/use-project-handle'
-import { AgentTool } from '../agent/tools/registry'
-import { EditRequest } from '../agent/project-handle'
 import { locateAnchorInText } from '../agent/latex-matcher'
-import { TranscriptEntry } from '../agent/agent-messages'
+import {
+  TranscriptEntry,
+} from '../agent/agent-messages'
 import {
   AgentEvent,
   ApprovalContext,
+  ApprovalDecision,
   dispatchAiEditHighlight,
 } from '../agent/agent-events'
 import { AgentMode } from '../agent/agent-mode'
@@ -30,6 +31,7 @@ import {
   emptyAgentState,
   reduceAgentEvent,
   cancelPendingToolCalls,
+  countTrailingPendingUserEntries,
   withoutLiveReply,
 } from '../agent/agent-state'
 import {
@@ -106,42 +108,38 @@ function sweepCompileClaims() {
 }
 
 export function useAgentRun({
-  tools,
-  systemPrompt,
-  requireTool,
+  source,
   cacheKey,
-  onEvent,
   initialTranscript,
   initialMode,
   chatId,
+  chatModel,
 }: {
-  tools: Record<string, AgentTool>
-  /** A narrow run (the compile-log fix) supplies its own, smaller prompt. */
-  systemPrompt?: string
-  /** See runAgent: the tool the run must call before it may finish. */
-  requireTool?: string
+  source?: 'suggest-fix'
   cacheKey?: string
-  onEvent?: (event: AgentEvent, nextState: AgentState) => void
   initialTranscript?: TranscriptEntry[]
   initialMode?: AgentMode
   chatId?: string
+  chatModel?: 'fast' | 'advanced'
 }) {
   const [state, setState] = useState<AgentState>(() =>
     emptyAgentState(initialTranscript ?? [], initialMode ?? 'manual')
   )
   const [needsConsent, setNeedsConsent] = useState(false)
+  const [modeUpdating, setModeUpdating] = useState(false)
+  const [modeUpdateFailed, setModeUpdateFailed] = useState(false)
   // A run followed from part-way through is still sending what it had
   // already written, which is shown at once rather than animated again
   const [catchingUp, setCatchingUp] = useState(false)
-  const abortRef = useRef<AbortController | null>(null)
+  const isFix = source === 'suggest-fix'
+  const chatModelRef = useRef(chatModel)
+  chatModelRef.current = chatModel
+  const startGeneration = useRef(0)
   const currentRunIdRef = useRef<string | null>(null)
   // The last event of the followed run that the transcript holds
   const lastSeqRef = useRef(0)
   const streamCleanupRef = useRef<(() => void) | null>(null)
   const callMapRef = useRef<Map<string, string>>(new Map())
-  const approvalRef = useRef<
-    ((decision: { accepted: boolean; note?: string }) => void) | null
-  >(null)
   const chatIdRef = useRef(chatId)
   chatIdRef.current = chatId
 
@@ -167,23 +165,15 @@ export function useAgentRun({
    */
   const modeRef = useRef(state.mode)
   modeRef.current = state.mode
+  const activeModelRoleRef = useRef<'fast' | 'advanced' | null>(null)
+  const activeFallbackFromRef = useRef<'advanced' | null>(null)
+  const pendingModeRef = useRef<{ mode: AgentMode; resolve: () => void } | null>(null)
   const pendingApprovalRef = useRef(state.pendingApproval)
   pendingApprovalRef.current = state.pendingApproval
 
-  const requestApproval = useCallback(
-    (_edit: EditRequest, context: { startLine: number }) =>
-      new Promise<{ accepted: boolean; note?: string }>(resolve => {
-        approvalRef.current = resolve
-        setApprovalContext(current => ({ ...current, ...context }))
-      }),
-    []
-  )
-
-  const handle = useProjectHandle({ requestApproval })
+  const handle = useProjectHandle()
   const handleRef = useRef(handle)
   handleRef.current = handle
-  const onEventRef = useRef(onEvent)
-  onEventRef.current = onEvent
   const requestedCompileIdsRef = useRef<Set<string>>(new Set())
   const finishedCallIdsRef = useRef<Set<string>>(new Set())
 
@@ -223,6 +213,8 @@ export function useAgentRun({
 
   const handleStreamEvent = useCallback((event: AgentEvent) => {
     if (event.type === 'modeChanged') {
+      const pending = pendingModeRef.current
+      if (pending?.mode === event.mode) pending.resolve()
       modeRef.current = event.mode
     }
     if (event.type === 'toolCallStarted') {
@@ -264,6 +256,7 @@ export function useAgentRun({
         setForCall({ kind: event.kind, connector: event.connector })
       } else if (event.edit) {
         const edit = event.edit
+        setForCall({ edit })
         if (typeof edit?.startLine === 'number' && edit.startLine > 0) {
           setForCall({ startLine: edit.startLine })
         } else if (edit?.path) {
@@ -341,11 +334,7 @@ export function useAgentRun({
         }, REPLAY_SETTLE_MS)
       }
     }
-    setState(current => {
-      const next = reduceAgentEvent(current, event)
-      onEventRef.current?.(event, next)
-      return next
-    })
+    setState(current => reduceAgentEvent(current, event))
   }, [])
 
   const onRunEvent = useCallback(
@@ -357,51 +346,43 @@ export function useAgentRun({
   )
 
   const onDecision = useCallback(
-    async (decision: {
-      accepted: boolean
-      always?: boolean
-      note?: string
-      nextMode?: AgentMode
-    }) => {
+    async (decision: ApprovalDecision) => {
       const pending = pendingApprovalRef.current
-      // The card goes the moment the user chooses: the call drops back into
-      // its activity line, which animates while the background applies it.
-      // The approval context stays, so that line keeps the edit's lines.
-      setState(current =>
-        current.pendingApproval && current.pendingApproval === pending
-          ? { ...current, pendingApproval: null }
-          : current
-      )
-      try {
-        if (currentRunIdRef.current) {
-          await approveBackgroundEdit(currentRunIdRef.current, decision)
-        } else {
-          approvalRef.current?.(decision)
-          approvalRef.current = null
+      if (!pending || pending !== state.pendingApproval || decision.id !== pending.id) {
+        throw new Error('This approval is no longer pending.')
+      }
+      const runId = currentRunIdRef.current
+      // The server matches decisions to a tool call, not just a run. Keep the
+      // card available on transport errors instead of optimistically hiding it.
+      if (runId) {
+        if (decision.accepted && pending.edit && pending.edit.action !== 'create' && pending.edit.toolName !== 'create_file') {
+          const ready = await handleRef.current.prepareFileForServerEdit?.(pending.edit.path)
+          if (!ready || currentRunIdRef.current !== runId || pendingApprovalRef.current !== pending) {
+            throw new Error('The reviewed document is no longer ready in this editor.')
+          }
         }
-      } catch (error) {
-        setState(current =>
-          current.pendingApproval || !pending
-            ? current
-            : { ...current, pendingApproval: pending }
-        )
-        throw error
+        await approveBackgroundEdit(runId, { ...decision, id: pending.id })
+      } else {
+        throw new Error('This approval is no longer connected to a run.')
+      }
+      if (currentRunIdRef.current === runId) {
+        setState(current => current.pendingApproval === pending
+          ? { ...current, pendingApproval: null } : current)
       }
     },
-    []
+    [state.pendingApproval]
   )
 
   /**
    * Sends a message into the run that is already going.
    *
-   * Returns false when there is no live run to take it — no run id, an in-page
-   * run (which has no message endpoint), or a run that finished between the
+   * Returns false when there is no live chat to take it — no run id, a log fix, or a run that finished between the
    * user typing and pressing send. The caller starts a normal run instead.
    */
   const queueMessage = useCallback(
     async (entry: TranscriptEntry): Promise<boolean> => {
       const runId = currentRunIdRef.current
-      if (!runId || systemPrompt || entry.role !== 'user') return false
+      if (!runId || isFix || entry.role !== 'user') return false
       const accepted = await sendBackgroundRunMessage(
         projectIdRef.current,
         runId,
@@ -411,11 +392,12 @@ export function useAgentRun({
           contextText: entry.contextText,
           commandText: entry.commandText,
           command: entry.command,
+          webSearchEnabled: entry.webSearchEnabled ?? false,
         }
       ).catch(() => false)
       return accepted
     },
-    [systemPrompt]
+    [isFix]
   )
 
   /**
@@ -457,33 +439,54 @@ export function useAgentRun({
   }, [])
 
   const setMode = useCallback((mode: AgentMode) => {
-    // Before the re-render, so a send in the same tick starts in the new mode.
-    modeRef.current = mode
-    setState(current => ({ ...current, mode }))
-    if (currentRunIdRef.current) {
-      void setBackgroundRunMode(
-        projectIdRef.current,
-        currentRunIdRef.current,
-        mode
-      ).catch(err => {
-        debugConsole.warn('Failed to set background run mode:', err)
-      })
+    const runId = currentRunIdRef.current
+    if (!runId) {
+      // Before the re-render, so a send in the same tick uses the new mode.
+      setModeUpdateFailed(false)
+      modeRef.current = mode
+      setState(current => ({ ...current, mode }))
+      return Promise.resolve(true)
     }
+    // A live run's stream, not the HTTP response, confirms its actual mode.
+    if (pendingModeRef.current) return Promise.resolve(false)
+    setModeUpdating(true)
+    setModeUpdateFailed(false)
+    const update = (async () => {
+      let resolveEvent!: () => void
+      const confirmed = new Promise<boolean>(resolve => {
+        resolveEvent = () => resolve(true)
+      })
+      const pending = { mode, resolve: resolveEvent }
+      pendingModeRef.current = pending
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const timeout = new Promise<boolean>(resolve => {
+        timer = setTimeout(() => resolve(false), 10_000)
+      })
+      const failed = setBackgroundRunMode(projectIdRef.current, runId, mode)
+        .then(() => new Promise<boolean>(() => {}))
+        .catch(err => {
+          debugConsole.warn('Failed to set background run mode:', err)
+          return false
+        })
+      const result = await Promise.race([confirmed, failed, timeout])
+      clearTimeout(timer)
+      if (pendingModeRef.current === pending) pendingModeRef.current = null
+      const succeeded = result && currentRunIdRef.current === runId
+      setModeUpdating(false)
+      if (currentRunIdRef.current === runId) setModeUpdateFailed(!succeeded)
+      return succeeded
+    })()
+    return update
   }, [])
 
   const stop = useCallback(async () => {
     const runId = currentRunIdRef.current
     const cleanup = streamCleanupRef.current
     currentRunIdRef.current = null
-    abortRef.current?.abort()
-    // Only the background path owns this storage key. An in-page run (systemPrompt
-    // set) shares the same projectId, and clearing it here would drop the main
-    // chat's live run id and break its reconnect.
-    if (!systemPrompt) {
+    ++startGeneration.current
+    if (!isFix && getStoredActiveRunId(projectId) === runId) {
       setStoredActiveRunId(projectId, null)
     }
-    approvalRef.current?.({ accepted: false })
-    approvalRef.current = null
     setApprovalContext(null)
     setState(current => ({
       ...current,
@@ -510,29 +513,32 @@ export function useAgentRun({
       ...current,
       transcript: cancelPendingToolCalls(current.transcript),
     }))
-  }, [projectId, systemPrompt, whenRunEnded])
+  }, [projectId, isFix, whenRunEnded])
 
-  const startMainRun = useCallback(
+  const startServerRun = useCallback(
     (
       runChatId: string | undefined,
       payload: TranscriptEntry[],
       mode: AgentMode,
-      assistantSettings: any,
-      compact?: { trigger: 'manual' | 'auto'; instructions?: string }
+      assistantSettings: ProviderSettings,
+      runModel: ChatModel | undefined,
+      compact?: { trigger: 'manual' | 'auto'; instructions?: string },
+      modelOverride?: 'fast' | 'advanced'
     ) => {
-      const connectorIds = isConnectorsEnabled()
-        ? getChatConnectorIds(runChatId)
-        : null
+      const connectorIds = !isFix && isConnectorsEnabled()
+        ? getChatConnectorIds(runChatId) ?? undefined
+        : []
       return startBackgroundRun({
         projectId,
         transcript: payload,
         providerSettings: assistantSettings,
-        mode,
-        chatId: runChatId,
-        webSearchSettings: isWebToolsAvailable()
-          ? readWebSearchSettings()
-          : null,
-        ...(connectorIds ? { connectorIds } : {}),
+        webSearchEnabled: isFix
+          ? isWebToolsAvailable()
+          : [...payload].reverse().find(entry => entry.role === 'user')?.webSearchEnabled ?? false,
+        chatModel: isFix ? undefined : runModel,
+        ...(modelOverride ? { modelOverride } : {}),
+        mode: isFix ? 'manual' : mode,
+        ...(isFix ? { source } : { chatId: runChatId, connectorIds }),
         trackActive: false,
         ...(compact
           ? {
@@ -543,29 +549,36 @@ export function useAgentRun({
           : {}),
       })
     },
-    [projectId]
+    [projectId, source, isFix]
   )
 
   const run = useCallback(
     async (
       transcript: TranscriptEntry[],
-      // A one-click fix hands in what it prepared for this run (web tools and
-      // the prompt that matches them); everything else uses the hook's own.
       overrides: {
-        tools?: Record<string, AgentTool>
-        systemPrompt?: string
         /** A `/compact` run: summarizes the chat, no tools, no reply. */
         compact?: { trigger: 'manual' | 'auto'; instructions?: string }
+        /** Per-request model override (e.g. "Try with Fast") without altering saved settings. */
+        modelOverride?: 'fast' | 'advanced'
       } = {}
     ): Promise<boolean | undefined> => {
-      const runTools = overrides.tools ?? tools
-      const runSystemPrompt = overrides.systemPrompt ?? systemPrompt
       const compact = overrides.compact
+      const modelOverride = overrides.modelOverride
       // The chat this run belongs to. The panel may move to another chat while
       // the run is being started; the run then carries on for this one.
       const runChatId = chatIdRef.current
       const leftChat = () => chatIdRef.current !== runChatId
-      const assistant = AiAssistant.fromStoredSettings()
+      // Capture metadata and routing together, before stopping any previous
+      // run. A switch during that await must not mix two models in one request.
+      const requestedModel = modelOverride ?? (isFix ? 'advanced' : chatModelRef.current)
+      const runModel = modelOverride === 'fast' ? 'fast' : resolveChatModel(requestedModel)
+      const fallbackFrom =
+        (isFix || chatModelRef.current !== 'fast') && runModel === 'fast'
+          ? 'advanced'
+          : null
+      activeModelRoleRef.current = runModel
+      activeFallbackFromRef.current = fallbackFrom
+      const assistant = AiAssistant.fromStoredSettings(runModel)
       if (!assistant) {
         return
       }
@@ -580,9 +593,10 @@ export function useAgentRun({
       }
 
       // One run per conversation. A second send is a new intent, not a continuation.
-      if (currentRunIdRef.current || abortRef.current) {
-        await stop()
-      }
+      const stopping = currentRunIdRef.current ? stop() : null
+      const generation = ++startGeneration.current
+      if (stopping) await stopping
+      if (generation !== startGeneration.current) return
 
       window.dispatchEvent(new CustomEvent('aiAssist:agentReadSelection'))
 
@@ -607,95 +621,24 @@ export function useAgentRun({
         }))
       }
 
-      // If a narrow system prompt was supplied (e.g. compile-log fix), keep in-page
-      if (runSystemPrompt && !compact) {
-        abortRef.current?.abort()
-        const controller = new AbortController()
-        abortRef.current = controller
-
-        try {
-          for await (const event of runAgent({
-            client: assistant.client,
-            handle,
-            tools: runTools,
-            transcript: payload,
-            limits: resolveLimits(assistant.settings),
-            cacheKey,
-            systemPrompt: runSystemPrompt,
-            requireTool,
-            signal: controller.signal,
-          })) {
-            if (event.type === 'toolCallStarted') {
-              const { id, name } = event
-              if (id && name) {
-                callMapRef.current.set(id, name)
-              }
-            }
-            if (event.type === 'toolCallFinished') {
-              const name =
-                event.name || callMapRef.current.get(event.id) || ''
-              const result = event.result as any
-              dispatchPdfResultHighlights(result)
-              if (
-                result &&
-                result.status === 'applied' &&
-                result.updatedSettings
-              ) {
-                try {
-                  applyLiveSettingsUpdate(name, result.updatedSettings, {
-                    userSettingsContext,
-                    projectContext,
-                    projectId,
-                  })
-                } catch (err) {
-                  debugConsole.warn(
-                    'Failed to apply live settings update:',
-                    err
-                  )
-                }
-              }
-            }
-            setState(current => {
-              const next = reduceAgentEvent(current, event)
-              onEvent?.(event, next)
-              return next
-            })
-          }
-        } catch (err: any) {
-          if (
-            controller.signal.aborted ||
-            err?.code === 'aborted' ||
-            err?.name === 'AbortError'
-          ) {
-            setState(current => ({
-              ...current,
-              running: false,
-              stoppedByUser: true,
-              error: null,
-            }))
-            return
-          }
-          setState(current => ({
-            ...current,
-            running: false,
-            error: { code: 'runFailed', message: err.message },
-          }))
-        } finally {
-          abortRef.current = null
-        }
-        return
-      }
-
-      // Server-side background execution for main chat
       try {
         const mode = modeRef.current
-        const runId = await startMainRun(
+        const runId = await startServerRun(
           runChatId,
           payload,
           mode,
           assistant.settings,
-          compact
+          // A fallback is left to the server, so the run records it
+          fallbackFrom ?? runModel,
+          compact,
+          modelOverride
         )
+        // Stop, unmount, or another start can win the race with the POST.
+        // Its late response belongs to neither the panel nor the next run.
+        if (generation !== startGeneration.current) {
+          await stopBackgroundRun(runId).catch(() => {})
+          return
+        }
         if (leftChat()) {
           // Its chat was left while the request was out: the run goes on in
           // parallel, off screen, and must not stream into the chat now shown
@@ -713,7 +656,7 @@ export function useAgentRun({
           }
           return
         }
-        setStoredActiveRunId(projectId, runId, Date.now(), runChatId)
+        if (!isFix) setStoredActiveRunId(projectId, runId, Date.now(), runChatId)
         currentRunIdRef.current = runId
         lastSeqRef.current = 0
         const runEnded = followRunEnd()
@@ -722,17 +665,51 @@ export function useAgentRun({
         streamCleanupRef.current = connectRunStream({
           runId,
           projectId,
-          onEvent: onRunEvent,
+          onEvent: (event, seq) => {
+            onRunEvent(
+              fallbackFrom === 'advanced' &&
+                (event.type === 'contextUsage' || event.type === 'error') &&
+                !event.fallbackFrom
+                ? { ...event, fallbackFrom: 'advanced' }
+                : event,
+              seq
+            )
+            if (
+              fallbackFrom === 'advanced' &&
+              (event.type === 'text' ||
+                event.type === 'thinking' ||
+                event.type === 'toolCallStarted')
+            ) {
+              setState(current => {
+                const at =
+                  current.transcript.length -
+                  1 -
+                  countTrailingPendingUserEntries(current.transcript)
+                const entry = current.transcript[at]
+                if (
+                  !entry ||
+                  entry.role !== 'assistant' ||
+                  entry.fallbackFrom === 'advanced'
+                ) {
+                  return current
+                }
+                const next = [...current.transcript]
+                next[at] = { ...entry, fallbackFrom: 'advanced' }
+                return { ...current, transcript: next }
+              })
+            }
+          },
           onDone: () => {
             runEnded()
             if (currentRunIdRef.current !== runId) return
             currentRunIdRef.current = null
             setApprovalContext(null)
-            setStoredActiveRunId(projectId, null)
+            if (!isFix && getStoredActiveRunId(projectId) === runId) setStoredActiveRunId(projectId, null)
             setState(current => ({
               ...current,
               running: false,
               pendingApproval: null,
+              transcript: cancelPendingToolCalls(current.transcript),
             }))
           },
           onError: (_err, { gone }) => {
@@ -741,14 +718,22 @@ export function useAgentRun({
             currentRunIdRef.current = null
             setApprovalContext(null)
             // A run that may still be going keeps its id for a reload
-            if (gone) setStoredActiveRunId(projectId, null)
+            if (isFix && !gone) void stopBackgroundRun(runId).catch(() => {})
+            if (!isFix && gone && getStoredActiveRunId(projectId) === runId) setStoredActiveRunId(projectId, null)
             setState(current => ({
               ...current,
               running: false,
               pendingApproval: null,
+              transcript: cancelPendingToolCalls(current.transcript),
               error: current.error ?? {
                 code: 'network',
                 message: 'Connection to AI background run failed.',
+                ...(activeModelRoleRef.current
+                  ? { modelRole: activeModelRoleRef.current }
+                  : {}),
+                ...(activeFallbackFromRef.current
+                  ? { fallbackFrom: activeFallbackFromRef.current }
+                  : {}),
               },
             }))
           },
@@ -756,7 +741,7 @@ export function useAgentRun({
         // Followed on screen: the caller can wait on its end (whenRunEnded)
         return true
       } catch (err: any) {
-        if (leftChat()) return
+        if (leftChat() || generation !== startGeneration.current) return
         setState(current => ({
           ...current,
           running: false,
@@ -765,25 +750,23 @@ export function useAgentRun({
           error: {
             code: compact ? (err?.code ?? 'compactFailed') : 'runFailed',
             message: err.message,
+            ...(activeModelRoleRef.current
+              ? { modelRole: activeModelRoleRef.current }
+              : {}),
+            ...(activeFallbackFromRef.current
+              ? { fallbackFrom: activeFallbackFromRef.current }
+              : {}),
           },
         }))
       }
     },
     [
-      handle,
-      tools,
-      systemPrompt,
-      requireTool,
-      cacheKey,
+      isFix,
       projectId,
-      onEvent,
-      handleStreamEvent,
       onRunEvent,
-      projectContext,
-      userSettingsContext,
       stop,
       followRunEnd,
-      startMainRun,
+      startServerRun,
     ]
   )
 
@@ -793,18 +776,17 @@ export function useAgentRun({
    * holds. Null if no run is live.
    */
   const detach = useCallback((): { runId: string; seq: number } | null => {
-    if (systemPrompt) return null
+    if (isFix) return null
     const runId = currentRunIdRef.current
     currentRunIdRef.current = null
     streamCleanupRef.current?.()
     streamCleanupRef.current = null
     runEndRef.current?.settle()
-    approvalRef.current = null
     setApprovalContext(null)
     setCatchingUp(false)
     setStoredActiveRunId(projectId, null)
     return runId ? { runId, seq: lastSeqRef.current } : null
-  }, [projectId, systemPrompt])
+  }, [projectId, isFix])
 
   /**
    * Follows a run of the chat on screen. From `since`, the last event the
@@ -821,7 +803,7 @@ export function useAgentRun({
         chatId: runChatId = chatIdRef.current,
       }: { startedAt?: number; since?: number; chatId?: string } = {}
     ) => {
-      if (systemPrompt || currentRunIdRef.current === runId) return
+      if (isFix || currentRunIdRef.current === runId) return
       streamCleanupRef.current?.()
       currentRunIdRef.current = runId
       lastSeqRef.current = since
@@ -834,9 +816,10 @@ export function useAgentRun({
             kind: pending.kind,
             connector: pending.connector,
           })
-        } else if (pending.edit?.startLine) {
+        } else if (pending.edit) {
           setApprovalContext({
             callId: pending.id,
+            edit: pending.edit,
             startLine: pending.edit.startLine,
           })
         }
@@ -856,6 +839,7 @@ export function useAgentRun({
           ...current,
           running: false,
           pendingApproval: null,
+          transcript: cancelPendingToolCalls(current.transcript),
         }))
       }
       streamCleanupRef.current = connectRunStream({
@@ -888,6 +872,7 @@ export function useAgentRun({
             ...current,
             running: false,
             pendingApproval: null,
+            transcript: cancelPendingToolCalls(current.transcript),
             error: current.error ?? {
               code: 'network',
               message: 'Connection to AI background run failed.',
@@ -896,7 +881,7 @@ export function useAgentRun({
         },
       })
     },
-    [onRunEvent, projectId, systemPrompt, followRunEnd]
+    [onRunEvent, projectId, isFix, followRunEnd]
   )
 
   /**
@@ -910,14 +895,17 @@ export function useAgentRun({
       transcript: TranscriptEntry[],
       mode: AgentMode
     ) => {
-      const assistant = AiAssistant.fromStoredSettings()
-      if (systemPrompt || !assistant || !hasConsented()) return
+      const chosenModel = getStoredChatModel(projectId, runChatId)
+      const runModel = resolveChatModel(chosenModel)
+      const assistant = AiAssistant.fromStoredSettings(runModel)
+      if (isFix || !assistant || !hasConsented()) return
       const payload = transcript
-      const runId = await startMainRun(
+      const runId = await startServerRun(
         runChatId,
         payload,
         mode,
-        assistant.settings
+        assistant.settings,
+        chosenModel === 'fast' ? runModel : 'advanced'
       )
       const startedAt = Date.now()
       setDetachedRun(projectId, runChatId, { runId, startedAt })
@@ -930,12 +918,12 @@ export function useAgentRun({
         mode,
       })
     },
-    [projectId, systemPrompt, startMainRun]
+    [projectId, isFix, startServerRun]
   )
 
   // Reconnect on mount if a background run is in progress
   useEffect(() => {
-    if (systemPrompt) return
+    if (isFix) return
     const activeRunId = getStoredActiveRunId(projectId)
     if (activeRunId) {
       const startedAt = getStoredActiveRunStartedAt(projectId) ?? undefined
@@ -959,7 +947,7 @@ export function useAgentRun({
       // reattach when the effect runs again (e.g. remount)
       currentRunIdRef.current = null
     }
-  }, [attach, projectId, systemPrompt])
+  }, [attach, projectId, isFix])
 
   const allowConsent = useCallback(() => {
     recordConsent()
@@ -970,6 +958,8 @@ export function useAgentRun({
     state,
     setState,
     mode: state.mode,
+    modeUpdating,
+    modeUpdateFailed,
     setMode,
     chatTitle: state.chatTitle,
     isTitleGenerated: state.isTitleGenerated,

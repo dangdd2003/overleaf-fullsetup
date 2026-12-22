@@ -1,20 +1,39 @@
-# BuildKit uses this instead of the context .dockerignore when building with
-# --file server-ce/Dockerfile.slim, so it repeats that file's entries and adds
-# the node_modules exclusions the slim build needs: the checkout is Yarn PnP,
-# and any node_modules left over from an older install would otherwise be
-# copied in by the `COPY --parents services/ ...` step and shadow the image's
-# own install.
+# BuildKit uses this instead of a context .dockerignore when building with
+# --file server-ce/Dockerfile(.slim). Keeps standalone services, tests,
+# dev tooling, and generated frontend build artifacts out of the image.
 .DS_Store
 .git/
+**/.claude
 services/git-bridge
-services/overleaf-browser
+services/browser
 server-ce/server-ce
 server-ce/test
 
-# omit scripts with extra dependencies
-services/web/scripts/plan-prices
+# Unit, acceptance, E2E tests and Storybook stories (never used at runtime,
+# apart from the clsi smoke test kept below)
+libraries/*/test
+services/*/test
+# clsi imports its smoke test at startup (services/clsi/app.js)
+!services/clsi/test/smoke
+services/web/modules/*/test
+services/web/cypress
+services/web/modules/*/stories
+**/*.stories.*
+services/web/stylelint-rules
+services/web/vitest.config.js
+
+# Offline dev-only scripts (keep runtime scripts like fetch-pyodide-packages.mjs
+# and server-ce-scripts/scripts)
 services/web/scripts/translations
 services/web/scripts/ukamf
+services/web/modules/symbol-palette/scripts
 
-# leftover installs from host-side development
+# Generated webpack/pyodide outputs (rebuilt inside the image; 0 tracked files)
+services/web/public/js
+services/web/public/stylesheets
+services/web/public/fonts
+services/web/public/images
+services/web/public/manifest.json
+
+# Leftover installs from host-side development (checkout uses Yarn PnP)
 **/node_modules

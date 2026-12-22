@@ -1,0 +1,263 @@
+extends ../../../../app/views/layout-website-redesign
+
+block vars
+	- isWebsiteRedesign = true
+
+block entrypointVar
+	- entrypoint = 'modules/open-in-overleaf/pages/devs/devs'
+
+block content
+	-
+		// The public base URL of this instance, used verbatim in the examples so
+		// people can copy/paste working "Open in" snippets.
+		var helloTex = '\\documentclass[12pt]{article}\n\\usepackage{amsmath}\n\\usepackage{amsfonts}\n\\begin{document}\n\n$\\mathfrak{H}$ello world!\n\\end{document}\n\n'
+		var helloB64 = Buffer.from(helloTex).toString('base64')
+		var phpTex = '\\documentclass{article}\n\\begin{document}\nHello $i$ \\& $j$.\n\\end{document}\n'
+		var rawTex = '\\documentclass[12pt,letterpaper]{article}\n\\usepackage[T1]{fontenc}\n\\usepackage{amsmath}\n\\begin{document}\n\\noindent\nBla bla bla bla :\n\\begin{align*}\nA &= B + C - D \\\\ \\\\\n%phantom\n&\\phantom{= B + C \\;}\n%phantom\n+ D - E \\\\ \\\\\n&= F + G - H.\n\\end{align*}\n\\end{document}\n'
+		var openLabel = translate('open_in_app')
+
+	main#main-content.content.content-alt(role='main')
+		.container-xxl
+			.oio-devs
+				h1= translate('open_in_app_devs_title')
+				p.lead= translate('open_in_app_devs_lead')
+				h2= translate('open_in_app_devs_one_click')
+				p= translate('open_in_app_devs_tools')
+				p= translate('open_in_app_devs_see_it')
+				p= translate('open_in_app_devs_to_add')
+
+				h2= translate('open_in_app_devs_overview')
+				p !{translate('open_in_app_devs_overview_body', { url: docsUrl }, ['code'])}
+				p= translate('open_in_app_devs_basic_link')
+				pre= docsUrl + '?snip_uri=http://pathtoyourfile.tex'
+				p !{translate('open_in_app_devs_zip_link', {}, ['code'])}
+				p
+					a.btn.btn-primary.me-2(href=`${docsUrl}?snip_uri=${encodeURIComponent('data:application/x-tex;base64,' + helloB64)}`)= translate('open_in_app_example_snippet')
+					a.btn.btn-primary(href=`${docsUrl}?zip_uri=${encodeURIComponent('data:application/zip;base64,' + demoZipB64)}`)= translate('open_in_app_example_zip')
+				p= translate('open_in_app_devs_more_methods')
+
+				h2= translate('open_in_app_devs_implementations')
+
+				h3= translate('open_in_app_devs_uri_heading')
+				p= translate('open_in_app_devs_uri_body')
+				p !{translate('open_in_app_devs_uri_param', {}, ['code'])}
+				.oio-example
+					form(action=docsUrl method='post' target='_blank')
+						input.form-control(type='text' name='snip_uri' value='https://your-site.example/examples/helloworld.tex' aria-label='snip_uri')
+						button.btn.btn-primary(type='submit')= openLabel
+				p= translate('open_in_app_devs_form_code')
+				pre.
+					&lt;form action="#{docsUrl}" method="post" target="_blank"&gt;
+					  &lt;input type="text" name="snip_uri"
+					         value="https://your-site.example/examples/helloworld.tex"&gt;&lt;br&gt;
+					  &lt;input type="submit" value="#{openLabel}"&gt;
+					&lt;/form&gt;
+				p !{translate('open_in_app_devs_link_alt', {}, ['code'])}
+				p !{translate('open_in_app_devs_multi', {}, ['code'])}
+				pre= docsUrl + '?snip_uri[]=http://.../a.tex&snip_uri[]=http://.../b.tex'
+				p !{translate('open_in_app_devs_snip_name', {}, ['code'])}
+				pre.
+					#{docsUrl}?snip_uri[]=http://.../a.tex&amp;
+					  snip_uri[]=http://.../b.tex&amp;
+					  snip_name[]=file1.tex&amp;
+					  snip_name[]=file2.tex
+
+				h3= translate('open_in_app_devs_base64_heading')
+				p !{translate('open_in_app_devs_base64_body', {}, ['code'])}
+				pre data:[mime_type];base64,[your_base64_encoded_file]
+				p !{translate('open_in_app_devs_base64_example', {}, ['code'])}
+				.oio-example
+					form(action=docsUrl method='post' target='_blank')
+						input.form-control(type='text' name='snip_uri' value=`data:application/x-tex;base64,${helloB64}` aria-label='snip_uri')
+						button.btn.btn-primary(type='submit')= openLabel
+				p= translate('open_in_app_devs_form_code')
+				pre.
+					&lt;form action="#{docsUrl}" method="post" target="_blank"&gt;
+					  &lt;input type="text" name="snip_uri"
+					         value="data:application/x-tex;base64,#{helloB64}"&gt;&lt;br&gt;
+					  &lt;input type="submit" value="#{openLabel}"&gt;
+					&lt;/form&gt;
+				p !{translate('open_in_app_devs_base64_zip', {}, ['code', 'code'])}
+				.oio-example
+					form(action=docsUrl method='post' target='_blank')
+						input.form-control(type='text' name='zip_uri' value=`data:application/zip;base64,${demoZipB64}` aria-label='zip_uri')
+						button.btn.btn-primary(type='submit')= openLabel
+				p= translate('open_in_app_devs_form_code')
+				pre.
+					&lt;form action="#{docsUrl}" method="post" target="_blank"&gt;
+					  &lt;input type="text" name="zip_uri"
+					         value="data:application/zip;base64,#{demoZipB64}"&gt;&lt;br&gt;
+					  &lt;input type="submit" value="#{openLabel}"&gt;
+					&lt;/form&gt;
+
+				h3= translate('open_in_app_devs_encoded_heading')
+				p= translate('open_in_app_devs_encoded_body')
+				pre.
+					urlencode("\\documentclass{article}\n\\begin{document}\nHello \$i\$ \\& \$j\$.\n\\end{document}\n");
+				p !{translate('open_in_app_devs_encoded_param', {}, ['code', 'code', 'code'])}
+				.oio-example
+					form(action=docsUrl method='post' target='_blank')
+						input(type='hidden' name='encoded_snip' value=encodeURIComponent(phpTex))
+						button.btn.btn-primary(type='submit')= openLabel
+
+				h3= translate('open_in_app_devs_raw_heading')
+				p !{translate('open_in_app_devs_raw_body', {}, ['code'])}
+				.oio-example
+					form(action=docsUrl method='post' target='_blank')
+						textarea.form-control(name='snip' rows='8' aria-label='snip')= rawTex
+						button.btn.btn-primary(type='submit')= openLabel
+				p= translate('open_in_app_devs_form_code')
+				pre.
+					&lt;form action="#{docsUrl}" method="post" target="_blank"&gt;
+					  &lt;textarea rows="8" cols="60" name="snip"&gt;
+					  \documentclass[12pt,letterpaper]{article}
+					  \usepackage[T1]{fontenc}
+					  \usepackage{amsmath}
+					  \begin{document}
+					  \noindent
+					  Bla bla bla bla :
+					  \begin{align*}
+					  A &amp;= B + C - D \\ \\
+					  %phantom
+					  &amp;\phantom{= B + C \;}
+					  %phantom
+					  + D - E \\ \\
+					  &amp;= F + G - H.
+					  \end{align*}
+					  \end{document}
+					  &lt;/textarea&gt;
+					  &lt;input type="submit" value="#{openLabel}"&gt;
+					&lt;/form&gt;
+
+				h3= translate('open_in_app_devs_codebox_heading')
+				p= translate('open_in_app_devs_codebox_body')
+				ol
+					li !{translate('open_in_app_devs_codebox_js', {}, ['code'])}
+					li !{translate('open_in_app_devs_codebox_form', {}, ['code', 'code'])}
+					li !{translate('open_in_app_devs_codebox_link', {}, ['code'])}
+				h4= translate('open_in_app_devs_examples')
+				dl.codebox.oio-codebox
+					dt #{translate('open_in_app_devs_code_label')} <a href="#" data-open-snippet>#{openLabel}</a>
+					dd
+						pre
+							code.tex.
+								\renewcommand{\arraystretch}{2}
+								\[
+								g :=\left(
+								\begin{array}{c|c}
+								\mathbf{2^D} &amp; \textbf{1} \\ \hline
+								\textbf{1} &amp; \begin{array}{cc}
+								\boldsymbol{1^\alpha} &amp; \textbf{0} \\
+								\textbf{0} &amp; \boldsymbol{1^\beta}
+								\end{array} \\
+								\end{array}
+								\right)
+								\]
+				dl.codebox.oio-codebox
+					dt #{translate('open_in_app_devs_code_label')} <a href="#" data-open-snippet>#{openLabel}</a>
+					dd
+						pre
+							code.tex.
+								\documentclass{article}
+								\usepackage{tikz}
+								\usetikzlibrary{arrows}
+								\begin{document}
+								\begin{tikzpicture}[-&gt;,&gt;=stealth',shorten &gt;=1pt,auto,node distance=3cm,
+								  thick,main node/.style={circle,fill=blue!20,draw,font=\sffamily\Large\bfseries}]
+
+								  \node[main node] (1) {1};
+								  \node[main node] (2) [below left of=1] {2};
+								  \node[main node] (3) [below right of=2] {3};
+								  \node[main node] (4) [below right of=1] {4};
+
+								  \path[every node/.style={font=\sffamily\small}]
+								    (1) edge node [left] {0.6} (4)
+								        edge [bend right] node[left] {0.3} (2)
+								        edge [loop above] node {0.1} (1)
+								    (2) edge node [right] {0.4} (1)
+								        edge node {0.3} (4)
+								        edge [loop left] node {0.4} (2)
+								        edge [bend right] node[left] {0.1} (3)
+								    (3) edge node [right] {0.8} (2)
+								        edge [bend right] node[right] {0.2} (4)
+								    (4) edge node [left] {0.2} (3)
+								        edge [loop right] node {0.6} (4)
+								        edge [bend right] node[right] {0.2} (1);
+								\end{tikzpicture}
+								\end{document}
+				form#ol_form(action=docsUrl method='post' target='_blank' hidden)
+					input#ol_encoded_snip(type='hidden' name='encoded_snip')
+
+				h4= translate('open_in_app_devs_implementation')
+				p= translate('open_in_app_devs_html_required')
+				pre.
+					&lt;form id="ol_form" action="#{docsUrl}" method="post" target="_blank"&gt;
+					  &lt;input id="ol_encoded_snip" type="hidden" name="encoded_snip"&gt;
+					&lt;/form&gt;
+					&lt;dl class="codebox"&gt;
+					  &lt;dt&gt;Code: &lt;a href="#" onclick="openInOverleaf(this); return false;"&gt;#{openLabel}&lt;/a&gt;&lt;/dt&gt;
+					  &lt;dd&gt;
+					    &lt;pre&gt;
+					      &lt;code class="tex"&gt;
+					        \documentclass{article}
+					        ...
+					      &lt;/code&gt;
+					    &lt;/pre&gt;
+					  &lt;/dd&gt;
+					&lt;/dl&gt;
+				p !{translate('open_in_app_devs_js_body', {}, ['code'])}
+				pre.
+					function openInOverleaf(a) {
+					  /*
+					  * Get the unformatted code from the formatted code box.
+					  *
+					  * Using the browser's selection isn't ideal, because it clobbers whatever
+					  * the user may have had in their clipboard.
+					  * It's almost possible to use innerText, but that does not work on FF.
+					  * FF supports textContent, but that discards the newlines, which are
+					  * represented by BR tags in the formatted code. So, we have to walk the DOM.
+					  */
+					  function unformat(e) {
+					    var ret = "";
+					    if (e.nodeType === 1) { // element node
+					      if (e.tagName === "BR") {
+					        return "\n";
+					      } else {
+					        for (e = e.firstChild; e; e = e.nextSibling) {
+					            ret += unformat(e);
+					        }
+					        return ret;
+					      }
+					    } else if (e.nodeType === 3 || e.nodeType === 4) { // text node
+					        return e.nodeValue;
+					    }
+					  }
+					  var code = a.parentNode.parentNode.getElementsByTagName('CODE')[0];
+					  document.getElementById('ol_encoded_snip').value =
+					    encodeURIComponent(unformat(code));
+					  document.getElementById('ol_form').submit();
+					}
+				p !{translate('open_in_app_devs_highlight', {}, ['code'])}
+
+				h2= translate('open_in_app_devs_features')
+				p= translate('open_in_app_devs_features_body')
+
+				h3= translate('open_in_app_devs_decoration_heading')
+				p !{translate('open_in_app_devs_decoration_body', {}, ['code'])}
+				pre.
+					\documentclass[12pt]{article}
+					\usepackage[english]{babel}
+					\usepackage{amsmath}
+					\IfFileExists{tikz.sty}{\usepackage{tikz}}{}
+					\begin{document}
+					SNIPPET GOES HERE
+					\end{document}
+
+				h3= translate('open_in_app_devs_encoding_heading')
+				p= translate('open_in_app_devs_encoding_body')
+
+				h3= translate('open_in_app_devs_engine_heading')
+				p !{translate('open_in_app_devs_engine_body', {}, ['code', 'code', 'code', 'code', 'code', 'code'])}
+
+				h3= translate('open_in_app_devs_main_heading')
+				p !{translate('open_in_app_devs_main_body', {}, ['code', 'code', 'code'])}

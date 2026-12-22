@@ -1,6 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { setCollectionOverrideForTests } from '../../../app/src/persistence/Collections.mjs'
 import * as Scheduler from '../../../app/src/jobs/Scheduler.mjs'
+import SyncSettings from '../../../app/src/jobs/SyncSettings.mjs'
+import * as MirrorService from '../../../app/src/services/mirror/MirrorService.mjs'
 import SyncRun from '../../../app/src/jobs/SyncRun.mjs'
 import { createFakeCollection, rejectionOf } from './S-P4-support.mjs'
 
@@ -82,6 +84,39 @@ describe('S-P4 scheduler: sync runs', () => {
     Scheduler.setDependenciesForTests(null)
   })
 
+  it('defaults to manual and observes changes from another worker immediately', async () => {
+    const config = createFakeCollection()
+    setCollectionOverrideForTests({ templateGalleryConfig: config })
+    expect(await SyncSettings.get()).toEqual({ autoSync: false, refetchDays: 7 })
+    await SyncSettings.save({ autoSync: true, refetchDays: 5 })
+    await config.updateOne({ _id: 'syncSettings' }, { $set: { autoSync: false } })
+    expect(await SyncSettings.get()).toEqual({ autoSync: false, refetchDays: 5 })
+    for (const invalid of [true, [1], '1e2', 0, 366, 1.5]) {
+      expect(SyncSettings.parseRefetchDays(invalid)).toBeNull()
+    }
+  })
+
+  it('does not resume an automatic run after switching to manual', async () => {
+    fakeDeps({ settings: { autoSync: true } })
+    await Scheduler.runStep({ cfg })
+    const { mirror } = fakeDeps()
+    expect((await Scheduler.runStep({ cfg })).step).toBe('cancelled')
+    expect(mirror.scanFeatured).not.toHaveBeenCalled()
+    expect((await SyncRun.read()).state).toBe('cancelled')
+  })
+
+  it('does not count or select malformed items, including during pagination', async () => {
+    const good = { token: 'abcdefghijkl', family: 'template', slug: 'cv' }
+    const docs = [good, { ...good, slug: '' }, { ...good, family: 'other' },
+      { ...good, token: 'invalid' }, { ...good, token: null }]
+    setCollectionOverrideForTests({ templateGalleryItems: createFakeCollection(
+      docs.map((doc, i) => ({ ...doc, _id: String(i) }))
+    ) })
+    expect(await MirrorService.countSyncable()).toBe(1)
+    expect(await MirrorService.nextSyncBatch()).toEqual([good.token])
+    expect(await MirrorService.nextSyncBatch({ exclude: [good.token] })).toEqual([])
+  })
+
   it('does nothing upstream while automatic sync is off and no sync was started', async () => {
     const { crawler, mirror } = fakeDeps({ queue: ['a'] })
 
@@ -94,12 +129,39 @@ describe('S-P4 scheduler: sync runs', () => {
   })
 
   it('starts a run automatically when automatic sync is on and none ran yet', async () => {
-    fakeDeps({ settings: { autoSync: true } })
+    const { mirror } = fakeDeps({ settings: { autoSync: true } })
 
     await Scheduler.runStep({ cfg })
+    expect(mirror.retryFailedNow).not.toHaveBeenCalled()
 
     const run = await SyncRun.read()
     expect(run.trigger).toBe('auto')
+  })
+
+  it('waits a full interval after a long sync finishes', async () => {
+    const { crawler } = fakeDeps({ settings: { autoSync: true } })
+    setCollectionOverrideForTests({
+      templateGalleryConfig: createFakeCollection([{
+        _id: 'syncRun', state: 'done', startedAt: new Date(Date.now() - 8 * DAY),
+        finishedAt: new Date(),
+      }]),
+    })
+    expect((await Scheduler.runStep({ cfg })).step).toBe('idle')
+    expect(crawler.runCatalogue).not.toHaveBeenCalled()
+  })
+
+  it('queues a follow-up dedup when a previous pass overlapped the sync', async () => {
+    const enqueue = vi.fn(async ({ kind }) => ({ job: { kind, state: 'queued' }, deduped: false }))
+    const now = Date.now()
+    const state = createFakeCollection([{ _id: 'scheduler', gcAt: new Date(now), integrityAt: new Date(now) }])
+    setCollectionOverrideForTests({ templateGalleryCrawlerState: state })
+    Scheduler.setDependenciesForTests({
+      jobs: { enqueue }, runs: { read: async () => ({ state: 'done', finishedAt: new Date(now) }) },
+    })
+    enqueue.mockResolvedValueOnce({ deduped: true, job: { state: 'running' } })
+    expect(await Scheduler.enqueueMaintenanceIfDue(cfg, now)).toEqual([])
+    expect(await Scheduler.enqueueMaintenanceIfDue(cfg, now + 1)).toEqual(['dedup'])
+    expect(await Scheduler.enqueueMaintenanceIfDue(cfg, now + 2)).toEqual([])
   })
 
   it('does not start an automatic run before refetchDays have passed', async () => {
@@ -134,7 +196,7 @@ describe('S-P4 scheduler: sync runs', () => {
     )
   })
 
-  it('runs WORKERS_PER_ROUTE workers for each outbound route', async () => {
+  it('keeps a single bounded worker pool even with multiple routes', async () => {
     const queue = Array.from({ length: 30 }, (_, i) => `t${i}`)
     const { mirror } = fakeDeps({ queue, routes: 2 })
     let running = 0
@@ -151,7 +213,7 @@ describe('S-P4 scheduler: sync runs', () => {
     await Scheduler.requestRun('sync', 'admin-1')
     await runToEnd()
 
-    expect(peak).toBe(6)
+    expect(peak).toBe(3)
   })
 
   it('refuses a second "Sync now" while a run is active', async () => {
@@ -279,7 +341,8 @@ describe('S-P4 scheduler: sync runs', () => {
       error: 'algolia exploded',
     })
     expect(mirror.syncItem).toHaveBeenCalledTimes(1)
-    expect(run.state).toBe('done')
+    expect(run.state).toBe('failed')
+    expect(run.error).toContain('algolia exploded')
   })
 
   it('waits without taking items while every lane is backing off', async () => {

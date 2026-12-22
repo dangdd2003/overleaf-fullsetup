@@ -36,4 +36,16 @@ Settings.googleDrive = {
   manualSyncCooldownSeconds: 60,
 }
 
+if (
+  Settings.googleDriveEncryptorOptions === undefined &&
+  Settings.googleDrive.tokenEncryptionSecret
+) {
+  Settings.googleDriveEncryptorOptions = {
+    cipherLabel: '2026.12-v3',
+    cipherPasswords: {
+      '2026.12-v3': Settings.googleDrive.tokenEncryptionSecret,
+    },
+  }
+}
+
 export default Settings.googleDrive

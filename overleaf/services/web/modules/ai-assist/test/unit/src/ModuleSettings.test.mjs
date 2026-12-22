@@ -2,6 +2,8 @@ import { describe, it, beforeEach, afterEach, vi } from "vitest";
 import { expect } from "chai";
 
 const ENV_KEYS = [
+  "AI_ASSIST_ENABLED",
+  "AI_ASSIST_WEB_TOOLS_ENABLED",
   "AI_ASSIST_MCP_URLS",
   "AI_ASSIST_MCP_BEARER_TOKEN",
   "AI_ASSIST_MCP_HEADERS",
@@ -17,6 +19,9 @@ const ENV_KEYS = [
 async function loadSettings(env) {
   Object.assign(process.env, env);
   vi.resetModules();
+  // Each case models a fresh server process; the real CommonJS settings
+  // singleton otherwise keeps the timeout selected by the previous case.
+  vi.doMock("@overleaf/settings", () => ({ default: {} }));
   const { default: Settings } = await import("@overleaf/settings");
   await import("../../../app/src/ModuleSettings.mjs");
   return Settings;
@@ -41,6 +46,21 @@ describe("ModuleSettings server MCP WebSearch", function () {
       else process.env[k] = saved[k];
     }
     vi.resetModules();
+  });
+
+  it("defaults web tools on only when AI Assist is enabled", async function () {
+    expect((await loadSettings({})).aiAssist.webToolsEnabled).to.be.false;
+    const settings = await loadSettings({ AI_ASSIST_ENABLED: "true" });
+    expect(settings.aiAssist.webToolsEnabled).to.be.true;
+    expect(settings.aiAssist.serverWebSearch).to.be.null;
+  });
+
+  it("respects an explicit web tools opt-out", async function () {
+    const settings = await loadSettings({
+      AI_ASSIST_ENABLED: "true",
+      AI_ASSIST_WEB_TOOLS_ENABLED: "false",
+    });
+    expect(settings.aiAssist.webToolsEnabled).to.be.false;
   });
 
   it("reads the cache and request timeout settings", async function () {

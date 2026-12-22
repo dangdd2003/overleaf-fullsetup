@@ -152,11 +152,13 @@ function ErrorMessage({ error }: { error: AddSecondaryEmailError }) {
       break
     case 'email_already_registered_under_verified_domain':
       errorText = (
-        <>
-          Your company email address has been registered under a verified
-          domain, and cannot be added as a secondary email. Please create a new{' '}
-          <strong>Overleaf</strong> account linked to this email address.
-        </>
+        <Trans
+          i18nKey="email_registered_under_verified_domain"
+          values={{ appName: 'Overleaf' }}
+          shouldUnescape
+          tOptions={{ interpolation: { escapeValue: true } }}
+          components={[<strong key="strong" />]}
+        />
       )
       break
     case 'cannot_verify_user_not_robot':

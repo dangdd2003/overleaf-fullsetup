@@ -1,3 +1,4 @@
+import { getAdminFeatureOverrides } from '../Subscription/AdminFeatureOverride.mjs'
 import _ from 'lodash'
 import OError from '@overleaf/o-error'
 import crypto from 'node:crypto'
@@ -688,6 +689,11 @@ const _ProjectController = {
               )
               return false
             }),
+          // A site admin's per-user feature switches
+          adminOverrides: getAdminFeatureOverrides(userId).catch(err => {
+            logger.warn({ err, userId }, 'could not load admin feature overrides')
+            return {}
+          }),
           subscription:
             SubscriptionLocator.promises.getUsersSubscription(userId),
           isTokenMember: CollaboratorsGetter.promises.userIsTokenMember(
@@ -1041,7 +1047,9 @@ const _ProjectController = {
       }
 
       const hasPaidSubscription = isPaidSubscription(subscription)
-      const aiFeaturesDisabled = user.aiFeatures?.enabled === false
+      const aiFeaturesDisabled =
+        user.aiFeatures?.enabled !== true ||
+        userValues.adminOverrides.ai === false
 
       let showAiFeatures = aiFeaturesAllowedForUser && !aiFeaturesDisabled
       let showAiFeaturesDisabled =
@@ -1109,6 +1117,8 @@ const _ProjectController = {
         bodyClasses: ['editor'],
         project_id: project._id,
         projectName: project.name,
+        gitBridgeAccess: userValues.adminOverrides.gitBridge !== false,
+        gitBridgeTurnedOffByAdmin: userValues.adminOverrides.gitBridge === false,
         canUseClsiCache:
           Features.hasFeature('saas') &&
           ownerFeatures?.compileGroup === 'priority',
@@ -1179,7 +1189,9 @@ const _ProjectController = {
         showTemplatesServerPro,
         debugPdfDetach,
         showSymbolPalette,
-        symbolPaletteAvailable: Features.hasFeature('symbol-palette'),
+        symbolPaletteAvailable:
+          Features.hasFeature('symbol-palette') &&
+          userValues.adminOverrides.symbolPalette !== false,
         userRestrictions: Array.from(req.userRestrictions || []),
         showAiFeatures,
         showAiFeaturesDisabled,
@@ -1514,6 +1526,7 @@ const defaultUserValues = () => ({
   subscription: undefined,
   isTokenMember: false,
   isInvitedMember: false,
+  adminOverrides: {},
 })
 
 const THEME_LIST = [

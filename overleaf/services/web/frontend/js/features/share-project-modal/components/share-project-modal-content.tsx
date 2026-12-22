@@ -56,8 +56,15 @@ export default function ShareProjectModalContent({
   error,
   projectName,
 }: ShareProjectModalContentProps) {
+  const themed = useFeatureFlag('themed-modals')
   return (
-    <OLModal show={show} onShow={onShow} onHide={cancel} animation={animation}>
+    <OLModal
+      show={show}
+      onShow={onShow}
+      onHide={cancel}
+      animation={animation}
+      themed={themed}
+    >
       <ShareProjectModalContentInnerWithErrorBoundary
         inFlight={inFlight}
         error={error}

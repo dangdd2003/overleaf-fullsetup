@@ -1,9 +1,10 @@
-import { useState } from 'react'
+import HoverHint from '@/shared/components/hover-hint'
 import { useTranslation } from 'react-i18next'
 import OLButton from '@/shared/components/ol/ol-button'
-import OLFormControl from '@/shared/components/ol/ol-form-control'
+import { ProposalActions } from './proposal-actions'
 import OLBadge from '@/shared/components/ol/ol-badge'
 import MaterialIcon from '@/shared/components/material-icon'
+import type { ApprovalDecision } from '../../agent/agent-events'
 import { EditRequest } from '../../agent/project-handle'
 import { useOpenFileInEditor } from '../../hooks/use-open-file'
 import DiffView from './diff-view'
@@ -15,15 +16,12 @@ export function EditApprovalCard({
   startLine = 1,
 }: {
   edit: EditRequest
-  onDecision: (decision: { accepted: boolean; note?: string }) => void
+  onDecision: (decision: ApprovalDecision) => void
   decided?: 'accepted' | 'rejected'
   startLine?: number
 }) {
   const { t } = useTranslation()
   const openFile = useOpenFileInEditor()
-  const [note, setNote] = useState('')
-  const locked = Boolean(decided)
-
   const path = typeof edit?.path === 'string' ? edit.path : ''
   const oldText = typeof edit?.oldText === 'string' ? edit.oldText : ''
   const newText = typeof edit?.newText === 'string' ? edit.newText : ''
@@ -122,29 +120,37 @@ export function EditApprovalCard({
       </div>
 
       <div className="ai-assist-edit-approval-path">
-        <span
-          className="ai-assist-edit-approval-location"
-          title={t('ai_assist_open_file', {
+        <HoverHint
+          description={t('ai_assist_open_file', {
             path,
             defaultValue: `Open ${path}`,
           })}
         >
-          <OLButton
-            type="button"
-            variant="link"
-            size="sm"
-            className="ai-assist-file-link"
-            onClick={handleOpen}
-          >
-            {path}
-          </OLButton>
-          {safeStartLine > 1 && (
-            <span className="ai-assist-edit-approval-line">
-              :{safeStartLine}
-            </span>
-          )}
-        </span>
-        <OLBadge bg={badgeBg} text={badgeBg === 'light' ? 'dark' : undefined}>
+          <span className="ai-assist-edit-approval-location">
+            <OLButton
+              type="button"
+              variant="link"
+              size="sm"
+              className="ai-assist-file-link"
+              onClick={handleOpen}
+            >
+              {path}
+            </OLButton>
+            {safeStartLine > 1 && (
+              <span className="ai-assist-edit-approval-line">
+                :{safeStartLine}
+              </span>
+            )}
+          </span>
+        </HoverHint>
+        <OLBadge
+          bg={badgeBg}
+          className={
+            badgeBg === 'light'
+              ? 'badge-themed ai-assist-neutral-badge'
+              : undefined
+          }
+        >
           {badgeText}
         </OLBadge>
       </div>
@@ -159,40 +165,7 @@ export function EditApprovalCard({
         }}
       />
 
-      <OLFormControl
-        type="text"
-        size="sm"
-        value={note}
-        disabled={locked}
-        placeholder={t(
-          'ai_assist_reject_note_placeholder',
-          'Reason for rejection (optional — guides assistant what to do next)'
-        )}
-        onChange={event => setNote(event.target.value)}
-      />
-
-      <div className="ai-assist-edit-approval-actions">
-        <OLButton
-          type="button"
-          variant="secondary"
-          size="sm"
-          disabled={locked}
-          onClick={() =>
-            onDecision({ accepted: false, note: note || undefined })
-          }
-        >
-          {t('reject', 'Reject')}
-        </OLButton>
-        <OLButton
-          type="button"
-          variant="primary"
-          size="sm"
-          disabled={locked}
-          onClick={() => onDecision({ accepted: true })}
-        >
-          {t('accept', 'Accept')}
-        </OLButton>
-      </div>
+      <ProposalActions locked={Boolean(decided)} onDecision={onDecision} />
     </div>
   )
 }

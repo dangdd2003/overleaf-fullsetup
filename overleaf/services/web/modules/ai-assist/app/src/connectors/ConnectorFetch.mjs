@@ -7,6 +7,9 @@ import dns from 'node:dns'
 import os from 'node:os'
 import Settings from '@overleaf/settings'
 import logger from '@overleaf/logger'
+import control from '../AiAssistRunControl.mjs'
+import { cancelledError, ProviderError } from '../AiAssistErrors.mjs'
+import registry from '../AiAssistRequestRegistry.mjs'
 import { dockerHostGateway, isRunningInDocker } from '../DockerHost.mjs'
 
 // What a refused destination says to the user and the model. The detail (which
@@ -455,6 +458,22 @@ export function validateConnectorUrl(
   return { parsed }
 }
 
+/**
+ * validateConnectorUrl for an MCP connector a user typed in: a name with no
+ * dot is a service on the instance's own network, never a connector.
+ * Admin-configured providers and search backends may be such names, so this
+ * check is not in validateConnectorUrl itself.
+ */
+export function validateUserConnectorUrl(rawUrl) {
+  const result = validateConnectorUrl(rawUrl)
+  const host = normalizeHost(result.parsed.hostname)
+  if (!net.isIP(host) && !host.includes('.')) {
+    logger.warn({ host }, '[AiAssist] connector URL refused: single-label host')
+    throw new Error(DESTINATION_REFUSED)
+  }
+  return result
+}
+
 /** `dns.lookup` that refuses an answer pointing back at this server, or at an untrusted private address. */
 export function connectorLookup(hostname, options, callback) {
   if (typeof options === 'function') {
@@ -617,7 +636,10 @@ export async function connectorFetch(url, options = {}) {
           lookup: lookupForCall,
         }
 
+        registry.current()?.controller.signal.throwIfAborted()
+        let call
         const req = transport.request(currentUrl, reqOptions, res => {
+          call?.streaming()
           const status = res.statusCode ?? 0
           const isRedirect =
             REDIRECT_STATUSES.has(status) &&
@@ -740,6 +762,19 @@ export async function connectorFetch(url, options = {}) {
           resolve(responseObj)
         })
 
+        call = registry.openCall(currentUrl, options)
+        if (call) {
+          // ClientRequest closes after the body, not when headers arrive.
+          // Destroy with the normal cancellation error, not a retryable reset.
+          const cancel = () => (req.res ?? req).destroy(cancelledError())
+          req.once('close', () => {
+            call.signal.removeEventListener('abort', cancel)
+            call.finish()
+          })
+          call.signal.addEventListener('abort', cancel, { once: true })
+          if (call.signal.aborted) cancel()
+        }
+
         if (options.timeoutMs) {
           req.setTimeout(options.timeoutMs, () => {
             // ETIMEDOUT: the retry layer treats it as a timed-out connection
@@ -803,9 +838,17 @@ export function providerSocketTimeoutMs() {
  * refused unless the caller asks to follow it.
  */
 export async function providerFetch(url, init = {}) {
+  // Recheck at dispatch, including retries, model discovery and AI web search.
+  const gate = await control.requestSignal()
+  if (!gate) {
+    throw new ProviderError('AI requests are closed', {
+      code: 'aiRequestsClosed', status: 503, shouldRetry: false,
+    })
+  }
   const { redirect = 'error', timeoutMs = providerSocketTimeoutMs(), ...rest } = init
   const response = await connectorFetch(url, {
     ...rest,
+    signal: init.signal ? AbortSignal.any([gate, init.signal]) : gate,
     timeoutMs,
     trustedEndpoint: true,
     redirect: redirect === 'follow' ? undefined : 'manual',

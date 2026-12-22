@@ -19,8 +19,12 @@ function allowedImageBasenames(allowed) {
     .map(name => Path.basename(name.trim()).toLowerCase())
 }
 
+// texlive-full:2026, texlive-full:2026.1 (overleaf.com) or a dated monthly
+// build texlive-full:2026_2026-12-01
 function texLiveYear(imageName) {
-  const match = /:(\d{4})(?:\.\d+)?$/.exec(typeof imageName === 'string' ? imageName : '')
+  const match = /:(\d{4})(?:\.\d+|_\d{4}-\d{2}-\d{2})?$/.exec(
+    typeof imageName === 'string' ? imageName : ''
+  )
   return match ? Number(match[1]) : null
 }
 

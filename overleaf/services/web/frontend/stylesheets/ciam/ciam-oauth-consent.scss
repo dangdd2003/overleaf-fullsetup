@@ -1,0 +1,19 @@
+.ciam-card.ciam-oauth-consent-card {
+  max-width: 560px;
+}
+
+.ciam-oauth-consent-permissions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ds-spacing-300);
+
+  p {
+    margin: 0;
+  }
+}
+
+.ciam-oauth-consent-note {
+  color: var(--ds-color-text-secondary);
+  margin: 0;
+  text-align: center;
+}

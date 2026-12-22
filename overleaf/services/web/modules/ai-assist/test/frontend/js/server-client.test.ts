@@ -179,6 +179,7 @@ describe('ServerProviderClient', function () {
         system: 's',
         messages: [{ role: 'user', content: 'hi' }],
         maxTokens: 10,
+        editorFeature: 'texgpt',
         // Smuggled past the types: still never sent
         tools: [{ name: 'read_file', description: 'd', parameters: {} }],
       }
@@ -186,8 +187,19 @@ describe('ServerProviderClient', function () {
       expect(chunks).to.deep.equal([{ type: 'text', text: 'ok' }, { type: 'done' }])
       expect(fakeFetch.firstCall.args[0]).to.equal('/ai-assist/providers/editor')
       const body = JSON.parse(fakeFetch.firstCall.args[1].body)
+      expect(body.editorFeature).to.equal('texgpt')
+      expect(body.request).to.not.have.property('editorFeature')
       expect(body.request).to.not.have.property('tools')
       expect(body.request).to.include({ system: 's', maxTokens: 10 })
+    })
+
+    it('asks for the Advanced model only when told to', async function () {
+      for (const chatModel of [undefined, 'advanced'] as const) {
+        fakeFetch.resolves(ndjsonResponse(['{"type":"done"}\n']))
+        const request = { system: 's', messages: [], maxTokens: 10 }
+        for await (const _chunk of new EditorTextClient(settings, null, chatModel).streamChat(request));
+        expect(JSON.parse(fakeFetch.lastCall.args[1].body).chatModel).to.equal(chatModel)
+      }
     })
 
     it('sends fallbackProviderSettings in request body when provided', async function () {

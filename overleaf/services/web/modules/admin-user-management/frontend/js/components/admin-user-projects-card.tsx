@@ -1,16 +1,39 @@
+import { useTranslation } from 'react-i18next'
 import { useState, useEffect, useCallback, useRef } from 'react'
-import OLCard from '@/shared/components/ol/ol-card'
-import OLTable from '@/shared/components/ol/ol-table'
 import OLButton from '@/shared/components/ol/ol-button'
-import OLRow from '@/shared/components/ol/ol-row'
-import OLCol from '@/shared/components/ol/ol-col'
-import OLFormControl from '@/shared/components/ol/ol-form-control'
-import OLBadge from '@/shared/components/ol/ol-badge'
+import OLFormCheckbox from '@/shared/components/ol/ol-form-checkbox'
 import OLSpinner from '@/shared/components/ol/ol-spinner'
-import Pagination from '@/shared/components/pagination'
 import { getJSON } from '@/infrastructure/fetch-json'
-import { fromNowDate } from '@/utils/dates'
+import getMeta from '@/utils/meta'
 import TransferProjectModal from './transfer-project-modal'
+import TexLiveVersionModal from './tex-live-version-modal'
+import UserProjectActionModal, {
+  type ProjectAction,
+  type ActionProject,
+} from './user-project-action-modal'
+import { relativeTime, uiLocale } from '../utils/ui-dates'
+import {
+  ActionIcon,
+  AdminBadge,
+  AdminSection,
+  AdminTable,
+  EmptyRow,
+  FilterHeader,
+  ListFooter,
+  ListSearch,
+  ListToolbar,
+  MoreActions,
+  RowActions,
+  SortButton,
+  SortHeader,
+  useCompactTable,
+  useDebouncedSearch,
+  type SortOrder,
+} from '@/shared/components/admin-panel'
+
+export type ProjectStatus = 'active' | 'archived' | 'trashed' | 'deleted'
+export type ProjectFilter = 'all' | ProjectStatus
+export type ProjectSort = 'name' | 'lastUpdated' | 'deletedAt'
 
 export interface ProjectItem {
   _id: string
@@ -18,241 +41,623 @@ export interface ProjectItem {
   lastUpdated?: string | Date | null
   collaboratorCount: number
   accessLevel: string
+  status: ProjectStatus
+  deletedAt?: string | Date | null
+  imageName?: string | null
 }
 
 export interface AdminUserProjectsCardProps {
   userId: string
   userEmail: string
+  isSelf?: boolean
   onError: (err: string) => void
   onSuccess: (msg: string) => void
 }
 
-interface ModalConfig {
+interface TransferConfig {
   show: boolean
   isBulk: boolean
   projectId?: string
   projectName?: string
+  projectIds?: string[]
 }
+
+interface ActionConfig {
+  action: ProjectAction
+  projects: ActionProject[]
+}
+
+const PROJECT_FILTERS: ProjectFilter[] = [
+  'all',
+  'active',
+  'archived',
+  'trashed',
+  'deleted',
+]
+
+// Direction a sort column starts in when it is picked
+const DEFAULT_SORT_ORDER: Record<ProjectSort, SortOrder> = {
+  name: 'asc',
+  lastUpdated: 'desc',
+  deletedAt: 'desc',
+}
+
+const COLUMN_COUNT = 7
 
 export default function AdminUserProjectsCard({
   userId,
   userEmail,
+  isSelf = false,
   onError,
   onSuccess,
 }: AdminUserProjectsCardProps) {
+  const { t } = useTranslation()
+  const compact = useCompactTable()
   const [projects, setProjects] = useState<ProjectItem[]>([])
   const [total, setTotal] = useState(0)
+  const [counts, setCounts] = useState<Partial<Record<ProjectFilter, number>>>({})
+  const canDisplayProjectUrlLookup = getMeta('ol-navbar')?.canDisplayProjectUrlLookup
   const [totalPages, setTotalPages] = useState(1)
   const [page, setPage] = useState(1)
-  const [searchInput, setSearchInput] = useState('')
+  const [pageSize, setPageSize] = useState(10)
   const [searchQuery, setSearchQuery] = useState('')
+  const [status, setStatus] = useState<ProjectFilter>('all')
+  const [sort, setSort] = useState<ProjectSort>('lastUpdated')
+  const [order, setOrder] = useState<SortOrder>('desc')
+  const [selected, setSelected] = useState<string[]>([])
   const [isLoading, setIsLoading] = useState(true)
 
-  const [modalConfig, setModalConfig] = useState<ModalConfig>({
+  const [transferConfig, setTransferConfig] = useState<TransferConfig>({
     show: false,
     isBulk: false,
   })
+  const [actionConfig, setActionConfig] = useState<ActionConfig | null>(null)
+  const [texLiveProject, setTexLiveProject] = useState<ProjectItem | null>(
+    null
+  )
+  // the editor offers a TeX Live menu only when images are configured
+  const canChangeTexLive = (getMeta('ol-imageNames') || []).length > 0
 
   const onErrorRef = useRef(onError)
   onErrorRef.current = onError
+  const headerCheckboxRef = useRef<HTMLInputElement | null>(null)
 
-  // Debounce search query
-  useEffect(() => {
-    const handler = setTimeout(() => {
-      setSearchQuery(searchInput)
-      setPage(1)
-    }, 300)
-    return () => clearTimeout(handler)
-  }, [searchInput])
+  const search = useDebouncedSearch('', query => {
+    setSearchQuery(query)
+    setPage(1)
+    setSelected([])
+  })
 
+  const request = useRef<AbortController | null>(null)
   const fetchProjects = useCallback(async () => {
+    request.current?.abort()
+    const controller = new AbortController()
+    request.current = controller
+    setIsLoading(true)
     try {
       const queryParams = new URLSearchParams({
         page: page.toString(),
-        limit: '10',
+        limit: String(pageSize),
         search: searchQuery,
+        status,
+        sort,
+        order,
       })
       const res = await getJSON<{
         projects: ProjectItem[]
         total: number
+        counts: Record<ProjectFilter, number>
         totalPages: number
         page: number
-      }>(`/admin/users/api/users/${userId}/projects?${queryParams.toString()}`)
+      }>(`/admin/users/api/users/${userId}/projects?${queryParams.toString()}`, {
+        signal: controller.signal,
+      })
+      if (controller.signal.aborted) return
       setProjects(res.projects || [])
       setTotal(res.total ?? 0)
+      setCounts(res.counts || {})
       setTotalPages(res.totalPages || 1)
+      // The last project of a later page was removed: step back
+      if ((res.projects || []).length === 0 && page > 1) {
+        setPage(Math.max(1, res.totalPages || 1))
+        setSelected([])
+      }
     } catch (err: any) {
-      onErrorRef.current?.(err?.message || 'Failed to load user projects')
+      if (controller.signal.aborted) return
+      onErrorRef.current?.(
+        err?.message ||
+          t('admin_load_projects_failed', 'Failed to load user projects')
+      )
     } finally {
-      setIsLoading(false)
+      if (!controller.signal.aborted) setIsLoading(false)
     }
-  }, [userId, page, searchQuery])
+  }, [userId, page, pageSize, searchQuery, status, sort, order, t])
 
   useEffect(() => {
     fetchProjects()
+    return () => request.current?.abort()
   }, [fetchProjects])
 
-  function handleTransferSuccess(msg: string) {
+  const selectedProjects = projects.filter((p) => selected.includes(p._id))
+  const allVisibleSelected =
+    projects.length > 0 && selectedProjects.length === projects.length
+  const someVisibleSelected = selectedProjects.length > 0 && !allVisibleSelected
+
+  useEffect(() => {
+    if (headerCheckboxRef.current) {
+      headerCheckboxRef.current.indeterminate = someVisibleSelected
+    }
+  }, [someVisibleSelected])
+
+  function changeStatus(next: ProjectFilter) {
+    setStatus(next)
+    setPage(1)
+    setSelected([])
+    // Deletion date sorts the deleted list; other lists go back to last modified
+    if (next === 'deleted') {
+      setSort('deletedAt')
+      setOrder(DEFAULT_SORT_ORDER.deletedAt)
+    } else if (sort === 'deletedAt') {
+      setSort('lastUpdated')
+      setOrder(DEFAULT_SORT_ORDER.lastUpdated)
+    }
+  }
+
+  function changeSort(key: ProjectSort) {
+    if (key === sort) {
+      setOrder((current) => (current === 'asc' ? 'desc' : 'asc'))
+    } else {
+      setSort(key)
+      setOrder(DEFAULT_SORT_ORDER[key])
+    }
+    setPage(1)
+    setSelected([])
+  }
+
+  function toggleSelected(id: string) {
+    setSelected((current) =>
+      current.includes(id) ? current.filter((x) => x !== id) : [...current, id]
+    )
+  }
+
+  function toggleSelectAllVisible() {
+    setSelected(allVisibleSelected ? [] : projects.map((p) => p._id))
+  }
+
+  function handleActionSuccess(msg: string) {
     onSuccess(msg)
+    setSelected([])
     fetchProjects()
   }
 
-  function handlePageClick(_e: any, newPage: number) {
+  function handlePageClick(newPage: number) {
+    setSelected([])
     setPage(newPage)
   }
 
-  return (
-    <OLCard className="mb-4">
-      <div className="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
-        <div className="d-flex align-items-center gap-2">
-          <h2 className="h4 my-0">Owned Projects</h2>
-          {total > 0 ? (
-            <OLBadge bg="info">{total} Projects</OLBadge>
+  function downloadSelected() {
+    window.location.assign(
+      `/project/download/zip?project_ids=${selectedProjects.map((p) => p._id).join(',')}`
+    )
+  }
+
+  const isDeletedList = status === 'deleted'
+  const dateSortKey: ProjectSort = isDeletedList ? 'deletedAt' : 'lastUpdated'
+
+  function renderStatusBadge(p: ProjectItem) {
+    switch (p.status) {
+      case 'deleted':
+        return <AdminBadge variant="danger">{t('admin_project_status_deleted', 'Deleted')}</AdminBadge>
+      case 'trashed':
+        return <AdminBadge>{t('trashed', 'Trashed')}</AdminBadge>
+      case 'archived':
+        return <AdminBadge>{t('archived', 'Archived')}</AdminBadge>
+      default:
+        return <AdminBadge variant="positive">{t('active', 'Active')}</AdminBadge>
+    }
+  }
+
+  function renderBulkActions() {
+    if (selectedProjects.length === 0) return null
+
+    return (
+      <>
+        <span className="d-inline-flex align-items-center gap-2">
+          <AdminBadge variant="info">{selectedProjects.length}</AdminBadge>
+          <span>
+            {selectedProjects.length === 1
+              ? t('admin_project_selected', 'project selected')
+              : t('admin_projects_selected', 'projects selected')}
+          </span>
+        </span>
+        <OLButton variant="secondary" size="sm" onClick={() => setSelected([])}>
+          {t('admin_deselect_all', 'Deselect all')}
+        </OLButton>
+        <span className="admin-panel-actions" role="group" aria-label={t('actions', 'Actions')}>
+          {isDeletedList ? (
+            <>
+              <ActionIcon id="admin-projects-bulk-restore" icon="restore_from_trash" label={t('admin_restore_selected', 'Restore Selected')} disabled={isSelf} onClick={() => setActionConfig({ action: 'restore', projects: selectedProjects })} />
+              <ActionIcon id="admin-projects-bulk-purge" icon="delete_forever" label={t('admin_purge_selected', 'Purge Selected')} danger disabled={isSelf} onClick={() => setActionConfig({ action: 'purge', projects: selectedProjects })} />
+            </>
           ) : (
-            <OLBadge bg="light" text="dark" className="border">
-              0 Projects
-            </OLBadge>
+            <>
+              <ActionIcon id="admin-projects-bulk-download" icon="download" label={t('download', 'Download')} onClick={downloadSelected} />
+              <ActionIcon id="admin-projects-bulk-owner" icon="drive_file_move" label={t('change_owner', 'Change owner')} disabled={isSelf} onClick={() => setTransferConfig({ show: true, isBulk: false, projectIds: selected })} />
+              <ActionIcon id="admin-projects-bulk-delete" icon="delete" label={t('admin_delete_selected', 'Delete Selected')} danger disabled={isSelf} onClick={() => setActionConfig({ action: 'delete', projects: selectedProjects })} />
+            </>
+          )}
+        </span>
+      </>
+    )
+  }
+
+  const dateSort = {
+    label: isDeletedList ? t('deleted_at', 'Deleted At') : t('last_modified', 'Last modified'),
+    active: sort === dateSortKey,
+    order,
+    onSort: () => changeSort(dateSortKey),
+  }
+  const statusFilter = (
+    <FilterHeader
+      inline={compact}
+      id="admin-user-projects-status-filter"
+      title={t('status', 'Status')}
+      value={status}
+      options={PROJECT_FILTERS.map((value) => ({
+        value,
+        count: counts[value],
+        label:
+          value === 'all'
+            ? t('all', 'All')
+            : value === 'active'
+              ? t('active', 'Active')
+              : value === 'archived'
+                ? t('archived', 'Archived')
+                : value === 'trashed'
+                  ? t('trashed', 'Trashed')
+                  : t('admin_project_status_deleted', 'Deleted'),
+      }))}
+      onChange={(value) => changeStatus(value as ProjectFilter)}
+    />
+  )
+
+  const toolbarActions = (
+    <>
+      {renderBulkActions()}
+      {total > 0 && !isDeletedList ? (
+        <OLButton
+          variant="secondary"
+          size="sm"
+          disabled={isSelf}
+          onClick={() =>
+            setTransferConfig({
+              show: true,
+              isBulk: true,
+            })
+          }
+        >
+          {t('admin_transfer_all_projects', 'Transfer All Projects')}
+        </OLButton>
+      ) : null}
+    </>
+  )
+
+  return (
+    <AdminSection
+      id="admin-user-projects-title"
+      title={
+        <span className="d-inline-flex align-items-center gap-2">
+          {t('admin_owned_projects', 'Owned Projects')}
+          <AdminBadge variant={total > 0 ? 'info' : 'neutral'}>
+            {total === 1
+              ? t('admin_projects_count_one', '1 Project')
+              : t('admin_projects_count_other', '__count__ Projects', {
+                  count: total,
+                })}
+          </AdminBadge>
+        </span>
+      }
+    >
+      {isSelf ? (
+        <div className="alert alert-info small">
+          {t(
+            'admin_transfer_self_disabled',
+            'Projects owned by your own account cannot be transferred here.'
           )}
         </div>
-        {total > 0 ? (
-          <OLButton
-            variant="secondary"
-            size="sm"
-            onClick={() =>
-              setModalConfig({
-                show: true,
-                isBulk: true,
-              })
-            }
-          >
-            Transfer All Projects
-          </OLButton>
-        ) : null}
-      </div>
+      ) : null}
 
-      <div>
-        <div className="mb-3">
-          <OLRow className="g-3 align-items-center">
-            <OLCol md={6}>
-              <OLFormControl
-                type="search"
-                placeholder="Search projects by name..."
-                value={searchInput}
-                onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
-                  setSearchInput(e.target.value)
-                }
-              />
-            </OLCol>
-          </OLRow>
+      <ListToolbar
+        search={
+          <ListSearch
+            value={search.value}
+            onChange={search.onChange}
+            placeholder={t(
+              'admin_search_projects_name_or_id',
+              'Search projects by name or ID...'
+            )}
+          />
+        }
+        actions={toolbarActions}
+      />
+
+      {compact && (
+        <div className="admin-panel-compact-filters">
+          {statusFilter}
+          <SortButton {...dateSort} />
         </div>
+      )}
+      <AdminTable
+        loading={isLoading}
+        label={t('admin_owned_projects', 'Owned Projects')}
+      >
+        <thead>
+          <tr>
+            <th scope="col" className="admin-panel-cell-checkbox">
+              <OLFormCheckbox
+                inputRef={headerCheckboxRef}
+                autoComplete="off"
+                checked={allVisibleSelected}
+                onChange={toggleSelectAllVisible}
+                aria-label={t(
+                  'admin_select_all_projects_on_page',
+                  'Select all projects on page'
+                )}
+              />
+            </th>
+            <SortHeader
+              label={t('project_name', 'Project name')}
+              active={sort === 'name'}
+              order={order}
+              onSort={() => changeSort('name')}
+            />
+            {!compact && (
+              <>
+                {statusFilter}
+                <SortHeader {...dateSort} />
+              </>
+            )}
+            <th scope="col" className="d-none d-md-table-cell">{t('collaborators', 'Collaborators')}</th>
+            <th scope="col" className="d-none d-md-table-cell">{t('admin_access', 'Access')}</th>
+            <th scope="col" className="admin-panel-cell-actions">
+              {t('actions', 'Actions')}
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {isLoading && projects.length === 0 ? (
+            <EmptyRow colSpan={COLUMN_COUNT}>
+              <OLSpinner />
+            </EmptyRow>
+          ) : projects.length === 0 ? (
+            <EmptyRow colSpan={COLUMN_COUNT}>
+              {searchQuery || status !== 'all'
+                ? t(
+                    'admin_no_matching_projects',
+                    'No projects matching your search query.'
+                  )
+                : t(
+                    'admin_no_owned_projects',
+                    'This user does not own any projects.'
+                  )}
+            </EmptyRow>
+          ) : (
+            projects.map((p) => {
+              const isPublic =
+                p.accessLevel === 'public' ||
+                p.accessLevel === 'readAndWrite' ||
+                p.accessLevel === 'readOnly'
+              const isDeleted = p.status === 'deleted'
+              const dateValue = isDeleted ? p.deletedAt : p.lastUpdated
 
-        {isLoading && projects.length === 0 ? (
-          <div className="p-4 text-center">
-            <OLSpinner />
-          </div>
-        ) : projects.length === 0 ? (
-          <div className="text-muted py-4 text-center">
-            {searchQuery
-              ? 'No projects matching your search query.'
-              : 'This user does not own any projects.'}
-          </div>
-        ) : (
-          <div className="table-responsive">
-            <OLTable className="table-hover mb-0 align-middle">
-              <thead>
-                <tr>
-                  <th>Project Name</th>
-                  <th>Last Modified</th>
-                  <th>Collaborators</th>
-                  <th>Access</th>
-                  <th className="text-end">Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {projects.map(p => {
-                  const isPublic =
-                    p.accessLevel === 'public' ||
-                    p.accessLevel === 'readAndWrite' ||
-                    p.accessLevel === 'readOnly'
-
-                  return (
-                    <tr key={p._id}>
-                      <td>
+              return (
+                <tr key={p._id}>
+                  <td className="admin-panel-cell-checkbox">
+                    <OLFormCheckbox
+                      autoComplete="off"
+                      checked={selected.includes(p._id)}
+                      onChange={() => toggleSelected(p._id)}
+                      aria-label={t('admin_select_project', 'Select project')}
+                    />
+                  </td>
+                  <td className="admin-panel-cell-user admin-panel-mobile-identity">
+                    <div className="admin-panel-primary">
+                      {canDisplayProjectUrlLookup ? (
                         <a
-                          href={`/project/${p._id}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="fw-bold text-decoration-none"
+                          href={`/admin/project/${p._id}`}
                         >
                           {p.name}
                         </a>
+                      ) : (
+                        <span>{p.name}</span>
+                      )}
+                    </div>
+                    <div className="admin-panel-secondary admin-panel-cell-break">
+                      {p._id}
+                    </div>
+                    {compact && (
+                      <div className="admin-panel-secondary">
+                        {renderStatusBadge(p)} {dateValue ? relativeTime(dateValue) : '—'}
+                      </div>
+                    )}
+                    <div className="admin-panel-secondary d-md-none">
+                      {t('collaborators', 'Collaborators')}: {p.collaboratorCount}<br />
+                      {t('admin_access', 'Access')}: {isPublic ? t('public', 'Public') : t('private', 'Private')}
+                    </div>
+                  </td>
+                  {!compact && (
+                    <>
+                      <td>{renderStatusBadge(p)}</td>
+                      <td
+                        className="admin-panel-cell-nowrap"
+                        title={
+                          dateValue
+                            ? new Date(dateValue).toLocaleString(uiLocale())
+                            : undefined
+                        }
+                      >
+                        {dateValue ? relativeTime(dateValue) : '—'}
                       </td>
-                      <td>
-                        {p.lastUpdated ? fromNowDate(p.lastUpdated) : '—'}
-                      </td>
-                      <td>
-                        <span className="badge bg-light text-dark border">
-                          {p.collaboratorCount}
-                        </span>
-                      </td>
-                      <td>
-                        {isPublic ? (
-                          <OLBadge bg="info">Public</OLBadge>
-                        ) : (
-                          <OLBadge bg="light" text="dark" className="border">
-                            Private
-                          </OLBadge>
-                        )}
-                      </td>
-                      <td className="text-end">
-                        <OLButton
-                          variant="secondary"
-                          size="sm"
+                    </>
+                  )}
+                  <td className="d-none d-md-table-cell">{p.collaboratorCount}</td>
+                  <td className="d-none d-md-table-cell">
+                    {isPublic ? (
+                      <AdminBadge variant="info">{t('public', 'Public')}</AdminBadge>
+                    ) : (
+                      <AdminBadge>{t('private', 'Private')}</AdminBadge>
+                    )}
+                  </td>
+                  <td className="admin-panel-cell-actions">
+                    <RowActions>
+                      {isDeleted ? (
+                        <ActionIcon
+                          id={`admin-user-project-restore-${p._id}`}
+                          icon="restore"
+                          label={t('restore', 'Restore')}
+                          disabled={isSelf}
                           onClick={() =>
-                            setModalConfig({
-                              show: true,
-                              isBulk: false,
-                              projectId: p._id,
-                              projectName: p.name,
+                            setActionConfig({
+                              action: 'restore',
+                              projects: [p],
                             })
                           }
-                        >
-                          Transfer
-                        </OLButton>
-                      </td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </OLTable>
-          </div>
-        )}
+                        />
+                      ) : (
+                        <>
+                          <ActionIcon
+                            id={`admin-user-project-open-${p._id}`}
+                            icon="open_in_new"
+                            label={t('open_project', 'Open Project')}
+                            href={`/project/${p._id}`}
+                            target="_blank"
+                          />
+                          <ActionIcon
+                            id={`admin-user-project-zip-${p._id}`}
+                            icon="download"
+                            label={t('download', 'Download')}
+                            href={`/project/download/zip?project_ids=${p._id}`}
+                          />
+                        </>
+                      )}
+                      <MoreActions
+                        id={`admin-user-project-actions-${p._id}`}
+                        actions={
+                          isDeleted
+                            ? [
+                                {
+                                  key: 'purge',
+                                  label: t(
+                                    'admin_permanently_delete',
+                                    'Permanently Delete'
+                                  ),
+                                  icon: 'delete_forever',
+                                  danger: true,
+                                  disabled: isSelf,
+                                  onClick: () =>
+                                    setActionConfig({
+                                      action: 'purge',
+                                      projects: [p],
+                                    }),
+                                },
+                              ]
+                            : [
+                                {
+                                  key: 'owner',
+                                  label: t('change_owner', 'Change owner'),
+                                  icon: 'drive_file_move',
+                                  disabled: isSelf,
+                                  onClick: () =>
+                                    setTransferConfig({
+                                      show: true,
+                                      isBulk: false,
+                                      projectId: p._id,
+                                      projectName: p.name,
+                                    }),
+                                },
+                                ...(canChangeTexLive
+                                  ? [
+                                      {
+                                        key: 'tex-live',
+                                        label: t(
+                                          'admin_change_tex_live_version',
+                                          'Change TeX Live version'
+                                        ),
+                                        icon: 'build',
+                                        disabled: isSelf,
+                                        onClick: () => setTexLiveProject(p),
+                                      },
+                                    ]
+                                  : []),
+                                {
+                                  key: 'delete',
+                                  label: t('delete', 'Delete'),
+                                  icon: 'delete',
+                                  danger: true,
+                                  disabled: isSelf,
+                                  separated: true,
+                                  onClick: () =>
+                                    setActionConfig({
+                                      action: 'delete',
+                                      projects: [p],
+                                    }),
+                                },
+                              ]
+                        }
+                      />
+                    </RowActions>
+                  </td>
+                </tr>
+              )
+            })
+          )}
+        </tbody>
+      </AdminTable>
 
-        {totalPages > 1 ? (
-          <div className="p-3 border-top d-flex justify-content-between align-items-center flex-wrap gap-2">
-            <div className="text-muted small">
-              Showing page {page} of {totalPages} ({total} total)
-            </div>
-            <Pagination
-              currentPage={page}
-              totalPages={totalPages}
-              handlePageClick={handlePageClick}
-            />
-          </div>
-        ) : null}
-      </div>
+      {total > 0 ? (
+        <ListFooter
+          id="admin-user-projects"
+          disabled={isLoading}
+          total={total}
+          page={page}
+          totalPages={totalPages}
+          onPageChange={handlePageClick}
+          pageSize={pageSize}
+          onPageSizeChange={size => {
+            setPageSize(size)
+            handlePageClick(1)
+          }}
+        />
+      ) : null}
 
       <TransferProjectModal
-        show={modalConfig.show}
-        onHide={() => setModalConfig(prev => ({ ...prev, show: false }))}
+        show={transferConfig.show}
+        onHide={() => setTransferConfig((prev) => ({ ...prev, show: false }))}
         fromUserId={userId}
         fromUserEmail={userEmail}
-        projectId={modalConfig.projectId}
-        projectName={modalConfig.projectName}
-        isBulk={modalConfig.isBulk}
+        projectId={transferConfig.projectId}
+        projectName={transferConfig.projectName}
+        projectIds={transferConfig.projectIds}
+        isBulk={transferConfig.isBulk}
         totalProjectCount={total}
-        onSuccess={handleTransferSuccess}
+        onSuccess={handleActionSuccess}
       />
-    </OLCard>
+
+      <TexLiveVersionModal
+        userId={userId}
+        project={texLiveProject}
+        onHide={() => setTexLiveProject(null)}
+        onSuccess={handleActionSuccess}
+      />
+
+      <UserProjectActionModal
+        show={actionConfig !== null}
+        onHide={() => setActionConfig(null)}
+        userId={userId}
+        action={actionConfig?.action ?? null}
+        projects={actionConfig?.projects ?? []}
+        onSuccess={handleActionSuccess}
+      />
+    </AdminSection>
   )
 }

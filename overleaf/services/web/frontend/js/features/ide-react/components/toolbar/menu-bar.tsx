@@ -26,16 +26,13 @@ import getMeta from '@/utils/meta'
 import EditorCloneProjectModalWrapper from '@/features/clone-project-modal/components/editor-clone-project-modal-wrapper'
 import useOpenProject from '@/shared/hooks/use-open-project'
 import importOverleafModules from '../../../../../macros/import-overleaf-module.macro'
+import { InsertMenu } from './insert-menu'
 import ReviewModeOptions from './review-mode-options'
 
 const menubarExtraComponents = importOverleafModules(
   'menubarExtraComponents'
 ) as {
   import: { default: ElementType }
-}[]
-
-const insertMenuSections = importOverleafModules('insertMenuSections') as {
-  import: { default: MenuSectionStructure[] }
 }[]
 
 export const ToolbarMenuBar = () => {
@@ -130,44 +127,6 @@ export const ToolbarMenuBar = () => {
       },
     ],
     []
-  )
-
-  const insertMenuStructure: MenuStructure = useMemo(
-    () => [
-      {
-        id: 'insert-latex',
-        children: [
-          {
-            id: 'insert-math-group',
-            title: t('math'),
-            children: ['insert-inline-math', 'insert-display-math'],
-          },
-          'insert-symbol',
-          {
-            id: 'insert-figure-group',
-            title: t('figure'),
-            children: [
-              'insert-figure-from-computer',
-              'insert-figure-from-project-files',
-              'insert-figure-from-another-project',
-              'insert-figure-from-url',
-            ],
-          },
-          'insert-table',
-          'insert-citation',
-          'insert-link',
-          'insert-cross-reference',
-        ],
-      },
-      {
-        id: 'insert-comment',
-        children: ['comment'],
-      },
-      ...insertMenuSections.flatMap(
-        ({ import: { default: sections } }) => sections
-      ),
-    ],
-    [t]
   )
 
   const formatMenuStructure: MenuStructure = useMemo(
@@ -267,11 +226,7 @@ export const ToolbarMenuBar = () => {
       >
         <CommandDropdown menu={fileMenuStructure} title={t('file')} id="file" />
         <CommandDropdown menu={editMenuStructure} title={t('edit')} id="edit" />
-        <CommandDropdown
-          menu={insertMenuStructure}
-          title={t('insert')}
-          id="insert"
-        />
+        <InsertMenu />
         <MenuBarDropdown
           title={t('view')}
           id="view"

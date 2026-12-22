@@ -3,9 +3,10 @@ import type {
   FooterMetadata,
 } from '@/shared/components/types/footer-metadata'
 import OLRow from '@/shared/components/ol/ol-row'
+import OLCol from '@/shared/components/ol/ol-col'
 import LanguagePicker from '@/shared/components/language-picker'
+import getMeta from '@/utils/meta.ts'
 import React from 'react'
-import { useTranslation } from 'react-i18next'
 
 function FooterItemLi({
   text,
@@ -43,18 +44,15 @@ function Separator() {
 
 function ThinFooter({
   showPoweredBy,
-  showLegal,
   subdomainLang,
   leftItems,
   rightItems,
 }: FooterMetadata) {
-  const { t } = useTranslation()
+  const { env } = getMeta('ol-ExposedSettings')
   const showLanguagePicker = Boolean(
     subdomainLang && Object.keys(subdomainLang).length > 1
   )
 
-  const hasCustomLegal = Boolean(leftItems?.some(item => item.url === '/legal'))
-  const shouldShowLegal = Boolean(showLegal && !hasCustomLegal)
   const hasCustomLeftNav = Boolean(leftItems && leftItems.length > 0)
 
   return (
@@ -70,23 +68,13 @@ function ThinFooter({
                     Powered by Overleaf
                   </a>
                 </li>
-                {showLanguagePicker || shouldShowLegal || hasCustomLeftNav ? (
-                  <Separator />
-                ) : null}
+                {showLanguagePicker || hasCustomLeftNav ? <Separator /> : null}
               </>
             ) : null}
             {showLanguagePicker ? (
               <>
                 <li>
                   <LanguagePicker showHeader />
-                </li>
-                {shouldShowLegal || hasCustomLeftNav ? <Separator /> : null}
-              </>
-            ) : null}
-            {shouldShowLegal ? (
-              <>
-                <li>
-                  <a href="/legal">{t('privacy_and_terms')}</a>
                 </li>
                 {hasCustomLeftNav ? <Separator /> : null}
               </>
@@ -101,6 +89,20 @@ function ThinFooter({
             ))}
           </ul>
         </OLRow>
+        {env === 'server-ce' && (
+          <OLRow>
+            <OLCol lg={12}>
+              <p className="copyright-notice">
+                Overleaf Community Edition™ is a free unsupported software that
+                may contain vulnerabilities and used at your own risk. Use of
+                Overleaf Community Edition™ here is not operated, supported or
+                endorsed by Overleaf®. It has been provided "AS IS" with all
+                liability disclaimed (to the fullest extent lawful) and all
+                rights reserved.
+              </p>
+            </OLCol>
+          </OLRow>
+        )}
       </div>
     </footer>
   )

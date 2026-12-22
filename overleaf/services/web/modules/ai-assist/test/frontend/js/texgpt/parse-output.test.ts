@@ -75,6 +75,40 @@ describe('texgpt: reading replies', function () {
     ).to.deep.include({ kind: 'options', options: ['Fast Graphs', 'Slow Trees'] })
   })
 
+  it('recovers listed titles from an answer, without its introduction or closing prose', function () {
+    const reply = '<answer>Đây là một bài hướng dẫn.\n1. Học LaTeX\n2. Toán ứng dụng\nWhat do you think?</answer>'
+    expect(parseReply(reply, false, 'titles').kind).to.equal('options')
+    expect(parseReply(reply, true, 'titles')).to.deep.equal({
+      kind: 'options', options: ['Học LaTeX', 'Toán ứng dụng'], complete: true,
+    })
+    expect(parseReply(reply, true).kind).to.equal('answer')
+  })
+
+  it('recovers a labelled keyword list, not its heading or surrounding explanation', function () {
+    const reply = '<answer>Gợi ý cho tài liệu này:\n**Từ khóa:** chuỗi Taylor, biến đổi Fourier; LaTeX\n</answer>'
+    expect(parseReply(reply, true, 'keywords')).to.deep.include({
+      kind: 'options', options: ['chuỗi Taylor', 'biến đổi Fourier', 'LaTeX'],
+    })
+  })
+
+  it('extracts the terms from an already formatted LaTeX block without nesting it', function () {
+    for (const block of ['\\noindent\\textbf{Keywords:} chuỗi Taylor, Fourier', '\\begin{keyword}chuỗi Taylor \\sep Fourier\\end{keyword}']) {
+      expect(parseReply(`<latex>${block}</latex>`, true, 'keywords')).to.deep.include({
+        kind: 'options', options: ['chuỗi Taylor', 'Fourier'],
+      })
+    }
+  })
+
+  it('does not insert an explanation, a mismatched list, or a partial option', function () {
+    for (const reply of ['<answer>I need more context.</answer>', '<keywords><k>graphs</k></keywords>', '<latex>\\section{Findings}</latex>']) {
+      expect(parseReply(reply, true, 'titles')).to.deep.include({ kind: 'options', options: [] })
+    }
+    expect(parseReply('<titles><t>First</t><t>Sec', false, 'titles')).to.deep.equal({
+      kind: 'options', options: ['First'], complete: false,
+    })
+    expect(parseReply('<cannot>No paper supplied.</cannot>', true, 'keywords').kind).to.equal('cannot')
+  })
+
   it('ignores reasoning and waits while a tag may be opening', function () {
     expect(parseReply('<think>plan</think><latex>x</latex>', true)).to.deep.include({
       text: 'x',

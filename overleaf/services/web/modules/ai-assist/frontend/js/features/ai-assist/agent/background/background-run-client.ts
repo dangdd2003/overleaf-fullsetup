@@ -1,4 +1,4 @@
-import { AgentEvent, RunTrigger } from '../agent-events'
+import { AgentEvent, ApprovalDecision, RunTrigger } from '../agent-events'
 import { TranscriptEntry } from '../agent-messages'
 import { ProviderSettings, WebSearchSettings } from '../../providers/types'
 import { prepareTranscriptForRun } from '../conversation-store'
@@ -116,11 +116,15 @@ export async function startBackgroundRun({
   mode = 'manual',
   chatId,
   webSearchSettings,
+  webSearchEnabled = false,
   connectorIds,
   trackActive = true,
+  source,
   kind,
   instructions,
   trigger,
+  chatModel,
+  modelOverride,
 }: {
   projectId: string
   transcript: TranscriptEntry[]
@@ -128,9 +132,14 @@ export async function startBackgroundRun({
   mode?: AgentMode
   chatId?: string
   webSearchSettings?: WebSearchSettings | null
+  webSearchEnabled?: boolean
   connectorIds?: string[]
+  /** The model the chat's picker chose; the server resolves it to a slot. */
+  chatModel?: 'fast' | 'advanced'
+  modelOverride?: 'fast' | 'advanced'
   /** `compact` runs a summary of the chat instead of a reply (see `/compact`). */
   kind?: 'compact'
+  source?: 'suggest-fix'
   /** The words after `/compact`, appended to the summary request. */
   instructions?: string
   trigger?: RunTrigger
@@ -143,13 +152,18 @@ export async function startBackgroundRun({
   const preparedTranscript = prepareTranscriptForRun(transcript)
   const res = await fetch(`/ai-assist/projects/${encodeURIComponent(projectId)}/runs`, {
     method: 'POST',
+    signal: AbortSignal.timeout(30_000),
     headers: {
       'Content-Type': 'application/json',
       ...getCsrfHeaders(),
     },
     body: JSON.stringify({
       transcript: preparedTranscript,
+      ...(source ? { source } : {}),
       providerSettings,
+      webSearchEnabled,
+      ...(chatModel ? { chatModel } : {}),
+      ...(modelOverride ? { modelOverride } : {}),
       mode,
       ...(chatId ? { chatId } : {}),
       ...(webSearchSettings ? { webSearchSettings } : {}),
@@ -226,7 +240,7 @@ export function connectRunStream({
   passive?: boolean
 }): () => void {
   const clearActiveRun = () => {
-    if (!passive) setStoredActiveRunId(projectId, null)
+    if (!passive && getStoredActiveRunId(projectId) === runId) setStoredActiveRunId(projectId, null)
   }
   const streamPath = (from: number) =>
     `/ai-assist/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}/stream?since=${from}`
@@ -241,9 +255,6 @@ export function connectRunStream({
   let retryTimer: ReturnType<typeof setTimeout> | null = null
   let watchdogTimer: ReturnType<typeof setTimeout> | null = null
   let probeController: AbortController | null = null
-  // Only a server that sends heartbeats is watched for silence. The watchdog
-  // starts with the first one, so an older server never looks dead.
-  let watchdogArmed = false
 
   const clearTimers = () => {
     if (retryTimer) {
@@ -288,7 +299,7 @@ export function connectRunStream({
   const markAlive = () => {
     failures = 0
     failingSince = null
-    if (watchdogArmed) armWatchdog()
+    armWatchdog()
   }
 
   /**
@@ -396,7 +407,7 @@ export function connectRunStream({
       return
     }
     if (data.caughtUp) {
-      if (watchdogArmed) armWatchdog()
+      armWatchdog()
       safely(() => onCaughtUp?.())
       return
     }
@@ -426,7 +437,6 @@ export function connectRunStream({
 
   const onHeartbeat = () => {
     if (finished) return
-    watchdogArmed = true
     markAlive()
   }
 
@@ -436,10 +446,14 @@ export function connectRunStream({
       streamPath(lastSeq) + (passive ? '&watch=0' : '')
     )
     current = eventSource
-    if (watchdogArmed) armWatchdog()
+    armWatchdog()
 
-    eventSource.onmessage = onMessage
-    eventSource.addEventListener('heartbeat', onHeartbeat)
+    eventSource.onmessage = msg => {
+      if (current === eventSource) onMessage(msg)
+    }
+    eventSource.addEventListener('heartbeat', () => {
+      if (current === eventSource) onHeartbeat()
+    })
     eventSource.onerror = err => {
       if (current !== eventSource) {
         eventSource.close()
@@ -477,6 +491,7 @@ function safely(fn: () => void) {
 export async function stopBackgroundRun(runId: string): Promise<void> {
   await fetch(`/ai-assist/runs/${encodeURIComponent(runId)}/stop`, {
     method: 'POST',
+    signal: AbortSignal.timeout(15_000),
     headers: {
       ...getCsrfHeaders(),
     },
@@ -513,16 +528,11 @@ export async function submitBackgroundCompile(
 
 export async function approveBackgroundEdit(
   runId: string,
-  decision: {
-    id?: string
-    accepted: boolean
-    always?: boolean
-    note?: string
-    nextMode?: AgentMode
-  }
+  decision: ApprovalDecision & { id: string }
 ): Promise<void> {
   const res = await fetch(`/ai-assist/runs/${encodeURIComponent(runId)}/approve`, {
     method: 'POST',
+    signal: AbortSignal.timeout(15_000),
     headers: {
       'Content-Type': 'application/json',
       ...getCsrfHeaders(),
@@ -543,6 +553,7 @@ export async function setBackgroundRunMode(
     `/ai-assist/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}/mode`,
     {
       method: 'POST',
+      signal: AbortSignal.timeout(10_000),
       headers: {
         'Content-Type': 'application/json',
         ...getCsrfHeaders(),
@@ -571,6 +582,7 @@ export async function sendBackgroundRunMessage(
     contextText?: string
     commandText?: string
     command?: SlashCommandInvocation
+    webSearchEnabled?: boolean
   }
 ): Promise<boolean> {
   const res = await fetch(

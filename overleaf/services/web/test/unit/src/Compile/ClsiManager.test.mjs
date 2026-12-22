@@ -325,6 +325,37 @@ describe('ClsiManager', function () {
   })
 
   describe('sendRequest', function () {
+    it('uses the client signal for an interactive unlimited compile', async function (ctx) {
+      const { signal } = new AbortController()
+      await ctx.ClsiManager.promises.sendRequest(null, ctx.project._id, ctx.user_id, {
+        compileBackendClass: 'priority',
+        compileGroup: 'priority',
+        timeout: -1,
+        clientSignal: signal,
+      })
+      const options = ctx.FetchUtils.fetchStringWithResponse.firstCall.args[1]
+      expect(options.json.compile.options.timeout).to.equal(-1)
+      expect(options.signal).to.equal(signal)
+    })
+
+    it('uses a two-hour request timeout for an unattended unlimited compile', async function (ctx) {
+      const { signal } = new AbortController()
+      const timeout = sinon.stub(AbortSignal, 'timeout').returns(signal)
+      try {
+        await ctx.ClsiManager.promises.sendRequest(null, ctx.project._id, ctx.user_id, {
+          compileBackendClass: 'priority',
+          compileGroup: 'priority',
+          timeout: -1,
+        })
+        const options = ctx.FetchUtils.fetchStringWithResponse.firstCall.args[1]
+        expect(timeout).to.have.been.calledOnceWithExactly(2 * 60 * 60 * 1000)
+        expect(options.signal).to.equal(signal)
+        expect(options.json.compile.options.timeout).to.equal(-1)
+      } finally {
+        timeout.restore()
+      }
+    })
+
     describe('with a successful compile', function () {
       const buildId = '18fbe9e7564-30dcb2f71250c690'
 
@@ -1658,6 +1689,26 @@ describe('ClsiManager', function () {
     beforeEach(function (ctx) {
       ctx.submissionId = 'submission-id'
       ctx.clsiRequest = 'mock-request'
+    })
+
+    it('does not allow external requests to select an unlimited timeout', async function (ctx) {
+      ctx.Settings.defaultFeatures = { compileTimeout: 60 }
+      const request = {
+        compile: {
+          options: { timeout: -1, compileGroup: 'standard' },
+          resources: [],
+        },
+      }
+      await ctx.ClsiManager.promises.sendExternalRequest(
+        ctx.submissionId,
+        request,
+        { compileBackendClass: 'free', compileGroup: 'standard', timeout: -1 }
+      )
+      const options = ctx.FetchUtils.fetchStringWithResponse.firstCall.args[1]
+      expect(options.signal).to.be.instanceOf(AbortSignal)
+      expect(options.json.compile.options.timeout).to.equal(60)
+      expect(options.json.compile.options.compileGroup).to.equal('standard')
+      expect(request.compile.options.timeout).to.equal(-1)
     })
 
     describe('with a successful compile', function () {

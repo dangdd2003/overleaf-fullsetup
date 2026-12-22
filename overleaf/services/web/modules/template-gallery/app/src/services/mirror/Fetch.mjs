@@ -4,8 +4,8 @@ import * as BlobStore from '../../storage/BlobStore.mjs'
 import { DEFAULTS } from '../../TemplateGalleryDefaults.mjs'
 import * as cheerio from 'cheerio'
 
-// Every request the mirror makes goes through here: one request per route
-// slot (RateGate: paced per route for overleaf.com), strict per-host
+// Every request the mirror makes goes through here: one request per host
+// slot (RateGate: shared pacing for overleaf.com), strict per-host
 // allow-lists, size caps and content checks before anything reaches the
 // BlobStore.
 

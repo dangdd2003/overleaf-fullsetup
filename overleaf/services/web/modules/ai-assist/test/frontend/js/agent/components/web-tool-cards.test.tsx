@@ -57,6 +57,12 @@ describe('web tool cards', function () {
     expect(summary2).to.deep.equal({ action: 'Fetched', target: 'ctan.org' })
   })
 
+  it('labels a legacy stopped approval as stopped, not as a failed fetch', function () {
+    expect(summarise({ id: 'fetch', name: 'web_fetch', args: { url: 'https://example.org/a' },
+      result: { status: 'rejected', note: 'Run stopped', error: 'rejected' }, isError: true }, fakeT))
+      .to.deep.equal({ action: 'Page read stopped', target: 'example.org' })
+  })
+
   it('counts web work in the activity tally', function () {
     expect(
       summariseToolCallActions([

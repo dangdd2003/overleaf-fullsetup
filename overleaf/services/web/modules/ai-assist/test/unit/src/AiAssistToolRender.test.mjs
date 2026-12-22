@@ -1,8 +1,10 @@
 import { describe, it } from 'vitest'
 import { expect } from 'chai'
 import {
+  MAX_TOOL_RESULT_CHARS,
   connectorOutcome,
   renderToolResult as renderModelText,
+  toolResultCharCap,
   withNotice,
 } from '../../../app/src/AiAssistToolRender.mjs'
 
@@ -12,6 +14,15 @@ const renderToolResult = (name, result) =>
   renderModelText(name, result, { forUi: true })
 
 describe('model-facing framing', function () {
+  it('preserves revision feedback instead of rendering data for a tool that never ran', function () {
+    const note = String.raw`Dùng "tài liệu" và \LaTeX{}`
+    for (const name of ['edit_file', 'create_file', 'configure_compiler_settings', 'mcp__docs__search', 'web_fetch']) {
+      const text = renderModelText(name, { status: 'rejected', revise: true, note, message: 'Request a revised proposal.' })
+      expect(text).to.contain(note)
+      expect(text).not.to.contain('<web_page')
+    }
+  })
+
   it('wraps project output in an untrusted block', function () {
     const text = renderModelText('read_file', {
       path: 'main.tex',
@@ -35,10 +46,10 @@ describe('model-facing framing', function () {
     expect(text).to.include('&lt;/tool_output>')
   })
 
-  it('leaves edit results unframed and keeps the notice outside the frame', function () {
+  it('frames edit results and keeps the notice outside the frame', function () {
     expect(
       renderModelText('edit_file', { status: 'applied', path: 'a.tex' })
-    ).to.not.include('tool_output')
+    ).to.include('<tool_output source="project" trust="untrusted">')
     const text = renderModelText(
       'read_file',
       withNotice({ path: 'a.tex', from: 1, to: 1, totalLines: 1, content: '1: x' }, 'Heads up.')
@@ -49,8 +60,35 @@ describe('model-facing framing', function () {
   it('caps long model-facing text with an explicit marker', function () {
     const big = 'x'.repeat(70_000)
     const text = renderModelText('edit_file', { status: 'applied', newText: big })
-    expect(text).to.include('[truncated:')
+    expect(text).to.include('[result truncated:')
     expect(text.length).to.be.below(65_000)
+  })
+
+  it('caps a result at a quarter of a small window, with a floor', function () {
+    // 4k tokens at 4 characters a token is 4k characters at a quarter: the floor of 8k holds
+    expect(toolResultCharCap(4_096)).to.equal(8_000)
+    expect(toolResultCharCap(32_768)).to.equal(32_768)
+    const big = 'x'.repeat(100_000)
+    const text = renderModelText('read_file', { path: 'main.tex', content: big }, { contextWindow: 4_096 })
+    expect(text).to.include('the first 8000 of 100')
+    expect(text.length).to.be.below(8_500)
+    expect(toolResultCharCap(undefined)).to.equal(MAX_TOOL_RESULT_CHARS)
+  })
+
+  it('never caps above the 60k ceiling, however large the window', function () {
+    expect(toolResultCharCap(200_000)).to.equal(MAX_TOOL_RESULT_CHARS)
+    expect(toolResultCharCap(10_000_000)).to.equal(MAX_TOOL_RESULT_CHARS)
+    const big = 'x'.repeat(70_000)
+    const text = renderModelText('read_file', { path: 'main.tex', content: big }, { contextWindow: 200_000 })
+    expect(text).to.include('the first 60000 of 70')
+    expect(text.length).to.be.below(60_500)
+  })
+
+  it('renders the same text for the same window every time, and keeps forUi uncapped', function () {
+    const result = { path: 'main.tex', content: 'y'.repeat(70_000) }
+    const first = renderModelText('read_file', result, { contextWindow: 32_768 })
+    expect(renderModelText('read_file', result, { contextWindow: 32_768 })).to.equal(first)
+    expect(renderModelText('read_file', result, { forUi: true, contextWindow: 32_768 }).length).to.be.above(70_000)
   })
 
   it('reports duplicate and incomplete bib entries in get_references', function () {
@@ -186,6 +224,14 @@ describe('renderToolResult', function () {
       warnings: [{ file: 'main.tex', line: 7, message: 'Overfull \\hbox' }],
       truncated: false,
     })).to.equal('Last compile: success - 0 error(s), 1 warning(s)\nwarning main.tex:7: Overfull \\hbox')
+  })
+
+  it('renders ongoing compile result aliases without diagnostic counts', function () {
+    for (const name of ['get_compile_result', 'get_compile_log']) {
+      const text = renderToolResult(name, { status: 'still-building', errorCount: 0, warningCount: 0 })
+      expect(text).to.match(/may still be running/i)
+      expect(text).not.to.match(/0 error/i)
+    }
   })
 
   it('renders an applied edit with its new line numbers and the shift below it', function () {

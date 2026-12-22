@@ -1,7 +1,9 @@
 extends ../layout/layout-no-js
 
 block vars
-	- metadata = {title: 'Something went wrong'}
+	//- Errors can be rendered before the i18n middleware has run
+	- var tr = function (key, fallback, vars) { return typeof translate === 'function' ? translate(key, vars) : fallback }
+	- metadata = {title: tr('something_went_wrong', 'Something went wrong')}
 
 block body
 	body.full-height
@@ -9,20 +11,20 @@ block body
 			.container.full-height
 				.error-container.full-height
 					.error-details
-						p.error-status Something went wrong, sorry.
+						p.error-status #{tr('something_went_wrong_sorry', 'Something went wrong, sorry.')}
 						p.error-description
-							| There was a problem with your request.
+							| #{tr('problem_with_your_request', 'There was a problem with your request.')}
 							if message
 								|
-								| The error is:
+								| #{tr('the_error_is', 'The error is:')}
 						if message
 							p.error-box
 								| #{message}
 						p.error-description
-							| Please go back and try again.
-							| If the problem persists, please contact us at
+							| #{tr('go_back_and_try_again', 'Please go back and try again.')}
+							| #{tr('if_problem_persists_contact_us_at', 'If the problem persists, please contact us at')}
 							|
 							a(href='mailto:' + settings.adminEmail target='_blank') #{settings.adminEmail}
 							| .
 						p.error-actions
-							a.btn.btn-primary(href='/') Home
+							a.btn.btn-primary(href='/') #{tr('home', 'Home')}

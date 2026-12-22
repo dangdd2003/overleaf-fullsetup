@@ -21,8 +21,8 @@
   $hover-background: $background,
   $hover-border: $hover-background,
   $borderless: true,
-  $disabled-color: $content-disabled,
-  $disabled-background: $bg-light-disabled,
+  $disabled-color: var(--content-disabled-themed),
+  $disabled-background: var(--bg-disabled-themed),
   $disabled-border: $disabled-background,
   $active-background: $hover-background
 ) {
@@ -56,13 +56,17 @@
   font-size: 0;
   line-height: 1;
   border-radius: 50%;
-  color: var(--content-primary);
+  color: var(--content-primary-themed);
   background-color: transparent;
 
   &:hover,
   &:active,
   &[aria-expanded='true'] {
-    background-color: rgb($neutral-90, 0.08);
+    background-color: color-mix(
+      in srgb,
+      var(--content-primary-themed) 8%,
+      transparent
+    );
   }
 }
 

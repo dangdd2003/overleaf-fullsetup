@@ -1,5 +1,5 @@
 import PersonalAccessTokenManager from '../../../../app/src/Features/PersonalAccessToken/PersonalAccessTokenManager.mjs'
-import { extractToken } from './GitBridgeApiController.mjs'
+import { extractToken, hasGitBridgeAccess } from './GitBridgeApiController.mjs'
 
 const Oauth2TokenInfoController = {
   async getTokenInfo(req, res) {
@@ -16,6 +16,14 @@ const Oauth2TokenInfoController = {
       return res.status(401).json({
         error: 'invalid_token',
         error_description: 'The access token provided is invalid or expired.',
+      })
+    }
+
+    // 401 here too, for the same client reason as the scope check below.
+    if (!(await hasGitBridgeAccess(tokenInfo.userId))) {
+      return res.status(401).json({
+        error: 'invalid_token',
+        error_description: 'Git integration is turned off for this account.',
       })
     }
 

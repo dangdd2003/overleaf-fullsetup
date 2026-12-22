@@ -34,6 +34,17 @@ describe('GalleryController blob streaming', () => {
     vi.restoreAllMocks()
   })
 
+  it('revalidates local previews even when published', async () => {
+    vi.spyOn(GalleryReadService, 'getMediaItem').mockResolvedValue({
+      _id: 'local', origin: 'local', state: 'published', version: 2,
+    })
+    const res = fakeResponse()
+    await GalleryController.serveThumbnail({ params: { token: TOKEN },
+      headers: { 'if-none-match': '"local-2-thumbnail"' }, session: {} }, res, () => {})
+    expect(res.statusCode).toBe(304)
+    expect(res.headers['Cache-Control']).toBe('private, no-cache')
+  })
+
   it('destroys the blob stream when the client disconnects mid-transfer', async () => {
     // two chunks, then the file stays open: the transfer is still in progress
     let pushes = 0

@@ -1,3 +1,4 @@
+import HoverHint from '@/shared/components/hover-hint'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ImageLightbox } from './image-lightbox'
@@ -186,29 +187,32 @@ export function PdfDiffDetail({
       {diffImages.length > 0 && (
         <div className="ai-assist-pdf-image-container">
           {diffImages.map((img, idx) => (
-            <div
+            <HoverHint
               key={idx}
-              className="ai-assist-pdf-image-thumb"
-              role="button"
-              tabIndex={0}
-              title={t('ai_assist_click_to_zoom', 'Click to enlarge preview')}
-              onClick={() =>
-                setPreviewImage({
-                  src: img.src,
-                  title: t('ai_assist_tool_pdf_diff_regions', 'Changed regions'),
-                })
-              }
-              onKeyDown={e => {
-                if (e.key === 'Enter' || e.key === ' ') {
+              description={t('ai_assist_click_to_zoom', 'Click to enlarge preview')}
+            >
+              <div
+                className="ai-assist-pdf-image-thumb"
+                role="button"
+                tabIndex={0}
+                onClick={() =>
                   setPreviewImage({
                     src: img.src,
                     title: t('ai_assist_tool_pdf_diff_regions', 'Changed regions'),
                   })
                 }
-              }}
-            >
-              <img src={img.src} alt={img.alt} />
-            </div>
+                onKeyDown={e => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    setPreviewImage({
+                      src: img.src,
+                      title: t('ai_assist_tool_pdf_diff_regions', 'Changed regions'),
+                    })
+                  }
+                }}
+              >
+                <img src={img.src} alt={img.alt} />
+              </div>
+            </HoverHint>
           ))}
         </div>
       )}

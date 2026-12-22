@@ -91,12 +91,14 @@ describe('equation: dialog', function () {
     expect(onImageFile.calledWith(file)).to.equal(true)
   })
 
-  it('ignores images while they are not enabled', function () {
+  it('ignores images while they are not enabled', async function () {
     const onImageFile = sinon.spy()
     render(<Harness imagesEnabled={false} onImageFile={onImageFile} />)
     const zone = screen.getByText('Drop an image of the equation here').closest('.ai-generator-image')!
     expect(zone.getAttribute('aria-disabled')).to.equal('true')
-    expect(zone.getAttribute('title')).to.equal('Images are coming soon')
+    expect(zone.hasAttribute('title')).to.equal(false)
+    fireEvent.focus(zone)
+    expect((await screen.findByRole('tooltip')).textContent).to.equal('Images are coming soon')
     const file = new File(['x'], 'eq.png', { type: 'image/png' })
     fireEvent.drop(zone, { dataTransfer: { files: [file] } })
     fireEvent.paste(promptBox(), {

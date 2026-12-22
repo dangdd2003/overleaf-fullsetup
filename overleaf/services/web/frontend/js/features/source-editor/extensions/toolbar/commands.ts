@@ -1,3 +1,4 @@
+import { openCitationPicker } from '../citation-picker-bus'
 import { EditorSelection, EditorState, SelectionRange } from '@codemirror/state'
 import { Command, EditorView } from '@codemirror/view'
 import {
@@ -94,6 +95,7 @@ ${(
 }
 
 export const insertCite: Command = view => {
+  if (openCitationPicker(view)) return true
   const { state, dispatch } = view
   const pos = state.selection.main.anchor
   const template = snippets.cite

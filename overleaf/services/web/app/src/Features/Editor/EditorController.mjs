@@ -129,7 +129,8 @@ const EditorController = {
     )
   },
 
-  upsertDoc(projectId, folderId, docName, docLines, source, userId, callback) {
+  upsertDoc(projectId, folderId, docName, docLines, source, userId, ...args) {
+    const callback = args.pop()
     ProjectEntityUpdateHandler.upsertDoc(
       projectId,
       folderId,
@@ -137,6 +138,7 @@ const EditorController = {
       docLines,
       source,
       userId,
+      ...args,
       function (err, doc, didAddNewDoc) {
         if (didAddNewDoc) {
           EditorRealTimeController.emitToRoom(
@@ -161,8 +163,9 @@ const EditorController = {
     linkedFileData,
     source,
     userId,
-    callback
+    ...args
   ) {
+    const callback = args.pop()
     ProjectEntityUpdateHandler.upsertFile(
       projectId,
       folderId,
@@ -171,6 +174,7 @@ const EditorController = {
       linkedFileData,
       userId,
       source,
+      ...args,
       function (err, newFile, didAddFile, existingFile) {
         if (err) {
           return callback(err)
@@ -205,14 +209,16 @@ const EditorController = {
     docLines,
     source,
     userId,
-    callback
+    ...args
   ) {
+    const callback = args.pop()
     ProjectEntityUpdateHandler.upsertDocWithPath(
       projectId,
       elementPath,
       docLines,
       source,
       userId,
+      ...args,
       function (err, doc, didAddNewDoc, newFolders, lastFolder) {
         if (err) {
           return callback(err)
@@ -248,8 +254,9 @@ const EditorController = {
     linkedFileData,
     source,
     userId,
-    callback
+    ...args
   ) {
+    const callback = args.pop()
     ProjectEntityUpdateHandler.upsertFileWithPath(
       projectId,
       elementPath,
@@ -257,6 +264,7 @@ const EditorController = {
       linkedFileData,
       userId,
       source,
+      ...args,
       function (
         err,
         newFile,
@@ -396,12 +404,14 @@ const EditorController = {
     )
   },
 
-  deleteEntityWithPath(projectId, path, source, userId, callback) {
+  deleteEntityWithPath(projectId, path, source, userId, ...args) {
+    const callback = args.pop()
     ProjectEntityUpdateHandler.deleteEntityWithPath(
       projectId,
       path,
       userId,
       source,
+      ...args,
       function (err, entityId) {
         if (err) {
           return callback(err)

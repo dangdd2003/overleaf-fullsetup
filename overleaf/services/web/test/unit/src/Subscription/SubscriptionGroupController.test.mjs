@@ -1,14 +1,19 @@
-import { beforeEach, describe, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, it, vi } from 'vitest'
 import sinon from 'sinon'
 import {
   InvalidParamsError,
   InvalidRequestError,
+  setReqValidationModeForTests,
 } from '@overleaf/validation-tools'
 
 const modulePath =
   '../../../../app/src/Features/Subscription/SubscriptionGroupController'
 
 describe('SubscriptionGroupController', function () {
+  afterEach(function () {
+    setReqValidationModeForTests(undefined)
+  })
+
   beforeEach(async function (ctx) {
     ctx.user = { _id: '!@312431', email: 'user@email.com' }
     ctx.adminUserId = '123jlkj'
@@ -333,6 +338,7 @@ describe('SubscriptionGroupController', function () {
     })
 
     it('rejects a malformed user id', async function (ctx) {
+      setReqValidationModeForTests('enforce')
       ctx.req.params = { id: ctx.subscriptionId, user_id: 'not-an-object-id' }
       ctx.req.entity = ctx.subscription
       await ctx.Controller.removeUserFromGroup(
@@ -446,6 +452,7 @@ describe('SubscriptionGroupController', function () {
     })
 
     it('rejects a malformed subscriptionId', async function (ctx) {
+      setReqValidationModeForTests('enforce')
       ctx.req.query = { subscriptionId: 'not-an-object-id' }
       await ctx.Controller.removeSelfFromGroup(
         ctx.req,
@@ -601,6 +608,7 @@ describe('SubscriptionGroupController', function () {
     })
 
     it('rejects an invalid query value', async function (ctx) {
+      setReqValidationModeForTests('enforce')
       ctx.req.query = { errorCode: { foo: 'bar' } }
       await ctx.Controller.addSeatsToGroupSubscription(
         ctx.req,
@@ -679,6 +687,7 @@ describe('SubscriptionGroupController', function () {
     })
 
     it('rejects adding fewer than one seat', async function (ctx) {
+      setReqValidationModeForTests('enforce')
       ctx.req.body = { adding: 0 }
       await ctx.Controller.previewAddSeatsSubscriptionChange(
         ctx.req,
@@ -812,6 +821,7 @@ describe('SubscriptionGroupController', function () {
     })
 
     it('rejects adding fewer than one seat', async function (ctx) {
+      setReqValidationModeForTests('enforce')
       ctx.req.body = { adding: 0 }
       await ctx.Controller.createAddSeatsSubscriptionChange(
         ctx.req,
@@ -1000,6 +1010,7 @@ describe('SubscriptionGroupController', function () {
     })
 
     it('rejects an invalid query value', async function (ctx) {
+      setReqValidationModeForTests('enforce')
       ctx.req.query = { errorCode: { foo: 'bar' } }
       await ctx.Controller.subscriptionUpgradePage(
         ctx.req,
@@ -1140,6 +1151,7 @@ describe('SubscriptionGroupController', function () {
     })
 
     it('rejects an invalid query value', async function (ctx) {
+      setReqValidationModeForTests('enforce')
       ctx.req.query = { error_type: { foo: 'bar' } }
       await ctx.Controller.manuallyCollectedSubscription(
         ctx.req,
@@ -1197,6 +1209,7 @@ describe('SubscriptionGroupController', function () {
     })
 
     it('rejects an invalid query value', async function (ctx) {
+      setReqValidationModeForTests('enforce')
       ctx.req.query = { currency: { foo: 'bar' } }
       await ctx.Controller.getGroupPlanPerUserPrices(
         ctx.req,

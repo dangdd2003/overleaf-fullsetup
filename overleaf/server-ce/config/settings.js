@@ -47,6 +47,9 @@ const parseIntOrFail = function (value) {
 const DATA_DIR = '/var/lib/overleaf/data'
 const TMP_DIR = '/var/lib/overleaf/tmp'
 
+const sandboxedCompiles =
+  (process.env.DOCKER_RUNNER || process.env.SANDBOXED_COMPILES) === 'true'
+
 // Only set the keys that are configured: the settings merge copies undefined
 // values over the clsi defaults.
 const dockerOverrides = {
@@ -62,7 +65,9 @@ if (texLiveImage) {
 // other client-named image is refused. An unset list would let clsi accept
 // and auto-pull any image a client names.
 const DEFAULT_TEXLIVE_IMAGE = 'quay.io/sharelatex/texlive-full:2017.1'
-const allowedImages = (
+// The images users can pick; web's editor menu and the startup check read
+// this same list (allowedImageNames below)
+const texLiveImages = (
   process.env.ALLOWED_IMAGES ||
   process.env.ALL_TEX_LIVE_DOCKER_IMAGES ||
   ''
@@ -70,17 +75,60 @@ const allowedImages = (
   .split(/[ ,]+/)
   .map(s => s.trim())
   .filter(Boolean)
+// ALL_TEX_LIVE_DOCKER_IMAGE_NAMES labels ALL_TEX_LIVE_DOCKER_IMAGES by
+// position, so labels follow that list even when ALLOWED_IMAGES is used
+const texLiveImageLabels = new Map()
+const texLiveLabelList = (process.env.ALL_TEX_LIVE_DOCKER_IMAGE_NAMES || '')
+  .split(',')
+  .map(s => s.trim())
+;(process.env.ALL_TEX_LIVE_DOCKER_IMAGES || '')
+  .split(/[ ,]+/)
+  .map(s => s.trim())
+  .filter(Boolean)
+  .forEach((img, i) => {
+    if (texLiveLabelList[i]) texLiveImageLabels.set(img, texLiveLabelList[i])
+  })
 const defaultTexLiveImage = texLiveImage || DEFAULT_TEXLIVE_IMAGE
-if (!allowedImages.includes(defaultTexLiveImage)) {
-  allowedImages.unshift(defaultTexLiveImage)
-}
-dockerOverrides.allowedImages = allowedImages
+dockerOverrides.allowedImages = texLiveImages.includes(defaultTexLiveImage)
+  ? texLiveImages
+  : [defaultTexLiveImage, ...texLiveImages]
+
+// Word/Markdown import and Word/Markdown/HTML export. Upstream CE ships these
+// behind ENABLE_PANDOC_CONVERSIONS (still honoured) plus five split tests.
+const pandocConversionsEnabled =
+  process.env.PANDOC_CONVERSIONS_ENABLED === 'true' ||
+  process.env.ENABLE_PANDOC_CONVERSIONS === 'true'
 
 const settings = {
+  splitTestOverrides: {
+    // Modals follow the user's overall theme, as on overleaf.com
+    'themed-modals': 'enabled',
+    ...(pandocConversionsEnabled && {
+      'import-docx': 'enabled',
+      'import-markdown': 'enabled',
+      'export-docx': 'enabled',
+      'export-markdown': 'enabled',
+      'export-html': 'enabled',
+    }),
+  },
+
+  // Read by web (routes and UI) and by clsi (conversion endpoints)
+  enablePandocConversions: pandocConversionsEnabled,
+
+  // Upstream's list plus R Markdown, which the full TeX Live image's latexmk
+  // turns into .tex (rmarkdown and pandoc). Only sandboxed compiles run in
+  // that image: this container has no R.
+  validRootDocExtensions: [
+    'tex',
+    'Rtex',
+    'ltx',
+    'Rnw',
+    ...(sandboxedCompiles ? ['Rmd'] : []),
+  ],
+
   clsi: {
     optimiseInDocker: process.env.OPTIMISE_PDF === 'true',
-    dockerRunner:
-      (process.env.DOCKER_RUNNER || process.env.SANDBOXED_COMPILES) === 'true',
+    dockerRunner: sandboxedCompiles,
     docker: dockerOverrides,
   },
 
@@ -305,26 +353,22 @@ const settings = {
     defaultLng: process.env.OVERLEAF_SITE_LANGUAGE || 'en',
   },
 
-  currentImageName: process.env.TEX_LIVE_DOCKER_IMAGE,
+  currentImageName: texLiveImage,
 
   // As in Server Pro: projects store the full image name, the editor offers
-  // bare names (texlive-full:2026) and web re-prefixes them with imageRoot.
-  imageRoot: process.env.TEX_LIVE_DOCKER_IMAGE?.includes('/')
-    ? Path.dirname(process.env.TEX_LIVE_DOCKER_IMAGE)
-    : '',
+  // bare names (texlive-full:2026) and web re-prefixes them with imageRoot,
+  // so every image must share the default image's registry and namespace.
+  imageRoot: texLiveImage?.includes('/') ? Path.dirname(texLiveImage) : '',
 
-  allowedImageNames: process.env.ALL_TEX_LIVE_DOCKER_IMAGES
-    ? process.env.ALL_TEX_LIVE_DOCKER_IMAGES.split(',')
-        .map(img => img.trim())
-        .filter(Boolean)
-        .map((img, i) => ({
+  // Without sandboxed compiles every project uses the container's TeX Live,
+  // so there is no version to pick (as upstream)
+  allowedImageNames:
+    sandboxedCompiles && texLiveImages.length > 0
+      ? texLiveImages.map(img => ({
           imageName: Path.basename(img),
-          imageDesc:
-            (process.env.ALL_TEX_LIVE_DOCKER_IMAGE_NAMES || '')
-              .split(',')[i]
-              ?.trim() || Path.basename(img),
+          imageDesc: texLiveImageLabels.get(img) || Path.basename(img),
         }))
-    : undefined,
+      : undefined,
 
   apis: {
     web: {

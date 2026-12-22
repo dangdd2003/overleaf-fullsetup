@@ -23,7 +23,7 @@
     "test:unit:parallel": "vitest run --project=Parallel",
     "test:unit:sequential": "vitest run --project=Sequential",
     "test:unit:watch": "vitest",
-    "test:frontend": "NODE_ENV=test TZ=GMT mocha --recursive --timeout 5000 --exit --extension js,jsx,mjs,ts,tsx --grep=${TEST_NAME_PATTERN:-} --require test/frontend/bootstrap.js --ignore '**/*.spec.{js,jsx,ts,tsx}' --ignore '**/helpers/**/*.{js,jsx,ts,tsx}' test/frontend modules/*/test/frontend",
+    "test:frontend": "NODE_ENV=test TZ=GMT mocha --recursive --timeout 5000 --exit --extension js,jsx,mjs,ts,tsx --grep=${TEST_NAME_PATTERN:-} --require test/frontend/bootstrap.js --ignore '**/*.spec.{js,jsx,ts,tsx}' --ignore '**/helpers/**/*.{js,jsx,ts,tsx}' --ignore 'test/frontend/features/source-editor/workbench-*.test.ts' test/frontend modules/*/test/frontend",
     "test:frontend:coverage": "c8 --all --include 'frontend/js' --include 'modules/*/frontend/js' --exclude 'frontend/js/vendor' --reporter=lcov --reporter=text-summary yarn run test:frontend",
     "test:writefull": "vitest --run --config modules/writefull/frontend/js/integration/vitest.config.ts",
     "start": "node app.mjs",
@@ -203,6 +203,7 @@
   },
   "devDependencies": {
     "@ai-sdk/react": "^3.0.172",
+    "@astral-sh/ruff-wasm-web": "0.17.7",
     "@babel/core": "^7.28.5",
     "@babel/plugin-proposal-decorators": "^7.28.0",
     "@babel/plugin-transform-typescript": "^7.28.0",

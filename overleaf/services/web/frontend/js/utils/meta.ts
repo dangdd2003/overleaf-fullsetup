@@ -150,8 +150,17 @@ export interface Meta {
   'ol-gitBridgeEnabled': boolean
   'ol-gitBridgePublicBaseUrl': string
   'ol-mcpEnabled': boolean
+  'ol-mcpServerAccess': boolean
+  'ol-gitBridgeAccess': boolean
+  'ol-gitBridgeTurnedOffByAdmin': boolean
+  'ol-mcpTurnedOffByAdmin': boolean
+  'ol-aiTurnedOffByAdmin': boolean
   'ol-github': { enabled: boolean; error: boolean; expired?: boolean }
   'ol-githubSyncEnabled': boolean
+  'ol-gitlabSyncEnabled': boolean
+  'ol-giteaSyncEnabled': boolean
+  'ol-dropboxSyncEnabled': boolean
+  'ol-nextcloudSyncEnabled': boolean
   'ol-googleDrive':
     | {
         error?: boolean
@@ -316,6 +325,7 @@ export interface Meta {
       | null
   }
   'ol-referenceLinkingErrorMessage': string
+  'ol-referenceLinkingSuccessMessage': string
   'ol-ro-mirror-on-client-no-local-storage': boolean
   'ol-samlError': SAMLError | undefined
   'ol-script-log': ScriptLogType

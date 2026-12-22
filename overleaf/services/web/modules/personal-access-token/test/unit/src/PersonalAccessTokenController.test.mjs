@@ -1,4 +1,8 @@
-import { describe, it, beforeEach, afterEach, expect } from 'vitest'
+import { describe, it, beforeEach, afterEach, expect, vi } from 'vitest'
+const override = vi.hoisted(() => vi.fn(async () => undefined))
+vi.mock('../../../../../app/src/Features/Subscription/AdminFeatureOverride.mjs', () => ({
+  getAdminFeatureOverride: override,
+}))
 import sinon from 'sinon'
 import PersonalAccessTokenController from '../../../app/src/PersonalAccessTokenController.mjs'
 import PersonalAccessTokenManager from '../../../../../app/src/Features/PersonalAccessToken/PersonalAccessTokenManager.mjs'
@@ -8,6 +12,7 @@ describe('PersonalAccessTokenController', () => {
   let req, res
 
   beforeEach(() => {
+    override.mockReset().mockResolvedValue(undefined)
     req = {
       session: { user: { _id: 'user-123' } },
       body: {},
@@ -23,6 +28,37 @@ describe('PersonalAccessTokenController', () => {
 
   afterEach(() => {
     sinon.restore()
+  })
+
+  it('blocks token creation when an admin turned Git off while allowing revocation', async () => {
+    override.mockResolvedValue(false)
+    const create = sinon.stub(PersonalAccessTokenManager, 'createToken')
+    const revoke = sinon.stub(PersonalAccessTokenManager, 'revokeToken').resolves()
+    await PersonalAccessTokenController.createToken(req, res)
+    expect(res.status.calledWith(403)).toBe(true)
+    expect(create.called).toBe(false)
+    req.params.tokenId = 'token-id'
+    await PersonalAccessTokenController.revokeToken(req, res)
+    expect(revoke.calledWith('user-123', 'token-id')).toBe(true)
+    expect(res.sendStatus.calledWith(204)).toBe(true)
+  })
+
+  it.each([['mcp'], [['git_bridge', 'mcp']]])('refuses the MCP scope when an admin turned it off (%j)', async scopes => {
+    override.mockImplementation(async (userId, key) => key === 'mcp' ? false : undefined)
+    req.body.scopes = scopes
+    const create = sinon.stub(PersonalAccessTokenManager, 'createToken')
+    await PersonalAccessTokenController.createToken(req, res)
+    expect(res.status.calledWith(403)).toBe(true)
+    expect(create.called).toBe(false)
+  })
+
+  it('checks the Git scope of a combined token even when MCP is allowed', async () => {
+    override.mockImplementation(async (userId, key) => key === 'gitBridge' ? false : undefined)
+    req.body.scopes = ['git_bridge', 'mcp']
+    const create = sinon.stub(PersonalAccessTokenManager, 'createToken')
+    await PersonalAccessTokenController.createToken(req, res)
+    expect(res.status.calledWith(403)).toBe(true)
+    expect(create.called).toBe(false)
   })
 
   it('creates token and returns raw secret with 201, id and expiry', async () => {
@@ -72,6 +108,18 @@ describe('PersonalAccessTokenController', () => {
     expect(res.json.firstCall.args[0].code).toBe('token_limit_reached')
     expect(res.json.firstCall.args[0].message).toMatch(/at most 20/)
     expect(revoke.calledWith('user-123', 'r')).toBe(true)
+  })
+
+  it('removes a newly minted token when checking its quota fails', async () => {
+    PersonalAccessToken.countDocuments.rejects(new Error('quota unavailable'))
+    sinon.stub(PersonalAccessTokenManager, 'createToken').resolves({
+      token: 'never-disclosed', record: { _id: 'new-token' },
+    })
+    const revoke = sinon.stub(PersonalAccessTokenManager, 'revokeToken').resolves()
+    await PersonalAccessTokenController.createToken(req, res)
+    expect(revoke.calledOnceWithExactly('user-123', 'new-token')).toBe(true)
+    expect(res.status.calledWith(500)).toBe(true)
+    expect(res.json.firstCall.args[0]).not.toHaveProperty('token')
   })
 
   it('createToken counts only unexpired tokens for the cap', async () => {

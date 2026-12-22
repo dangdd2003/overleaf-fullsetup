@@ -105,6 +105,7 @@ describe('S-P4 MirrorService: public views and crawl runs respect backoff', () =
     tags = createFakeCollection()
     listings = createFakeCollection()
     setCollectionOverrideForTests({
+      templateGalleryConfig: createFakeCollection([{ _id: 'syncSettings', autoSync: true }]),
       templateGalleryItems: items,
       templateGalleryTags: tags,
       templateGalleryListings: listings,

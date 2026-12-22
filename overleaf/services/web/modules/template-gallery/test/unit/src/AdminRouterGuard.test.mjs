@@ -46,7 +46,7 @@ describe('AdminRouterGuard (WP6)', () => {
   it('guarantees every route under /admin/templates/api has requireSiteAdminJson attached', () => {
     const apiRoutes = router.routes.filter(
       route =>
-        route.path.startsWith('/admin/templates/api') && route.method !== 'USE'
+        route.method !== 'USE' && route.path.startsWith('/admin/templates/api')
     )
     expect(apiRoutes.length).toBeGreaterThan(0)
     for (const route of apiRoutes) {

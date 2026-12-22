@@ -83,6 +83,16 @@ const GoogleDriveWatchManager = {
       return { reused: true }
     }
 
+    let pageToken = creds.startPageToken
+    if (!pageToken) {
+      // Cursor initialization must use the polling lease and its durable
+      // reconciliation bookkeeping, rather than racing it from renewal.
+      const { default: SyncManager } = await import('./GoogleDriveSyncManager.mjs')
+      const result = await SyncManager.pollUserChanges(userId)
+      if (!result.initialized) return { skipped: result.skipped || 'cursor-unavailable' }
+      pageToken = result.startPageToken
+    }
+
     // If an existing channel exists, stop it before creating a new one
     if (creds.watchChannelId && creds.watchResourceId) {
       try {
@@ -97,15 +107,6 @@ const GoogleDriveWatchManager = {
           'GoogleDriveWatchManager: failed to stop old watch channel during renewal (ignoring)'
         )
       }
-    }
-
-    let pageToken = creds.startPageToken
-    if (!pageToken) {
-      pageToken = await GoogleDriveClient.getStartPageToken(userId)
-      await db.googleDriveUserCredentials.updateOne(
-        { user_id: userObjectId },
-        { $set: { startPageToken: pageToken } }
-      )
     }
 
     const channelId = crypto.randomUUID()

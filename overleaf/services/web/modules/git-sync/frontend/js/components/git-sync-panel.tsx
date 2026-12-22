@@ -1,0 +1,478 @@
+import { useCallback, useEffect, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import Notification from '@/shared/components/notification'
+import OLButton from '@/shared/components/ol/ol-button'
+import IntegrationCard from '@/features/integrations-panel/integration-card'
+import IntegrationModal, {
+  AccountSettingsButton,
+} from '@/features/integrations-panel/integration-modal'
+import { useActionNotice } from '@/shared/hooks/use-auto-dismiss'
+import { useEditorContext } from '@/shared/context/editor-context'
+import getMeta from '@/utils/meta'
+import type {
+  GitAccountStatus,
+  GitProjectStatus,
+  GitProviderUi,
+} from '../types/git-sync-types'
+import {
+  describeGitSyncError,
+  gitSyncRequest,
+  isReconnectError,
+} from '../utils/git-sync-request'
+
+type Props = { provider: GitProviderUi }
+
+// Slot registrations resolve at build time, so the flag is checked at render.
+// Returning null before the inner component mounts stops the status requests
+// when the feature is off.
+export default function GitSyncPanel({ provider }: Props) {
+  if (!provider.enabled()) return null
+  return <GitSyncPanelInner provider={provider} />
+}
+
+function GitSyncPanelInner({ provider }: Props) {
+  const { t } = useTranslation()
+  const projectId = getMeta('ol-project_id')
+  const { isProjectOwner } = useEditorContext()
+  const base = `/project/${projectId}/${provider.id}`
+
+  const [show, setShow] = useState(false)
+  const [status, setStatus] = useState<GitProjectStatus | null>(null)
+  const [account, setAccount] = useState<GitAccountStatus | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<unknown>(null)
+  const [notice, setNotice] = useState('')
+  const [actionError, setActionError] = useActionNotice()
+  const [commitMessage, setCommitMessage] = useState('')
+  const [confirmUnlink, setConfirmUnlink] = useState(false)
+  const [createName, setCreateName] = useState('')
+  const [createOwner, setCreateOwner] = useState('')
+  const [createPrivate, setCreatePrivate] = useState(true)
+  const [owners, setOwners] = useState<string[]>([])
+
+  const refresh = useCallback(() => {
+    if (!projectId) return
+    Promise.all([
+      gitSyncRequest<GitProjectStatus>(`${base}/status`).catch(() => ({
+        linked: false,
+      })),
+      gitSyncRequest<GitAccountStatus>(`/auth/${provider.id}/status`).catch(
+        () => ({ linked: false })
+      ),
+    ]).then(([project, accountStatus]) => {
+      setStatus(project)
+      setAccount(accountStatus)
+    })
+  }, [base, projectId, provider.id])
+
+  useEffect(() => {
+    refresh()
+  }, [refresh])
+
+  const isOwner = Boolean(isProjectOwner)
+  const accountLinked = Boolean(account?.linked)
+  const projectLinked = Boolean(status?.linked && status.repo)
+  const showCreate = show && isOwner && accountLinked && !projectLinked
+
+  // Owners for the create form come from the account, loaded once the form shows.
+  useEffect(() => {
+    if (!showCreate || owners.length > 0) return
+    gitSyncRequest<{ orgs: { login: string }[]; username: string }>(
+      `/auth/${provider.id}/orgs`
+    )
+      .then(data => {
+        const logins = [data.username, ...data.orgs.map(org => org.login)]
+        setOwners(logins)
+        setCreateOwner(logins[0] ?? '')
+      })
+      .catch(() => setOwners([]))
+  }, [showCreate, owners.length, provider.id])
+
+  const run = useCallback(
+    async (path: string, body?: Record<string, unknown>) => {
+      setBusy(true)
+      setError(null)
+      setNotice('')
+      setActionError(null)
+      try {
+        return await gitSyncRequest<any>(`${base}/${path}`, {
+          method: 'POST',
+          body,
+        })
+      } catch (err) {
+        setError(err)
+        setActionError(describeGitSyncError(err, t, provider))
+        return null
+      } finally {
+        setBusy(false)
+        refresh()
+      }
+    },
+    [base, provider, refresh, setActionError, t]
+  )
+
+  const open = useCallback(() => {
+    setShow(true)
+    refresh()
+  }, [refresh])
+
+  const close = useCallback(() => {
+    setShow(false)
+    setConfirmUnlink(false)
+    setNotice('')
+    setActionError(null)
+  }, [setActionError])
+
+  if (!status || account?.turnedOff) return null
+
+  const reconnect =
+    status.reconnectRequired ||
+    account?.reconnectRequired ||
+    isReconnectError(error)
+
+  const showConflict = (branch: string) =>
+    setActionError(
+      t(
+        'git_sync_conflict_pushed',
+        'Changes conflict. They were pushed to __branch__ for a manual merge.',
+        { branch }
+      )
+    )
+
+  const reconnectButton = reconnect ? (
+    <ReconnectButton provider={provider} />
+  ) : null
+
+  const messages = (
+    <>
+      {actionError && <Notification type="error" content={actionError} />}
+      {notice ? <Notification type="success" content={notice} /> : null}
+    </>
+  )
+
+  const createFormId = `${provider.id}-create-repo-form`
+  const pushFormId = `${provider.id}-push-form`
+
+  let body
+  let actions
+  let secondaryAction
+  let footer
+
+  if (confirmUnlink) {
+    body = (
+      <p>
+        {t(
+          'git_sync_unlink_project_warning',
+          'This project will stop syncing with the repository. Your files and the repository stay as they are.'
+        )}
+      </p>
+    )
+    footer = (
+      <>
+        <OLButton variant="secondary" onClick={() => setConfirmUnlink(false)}>
+          {t('cancel', 'Cancel')}
+        </OLButton>
+        <OLButton
+          variant="danger"
+          disabled={busy}
+          onClick={async () => {
+            if (await run('unlink')) setConfirmUnlink(false)
+          }}
+        >
+          {t('unlink', 'Unlink')}
+        </OLButton>
+      </>
+    )
+  } else if (!projectLinked) {
+    if (!isOwner) {
+      body = (
+        <p className="integration-modal-description">
+          {t(
+            'integration_owner_only',
+            'Only the project owner can set up __provider__ for this project.',
+            { provider: provider.label }
+          )}
+        </p>
+      )
+    } else if (!accountLinked) {
+      body = (
+        <p className="integration-modal-description">
+          {t(
+            'git_sync_link_account_hint',
+            'Link your __provider__ account to sync this project.',
+            { provider: provider.label }
+          )}
+        </p>
+      )
+      actions = <AccountSettingsButton section="project-sync" />
+    } else {
+      body = (
+        <>
+          <p className="integration-modal-description">
+            {t(
+              'git_sync_create_repo_hint',
+              'Create a repository from this project.'
+            )}
+          </p>
+          {reconnectButton}
+          {messages}
+          <form
+            id={createFormId}
+            onSubmit={async e => {
+              e.preventDefault()
+              const created = await run('create-repo', {
+                name: createName,
+                owner: createOwner,
+                isPrivate: createPrivate,
+              })
+              if (created) setCreateName('')
+            }}
+          >
+            <div className="form-group mb-3">
+              <label
+                className="form-label"
+                htmlFor={`${provider.id}-create-name`}
+              >
+                {t('repository_name', 'Repository name')}
+              </label>
+              <input
+                id={`${provider.id}-create-name`}
+                type="text"
+                className="form-control"
+                required
+                value={createName}
+                onChange={e => setCreateName(e.target.value)}
+              />
+            </div>
+            <div className="form-group mb-3">
+              <label
+                className="form-label"
+                htmlFor={`${provider.id}-create-owner`}
+              >
+                {t('owner', 'Owner')}
+              </label>
+              <select
+                id={`${provider.id}-create-owner`}
+                className="form-select"
+                value={createOwner}
+                onChange={e => setCreateOwner(e.target.value)}
+              >
+                {owners.map(login => (
+                  <option key={login} value={login}>
+                    {login}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="form-check">
+              <input
+                id={`${provider.id}-create-private`}
+                type="checkbox"
+                className="form-check-input"
+                checked={createPrivate}
+                onChange={e => setCreatePrivate(e.target.checked)}
+              />
+              <label
+                className="form-check-label"
+                htmlFor={`${provider.id}-create-private`}
+              >
+                {t('private', 'Private')}
+              </label>
+            </div>
+          </form>
+        </>
+      )
+      actions = (
+        <OLButton
+          type="submit"
+          form={createFormId}
+          variant="primary"
+          disabled={busy || !createName}
+        >
+          {t('git_sync_create_repo', 'Create repository')}
+        </OLButton>
+      )
+    }
+  } else {
+    // Locked controls stay visible and disabled.
+    const syncLocked = status.canSync === false || !isOwner
+    const incoming = status.incoming ?? 0
+    const inConflict = status.syncState === 'conflict'
+
+    let description: string
+    if (inConflict) {
+      description = t(
+        'git_sync_conflict_branch',
+        'Conflict branch: __branch__',
+        {
+          branch: status.conflictBranch ?? '',
+        }
+      )
+    } else if (incoming > 0) {
+      description = t(
+        'git_sync_incoming_commits',
+        '__count__ new commits in __provider__',
+        { count: incoming, provider: provider.label }
+      )
+    } else {
+      description = t(
+        'git_sync_no_new_commits',
+        'No new commits in __provider__ since last merge.',
+        { provider: provider.label }
+      )
+    }
+
+    body = (
+      <>
+        <div className="integration-modal-section">
+          <div className="integration-modal-section-title" translate="no">
+            {status.repo!.owner}/{status.repo!.name}
+            {status.branch ? ` (${status.branch})` : ''}
+          </div>
+          <p className="integration-modal-description" aria-live="polite">
+            {description}
+          </p>
+        </div>
+        {reconnectButton}
+        {status.serverChanged ? (
+          <Notification
+            type="warning"
+            content={t(
+              'git_sync_server_changed',
+              'This project was linked to another __provider__ server. Unlink it, then link it again.',
+              { provider: provider.label }
+            )}
+          />
+        ) : null}
+        {messages}
+        <form
+          id={pushFormId}
+          className="integration-modal-section"
+          onSubmit={async e => {
+            e.preventDefault()
+            const result = await run('push', { message: commitMessage })
+            if (!result) return
+            setCommitMessage('')
+            if (result.code === 'conflict') showConflict(result.branchName)
+            else setNotice(t('git_sync_pushed', 'Changes pushed.'))
+          }}
+        >
+          <label
+            htmlFor={`${provider.id}-commit-message`}
+            className="form-label"
+          >
+            {t('commit_message', 'Commit message')}
+          </label>
+          <input
+            id={`${provider.id}-commit-message`}
+            type="text"
+            className="form-control"
+            value={commitMessage}
+            disabled={syncLocked}
+            onChange={e => setCommitMessage(e.target.value)}
+          />
+        </form>
+      </>
+    )
+    secondaryAction = isOwner ? (
+      <OLButton
+        variant="danger-ghost"
+        disabled={busy}
+        onClick={() => setConfirmUnlink(true)}
+      >
+        {t('unlink', 'Unlink')}
+      </OLButton>
+    ) : null
+    actions = (
+      <>
+        {inConflict ? (
+          <OLButton
+            variant="secondary"
+            disabled={busy || syncLocked}
+            onClick={async () => {
+              if (await run('continue-merge')) {
+                setNotice(t('git_sync_merge_continued', 'Merge continued.'))
+              }
+            }}
+          >
+            {t('git_sync_continue_merge', 'I have manually merged. Continue')}
+          </OLButton>
+        ) : (
+          <OLButton
+            variant="secondary"
+            disabled={busy || syncLocked}
+            onClick={async () => {
+              const result = await run('pull')
+              if (result?.code === 'conflict') {
+                showConflict(result.branchName)
+              } else if (result) {
+                setNotice(
+                  t('git_sync_pulled', 'Changes pulled into the project.')
+                )
+              }
+            }}
+          >
+            {t('git_sync_pull', 'Pull changes from __provider__', {
+              provider: provider.label,
+            })}
+          </OLButton>
+        )}
+        <OLButton
+          type="submit"
+          form={pushFormId}
+          variant="primary"
+          disabled={busy || syncLocked}
+        >
+          {t('git_sync_push', 'Push changes to __provider__', {
+            provider: provider.label,
+          })}
+        </OLButton>
+      </>
+    )
+  }
+
+  return (
+    <>
+      <IntegrationCard
+        title={provider.label}
+        description={t(
+          'integration_sync_repository_description',
+          'Sync with a __provider__ repository.',
+          { provider: provider.label }
+        )}
+        icon={<provider.Logo size={24} />}
+        showPaywallBadge={false}
+        onClick={open}
+      />
+      <IntegrationModal
+        id={`${provider.id}-sync`}
+        show={show}
+        onHide={close}
+        icon={<provider.Logo size={24} />}
+        title={provider.label}
+        actions={actions}
+        secondaryAction={secondaryAction}
+        footer={footer}
+      >
+        {body}
+      </IntegrationModal>
+    </>
+  )
+}
+
+function ReconnectButton({ provider }: { provider: GitProviderUi }) {
+  const { t } = useTranslation()
+  // Providers without OAuth send the user to the account settings form.
+  return (
+    <div className="mb-3">
+      <OLButton
+        variant="secondary"
+        href={provider.linkUrl ?? '/user/settings#project-sync'}
+      >
+        {t('git_sync_reconnect', 'Reconnect __provider__', {
+          provider: provider.label,
+        })}
+      </OLButton>
+    </div>
+  )
+}

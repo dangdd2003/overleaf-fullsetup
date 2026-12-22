@@ -1,7 +1,7 @@
+import { ACTION_NOTICE_MS, useAutoDismiss } from '@/shared/hooks/use-auto-dismiss'
 import { ChangeEvent, useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import Notification from '@/shared/components/notification'
-import OLBadge from '@/shared/components/ol/ol-badge'
 import OLButton from '@/shared/components/ol/ol-button'
 import OLFormCheckbox from '@/shared/components/ol/ol-form-checkbox'
 import OLSpinner from '@/shared/components/ol/ol-spinner'
@@ -23,7 +23,13 @@ import { usePoll } from '../../../hooks/use-poll'
 import { formatBytes, formatCount, formatDateTime } from '../../../utils/format'
 import type { Flash } from '../../shared/flash'
 import { ConfirmActionModal } from '../../shared/confirm-action-modal'
-import SectionCard from '../../shared/section-card'
+import {
+  ActionIcon,
+  AdminBadge,
+  AdminSection,
+  AdminTable,
+  RowActions,
+} from '@/shared/components/admin-panel'
 
 const POLL_MS = 30000
 const RUNNING_POLL_MS = 3000
@@ -55,6 +61,7 @@ export default function DedupCard({ onFlash }: DedupCardProps) {
   const [duplicatesError, setDuplicatesError] =
     useState<TemplateAdminApiError | null>(null)
   const action = useAsyncAction()
+  useAutoDismiss(Boolean(action.error) && !confirming, action.clearError, ACTION_NOTICE_MS, action.error)
   const running = status?.running != null
   const tombstones = status?.tombstones
 
@@ -116,10 +123,7 @@ export default function DedupCard({ onFlash }: DedupCardProps) {
   const busy = action.busy || running
 
   return (
-    <SectionCard
-      className="h-100"
-      title={t('template_gallery_admin_dedup_title')}
-    >
+    <AdminSection title={t('template_gallery_admin_dedup_title')}>
       {loadError && (
         <Notification
           type="error"
@@ -127,7 +131,7 @@ export default function DedupCard({ onFlash }: DedupCardProps) {
           className="mb-3"
         />
       )}
-      {action.error && (
+      {action.error && !confirming && (
         <Notification
           type="error"
           content={errorMessage(t, action.error)}
@@ -197,32 +201,52 @@ export default function DedupCard({ onFlash }: DedupCardProps) {
                 ? formatDateTime(status.lastRunAt, t)
                 : t('template_gallery_admin_dedup_never')}
               {report?.dryRun && (
-                <OLBadge bg="info" className="ms-2">
+                <AdminBadge variant="info">
                   {t('template_gallery_admin_dedup_preview_badge')}
-                </OLBadge>
+                </AdminBadge>
               )}
             </dd>
           </dl>
 
           {status.storage && (
-            <table className="table table-sm mb-3">
-              <tbody>
-                {Object.entries(AREA_KEYS).map(([area, labelKey]) => {
-                  const counts = status.storage?.areas?.[area]
-                  return (
-                    <tr key={area}>
-                      <td>{t(labelKey)}</td>
-                      <td className="text-end">
-                        {counts ? formatCount(counts.files) : '0'}
-                      </td>
-                      <td className="text-end">
-                        {counts ? formatBytes(counts.bytes) : formatBytes(0)}
-                      </td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
+            <div className="mb-3">
+              <AdminTable label={t('template_gallery_admin_dedup_title')}>
+                <thead>
+                  <tr>
+                    <th scope="col">
+                      {t('template_gallery_admin_dedup_col_area')}
+                    </th>
+                    <th scope="col" className="text-end d-none d-md-table-cell">
+                      {t('template_gallery_admin_dedup_files')}
+                    </th>
+                    <th scope="col" className="text-end">
+                      {t('template_gallery_admin_dedup_bytes')}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {Object.entries(AREA_KEYS).map(([area, labelKey]) => {
+                    const counts = status.storage?.areas?.[area]
+                    return (
+                      <tr key={area}>
+                        <td className="admin-panel-cell-break">
+                          {t(labelKey)}
+                          <div className="admin-panel-secondary d-md-none">
+                            {t('template_gallery_admin_dedup_files')}: {counts ? formatCount(counts.files) : '0'}
+                          </div>
+                        </td>
+                        <td className="text-end d-none d-md-table-cell">
+                          {counts ? formatCount(counts.files) : '0'}
+                        </td>
+                        <td className="text-end">
+                          {counts ? formatBytes(counts.bytes) : formatBytes(0)}
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </AdminTable>
+            </div>
           )}
 
           <div className="d-flex flex-wrap gap-2">
@@ -243,9 +267,9 @@ export default function DedupCard({ onFlash }: DedupCardProps) {
               {t('template_gallery_admin_dedup_clean')}
             </OLButton>
             {running && (
-              <OLBadge bg="info" className="align-self-center">
+              <AdminBadge variant="info">
                 {t('template_gallery_admin_dedup_running')}
-              </OLBadge>
+              </AdminBadge>
             )}
           </div>
 
@@ -261,48 +285,57 @@ export default function DedupCard({ onFlash }: DedupCardProps) {
             </p>
           )}
           {duplicates && duplicates.length > 0 && (
-            <table className="table table-sm mb-0">
+            <AdminTable label={t('template_gallery_admin_dedup_list_title')}>
               <thead>
                 <tr>
                   <th scope="col">{t('template_gallery_admin_col_title')}</th>
-                  <th scope="col">
+                  <th scope="col" className="d-none d-md-table-cell">
                     {t('template_gallery_admin_dedup_list_kept')}
                   </th>
-                  <th scope="col">
+                  <th scope="col" className="d-none d-md-table-cell">
                     {t('template_gallery_admin_dedup_list_removed')}
                   </th>
-                  <th scope="col">
-                    <span className="visually-hidden">
-                      {t('template_gallery_admin_col_actions')}
-                    </span>
+                  <th scope="col" className="admin-panel-cell-actions">
+                    {t('template_gallery_admin_col_actions')}
                   </th>
                 </tr>
               </thead>
               <tbody>
                 {duplicates.map(row => (
                   <tr key={row.token}>
-                    <td>
-                      {row.title || row.slug || row.token}
+                    <td className="admin-panel-cell-user admin-panel-mobile-identity">
+                      <div className="admin-panel-primary admin-panel-cell-break">
+                        {row.title || row.slug || row.token}
+                      </div>
                       {row.family && (
-                        <div className="small text-muted">{row.family}</div>
+                        <div className="admin-panel-secondary admin-panel-cell-break">
+                          {row.family}
+                        </div>
                       )}
+                      <div className="admin-panel-secondary admin-panel-cell-break d-md-none">
+                        {t('template_gallery_admin_dedup_list_kept')}: {row.canonical}
+                      </div>
+                      <div className="admin-panel-secondary d-md-none">
+                        {t('template_gallery_admin_dedup_list_removed')}: {formatDateTime(row.duplicateAt, t)}
+                      </div>
                     </td>
-                    <td className="text-break">{row.canonical}</td>
-                    <td>{formatDateTime(row.duplicateAt, t)}</td>
-                    <td className="text-end">
-                      <OLButton
-                        variant="secondary"
-                        size="sm"
-                        disabled={busy}
-                        onClick={() => restore(row)}
-                      >
-                        {t('restore')}
-                      </OLButton>
+                    <td className="admin-panel-cell-break d-none d-md-table-cell">{row.canonical}</td>
+                    <td className="d-none d-md-table-cell">{formatDateTime(row.duplicateAt, t)}</td>
+                    <td className="admin-panel-cell-actions">
+                      <RowActions>
+                        <ActionIcon
+                          id={`dedup-restore-${row.token}`}
+                          icon="restore_from_trash"
+                          label={t('restore')}
+                          disabled={busy}
+                          onClick={() => restore(row)}
+                        />
+                      </RowActions>
                     </td>
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </AdminTable>
           )}
         </>
       )}
@@ -331,6 +364,6 @@ export default function DedupCard({ onFlash }: DedupCardProps) {
         onConfirm={() => queue(false)}
         onHide={() => setConfirming(false)}
       />
-    </SectionCard>
+    </AdminSection>
   )
 }

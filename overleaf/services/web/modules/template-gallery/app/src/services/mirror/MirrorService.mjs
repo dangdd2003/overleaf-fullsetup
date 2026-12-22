@@ -7,6 +7,7 @@ import * as BlobStore from '../../storage/BlobStore.mjs'
 import { DEFAULTS } from '../../TemplateGalleryDefaults.mjs'
 import {
   FAMILIES,
+  TOKEN_REGEX,
   PAGE_SIZE,
   SCOPES,
   isValidToken,
@@ -1317,7 +1318,11 @@ function defaultBefore() {
 }
 
 function syncableFilter(before, now = new Date()) {
+  // Use the same URL requirements as isMirrorable for counting and selection.
   return {
+    token: { $regex: TOKEN_REGEX },
+    family: { $in: FAMILIES },
+    slug: { $type: 'string', $ne: '' },
     'mirror.removedAt': null,
     // tombstoned duplicates (dedup) are never fetched again
     duplicateOf: null,
@@ -1363,7 +1368,7 @@ export async function nextSyncBatch({
 } = {}) {
   const col = await itemsCol()
   const filter = syncableFilter(before)
-  if (exclude.length > 0) filter.token = { $nin: exclude }
+  if (exclude.length > 0) filter.token.$nin = exclude
   const rows = await col
     .find(filter, { projection: { token: 1, 'mirror.detailAt': 1 } })
     .sort({ 'mirror.detailAt': 1, recentOrder: -1, objectIDNum: -1 })

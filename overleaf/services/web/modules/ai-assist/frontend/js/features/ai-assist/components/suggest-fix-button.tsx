@@ -29,7 +29,7 @@ export default function SuggestFixButton({
 }) {
   const enabled =
     Boolean(getMeta('ol-aiAssistEnabled')) &&
-    getMeta('ol-showAiFeatures') !== false
+    getMeta('ol-showAiFeatures') === true
 
   // A LogEntry identifies itself with `key`, not `id` (pdf-preview/util/types.ts).
   // The pane passes that same value as the `id` prop, so either source works;
@@ -123,7 +123,7 @@ export default function SuggestFixButton({
     ? t('suggest_fix', 'Suggest fix')
     : t(
         'ai_assist_configure_provider_tooltip',
-        'Configure an AI provider in Account Settings to suggest fixes'
+        'AI is currently unavailable. Please contact your administrator.'
       )
 
   return (

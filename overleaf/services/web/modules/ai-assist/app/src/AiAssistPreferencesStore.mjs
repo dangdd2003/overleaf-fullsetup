@@ -2,13 +2,12 @@ import fs from 'node:fs/promises'
 import Path from 'node:path'
 import crypto from 'node:crypto'
 import { baseDir } from './AiAssistChatHistoryStore.mjs'
-import { REASONING_EFFORTS } from './AiAssistProviders.mjs'
+import { normalizeReasoningEfforts } from '../../shared/reasoning-effort.mjs'
 import { createLocalLock } from './AiAssistFileLock.mjs'
 
 // One JSON file per user, next to the chat history:
 //   <chatHistoryDir>/preferences/<userId>.json
-// It holds the composer's effort level and thinking switch per provider type,
-// so they follow the user to any browser.
+// The composer's effort level per provider follows the user to any browser.
 
 const OBJECT_ID = /^[0-9a-f]{24}$/i
 
@@ -125,15 +124,7 @@ function normalizeInlineSuggestions(raw) {
 
 /** Keeps known provider types only, each with a level that provider takes. */
 export function normalizePreferences(raw) {
-  const reasoningEffort = {}
-  const thinking = {}
-  for (const [type, levels] of Object.entries(REASONING_EFFORTS)) {
-    const effort = raw?.reasoningEffort?.[type]
-    if (levels.includes(effort)) reasoningEffort[type] = effort
-    if (typeof raw?.thinking?.[type] === 'boolean') {
-      thinking[type] = raw.thinking[type]
-    }
-  }
+  const reasoningEffort = normalizeReasoningEfforts(raw?.reasoningEffort, raw?.thinking)
   const objects = {}
   for (const [name, normalize] of [
     ['writingTools', normalizeWritingTools],
@@ -143,7 +134,7 @@ export function normalizePreferences(raw) {
     const value = normalize(raw?.[name])
     if (value) objects[name] = value
   }
-  return { reasoningEffort, thinking, ...objects }
+  return { reasoningEffort, ...objects }
 }
 
 // Writes to one user's file wait their turn (within this process)

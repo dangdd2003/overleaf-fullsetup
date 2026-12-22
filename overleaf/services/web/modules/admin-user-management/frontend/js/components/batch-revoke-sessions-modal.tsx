@@ -1,3 +1,5 @@
+import { useTranslation } from 'react-i18next'
+import { useActionNotice } from '@/shared/hooks/use-auto-dismiss'
 import { useState } from 'react'
 import {
   OLModal,
@@ -24,8 +26,9 @@ export default function BatchRevokeSessionsModal({
   onHide,
   onSuccess,
 }: BatchRevokeSessionsModalProps) {
+  const { t } = useTranslation()
   const [isLoading, setIsLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useActionNotice()
 
   async function handleRevoke() {
     setIsLoading(true)
@@ -48,7 +51,10 @@ export default function BatchRevokeSessionsModal({
         onHide()
       }
     } catch (err: any) {
-      setError(err?.message || 'Failed to revoke sessions')
+      setError(
+        err?.message ||
+          t('admin_batch_revoke_failed', 'Failed to revoke sessions')
+      )
     } finally {
       setIsLoading(false)
     }
@@ -59,7 +65,16 @@ export default function BatchRevokeSessionsModal({
       <OLModalHeader closeButton>
         <OLModalTitle className="d-flex align-items-center gap-2">
           <MaterialIcon type="logout" />
-          Revoke Active Sessions ({users.length} Users)
+          {users.length === 1
+            ? t(
+                'admin_batch_revoke_title_one',
+                'Revoke Active Sessions (1 User)'
+              )
+            : t(
+                'admin_batch_revoke_title_other',
+                'Revoke Active Sessions (__count__ Users)',
+                { count: users.length }
+              )}
         </OLModalTitle>
       </OLModalHeader>
       <OLModalBody>
@@ -67,9 +82,16 @@ export default function BatchRevokeSessionsModal({
           <Notification type="error" content={error} className="mb-3" />
         ) : null}
         <p>
-          Are you sure you want to terminate all active browser sessions for the
-          following <strong>{users.length}</strong> user
-          {users.length !== 1 ? 's' : ''}?
+          {users.length === 1
+            ? t(
+                'admin_batch_revoke_confirm_one',
+                'Are you sure you want to terminate all active browser sessions for the following 1 user?'
+              )
+            : t(
+                'admin_batch_revoke_confirm_other',
+                'Are you sure you want to terminate all active browser sessions for the following __count__ users?',
+                { count: users.length }
+              )}
         </p>
         <div
           className="border rounded p-2 mb-3 bg-light"
@@ -82,19 +104,29 @@ export default function BatchRevokeSessionsModal({
           </ul>
         </div>
         <p className="text-muted small">
-          These users will be immediately logged out of all connected browsers,
-          active tabs, and mobile devices. They will need to sign in again with
-          their credentials.
+          {t(
+            'admin_batch_revoke_help',
+            'These users will be immediately logged out of all connected browsers, active tabs, and mobile devices. They will need to sign in again with their credentials.'
+          )}
         </p>
       </OLModalBody>
       <OLModalFooter>
         <OLButton variant="secondary" onClick={onHide} disabled={isLoading}>
-          Cancel
+          {t('cancel', 'Cancel')}
         </OLButton>
         <OLButton variant="danger" onClick={handleRevoke} disabled={isLoading}>
           {isLoading
-            ? 'Revoking...'
-            : `Revoke Sessions for ${users.length} User${users.length !== 1 ? 's' : ''}`}
+            ? t('admin_revoking', 'Revoking...')
+            : users.length === 1
+              ? t(
+                  'admin_batch_revoke_button_one',
+                  'Revoke Sessions for 1 User'
+                )
+              : t(
+                  'admin_batch_revoke_button_other',
+                  'Revoke Sessions for __count__ Users',
+                  { count: users.length }
+                )}
         </OLButton>
       </OLModalFooter>
     </OLModal>

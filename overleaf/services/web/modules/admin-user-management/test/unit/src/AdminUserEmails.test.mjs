@@ -1,10 +1,13 @@
+vi.mock('../../../../../app/src/Features/Project/ProjectGetter.mjs', () => ({ default: { promises: { findAllUsersProjects: async () => ({}) } } }))
+vi.mock('../../../../../app/src/Features/Editor/EditorRealTimeController.mjs', () => ({ default: { emitToRoom: () => {} } }))
+vi.mock('../../../../../app/src/Features/Tags/TagsHandler.mjs', () => ({ default: { promises: { createTag: async () => ({ _id: 'tag-1' }), addProjectToTag: async () => {} } } }))
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import SessionManager from '../../../../../app/src/Features/Authentication/SessionManager.mjs'
 import UserGetter from '../../../../../app/src/Features/User/UserGetter.mjs'
 import UserUpdater from '../../../../../app/src/Features/User/UserUpdater.mjs'
 import EmailHelper from '../../../../../app/src/Features/Helpers/EmailHelper.mjs'
 import UserAuditLogHandler from '../../../../../app/src/Features/User/UserAuditLogHandler.mjs'
-import { ObjectId } from '../../../../../app/src/infrastructure/mongodb.mjs'
+import { ObjectId, db } from '../../../../../app/src/infrastructure/mongodb.mjs'
 import { getUserById } from '../../../app/src/AdminUserQuery.mjs'
 
 vi.mock('@overleaf/settings', () => ({
@@ -40,6 +43,10 @@ vi.mock('../../../../../app/src/infrastructure/mongodb.mjs', () => {
       users: {
         updateOne: vi.fn(),
         findOne: vi.fn(),
+      },
+      deletedUsers: {
+        findOne: vi.fn(),
+        updateOne: vi.fn(async () => ({ modifiedCount: 0 })),
       },
     },
   }
@@ -445,6 +452,77 @@ describe('AdminUserEmails Controller', () => {
       expect(res.json).toHaveBeenCalledWith({
         error: 'failed_to_remove_email',
       })
+    })
+  })
+
+  describe('removeEmail of a deleted user', () => {
+    const archived = (emails = ['primary@example.com', 'secondary@example.com']) => ({
+      _id: 'rec-1',
+      deleterData: { deletedAt: new Date('2026-03-01T10:00:00Z') },
+      user: {
+        _id: targetUserId,
+        email: 'primary@example.com',
+        emails: emails.map(email => ({ email })),
+      },
+    })
+
+    beforeEach(() => {
+      getUserById.mockResolvedValue(null)
+    })
+
+    it('takes the secondary email off the archived account, logs it, and returns the deleted account', async () => {
+      req.body.email = 'secondary@example.com'
+      db.deletedUsers.findOne
+        .mockResolvedValueOnce(archived())
+        .mockResolvedValueOnce(archived(['primary@example.com']))
+      db.deletedUsers.updateOne.mockResolvedValueOnce({ modifiedCount: 1 })
+
+      await AdminUserManagementController.removeEmail(req, res)
+
+      expect(db.deletedUsers.updateOne).toHaveBeenCalledWith(
+        { _id: 'rec-1', 'user.emails.email': 'secondary@example.com' },
+        { $pull: { 'user.emails': { email: 'secondary@example.com' } } }
+      )
+      expect(UserUpdater.promises.removeEmailAddress).not.toHaveBeenCalled()
+      expect(UserAuditLogHandler.promises.addEntry).toHaveBeenCalledWith(
+        expect.any(ObjectId),
+        'admin-removed-email',
+        adminCallerId,
+        '192.168.1.100',
+        { email: 'secondary@example.com' }
+      )
+      expect(res.json).toHaveBeenCalledWith({
+        success: true,
+        user: expect.objectContaining({
+          deleted: true,
+          emails: [{ email: 'primary@example.com' }],
+        }),
+      })
+    })
+
+    it('refuses to remove the primary email of a deleted user', async () => {
+      req.body.email = 'primary@example.com'
+      db.deletedUsers.findOne.mockResolvedValueOnce(archived())
+
+      await AdminUserManagementController.removeEmail(req, res)
+
+      expect(res.status).toHaveBeenCalledWith(400)
+      expect(res.json).toHaveBeenCalledWith({
+        error: 'cannot_remove_primary_email',
+      })
+      expect(db.deletedUsers.updateOne).not.toHaveBeenCalled()
+    })
+
+    it('returns 404 when the deleted account has no such secondary email', async () => {
+      req.body.email = 'other@example.com'
+      db.deletedUsers.findOne.mockResolvedValueOnce(archived())
+      db.deletedUsers.updateOne.mockResolvedValueOnce({ modifiedCount: 0 })
+
+      await AdminUserManagementController.removeEmail(req, res)
+
+      expect(res.status).toHaveBeenCalledWith(404)
+      expect(res.json).toHaveBeenCalledWith({ error: 'email_not_found' })
+      expect(UserAuditLogHandler.promises.addEntry).not.toHaveBeenCalled()
     })
   })
 

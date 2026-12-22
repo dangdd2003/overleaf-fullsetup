@@ -21,6 +21,7 @@ import pt from '../../../locales/pt.json' with { type: 'json' }
 import ru from '../../../locales/ru.json' with { type: 'json' }
 import sv from '../../../locales/sv.json' with { type: 'json' }
 import tr from '../../../locales/tr.json' with { type: 'json' }
+import vi from '../../../locales/vi.json' with { type: 'json' }
 import zhCN from '../../../locales/zh-CN.json' with { type: 'json' }
 
 const locales = {
@@ -41,6 +42,7 @@ const locales = {
   ru,
   sv,
   tr,
+  vi,
   'zh-CN': zhCN,
 }
 

@@ -33,25 +33,27 @@ function runningRun(overrides: Partial<SyncRun> = {}): SyncRun {
     stopping: false,
     waitingUntil: null,
     waitReason: null,
+    waitError: null,
     error: null,
     startedAt: new Date().toISOString(),
     finishedAt: null,
     phases: [
-      { name: 'catalogue', state: 'done', done: 10, failed: 0, total: 10 },
-      { name: 'new', state: 'done', done: 3, failed: 0, total: null },
-      { name: 'rescan', state: 'skipped', done: 0, failed: 0, total: null },
-      { name: 'details', state: 'running', done: 25, failed: 2, total: 100 },
-      { name: 'tags', state: 'pending', done: 0, failed: 0, total: null },
+      { name: 'catalogue', state: 'done', done: 10, failed: 0, total: 10, error: null, lastError: null },
+      { name: 'new', state: 'done', done: 3, failed: 0, total: null, error: null, lastError: null },
+      { name: 'rescan', state: 'skipped', done: 0, failed: 0, total: null, error: null, lastError: null },
+      { name: 'details', state: 'running', done: 25, failed: 2, total: 100, error: null, lastError: null },
+      { name: 'tags', state: 'pending', done: 0, failed: 0, total: null, error: null, lastError: null },
     ],
     ...overrides,
   }
 }
 
-function renderCard(run: SyncRun | null = null, sync = overview()) {
+function renderCard(run: SyncRun | null = null, sync = overview(), ready = true) {
   const onChanged = sinon.stub()
   const onFlash = sinon.stub()
   render(
     <CrawlerCard
+      ready={ready}
       overview={sync}
       run={run}
       onChanged={onChanged}
@@ -109,6 +111,11 @@ describe('crawler card', function () {
 
     await waitFor(() => sinon.assert.calledOnce(onChanged))
     expect(lastBody()).to.deep.equal({ action: 'sync', rescan: true })
+  })
+
+  it('does not offer to queue a sync while mirror restore is blocked', function () {
+    renderCard(null, overview(), false)
+    expect(screen.getByRole('button', { name: 'Sync now' }).hasAttribute('disabled')).to.equal(true)
   })
 
   it('shows the translated error when a sync is already running', async function () {

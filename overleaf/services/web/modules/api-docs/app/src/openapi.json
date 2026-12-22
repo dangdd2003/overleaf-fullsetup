@@ -1080,7 +1080,7 @@
             "description": "Not logged in and the client accepts JSON. Empty body with WWW-Authenticate: OverleafLogin."
           },
           "403": {
-            "description": "Missing or invalid CSRF token. Plain-text body \"Forbidden\"."
+            "description": "Missing or invalid CSRF token (plain text), or a site admin turned off a requested scope for this account (JSON code: disabled_by_admin)."
           },
           "409": {
             "description": "The user already has 20 active tokens. Revoke one and try again.",

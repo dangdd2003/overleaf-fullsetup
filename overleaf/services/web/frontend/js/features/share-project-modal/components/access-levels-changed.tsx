@@ -6,6 +6,7 @@ import { useUserContext } from '@/shared/context/user-context'
 import { sendMB } from '@/infrastructure/event-tracking'
 import StartFreeTrialButton from '@/shared/components/start-free-trial-button'
 import OLButton from '@/shared/components/ol/ol-button'
+import CollaboratorsLimitAdminNotice from './collaborators-limit-admin-notice'
 
 type AccessLevelsChangedProps = {
   somePendingEditorsResolved: boolean
@@ -16,6 +17,20 @@ export default function AccessLevelsChanged({
   const { t } = useTranslation()
   const { features } = useProjectContext()
   const user = useUserContext()
+
+  if (features.collaboratorsSetByAdmin) {
+    return (
+      <CollaboratorsLimitAdminNotice
+        className="add-collaborators-upgrade"
+        type={somePendingEditorsResolved ? 'info' : 'warning'}
+        title={
+          somePendingEditorsResolved
+            ? t('select_access_levels')
+            : t('access_levels_changed')
+        }
+      />
+    )
+  }
 
   return (
     <div className="add-collaborators-upgrade">

@@ -1,13 +1,16 @@
 import { expect } from 'chai'
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { publishPdfViewer } from '@/features/pdf-preview/util/viewer-bridge'
 import { PdfSelectionAction } from '../../../../frontend/js/features/ai-assist/pdf/pdf-selection-action'
+import { getPdfTurnContext, resetPdfTurnContext } from '../../../../frontend/js/features/ai-assist/pdf/turn-context'
 
 describe('PdfSelectionAction timing', function () {
   let container: HTMLDivElement
   let originalRects: typeof window.Range.prototype.getClientRects
 
   beforeEach(function () {
+    window.metaAttributesCache = new Map()
+    resetPdfTurnContext()
     container = document.createElement('div')
     container.innerHTML =
       '<div class="page" data-page-number="2"><div class="textLayer"><span>the lemma holds</span></div></div>'
@@ -23,6 +26,7 @@ describe('PdfSelectionAction timing', function () {
     window.getSelection()?.removeAllRanges()
     publishPdfViewer(null)
     container.remove()
+    window.metaAttributesCache = new Map()
   })
 
   function selectText() {
@@ -59,9 +63,27 @@ describe('PdfSelectionAction timing', function () {
     const button = await waitFor(() =>
       screen.getByRole('button', { name: 'Add to chat' })
     )
-    expect(button.style.position).to.equal('fixed')
+    expect(button.closest('[style*="position: fixed"]')).to.exist
     // Below the selection, or above it when there is no room below
     expect(button.getAttribute('data-placement')).to.be.oneOf(['bottom', 'top'])
+  })
+
+  it('keeps the selection while pressing the action, then attaches it on click', async function () {
+    render(<PdfSelectionAction />)
+    act(() => {
+      document.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+      selectText()
+      document.dispatchEvent(new Event('pointerup', { bubbles: true }))
+    })
+    const button = await waitFor(() => screen.getByRole('button', { name: 'Add to chat' }))
+    fireEvent.pointerDown(button)
+    expect(fireEvent.mouseDown(button)).to.equal(false)
+    expect(window.getSelection()?.toString()).to.equal('the lemma holds')
+    expect(screen.getByRole('button', { name: 'Add to chat' })).to.equal(button)
+    fireEvent.click(button)
+    expect(getPdfTurnContext().selections).to.deep.equal([{ page: 2, text: 'the lemma holds' }])
+    expect(window.getSelection()?.toString()).to.equal('')
+    expect(screen.queryByRole('button', { name: 'Add to chat' })).to.equal(null)
   })
 
   it('hides when a new selection starts', async function () {

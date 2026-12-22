@@ -61,7 +61,8 @@ describe('no legacy classes or BS4 markup in admin redesign (WP6)', function () 
       ...walkFiles(ADMIN_FRONTEND_DIR, /\.(tsx?|mjs)$/),
       ...walkFiles(ITEM_FRONTEND_DIR, /\.(tsx?|mjs)$/),
       ...walkFiles(PAGES_DIR, /admin|item/),
-      ...walkFiles(VIEWS_DIR, /admin|item/),
+      // Compiled views also contain shared layout code, not just gallery markup.
+      ...walkFiles(VIEWS_DIR, /(?:admin|item).*\.pug$/),
       ...walkFiles(SCSS_DIR, /\.scss$/),
     ]
 

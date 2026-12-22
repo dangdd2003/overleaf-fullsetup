@@ -2,6 +2,7 @@ import { expect } from 'chai'
 import { AgentMessage } from '../../../../frontend/js/features/ai-assist/providers/types'
 import {
   TranscriptEntry,
+  prepareTranscriptForRetry,
   toAgentMessages,
 } from '../../../../frontend/js/features/ai-assist/agent/agent-messages'
 
@@ -157,6 +158,61 @@ describe('toAgentMessages with a slash command', function () {
       { id: 'u2', role: 'user', text: 'plain' },
     ])
     expect(messages.map(m => m.content)).to.deep.equal(['CTX\n\n', 'plain'])
+  })
+})
+
+describe('prepareTranscriptForRetry', function () {
+  it('drops a trailing assistant entry that ran no tools', function () {
+    const prepared = prepareTranscriptForRetry([
+      { id: 'u1', role: 'user', text: 'fix it' },
+      { id: 'a1', role: 'assistant', text: 'partial answer...', toolCalls: [] },
+    ])
+    expect(prepared).to.have.length(1)
+    expect(prepared[0].id).to.equal('u1')
+  })
+
+  it('keeps recorded tool calls and results while trimming trailing partial text from the crashed step', function () {
+    const prepared = prepareTranscriptForRetry([
+      { id: 'u1', role: 'user', text: 'fix it' },
+      {
+        id: 'a1',
+        role: 'assistant',
+        text: 'Applying the edit.Now summarizing',
+        toolCalls: [
+          {
+            id: 'c1',
+            name: 'edit_file',
+            args: { path: 'main.tex' },
+            result: { status: 'applied', path: 'main.tex' },
+            isError: false,
+            step: 1,
+          },
+        ],
+        blocks: [
+          { type: 'text', text: 'Applying the edit.' },
+          {
+            type: 'tool_call',
+            call: {
+              id: 'c1',
+              name: 'edit_file',
+              args: { path: 'main.tex' },
+              result: { status: 'applied', path: 'main.tex' },
+              isError: false,
+              step: 1,
+            },
+          },
+          { type: 'text', text: 'Now summarizing' },
+        ],
+      },
+    ])
+    expect(prepared).to.have.length(2)
+    const assistant = prepared[1] as Extract<typeof prepared[number], { role: 'assistant' }>
+    expect(assistant.toolCalls).to.have.length(1)
+    expect(assistant.toolCalls[0].result).to.deep.equal({ status: 'applied', path: 'main.tex' })
+    expect(assistant.text).to.equal('Applying the edit.')
+    expect(assistant.blocks).to.have.length(2)
+    const msgs = toAgentMessages(prepared)
+    expect(msgs.at(-1)?.role).to.equal('tool')
   })
 })
 

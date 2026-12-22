@@ -100,6 +100,7 @@ describe('UpdateManager', function () {
         './RealTimeRedisManager': this.RealTimeRedisManager,
         './ShareJsUpdateManager': this.ShareJsUpdateManager,
         './HistoryManager': this.HistoryManager,
+        './Errors': require('../../../../app/js/Errors'),
         './HistoryOTUpdateManager': this.HistoryOTUpdateManager,
         './Metrics': this.Metrics,
         './DocumentManager': this.DocumentManager,
@@ -192,6 +193,18 @@ describe('UpdateManager', function () {
   describe('fetchAndApplyProjectUpdates', function () {
     beforeEach(function () {
       this.UpdateManager.promises.applyUpdate = sinon.stub().resolves()
+    })
+
+    it('continues the popped batch after an edit to a reserved document', async function () {
+      const { DeletionReservedError } = require('../../../../app/js/Errors')
+      this.RealTimeRedisManager.promises.getPendingProjectUpdates.resolves([
+        { doc: 'reserved' }, { doc: 'other' },
+      ])
+      const apply = this.UpdateManager.promises.applyUpdate
+      apply.onFirstCall().rejects(new DeletionReservedError())
+      await this.UpdateManager.promises.fetchAndApplyProjectUpdates(this.project_id, new this.Profiler())
+      apply.should.have.been.calledTwice
+      expect(apply.secondCall.args[1]).to.equal('other')
     })
 
     describe('with updates carrying their doc id', function () {

@@ -64,6 +64,12 @@ const EDITS_BLOCKED_AFTER_REJECTION = {
     'Not proposed: the user rejected an edit earlier in this run, so no further edits are shown to them and nothing was changed. Do not try another edit. Reply now: say what you proposed and that it was not applied.',
 }
 
+const REVISION_NOT_PROPOSED = {
+  type: 'error',
+  code: 'revisionNotProposed',
+  message: 'Could not produce a revised file proposal.',
+} as const
+
 type StopReason = {
   code: 'runawayToolLoop' | 'consecutiveToolFailures'
   message: string
@@ -179,16 +185,26 @@ export async function* runAgent({
   let requiredToolNudged = false
   let toolsRanThisRun = false
   let finalReplyNudged = false
+  // Count revision turns, including read-only calls, until a replacement is reviewed.
+  let revisionSteps: number | null = null
+  let revisionNudged = false
   // Paths of edits the user rejected in this run. One rejection ends editing
   // for the run: the model hears it as a tool result, and is not allowed to
   // put a second diff in front of a user who just said no.
   const rejectedEditPaths: string[] = []
+  const usedCallIds = new Set(messages.flatMap(message =>
+    message.role === 'assistant' ? (message.toolCalls ?? []).map(call => call.id) : []
+  ))
   // Set once the provider has sent a native tool call in this run. Such a
   // model does not need its tool calls rescued from fenced text, and a
   // fenced block it writes is then prose, not a call.
   let nativeToolCallSeen = false
 
   while (true) {
+    if (revisionSteps !== null && ++revisionSteps > 6) {
+      yield REVISION_NOT_PROPOSED
+      return yield { type: 'turnFinished', reason: 'stop' }
+    }
     // Tool results added during this run count against the window too, so
     // the budget is checked before every request, not only the first.
     const budgeted = applyBudget({ system, messages, limits, tools: specs })
@@ -243,7 +259,7 @@ export async function* runAgent({
                     ? null
                     : extractFencedToolCall(held, tools, rescueOptions)
                 if (found) {
-                  if (found.before) yield { type: 'text', text: found.before }
+                  if (found.before && revisionSteps === null) yield { type: 'text', text: found.before }
                   text += found.before
                   calls.push(found.call)
                   convertedThisTurn = true
@@ -258,12 +274,12 @@ export async function* runAgent({
                   // the rest until the closing fence arrives.
                   const open = held.indexOf('```json')
                   if (open > 0) {
-                    yield { type: 'text', text: held.slice(0, open) }
+                    if (revisionSteps === null) yield { type: 'text', text: held.slice(0, open) }
                     text += held.slice(0, open)
                   }
                   held = held.slice(open)
                 } else {
-                  yield { type: 'text', text: held }
+                  if (revisionSteps === null) yield { type: 'text', text: held }
                   text += held
                   held = ''
                 }
@@ -272,7 +288,7 @@ export async function* runAgent({
                 const before = raw.slice(0, startIdx)
                 if (before) {
                   text += before
-                  yield { type: 'text', text: before }
+                  if (revisionSteps === null) yield { type: 'text', text: before }
                 }
                 inThinkTag = true
                 raw = raw.slice(startIdx + '<think>'.length)
@@ -322,7 +338,7 @@ export async function* runAgent({
     }
 
     if (held) {
-      yield { type: 'text', text: held }
+      if (revisionSteps === null) yield { type: 'text', text: held }
       text += held
     }
 
@@ -336,6 +352,18 @@ export async function* runAgent({
 
     if (calls.length === 0) {
       messages.push({ role: 'assistant', content: text })
+      if (revisionSteps !== null && !revisionNudged && !truncated) {
+        revisionNudged = true
+        messages.push({
+          role: 'user',
+          content: 'Please make a fresh edit proposal using my feedback rather than only discussing it. Revise the original change minimally, making the new proposal distinct where feasible. Read the file first if needed.',
+        })
+        continue
+      }
+      if (revisionSteps !== null) {
+        yield REVISION_NOT_PROPOSED
+        return yield { type: 'turnFinished', reason: 'stop' }
+      }
       if (
         requireTool &&
         tools[requireTool] &&
@@ -371,6 +399,16 @@ export async function* runAgent({
       return yield { type: 'turnFinished', reason: 'stop' }
     }
 
+    // Providers can reuse an ID in a later generation. Give each call a unique
+    // ID before recording either side of the assistant/tool message pair.
+    for (const call of calls) {
+      if (!call.id || usedCallIds.has(call.id)) {
+        do {
+          call.id = nextToolCallId('call')
+        } while (usedCallIds.has(call.id))
+      }
+      usedCallIds.add(call.id)
+    }
     const incomplete = classifyIncompleteCalls(calls, truncated, tools)
 
     toolsRanThisRun = true
@@ -378,8 +416,13 @@ export async function* runAgent({
 
     let turnSucceeded = false
     let turnFailed = false
+    let revisionRequestedInBatch = false
+    let revisionNote = ''
 
     for (const call of calls) {
+      if (signal?.aborted) {
+        return yield { type: 'turnFinished', reason: 'aborted' }
+      }
       yield {
         type: 'toolCallStarted',
         id: call.id,
@@ -401,8 +444,10 @@ export async function* runAgent({
       } else if (!tool) {
         result = { error: `Unknown tool: ${call.name}` }
         isError = true
-      } else if (tool.suspends && tool.mutates && rejectedEditPaths.length) {
-        result = EDITS_BLOCKED_AFTER_REJECTION
+      } else if (tool.suspends && tool.mutates && (rejectedEditPaths.length || revisionRequestedInBatch)) {
+        result = revisionRequestedInBatch && !rejectedEditPaths.length
+          ? { status: 'rejected', message: 'Not proposed: this call was generated before the revision feedback. Generate a new proposal using the feedback instead.' }
+          : EDITS_BLOCKED_AFTER_REJECTION
       } else {
         if (call.name === requireTool) requiredToolCalled = true
         if (tool.suspends) {
@@ -412,10 +457,17 @@ export async function* runAgent({
             edit: call.args as any,
           }
         }
+        if (signal?.aborted) {
+          return yield { type: 'turnFinished', reason: 'aborted' }
+        }
         try {
           const toolHandle = tool.mutates ? handle : readOnlyHandle(handle)
-          result = await tool.execute(call.args, toolHandle, { signal })
+          result = await tool.execute(call.args, toolHandle, { signal, callId: call.id })
           isError = isRecord(result) && Boolean(result.error)
+          if (tool.suspends && tool.mutates && isRecord(result) &&
+              (result.status === 'applied' || result.status === 'rejected')) {
+            revisionSteps = null
+          }
         } catch (error: any) {
           // A broken tool is data for the model, never the end of the run.
           result = { error: error?.message ?? 'The tool failed.' }
@@ -431,7 +483,12 @@ export async function* runAgent({
         result !== EDITS_BLOCKED_AFTER_REJECTION
       ) {
         const path = isRecord(call.args) ? call.args.path : undefined
-        rejectedEditPaths.push(String(path ?? 'the file'))
+        if (isRecord(result) && result.revise === true && typeof result.note === 'string' && result.note.trim()) {
+          revisionRequestedInBatch = true
+          revisionNote = result.note.trim()
+        } else if (!revisionRequestedInBatch) {
+          rejectedEditPaths.push(String(path ?? 'the file'))
+        }
       }
       const isFailed = isError || status === 'noMatch' || status === 'ambiguous'
       const callSig = `${call.name}:${JSON.stringify(call.args ?? {})}`
@@ -523,6 +580,15 @@ export async function* runAgent({
       if (signal?.aborted) {
         return yield { type: 'turnFinished', reason: 'aborted' }
       }
+    }
+
+    if (revisionRequestedInBatch) {
+      revisionSteps = 0
+      revisionNudged = false
+      messages.push({
+        role: 'user',
+        content: `Revise the declined proposal using this feedback: ${revisionNote}\nMake a fresh proposal that changes the original minimally and is distinct where feasible. The declined change was not applied. Read the file first if needed.`,
+      })
     }
 
     if (turnSucceeded) {

@@ -142,7 +142,7 @@ export function EquationHostView({
     },
     normalize,
     prepare,
-    generate: ({ messages, facts, settings, signal, onProgress, onRetry }) =>
+    generate: ({ messages, facts, settings, signal, onProgress, onRetry, modelOverride, onMeta }) =>
       generateEquation({
         messages,
         facts,
@@ -150,6 +150,8 @@ export function EquationHostView({
         signal,
         onRetry,
         onProgress,
+        modelOverride,
+        onMeta,
         checkMath: (tex, display) => checkMath(tex, display, definitions),
       }),
     followUpMessage: buildEquationFollowUp,
@@ -201,7 +203,7 @@ export function EquationHostView({
     beginAt(where, now.anchor)
   }
 
-  const retry = () => {
+  const retry = (modelOverride?: 'fast' | 'advanced') => {
     const now = view.state.field(equationField, false)
     if (!run.run || !now || run.phase.name === 'streaming') return
     if (now.passage && isPassageStale(view.state, now.passage)) {
@@ -210,7 +212,7 @@ export function EquationHostView({
       if (where.kind !== 'refused') beginAt(where, now.anchor)
       return
     }
-    run.regenerate()
+    run.regenerate(modelOverride)
   }
 
   const insert = () => {
@@ -271,7 +273,10 @@ export function EquationHostView({
       onFollowUp={run.setFollowUp}
       onSendFollowUp={run.sendFollowUp}
       onStop={run.stop}
-      onRetry={retry}
+      onRetry={() => retry()}
+      onTryWithFast={() => retry('fast')}
+      onRetryAdvanced={() => retry('advanced')}
+      usedFallbackFast={run.usedFallbackFast}
       onEditPrompt={run.editPrompt}
       onDiscard={run.discard}
       onInsert={insert}

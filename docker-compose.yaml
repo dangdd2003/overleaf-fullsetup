@@ -2,11 +2,15 @@
 services:
   overleaf:
     restart: always
-    image: dangdoan2003/sharelatex:latest
+    image: dangdoan2003/sharelatex-slim:latest
     container_name: overleaf
     env_file:
       - "./variable.env"
+    environment:
+      # The slim image has no full TeX Live: compiles run in sibling containers
+      SANDBOXED_COMPILES: "true"
     volumes:
+      - "/var/run/docker.sock:/var/run/docker.sock"
       - "./data/overleaf:/var/lib/overleaf"
       - "template-gallery:/var/lib/template-gallery"
       - "./data/overleaf/log:/var/log/overleaf"
@@ -47,21 +51,21 @@ services:
       - "/etc/localtime:/etc/localtime:ro"
       - "./data/redis:/data"
 
-  # overleaf-browser:
-  #   profiles: ["overleaf-browser"]
+  # browser:
+  #   profiles: ["browser"]
   #   restart: always
-  #   image: dangdoan2003/overleaf-browser:latest
-  #   container_name: overleaf-browser
+  #   image: dangdoan2003/ai-browser:latest
+  #   container_name: browser
   #   environment:
   #     BROWSER_TOKEN: "${BROWSER_TOKEN:-${AI_ASSIST_BROWSER_TOKEN:-}}"
   #     # Optional upstream HTTP or SOCKS5 proxy:
   #     # UPSTREAM_PROXY: "http://user:pass@proxy.example.com:8080"
   #     # UPSTREAM_PROXY: "socks5://user:pass@proxy.example.com:1080"
   #   volumes:
-  #     - "./data/browser-profile:/data/profile"
+  #     - "browser-profile:/data/profile"
   #     - "/etc/localtime:/etc/localtime:ro"
   #   security_opt:
-  #     - "seccomp=./overleaf/services/overleaf-browser/seccomp.json"
+  #     - "seccomp=./overleaf/services/browser/seccomp.json"
   #     - "no-new-privileges:true"
   #   cap_drop:
   #     - ALL
@@ -122,3 +126,4 @@ services:
 
 volumes:
   template-gallery:
+  browser-profile:

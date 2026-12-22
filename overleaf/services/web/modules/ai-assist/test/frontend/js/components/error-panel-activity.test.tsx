@@ -3,6 +3,8 @@ import { expect } from 'chai'
 import sinon from 'sinon'
 import { render, screen, fireEvent } from '@testing-library/react'
 import fetchMock from 'fetch-mock'
+import i18next from 'i18next'
+import { loadFrontendLocale } from '../../../../../../test/frontend/helpers/load-frontend-locale'
 import customLocalStorage from '@/infrastructure/local-storage'
 import { resetMeta } from '../../../../../../test/frontend/helpers/reset-meta'
 import {
@@ -178,6 +180,46 @@ describe('the error panel renders activity like the main chat', function () {
     sinon.restore()
     fetchMock.removeRoutes().clearHistory()
     customLocalStorage.clear()
+  })
+
+  it('renders a completed fix activity and status in Vietnamese using the frontend bundle', async function () {
+    const previous = i18next.language
+    const previousBundle = i18next.hasResourceBundle('vi', 'translation')
+      ? { ...i18next.getResourceBundle('vi', 'translation') }
+      : null
+    const bundle = await loadFrontendLocale('vi')
+    i18next.removeResourceBundle('vi', 'translation')
+    i18next.addResourceBundle('vi', 'translation', bundle)
+    try {
+      await i18next.changeLanguage('vi')
+      const calls = [
+        { id: 'read', name: 'read_file', args: { path: 'main.tex' }, result: {} },
+        { id: 'outline', name: 'get_outline', args: {}, result: {} },
+      ]
+      saveStoredFix(PROJECT_ID, {
+        entryId: 'entry-1', fingerprint: '', open: true, collapsed: false,
+        transcript: [{ id: 'a0', role: 'assistant', text: '', durationMs: 4000,
+          statusWord: 'PDFLaTeXing', toolCalls: calls,
+          blocks: calls.map(call => ({ type: 'tool_call', call })) }],
+        running: false, decidedEdits: {}, updatedAt: Date.now(),
+      } as any)
+      const { container, unmount } = renderPanel()
+      try {
+        const activity = container.querySelector('.ai-assist-subresult-group-title')!.textContent!
+        expect(activity).to.equal('Đã đọc 1 tệp, Đã lấy dàn ý dự án')
+        fireEvent.click(container.querySelector('.ai-assist-subresult-group-header')!)
+        expect(container.textContent).to.contain('Đã đọc tệp')
+        const status = container.querySelector('.ai-assist-status-text')!.textContent!
+        expect(status).not.to.match(/PDFLaTeXed|ai_assist_|__\w+__/)
+        expect(status).to.contain('Đã xử lý bằng pdfLaTeX')
+      } finally {
+        unmount()
+      }
+    } finally {
+      await i18next.changeLanguage(previous)
+      i18next.removeResourceBundle('vi', 'translation')
+      if (previousBundle) i18next.addResourceBundle('vi', 'translation', previousBundle)
+    }
   })
 
   it('uses the same activity component the main chat uses', function () {

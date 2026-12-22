@@ -8,7 +8,11 @@ import {
   subresultExpansionStore,
   thinkingSignature,
 } from './subresult-expansion-store'
-import { reconcileContainerHtml, renderMarkdown } from './markdown-content'
+import {
+  reconcileContainerHtml,
+  renderMarkdown,
+  useMarkdownTooltips,
+} from './markdown-content'
 
 export const ThinkingBlock: FC<{
   thinking: string
@@ -69,6 +73,8 @@ export const ThinkingBlock: FC<{
       fadeState.current = null
     }
   }, [html, expanded, animating])
+
+  useMarkdownTooltips(contentRef, Boolean(thinking) && expanded)
 
   if (!thinking) return null
 

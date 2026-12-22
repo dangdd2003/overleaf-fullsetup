@@ -1,3 +1,4 @@
+import HoverHint from '@/shared/components/hover-hint'
 import { KeyboardEvent, ReactNode, useMemo } from 'react'
 import classNames from 'classnames'
 import {
@@ -134,34 +135,34 @@ export function DiffText({
         }
         // A span, not a <button>, so a long phrase wraps with the sentence
         return (
-          <span
-            key={`c${index}`}
-            role="button"
-            tabIndex={0}
-            className={classNames(
-              'ai-language-suggestion-change',
-              'ai-writing-tools-change',
-              taken
-                ? 'ai-language-suggestion-change-taken'
-                : 'ai-language-suggestion-change-kept'
-            )}
-            aria-pressed={taken}
-            aria-label={`${changeLabel(
-              run.filter((s): s is Change => s.kind === 'change')
-            )}: ${label.toLowerCase()}`}
-            title={label}
-            onClick={() => onToggle(group)}
-            onKeyDown={onKeyDown}
-          >
-            {renderChunks(
-              run.flatMap(segment =>
-                segment.kind === 'same'
-                  ? [{ text: segment.text, tag: 'span' as const }]
-                  : changeChunks(segment, taken)
-              ),
-              `c${index}`
-            )}
-          </span>
+          <HoverHint key={`c${index}`} description={label}>
+            <span
+              role="button"
+              tabIndex={0}
+              className={classNames(
+                'ai-language-suggestion-change',
+                'ai-writing-tools-change',
+                taken
+                  ? 'ai-language-suggestion-change-taken'
+                  : 'ai-language-suggestion-change-kept'
+              )}
+              aria-pressed={taken}
+              aria-label={`${changeLabel(
+                run.filter((s): s is Change => s.kind === 'change')
+              )}: ${label.toLowerCase()}`}
+              onClick={() => onToggle(group)}
+              onKeyDown={onKeyDown}
+            >
+              {renderChunks(
+                run.flatMap(segment =>
+                  segment.kind === 'same'
+                    ? [{ text: segment.text, tag: 'span' as const }]
+                    : changeChunks(segment, taken)
+                ),
+                `c${index}`
+              )}
+            </span>
+          </HoverHint>
         )
       })}
     </>

@@ -28,6 +28,7 @@ describe('GoogleDriveOutboundWorker', () => {
   }
 
   const GoogleDriveSyncManager = {
+    hasProjectAccess: vi.fn().mockResolvedValue(true),
     decodePathKey: vi.fn(k => String(k).replace(/%2E/g, '.')),
     acquireProjectLock: vi.fn(),
     releaseProjectLock: vi.fn(),
@@ -36,6 +37,7 @@ describe('GoogleDriveOutboundWorker', () => {
     clearSyncFailure: vi.fn(),
     handleOutboundDocUpdate: vi.fn(),
     handleOutboundFileUpdate: vi.fn(),
+    handleOutboundMove: vi.fn(),
     handleOutboundDelete: vi.fn(),
   }
 
@@ -89,6 +91,7 @@ describe('GoogleDriveOutboundWorker', () => {
 
   beforeEach(async () => {
     vi.clearAllMocks()
+    GoogleDriveSyncManager.hasProjectAccess.mockResolvedValue(true)
     Features.hasFeature.mockReturnValue(true)
     GoogleDriveSyncManager.acquireProjectLock.mockResolvedValue('lock-token')
     GoogleDriveSyncManager.handleOutboundDocUpdate.mockResolvedValue({
@@ -108,7 +111,36 @@ describe('GoogleDriveOutboundWorker', () => {
     GoogleDriveOutboundWorker.stop()
   })
 
+  it('retains dirty changes when the project has no access', async () => {
+    GoogleDriveSyncManager.hasProjectAccess.mockResolvedValueOnce(false)
+    await GoogleDriveOutboundWorker.flushProject(stateWith({ 'main%2Etex': { op: 'upsert' } }))
+    expect(db.googleDriveProjectStates.updateOne).not.toHaveBeenCalled()
+    expect(GoogleDriveSyncManager.handleOutboundDocUpdate).not.toHaveBeenCalled()
+  })
+
   describe('flushProject', () => {
+    it('moves the mapped file before pushing an edit at its new path', async () => {
+      const mapped = { driveFileId: 'drive-1', entityId: 'doc-1', md5Checksum: 'old' }
+      const state = stateWith({ 'new%2Etex': { op: 'upsert', entityType: 'doc', entityId: 'doc-1' } }, { fileMap: { 'old.tex': mapped } })
+      GoogleDriveSyncManager.handleOutboundMove.mockResolvedValueOnce({ success: true, entry: mapped })
+      GoogleDriveClient.getFileMetadata.mockResolvedValueOnce({ md5Checksum: 'old' })
+      DocstoreManager.promises.getDoc.mockResolvedValueOnce({ lines: ['edited'] })
+
+      await GoogleDriveOutboundWorker.flushProject(state)
+
+      expect(GoogleDriveSyncManager.handleOutboundMove).toHaveBeenCalledWith(projectId, 'old.tex', 'new.tex', 'doc-1')
+      expect(GoogleDriveSyncManager.handleOutboundDocUpdate).toHaveBeenCalledWith(projectId, 'doc-1', 'new.tex', undefined)
+      expect(GoogleDriveSyncManager.handleOutboundDelete).not.toHaveBeenCalled()
+    })
+
+    it('retains a move when the destination cannot safely be used', async () => {
+      const state = stateWith({ 'new%2Etex': { op: 'upsert', entityType: 'doc', entityId: 'doc-1' } }, { fileMap: { 'old.tex': { driveFileId: 'drive-1', entityId: 'doc-1' } } })
+      GoogleDriveSyncManager.handleOutboundMove.mockResolvedValueOnce({ skipped: 'target-exists' })
+      await GoogleDriveOutboundWorker.flushProject(state)
+      expect(GoogleDriveSyncManager.handleOutboundDocUpdate).not.toHaveBeenCalled()
+      expect(db.googleDriveProjectStates.updateOne.mock.calls.some(([, update]) => update.$unset?.['pendingChanges.new%2Etex'] !== undefined)).toBe(false)
+    })
+
     it('pushes each pending path and removes it from the queue', async () => {
       const state = stateWith({
         'main%2Etex': { op: 'upsert', entityType: 'doc', entityId: 'doc-1' },

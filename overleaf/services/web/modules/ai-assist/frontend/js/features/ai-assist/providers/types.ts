@@ -1,6 +1,12 @@
+import { FALLBACK_MODEL_LIMITS, resolveModelLimits } from '../../../../../shared/model-limits.mjs'
+import { REASONING_EFFORTS } from '../../../../../shared/reasoning-effort.mjs'
+
+export { REASONING_EFFORTS }
+
 export type ProviderType = "openai" | "anthropic" | "google" | "ollama";
 
 export type ProviderSettings = {
+  supportsImages?: boolean;
   type: ProviderType;
   baseUrl: string;
   apiKey: string;
@@ -17,35 +23,11 @@ export type ProviderSettings = {
   maxOutputTokens?: number;
   /** Unset leaves the choice to the provider's own default. */
   reasoningEffort?: ReasoningEffort;
-  /** The composer's thinking switch; unset leaves the provider's default. */
+  /** Editor tools can disable thinking independently of chat preferences. */
   thinking?: boolean;
 };
 
-export type ReasoningEffort =
-  | "none"
-  | "minimal"
-  | "low"
-  | "medium"
-  | "high"
-  | "xhigh"
-  | "max";
-
-/**
- * The levels each provider documents, lowest first. An OpenAI-compatible
- * endpoint decides which of OpenAI's levels its model takes. No level at all
- * is "Auto": the provider's own default.
- */
-export const REASONING_EFFORTS: Record<ProviderType, ReasoningEffort[]> = {
-  openai: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
-  anthropic: ["low", "medium", "high", "xhigh", "max"],
-  google: ["minimal", "low", "medium", "high"],
-  ollama: ["low", "medium", "high"],
-};
-
-/** OpenAI has effort levels only, so it gets no thinking switch. */
-export function hasThinkingSwitch(type: ProviderType) {
-  return type !== "openai";
-}
+export type ReasoningEffort = (typeof REASONING_EFFORTS)[ProviderType][number];
 
 export type WebSearchRotationStrategy =
   | "round-robin"
@@ -434,6 +416,7 @@ export interface SearxngProviderConfig {
  */
 export type WebSearchPreferences = {
   /** How long searches and pages are reused; 0 turns caching off. */
+  academicSearch?: boolean;
   cacheHours?: number;
   maxCachedSearches?: number;
   maxCachedPages?: number;
@@ -496,7 +479,7 @@ export const WEB_SEARCH_DEFAULTS = {
   maxCachedSearches: { value: 256, min: 0, max: 1000 },
   maxCachedPages: { value: 64, min: 0, max: 200 },
 } as const satisfies Record<
-  keyof WebSearchPreferences,
+  Exclude<keyof WebSearchPreferences, "academicSearch">,
   { value: number; min: number; max: number }
 >;
 
@@ -523,28 +506,15 @@ export type Limits = {
 };
 
 export const DEFAULT_LIMITS: Record<ProviderType, Limits> = {
-  openai: { contextWindow: 200000, maxOutputTokens: 32000 },
-  anthropic: { contextWindow: 200000, maxOutputTokens: 32000 },
-  google: { contextWindow: 1000000, maxOutputTokens: 65536 },
-  ollama: { contextWindow: 256000, maxOutputTokens: 65536 },
+  openai: FALLBACK_MODEL_LIMITS,
+  anthropic: FALLBACK_MODEL_LIMITS,
+  google: FALLBACK_MODEL_LIMITS,
+  ollama: FALLBACK_MODEL_LIMITS,
 };
 
-function positive(value: number | undefined, fallback: number) {
-  return typeof value === "number" && value > 0 ? value : fallback;
-}
-
 export function resolveLimits(settings: ProviderSettings): Limits {
-  // `settings.type` is typed as `ProviderType`, but a value loaded from
-  // storage is not checked at runtime — a corrupted or stale entry can hold
-  // a type outside the three-member union, and indexing `DEFAULT_LIMITS`
-  // with it would otherwise return `undefined` and throw on the next line.
-  const defaults = DEFAULT_LIMITS[settings.type] ?? DEFAULT_LIMITS.openai;
   return {
-    contextWindow: positive(settings.contextWindow, defaults.contextWindow),
-    maxOutputTokens: positive(
-      settings.maxOutputTokens,
-      defaults.maxOutputTokens,
-    ),
+    ...resolveModelLimits(settings),
     provider: settings.type,
     model: settings.model,
   };
@@ -622,6 +592,13 @@ export type CacheHints = {
   cacheKey?: string;
 };
 
+export type ModelRole = "fast" | "advanced";
+
+export type RequestMeta = {
+  modelSlot: ModelRole;
+  fallbackFrom?: "advanced";
+};
+
 export type ChatRequest = {
   system: string;
   messages: AgentMessage[];
@@ -634,6 +611,7 @@ export type ChatRequest = {
   tools?: ToolSpec[];
   cacheHints?: CacheHints;
   signal?: AbortSignal;
+  onMeta?: (meta: RequestMeta) => void;
 };
 
 export type ProviderModel = {
@@ -676,6 +654,9 @@ export class ProviderError extends Error {
   code: ProviderErrorCode;
   status?: number;
   hint?: string;
+  modelRole?: ModelRole;
+  fallbackFrom?: "advanced";
+  fastSupportsRequest?: boolean;
 
   constructor(
     code: ProviderErrorCode,
@@ -683,6 +664,9 @@ export class ProviderError extends Error {
     status?: number,
     options?: {
       hint?: string;
+      modelRole?: ModelRole;
+      fallbackFrom?: "advanced";
+      fastSupportsRequest?: boolean;
     },
   ) {
     super(message);
@@ -690,6 +674,9 @@ export class ProviderError extends Error {
     this.code = code;
     this.status = status;
     this.hint = options?.hint;
+    this.modelRole = options?.modelRole;
+    this.fallbackFrom = options?.fallbackFrom;
+    this.fastSupportsRequest = options?.fastSupportsRequest;
   }
 }
 
@@ -754,14 +741,12 @@ export function normalizeProviderBaseUrl(
     return url || fallbackUrl || DEFAULT_BASE_URLS.ollama;
   }
 
-  // Default is openai - hard fix the ending /v1
+  // OpenAI and compatible servers: the base URL is used as entered (see the
+  // server's normalizeProviderBaseUrl). Only a pasted endpoint path is removed.
   url = url
-    .replace(/\/(chat\/completions|models)$/, "")
+    .replace(/\/(chat\/completions|responses|models)$/, "")
     .replace(/\/+$/, "");
-  if (!url.endsWith("/v1")) {
-    url = `${url}/v1`;
-  }
-  return url;
+  return url || fallbackUrl || DEFAULT_BASE_URLS.openai;
 }
 
 /** How each provider type is named in the UI. */

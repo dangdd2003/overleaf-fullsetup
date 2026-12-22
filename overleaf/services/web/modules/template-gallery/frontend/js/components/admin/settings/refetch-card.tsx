@@ -1,3 +1,4 @@
+import { ACTION_NOTICE_MS, useAutoDismiss } from '@/shared/hooks/use-auto-dismiss'
 import { ChangeEvent, FormEvent, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import Notification from '@/shared/components/notification'
@@ -33,6 +34,7 @@ export default function RefetchCard({
   const [days, setDays] = useState(String(settings.refetchDays))
   const [autoSync, setAutoSync] = useState(settings.autoSync)
   const save = useAsyncAction()
+  useAutoDismiss(Boolean(save.error), save.clearError, ACTION_NOTICE_MS, save.error)
   const value = Number(days)
   const valid =
     Number.isInteger(value) && value >= MIN_DAYS && value <= MAX_DAYS

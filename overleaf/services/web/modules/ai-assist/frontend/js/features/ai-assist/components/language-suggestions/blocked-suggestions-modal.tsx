@@ -1,4 +1,5 @@
 import { useContext } from 'react'
+import { Trans, useTranslation } from 'react-i18next'
 import {
   OLModal,
   OLModalBody,
@@ -34,7 +35,7 @@ const PREVIEW_UNIT: UnitSuggestions = {
 
 const noop = () => {}
 
-function useThemedModals(): boolean {
+export function useThemedModals(): boolean {
   const context = useContext(SplitTestContext)
   return context?.splitTestVariants?.['themed-modals'] === 'enabled'
 }
@@ -46,27 +47,39 @@ export function BlockedSuggestionsModal({
   show: boolean
   onHide: () => void
 }) {
+  const { t } = useTranslation()
   const themed = useThemedModals()
   const [preferences] = useLanguageSuggestionsPreferences()
 
   return (
     <OLModal show={show} onHide={onHide} themed={themed} className="ai-blocked-suggestions-modal">
       <OLModalHeader>
-        <OLModalTitle>Blocked Language Suggestions</OLModalTitle>
+        <OLModalTitle>
+          {t(
+            'ai_assist_blocked_suggestions_title',
+            'Blocked Language Suggestions'
+          )}
+        </OLModalTitle>
       </OLModalHeader>
       <OLModalBody>
         <div className="ai-blocked-suggestions">
           {preferences.blocked.length === 0 ? (
             <>
               <p>
-                You can block a suggestion from appearing again by using the{' '}
-                <span className="ai-blocked-suggestion-inline-icon">
-                  <MaterialIcon type="block" />
-                </span>{' '}
-                icon on a language suggestion when viewing it in the editor.
-                Once you block a suggestion you can view it here. If you block a
-                suggestion and then change your mind, you can remove it from
-                your blocked language suggestion list.
+                <Trans
+                  i18nKey="ai_assist_blocked_suggestions_empty_desc"
+                  defaults="You can block a suggestion from appearing again by using the <0 /> icon on a language suggestion when viewing it in the editor. Once you block a suggestion you can view it here. If you block a suggestion and then change your mind, you can remove it from your blocked language suggestion list."
+                  components={[
+                    <span
+                      className="ai-blocked-suggestion-inline-icon"
+                      key="icon"
+                    >
+                      <MaterialIcon type="block" />
+                    </span>,
+                  ]}
+                  shouldUnescape
+                  tOptions={{ interpolation: { escapeValue: true } }}
+                />
               </p>
               <SuggestionCard
                 preview
@@ -81,24 +94,36 @@ export function BlockedSuggestionsModal({
           ) : (
             <>
               <p>
-                These are your blocked language suggestions. We will not
-                suggest any of the suggestions on the list below. You can block
-                a suggestion from appearing again by using the{' '}
-                <span className="ai-blocked-suggestion-inline-icon">
-                  <MaterialIcon type="block" />
-                </span>{' '}
-                icon on a language suggestion when viewing it in the editor. If
-                you want to start seeing a suggestion again you can remove it
-                from the list below.
+                <Trans
+                  i18nKey="ai_assist_blocked_suggestions_list_desc"
+                  defaults="These are your blocked language suggestions. We will not suggest any of the suggestions on the list below. You can block a suggestion from appearing again by using the <0 /> icon on a language suggestion when viewing it in the editor. If you want to start seeing a suggestion again you can remove it from the list below."
+                  components={[
+                    <span
+                      className="ai-blocked-suggestion-inline-icon"
+                      key="icon"
+                    >
+                      <MaterialIcon type="block" />
+                    </span>,
+                  ]}
+                  shouldUnescape
+                  tOptions={{ interpolation: { escapeValue: true } }}
+                />
               </p>
               <div className="ai-blocked-suggestions-table">
                 <table className="table">
                   <thead>
                     <tr>
-                      <th scope="col">Suggest changing</th>
-                      <th scope="col">To</th>
                       <th scope="col">
-                        <span className="visually-hidden">Actions</span>
+                        {t(
+                          'ai_assist_blocked_suggest_changing',
+                          'Suggest changing'
+                        )}
+                      </th>
+                      <th scope="col">{t('ai_assist_blocked_to', 'To')}</th>
+                      <th scope="col">
+                        <span className="visually-hidden">
+                          {t('actions', 'Actions')}
+                        </span>
                       </th>
                     </tr>
                   </thead>
@@ -108,17 +133,33 @@ export function BlockedSuggestionsModal({
                         key={blockKey(entry.from, entry.to)}
                         className="ai-blocked-suggestion"
                       >
-                        <td>{entry.from || <em className="text-muted">(nothing)</em>}</td>
-                        <td>{entry.to || <em className="text-muted">(nothing)</em>}</td>
+                        <td>
+                          {entry.from || (
+                            <em className="text-muted">
+                              {t('ai_assist_blocked_nothing', '(nothing)')}
+                            </em>
+                          )}
+                        </td>
+                        <td>
+                          {entry.to || (
+                            <em className="text-muted">
+                              {t('ai_assist_blocked_nothing', '(nothing)')}
+                            </em>
+                          )}
+                        </td>
                         <td className="text-end">
                           <OLButton
                             variant="danger"
                             size="sm"
                             className="ai-blocked-suggestion-delete"
-                            aria-label={`Remove "${entry.from}" → "${entry.to}" from blocked list`}
+                            aria-label={t(
+                              'ai_assist_blocked_remove_aria',
+                              'Remove "__from__" → "__to__" from blocked list',
+                              { from: entry.from, to: entry.to }
+                            )}
                             onClick={() => unblockSuggestion(entry.from, entry.to)}
                           >
-                            Delete
+                            {t('delete', 'Delete')}
                           </OLButton>
                         </td>
                       </tr>

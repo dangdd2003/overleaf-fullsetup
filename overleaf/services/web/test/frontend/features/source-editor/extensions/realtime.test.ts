@@ -8,6 +8,7 @@ import {
 } from '../../../../../frontend/js/features/source-editor/extensions/history-ot'
 import { EditorView } from '@codemirror/view'
 import { EditorState } from '@codemirror/state'
+import { history, undo, redo, undoDepth } from '@codemirror/commands'
 import {
   AddCommentOperation,
   EditOperation,
@@ -18,6 +19,10 @@ import {
   TrackingProps,
 } from 'overleaf-editor-core'
 import { historyOTType } from '../../../../../frontend/js/features/ide-react/editor/share-js-history-ot-type'
+
+const aiUpdate = (userId: string) => ({
+  meta: { type: 'external', source: 'ai-assist', user_id: userId },
+})
 
 describe('CodeMirror EditorFacade', function () {
   let state: EditorState, view: EditorView
@@ -57,6 +62,58 @@ describe('CodeMirror EditorFacade', function () {
     expect(listenerB).to.have.been.calledWith(magicNumber)
   })
 
+  it('records only the author’s server edit as one undo step without echoing it', function () {
+    const oldUser = window.metaAttributesCache.get('ol-user_id')
+    window.metaAttributesCache.set('ol-user_id', 'me')
+    const doc = Object.assign(new EventEmitter(), {
+      otType: 'sharejs-text-ot' as const,
+      snapshot: 'abc',
+      getText: () => doc.snapshot,
+      insert: sinon.stub(),
+      del: sinon.stub(),
+      submitOp: sinon.stub(),
+    })
+    let editor: EditorFacade
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: 'abc',
+        extensions: [
+          history(),
+          EditorView.updateListener.of(update =>
+            editor.handleUpdateFromCM(update.transactions)
+          ),
+        ],
+      }),
+    })
+    try {
+      editor = new EditorFacade(view)
+      editor.attachShareJs(doc)
+      doc.snapshot = 'axc'
+      doc.emit(
+        'remoteop',
+        [
+          { p: 1, d: 'b' },
+          { p: 1, i: 'x' },
+        ],
+        'abc',
+        aiUpdate('me')
+      )
+      doc.snapshot = 'axc!'
+      doc.emit('remoteop', [{ p: 3, i: '!' }], 'axc', aiUpdate('another-user'))
+      expect(editor.getValue()).to.equal('axc!')
+      expect(doc.insert.called || doc.del.called).to.equal(false)
+      expect(undoDepth(view.state)).to.equal(1)
+      expect(undo(view)).to.equal(true)
+      expect(editor.getValue()).to.equal('abc!')
+      expect(doc.insert.calledOnce && doc.del.calledOnce).to.equal(true)
+      expect(redo(view)).to.equal(true)
+      expect(editor.getValue()).to.equal('axc!')
+    } finally {
+      view.destroy()
+      window.metaAttributesCache.set('ol-user_id', oldUser)
+    }
+  })
+
   it('should attach to ShareJs document', function () {
     const editor = new EditorFacade(view)
     const text = 'something nice'
@@ -72,9 +129,7 @@ describe('CodeMirror EditorFacade', function () {
     // @ts-ignore
     editor.attachShareJs(shareDoc)
 
-    expect(shareDoc.on.callCount).to.equal(2)
-    expect(shareDoc.on).to.have.been.calledWith('insert')
-    expect(shareDoc.on).to.have.been.calledWith('delete')
+    expect(shareDoc.on).to.have.been.calledOnceWith('remoteop')
 
     expect(shareDoc.detach_cm6).to.be.a('function')
   })
@@ -115,6 +170,9 @@ describe('HistoryOTAdapter remote ops', function () {
     const shareDoc = Object.assign(new EventEmitter(), {
       otType: 'history-ot',
       snapshot,
+      submitOp: sinon.spy((ops: EditOperation[]) => {
+        shareDoc.snapshot = historyOTType.apply(shareDoc.snapshot, ops)
+      }),
       getText: () =>
         shareDoc.snapshot.getContent({ filterTrackedDeletes: true }),
     })
@@ -124,10 +182,13 @@ describe('HistoryOTAdapter remote ops', function () {
 
     // Emit a remote batch like sharejs `_otApply`: set the post-batch snapshot
     // first, then pass the old snapshot as the 2nd arg (vendor/libs/sharejs.js).
-    const applyRemote = (operations: EditOperation[]) => {
+    const applyRemote = (
+      operations: EditOperation[],
+      update?: ReturnType<typeof aiUpdate>
+    ) => {
       const oldSnapshot = shareDoc.snapshot
       shareDoc.snapshot = historyOTType.apply(oldSnapshot, operations)
-      shareDoc.emit('remoteop', operations, oldSnapshot)
+      shareDoc.emit('remoteop', operations, oldSnapshot, update)
     }
 
     const currentDoc = {
@@ -136,7 +197,7 @@ describe('HistoryOTAdapter remote ops', function () {
     }
     const state = EditorState.create({
       doc: snapshot.getContent({ filterTrackedDeletes: true }),
-      extensions: [historyOT(currentDoc as any)],
+      extensions: [history(), historyOT(currentDoc as any)],
     })
     const view = new EditorView({ state })
     const editor = new EditorFacade(view)
@@ -144,6 +205,51 @@ describe('HistoryOTAdapter remote ops', function () {
 
     return { view, shareDoc, errors, applyRemote }
   }
+
+  it('undoes and redoes an author’s AI edit once while retaining collaborator text', function () {
+    const oldUser = window.metaAttributesCache.get('ol-user_id')
+    window.metaAttributesCache.set('ol-user_id', 'me')
+    const { view, shareDoc, applyRemote } = setup('abc')
+    try {
+      applyRemote(
+        [new TextOperation().retain(1).remove(1).insert('x').retain(1)],
+        aiUpdate('me')
+      )
+      applyRemote(
+        [new TextOperation().retain(3).insert('!')],
+        aiUpdate('another-user')
+      )
+      expect(shareDoc.submitOp.called).to.equal(false)
+      expect(undoDepth(view.state)).to.equal(1)
+      expect(undo(view)).to.equal(true)
+      expect(view.state.doc.toString()).to.equal('abc!')
+      expect(shareDoc.getText()).to.equal('abc!')
+      expect(shareDoc.submitOp.calledOnce).to.equal(true)
+      expect(redo(view)).to.equal(true)
+      expect(shareDoc.getText()).to.equal('axc!')
+    } finally {
+      view.destroy()
+      window.metaAttributesCache.set('ol-user_id', oldUser)
+    }
+  })
+
+  it('keeps review metadata out of text-only undo history', async function () {
+    const previous = window.metaAttributesCache.get('ol-user_id')
+    window.metaAttributesCache.set('ol-user_id', 'me')
+    const snapshot = new StringFileData('abc')
+    new AddCommentOperation('thread-1', [new Range(0, 1)]).apply(snapshot)
+    const { view, applyRemote, shareDoc } = setup(snapshot)
+    try {
+      applyRemote([new TextOperation().retain(3).insert('x')], aiUpdate('me'))
+      expect(shareDoc.getText()).to.equal('abcx')
+      expect(undoDepth(view.state)).to.equal(0)
+      expect(view.state.field(rangesState).comments.length).to.equal(1)
+      await tick()
+    } finally {
+      view.destroy()
+      window.metaAttributesCache.set('ol-user_id', previous)
+    }
+  })
 
   it('refreshes comment decorations when a remote AddCommentOperation arrives', async function () {
     const { view, errors, applyRemote } = setup('hello world')

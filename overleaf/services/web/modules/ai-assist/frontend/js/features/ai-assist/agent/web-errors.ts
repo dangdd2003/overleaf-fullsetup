@@ -8,6 +8,16 @@
  * away, what was tried. Parsed from the message, so chats saved before this
  * existed read the same way.
  */
+import i18next from 'i18next'
+
+// Older servers represented aborting while waiting for approval as a
+// rejection with a generated note. Don't attribute that note to the user.
+export function webPermissionOutcome(result: { status?: string; note?: string } | null | undefined) {
+  if (result?.status === 'stopped' || result?.status === 'cancelled' ||
+      (result?.status === 'rejected' && result.note === 'Run stopped')) return 'stopped'
+  if (result?.status === 'rejected') return 'declined'
+  return null
+}
 
 export type AttemptKind =
   | 'blocked' // the site refused an automated reader
@@ -47,46 +57,99 @@ export type WebFailure = {
   raw: string
 }
 
-const ROUTE_LABELS: Record<string, string> = {
-  direct: 'Direct request',
-  'browser-raw': 'Browser (plain request)',
-  'browser-render': 'Browser (full render)',
-  wayback: 'Wayback Machine',
-  'archive.today': 'archive.today',
-  ollama: 'Ollama',
-  websearchapi: 'WebSearchAPI.ai',
-  tavily: 'Tavily',
-  firecrawl: 'Firecrawl',
-  firecrawlSelfHosted: 'Firecrawl (self-hosted)',
-  jina: 'Jina Reader',
-  exa: 'Exa',
+function getRouteLabel(route: string): string {
+  switch (route) {
+    case 'direct':
+      return i18next.t('ai_assist_web_route_direct', 'Direct request')
+    case 'browser-raw':
+      return i18next.t(
+        'ai_assist_web_route_browser_raw',
+        'Browser (plain request)'
+      )
+    case 'browser-render':
+      return i18next.t(
+        'ai_assist_web_route_browser_render',
+        'Browser (full render)'
+      )
+    case 'wayback':
+      return 'Wayback Machine'
+    case 'archive.today':
+      return 'archive.today'
+    case 'ollama':
+      return 'Ollama'
+    case 'websearchapi':
+      return 'WebSearchAPI.ai'
+    case 'tavily':
+      return 'Tavily'
+    case 'firecrawl':
+      return 'Firecrawl'
+    case 'firecrawlSelfHosted':
+      return i18next.t(
+        'ai_assist_web_route_firecrawl_self_hosted',
+        'Firecrawl (self-hosted)'
+      )
+    case 'jina':
+      return 'Jina Reader'
+    case 'exa':
+      return 'Exa'
+    default:
+      return route
+  }
 }
 
 const PAGE_ROUTES = new Set(['direct', 'browser-raw', 'browser-render'])
 const ARCHIVE_ROUTES = new Set(['wayback', 'archive.today'])
 
 function routeLabel(route: string) {
-  return ROUTE_LABELS[route] ?? route
+  return getRouteLabel(route)
 }
 
 function isReader(route: string) {
   return !PAGE_ROUTES.has(route) && !ARCHIVE_ROUTES.has(route)
 }
 
-const SUMMARIES: Record<AttemptKind, string> = {
-  blocked: 'Blocked by the site',
-  not_found: 'Page not found',
-  rate_limited: 'Rate limited',
-  site_error: 'Site error',
-  timeout: 'Timed out',
-  no_text: 'No readable text',
-  no_copy: 'No saved copy',
-  skipped: 'Skipped (blocked a moment ago)',
-  service_down: 'Browser service offline',
-  bad_key: 'API key rejected',
-  bad_endpoint: 'Endpoint not found',
-  quota: 'Limit or credit used up',
-  other: 'Failed',
+function getSummary(kind: AttemptKind): string {
+  switch (kind) {
+    case 'blocked':
+      return i18next.t('ai_assist_web_summary_blocked', 'Blocked by the site')
+    case 'not_found':
+      return i18next.t('ai_assist_web_summary_not_found', 'Page not found')
+    case 'rate_limited':
+      return i18next.t('ai_assist_web_summary_rate_limited', 'Rate limited')
+    case 'site_error':
+      return i18next.t('ai_assist_web_summary_site_error', 'Site error')
+    case 'timeout':
+      return i18next.t('ai_assist_web_summary_timeout', 'Timed out')
+    case 'no_text':
+      return i18next.t('ai_assist_web_summary_no_text', 'No readable text')
+    case 'no_copy':
+      return i18next.t('ai_assist_web_summary_no_copy', 'No saved copy')
+    case 'skipped':
+      return i18next.t(
+        'ai_assist_web_summary_skipped',
+        'Skipped (blocked a moment ago)'
+      )
+    case 'service_down':
+      return i18next.t(
+        'ai_assist_web_summary_service_down',
+        'Browser service offline'
+      )
+    case 'bad_key':
+      return i18next.t('ai_assist_web_summary_bad_key', 'API key rejected')
+    case 'bad_endpoint':
+      return i18next.t(
+        'ai_assist_web_summary_bad_endpoint',
+        'Endpoint not found'
+      )
+    case 'quota':
+      return i18next.t(
+        'ai_assist_web_summary_quota',
+        'Limit or credit used up'
+      )
+    case 'other':
+    default:
+      return i18next.t('ai_assist_web_summary_other', 'Failed')
+  }
 }
 
 function statusOf(reason: string): number | null {
@@ -143,7 +206,13 @@ function parseAttempts(error: string): Attempt[] | null {
     const route = piece.slice(0, at).trim()
     const raw = piece.slice(at + 2).trim()
     const kind = classify(route, raw)
-    attempts.push({ route, label: routeLabel(route), kind, summary: SUMMARIES[kind], raw })
+    attempts.push({
+      route,
+      label: routeLabel(route),
+      kind,
+      summary: getSummary(kind),
+      raw,
+    })
   }
   return attempts.length > 0 ? attempts : null
 }
@@ -151,7 +220,10 @@ function parseAttempts(error: string): Attempt[] | null {
 function names(attempts: Attempt[]) {
   const list = attempts.map(a => a.label)
   if (list.length <= 1) return list.join('')
-  return `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}`
+  return i18next.t('ai_assist_web_list_and', '__items__ and __last__', {
+    items: list.slice(0, -1).join(', '),
+    last: list[list.length - 1],
+  })
 }
 
 function fixesFor(attempts: Attempt[]): string[] {
@@ -162,17 +234,38 @@ function fixesFor(attempts: Attempt[]): string[] {
   const quota = attempts.filter(a => a.kind === 'quota')
   if (down) {
     fixes.push(
-      'The browser service is not running, so pages that need JavaScript or pass a bot check cannot be read. Start it, or check that it is reachable.'
+      i18next.t(
+        'ai_assist_web_fix_browser_down',
+        'The browser service is not running, so pages that need JavaScript or pass a bot check cannot be read. Start it, or check that it is reachable.'
+      )
     )
   }
   if (badKey.length > 0) {
-    fixes.push(`${names(badKey)} rejected the API key. Check or replace it in the AI assistant settings.`)
+    fixes.push(
+      i18next.t(
+        'ai_assist_web_fix_bad_key',
+        '__providers__ rejected the API key. Check or replace it in the AI assistant settings.',
+        { providers: names(badKey) }
+      )
+    )
   }
   if (badEndpoint.length > 0) {
-    fixes.push(`${names(badEndpoint)} answered "not found". Check its URL in the AI assistant settings.`)
+    fixes.push(
+      i18next.t(
+        'ai_assist_web_fix_bad_endpoint',
+        '__providers__ answered "not found". Check its URL in the AI assistant settings.',
+        { providers: names(badEndpoint) }
+      )
+    )
   }
   if (quota.length > 0) {
-    fixes.push(`${names(quota)} is out of requests or credit.`)
+    fixes.push(
+      i18next.t(
+        'ai_assist_web_fix_quota',
+        '__providers__ is out of requests or credit.',
+        { providers: names(quota) }
+      )
+    )
   }
   return fixes
 }
@@ -184,32 +277,62 @@ function pageVerdict(attempts: Attempt[]): { title: string; explanation: string 
   const has = (kind: AttemptKind) => page.some(a => a.kind === kind)
   if (has('not_found')) {
     return {
-      title: 'This page doesn’t exist',
-      explanation: 'The site answered that there is nothing at this address. The link may be old or mistyped.',
+      title: i18next.t(
+        'ai_assist_web_verdict_not_found_title',
+        'This page doesn’t exist'
+      ),
+      explanation: i18next.t(
+        'ai_assist_web_verdict_not_found_desc',
+        'The site answered that there is nothing at this address. The link may be old or mistyped.'
+      ),
     }
   }
   if (has('blocked') || has('rate_limited')) {
     return {
-      title: 'The site blocks automated readers',
-      explanation: 'It refused the request, or asked for a bot check that could not be passed.',
+      title: i18next.t(
+        'ai_assist_web_verdict_blocked_title',
+        'The site blocks automated readers'
+      ),
+      explanation: i18next.t(
+        'ai_assist_web_verdict_blocked_desc',
+        'It refused the request, or asked for a bot check that could not be passed.'
+      ),
     }
   }
   if (has('timeout')) {
     return {
-      title: 'The site took too long to answer',
-      explanation: 'It did not respond in time. It may be slow or down right now.',
+      title: i18next.t(
+        'ai_assist_web_verdict_timeout_title',
+        'The site took too long to answer'
+      ),
+      explanation: i18next.t(
+        'ai_assist_web_verdict_timeout_desc',
+        'It did not respond in time. It may be slow or down right now.'
+      ),
     }
   }
   if (has('site_error')) {
     return {
-      title: 'The site had a server error',
-      explanation: 'It answered with an error of its own. Trying again later may work.',
+      title: i18next.t(
+        'ai_assist_web_verdict_site_error_title',
+        'The site had a server error'
+      ),
+      explanation: i18next.t(
+        'ai_assist_web_verdict_site_error_desc',
+        'It answered with an error of its own. Trying again later may work.'
+      ),
     }
   }
   if (has('no_text')) {
     return {
-      title: 'The page has no readable text',
-      explanation: 'It loaded, but there was almost nothing to read, often because it is built with JavaScript.',
+      title: i18next.t(
+        'ai_assist_web_verdict_no_text_title',
+        'The page has no readable text'
+      ),
+      explanation: i18next.t(
+        'ai_assist_web_verdict_no_text_desc',
+        'It loaded, but there was almost nothing to read, often because it is built with JavaScript.'
+      ),
     }
   }
   return null
@@ -227,10 +350,19 @@ function fetchFailure(error: string, attempts: Attempt[]): WebFailure {
   // Nothing says what is wrong with the page: the tools around it failed
   const explanation =
     broken.length === attempts.length
-      ? 'The page was never loaded: every way of reaching it was offline or misconfigured.'
-      : 'Every way of reading it failed.'
+      ? i18next.t(
+          'ai_assist_web_fetch_all_offline',
+          'The page was never loaded: every way of reaching it was offline or misconfigured.'
+        )
+      : i18next.t(
+          'ai_assist_web_fetch_all_failed',
+          'Every way of reading it failed.'
+        )
   return {
-    title: 'Couldn’t read this page',
+    title: i18next.t(
+      'ai_assist_web_fetch_could_not_read',
+      'Couldn’t read this page'
+    ),
     explanation,
     fixes,
     attempts,
@@ -244,15 +376,27 @@ function searchFailure(error: string): WebFailure {
   if (text.startsWith('web search is not set up')) {
     return {
       ...base,
-      title: 'Web search isn’t set up',
-      explanation: 'No search provider is configured. Pages can still be opened by link.',
+      title: i18next.t(
+        'ai_assist_web_search_not_setup_title',
+        'Web search isn’t set up'
+      ),
+      explanation: i18next.t(
+        'ai_assist_web_search_not_setup_desc',
+        'No search provider is configured. Pages can still be opened by link.'
+      ),
     }
   }
   if (text.startsWith('no web search endpoints')) {
     return {
       ...base,
-      title: 'No search provider available',
-      explanation: 'Every configured provider is paused or missing.',
+      title: i18next.t(
+        'ai_assist_web_search_no_provider_title',
+        'No search provider available'
+      ),
+      explanation: i18next.t(
+        'ai_assist_web_search_no_provider_desc',
+        'Every configured provider is paused or missing.'
+      ),
     }
   }
   // `All web search endpoints failed: [id]: message; [id]: message`
@@ -265,20 +409,36 @@ function searchFailure(error: string): WebFailure {
       const route = hit[1]
       const raw = hit[2].trim()
       const kind = classify(route, raw)
-      attempts.push({ route, label: route, kind, summary: SUMMARIES[kind], raw })
+      attempts.push({
+        route,
+        label: route,
+        kind,
+        summary: getSummary(kind),
+        raw,
+      })
     }
     return {
-      title: 'Web search failed',
+      title: i18next.t('ai_assist_web_search_failed_title', 'Web search failed'),
       explanation:
         attempts.length > 1
-          ? 'Every search provider returned an error.'
-          : 'The search provider returned an error.',
+          ? i18next.t(
+              'ai_assist_web_search_all_providers_error',
+              'Every search provider returned an error.'
+            )
+          : i18next.t(
+              'ai_assist_web_search_provider_error',
+              'The search provider returned an error.'
+            ),
       fixes: fixesFor(attempts),
       attempts,
       raw: error,
     }
   }
-  return { ...base, title: 'Web search failed', explanation: error }
+  return {
+    ...base,
+    title: i18next.t('ai_assist_web_search_failed_title', 'Web search failed'),
+    explanation: error,
+  }
 }
 
 /** Not a `Could not read` list: one reason for the whole read. */
@@ -286,19 +446,46 @@ function singleFailure(error: string): WebFailure {
   const text = error.toLowerCase()
   const base = { fixes: [] as string[], attempts: [] as Attempt[], raw: error }
   if (/not a valid url|only http and https/.test(text)) {
-    return { ...base, title: 'That isn’t a URL that can be read', explanation: error }
+    return {
+      ...base,
+      title: i18next.t(
+        'ai_assist_web_fetch_invalid_url',
+        'That isn’t a URL that can be read'
+      ),
+      explanation: error,
+    }
   }
   if (/private|local|internal/.test(text) && /address|network|host/.test(text)) {
     return {
       ...base,
-      title: 'That address is private',
-      explanation: 'Pages on private or local networks are never fetched.',
+      title: i18next.t(
+        'ai_assist_web_fetch_private_address_title',
+        'That address is private'
+      ),
+      explanation: i18next.t(
+        'ai_assist_web_fetch_private_address_desc',
+        'Pages on private or local networks are never fetched.'
+      ),
     }
   }
   if (text.includes('request was cancelled')) {
-    return { ...base, title: 'Cancelled', explanation: 'The read was stopped before it finished.' }
+    return {
+      ...base,
+      title: i18next.t('ai_assist_web_fetch_cancelled_title', 'Cancelled'),
+      explanation: i18next.t(
+        'ai_assist_web_fetch_cancelled_desc',
+        'The read was stopped before it finished.'
+      ),
+    }
   }
-  return { ...base, title: 'Couldn’t read this page', explanation: error }
+  return {
+    ...base,
+    title: i18next.t(
+      'ai_assist_web_fetch_could_not_read',
+      'Couldn’t read this page'
+    ),
+    explanation: error,
+  }
 }
 
 /** What to show for a failed web_search or web_fetch. `url` is the page's, if known. */

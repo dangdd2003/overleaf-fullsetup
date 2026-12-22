@@ -3,11 +3,7 @@ import {
   readReasoningEffort,
   readSettings,
 } from '../provider-store'
-import {
-  PROVIDER_TYPE_LABELS,
-  ProviderSettings,
-  ProviderType,
-} from '../providers/types'
+import { ProviderSettings, ProviderType } from '../providers/types'
 import { writingToolsSettings } from '../writing-tools/model-settings'
 import {
   wantsStyle,
@@ -22,11 +18,15 @@ export function slotSettings(slot: ModelSlot): ProviderSettings | null {
   return settings?.model ? settings : null
 }
 
-/** The slot that runs: the preferred one when it is set up, else the other. */
+/** Whether the user may pick the slot: it is set up. */
+export function isSlotAvailable(slot: ModelSlot): boolean {
+  return slotSettings(slot) !== null
+}
+
+/** Advanced is opt-in; unavailable choices fall back to Fast. */
 export function effectiveSlot(preferred: ModelSlot | null): ModelSlot | null {
-  const order: ModelSlot[] =
-    preferred === 'main' ? ['main', 'fast'] : ['fast', 'main']
-  return order.find(slot => slotSettings(slot)) ?? null
+  if (preferred === 'main' && isSlotAvailable('main')) return 'main'
+  return isSlotAvailable('fast') ? 'fast' : null
 }
 
 export type ResolvedModel = {
@@ -68,44 +68,6 @@ export function providerHost(settings: ProviderSettings): string {
   } catch {
     return settings.baseUrl
   }
-}
-
-export type ModelItem = {
-  slot: ModelSlot
-  title: string
-  /** The model and its provider, then the trade-off, in one short line. */
-  description: string
-  disabled: boolean
-}
-
-const TITLES: Record<ModelSlot, string> = {
-  main: 'Main model',
-  fast: 'Fast model',
-}
-
-const TRADE_OFFS: Record<ModelSlot, string> = {
-  main: 'More thorough, but slower and costlier.',
-  fast: 'Quick and low-cost.',
-}
-
-export const NOT_SET_UP = 'Not set up. Add it in Account settings.'
-
-/** The Model dropdown: exactly two items, main then fast. */
-export function modelItems(): ModelItem[] {
-  return (['main', 'fast'] as ModelSlot[]).map(slot => {
-    const settings = slotSettings(slot)
-    if (!settings) {
-      return { slot, title: TITLES[slot], description: NOT_SET_UP, disabled: true }
-    }
-    const model = settings.modelName || settings.model
-    const provider = PROVIDER_TYPE_LABELS[settings.type] ?? settings.type
-    return {
-      slot,
-      title: TITLES[slot],
-      description: `${model} (${provider}). ${TRADE_OFFS[slot]}`,
-      disabled: false,
-    }
-  })
 }
 
 /** What a cached result depends on besides the sentence itself. */

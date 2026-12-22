@@ -211,6 +211,17 @@ describe('GitHubSyncRouter', function () {
       expect(syncManager.promises.createRepoAndLink).not.toHaveBeenCalled()
     })
 
+    it('preserves creation error message and retry time', async function () {
+      syncManager.promises.getState.mockResolvedValue(null)
+      const error = Object.assign(new Error('try again later'), { code: 'rate_limited', status: 429, retryAt: '2026-01-01T00:00:00Z' })
+      syncManager.promises.createRepoAndLink.mockRejectedValue(error)
+      await loadRouter()
+      const res = fakeRes()
+      await handler('post /project/:projectId/github/create-repo')(fakeReq({ body: { name: 'paper' } }), res)
+      expect(res.statusCode).to.equal(429)
+      expect(res.body).to.deep.equal({ code: 'rate_limited', message: 'try again later', retryAt: error.retryAt })
+    })
+
     it('create-repo proceeds for a user with write access', async function () {
       syncManager.promises.getState.mockResolvedValue(null)
       await loadRouter()

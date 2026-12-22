@@ -18,9 +18,11 @@ import OLRow from '@/shared/components/ol/ol-row'
 import OLCol from '@/shared/components/ol/ol-col'
 import MaterialIcon from '@/shared/components/material-icon'
 import { useEditorContext } from '@/shared/context/editor-context'
+import { useFeatureFlag } from '@/shared/context/split-test-context'
 
 function UpgradeTrackChangesModal() {
   const { t } = useTranslation()
+  const themed = useFeatureFlag('themed-modals')
   const { project } = useProjectContext()
   const user = useUserContext()
   const {
@@ -50,7 +52,7 @@ function UpgradeTrackChangesModal() {
   }
 
   return (
-    <OLModal show={show} onHide={handleClose}>
+    <OLModal themed={themed} show={show} onHide={handleClose}>
       <OLModalHeader>
         <OLModalTitle>{t('upgrade_to_review')}</OLModalTitle>
       </OLModalHeader>

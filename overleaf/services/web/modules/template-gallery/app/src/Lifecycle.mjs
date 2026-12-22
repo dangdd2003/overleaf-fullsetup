@@ -8,11 +8,13 @@ import Runner from './jobs/Runner.mjs'
 import Scheduler from './jobs/Scheduler.mjs'
 import { warnIfFallbackSecret } from './crypto/SessionCredentialStore.mjs'
 import { logInfo, logWarn, logError } from './observability/Log.mjs'
+import { taggedHref } from './util/GalleryUrls.mjs'
 
 let ready = false
 let readinessState = {
   ready: false,
   indexesOk: false,
+  uploadIndexesOk: false,
   storageOk: false,
   error: null,
   lastCheckedAt: null,
@@ -41,36 +43,48 @@ export function setReadyForTests(bool) {
   readinessState.ready = ready
 }
 
+// The "More templates" entries of the New project menu, in overleaf.com's
+// order. nameKey is translated per request (TemplateGalleryRouter).
+export const TEMPLATE_LINKS = Object.freeze(
+  [
+    ['academic-journal', 'journal_articles', 'Journal articles'],
+    ['book', 'books', 'Books'],
+    ['formal-letter', 'formal_letters', 'Formal letters'],
+    ['homework', 'assignments', 'Assignments'],
+    ['poster', 'posters', 'Posters'],
+    ['presentation', 'presentations', 'Presentations'],
+    ['report', 'reports', 'Reports'],
+    ['cv', 'cvs_and_resumes', 'CVs and résumés'],
+    ['thesis', 'theses', 'Theses'],
+  ]
+    .map(([tag, nameKey, name]) => ({
+      name,
+      nameKey,
+      url: taggedHref('gallery', tag),
+      trackingKey: tag,
+    }))
+    .concat({
+      name: 'view_all',
+      url: '/latex/templates',
+      trackingKey: 'template-gallery-view-all',
+    })
+    .map(link => Object.freeze(link))
+)
+
 /**
- * Idempotently injects the template gallery navigation link into Settings.templateLinks,
- * pointing to '/latex/templates'.
+ * Idempotently appends the template gallery category links to
+ * Settings.templateLinks, dropping any entry with the same name or URL.
  */
 export function installNavigation() {
-  if (!Array.isArray(Settings.templateLinks)) {
-    Settings.templateLinks = []
-  }
+  const ours = link =>
+    link.url === '/templates' ||
+    TEMPLATE_LINKS.some(def => def.name === link.name || def.url === link.url)
 
-  const linkDef = {
-    name: 'view_all',
-    url: '/latex/templates',
-    trackingKey: 'template-gallery-view-all',
-  }
-
-  const existingIndex = Settings.templateLinks.findIndex(
-    (link) =>
-      link.name === linkDef.name ||
-      link.url === '/templates' ||
-      link.url === linkDef.url
-  )
-
-  if (existingIndex !== -1) {
-    Settings.templateLinks[existingIndex] = {
-      ...Settings.templateLinks[existingIndex],
-      ...linkDef,
-    }
-  } else {
-    Settings.templateLinks.push(linkDef)
-  }
+  Settings.templateLinks = [
+    ...(Array.isArray(Settings.templateLinks) ? Settings.templateLinks : [])
+      .filter(link => !ours(link)),
+    ...TEMPLATE_LINKS.map(link => ({ ...link })),
+  ]
 }
 
 /**
@@ -81,9 +95,13 @@ export function installNavigation() {
 export async function start(cfg = DEFAULTS) {
   readinessState.lastCheckedAt = new Date()
   readinessState.snapshot = null
+  readinessState.indexesOk = false
+  readinessState.uploadIndexesOk = false
   warnIfFallbackSecret()
 
   try {
+    readinessState.uploadIndexesOk = (await Indexes.ensureUploads()).essentialOk
+
     // 1. Storage health check. Creates the storage tree (including catalog/) in its own storage directory.
     const storageRes = await StorageHealth.probe(cfg)
     readinessState.storageOk = Boolean(storageRes?.ok)
@@ -112,14 +130,13 @@ export async function start(cfg = DEFAULTS) {
       return readinessState
     }
 
-    // 4. Ensure all database indexes
-    const indexRes = await Indexes.ensureAll()
-    readinessState.indexesOk = Boolean(indexRes?.essentialOk ?? true)
+    // 4. Index mirror data only after a successful restore check.
+    readinessState.indexesOk = (await Indexes.ensureMirror()).essentialOk
 
     if (
       readinessState.indexesOk &&
-      readinessState.storageOk &&
-      !restoreFailed
+      readinessState.uploadIndexesOk &&
+      readinessState.storageOk
     ) {
       ready = true
       readinessState.ready = true
@@ -140,8 +157,6 @@ export async function start(cfg = DEFAULTS) {
       readinessState.ready = false
       if (!readinessState.storageOk) {
         readinessState.error = storageRes?.code || 'storage-check-failed'
-      } else if (restoreFailed) {
-        readinessState.error = 'snapshot_restore_failed'
       } else {
         readinessState.error = 'readiness-checks-failed'
       }

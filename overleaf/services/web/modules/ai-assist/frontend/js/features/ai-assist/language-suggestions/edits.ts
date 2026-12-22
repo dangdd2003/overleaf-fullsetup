@@ -1,5 +1,6 @@
 import { diffWordsWithSpace } from 'diff'
 import { type MaskedText, wordCount } from './masked-text'
+import { REPLY_TAG } from './parse-reply'
 
 /**
  * What a suggestion is, by the result it came from (prompt.ts):
@@ -171,7 +172,16 @@ export function absorbMarks(text: string, edits: MaskedEdit[]): MaskedEdit[] {
 /** Whether an edit can be written to the source without touching any LaTeX. */
 export function editIsSafe(masked: MaskedText, edit: MaskedEdit): boolean {
   const { kinds, owners, starts, ends } = masked
-  if (FORBIDDEN_IN_INSERT.test(edit.insert)) return false
+  if (
+    !Number.isInteger(edit.from) ||
+    !Number.isInteger(edit.to) ||
+    edit.from < 0 ||
+    edit.to < edit.from ||
+    edit.to > masked.text.length ||
+    masked.text.slice(edit.from, edit.to) !== edit.original ||
+    FORBIDDEN_IN_INSERT.test(edit.insert) ||
+    REPLY_TAG.test(edit.insert)
+  ) return false
   // Only whitespace or quote characters change: not worth a suggestion, unless the spacing shows
   if (plain(edit.original) === plain(edit.insert) && !isSpacingFix(edit, masked.text)) return false
   for (let i = edit.from; i < edit.to; i++) {
@@ -203,6 +213,7 @@ export function editsForRewrite(
   const original = masked.text
   const rewrite = normaliseRewrite(rawRewrite)
   if (!rewrite || rewrite === original) return []
+  if (REPLY_TAG.test(rewrite)) return null
   if (placeholders(original).join() !== placeholders(rewrite).join()) return null
   const edits = diffEdits(original, rewrite)
   const total = words(original).length

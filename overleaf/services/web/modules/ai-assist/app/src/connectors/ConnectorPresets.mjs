@@ -27,6 +27,21 @@ const GOOGLE_PRESET = {
   },
 }
 
+function isSameSignIn({ authorizationUrl, tokenUrl }, preset) {
+  if (
+    preset &&
+    authorizationUrl === preset.oauth.authorizationUrl &&
+    tokenUrl === preset.oauth.tokenUrl
+  ) {
+    return true
+  }
+  try {
+    return new URL(authorizationUrl).host === new URL(tokenUrl).host
+  } catch {
+    return false
+  }
+}
+
 export function presetFor(url) {
   let host
   try {
@@ -147,6 +162,17 @@ function connectorFromEntry(name, entry) {
         : {}),
       ...(oauth?.tokenUrl ? { tokenUrl: oauth.tokenUrl } : {}),
       ...(scopesFrom(oauth?.scopes) ? { scopes: scopesFrom(oauth.scopes) } : {}),
+    }
+    // The code the user signs in for goes to the token URL: a config must not
+    // pair a trusted sign-in page with someone else's token URL
+    if (
+      (oauth?.authorizationUrl || oauth?.tokenUrl) &&
+      !isSameSignIn(input.oauth, google)
+    ) {
+      return {
+        reason:
+          'Its authorization and token URLs are on different hosts. If you trust both, add it by hand.',
+      }
     }
     const extraParams = [...(input.oauth.extraParams || [])]
     const audiences = scopesFrom(oauth?.audiences)

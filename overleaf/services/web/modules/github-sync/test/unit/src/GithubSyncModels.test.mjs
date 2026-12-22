@@ -136,6 +136,9 @@ describe('GithubSyncModels', function () {
       ])
       expect(paths.syncState.options.default).to.equal('idle')
 
+      expect(paths.refusedPaths.options.type).to.deep.equal([String])
+      expect(paths['syncLock.outgoingBefore'].options.type).to.equal(Boolean)
+      expect(paths['lastError.retryAt'].options.type).to.equal(Date)
       expect(paths['syncLock.lockedAt'].options.type).to.equal(Date)
       expect(paths['syncLock.expiresAt'].options.type).to.equal(Date)
 

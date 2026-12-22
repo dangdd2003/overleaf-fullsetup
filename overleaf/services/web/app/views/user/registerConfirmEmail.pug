@@ -1,0 +1,15 @@
+extends ../layout-react
+
+block vars
+	- isWebsiteRedesign = true
+
+block entrypointVar
+	- entrypoint = 'pages/user/register-confirm-email'
+
+block append meta
+	meta(name='ol-email' content=email)
+
+block content
+	main#main-content.content
+		.container
+			#register-confirm-email
