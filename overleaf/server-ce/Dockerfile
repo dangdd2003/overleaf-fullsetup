@@ -98,7 +98,7 @@ RUN echo "ttf-mscorefonts-installer msttcorefonts/accepted-mscorefonts-eula sele
       r-cran-testthat r-cran-textshaping r-cran-th.data r-cran-tibble r-cran-tidyselect r-cran-tidyverse \
       r-cran-tikzdevice r-cran-timechange r-cran-timedate r-cran-timereg r-cran-timeseries r-cran-tinytex \
       r-cran-tmvnsim r-cran-triebeard r-cran-truncnorm r-cran-tseries r-cran-ttr r-cran-tzdb r-cran-ucminf \
-      r-cran-units r-cran-urca r-cran-urltools r-cran-utf8 r-cran-uuid r-cran-v8 r-cran-vcd r-cran-vcdextra \
+      r-cran-units r-cran-urca r-cran-urltools r-cran-utf8 r-cran-uuid r-cran-vcd r-cran-vcdextra \
       r-cran-vctrs r-cran-vegan r-cran-vgam r-cran-viridis r-cran-viridislite r-cran-vroom r-cran-waldo \
       r-cran-warp r-cran-waveslim r-cran-wavethresh r-cran-withr r-cran-wk r-cran-writexl r-cran-xfun \
       r-cran-xml r-cran-xml2 r-cran-xts r-cran-yaml r-cran-zeallot r-cran-zip r-cran-zoo \
@@ -138,6 +138,8 @@ RUN echo "ttf-mscorefonts-installer msttcorefonts/accepted-mscorefonts-eula sele
     fi && \
     tlmgr path add && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
+
+RUN Rscript -e 'install.packages("V8", repos = "https://cloud.r-project.org"); library(V8); stopifnot(v8()$eval("1+1") == "2")'
 
 # Google Fonts as in the TeX Live images. XeTeX cannot use variable fonts
 # (09-texlive.conf hides them), so the variable ones that cover Vietnamese

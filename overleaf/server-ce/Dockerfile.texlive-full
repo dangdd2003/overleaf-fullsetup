@@ -7,7 +7,7 @@
 #     --build-arg TEXLIVE_YEAR=2021 -t dangdoan2003/texlive-full:2021 .
 # Years before the mirror's current release come from TUG's archive. For a
 # repeatable build of the current year, pass a dated snapshot as the mirror:
-#   --build-arg TEXLIVE_MIRROR=https://texlive.info/tlnet-archive/2026/12/19/tlnet
+#   --build-arg TEXLIVE_MIRROR=https://texlive.info/tlnet-archive/2026/12/22/tlnet
 # -----------------------------------------------------------
 
 ARG TEXLIVE_YEAR=2026
