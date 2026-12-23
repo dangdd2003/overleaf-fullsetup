@@ -50,6 +50,7 @@ import {
   toolMessageIsError,
   userTurnContent,
 } from '../../../app/src/AiAssistRunManager.mjs'
+import { labelBeforeChange as realLabelBeforeChange } from '../../../app/src/AiAssistVersionLabels.mjs'
 import { scopeRefusal } from '../../../app/src/AiAssistSlashCommands.mjs'
 import { decide } from '../../../app/src/AiAssistModePolicy.mjs'
 import Settings from '@overleaf/settings'
@@ -82,9 +83,11 @@ describe('AiAssistRunManager', function () {
   let mockStore
   let mockTools
   let mockClient
+  let labelBeforeChange
 
   beforeEach(function () {
     adminSwitches.value = {}
+    labelBeforeChange = sinon.stub().resolves()
     mockStore = {
       createRun: sinon.stub().resolves(),
       appendEvent: sinon.stub().resolves(1),
@@ -117,6 +120,7 @@ describe('AiAssistRunManager', function () {
       tools: mockTools,
       clientFactory: () => mockClient,
       checkpointStore: { saveCheckpoint: sinon.stub().resolves({}) },
+      labelBeforeChange,
     })
   })
 
@@ -2744,6 +2748,131 @@ describe('AiAssistRunManager', function () {
       expect(modeChangedEvent).to.exist
       expect(modeChangedEvent.mode).to.equal('acceptEdits')
       expect(modeChangedEvent.source).to.equal('planApproval')
+    })
+  })
+
+  describe('version labels', function () {
+    const EDIT = { path: 'main.tex', oldText: 'a', newText: 'b' }
+    const edit = id => ({ type: 'tool_call', id, name: 'edit_file', args: EDIT })
+
+    /** One list of tool calls per model request, then a closing answer. */
+    function run(steps, extra = {}) {
+      let step = 0
+      mockClient.streamChat.callsFake(async function* () {
+        const calls = steps[step++]
+        if (calls) yield* calls
+        else yield { type: 'text', text: 'Done.' }
+      })
+      return startRunForTest(manager, {
+        runId: 'run-label',
+        chatId: 'chat_test',
+        projectId: 'p1',
+        userId: 'u1',
+        mode: 'acceptEdits',
+        transcript: [{ id: 'm1', role: 'user', content: 'go' }],
+        providerSettings: { type: 'openai', apiKey: 'k', model: 'gpt-4o' },
+        ...extra,
+      })
+    }
+
+    const answer = async decision => {
+      await vi.waitFor(() => expect(manager.activeRuns.get('run-label')?.approvalResolver.pendingId).to.exist)
+      await approveFor(manager, 'run-label', decision)
+    }
+    const edits = () => mockTools.execute.args.filter(([name]) => name === 'edit_file').length
+
+    beforeEach(function () {
+      mockTools.execute.resolves({ status: 'applied' })
+    })
+
+    it('makes one label for several edits in one message, before the first', async function () {
+      let editsWhenLabelled
+      labelBeforeChange.callsFake(async () => {
+        await new Promise(resolve => setImmediate(resolve))
+        editsWhenLabelled = edits()
+      })
+      await run([[edit('e1')], [edit('e2')]])
+      expect(edits()).to.equal(2)
+      expect(editsWhenLabelled).to.equal(0)
+      expect(labelBeforeChange.calledOnce).to.be.true
+      expect(labelBeforeChange.firstCall.args[0]).to.include({
+        projectId: 'p1', userId: 'u1', kind: 'ai-edit',
+      })
+    })
+
+    it('makes a new label for a queued message', async function () {
+      const queueing = (async function* () {
+        yield edit('e1')
+        await manager.queueMessage('run-label', { id: 'm2', text: 'more' })
+      })()
+      await run([queueing, [edit('e2')]])
+      expect(edits()).to.equal(2)
+      expect(labelBeforeChange.calledTwice).to.be.true
+    })
+
+    it('labels an approved edit, and not a declined one', async function () {
+      let running = run([[edit('e1')]], { mode: 'manual' })
+      await answer({ accepted: false })
+      await running
+      expect(labelBeforeChange.called).to.be.false
+
+      running = run([[edit('e2')]], { mode: 'manual' })
+      await answer({ accepted: true })
+      await running
+      expect(edits()).to.equal(1)
+      expect(labelBeforeChange.calledOnce).to.be.true
+    })
+
+    it('labels an approved compile-log fix, which has no chat', async function () {
+      const running = run([[edit('e1')]], { source: 'suggest-fix', chatId: null, mode: 'manual' })
+      await answer({ accepted: true })
+      await running
+      expect(edits()).to.equal(1)
+      expect(labelBeforeChange.calledOnce).to.be.true
+    })
+
+    it('labels a tracked change, which also changes the text', async function () {
+      const originalCollaboration = Settings.enableCollaboration
+      Settings.enableCollaboration = true
+      mockTools.checkReview = sinon.stub().resolves({ status: 'ok', ...EDIT })
+      try {
+        await run([[{ type: 'tool_call', id: 'r1', name: 'add_review', args: EDIT }]])
+      } finally {
+        Settings.enableCollaboration = originalCollaboration
+      }
+      expect(labelBeforeChange.calledOnce).to.be.true
+      expect(labelBeforeChange.calledBefore(mockTools.execute)).to.be.true
+    })
+
+    it('makes no label when nothing is changed', async function () {
+      await run([[{ type: 'tool_call', id: 'r1', name: 'read_file', args: { path: 'main.tex' } }]])
+      await run([[edit('e1')]], { mode: 'plan' })
+      expect(labelBeforeChange.called).to.be.false
+    })
+
+    it('still edits when labelling fails', async function () {
+      const { url } = Settings.apis.project_history
+      // Nothing listens here, so the real helper fails
+      Settings.apis.project_history.url = 'http://127.0.0.1:1'
+      manager.labelBeforeChange = sinon.spy(realLabelBeforeChange)
+      try {
+        await run([[edit('e1')], [edit('e2')]])
+      } finally {
+        Settings.apis.project_history.url = url
+      }
+      expect(edits()).to.equal(2)
+      // Not tried again in the same message
+      expect(manager.labelBeforeChange.calledOnce).to.be.true
+    })
+
+    it('does not write when stopped while waiting for the label', async function () {
+      labelBeforeChange.returns(new Promise(() => {}))
+      const running = run([[edit('e1')]])
+      await vi.waitFor(() => expect(labelBeforeChange.calledOnce).to.be.true)
+      await manager.stopRun('run-label')
+      await running
+      expect(edits()).to.equal(0)
+      expect(mockStore.updateStatus.calledWith('run-label', 'stopped')).to.be.true
     })
   })
 

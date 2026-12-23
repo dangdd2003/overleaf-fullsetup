@@ -78,6 +78,8 @@ With web fetch enabled, recognized PubMed, PMC and Europe PMC article URLs use t
 
 Chats are saved and can be reopened from chat history. Runs continue if the user switches chats or closes the tab. Each assistant turn that changes project files creates a checkpoint. Users can rewind code, rewind the conversation, reset the conversation while keeping code, or fork a chat; the rewind view shows the proposed file differences.
 
+Before the first file change of a user message, and before a rewind that restores files, the project's current version gets a label ("Before AI edits", "Before AI rewind") in History > Labels. A project keeps its newest 20 such labels. A site admin can switch this off per user, and the Git bridge leaves these labels out.
+
 ## Developer architecture
 
 Main chat and **Suggest Fix** use the same server-side agent runner, approval endpoint, and resumable event stream. A fix starts with the selected diagnostic, a restricted toolset, and mandatory manual approval. Inline writing features make short, text-only model requests. All provider traffic is relayed by Overleaf, so the browser does not call model endpoints directly.

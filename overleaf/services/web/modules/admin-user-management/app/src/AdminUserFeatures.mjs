@@ -45,6 +45,7 @@ export const FEATURE_KEYS = [
   'pythonRunner',
   ...REFERENCES_KEYS,
   'ai',
+  'autoVersionLabels',
   'mcp',
   ...TOOL_GROUP_KEYS,
 ]
@@ -145,6 +146,7 @@ export async function effectiveFeatures(userId, overrides) {
     ['symbolPalette', true],
     // the user still opts in on their settings page
     ['ai', true],
+    ['autoVersionLabels', ai],
     ['gitBridge', Settings.enableGitBridge],
     ['mcp', Settings.enableMcp],
     // groups of AI chat and MCP tools

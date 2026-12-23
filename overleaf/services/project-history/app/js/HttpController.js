@@ -1112,6 +1112,7 @@ const createLabelSchema = z.object({
     created_at: zz.datetime().optional(),
     validate_exists: z.boolean().default(true),
     user_id: zz.objectId().nullable().optional(),
+    automatic: z.enum(['ai-edit', 'ai-rewind']).optional(),
   }),
 })
 
@@ -1128,6 +1129,7 @@ const createLabelFallbackSchema = z.object({
     created_at: z.string().optional(),
     validate_exists: z.boolean().default(true),
     user_id: zz.objectId().nullable().optional(),
+    automatic: z.enum(['ai-edit', 'ai-rewind']).optional(),
   }),
 })
 
@@ -1142,6 +1144,7 @@ export function createLabel(req, res, next) {
     user_id: userIdBody,
     created_at: createdAt,
     validate_exists: validateExists,
+    automatic,
   } = body
 
   // Temporarily looking up both params and body while rolling out changes
@@ -1162,6 +1165,7 @@ export function createLabel(req, res, next) {
           comment,
           createdAt,
           validateExists,
+          automatic,
           (error, label) => {
             if (error != null) {
               return next(error)

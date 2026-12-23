@@ -14,7 +14,7 @@ import useAsync from '../../../../shared/hooks/use-async'
 import useAddOrRemoveLabels from '../../hooks/use-add-or-remove-labels'
 import { useHistoryContext } from '../../context/history-context'
 import { deleteLabel } from '../../services/api'
-import { isPseudoLabel } from '../../utils/label'
+import { isPseudoLabel, labelText } from '../../utils/label'
 import { LoadedLabel } from '../../services/types/label'
 import { debugConsole } from '@/utils/debugging'
 import { FormatTimeBasedOnYear } from '@/shared/components/format-time-based-on-year'
@@ -94,7 +94,7 @@ const ChangeTag = forwardRef<HTMLElement, TagProps>(
         >
           {isPseudoCurrentStateLabel
             ? t('history_label_project_current_state')
-            : label.comment}
+            : labelText(label, t)}
         </OLTag>
         {!isPseudoCurrentStateLabel && (
           <OLModal
@@ -111,7 +111,7 @@ const ChangeTag = forwardRef<HTMLElement, TagProps>(
               {isError && <ModalError error={responseError} />}
               <p>
                 {t('history_are_you_sure_delete_label')}&nbsp;
-                <strong>"{label.comment}"</strong>?
+                <strong>"{labelText(label, t)}"</strong>?
               </p>
             </OLModalBody>
             <OLModalFooter>
@@ -174,7 +174,7 @@ function TagTooltip({ label, currentUserId, showTooltip }: LabelBadgesProps) {
             >
               <TagIcon />
               &nbsp;
-              {label.comment}
+              {labelText(label, t)}
             </b>
           </div>
           <div className="history-version-label-tooltip-row">

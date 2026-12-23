@@ -339,8 +339,12 @@ const GitBridgeSnapshotManager = {
 
     try {
       if (db.projectHistoryLabels?.find && ObjectId.isValid(projectId)) {
+        // Labels the AI makes by itself would each become a git version
         const labels = await db.projectHistoryLabels
-          .find({ project_id: new ObjectId(projectId) })
+          .find({
+            project_id: new ObjectId(projectId),
+            automatic: { $exists: false },
+          })
           .sort({ version: 1, created_at: 1 })
           .toArray()
 

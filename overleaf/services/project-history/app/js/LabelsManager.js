@@ -1,8 +1,12 @@
+import logger from '@overleaf/logger'
 import OError from '@overleaf/o-error'
 import { db, ObjectId } from './mongodb.js'
 import * as HistoryStoreManager from './HistoryStoreManager.js'
 import * as UpdatesProcessor from './UpdatesProcessor.js'
 import * as WebApiManager from './WebApiManager.js'
+
+// Automatic labels kept per project
+const MAX_AUTOMATIC_LABELS = 20
 
 export function cloneLabels(sourceProjectId, targetProjectId, callback) {
   db.projectHistoryLabels
@@ -48,6 +52,7 @@ export function createLabel(
   comment,
   createdAt,
   shouldValidateExists,
+  automatic,
   callback
 ) {
   const validateVersionExists = function (callback) {
@@ -78,15 +83,77 @@ export function createLabel(
       if (userId) {
         label.user_id = userId
       }
-      db.projectHistoryLabels.insertOne(label, function (error, confirmation) {
-        if (error) {
-          return callback(OError.tag(error))
-        }
-        label._id = confirmation.insertedId
-        callback(null, _formatLabel(label))
-      })
+      if (automatic) {
+        label.automatic = automatic
+        return _insertAutomaticLabel(label, callback)
+      }
+      _insertLabel(label, callback)
     })
   })
+}
+
+function _insertLabel(label, callback) {
+  db.projectHistoryLabels.insertOne(label, function (error, confirmation) {
+    if (error) {
+      return callback(OError.tag(error))
+    }
+    label._id = confirmation.insertedId
+    callback(null, _formatLabel(label))
+  })
+}
+
+// A version that already has a label, of any kind, gets no second one
+function _insertAutomaticLabel(label, callback) {
+  const { project_id: projectId, version } = label
+  db.projectHistoryLabels.findOne(
+    { project_id: projectId, version },
+    function (error, existingLabel) {
+      if (error) {
+        return callback(OError.tag(error))
+      }
+      if (existingLabel) {
+        return callback(null, _formatLabel(existingLabel))
+      }
+      _insertLabel(label, function (error, formattedLabel) {
+        if (error) {
+          return callback(error)
+        }
+        _deleteOldAutomaticLabels(projectId, function (error) {
+          if (error) {
+            logger.warn(
+              { err: error, projectId },
+              'failed to delete old automatic labels'
+            )
+          }
+          callback(null, formattedLabel)
+        })
+      })
+    }
+  )
+}
+
+function _deleteOldAutomaticLabels(projectId, callback) {
+  const automaticLabels = {
+    project_id: projectId,
+    automatic: { $exists: true },
+  }
+  db.projectHistoryLabels
+    .find(automaticLabels)
+    .sort({ created_at: -1, _id: -1 })
+    .skip(MAX_AUTOMATIC_LABELS)
+    .project({ _id: 1 })
+    .toArray(function (error, oldLabels) {
+      if (error) {
+        return callback(OError.tag(error))
+      }
+      if (oldLabels.length === 0) {
+        return callback()
+      }
+      db.projectHistoryLabels.deleteMany(
+        { ...automaticLabels, _id: { $in: oldLabels.map(({ _id }) => _id) } },
+        callback
+      )
+    })
 }
 
 export function deleteLabelForUser(projectId, userId, labelId, callback) {
@@ -161,13 +228,17 @@ function _toObjectId(...args1) {
 }
 
 function _formatLabel(label) {
-  return {
+  const formattedLabel = {
     id: label._id,
     comment: label.comment,
     version: label.version,
     user_id: label.user_id,
     created_at: label.created_at,
   }
+  if (label.automatic) {
+    formattedLabel.automatic = label.automatic
+  }
+  return formattedLabel
 }
 
 function _validateChunkExistsForVersion(projectId, version, callback) {

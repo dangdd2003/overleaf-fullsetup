@@ -1,4 +1,5 @@
 import { orderBy, groupBy } from 'lodash'
+import type { TFunction } from 'i18next'
 import {
   LoadedLabel,
   Label,
@@ -16,6 +17,20 @@ export const isPseudoLabel = (
 
 export const isLabel = (label: LoadedLabel): label is Label => {
   return !isPseudoLabel(label)
+}
+
+export const labelText = (
+  label: Pick<Label, 'automatic' | 'comment'>,
+  t: TFunction
+) => {
+  switch (label.automatic) {
+    case 'ai-edit':
+      return t('history_label_before_ai_edits')
+    case 'ai-rewind':
+      return t('history_label_before_ai_rewind')
+    default:
+      return label.comment
+  }
 }
 
 const sortLabelsByVersionAndDate = (labels: LoadedLabel[]) => {

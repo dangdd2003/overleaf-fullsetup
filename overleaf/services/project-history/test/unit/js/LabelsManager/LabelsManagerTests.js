@@ -118,6 +118,7 @@ describe('LabelsManager', function () {
           this.comment,
           this.createdAt,
           true,
+          undefined,
           this.callback
         )
       })
@@ -176,6 +177,7 @@ describe('LabelsManager', function () {
           this.comment,
           undefined,
           true,
+          undefined,
           this.callback
         )
       })
@@ -206,6 +208,7 @@ describe('LabelsManager', function () {
           this.comment,
           this.createdAt,
           false,
+          undefined,
           this.callback
         )
       })
@@ -229,6 +232,7 @@ describe('LabelsManager', function () {
           this.comment,
           this.createdAt,
           false,
+          undefined,
           this.callback
         )
       })
@@ -242,6 +246,102 @@ describe('LabelsManager', function () {
             user_id: undefined,
             created_at: this.now,
           })
+        )
+      })
+    })
+
+    describe('with automatic', function () {
+      beforeEach(function () {
+        this.projectId = new ObjectId(this.project_id)
+        this.db.projectHistoryLabels.insertOne.yields(null, {
+          insertedId: new ObjectId(this.label_id),
+        })
+        this.db.projectHistoryLabels.findOne = sinon.stub().yields(null, null)
+        this.db.projectHistoryLabels.deleteMany = sinon.stub().yields()
+        this.cursor = {
+          sort: sinon.stub().returnsThis(),
+          skip: sinon.stub().returnsThis(),
+          project: sinon.stub().returnsThis(),
+          toArray: sinon.stub().yields(null, []),
+        }
+        this.db.projectHistoryLabels.find.returns(this.cursor)
+        this.createAutomaticLabel = () =>
+          this.LabelsManager.createLabel(
+            this.project_id,
+            this.user_id,
+            this.version,
+            this.comment,
+            undefined,
+            false,
+            'ai-edit',
+            this.callback
+          )
+      })
+
+      it('stores and returns the field', function () {
+        this.createAutomaticLabel()
+        expect(this.db.projectHistoryLabels.insertOne).to.have.been.calledWith(
+          sinon.match({ automatic: 'ai-edit', version: this.version })
+        )
+        expect(this.callback).to.have.been.calledWith(
+          null,
+          sinon.match({
+            id: new ObjectId(this.label_id),
+            automatic: 'ai-edit',
+          })
+        )
+        expect(this.db.projectHistoryLabels.deleteMany).not.to.have.been.called
+      })
+
+      it('returns the label a version already has', function () {
+        const _id = new ObjectId()
+        this.db.projectHistoryLabels.findOne.yields(null, {
+          _id,
+          comment: 'by hand',
+          version: this.version,
+        })
+        this.createAutomaticLabel()
+        expect(this.db.projectHistoryLabels.findOne).to.have.been.calledWith({
+          project_id: this.projectId,
+          version: this.version,
+        })
+        expect(this.db.projectHistoryLabels.insertOne).not.to.have.been.called
+        expect(this.callback).to.have.been.calledWith(
+          null,
+          sinon.match({ id: _id, comment: 'by hand' })
+        )
+        expect(this.callback.firstCall.args[1]).not.to.have.property(
+          'automatic'
+        )
+      })
+
+      it('deletes the automatic labels after the newest 20, and no other', function () {
+        const oldest = new ObjectId()
+        this.cursor.toArray.yields(null, [{ _id: oldest }])
+        this.createAutomaticLabel()
+        const automaticLabels = {
+          project_id: this.projectId,
+          automatic: { $exists: true },
+        }
+        expect(this.db.projectHistoryLabels.find).to.have.been.calledWith(
+          automaticLabels
+        )
+        expect(this.cursor.sort).to.have.been.calledWith({
+          created_at: -1,
+          _id: -1,
+        })
+        expect(this.cursor.skip).to.have.been.calledWith(20)
+        expect(this.db.projectHistoryLabels.deleteMany).to.have.been.calledWith(
+          { ...automaticLabels, _id: { $in: [oldest] } }
+        )
+      })
+
+      it('still returns the label when the cleanup fails', function () {
+        this.cursor.toArray.yields(new Error('mongo down'))
+        this.createAutomaticLabel()
+        expect(this.callback).to.have.been.calledOnceWith(
+          null,
+          sinon.match({ automatic: 'ai-edit' })
         )
       })
     })

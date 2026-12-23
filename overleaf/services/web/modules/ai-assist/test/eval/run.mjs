@@ -258,6 +258,7 @@ async function runTask(task, { makeClient, providerSettings, timeoutMs }, index)
     chatHistoryStore: fakeChatHistory,
     checkpointStore: { saveCheckpoint: async () => ({}) },
     loadAdminSwitches: async () => ({}),
+    labelBeforeChange: async () => {},
   })
   // An eval has no user account, so its model calls are not charged
   manager.createRequestClient = () => instrument(makeClient(task), stats)

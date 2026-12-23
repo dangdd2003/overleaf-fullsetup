@@ -17,6 +17,7 @@ import defaultChatHistoryStore, {
   hydrateTranscript,
 } from "./AiAssistChatHistoryStore.mjs";
 import defaultCheckpointStore from "./AiAssistCheckpointStore.mjs";
+import { labelBeforeChange as defaultLabelBeforeChange } from "./AiAssistVersionLabels.mjs";
 import { generateChatTitle } from "./AiAssistChatTitler.mjs";
 import { createRequestClientFactory } from "./AiAssistRequestClient.mjs";
 import { resolveModelLimits } from "../../shared/model-limits.mjs";
@@ -1283,6 +1284,7 @@ export class AiAssistRunManager {
     clientFactory,
     chatHistoryStore = defaultChatHistoryStore,
     checkpointStore = defaultCheckpointStore,
+    labelBeforeChange = defaultLabelBeforeChange,
     approvalTimeoutMs = null,
     compileTimeoutMs = null,
     assertProjectAccess = defaultAssertProjectAccess,
@@ -1331,6 +1333,7 @@ export class AiAssistRunManager {
     this.loadAdminSwitches = loadAdminSwitches;
     this.chatHistoryStore = chatHistoryStore;
     this.checkpointStore = checkpointStore;
+    this.labelBeforeChange = labelBeforeChange;
     this.activeRuns = new Map();
     this.control = null;
     this.approvalTimeoutMs =
@@ -2141,6 +2144,23 @@ export class AiAssistRunManager {
         controller.signal,
         0,
         gate,
+      );
+    };
+    // One history label per user message, on the version before its first file
+    // change. Marked as tried first, so a failed label is not tried again.
+    let labelTriedFor = null;
+    const labelBeforeFileChange = async () => {
+      const messageId = source === "suggest-fix" ? runId : activeUserMessageId;
+      if (labelTriedFor === messageId) return;
+      labelTriedFor = messageId;
+      await raceAbort(
+        this.labelBeforeChange({
+          projectId,
+          userId,
+          kind: "ai-edit",
+          signal: controller.signal,
+        }),
+        controller.signal,
       );
     };
     // The tool list is fixed for the run, so a search the message does not
@@ -3250,6 +3270,7 @@ export class AiAssistRunManager {
                     toolName: call.name,
                     args: execArgs,
                   }), controller.signal, READ_CALL_DEADLINE_MS);
+                  await labelBeforeFileChange();
                   if (controller.signal.aborted) throw abortedError();
                   // Still refused if the target moved since it was planned
                   result = await runWrite(
@@ -3301,6 +3322,7 @@ export class AiAssistRunManager {
                       toolName: call.name,
                       args: execArgs,
                     }), controller.signal, READ_CALL_DEADLINE_MS);
+                    await labelBeforeFileChange();
                     if (controller.signal.aborted) throw abortedError();
                     // The anchor the user was shown: the tool refuses to write
                     // if the target has moved since (status 'drifted')
@@ -3350,6 +3372,7 @@ export class AiAssistRunManager {
                   toolName: call.name,
                   args: execArgs,
                 }), controller.signal, READ_CALL_DEADLINE_MS);
+                await labelBeforeFileChange();
                 if (controller.signal.aborted) throw abortedError();
                 result = await runWrite(
                   call.name,

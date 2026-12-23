@@ -10,6 +10,7 @@ interface UpdateLabel extends LabelBase {
   comment: string
   version: number
   user_id: string
+  automatic?: 'ai-edit' | 'ai-rewind'
 }
 
 export interface Label extends UpdateLabel {

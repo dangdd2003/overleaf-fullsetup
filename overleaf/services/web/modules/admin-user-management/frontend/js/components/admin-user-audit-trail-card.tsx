@@ -481,6 +481,7 @@ const INFO_LABELS: Record<string, (t: TFunction) => string> = {
   librarySync: (t) => t("reference_sync", "Reference manager sync"),
   liveReferenceSearch: (t) => t("live_reference_search", "Live search in reference managers"),
   ai: (t) => t("ai_features", "AI features"),
+  autoVersionLabels: (t) => t("automatic_version_labels", "Automatic version labels"),
   mcp: (t) => t("personal_access_token_scope_mcp", "AI assistant (MCP)"),
   readingTools: (t) => t("ai_reading_tools", "AI reading tools"),
   editingTools: (t) => t("ai_editing_tools", "AI file editing tools"),

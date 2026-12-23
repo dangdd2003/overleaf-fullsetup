@@ -80,6 +80,31 @@ describe('admin user features tab', function () {
     expect(input('ai')).to.exist
   })
 
+  it('switches automatic version labels, and hides the switch without AI', async function () {
+    const user = makeUser({
+      features: { ...makeUser().features, autoVersionLabels: true },
+    })
+    let body: unknown
+    fetchMock.post(endpoint, ({ options }) => {
+      body = JSON.parse(options.body as string)
+      return {
+        features: { ...user.features, autoVersionLabels: false },
+        adminFeatures: { autoVersionLabels: false },
+      }
+    })
+    const { unmount } = renderTab({ user, aiEnabled: false })
+    expect(input('autoVersionLabels')).to.not.exist
+    unmount()
+
+    const { onSuccess } = renderTab({ user })
+    expect(input('autoVersionLabels').checked).to.be.true
+    fireEvent.click(input('autoVersionLabels'))
+    fireEvent.click(saveButton())
+    await waitFor(() => expect(onSuccess.calledOnce).to.be.true)
+    expect(body).to.deep.equal({ autoVersionLabels: false })
+    expect(input('autoVersionLabels').checked).to.be.false
+  })
+
   it('only shows the GitHub sync override when enabled and uses effective access', async function () {
     const user = makeUser({
       features: { ...makeUser().features, githubSync: false },
@@ -238,9 +263,9 @@ describe('admin user features tab', function () {
 
   it('shows the admin override and the default for each key', function () {
     renderTab({ gitBridgeEnabled: true })
-    // ai is overridden by the admin, the other seven rows use the default
+    // ai is overridden by the admin, the other eight rows use the default
     expect(screen.getAllByText('Admin override')).to.have.length(1)
-    expect(screen.getAllByText('Default')).to.have.length(7)
+    expect(screen.getAllByText('Default')).to.have.length(8)
     expect(input('ai').checked).to.be.false
     expect(input('trackChanges').checked).to.be.true
   })

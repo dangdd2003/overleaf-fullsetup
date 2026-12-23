@@ -8,6 +8,7 @@ import defaultCheckpointStore, {
   isValidUserMessageId,
 } from './AiAssistCheckpointStore.mjs'
 import defaultChatHistoryStore from './AiAssistChatHistoryStore.mjs'
+import { labelBeforeChange as defaultLabelBeforeChange } from './AiAssistVersionLabels.mjs'
 import DocumentUpdaterHandler from '../../../../app/src/Features/DocumentUpdater/DocumentUpdaterHandler.mjs'
 import ProjectEntityHandler from '../../../../app/src/Features/Project/ProjectEntityHandler.mjs'
 import EditorController from '../../../../app/src/Features/Editor/EditorController.mjs'
@@ -20,12 +21,14 @@ export class AiAssistCheckpointController {
     docUpdater = DocumentUpdaterHandler.promises,
     entityHandler = ProjectEntityHandler.promises,
     editorController = EditorController,
+    labelBeforeChange = defaultLabelBeforeChange,
   } = {}) {
     this.checkpointStore = checkpointStore
     this.chatHistoryStore = chatHistoryStore
     this.docUpdater = docUpdater
     this.entityHandler = entityHandler
     this.editorController = editorController
+    this.labelBeforeChange = labelBeforeChange
   }
 
   #checkEnabled(res) {
@@ -283,7 +286,16 @@ export class AiAssistCheckpointController {
           { userMessageIds }
         )
 
-        for (const filePath of Object.keys(checkpoint?.files || {})) {
+        const filePaths = Object.keys(checkpoint?.files || {})
+        if (filePaths.length > 0) {
+          await this.labelBeforeChange({
+            projectId: ids.projectId,
+            userId: ids.userId,
+            kind: 'ai-rewind',
+          })
+        }
+
+        for (const filePath of filePaths) {
           try {
             await this.#restoreFile(
               ids,

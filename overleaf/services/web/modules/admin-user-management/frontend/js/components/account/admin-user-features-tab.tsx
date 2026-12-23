@@ -45,6 +45,7 @@ type SwitchKey =
   | 'librarySync'
   | 'liveReferenceSearch'
   | 'ai'
+  | 'autoVersionLabels'
   | 'mcp'
   | ToolGroupKey
 type NumberKey = 'collaborators' | 'compileTimeout'
@@ -86,6 +87,10 @@ export function featureLabels(
       'Live search in reference managers'
     ),
     ai: t('ai_features', 'AI features'),
+    autoVersionLabels: t(
+      'automatic_version_labels',
+      'Automatic version labels'
+    ),
     mcp: t('personal_access_token_scope_mcp', 'AI assistant (MCP)'),
     readingTools: t('ai_reading_tools', 'AI reading tools'),
     editingTools: t('ai_editing_tools', 'AI file editing tools'),
@@ -173,6 +178,7 @@ const SWITCHES: SwitchKey[] = [
   'librarySync',
   'liveReferenceSearch',
   'ai',
+  'autoVersionLabels',
   'mcp',
   ...TOOL_GROUPS,
 ]
@@ -214,6 +220,7 @@ function formFrom(user: any): Form {
     librarySync: isOn(f, 'librarySync'),
     liveReferenceSearch: isOn(f, 'liveReferenceSearch'),
     ai: isOn(f, 'ai'),
+    autoVersionLabels: isOn(f, 'autoVersionLabels'),
     mcp: isOn(f, 'mcp'),
     readingTools: isOn(f, 'readingTools'),
     editingTools: isOn(f, 'editingTools'),
@@ -511,7 +518,9 @@ export default function AdminUserFeaturesTab({
           {
             title: t('ai_features', 'AI features'),
             rows: [
-              ...(aiEnabled ? [switchRow('ai')] : []),
+              ...(aiEnabled
+                ? [switchRow('ai'), switchRow('autoVersionLabels')]
+                : []),
               ...toolGroups.map(key => switchRow(key, hints[key])),
             ],
           },

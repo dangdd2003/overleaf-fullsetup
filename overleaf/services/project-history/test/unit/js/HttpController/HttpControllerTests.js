@@ -471,6 +471,23 @@ describe('HttpController', function () {
       })
     })
 
+    describe('automatic is passed', function () {
+      it('passes it on', function () {
+        this.req.body.automatic = 'ai-edit'
+        this.HistoryApiManager.shouldUseProjectHistory.yields(null, true)
+        this.HttpController.createLabel(this.req, this.res, this.next)
+        this.LabelsManager.createLabel.should.have.been.calledWith(
+          this.projectId,
+          this.userId,
+          this.version,
+          this.comment,
+          this.created_at,
+          true,
+          'ai-edit'
+        )
+      })
+    })
+
     describe('project history is not enabled', function () {
       beforeEach(function () {
         this.HistoryApiManager.shouldUseProjectHistory.yields(null, false)

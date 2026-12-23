@@ -1,8 +1,14 @@
-import { describe, it, beforeEach, afterEach } from 'vitest'
+import { describe, it, beforeEach, afterEach, vi } from 'vitest'
+
+vi.mock('../../../../../app/src/Features/Subscription/AdminFeatureOverride.mjs', async importOriginal => ({
+  ...await importOriginal(),
+  getAdminFeatureOverride: async () => undefined,
+}))
 import { expect } from 'chai'
 import sinon from 'sinon'
 import Settings from '@overleaf/settings'
 import { AiAssistCheckpointController } from '../../../app/src/AiAssistCheckpointController.mjs'
+import { labelBeforeChange as realLabelBeforeChange } from '../../../app/src/AiAssistVersionLabels.mjs'
 
 describe('AiAssistCheckpointController', function () {
   const PROJECT = '0123456789abcdef01234567'
@@ -16,6 +22,7 @@ describe('AiAssistCheckpointController', function () {
   let mockEntityHandler
   let mockEditorController
   let controller
+  let labelBeforeChange
   let origEnabled
 
   beforeEach(function () {
@@ -60,7 +67,9 @@ describe('AiAssistCheckpointController', function () {
       },
     }
 
+    labelBeforeChange = sinon.stub().resolves()
     controller = new AiAssistCheckpointController({
+      labelBeforeChange,
       checkpointStore: mockCheckpointStore,
       chatHistoryStore: mockChatHistoryStore,
       docUpdater: mockDocUpdater,
@@ -326,6 +335,57 @@ describe('AiAssistCheckpointController', function () {
         // An undo also takes back the tracked changes of the undone text
         true,
       ])
+    })
+
+    it('labels the version once, before the first change', async function () {
+      const file = { originalContent: 'a', docId: 'doc_1', isNew: false }
+      mockCheckpointStore.getRewindCheckpoint.resolves({
+        files: { 'a.tex': file, 'b.tex': file },
+      })
+      let changesWhenLabelled
+      labelBeforeChange.callsFake(async () => {
+        await new Promise(resolve => setImmediate(resolve))
+        changesWhenLabelled = mockDocUpdater.setDocument.callCount
+      })
+      await controller.rewind(
+        mockReq({ body: { userMessageId: USER_MSG_ID, restoreCode: true } }),
+        mockRes()
+      )
+      expect(labelBeforeChange.args).to.deep.equal([
+        [{ projectId: PROJECT, userId: USER, kind: 'ai-rewind' }],
+      ])
+      expect(changesWhenLabelled).to.equal(0)
+      expect(mockDocUpdater.setDocument.callCount).to.equal(2)
+    })
+
+    it('makes no label when no file is restored', async function () {
+      for (const body of [{ restoreCode: true }, { restoreConversation: true }]) {
+        await controller.rewind(
+          mockReq({ body: { userMessageId: USER_MSG_ID, ...body } }),
+          mockRes()
+        )
+      }
+      expect(labelBeforeChange.called).to.be.false
+    })
+
+    it('still rewinds when labelling fails', async function () {
+      const { url } = Settings.apis.project_history
+      // Nothing listens here, so the real helper fails
+      Settings.apis.project_history.url = 'http://127.0.0.1:1'
+      controller.labelBeforeChange = realLabelBeforeChange
+      mockCheckpointStore.getRewindCheckpoint.resolves({
+        files: { 'a.tex': { originalContent: 'a', docId: 'doc_1', isNew: false } },
+      })
+      const res = mockRes()
+      try {
+        await controller.rewind(
+          mockReq({ body: { userMessageId: USER_MSG_ID, restoreCode: true } }),
+          res
+        )
+      } finally {
+        Settings.apis.project_history.url = url
+      }
+      expect(res.body.restoredFiles).to.deep.equal(['a.tex'])
     })
 
     it('uses getRewindCheckpoint with the userMessageIds from the body', async function () {

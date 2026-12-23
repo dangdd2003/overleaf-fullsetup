@@ -267,6 +267,38 @@ describe('GitBridgeSnapshotManager', function () {
       expect(savedVers[0].createdAt).toBe('2026-08-24T10:00:00.000Z')
     })
 
+    it('leaves automatic labels out', async function () {
+      setMockProject(async () => ({
+        _id: projectId,
+        version: 12,
+        owner_ref: { email: 'author@example.com' },
+      }))
+      DocstoreManager.promises.getAllDocVersions = async () => []
+      const labels = [
+        { version: 3, comment: 'by hand', created_at: new Date() },
+        {
+          version: 5,
+          comment: 'Before AI edits',
+          created_at: new Date(),
+          automatic: 'ai-edit',
+        },
+      ]
+      db.projectHistoryLabels.find = query => {
+        expect(query.automatic).toEqual({ $exists: false })
+        return {
+          sort: () => ({
+            toArray: async () => labels.filter(label => !label.automatic),
+          }),
+        }
+      }
+
+      const savedVers = await GitBridgeSnapshotManager.getSavedVers(projectId)
+      expect(savedVers.map(ver => ver.comment)).toEqual([
+        'by hand',
+        'Current version',
+      ])
+    })
+
     it('returns empty array if project does not exist', async function () {
       setMockProject(async () => null)
       const savedVers = await GitBridgeSnapshotManager.getSavedVers(projectId)

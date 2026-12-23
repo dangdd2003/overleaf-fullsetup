@@ -52,6 +52,7 @@ describe('AI checkpoint project paths', function () {
     tools = new AiAssistTools({ entityHandler, docUpdater, editorController })
     manager = new AiAssistRunManager({ tools, checkpointStore })
     controller = new AiAssistCheckpointController({
+      labelBeforeChange: async () => {},
       checkpointStore, entityHandler, docUpdater, editorController,
     })
   })

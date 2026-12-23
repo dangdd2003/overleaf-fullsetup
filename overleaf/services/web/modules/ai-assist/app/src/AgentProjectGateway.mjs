@@ -19,6 +19,7 @@ import EditorController from '../../../../app/src/Features/Editor/EditorControll
 import CompileManager from '../../../../app/src/Features/Compile/CompileManager.mjs'
 import ClsiManager from '../../../../app/src/Features/Compile/ClsiManager.mjs'
 import HistoryManager from '../../../../app/src/Features/History/HistoryManager.mjs'
+import { getAdminFeatureOverride } from '../../../../app/src/Features/Subscription/AdminFeatureOverride.mjs'
 import { User } from '../../../../app/src/models/User.mjs'
 import { CollaboratorError } from '../../../collaboration/app/src/CollaboratorTools.mjs'
 import CommentService from '../../../collaboration/app/src/CommentService.mjs'
@@ -446,5 +447,8 @@ export {
   digestContent,
   diffFingerprints,
 }
+
+// A site admin's switch for one account, not project data
+export { getAdminFeatureOverride }
 
 export default projectGateway
