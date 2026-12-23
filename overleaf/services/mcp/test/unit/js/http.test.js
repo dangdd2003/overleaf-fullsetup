@@ -655,6 +655,7 @@ describe('protected resource metadata routes', function () {
     expect(Object.keys(byKey)).to.have.members([
       'projects',
       'files',
+      'comments',
       'compile',
       'latex',
       'history',
@@ -662,7 +663,7 @@ describe('protected resource metadata routes', function () {
       'account-search',
     ])
     const allTools = body.categories.flatMap(c => c.tools)
-    expect(allTools).to.have.length(43)
+    expect(allTools).to.have.length(45)
     for (const tool of allTools) {
       expect(tool.name).to.be.a('string').and.not.be.empty
       expect(tool.description).to.be.a('string').and.not.be.empty

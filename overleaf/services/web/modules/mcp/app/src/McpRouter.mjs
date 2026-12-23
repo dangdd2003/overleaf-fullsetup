@@ -11,8 +11,10 @@ import McpFilesController from './McpFilesController.mjs'
 import McpCompileController from './McpCompileController.mjs'
 import McpHistoryController from './McpHistoryController.mjs'
 import McpTagsController from './McpTagsController.mjs'
+import McpReviewController, { sendReviewError } from './McpReviewController.mjs'
 import McpOpenApiController from './McpOpenApiController.mjs'
 import McpErrors from './McpErrors.mjs'
+import { ReviewError } from '../../../collaboration/app/src/ReviewService.mjs'
 import { getMcpRateLimiters, mcpRateLimited, rateLimitGate } from './McpRateLimit.mjs'
 
 /**
@@ -21,7 +23,8 @@ import { getMcpRateLimiters, mcpRateLimited, rateLimitGate } from './McpRateLimi
  *
  * Domain rejections (a blocked or over-long file name, a name already in use)
  * and malformed ids are reported as the client error they are. Anything else
- * is an upstream failure and is logged.
+ * is an upstream failure and is logged. Review refusals (comments, suggestions)
+ * are mapped by sendReviewError.
  */
 function mcpHandler(fn) {
   return async (req, res, next) => {
@@ -37,6 +40,9 @@ function mcpHandler(fn) {
         err?.name === 'BSONError'
       ) {
         return McpErrors.send(res, McpErrors.CODES.NOT_FOUND)
+      }
+      if (err instanceof ReviewError) {
+        return sendReviewError(res, err)
       }
       if (err instanceof Errors.InvalidNameError) {
         return McpErrors.send(res, McpErrors.CODES.VALIDATION, err.message)
@@ -284,6 +290,19 @@ const McpRouter = {
       mcpHandler(McpCompileController.synctex)
     )
 
+    router.get(
+      '/api/v0/mcp/projects/:projectId/comments',
+      requireMcpAuthWithRateLimit,
+      requireMcpProjectRead,
+      mcpHandler(McpReviewController.listComments)
+    )
+    // Reviewers may comment too, so ReviewService checks the comment access itself.
+    router.post(
+      '/api/v0/mcp/projects/:projectId/comments',
+      requireMcpAuthWithRateLimit,
+      requireMcpProjectRead,
+      mcpHandler(McpReviewController.addComment)
+    )
     router.get(
       '/api/v0/mcp/projects/:projectId/history',
       requireMcpAuthWithRateLimit,

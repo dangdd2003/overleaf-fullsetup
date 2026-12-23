@@ -751,6 +751,78 @@ describe('UserPagesController', function () {
       })
     })
 
+    describe('AI review tools', function () {
+      beforeEach(function (ctx) {
+        ctx.settings.enableCollaboration = true
+      })
+
+      afterEach(function (ctx) {
+        delete ctx.settings.enableCollaboration
+      })
+
+      it('should send aiReviewToolsAvailable and aiReviewTools as true', async function (ctx) {
+        ctx.user.aiFeatures = { reviewTools: true }
+        await new Promise((resolve, reject) => {
+          ctx.res.callback = () => {
+            ctx.res.renderedVariables.aiReviewToolsAvailable.should.equal(true)
+            ctx.res.renderedVariables.aiReviewTools.should.equal(true)
+            resolve()
+          }
+          ctx.UserPagesController.settingsPage(
+            ctx.req,
+            ctx.res,
+            ctx.rejectOnError(reject)
+          )
+        })
+      })
+
+      it('should send aiReviewTools as false when it is off', async function (ctx) {
+        ctx.user.aiFeatures = { enabled: true, reviewTools: false }
+        await new Promise((resolve, reject) => {
+          ctx.res.callback = () => {
+            ctx.res.renderedVariables.aiReviewToolsAvailable.should.equal(true)
+            ctx.res.renderedVariables.aiReviewTools.should.equal(false)
+            resolve()
+          }
+          ctx.UserPagesController.settingsPage(
+            ctx.req,
+            ctx.res,
+            ctx.rejectOnError(reject)
+          )
+        })
+      })
+
+      it('should send aiReviewTools as false by default', async function (ctx) {
+        await new Promise((resolve, reject) => {
+          ctx.res.callback = () => {
+            ctx.res.renderedVariables.aiReviewTools.should.equal(false)
+            resolve()
+          }
+          ctx.UserPagesController.settingsPage(
+            ctx.req,
+            ctx.res,
+            ctx.rejectOnError(reject)
+          )
+        })
+      })
+
+      it('should send aiReviewToolsAvailable as false when collaboration is disabled', async function (ctx) {
+        delete ctx.settings.enableCollaboration
+        ctx.user.aiFeatures = { reviewTools: true }
+        await new Promise((resolve, reject) => {
+          ctx.res.callback = () => {
+            ctx.res.renderedVariables.aiReviewToolsAvailable.should.equal(false)
+            resolve()
+          }
+          ctx.UserPagesController.settingsPage(
+            ctx.req,
+            ctx.res,
+            ctx.rejectOnError(reject)
+          )
+        })
+      })
+    })
+
     describe('when ldap.updateUserDetailsOnLogin is true', function () {
       beforeEach(function (ctx) {
         ctx.settings.ldap = { updateUserDetailsOnLogin: true }

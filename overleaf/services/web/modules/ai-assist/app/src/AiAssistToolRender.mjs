@@ -460,6 +460,11 @@ function oneLine(text, max = 200) {
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat
 }
 
+/** "12" for one line, "12-14" for more. */
+function lineSpan({ startLine, endLine }) {
+  return endLine > startLine ? `${startLine}-${endLine}` : `${startLine}`
+}
+
 /** Up to eight names, then how many more there are. */
 function nameList(names, max = 8) {
   const shown = names.slice(0, max).join(', ')
@@ -995,6 +1000,31 @@ const RENDERERS = {
     return lines.join('\n')
   },
 
+  list_comments(result) {
+    if (!Array.isArray(result.comments)) return JSON.stringify(result)
+    if (result.comments.length === 0) return 'No open comments.'
+    const lines = [`${result.total} open comment(s):`]
+    for (const comment of result.comments) {
+      lines.push(
+        `${comment.path}:${lineSpan(comment)} on "${oneLine(comment.text)}"`,
+        ...comment.messages.map(
+          message => `  ${oneLine(message.author)}: ${oneLine(message.content, 500)}`
+        )
+      )
+    }
+    if (result.truncated) {
+      lines.push(
+        `(${result.total - result.comments.length} more; pass path to list one file)`
+      )
+    }
+    return lines.join('\n')
+  },
+
+  add_comment(result) {
+    if (result.status !== 'added') return JSON.stringify(result)
+    return `Comment added at ${result.path}:${lineSpan(result)} on "${oneLine(result.text)}".`
+  },
+
   create_file(result) {
     if (result.status !== 'applied') return JSON.stringify(result)
     return `Created file ${result.path}.`
@@ -1147,6 +1177,8 @@ const UNTRUSTED_SOURCE = {
   get_references: 'project',
   get_packages: 'project',
   get_project_settings: 'project',
+  list_comments: 'project',
+  add_comment: 'project',
   compile_project: 'log',
   get_compile_result: 'log',
   get_compile_log: 'log',
@@ -1224,6 +1256,8 @@ const VERBATIM_TOOLS = new Set([
   'list_files',
   'edit_file',
   'create_file',
+  'list_comments',
+  'add_comment',
   'web_search',
   'web_fetch',
   'present_plan',

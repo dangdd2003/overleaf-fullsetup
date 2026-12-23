@@ -72,6 +72,24 @@ describe('AiAssistRunController', function () {
     expect(res.status.calledWith(400)).to.be.true
   })
 
+  it('passes the fix context on, reduced to the fields it reads, and refuses a malformed one', async function () {
+    const entry = { file: 'main.tex', line: 3, message: 'Undefined control sequence', extra: 'x' }
+    const req = { params: { Project_id: 'proj-1' }, session: { user: { _id: USER_ID } },
+      body: { source: 'suggest-fix', transcript: [{ role: 'user', content: 'fix' }], fixContext: {
+        target: { ...entry, level: 'error' }, before: { errors: [entry], warnings: [] },
+      } } }
+    const res = { json: sinon.stub(), status: sinon.stub().returnsThis() }
+    await controller.createRun(req, res)
+    const { extra, ...clean } = entry
+    expect(mockManager.startRun.firstCall.args[0].fixContext).to.deep.equal({
+      target: { ...clean, level: 'error' }, before: { errors: [clean], warnings: [] },
+    })
+    req.body.fixContext = { before: 'none' }
+    await controller.createRun(req, res)
+    expect(res.status.calledWith(400)).to.be.true
+    expect(mockManager.startRun.callCount).to.equal(1)
+  })
+
   it('creates run and responds with runId', async function () {
     const req = {
       params: { Project_id: 'proj-1' },

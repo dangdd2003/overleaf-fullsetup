@@ -15,7 +15,9 @@ import DocstoreManager from '../../../../app/src/Features/Docstore/DocstoreManag
 import DocumentUpdaterHandler from '../../../../app/src/Features/DocumentUpdater/DocumentUpdaterHandler.mjs'
 import EditorController from '../../../../app/src/Features/Editor/EditorController.mjs'
 import Errors from '../../../../app/src/Features/Errors/Errors.js'
+import ReviewService from '../../../collaboration/app/src/ReviewService.mjs'
 import McpErrors from './McpErrors.mjs'
+import { assertReviewTools } from './McpReviewController.mjs'
 import { MAX_BINARY_BYTES, limitBinaryStream, tooLargeMessage } from './McpBinaryLimit.mjs'
 import McpUrlFetcher from './McpUrlFetcher.mjs'
 import { regexSearchLines } from './McpRegexSearch.mjs'
@@ -504,8 +506,36 @@ function contentHash(lines) {
   return crypto.createHash('sha256').update(lines.join('\n')).digest('hex')
 }
 
+/**
+ * Save new contents as tracked changes. The hash is checked against the live
+ * text, and the write is tied to that version, so nothing typed since is lost.
+ */
+async function suggestDoc(res, { projectId, docId, userId, target, lines, expectedHash }) {
+  const { lines: live, version } =
+    await DocumentUpdaterHandler.promises.getDocument(projectId, docId, -1)
+  if (expectedHash != null && contentHash(live) !== expectedHash) {
+    // Reads come from docstore: flush, so reading again returns the live text.
+    await DocumentUpdaterHandler.promises.flushDocToMongo(projectId, docId)
+    return McpErrors.send(
+      res,
+      McpErrors.CODES.CONFLICT,
+      `${target} changed since it was read; nothing was written`,
+      { hint: 'Read the document again, reapply the edit, then write it.' }
+    )
+  }
+  await ReviewService.suggestEdit({ projectId, docId, userId, lines, source: 'mcp', version })
+  res.json({
+    status: 'ok',
+    docId,
+    created: false,
+    suggested: true,
+    lineCount: lines.length,
+    previousLineCount: live.length,
+  })
+}
+
 async function writeDoc(req, res) {
-  const { path: docPath, content, expectedHash } = req.body || {}
+  const { path: docPath, content, expectedHash, suggest } = req.body || {}
   if (!docPath || typeof content !== 'string') {
     return McpErrors.send(
       res,
@@ -520,10 +550,18 @@ async function writeDoc(req, res) {
       'expectedHash must be a string'
     )
   }
+  if (suggest != null && typeof suggest !== 'boolean') {
+    return McpErrors.send(
+      res,
+      McpErrors.CODES.VALIDATION,
+      'suggest must be a boolean'
+    )
+  }
   const target = normalise(docPath)
   if (hasDotSegment(target)) {
     return McpErrors.send(res, McpErrors.CODES.VALIDATION, 'invalid path')
   }
+  if (suggest) await assertReviewTools(req.mcpUserId)
   const projectId = req.params.projectId
   const { docs, files, folders } =
     await ProjectEntityHandler.promises.getAllEntities(projectId)
@@ -538,6 +576,17 @@ async function writeDoc(req, res) {
   const variant = caseVariantFolder(path.dirname(target), folders)
   if (variant) return folderCaseConflict(res, target, variant)
   const existing = docs.find(d => normalise(d.path) === target)
+  if (suggest) {
+    if (!existing) return notFound(res, target, pathsOf(docs, files))
+    return suggestDoc(res, {
+      projectId,
+      docId: existing.doc._id.toString(),
+      userId: req.mcpUserId,
+      target,
+      lines: splitLines(content),
+      expectedHash,
+    })
+  }
   let previousLineCount
   if (existing) {
     const { lines: previous } = await DocstoreManager.promises.getDoc(

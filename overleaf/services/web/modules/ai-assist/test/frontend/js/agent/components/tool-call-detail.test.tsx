@@ -51,6 +51,26 @@ describe('ToolCallDetailView', function () {
     })
   }
 
+  it('shows only what was saved of a partly accepted edit_file', function () {
+    const call = {
+      id: '2c',
+      name: 'edit_file',
+      args: { path: 'main.tex', oldText: 'one\ntwo\nthree', newText: 'ONE\ntwo\nTHREE' },
+      result: {
+        status: 'applied',
+        oldText: 'one',
+        newText: 'ONE',
+        startLine: 1,
+        acceptedChanges: [{ startLine: 1, oldText: 'one', newText: 'ONE' }],
+        rejectedChanges: [{ startLine: 3, oldText: 'three', newText: 'THREE' }],
+      },
+    }
+    const { container } = render(<ToolCallDetailView call={call} />)
+    expect(container.querySelector('.diff-ins')?.textContent).to.contain('ONE')
+    expect(container.textContent).not.to.contain('THREE')
+    expect(container.querySelector('.ai-assist-tool-detail-note')).to.exist
+  })
+
   it('renders cancelled badge when edit_file was stopped', function () {
     const call = {
       id: '2b',
@@ -610,6 +630,67 @@ describe('ToolCallDetailView', function () {
     expect(screen.getAllByText('No layout issues')).to.have.length(6)
     expect(container.querySelectorAll('.ai-assist-pdf-page.is-clean')).to.have.length(6)
     expect(container.querySelectorAll('.ai-assist-pdf-page-badge')).to.have.length(6)
+  })
+
+  it('renders list_comments with the place and first message of each open comment', function () {
+    const call = {
+      id: '30',
+      name: 'list_comments',
+      args: { path: 'main.tex' },
+      result: {
+        total: 1,
+        comments: [
+          {
+            path: 'main.tex',
+            startLine: 12,
+            messages: [{ content: 'Major: the claim has no source' }],
+          },
+        ],
+      },
+    }
+    render(<ToolCallDetailView call={call} />)
+    expect(screen.getByText('main.tex:12')).to.exist
+    expect(screen.getByText('Major: the claim has no source')).to.exist
+  })
+
+  it('renders an empty list_comments result as no open comments', function () {
+    const call = {
+      id: '31',
+      name: 'list_comments',
+      args: {},
+      result: { total: 0, comments: [] },
+    }
+    render(<ToolCallDetailView call={call} />)
+    expect(screen.getByText('No open comments.')).to.exist
+  })
+
+  it('renders add_comment with the place and the comment text', function () {
+    const call = {
+      id: '32',
+      name: 'add_comment',
+      args: {
+        path: 'main.tex',
+        oldText: 'a claim',
+        comment: 'Minor: cite the source',
+      },
+      result: { path: 'main.tex', startLine: 7, endLine: 7 },
+    }
+    render(<ToolCallDetailView call={call} />)
+    expect(screen.getByText('main.tex:7')).to.exist
+    expect(screen.getByText('Minor: cite the source')).to.exist
+  })
+
+  it('renders the error text of a failed add_comment', function () {
+    const call = {
+      id: '33',
+      name: 'add_comment',
+      args: { path: 'main.tex', oldText: 'missing text', comment: 'Minor: x' },
+      result: { error: 'oldText not found in main.tex' },
+      isError: true,
+    }
+    render(<ToolCallDetailView call={call} />)
+    const alert = screen.getByRole('alert')
+    expect(alert.textContent).to.contain('oldText not found in main.tex')
   })
 
   it('renders search_compiled_pdf with matches, locations, source links, highlighted text, and truncation note', function () {

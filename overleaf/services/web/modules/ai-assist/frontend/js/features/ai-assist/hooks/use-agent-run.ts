@@ -39,7 +39,6 @@ import {
   connectRunStream,
   stopBackgroundRun,
   approveBackgroundEdit,
-  submitBackgroundCompile,
   getStoredActiveRunChatId,
   getStoredActiveRunId,
   getStoredActiveRunStartedAt,
@@ -51,62 +50,17 @@ import {
   setDetachedRun,
 } from '../agent/background/background-run-client'
 import { followDetachedRun } from '../agent/background/detached-run-follower'
+import { answerCompileRequest } from '../agent/background/answer-compile-request'
+import { getFixCompiler } from '../agent/fix-follower'
+import { buildFixContext, FixContext } from '../agent/fix-context'
 import { dispatchPdfResultHighlights } from '../pdf/result-highlights'
 
-const REPLAY_SETTLE_MS = 250
 // How long a message a finishing run turned away waits for that run's last
 // events before the next run starts anyway
 const RUN_END_WAIT_MS = 10_000
 // How long a stopped run is followed for the events it sent before it saw
 // the stop
 const STOP_WAIT_MS = 5_000
-// How long a compile claim holds. A tab that claimed a compile and then
-// closed or stalled must not block the others for longer than this.
-const COMPILE_CLAIM_TTL_MS = 150_000
-const COMPILE_CLAIM_PREFIX = 'aiAssist:compileClaim:'
-// Claims this tab made, released when the page goes away
-const ownedCompileClaims = new Set<string>()
-let compileClaimCleanupInstalled = false
-
-/**
- * Removes claim keys older than the TTL, and every claim this tab made when
- * the page is left. Claims are stored as their time of claim.
- */
-function sweepCompileClaims() {
-  try {
-    if (!compileClaimCleanupInstalled && typeof window !== 'undefined') {
-      compileClaimCleanupInstalled = true
-      window.addEventListener('pagehide', () => {
-        for (const key of ownedCompileClaims) {
-          try {
-            window.localStorage.removeItem(key)
-          } catch {}
-        }
-        ownedCompileClaims.clear()
-      })
-    }
-    const now = Date.now()
-    const stale: string[] = []
-    for (let i = 0; i < window.localStorage.length; i++) {
-      const key = window.localStorage.key(i)
-      if (!key || !key.startsWith(COMPILE_CLAIM_PREFIX)) continue
-      const claimedAt = Number(window.localStorage.getItem(key))
-      if (!(now - claimedAt < COMPILE_CLAIM_TTL_MS)) stale.push(key)
-    }
-    for (const key of stale) {
-      window.localStorage.removeItem(key)
-      ownedCompileClaims.delete(key)
-    }
-    for (const key of ownedCompileClaims) {
-      if (window.localStorage.getItem(key) == null) {
-        ownedCompileClaims.delete(key)
-      }
-    }
-  } catch {
-    // no storage: nothing to sweep
-  }
-}
-
 export function useAgentRun({
   source,
   cacheKey,
@@ -176,6 +130,9 @@ export function useAgentRun({
   handleRef.current = handle
   const requestedCompileIdsRef = useRef<Set<string>>(new Set())
   const finishedCallIdsRef = useRef<Set<string>>(new Set())
+  // Whether a one-click fix has its edit in, and the run releaseFix let go
+  const editAcceptedRef = useRef(false)
+  const releasedRunIdRef = useRef<string | null>(null)
 
   // Settles once the followed run's stream has delivered its last event. A
   // message the run turned away because it was finishing waits on this, so
@@ -228,6 +185,7 @@ export function useAgentRun({
       const result = event.result as any
       dispatchPdfResultHighlights(result)
       if (result && result.status === 'applied') {
+        if (name === 'edit_file') editAcceptedRef.current = true
         const mode = event.mode || modeRef.current || 'manual'
         dispatchAiEditHighlight(name, result, mode)
         if (result.updatedSettings) {
@@ -299,43 +257,23 @@ export function useAgentRun({
       const runId = currentRunIdRef.current
       if (runId && !requestedCompileIdsRef.current.has(id)) {
         requestedCompileIdsRef.current.add(id)
-        // A reconnect replays the run from the start, where a request that was
-        // already answered is followed by its toolCallFinished. Give that a
-        // moment to arrive so an old request does not start a real compile.
-        window.setTimeout(() => {
-          if (finishedCallIdsRef.current.has(id)) return
-          if (currentRunIdRef.current !== runId) return
-          // Every open tab of the project watches the run; only one compiles.
-          const claimKey = `${COMPILE_CLAIM_PREFIX}${runId}:${id}`
-          try {
-            sweepCompileClaims()
-            const claimedAt = Number(window.localStorage.getItem(claimKey))
-            if (Date.now() - claimedAt < COMPILE_CLAIM_TTL_MS) return
-            window.localStorage.setItem(claimKey, String(Date.now()))
-            ownedCompileClaims.add(claimKey)
-          } catch {
-            // no storage: compile anyway
-          }
-          // The editor's own compile: it waits for a build already running,
-          // shows progress in the PDF pane, and fills the logs the user sees.
-          handleRef.current
-            .compile({ clean })
-            .catch(() => ({ status: 'failure', errors: [], warnings: [] }))
-            .then(outcome =>
-              submitBackgroundCompile(projectIdRef.current, runId, id, {
-                ...outcome,
-                rawLog: handleRef.current.lastCompile()?.rawLog ?? null,
-              })
-            )
-            .catch(() => {})
-            .finally(() => {
-              ownedCompileClaims.delete(claimKey)
-            })
-        }, REPLAY_SETTLE_MS)
+        answerCompileRequest({
+          projectId: projectIdRef.current,
+          runId,
+          id,
+          clean,
+          // The rebuilt log takes the fix panel off the page, and its handle
+          // stops following the compile with it
+          getHandle: () => (isFix && getFixCompiler()) || handleRef.current,
+          stillWanted: () =>
+            !finishedCallIdsRef.current.has(id) &&
+            (currentRunIdRef.current === runId ||
+              releasedRunIdRef.current === runId),
+        })
       }
     }
     setState(current => reduceAgentEvent(current, event))
-  }, [])
+  }, [isFix])
 
   const onRunEvent = useCallback(
     (event: AgentEvent, seq: number) => {
@@ -362,6 +300,7 @@ export function useAgentRun({
           }
         }
         await approveBackgroundEdit(runId, { ...decision, id: pending.id })
+        if (decision.accepted && pending.edit) editAcceptedRef.current = true
       } else {
         throw new Error('This approval is no longer connected to a run.')
       }
@@ -523,7 +462,8 @@ export function useAgentRun({
       assistantSettings: ProviderSettings,
       runModel: ChatModel | undefined,
       compact?: { trigger: 'manual' | 'auto'; instructions?: string },
-      modelOverride?: 'fast' | 'advanced'
+      modelOverride?: 'fast' | 'advanced',
+      fixContext?: FixContext
     ) => {
       const connectorIds = !isFix && isConnectorsEnabled()
         ? getChatConnectorIds(runChatId) ?? undefined
@@ -537,6 +477,7 @@ export function useAgentRun({
           : [...payload].reverse().find(entry => entry.role === 'user')?.webSearchEnabled ?? false,
         chatModel: isFix ? undefined : runModel,
         ...(modelOverride ? { modelOverride } : {}),
+        ...(fixContext ? { fixContext } : {}),
         mode: isFix ? 'manual' : mode,
         ...(isFix ? { source } : { chatId: runChatId, connectorIds }),
         trackActive: false,
@@ -560,6 +501,8 @@ export function useAgentRun({
         compact?: { trigger: 'manual' | 'auto'; instructions?: string }
         /** Per-request model override (e.g. "Try with Fast") without altering saved settings. */
         modelOverride?: 'fast' | 'advanced'
+        /** The entry a one-click fix is for, and the log it came from. */
+        fixContext?: FixContext
       } = {}
     ): Promise<boolean | undefined> => {
       const compact = overrides.compact
@@ -621,6 +564,16 @@ export function useAgentRun({
         }))
       }
 
+      editAcceptedRef.current = false
+      const lastUserEntry = [...payload]
+        .reverse()
+        .find(entry => entry.role === 'user')
+      const fixContext =
+        overrides.fixContext ??
+        (lastUserEntry?.role === 'user' && lastUserEntry.command?.id === 'fix'
+          ? buildFixContext(handleRef.current.lastCompile())
+          : undefined)
+
       try {
         const mode = modeRef.current
         const runId = await startServerRun(
@@ -631,7 +584,8 @@ export function useAgentRun({
           // A fallback is left to the server, so the run records it
           fallbackFrom ?? runModel,
           compact,
-          modelOverride
+          modelOverride,
+          fixContext
         )
         // Stop, unmount, or another start can win the race with the POST.
         // Its late response belongs to neither the panel nor the next run.
@@ -789,6 +743,22 @@ export function useAgentRun({
   }, [projectId, isFix])
 
   /**
+   * Lets go of a one-click fix whose edit is in without stopping it: the build
+   * that follows replaces the log, and the panel with it. Null when there is
+   * nothing to carry on with.
+   */
+  const releaseFix = useCallback(() => {
+    const runId = currentRunIdRef.current
+    if (!isFix || !runId || !editAcceptedRef.current) return null
+    currentRunIdRef.current = null
+    releasedRunIdRef.current = runId
+    streamCleanupRef.current?.()
+    streamCleanupRef.current = null
+    runEndRef.current?.settle()
+    return { runId, seq: lastSeqRef.current }
+  }, [isFix])
+
+  /**
    * Follows a run of the chat on screen. From `since`, the last event the
    * transcript holds, it carries on from there. From 0, as after a reload,
    * the run is replayed: the unfinished reply shown is dropped once the
@@ -803,7 +773,9 @@ export function useAgentRun({
         chatId: runChatId = chatIdRef.current,
       }: { startedAt?: number; since?: number; chatId?: string } = {}
     ) => {
-      if (isFix || currentRunIdRef.current === runId) return
+      if (currentRunIdRef.current === runId) return
+      // Only a fix whose edit is in is ever handed over
+      if (isFix) editAcceptedRef.current = true
       streamCleanupRef.current?.()
       currentRunIdRef.current = runId
       lastSeqRef.current = since
@@ -824,7 +796,7 @@ export function useAgentRun({
           })
         }
       }
-      setStoredActiveRunId(projectId, runId, startedAt, runChatId)
+      if (!isFix) setStoredActiveRunId(projectId, runId, startedAt, runChatId)
       setState(current => ({ ...current, running: true, error: null }))
       setCatchingUp(true)
       let replaying = since === 0
@@ -834,7 +806,7 @@ export function useAgentRun({
         setCatchingUp(false)
         currentRunIdRef.current = null
         setApprovalContext(null)
-        setStoredActiveRunId(projectId, null)
+        if (!isFix) setStoredActiveRunId(projectId, null)
         setState(current => ({
           ...current,
           running: false,
@@ -867,7 +839,8 @@ export function useAgentRun({
           currentRunIdRef.current = null
           setApprovalContext(null)
           // A run that may still be going keeps its id for a reload
-          if (gone) setStoredActiveRunId(projectId, null)
+          if (isFix && !gone) void stopBackgroundRun(runId).catch(() => {})
+          if (!isFix && gone) setStoredActiveRunId(projectId, null)
           setState(current => ({
             ...current,
             running: false,
@@ -977,6 +950,7 @@ export function useAgentRun({
     stop,
     detach,
     attach,
+    releaseFix,
     onDecision,
     needsConsent,
     allowConsent,

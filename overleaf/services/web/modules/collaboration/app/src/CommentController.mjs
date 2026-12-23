@@ -1,6 +1,4 @@
 import { expressify } from '@overleaf/promise-utils'
-import logger from '@overleaf/logger'
-import Modules from '../../../../app/src/infrastructure/Modules.mjs'
 import ChatApiHandler from '../../../../app/src/Features/Chat/ChatApiHandler.mjs'
 import EditorRealTimeController from '../../../../app/src/Features/Editor/EditorRealTimeController.mjs'
 import SessionManager from '../../../../app/src/Features/Authentication/SessionManager.mjs'
@@ -8,6 +6,7 @@ import UserInfoManager from '../../../../app/src/Features/User/UserInfoManager.m
 import UserInfoController from '../../../../app/src/Features/User/UserInfoController.mjs'
 import ChatManager from '../../../../app/src/Features/Chat/ChatManager.mjs'
 import DocumentUpdaterHandler from '../../../../app/src/Features/DocumentUpdater/DocumentUpdaterHandler.mjs'
+import { notifyCommentSent, saveCommentMessage } from './CommentMessages.mjs'
 
 async function getThreads(req, res) {
   const { project_id: projectId } = req.params
@@ -34,42 +33,18 @@ async function sendComment(req, res) {
     throw new Error('no logged-in user')
   }
 
-  const message = await ChatApiHandler.promises.sendComment(
+  const message = await saveCommentMessage({
     projectId,
     threadId,
     userId,
-    content
-  )
-
-  const user = await UserInfoManager.promises.getPersonalInfo(message.user_id)
-  message.user = UserInfoController.formatPersonalInfo(user)
-  message.clientId = clientId
-
-  // Emits socket 'new-comment' with (threadId, comment) to match frontend threads-context.tsx
-  EditorRealTimeController.emitToRoom(
-    projectId,
-    'new-comment',
-    threadId,
-    message
-  )
+    content,
+    clientId,
+  })
 
   res.json(message)
 
   // Notifications run after the response; a failure must not fail the comment.
-  Modules.promises.hooks
-    .fire('commentMessageSent', {
-      projectId,
-      threadId,
-      userId,
-      content,
-      messageId: message.id || message._id,
-    })
-    .catch(err => {
-      logger.error(
-        { err, projectId, threadId },
-        'failed to run commentMessageSent hooks'
-      )
-    })
+  notifyCommentSent({ projectId, threadId, userId, content, message })
 }
 
 // The /doc/:doc_id/ variants also update the comment range held by

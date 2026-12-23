@@ -1,8 +1,9 @@
-import { describe, it, beforeEach, vi } from 'vitest'
+import { describe, it, beforeEach, afterEach, vi } from 'vitest'
 import { expect } from 'chai'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import logger from '@overleaf/logger'
 
 const mockSetDocument = vi.hoisted(() => vi.fn(async () => ({})))
 vi.mock(
@@ -19,8 +20,36 @@ vi.mock(
   () => ({ default: { promises: mockAuth } })
 )
 
-const { assertProjectAccess, runInProjectScope, projectGateway } = await import(
-  '../../../app/src/AgentProjectGateway.mjs'
+const mockReview = vi.hoisted(() => ({
+  listComments: vi.fn(async () => []),
+  addComment: vi.fn(async () => ({ path: '/main.tex', startLine: 1, endLine: 1, text: 'x' })),
+}))
+vi.mock(
+  '../../../../collaboration/app/src/ReviewService.mjs',
+  () => {
+    class ReviewError extends Error {
+      constructor(code, message) {
+        super(message)
+        this.code = code
+        this.name = 'ReviewError'
+      }
+    }
+    return {
+      ReviewError,
+      listComments: (...args) => mockReview.listComments(...args),
+      addComment: (...args) => mockReview.addComment(...args),
+    }
+  }
+)
+
+const {
+  assertProjectAccess,
+  runInProjectScope,
+  projectGateway,
+  ReviewError,
+} = await import('../../../app/src/AgentProjectGateway.mjs')
+const { ReviewError: ServiceReviewError } = await import(
+  '../../../../collaboration/app/src/ReviewService.mjs'
 )
 
 const APP_SRC = path.resolve(
@@ -110,4 +139,131 @@ describe('import boundary', function () {
       expect(direct).to.deep.equal([])
     })
   }
+})
+
+describe('review service gateway', function () {
+  let infoSpy
+  const MUTATION_LOG = 'ai-assist project mutation'
+  const mutationLines = () =>
+    infoSpy.mock.calls.filter(call => call[1] === MUTATION_LOG)
+
+  beforeEach(function () {
+    mockAuth.canUserReadProject.mockReset().mockResolvedValue(true)
+    mockAuth.canUserWriteProjectContent.mockReset().mockResolvedValue(true)
+    mockReview.listComments.mockClear()
+    mockReview.addComment.mockClear()
+    infoSpy = vi.spyOn(logger, 'info').mockImplementation(() => {})
+  })
+
+  afterEach(function () {
+    infoSpy.mockRestore()
+  })
+
+  it('lists comments as the user in the scope', async function () {
+    await runInProjectScope({ projectId: 'p1', userId: USER }, () =>
+      projectGateway.reviewService.listComments('p1', 'main.tex')
+    )
+    expect(mockReview.listComments.mock.calls[0]).to.deep.equal([
+      { projectId: 'p1', userId: USER, path: 'main.tex' },
+    ])
+  })
+
+  it('adds comments as the user in the scope, whatever userId the caller names', async function () {
+    await runInProjectScope({ projectId: 'p1', userId: USER }, () =>
+      projectGateway.reviewService.addComment('p1', {
+        path: 'main.tex',
+        startLine: 1,
+        endLine: 1,
+        oldText: 'x',
+        comment: 'c',
+        userId: '999999999999999999999999',
+      })
+    )
+    const [sent] = mockReview.addComment.mock.calls[0]
+    expect(sent.userId).to.equal(USER)
+    expect(sent.projectId).to.equal('p1')
+  })
+
+  it('refuses another project with accessRevoked', async function () {
+    let listErr
+    let addErr
+    await runInProjectScope({ projectId: 'p1', userId: USER }, async () => {
+      try {
+        await projectGateway.reviewService.listComments('p2')
+      } catch (err) {
+        listErr = err
+      }
+      try {
+        await projectGateway.reviewService.addComment('p2', { path: 'a.tex' })
+      } catch (err) {
+        addErr = err
+      }
+    })
+    expect(listErr?.code).to.equal('accessRevoked')
+    expect(addErr?.code).to.equal('accessRevoked')
+    expect(mockReview.listComments.mock.calls).to.have.lengthOf(0)
+    expect(mockReview.addComment.mock.calls).to.have.lengthOf(0)
+  })
+
+  it('throws when called with no project scope', async function () {
+    let caught
+    try {
+      await projectGateway.reviewService.listComments('p1')
+    } catch (err) {
+      caught = err
+    }
+    expect(caught).to.be.an('error')
+    expect(mockReview.listComments.mock.calls).to.have.lengthOf(0)
+  })
+
+  it('logs one mutation line for an added comment', async function () {
+    mockReview.addComment.mockResolvedValueOnce({
+      path: 'main.tex',
+      startLine: 1,
+      endLine: 1,
+      text: 'x',
+    })
+    await runInProjectScope({ projectId: 'p1', userId: USER, runId: 'r1' }, () =>
+      projectGateway.reviewService.addComment('p1', {
+        path: 'main.tex',
+        startLine: 1,
+        endLine: 1,
+        oldText: 'x',
+        comment: 'c',
+      })
+    )
+    expect(mutationLines()).to.have.lengthOf(1)
+    expect(mutationLines()[0][0]).to.include({
+      op: 'addComment',
+      path: 'main.tex',
+      projectId: 'p1',
+      userId: USER,
+      runId: 'r1',
+    })
+  })
+
+  it('logs no mutation when the service rejects the comment', async function () {
+    mockReview.addComment.mockRejectedValueOnce(new Error('Document not found'))
+    let caught
+    await runInProjectScope({ projectId: 'p1', userId: USER }, async () => {
+      try {
+        await projectGateway.reviewService.addComment('p1', { path: 'x.tex' })
+      } catch (err) {
+        caught = err
+      }
+    })
+    expect(caught?.message).to.equal('Document not found')
+    expect(mutationLines()).to.have.lengthOf(0)
+  })
+
+  it('logs no mutation when listing comments', async function () {
+    await runInProjectScope({ projectId: 'p1', userId: USER }, () =>
+      projectGateway.reviewService.listComments('p1')
+    )
+    expect(mutationLines()).to.have.lengthOf(0)
+  })
+
+  it('re-exports ReviewError from the review service', function () {
+    expect(ReviewError).to.equal(ServiceReviewError)
+  })
 })

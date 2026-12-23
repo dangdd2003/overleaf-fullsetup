@@ -49,10 +49,17 @@ export const READ_ONLY_TOOLS = new Set([
   'highlight_in_pdf',
   'get_project_settings',
   'list_available_settings',
+  'list_comments',
   'web_search',
   CONNECTOR_SEARCH_TOOL,
   READ_CONNECTOR_RESULT_TOOL,
 ])
+
+/**
+ * Tools that write margin comments. A comment leaves the text as it is and the
+ * user can delete it, so an editing mode does not ask first.
+ */
+export const COMMENT_TOOLS = new Set(['add_comment'])
 
 /**
  * Settings that belong to this project and nothing else: the compiler engine,
@@ -91,6 +98,9 @@ export const FIX_TOOLS = new Set([
   'web_search',
   'web_fetch',
 ])
+
+// Need the user's own switch (reviewToolsRefusal)
+export const REVIEW_TOOLS = new Set(['list_comments', 'add_comment'])
 
 export function isInstructionPath(filePath) {
   if (typeof filePath !== 'string') return false
@@ -197,6 +207,10 @@ export function decide(mode, toolName, options = {}, context = {}) {
 
   if (READ_ONLY_TOOLS.has(toolName) || toolName === 'compile_project') {
     return 'allow'
+  }
+
+  if (COMMENT_TOOLS.has(toolName)) {
+    return normMode === 'plan' ? 'deny' : 'allow'
   }
 
   if (FILE_EDIT_TOOLS.has(toolName) || PROJECT_SETTINGS_TOOLS.has(toolName)) {

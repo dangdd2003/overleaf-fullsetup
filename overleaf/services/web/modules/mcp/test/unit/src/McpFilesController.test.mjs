@@ -10,8 +10,15 @@ const DocstoreManager = {
   promises: { getDoc: vi.fn(), getAllDocs: vi.fn() },
 }
 const DocumentUpdaterHandler = {
-  promises: { setDocument: vi.fn(), flushProjectToMongo: vi.fn().mockResolvedValue() },
+  promises: {
+    setDocument: vi.fn(),
+    flushProjectToMongo: vi.fn().mockResolvedValue(),
+    getDocument: vi.fn(),
+    flushDocToMongo: vi.fn(),
+  },
 }
+const ReviewService = { suggestEdit: vi.fn() }
+const AiAssistPreference = { reviewToolsRefusal: vi.fn() }
 const ProjectGetter = {
   promises: { getProject: vi.fn() },
 }
@@ -72,6 +79,18 @@ vi.mock('../../../../../app/src/Features/Editor/EditorController.mjs', () => ({
 }))
 vi.mock('../../../app/src/McpUrlFetcher.mjs', () => ({
   default: McpUrlFetcher,
+}))
+vi.mock('../../../../collaboration/app/src/ReviewService.mjs', () => ({
+  default: ReviewService,
+  ReviewError: class extends Error {
+    constructor(code, message) {
+      super(message)
+      this.code = code
+    }
+  },
+}))
+vi.mock('../../../../ai-assist/app/src/AiAssistPreference.mjs', () => ({
+  reviewToolsRefusal: AiAssistPreference.reviewToolsRefusal,
 }))
 vi.mock('node:fs/promises', () => ({ default: fsPromises, ...fsPromises }))
 
@@ -757,6 +776,144 @@ describe('McpFilesController.writeDoc', () => {
     expect(r.statusCode).toBe(409)
     expect(r.body.code).toBe('conflict')
     expect(EditorController.promises.upsertDocWithPath).not.toHaveBeenCalled()
+  })
+
+  describe('suggest', () => {
+    const LIVE = ['a', 'b']
+    const LIVE_HASH = crypto
+      .createHash('sha256')
+      .update(LIVE.join('\n'))
+      .digest('hex')
+    const existingDoc = {
+      docs: [{ path: '/main.tex', doc: { _id: 'd1' } }],
+      files: [],
+      folders: [],
+    }
+    const suggestReq = (body = {}) => ({
+      mcpUserId: 'u1',
+      params: { projectId: 'p1' },
+      body: { path: '/main.tex', content: 'a\nc', suggest: true, ...body },
+    })
+
+    beforeEach(() => {
+      ProjectEntityHandler.promises.getAllEntities.mockResolvedValue(existingDoc)
+      AiAssistPreference.reviewToolsRefusal.mockResolvedValue(null)
+      DocumentUpdaterHandler.promises.getDocument.mockResolvedValue({
+        lines: LIVE,
+        version: 7,
+      })
+      DocumentUpdaterHandler.promises.flushDocToMongo.mockResolvedValue()
+      ReviewService.suggestEdit.mockResolvedValue()
+    })
+
+    it('saves through ReviewService.suggestEdit as tracked changes', async () => {
+      const r = res()
+      await McpFilesController.writeDoc(suggestReq(), r)
+      expect(ReviewService.suggestEdit).toHaveBeenCalledWith({
+        projectId: 'p1',
+        docId: 'd1',
+        userId: 'u1',
+        lines: ['a', 'c'],
+        source: 'mcp',
+        version: 7,
+      })
+      expect(r.body).toEqual({
+        status: 'ok',
+        docId: 'd1',
+        created: false,
+        suggested: true,
+        lineCount: 2,
+        previousLineCount: 2,
+      })
+      expect(EditorController.promises.upsertDocWithPath).not.toHaveBeenCalled()
+    })
+
+    it('refuses a stale expectedHash with 409 and flushes before reading again', async () => {
+      const r = res()
+      await McpFilesController.writeDoc(
+        suggestReq({ expectedHash: 'stale' }),
+        r
+      )
+      expect(r.statusCode).toBe(409)
+      expect(r.body.code).toBe('conflict')
+      expect(DocumentUpdaterHandler.promises.flushDocToMongo).toHaveBeenCalledWith(
+        'p1',
+        'd1'
+      )
+      expect(ReviewService.suggestEdit).not.toHaveBeenCalled()
+    })
+
+    it('accepts a matching expectedHash', async () => {
+      const r = res()
+      await McpFilesController.writeDoc(
+        suggestReq({ expectedHash: LIVE_HASH }),
+        r
+      )
+      expect(ReviewService.suggestEdit).toHaveBeenCalled()
+      expect(r.body.suggested).toBe(true)
+    })
+
+    it('answers 404 and writes nothing for a missing document', async () => {
+      ProjectEntityHandler.promises.getAllEntities.mockResolvedValue({
+        docs: [],
+        files: [],
+        folders: [],
+      })
+      const r = res()
+      await McpFilesController.writeDoc(suggestReq(), r)
+      expect(r.statusCode).toBe(404)
+      expect(ReviewService.suggestEdit).not.toHaveBeenCalled()
+      expect(EditorController.promises.upsertDocWithPath).not.toHaveBeenCalled()
+    })
+
+    it('rejects a non-boolean suggest with 400', async () => {
+      const r = res()
+      await McpFilesController.writeDoc(suggestReq({ suggest: 'yes' }), r)
+      expect(r.statusCode).toBe(400)
+      expect(r.body.message).toBe('suggest must be a boolean')
+      expect(ReviewService.suggestEdit).not.toHaveBeenCalled()
+    })
+
+    it('rejects with code disabled and writes nothing when the switch is off', async () => {
+      AiAssistPreference.reviewToolsRefusal.mockResolvedValue('switch off')
+      await expect(
+        McpFilesController.writeDoc(suggestReq(), res())
+      ).rejects.toMatchObject({ code: 'disabled', message: 'switch off' })
+      expect(ReviewService.suggestEdit).not.toHaveBeenCalled()
+      expect(EditorController.promises.upsertDocWithPath).not.toHaveBeenCalled()
+    })
+
+    it('propagates a version conflict thrown by suggestEdit', async () => {
+      ReviewService.suggestEdit.mockRejectedValue(
+        new Error('document version changed')
+      )
+      await expect(
+        McpFilesController.writeDoc(suggestReq(), res())
+      ).rejects.toThrow('document version changed')
+    })
+
+    it('never checks the switch or suggests when suggest is false or absent', async () => {
+      EditorController.promises.upsertDocWithPath.mockResolvedValue({
+        doc: { _id: 'd1' },
+      })
+      for (const body of [
+        { path: '/main.tex', content: 'x' },
+        { path: '/main.tex', content: 'x', suggest: false },
+        { path: '/main.tex', content: 'x', suggest: null },
+      ]) {
+        const r = res()
+        await McpFilesController.writeDoc(
+          { mcpUserId: 'u1', params: { projectId: 'p1' }, body },
+          r
+        )
+        expect(r.body.suggested).toBeUndefined()
+        expect(r.body.status).toBe('ok')
+      }
+      expect(AiAssistPreference.reviewToolsRefusal).not.toHaveBeenCalled()
+      expect(DocumentUpdaterHandler.promises.getDocument).not.toHaveBeenCalled()
+      expect(ReviewService.suggestEdit).not.toHaveBeenCalled()
+      expect(EditorController.promises.upsertDocWithPath).toHaveBeenCalledTimes(3)
+    })
   })
 })
 

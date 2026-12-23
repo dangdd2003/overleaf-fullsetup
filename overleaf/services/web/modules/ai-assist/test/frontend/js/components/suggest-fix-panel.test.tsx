@@ -9,7 +9,7 @@ import { EditorProviders, PROJECT_ID } from '../../../../../../test/frontend/hel
 import { ProjectSnapshot } from '@/infrastructure/project-snapshot'
 import { EditorManagerContext } from '@/features/ide-react/context/editor-manager-context'
 import { LocalCompileContext } from '@/shared/context/local-compile-context'
-import { clearFixStore } from '../../../../frontend/js/features/ai-assist/agent/fix-store'
+import { clearFixStore, getStoredFix, getLastCompletedFix } from '../../../../frontend/js/features/ai-assist/agent/fix-store'
 import { takePendingHandoff } from '../../../../frontend/js/features/ai-assist/agent/chat-handoff'
 import SuggestFixPanel from '../../../../frontend/js/features/ai-assist/components/suggest-fix-panel'
 import { initServerSettings } from '../../../../frontend/js/features/ai-assist/provider-store'
@@ -70,6 +70,16 @@ function approval(stream: FakeEventSource, id = 'proposal-1', newText = 'hello w
   const edit = { ...EDIT, newText }
   stream.send({ type: 'toolCallStarted', id, name: 'edit_file', args: edit })
   stream.send({ type: 'awaitingApproval', id, kind: 'edit', edit })
+}
+const CHECK = { compiled: true, targetResolved: true, newErrors: [], newErrorCount: 0, remainingErrors: 0 }
+const FINGERPRINT = 'chapter3.tex:87:Undefined control sequence'
+function applyEdit(stream: FakeEventSource) {
+  stream.send({ type: 'toolCallStarted', id: 'e1', name: 'edit_file', args: EDIT })
+  stream.send({ type: 'toolCallFinished', id: 'e1', name: 'edit_file', result: { status: 'applied', path: 'main.tex', startLine: 3 }, isError: false })
+}
+function finishBuild(stream: FakeEventSource, fixCheck: object = CHECK) {
+  stream.send({ type: 'toolCallStarted', id: 'c1', name: 'compile_project', args: {} })
+  stream.send({ type: 'toolCallFinished', id: 'c1', name: 'compile_project', result: { status: 'success', errors: [], warnings: [], fixCheck }, isError: false })
 }
 async function start() {
   renderPanel()
@@ -135,6 +145,76 @@ describe('SuggestFixPanel background run', function () {
     expect(stream.url).to.include(`/runs/run-fix/stream?since=0`)
     expect(fetchMock.callHistory.calls('/ai-assist/providers/chat')).to.have.length(0)
     expect(fetchMock.callHistory.calls(`express:/ai-assist/projects/:projectId/web-tools`)).to.have.length(0)
+  })
+
+  it('sends the entry to fix and the log it came from', async function () {
+    await start()
+    const { fixContext } = requestBody(RUNS)
+    expect(fixContext.target).to.include({
+      level: 'error', message: 'Undefined control sequence', file: 'chapter3.tex', line: 87,
+    })
+    expect(fixContext.before).to.deep.equal({ errors: [], warnings: [] })
+  })
+
+  for (const [name, check, text] of [
+    ['gone', CHECK, /this problem is gone/],
+    ['still there', { ...CHECK, targetResolved: false, remainingErrors: 1 }, /this problem is still there/],
+    ['not verified', { ...CHECK, compiled: false, targetResolved: null }, /could not confirm/],
+  ] as const) {
+    it(`shows that the problem is ${name} after the build`, async function () {
+      const stream = await start()
+      applyEdit(stream)
+      finishBuild(stream, check)
+      stream.send({ type: 'turnFinished', reason: 'stop' })
+      expect(await screen.findByText(text)).to.exist
+    })
+  }
+
+  it('lists the errors that are new after the build', async function () {
+    const stream = await start()
+    applyEdit(stream)
+    finishBuild(stream, { ...CHECK, newErrors: [{ file: 'main.tex', line: 9, message: 'Missing $ inserted.' }], newErrorCount: 1, remainingErrors: 1 })
+    expect(await screen.findByText(/New errors after the fix/)).to.exist
+    expect(screen.getByText(/main\.tex:9 Missing \$ inserted\./)).to.exist
+    stream.send({ type: 'turnFinished', reason: 'stop' })
+  })
+
+  it('follows a run whose edit is in when the new log takes the panel away', async function () {
+    const { unmount } = renderPanel()
+    open()
+    await waitFor(() => expect(FakeEventSource.instances).to.have.length(1))
+    applyEdit(FakeEventSource.instances[0])
+    unmount()
+    expect(fetchMock.callHistory.calls(STOP)).to.have.length(0)
+    expect(FakeEventSource.instances[0].closed).to.be.true
+    const follower = FakeEventSource.instances[1]
+    expect(follower.url).to.include('/runs/run-fix/stream?since=2')
+    follower.seq = 2
+    finishBuild(follower)
+    follower.send({ type: 'turnFinished', reason: 'stop' })
+    await waitFor(() => expect(getStoredFix(PROJECT_ID, 'entry-1', FINGERPRINT)).to.include({ running: false, error: null }))
+    expect(getLastCompletedFix(PROJECT_ID)?.fingerprint).to.equal(FINGERPRINT)
+    const saved = getStoredFix(PROJECT_ID, 'entry-1', FINGERPRINT)
+    expect(JSON.stringify(saved?.transcript)).to.include('"targetResolved":true')
+  })
+
+  it('hands a followed run back to the panel of the same problem', async function () {
+    const { unmount } = renderPanel()
+    open()
+    await waitFor(() => expect(FakeEventSource.instances).to.have.length(1))
+    applyEdit(FakeEventSource.instances[0])
+    unmount()
+    // Every build gives its entries new keys
+    renderPanel({ ...LOG_ENTRY, key: 'entry-2' })
+    await waitFor(() => expect(FakeEventSource.instances).to.have.length(3))
+    expect(FakeEventSource.instances[1].closed).to.be.true
+    expect(screen.queryByText(/Couldn.t finish this request/)).to.not.exist
+    const stream = FakeEventSource.instances[2]
+    stream.seq = 2
+    finishBuild(stream, { ...CHECK, targetResolved: false, remainingErrors: 1 })
+    stream.send({ type: 'turnFinished', reason: 'stop' })
+    expect(await screen.findByText(/this problem is still there/)).to.exist
+    expect(fetchMock.callHistory.calls(STOP)).to.have.length(0)
   })
 
   it('does not start hidden runs for non-fixable entries', async function () {

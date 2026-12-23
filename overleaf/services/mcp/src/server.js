@@ -1,6 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/server'
 import { registerProjectTools } from './tools/projects.js'
 import { registerFileTools } from './tools/files.js'
+import { registerCommentTools } from './tools/comments.js'
 import { registerCompileTools } from './tools/compile.js'
 import { registerLatexTools } from './tools/latex.js'
 import { registerHistoryTools } from './tools/history.js'
@@ -21,6 +22,7 @@ const SERVER_INFO = { name: 'overleaf', version: '2.0.0' }
 const TOOL_CATEGORIES = [
   { key: 'projects', title: 'Projects', register: registerProjectTools },
   { key: 'files', title: 'Files', register: registerFileTools },
+  { key: 'comments', title: 'Comments', register: registerCommentTools },
   { key: 'compile', title: 'Compile', register: registerCompileTools },
   { key: 'latex', title: 'LaTeX', register: registerLatexTools },
   { key: 'history', title: 'History', register: registerHistoryTools },
@@ -46,6 +48,7 @@ const SECTIONS = [
   '7. Settings: update_project (invalid values return the allowed list); set_project_status archives/trashes/restores; delete_project only when the user explicitly asks.',
   '8. Tags are personal dashboard labels with no effect on files or access.',
   '9. Semantics: scan_latex and search_bib instead of manual regex.',
+  '10. Review: list_comments, then add_comment on lines; edit_file/edit_lines with suggest: true save tracked changes for the user to accept. If refused, the user has this switched off: do not retry, edit normally or say so.',
 ]
 
 export const OVERLEAF_INSTRUCTIONS = [

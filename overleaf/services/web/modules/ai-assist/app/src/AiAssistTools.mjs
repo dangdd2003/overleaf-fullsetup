@@ -1,3 +1,9 @@
+import {
+  applyChanges,
+  decisionsNotice,
+  isAcceptedSubset,
+  splitChanges,
+} from './AiAssistEditChanges.mjs'
 import { normalizeProjectPath } from './AiAssistProjectPath.mjs'
 import {
   introducedLatexEscape,
@@ -16,7 +22,9 @@ import {
   buildFingerprint,
   digestContent,
   diffFingerprints,
+  ReviewError,
 } from './AgentProjectGateway.mjs'
+import { reviewToolsRefusal } from './AiAssistPreference.mjs'
 import Settings from '@overleaf/settings'
 import { LatexLogParser } from './LatexLogParser.mjs'
 import { matchesGlob } from './AiAssistGlob.mjs'
@@ -48,6 +56,10 @@ const MAX_SEARCH_HITS = 50
 const MAX_SEARCH_CONTEXT_LINES = 5
 const MAX_SEARCH_HIT_CHARS = 2000
 const MAX_SEARCH_CONTEXT_CHARS = 300
+const MAX_COMMENT_ROWS = 50
+const MAX_COMMENT_MESSAGES = 5
+const MAX_COMMENT_QUOTE_CHARS = 200
+const MAX_COMMENT_MESSAGE_CHARS = 500
 const truncateSearchLine = (text, max) =>
   text.length > max ? `${text.slice(0, max)}... [truncated]` : text
 const MAX_REMEMBERED_COMPILES = 100
@@ -780,6 +792,47 @@ const EDIT_CONTEXT_LINES = 3
 const MAX_EDIT_EXCERPT_LINES = 40
 
 /**
+ * The part of a planned edit the user accepted, as a plan of its own that
+ * spans the first to the last accepted change, and what became of each change.
+ * Null when the ids do not name changes of this plan.
+ */
+function acceptedPart(plan, acceptedIds) {
+  const before = plan.baseText.split('\n')
+  const changes = splitChanges(before, plan.lines)
+  if (!isAcceptedSubset(acceptedIds, changes)) return null
+  const accepted = changes.filter(change => acceptedIds.includes(change.id))
+  const rejected = changes.filter(change => !acceptedIds.includes(change.id))
+  const describe = change => ({
+    startLine: change.startLine,
+    oldText: change.oldLines.join('\n'),
+    newText: change.newLines.join('\n'),
+  })
+  const acceptedChanges = accepted.map(describe)
+  const rejectedChanges = rejected.map(describe)
+  const decisions = {
+    acceptedChanges,
+    rejectedChanges,
+    notice: decisionsNotice(acceptedChanges, rejectedChanges),
+  }
+  if (!rejected.length) return { plan, decisions }
+
+  const lines = applyChanges(before, changes, acceptedIds)
+  const last = accepted[accepted.length - 1]
+  const from = accepted[0].startLine - 1
+  const to = last.startLine - 1 + last.oldLines.length
+  return {
+    plan: {
+      ...plan,
+      lines,
+      oldText: before.slice(from, to).join('\n'),
+      newText: lines.slice(from, to + lines.length - before.length).join('\n'),
+      startLine: from + 1,
+    },
+    decisions,
+  }
+}
+
+/**
  * Where an applied edit landed, in the document as it is now. Line numbers the
  * model read before the edit are stale below it; the new range, the shift and
  * the numbered lines around the change let it chain further edits without
@@ -1121,6 +1174,8 @@ export class AiAssistTools {
     pdfPageInspector = projectGateway.pdfPageInspector,
     pdfStyleInspector = projectGateway.pdfStyleInspector,
     pdfVisualDiff = projectGateway.pdfVisualDiff,
+    reviewService = projectGateway.reviewService,
+    reviewRefusal = reviewToolsRefusal,
   } = {}) {
     this.docUpdater = docUpdater
     this.entityHandler = entityHandler
@@ -1134,6 +1189,8 @@ export class AiAssistTools {
     this.pdfPageInspector = pdfPageInspector
     this.pdfStyleInspector = pdfStyleInspector
     this.pdfVisualDiff = pdfVisualDiff
+    this.reviewService = reviewService
+    this.reviewRefusal = reviewRefusal
     this.lastCompileResult = new Map()
     this._lastEdits = new Map()
     this._snapshots = new Map()
@@ -1857,6 +1914,8 @@ export class AiAssistTools {
       // Line-range, full-file and append plans are exact by construction.
       matchKind: plan.matchKind ?? 'exact',
       crossFile: Boolean(plan.crossFile),
+      // What the user accepts or rejects one by one in the editor
+      changes: splitChanges(plan.baseText.split('\n'), plan.lines),
       // Passed back to execute() so a write that now lands somewhere else
       // (the file or text moved since review) is refused as 'drifted'.
       reviewAnchor: {
@@ -2427,6 +2486,28 @@ export class AiAssistTools {
   }
 
   /**
+   * Runs a comment tool while the user's setting allows it: the setting may
+   * have been switched off since the run was offered the tool.
+   */
+  async _withReviewTools(userId, run) {
+    const refusal = await this.reviewRefusal(userId)
+    if (refusal) return { status: 'error', error: refusal }
+    try {
+      return await run()
+    } catch (err) {
+      if (err instanceof ReviewError) {
+        return { status: 'error', error: err.message }
+      }
+      throw err
+    }
+  }
+
+  /** The full path of a document the model may have named in part. */
+  async _commentPath(projectId, path) {
+    return (await this._resolveDoc(projectId, path))?.path ?? path
+  }
+
+  /**
    * Runs one tool call. Options: projectId, userId (the signed-in user; every
    * project access is checked for them), callId, compileInEditor, images,
    * imageProvider, `signal` (an AbortSignal: stops a long scan or compile
@@ -2473,6 +2554,7 @@ export class AiAssistTools {
       signal,
       onCommit,
       reviewAnchor = null,
+      acceptedChanges = null,
     }
   ) {
     const userId = await this._resolveValidUserId(rawUserId)
@@ -2681,7 +2763,7 @@ export class AiAssistTools {
       }
 
       case 'edit_file': {
-        const plan = await this._planEdit(projectId, args)
+        let plan = await this._planEdit(projectId, args)
         if (plan.result) return plan.result
         const latexRefusal = this._latexEscapeRefusal(plan)
         if (latexRefusal) return latexRefusal
@@ -2696,6 +2778,16 @@ export class AiAssistTools {
             reviewAnchor.matchedText !== plan.oldText)
         ) {
           return DRIFTED_EDIT_RESULT
+        }
+        // The user accepted only some of the changes they were shown
+        let decisions
+        if (acceptedChanges) {
+          const partial = acceptedPart(plan, acceptedChanges)
+          if (!partial) return DRIFTED_EDIT_RESULT
+          plan = partial.plan
+          decisions = partial.decisions
+          const partRefusal = this._latexEscapeRefusal(plan)
+          if (partRefusal) return partRefusal
         }
         // Compare text and pass the corresponding version to the updater,
         // which checks it under the same lock used to apply the edit.
@@ -2738,6 +2830,7 @@ export class AiAssistTools {
           oldText: plan.oldText,
           ...describeAppliedEdit(plan),
           ...(plan.note ? { note: plan.note } : {}),
+          ...(decisions ?? {}),
         }
       }
 
@@ -2838,6 +2931,55 @@ export class AiAssistTools {
           )
         })
       }
+
+      case 'list_comments':
+        return this._withReviewTools(userId, async () => {
+          const found = await this.reviewService.listComments(
+            projectId,
+            args.path ? await this._commentPath(projectId, args.path) : undefined
+          )
+          return {
+            total: found.length,
+            truncated: found.length > MAX_COMMENT_ROWS,
+            comments: found.slice(0, MAX_COMMENT_ROWS).map(comment => ({
+              path: comment.path.replace(/^\//, ''),
+              startLine: comment.startLine,
+              endLine: comment.endLine,
+              text: truncateSearchLine(comment.text, MAX_COMMENT_QUOTE_CHARS),
+              // The comment itself, then the latest replies
+              messages: [
+                ...comment.messages.slice(0, 1),
+                ...comment.messages.slice(1).slice(1 - MAX_COMMENT_MESSAGES),
+              ].map(message => ({
+                author: message.author,
+                content: truncateSearchLine(
+                  message.content,
+                  MAX_COMMENT_MESSAGE_CHARS
+                ),
+              })),
+            })),
+          }
+        })
+
+      case 'add_comment':
+        return this._withReviewTools(userId, async () => {
+          const path = await this._commentPath(projectId, args.path)
+          commitPoint(signal, onCommit)
+          const added = await this.reviewService.addComment(projectId, {
+            path,
+            startLine: optionalNumber(args.startLine),
+            endLine: optionalNumber(args.endLine),
+            oldText: args.oldText,
+            comment: args.comment,
+          })
+          return {
+            status: 'added',
+            path: added.path.replace(/^\//, ''),
+            startLine: added.startLine,
+            endLine: added.endLine,
+            text: truncateSearchLine(added.text, MAX_COMMENT_QUOTE_CHARS),
+          }
+        })
 
       case 'compile_project': {
         const clean = wantsCleanCompile(args)
@@ -3799,7 +3941,7 @@ export class AiAssistTools {
       {
         name: 'edit_file',
         description:
-          'Propose or make an edit to a project file. Replace oldText with newText; for a block longer than a few lines, pass startLine and endLine without oldText to replace those lines. Pass oldText: "" to append newText to the end of the file, and newText: "" to delete. oldText must match the file exactly once: if its result says it did not match, read those lines again. Each call is one change the user accepts or rejects in Manual mode. Refused in Plan mode.',
+          'Propose or make an edit to a project file. Replace oldText with newText; for a block longer than a few lines, pass startLine and endLine without oldText to replace those lines. Pass oldText: "" to append newText to the end of the file, and newText: "" to delete. oldText must match the file exactly once: if its result says it did not match, read those lines again. Make one call per logical change, with only the lines that change. In Manual mode the user accepts or rejects each separate change of a call, and only the accepted ones are saved: a result that says some were rejected lists them, so do not propose those again. Refused in Plan mode.',
         parameters: {
           type: 'object',
           properties: {
@@ -3837,6 +3979,50 @@ export class AiAssistTools {
             content: { type: 'string', description: 'Initial file content' },
           },
           required: ['path', 'content'],
+        },
+      },
+      {
+        name: 'list_comments',
+        description:
+          'The open review comments in the project, each with its file, lines, the text it is on and its messages. Resolved comments are left out. Pass path for one file. Use it before add_comment, so you do not repeat a point someone already made.',
+        parameters: {
+          type: 'object',
+          properties: {
+            path: {
+              type: 'string',
+              description: 'Only list the comments in this file, e.g. chapters/intro.tex',
+            },
+          },
+        },
+      },
+      {
+        name: 'add_comment',
+        description:
+          "Add a review comment in the margin of a project file, under the user's name. The text of the file does not change. Use it to report a finding where it is, when the user asks for a review or for comments; to change the text, use edit_file. Make one call per finding. Refused in Plan mode.",
+        parameters: {
+          type: 'object',
+          properties: {
+            path: { type: 'string', description: 'Path to file' },
+            startLine: {
+              type: 'number',
+              description: '1-based first line, as numbered by read_file.',
+            },
+            endLine: {
+              type: 'number',
+              description: '1-based last line, inclusive.',
+            },
+            oldText: {
+              type: 'string',
+              description:
+                'The exact text on those lines that the comment is about: a phrase or a sentence, not a whole paragraph.',
+            },
+            comment: {
+              type: 'string',
+              description:
+                'The comment, in plain text: what is wrong and what would fix it.',
+            },
+          },
+          required: ['path', 'startLine', 'endLine', 'oldText', 'comment'],
         },
       },
       {

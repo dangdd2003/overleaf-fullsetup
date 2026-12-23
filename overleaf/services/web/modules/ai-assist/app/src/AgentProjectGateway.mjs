@@ -18,6 +18,11 @@ import CompileManager from '../../../../app/src/Features/Compile/CompileManager.
 import ClsiManager from '../../../../app/src/Features/Compile/ClsiManager.mjs'
 import { User } from '../../../../app/src/models/User.mjs'
 import {
+  addComment,
+  listComments,
+  ReviewError,
+} from '../../../collaboration/app/src/ReviewService.mjs'
+import {
   inspectPdfPage,
   overviewPdfPages,
   searchPdfText,
@@ -130,10 +135,14 @@ async function checkWrite(projectId, op, target) {
     throw err
   }
   await assertProjectAccess(pid, scope.userId, 'write')
+  logMutation(scope, op, target)
+}
+
+function logMutation(scope, op, target) {
   logger.info(
     {
       runId: scope.runId ?? undefined,
-      projectId: pid,
+      projectId: scope.projectId,
       userId: scope.userId,
       op,
       path: target ?? undefined,
@@ -325,6 +334,24 @@ const pdfVisualDiff = {
   remember: pdfRead(options => rememberBuildPages(options)),
 }
 
+// Comments are made as the user in the scope. ReviewService checks that they
+// may comment, which a reviewer without write access also may.
+const reviewService = {
+  listComments: read((projectId, path) =>
+    listComments({ projectId, userId: currentScope().userId, path })
+  ),
+  addComment: read(async (projectId, comment) => {
+    const scope = currentScope()
+    const added = await addComment({
+      ...comment,
+      projectId,
+      userId: scope.userId,
+    })
+    logMutation(scope, 'addComment', added.path)
+    return added
+  }),
+}
+
 /**
  * The core handlers the tools use, in the shape AiAssistTools takes them.
  * Pass an object with the same keys to AiAssistTools to test without core.
@@ -341,11 +368,13 @@ export const projectGateway = {
   pdfPageInspector,
   pdfStyleInspector,
   pdfVisualDiff,
+  reviewService,
 }
 
 // Pure helpers and error classes from core. They touch no project data, so
 // they are re-exported here rather than imported by the tools.
 export {
+  ReviewError,
   PdfPageError,
   PDF_PAGE_ERRORS,
   REGIONS,

@@ -24,10 +24,11 @@
  * - `read`: the read-only tools (index queries, search, read, compile result,
  *   PDF views, web tools). Edits, file creation, compiling and settings are
  *   refused.
+ * - `review`: `read` plus add_comment, when the user lets AI comment.
  * - `edit`: `read` plus edit_file and create_file, and compile_project.
  * - `full`: whatever the mode allows.
  */
-export type SlashCommandScope = 'read' | 'edit' | 'full'
+export type SlashCommandScope = 'read' | 'review' | 'edit' | 'full'
 
 /** Whether the command needs highlighted text to make sense. */
 export type SelectionNeed = 'preferred' | 'none'

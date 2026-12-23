@@ -8,6 +8,7 @@ import {
   TreeStructure,
   Package,
   Bookmarks,
+  ChatCircleText,
   PencilSimple,
   FilePlus,
   Play,
@@ -78,6 +79,9 @@ export function getToolIcon(name: string, size = 13) {
       return <PencilSimple size={size} />
     case 'create_file':
       return <FilePlus size={size} />
+    case 'list_comments':
+    case 'add_comment':
+      return <ChatCircleText size={size} />
     case 'compile_project':
       return <Play size={size} />
     case 'get_compile_result':
@@ -353,6 +357,10 @@ function summariseCall(
         return t('ai_assist_tool_edit_file', 'Edited file')
       case 'create_file':
         return t('ai_assist_tool_create_file', 'Created file')
+      case 'list_comments':
+        return t('ai_assist_tool_list_comments', 'Read comments')
+      case 'add_comment':
+        return t('ai_assist_tool_add_comment', 'Added comment')
       case 'compile_project':
         return wantsCleanCompile(args)
           ? t('ai_assist_tool_compile_project_clean', 'Rebuilt from scratch')
@@ -536,6 +544,21 @@ function summariseCall(
           count: result?.hits?.length ?? 0,
           defaultValue: `"__query__" — __count__ hit${result?.hits?.length === 1 ? '' : 's'}`,
         }).replace('\u0000', () => String(args.query ?? '')),
+      }
+    case 'list_comments':
+      return {
+        action: t('ai_assist_tool_list_comments', 'Read comments'),
+        target: args.path,
+        isFile: Boolean(args.path),
+        meta: typeof result?.total === 'number' ? String(result.total) : undefined,
+      }
+    case 'add_comment':
+      return {
+        action: t('ai_assist_tool_add_comment', 'Added comment'),
+        target: result?.path ?? args.path,
+        isFile: true,
+        fileLine: result?.startLine,
+        lineRange: appliedLineRange(result),
       }
     case 'edit_file': {
       const isRejected = result?.status === 'rejected'

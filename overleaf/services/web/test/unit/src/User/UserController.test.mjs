@@ -618,6 +618,91 @@ describe('UserController', function () {
       })
     })
 
+    it('should set aiFeatures.reviewTools to true', function (ctx) {
+      return new Promise(resolve => {
+        ctx.req.body = { aiFeatures: { reviewTools: true } }
+        ctx.res.sendStatus = code => {
+          ctx.user.aiFeatures.reviewTools.should.equal(true)
+          resolve()
+        }
+        ctx.UserController.updateUserSettings(ctx.req, ctx.res, ctx.next)
+      })
+    })
+
+    it('should set aiFeatures.reviewTools to false', function (ctx) {
+      return new Promise(resolve => {
+        ctx.user.aiFeatures = { reviewTools: true }
+        ctx.req.body = { aiFeatures: { reviewTools: false } }
+        ctx.res.sendStatus = code => {
+          ctx.user.aiFeatures.reviewTools.should.equal(false)
+          resolve()
+        }
+        ctx.UserController.updateUserSettings(ctx.req, ctx.res, ctx.next)
+      })
+    })
+
+    it('should leave aiFeatures.enabled alone when only reviewTools is sent', function (ctx) {
+      return new Promise(resolve => {
+        ctx.user.aiFeatures = { enabled: true }
+        ctx.req.body = { aiFeatures: { reviewTools: true } }
+        ctx.res.sendStatus = code => {
+          ctx.user.aiFeatures.enabled.should.equal(true)
+          ctx.user.aiFeatures.reviewTools.should.equal(true)
+          resolve()
+        }
+        ctx.UserController.updateUserSettings(ctx.req, ctx.res, ctx.next)
+      })
+    })
+
+    it('should leave aiFeatures.reviewTools alone when only enabled is sent', function (ctx) {
+      return new Promise(resolve => {
+        ctx.user.aiFeatures = { reviewTools: true }
+        ctx.req.body = { aiFeatures: { enabled: false } }
+        ctx.res.sendStatus = code => {
+          ctx.user.aiFeatures.enabled.should.equal(false)
+          ctx.user.aiFeatures.reviewTools.should.equal(true)
+          resolve()
+        }
+        ctx.UserController.updateUserSettings(ctx.req, ctx.res, ctx.next)
+      })
+    })
+
+    it('should set aiFeatures.enabled and reviewTools together', function (ctx) {
+      return new Promise(resolve => {
+        ctx.req.body = { aiFeatures: { enabled: true, reviewTools: false } }
+        ctx.res.sendStatus = code => {
+          ctx.user.aiFeatures.enabled.should.equal(true)
+          ctx.user.aiFeatures.reviewTools.should.equal(false)
+          resolve()
+        }
+        ctx.UserController.updateUserSettings(ctx.req, ctx.res, ctx.next)
+      })
+    })
+
+    it('rejects a non-boolean reviewTools without saving', function (ctx) {
+      return new Promise(resolve => {
+        ctx.req.body = { aiFeatures: { reviewTools: 'true' } }
+        ctx.res.sendStatus = code => {
+          code.should.equal(400)
+          ctx.user.save.called.should.equal(false)
+          resolve()
+        }
+        ctx.UserController.updateUserSettings(ctx.req, ctx.res, ctx.next)
+      })
+    })
+
+    it('rejects an empty aiFeatures object without saving', function (ctx) {
+      return new Promise(resolve => {
+        ctx.req.body = { aiFeatures: {} }
+        ctx.res.sendStatus = code => {
+          code.should.equal(400)
+          ctx.user.save.called.should.equal(false)
+          resolve()
+        }
+        ctx.UserController.updateUserSettings(ctx.req, ctx.res, ctx.next)
+      })
+    })
+
     it('should keep darkModePdf a boolean', function (ctx) {
       return new Promise(resolve => {
         ctx.req.body = { darkModePdf: 'foobar' }

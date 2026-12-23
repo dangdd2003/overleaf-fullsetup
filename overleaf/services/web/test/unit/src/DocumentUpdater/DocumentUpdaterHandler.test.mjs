@@ -764,6 +764,83 @@ describe('DocumentUpdaterHandler', function () {
     })
   })
 
+  describe('addComment', function () {
+    beforeEach(function (ctx) {
+      ctx.thread_id = 'mock-thread-id-1'
+      ctx.offset = 4
+      ctx.content = 'quick'
+    })
+
+    describe('successfully', function () {
+      beforeEach(function (ctx) {
+        ctx.docUpdaterMock
+          .post(
+            `/project/${ctx.project_id}/doc/${ctx.doc_id}/comment/${ctx.thread_id}`,
+            { user_id: ctx.user_id, offset: ctx.offset, content: ctx.content }
+          )
+          .reply(204)
+      })
+
+      it('should add the comment in the document updater', async function (ctx) {
+        const result = await ctx.handler.promises.addComment(
+          ctx.project_id,
+          ctx.doc_id,
+          ctx.thread_id,
+          ctx.user_id,
+          ctx.offset,
+          ctx.content
+        )
+        expect(ctx.docUpdaterMock.isDone()).to.be.true
+        expect(result).to.deep.equal({})
+      })
+    })
+
+    describe('when the document updater returns a conflict', function () {
+      beforeEach(function (ctx) {
+        ctx.docUpdaterMock
+          .post(
+            `/project/${ctx.project_id}/doc/${ctx.doc_id}/comment/${ctx.thread_id}`
+          )
+          .reply(409)
+      })
+
+      it('should return a conflict', async function (ctx) {
+        const result = await ctx.handler.promises.addComment(
+          ctx.project_id,
+          ctx.doc_id,
+          ctx.thread_id,
+          ctx.user_id,
+          ctx.offset,
+          ctx.content
+        )
+        expect(result).to.deep.equal({ conflict: true })
+      })
+    })
+
+    describe('when the document updater returns a failure error code', function () {
+      beforeEach(function (ctx) {
+        ctx.docUpdaterMock
+          .post(
+            `/project/${ctx.project_id}/doc/${ctx.doc_id}/comment/${ctx.thread_id}`
+          )
+          .reply(500)
+      })
+
+      it('should reject with an error', async function (ctx) {
+        await expect(
+          ctx.handler.promises.addComment(
+            ctx.project_id,
+            ctx.doc_id,
+            ctx.thread_id,
+            ctx.user_id,
+            ctx.offset,
+            ctx.content
+          )
+        ).to.be.rejected
+      })
+    })
+  })
+
   describe('deleteThread', function () {
     beforeEach(function (ctx) {
       ctx.thread_id = 'mock-thread-id-1'

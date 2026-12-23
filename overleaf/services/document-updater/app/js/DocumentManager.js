@@ -494,6 +494,50 @@ const DocumentManager = {
     return comment
   },
 
+  /**
+   * Adds a comment range over existing text, as the editor does when a user
+   * comments on a selection. `content` must be the text at `offset`: when it is
+   * not, the document has moved on and nothing is changed.
+   */
+  async addComment(projectId, docId, commentId, userId, offset, content) {
+    // Circular dependencies. Import at runtime.
+    const UpdateManager = require('./UpdateManager')
+
+    const { lines, version, alreadyLoaded, type } = await DocumentManager.getDoc(
+      projectId,
+      docId
+    )
+    if (lines == null || version == null) {
+      throw new Errors.NotFoundError(`document not found: ${docId}`)
+    }
+    if (type === 'history-ot') {
+      throw new Errors.OTTypeMismatchError('sharejs-text-ot', 'history-ot')
+    }
+    const text = lines.join('\n')
+    if (text.slice(offset, offset + content.length) !== content) {
+      return { conflict: true }
+    }
+
+    await UpdateManager.promises.applyUpdate(projectId, docId, {
+      doc: docId,
+      op: [{ c: content, p: offset, t: commentId }],
+      v: version,
+      meta: { user_id: userId },
+    })
+
+    // As in setDoc: a document nobody has open does not stay in redis
+    if (alreadyLoaded) {
+      await DocumentManager.flushDocIfLoaded(projectId, docId)
+    } else {
+      try {
+        await DocumentManager.flushAndDeleteDoc(projectId, docId, {})
+      } finally {
+        HistoryManager.flushProjectChangesAsync(projectId)
+      }
+    }
+    return {}
+  },
+
   async deleteComment(projectId, docId, commentId, userId) {
     const { lines, version, ranges, pathname, historyRangesSupport, type } =
       await DocumentManager.getDoc(projectId, docId)
@@ -806,6 +850,26 @@ const DocumentManager = {
       threadId,
       userId,
       resolved
+    )
+  },
+
+  async addCommentWithLock(
+    projectId,
+    docId,
+    commentId,
+    userId,
+    offset,
+    content
+  ) {
+    const UpdateManager = require('./UpdateManager')
+    return await UpdateManager.promises.lockUpdatesAndDo(
+      DocumentManager.addComment,
+      projectId,
+      docId,
+      commentId,
+      userId,
+      offset,
+      content
     )
   },
 

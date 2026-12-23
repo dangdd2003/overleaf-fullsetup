@@ -36,6 +36,8 @@ export type ApprovalDecision = {
   revise?: boolean
   note?: string
   nextMode?: AgentMode
+  /** The changes of an edit to save, by id; left out, all of them. */
+  acceptedChanges?: string[]
 }
 
 /** What the chat shows while an approval is pending, beyond the call itself. */

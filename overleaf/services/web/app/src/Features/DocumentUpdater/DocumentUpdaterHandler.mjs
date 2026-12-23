@@ -317,6 +317,29 @@ async function reopenThread(projectId, docId, threadId, userId) {
   )
 }
 
+/**
+ * Anchors a comment thread to existing text. Returns { conflict: true } when
+ * `content` is no longer the text at `offset`.
+ */
+async function addComment(projectId, docId, threadId, userId, offset, content) {
+  try {
+    await fetchNothing(
+      `${BASE_URL}/project/${projectId}/doc/${docId}/comment/${threadId}`,
+      {
+        method: 'POST',
+        json: { user_id: userId, offset, content },
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      }
+    )
+  } catch (err) {
+    if (err instanceof RequestFailedError && err.response.status === 409) {
+      return { conflict: true }
+    }
+    throw err
+  }
+  return {}
+}
+
 async function deleteThread(projectId, docId, threadId, userId) {
   await fetchNothing(
     `${BASE_URL}/project/${projectId}/doc/${docId}/comment/${threadId}`,
@@ -585,6 +608,7 @@ const DocumentUpdaterHandler = {
   acceptChanges,
   resolveThread,
   reopenThread,
+  addComment,
   deleteThread,
   resyncProjectHistory,
   blockProject,

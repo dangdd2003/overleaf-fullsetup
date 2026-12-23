@@ -620,6 +620,33 @@ async function reopenComment(req, res) {
   res.sendStatus(204) // No Content
 }
 
+const addCommentSchema = z.object({
+  params: commentParamsSchema,
+  body: z.strictObject({
+    user_id: zz.objectId(),
+    offset: z.number().int().min(0),
+    content: z.string().min(1),
+  }),
+})
+
+async function addComment(req, res) {
+  const { params, body } = parseReq(req, addCommentSchema)
+  const { project_id: projectId, doc_id: docId, comment_id: commentId } = params
+  const { user_id: userId, offset, content } = body
+  logger.debug({ projectId, docId, commentId }, 'adding comment via http')
+  const result = await DocumentManager.promises.addCommentWithLock(
+    projectId,
+    docId,
+    commentId,
+    userId,
+    offset,
+    content
+  )
+  if (result?.conflict) return res.sendStatus(409)
+  logger.debug({ projectId, docId, commentId }, 'added comment via http')
+  res.sendStatus(204) // No Content
+}
+
 async function deleteComment(req, res) {
   const { params, body } = parseReq(req, commentWithUserSchema, {
     logOnly: true,
@@ -922,6 +949,7 @@ module.exports = {
   acceptChanges: expressify(acceptChanges),
   resolveComment: expressify(resolveComment),
   reopenComment: expressify(reopenComment),
+  addComment: expressify(addComment),
   deleteComment: expressify(deleteComment),
   updateProject: expressify(updateProject),
   resyncProjectHistory: expressify(resyncProjectHistory),

@@ -224,6 +224,8 @@ export const UserSchema = new Schema(
     },
     aiFeatures: {
       enabled: { type: Boolean, default: false },
+      // lets AI and MCP comment on and suggest changes to the user's projects
+      reviewTools: { type: Boolean, default: false },
     },
     alphaProgram: { type: Boolean, default: false }, // experimental features
     betaProgram: { type: Boolean, default: false },

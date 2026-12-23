@@ -120,6 +120,8 @@ const OPENAPI_SPEC = {
       },
       post: {
         summary: 'Create or replace a text document',
+        description:
+          'suggest: true saves the change to an existing document as tracked changes instead of a direct edit. It needs AI comments and suggestions to be on in the user\'s Account settings; otherwise 403 forbidden.',
         operationId: 'writeDoc',
         responses: { '200': { description: 'Write result' } },
       },
@@ -316,6 +318,22 @@ const OPENAPI_SPEC = {
         summary: 'Map a PDF position to source lines, or a source line to PDF positions',
         operationId: 'syncTex',
         responses: { '200': { description: 'SyncTeX positions' } },
+      },
+    },
+    '/projects/{projectId}/comments': {
+      get: {
+        summary: 'List open comments, optionally for one document (path)',
+        description:
+          'Needs AI comments and suggestions to be on in the user\'s Account settings; otherwise 403 forbidden.',
+        operationId: 'listComments',
+        responses: { '200': { description: 'Open comment threads' } },
+      },
+      post: {
+        summary: 'Comment on lines of a text document',
+        description:
+          'Needs AI comments and suggestions to be on in the user\'s Account settings; otherwise 403 forbidden.',
+        operationId: 'addComment',
+        responses: { '200': { description: 'Created comment thread' } },
       },
     },
     '/projects/{projectId}/history': {

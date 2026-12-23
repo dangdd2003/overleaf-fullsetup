@@ -392,6 +392,9 @@ function recordEdit(span, name, args, result, finished, turn) {
     return
   }
 
+  for (const change of result?.rejectedChanges ?? []) {
+    span.rejected.push(`edit_file ${path} change at line ${change.startLine} rejected`)
+  }
   const edit = { path, status }
   const startLine = numberOrUndefined(result?.startLine ?? args.startLine)
   const endLine = numberOrUndefined(result?.endLine ?? args.endLine)

@@ -51,6 +51,19 @@ describe('AiAssistModePolicy', () => {
       }
     })
 
+    it('lets every mode read the margin comments', () => {
+      expect(READ_ONLY_TOOLS.has('list_comments')).to.equal(true)
+      for (const mode of MODES) {
+        expect(decide(mode, 'list_comments')).to.equal('allow')
+      }
+    })
+
+    it('lets the editing modes add a comment, and plan refuses it', () => {
+      expect(decide('manual', 'add_comment')).to.equal('allow')
+      expect(decide('acceptEdits', 'add_comment')).to.equal('allow')
+      expect(decide('plan', 'add_comment')).to.equal('deny')
+    })
+
     it('handles manual mode', () => {
       expect(decide('manual', 'read_file')).to.equal('allow')
       expect(decide('manual', 'compile_project')).to.equal('allow')

@@ -1360,6 +1360,219 @@ describe('DocumentManager', function () {
     })
   })
 
+  describe('addComment', function () {
+    beforeEach(function () {
+      this.comment_id = 'mock-comment-id'
+      this.version = 34
+      this.lines = ['the quick', 'brown fox']
+      this.offset = 4
+      this.content = 'quick'
+      this.DocumentManager.promises.getDoc = sinon.stub().resolves({
+        lines: this.lines,
+        version: this.version,
+        ranges: {},
+        pathname: this.pathname,
+        projectHistoryId: this.projectHistoryId,
+        unflushedTime: Date.now() - 1e9,
+        alreadyLoaded: true,
+        historyRangesSupport: false,
+        type: 'sharejs-text-ot',
+      })
+      this.DocumentManager.promises.flushDocIfLoaded = sinon.stub().resolves()
+      this.DocumentManager.promises.flushAndDeleteDoc = sinon.stub().resolves()
+    })
+
+    describe('successfully', function () {
+      beforeEach(async function () {
+        this.result = await this.DocumentManager.promises.addComment(
+          this.project_id,
+          this.doc_id,
+          this.comment_id,
+          this.user_id,
+          this.offset,
+          this.content
+        )
+      })
+
+      it('should apply a comment op at the offset', function () {
+        this.UpdateManager.promises.applyUpdate.should.have.been.calledWith(
+          this.project_id,
+          this.doc_id,
+          {
+            doc: this.doc_id,
+            op: [{ c: this.content, p: this.offset, t: this.comment_id }],
+            v: this.version,
+            meta: { user_id: this.user_id },
+          }
+        )
+      })
+
+      it('should return no conflict', function () {
+        expect(this.result).to.deep.equal({})
+      })
+
+      it('should flush the doc when it is already loaded', function () {
+        this.DocumentManager.promises.flushDocIfLoaded
+          .calledWith(this.project_id, this.doc_id)
+          .should.equal(true)
+        this.DocumentManager.promises.flushAndDeleteDoc.called.should.equal(
+          false
+        )
+      })
+    })
+
+    describe('when the doc was not loaded', function () {
+      beforeEach(async function () {
+        this.DocumentManager.promises.getDoc = sinon.stub().resolves({
+          lines: this.lines,
+          version: this.version,
+          ranges: {},
+          pathname: this.pathname,
+          projectHistoryId: this.projectHistoryId,
+          alreadyLoaded: false,
+          historyRangesSupport: false,
+          type: 'sharejs-text-ot',
+        })
+        await this.DocumentManager.promises.addComment(
+          this.project_id,
+          this.doc_id,
+          this.comment_id,
+          this.user_id,
+          this.offset,
+          this.content
+        )
+      })
+
+      it('should flush and delete the doc', function () {
+        this.DocumentManager.promises.flushAndDeleteDoc
+          .calledWith(this.project_id, this.doc_id, {})
+          .should.equal(true)
+        this.DocumentManager.promises.flushDocIfLoaded.called.should.equal(
+          false
+        )
+      })
+
+      it('should flush the project changes to history', function () {
+        this.HistoryManager.flushProjectChangesAsync
+          .calledWith(this.project_id)
+          .should.equal(true)
+      })
+    })
+
+    describe('when flushing a doc that was not loaded fails', function () {
+      beforeEach(function () {
+        this.DocumentManager.promises.getDoc = sinon.stub().resolves({
+          lines: this.lines,
+          version: this.version,
+          ranges: {},
+          pathname: this.pathname,
+          alreadyLoaded: false,
+          historyRangesSupport: false,
+          type: 'sharejs-text-ot',
+        })
+        this.DocumentManager.promises.flushAndDeleteDoc = sinon
+          .stub()
+          .rejects(new Error('boom!'))
+      })
+
+      it('should still flush the project changes to history', async function () {
+        await expect(
+          this.DocumentManager.promises.addComment(
+            this.project_id,
+            this.doc_id,
+            this.comment_id,
+            this.user_id,
+            this.offset,
+            this.content
+          )
+        ).to.be.rejectedWith('boom!')
+        this.HistoryManager.flushProjectChangesAsync
+          .calledWith(this.project_id)
+          .should.equal(true)
+      })
+    })
+
+    describe('when the text at the offset has changed', function () {
+      beforeEach(function () {
+        this.DocumentManager.promises.getDoc = sinon.stub().resolves({
+          lines: ['the slow', 'brown fox'],
+          version: this.version,
+          ranges: {},
+          pathname: this.pathname,
+          alreadyLoaded: true,
+          historyRangesSupport: false,
+          type: 'sharejs-text-ot',
+        })
+      })
+
+      it('should return a conflict and change nothing', async function () {
+        const result = await this.DocumentManager.promises.addComment(
+          this.project_id,
+          this.doc_id,
+          this.comment_id,
+          this.user_id,
+          this.offset,
+          this.content
+        )
+        expect(result).to.deep.equal({ conflict: true })
+        this.UpdateManager.promises.applyUpdate.called.should.equal(false)
+        this.DocumentManager.promises.flushDocIfLoaded.called.should.equal(
+          false
+        )
+      })
+    })
+
+    describe('when the doc is not found', function () {
+      beforeEach(function () {
+        this.DocumentManager.promises.getDoc = sinon
+          .stub()
+          .resolves({ lines: null, version: null, ranges: null })
+      })
+
+      it('should throw a NotFoundError and change nothing', async function () {
+        await expect(
+          this.DocumentManager.promises.addComment(
+            this.project_id,
+            this.doc_id,
+            this.comment_id,
+            this.user_id,
+            this.offset,
+            this.content
+          )
+        ).to.be.rejectedWith(Errors.NotFoundError)
+        this.UpdateManager.promises.applyUpdate.called.should.equal(false)
+      })
+    })
+
+    describe('when the doc uses history-ot', function () {
+      beforeEach(function () {
+        this.DocumentManager.promises.getDoc = sinon.stub().resolves({
+          lines: { content: 'the quick brown fox', comments: [] },
+          version: this.version,
+          ranges: {},
+          pathname: this.pathname,
+          alreadyLoaded: true,
+          historyRangesSupport: true,
+          type: 'history-ot',
+        })
+      })
+
+      it('should throw an OTTypeMismatchError and change nothing', async function () {
+        await expect(
+          this.DocumentManager.promises.addComment(
+            this.project_id,
+            this.doc_id,
+            this.comment_id,
+            this.user_id,
+            this.offset,
+            this.content
+          )
+        ).to.be.rejectedWith(Errors.OTTypeMismatchError)
+        this.UpdateManager.promises.applyUpdate.called.should.equal(false)
+      })
+    })
+  })
+
   describe('updateCommentState', function () {
     beforeEach(function () {
       this.comment_id = 'mock-comment-id'

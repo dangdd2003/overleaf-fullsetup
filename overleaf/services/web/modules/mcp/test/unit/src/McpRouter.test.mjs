@@ -6,6 +6,7 @@ import McpRouter, {
   mcpHandler,
 } from '../../../app/src/McpRouter.mjs'
 import Errors from '../../../../../app/src/Features/Errors/Errors.js'
+import { ReviewError } from '../../../../collaboration/app/src/ReviewService.mjs'
 
 function makeRouter() {
   return {
@@ -248,6 +249,23 @@ describe('McpRouter', function () {
     }
   })
 
+  it('registers comment routes behind read authz, not write authz', function () {
+    Settings.enableMcp = true
+    apply()
+
+    for (const [stub, path] of [
+      [publicApiRouter.get, '/api/v0/mcp/projects/:projectId/comments'],
+      [publicApiRouter.post, '/api/v0/mcp/projects/:projectId/comments'],
+    ]) {
+      const call = stub.getCalls().find(c => c.args[0] === path)
+      expect(call, path).toBeDefined()
+      const names = call.args.slice(1).map(h => h.name)
+      expect(names).toContain('requireMcpAuth')
+      expect(names).toContain('requireMcpProjectRead')
+      expect(names).not.toContain('requireMcpProjectWrite')
+    }
+  })
+
   it('registers history reads behind read authz and restore behind write authz', function () {
     Settings.enableMcp = true
     apply()
@@ -336,6 +354,14 @@ describe('mcpHandler', function () {
     expect(res.statusCode).toBe(400)
     expect(res.body.code).toBe('validation_error')
     expect(res.body.message).toBe('blocked element name')
+  })
+
+  it('reports a refused review action as forbidden with a hint', async function () {
+    const res = await runHandlerThrowing(new ReviewError('disabled', 'x'))
+    expect(res.statusCode).toBe(403)
+    expect(res.body.code).toBe('forbidden')
+    expect(res.body.message).toBe('x')
+    expect(res.body.hint).toBeTruthy()
   })
 
   it('reports a name already in use as a conflict', async function () {

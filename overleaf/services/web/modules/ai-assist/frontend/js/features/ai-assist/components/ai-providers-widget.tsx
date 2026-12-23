@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { postJSON } from '@/infrastructure/fetch-json'
 import getMeta from '@/utils/meta'
 import OLButton from '@/shared/components/ol/ol-button'
+import OLFormSwitch from '@/shared/components/ol/ol-form-switch'
 import Notification from '@/shared/components/notification'
 import ConnectorsWidget from './connectors/connectors-widget'
 import '../../../../stylesheets/ai-assist.scss'
@@ -13,23 +14,36 @@ export default function AiProvidersWidget() {
   const [aiEnabled, setAiEnabled] = useState(
     () => getMeta('ol-showAiFeatures') === true
   )
+  const [reviewTools, setReviewTools] = useState(
+    () => getMeta('ol-aiReviewTools') === true
+  )
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState(false)
 
-  const toggleAiEnabled = async () => {
-    const next = !aiEnabled
+  const save = async (
+    aiFeatures: { enabled: boolean } | { reviewTools: boolean },
+    onSaved: () => void
+  ) => {
     setSaving(true)
     setError(false)
     try {
-      await postJSON('/user/settings', {
-        body: { aiFeatures: { enabled: next } },
-      })
-      setAiEnabled(next)
+      await postJSON('/user/settings', { body: { aiFeatures } })
+      onSaved()
     } catch {
       setError(true)
     } finally {
       setSaving(false)
     }
+  }
+
+  const toggleAiEnabled = () => {
+    const next = !aiEnabled
+    return save({ enabled: next }, () => setAiEnabled(next))
+  }
+
+  const toggleReviewTools = () => {
+    const next = !reviewTools
+    return save({ reviewTools: next }, () => setReviewTools(next))
   }
 
   // A site admin turned AI off for this account: nothing to opt into
@@ -75,6 +89,30 @@ export default function AiProvidersWidget() {
           )}
         </div>
       </div>
+      {getMeta('ol-aiReviewToolsAvailable') && (
+        <div className="unboxed-setting-row">
+          <div className="unboxed-setting-description">
+            <p>
+              {t(
+                'ai_assist_review_tools_description',
+                'Let AI and MCP apps add comments and suggest tracked changes in your projects. Other people in the project see them under your name.'
+              )}
+            </p>
+          </div>
+          <div>
+            <OLFormSwitch
+              id="ai-assist-review-tools"
+              label={t(
+                'ai_assist_review_tools_label',
+                'AI comments and suggestions'
+              )}
+              checked={reviewTools}
+              disabled={saving}
+              onChange={toggleReviewTools}
+            />
+          </div>
+        </div>
+      )}
       {error && (
         <Notification
           type="error"

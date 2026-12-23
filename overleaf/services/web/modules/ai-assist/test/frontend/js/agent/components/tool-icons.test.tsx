@@ -100,6 +100,15 @@ describe('tool-icons and getToolIcon', function () {
     expect(svg).to.exist
   })
 
+  it('renders ChatCircleText icon for list_comments and add_comment', function () {
+    for (const tool of ['list_comments', 'add_comment']) {
+      const container = renderIcon(tool)
+      const svg = container.querySelector('svg')
+      expect(svg, tool).to.exist
+      expect(svg?.getAttribute('viewBox'), tool).to.equal('0 0 256 256')
+    }
+  })
+
   it('renders Play icon for compile_project', function () {
     const container = renderIcon('compile_project')
     const svg = container.querySelector('svg')

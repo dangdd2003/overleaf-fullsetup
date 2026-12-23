@@ -314,6 +314,34 @@ describe('equation: host with images', function () {
     expect(screen.getByText('From image')).to.exist
   })
 
+  it('keeps the image beside the result after a follow-up, and inserts only the equation', async function () {
+    fetchMock.post(CHAT, reply(REPLY))
+    const view = renderEditor(
+      DOC,
+      { from: CURSOR, to: CURSOR },
+      <EquationHostView normalize={async () => IMAGE} />
+    )
+    openDialog(view)
+    await dropImage()
+    fireEvent.click(screen.getByRole('button', { name: /^Generate$/ }))
+    await enabled(/^Insert/)
+    expect(screen.getByAltText('The equation image').getAttribute('src')).to.equal(
+      'data:image/png;base64,iVBORw0KGgo='
+    )
+    fireEvent.change(screen.getByPlaceholderText('Ask for changes, e.g. only the first one'), {
+      target: { value: 'shorter' },
+    })
+    fireEvent.keyDown(screen.getByPlaceholderText('Ask for changes, e.g. only the first one'), {
+      key: 'Enter',
+    })
+    expect(await screen.findByText('2/2')).to.exist
+    expect(screen.getByAltText('The equation image')).to.exist
+    fireEvent.click(await enabled(/^Insert/))
+    expect(view.state.doc.toString()).to.equal(
+      `The energy of a body at rest is given by\n${WRAPPED}\nwhere $m$ is its mass.`
+    )
+  })
+
   it('says why an image could not be used', async function () {
     const view = renderEditor(
       DOC,

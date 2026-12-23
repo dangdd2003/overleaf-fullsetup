@@ -257,6 +257,25 @@ describe('AiAssistCompaction ledger', () => {
     expect(ledger.rejected[1]).to.include('create_file d.tex rejected')
   })
 
+  it('keeps the changes rejected inside a partly accepted edit', () => {
+    const ledger = extractLedger([
+      user('u1', 'Change things'),
+      assistant('a1', '', [
+        call('c1', 'edit_file', { path: 'a.tex', oldText: 'x', newText: 'y' }, {
+          status: 'applied',
+          path: 'a.tex',
+          rejectedChanges: [{ startLine: 7, oldText: 'x', newText: 'y' }],
+        }),
+      ]),
+    ])
+    expect(ledger.edits.map(e => [e.path, e.status])).to.deep.equal([
+      ['a.tex', 'applied'],
+    ])
+    expect(ledger.rejected).to.deep.equal([
+      'edit_file a.tex change at line 7 rejected',
+    ])
+  })
+
   it('records created files and a denied non-edit call as rejected', () => {
     const ledger = extractLedger([
       user('u1', 'Make a file'),

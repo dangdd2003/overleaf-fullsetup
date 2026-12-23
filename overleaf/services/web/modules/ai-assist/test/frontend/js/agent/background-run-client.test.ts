@@ -71,6 +71,16 @@ describe('background-run-client', function () {
     expect(JSON.parse(fakeFetch.firstCall.args[1].body).webSearchEnabled).to.equal(true)
   })
 
+  it('sends what a fix is compared with', async function () {
+    fakeFetch.resolves({ ok: true, json: sinon.stub().resolves({ runId: 'run-1' }) })
+    const fixContext = { before: { errors: [], warnings: [] } }
+    await startBackgroundRun({
+      projectId: 'proj-1', transcript: [], fixContext,
+      providerSettings: { type: 'openai', model: 'gpt-4o', apiKey: 'k', baseUrl: '' },
+    })
+    expect(JSON.parse(fakeFetch.firstCall.args[1].body).fixContext).to.deep.equal(fixContext)
+  })
+
   it('sends the search choice with queued messages', async function () {
     fakeFetch.resolves({ ok: true, status: 200 })
     await sendBackgroundRunMessage('proj-1', 'run-1', {

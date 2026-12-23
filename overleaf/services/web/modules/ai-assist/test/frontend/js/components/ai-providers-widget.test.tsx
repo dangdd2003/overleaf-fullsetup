@@ -3,12 +3,19 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import fetchMock from 'fetch-mock'
 import AiProvidersWidget from '../../../../frontend/js/features/ai-assist/components/ai-providers-widget'
 
-function setMeta(enabled: boolean, preference: boolean) {
+function setMeta(
+  enabled: boolean,
+  preference: boolean,
+  reviewToolsAvailable = false,
+  reviewTools = false
+) {
   window.metaAttributesCache?.clear()
   document.head.innerHTML =
     '<meta name="ol-csrfToken" content="csrf-token-123">' +
     `<meta name="ol-aiAssistEnabled" data-type="boolean"${enabled ? ' content=""' : ''}>` +
-    `<meta name="ol-showAiFeatures" data-type="boolean"${preference ? ' content=""' : ''}>`
+    `<meta name="ol-showAiFeatures" data-type="boolean"${preference ? ' content=""' : ''}>` +
+    `<meta name="ol-aiReviewToolsAvailable" data-type="boolean"${reviewToolsAvailable ? ' content=""' : ''}>` +
+    `<meta name="ol-aiReviewTools" data-type="boolean"${reviewTools ? ' content=""' : ''}>`
 }
 
 describe('AI account settings', function () {
@@ -87,5 +94,48 @@ describe('AI account settings', function () {
         expect(screen.getByText(/ai features couldn’t be toggled/i)).to.exist
     )
     expect(screen.getByRole('button', { name: /enable ai features/i })).to.exist
+  })
+
+  describe('AI comments and suggestions switch', function () {
+    const reviewSwitch = () =>
+      screen.queryByRole('checkbox', { name: /ai comments and suggestions/i })
+
+    it('is hidden when review tools are not available', function () {
+      setMeta(true, false, false, false)
+      render(<AiProvidersWidget />)
+      expect(reviewSwitch()).to.equal(null)
+    })
+
+    it('is shown and off by default', function () {
+      setMeta(true, false, true, false)
+      render(<AiProvidersWidget />)
+      expect((reviewSwitch() as HTMLInputElement).checked).to.equal(false)
+    })
+
+    it('posts the review tools preference when turned on', async function () {
+      setMeta(true, false, true, false)
+      fetchMock.post('/user/settings', 200)
+      render(<AiProvidersWidget />)
+      fireEvent.click(reviewSwitch() as HTMLElement)
+      await waitFor(() =>
+        expect((reviewSwitch() as HTMLInputElement).checked).to.equal(true)
+      )
+      const body = JSON.parse(
+        fetchMock.callHistory.lastCall('/user/settings')?.options.body as string
+      )
+      expect(body).to.deep.equal({ aiFeatures: { reviewTools: true } })
+    })
+
+    it('keeps the previous state when the save fails', async function () {
+      setMeta(true, false, true, false)
+      fetchMock.post('/user/settings', 500)
+      render(<AiProvidersWidget />)
+      fireEvent.click(reviewSwitch() as HTMLElement)
+      await waitFor(
+        () =>
+          expect(screen.getByText(/ai features couldn’t be toggled/i)).to.exist
+      )
+      expect((reviewSwitch() as HTMLInputElement).checked).to.equal(false)
+    })
   })
 })

@@ -1,4 +1,5 @@
 import HoverHint from '@/shared/components/hover-hint'
+import { useContext, useEffect, useRef, useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
 import OLButton from '@/shared/components/ol/ol-button'
 import { ProposalActions } from './proposal-actions'
@@ -7,6 +8,12 @@ import MaterialIcon from '@/shared/components/material-icon'
 import type { ApprovalDecision } from '../../agent/agent-events'
 import { EditRequest } from '../../agent/project-handle'
 import { useOpenFileInEditor } from '../../hooks/use-open-file'
+import { FileTreePathContext } from '@/features/file-tree/contexts/file-tree-path'
+import {
+  getChangeDecisions,
+  registerPendingEdit,
+  subscribePendingEdits,
+} from '../../edit-review/store'
 import DiffView from './diff-view'
 
 export function EditApprovalCard({
@@ -14,17 +21,52 @@ export function EditApprovalCard({
   onDecision,
   decided,
   startLine = 1,
+  callId,
 }: {
   edit: EditRequest
-  onDecision: (decision: ApprovalDecision) => void
+  onDecision: (decision: ApprovalDecision) => void | Promise<boolean>
   decided?: 'accepted' | 'rejected'
   startLine?: number
+  callId?: string
 }) {
   const { t } = useTranslation()
   const openFile = useOpenFileInEditor()
+  const fileTree = useContext(FileTreePathContext)
   const path = typeof edit?.path === 'string' ? edit.path : ''
   const oldText = typeof edit?.oldText === 'string' ? edit.oldText : ''
   const newText = typeof edit?.newText === 'string' ? edit.newText : ''
+  const entity = path ? fileTree?.findEntityByPath(path.replace(/^\/+/, '')) : null
+  const docId = entity?.type === 'doc' ? entity.entity._id : undefined
+  const changes = edit?.changes
+
+  const onDecisionRef = useRef(onDecision)
+  onDecisionRef.current = onDecision
+
+  // Lets the source editor show each change with its own Accept and Reject.
+  useEffect(() => {
+    if (!callId || !docId || !changes?.length || decided) return
+    return registerPendingEdit(
+      { id: callId, docId, path, changes },
+      async decision => (await onDecisionRef.current(decision)) !== false
+    )
+  }, [callId, docId, path, changes, decided])
+
+  const decisions = useSyncExternalStore(subscribePendingEdits, () =>
+    getChangeDecisions(callId ?? '')
+  )
+  const decidedCount = Object.keys(decisions).length
+
+  // Accept takes the changes still undecided; those rejected in the editor stay rejected.
+  const handleDecision = (decision: ApprovalDecision) => {
+    if (decision.accepted && changes?.some(change => decisions[change.id] === 'rejected')) {
+      const acceptedChanges = changes
+        .filter(change => decisions[change.id] !== 'rejected')
+        .map(change => change.id)
+      if (acceptedChanges.length === 0) return onDecision({ accepted: false })
+      return onDecision({ ...decision, acceptedChanges })
+    }
+    return onDecision(decision)
+  }
 
   const action: 'create' | 'append' | 'delete' | 'edit' =
     edit?.action ??
@@ -104,6 +146,17 @@ export function EditApprovalCard({
     <div className="ai-assist-edit-approval">
       <div className="ai-assist-edit-approval-header">
         <span className="ai-assist-edit-approval-prompt">{title}</span>
+        {!decided && decidedCount > 0 && changes && (
+          <OLBadge
+            bg="light"
+            className="badge-themed ai-assist-neutral-badge ai-assist-edit-decision-badge"
+          >
+            {t('ai_assist_edit_review_progress', '__decided__ of __total__ decided', {
+              decided: decidedCount,
+              total: changes.length,
+            })}
+          </OLBadge>
+        )}
         {decided && (
           <OLBadge
             bg={decided === 'accepted' ? 'success' : 'danger'}
@@ -165,7 +218,7 @@ export function EditApprovalCard({
         }}
       />
 
-      <ProposalActions locked={Boolean(decided)} onDecision={onDecision} />
+      <ProposalActions locked={Boolean(decided)} onDecision={handleDecision} />
     </div>
   )
 }

@@ -1093,6 +1093,10 @@ module.exports = {
       ),
       Path.resolve(
         __dirname,
+        '../modules/ai-assist/frontend/js/features/ai-assist/entry/extension-edit-review.ts'
+      ),
+      Path.resolve(
+        __dirname,
         '../modules/ai-assist/frontend/js/features/ai-assist/entry/extension-writing-tools.ts'
       ),
       Path.resolve(

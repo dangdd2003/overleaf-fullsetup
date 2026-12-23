@@ -13,6 +13,15 @@ vi.mock(
     default: { promises: mockAuth },
   })
 )
+// The gateway loads the review service; these tests do not use comments.
+vi.mock(
+  '../../../../collaboration/app/src/ReviewService.mjs',
+  () => ({
+    ReviewError: class ReviewError extends Error {},
+    listComments: async () => [],
+    addComment: async () => ({}),
+  })
+)
 import { AiAssistTools } from '../../../app/src/AiAssistTools.mjs'
 import { PdfPageError, PDF_PAGE_ERRORS } from '../../../../../app/src/Features/PdfInspection/PdfPageInspector.mjs'
 

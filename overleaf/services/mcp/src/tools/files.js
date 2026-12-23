@@ -48,6 +48,12 @@ const pathParam = z
 
 const lineNumber = z.number().int().describe('1-based line number')
 
+const suggestParam = z
+  .boolean()
+  .optional()
+  .default(false)
+  .describe('Save as a suggestion (tracked change) for the user to accept or reject')
+
 const changeSchema = looseObject({
   editIndex: z.number().int().describe('Index of the edit, from 0, that made this change'),
   startLine: lineNumber.describe('First line of the new text in the updated document'),
@@ -228,8 +234,9 @@ function contentHash(text) {
  * @param {string} id project id
  * @param {string} target document path
  * @param {(content: string) => { text: string }} edit pure transform; throws on a bad edit
+ * @param {boolean} [suggest] save as tracked changes instead of a direct edit
  */
-async function editDocument(client, token, id, target, edit) {
+async function editDocument(client, token, id, target, edit, suggest = false) {
   for (let attempt = 1; ; attempt += 1) {
     // Deliberately unsliced: a line-range read would truncate the write-back.
     const { content } = await client.get(token, `/projects/${id}/doc`, { path: target })
@@ -242,6 +249,7 @@ async function editDocument(client, token, id, target, edit) {
         path: target,
         content: outcome.text,
         expectedHash: contentHash(content),
+        ...(suggest ? { suggest: true } : {}),
       })
       return { outcome, response }
     } catch (err) {
@@ -251,6 +259,14 @@ async function editDocument(client, token, id, target, edit) {
     }
   }
 }
+
+/**
+ * Shown when web says the edit was saved as a tracked change. The document
+ * text holds tracked insertions and leaves out tracked deletions, so it reads
+ * as if the suggestion were already accepted.
+ */
+const SUGGESTION_NOTE =
+  'Saved as a suggestion, not a direct edit: the user accepts or rejects it. Reads and compiles already show the new text, so do not repeat the edit.'
 
 function numberedView(requested, page) {
   const rows = String(page.content ?? '').split('\n')
@@ -711,6 +727,7 @@ export function registerFileTools(server, { client, staticToken }) {
           .boolean()
           .optional()
           .describe('Shorthand for one edit: change every occurrence'),
+        suggest: suggestParam,
       }),
       outputSchema: envelope(
         looseObject({
@@ -720,15 +737,21 @@ export function registerFileTools(server, { client, staticToken }) {
             .array(changeSchema)
             .describe('Where each change landed in the updated document'),
           docId: z.string().optional().describe('Id of the document that was written'),
+          suggested: z.boolean().optional().describe('True when saved as a tracked change'),
         })
       ),
     },
-    runTool(async ({ projectId: id, path, edits, oldString, newString, replaceAll }, ctx) => {
+    runTool(async ({ projectId: id, path, edits, oldString, newString, replaceAll, suggest = false }, ctx) => {
       const token = tokenFrom(ctx, staticToken)
       const target = requireFilePath(path)
       const list = editsFrom({ edits, oldString, newString, replaceAll })
-      const { outcome: applied, response } = await editDocument(client, token, id, target, content =>
-        applyEdits(content, list, { path: target })
+      const { outcome: applied, response } = await editDocument(
+        client,
+        token,
+        id,
+        target,
+        content => applyEdits(content, list, { path: target }),
+        suggest
       )
 
       if (!response) {
@@ -740,14 +763,19 @@ export function registerFileTools(server, { client, staticToken }) {
         })
       }
 
+      const suggested = response.suggested === true
+      const shown = renderChanges(applied.text, applied.changes)
       return okResult({
-        summary: `Edited ${target}: ${applied.replacements} replacement(s), ${list.length} edit(s)`,
-        text: renderChanges(applied.text, applied.changes),
+        summary: suggested
+          ? `Suggested edit to ${target}: ${applied.replacements} replacement(s), ${list.length} edit(s)`
+          : `Edited ${target}: ${applied.replacements} replacement(s), ${list.length} edit(s)`,
+        text: suggested ? lines(SUGGESTION_NOTE, shown) : shown,
         data: {
           path: target,
           replacements: applied.replacements,
           changes: applied.changes,
           docId: response.docId,
+          ...(suggested ? { suggested: true } : {}),
         },
         warnings: applied.warnings.length ? applied.warnings : undefined,
       })
@@ -783,6 +811,7 @@ export function registerFileTools(server, { client, staticToken }) {
           .optional()
           .default('replace')
           .describe('replace (default), or insert newText before or after startLine'),
+        suggest: suggestParam,
       }),
       outputSchema: envelope(
         looseObject({
@@ -796,10 +825,11 @@ export function registerFileTools(server, { client, staticToken }) {
           }).describe('The lines that were replaced or deleted'),
           insertedLines: z.number().int().describe('Lines added'),
           changes: z.array(changeSchema),
+          suggested: z.boolean().optional().describe('True when saved as a tracked change'),
         })
       ),
     },
-    runTool(async ({ projectId: id, path, startLine, endLine, newText, mode = 'replace' }, ctx) => {
+    runTool(async ({ projectId: id, path, startLine, endLine, newText, mode = 'replace', suggest = false }, ctx) => {
       const token = tokenFrom(ctx, staticToken)
       const target = requireFilePath(path)
       // Filled in by the edit, which runs on the text editDocument reads.
@@ -847,7 +877,7 @@ export function registerFileTools(server, { client, staticToken }) {
           text: updated.join('\n'),
         }
         return { text: plan.text }
-      })
+      }, suggest)
       const { total, updatedTotal, from, to, newLines, removed } = plan
 
       if (!response) {
@@ -871,14 +901,17 @@ export function registerFileTools(server, { client, staticToken }) {
         endLine: from + newLines.length - 1,
         diff: diffText(removed.join('\n'), newText),
       }
+      const suggested = response.suggested === true
+      const shown = renderChanges(plan.text, [change])
       return okResult({
         summary:
-          newLines.length === 0
+          (suggested ? 'Suggested: ' : '') +
+          (newLines.length === 0
             ? `Deleted ${removed.length} line(s) at ${from}-${to} from ${target}`
             : removed.length === 0
               ? `Inserted ${newLines.length} line(s) at ${from} in ${target}`
-              : `Changed ${target}: ${removed.length} line(s) replaced by ${newLines.length}`,
-        text: renderChanges(plan.text, [change]),
+              : `Changed ${target}: ${removed.length} line(s) replaced by ${newLines.length}`),
+        text: suggested ? lines(SUGGESTION_NOTE, shown) : shown,
         data: {
           path: target,
           mode,
@@ -886,6 +919,7 @@ export function registerFileTools(server, { client, staticToken }) {
           removedLines: { startLine: from, endLine: to, count: removed.length },
           insertedLines: newLines.length,
           changes: [change],
+          ...(suggested ? { suggested: true } : {}),
         },
       })
     })

@@ -27,6 +27,7 @@ describe('HttpController', function () {
         flushAndDeleteDocWithLock: sinon.stub().resolves(),
         acceptChangesWithLock: sinon.stub().resolves(),
         updateCommentStateWithLock: sinon.stub().resolves(),
+        addCommentWithLock: sinon.stub().resolves({}),
         deleteCommentWithLock: sinon.stub().resolves(),
         appendToDocWithLock: sinon.stub(),
       },
@@ -1132,6 +1133,95 @@ describe('HttpController', function () {
           this.res,
           this.next
         )
+      })
+
+      it('should call next with the error', function () {
+        this.next.calledWith(sinon.match.instanceOf(Error)).should.equal(true)
+      })
+    })
+  })
+
+  describe('addComment', function () {
+    beforeEach(function () {
+      this.user_id = 'dddddddddddddddddddddddd'
+      this.offset = 4
+      this.content = 'quick'
+      this.req = {
+        params: {
+          project_id: this.project_id,
+          doc_id: this.doc_id,
+          comment_id: this.comment_id,
+        },
+        query: {},
+        body: {
+          user_id: this.user_id,
+          offset: this.offset,
+          content: this.content,
+        },
+      }
+    })
+
+    describe('successfully', function () {
+      beforeEach(async function () {
+        await this.HttpController.addComment(this.req, this.res, this.next)
+      })
+
+      it('should add the comment with the arguments passed', function () {
+        this.DocumentManager.promises.addCommentWithLock.should.have.been.calledWith(
+          this.project_id,
+          this.doc_id,
+          this.comment_id,
+          this.user_id,
+          this.offset,
+          this.content
+        )
+      })
+
+      it('should return a successful No Content response', function () {
+        this.res.sendStatus.calledWith(204).should.equal(true)
+      })
+
+      it('should not call next', function () {
+        this.next.called.should.equal(false)
+      })
+    })
+
+    describe('when the text at the offset has changed', function () {
+      beforeEach(async function () {
+        this.DocumentManager.promises.addCommentWithLock.resolves({
+          conflict: true,
+        })
+        await this.HttpController.addComment(this.req, this.res, this.next)
+      })
+
+      it('should return an HTTP 409 Conflict response', function () {
+        this.res.sendStatus.calledWith(409).should.equal(true)
+      })
+    })
+
+    describe('when the body is invalid', function () {
+      beforeEach(async function () {
+        this.req.body = { user_id: 'not-an-id', offset: -1, content: '' }
+        await this.HttpController.addComment(this.req, this.res, this.next)
+      })
+
+      it('should not add the comment', function () {
+        this.DocumentManager.promises.addCommentWithLock.called.should.equal(
+          false
+        )
+      })
+
+      it('should call next with a validation error', function () {
+        this.next.calledWith(sinon.match.instanceOf(Error)).should.equal(true)
+      })
+    })
+
+    describe('when an error occurs', function () {
+      beforeEach(async function () {
+        this.DocumentManager.promises.addCommentWithLock.rejects(
+          new Error('oops')
+        )
+        await this.HttpController.addComment(this.req, this.res, this.next)
       })
 
       it('should call next with the error', function () {

@@ -185,6 +185,8 @@ async function settingsPage(req, res) {
     showAiFeatures:
       user.aiFeatures?.enabled === true && adminOverrides.ai !== false,
     aiTurnedOffByAdmin: adminOverrides.ai === false,
+    aiReviewToolsAvailable: Boolean(Settings.enableCollaboration),
+    aiReviewTools: user.aiFeatures?.reviewTools === true,
     labsExperiments: user.labsExperiments ?? [],
     hasPassword: !!user.hashedPassword,
     shouldAllowEditingDetails,

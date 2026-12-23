@@ -12,6 +12,7 @@ vi.mock('../../../app/src/AiAssistSlashCommands.mjs', async importOriginal => {
 
 vi.mock('../../../app/src/AiAssistPreference.mjs', () => ({
   isAiEnabled: async () => true,
+  reviewToolsRefusal: async () => 'off',
 }))
 
 import { expect } from 'chai'
@@ -193,6 +194,195 @@ describe('AiAssistRunManager', function () {
     expect(mockTools.execute.withArgs('edit_file').callCount).to.equal(1)
     expect(manager.checkpointStore.saveCheckpoint.firstCall.args.slice(0, 4)).to.deep.equal(['p1', 'u1', 'compile-log-fixes', 'fix-revision'])
     expect(JSON.stringify(mockClient.streamChat.secondCall.args[0].messages)).to.include('change it')
+  })
+
+  it('refuses a comment tool with the reason the review setting gives', async function () {
+    let step = 0
+    mockClient.streamChat.callsFake(async function* () {
+      if (++step === 1) yield { type: 'tool_call', id: 'c1', name: 'add_comment', args: { path: 'main.tex' } }
+      else yield { type: 'text', text: 'done' }
+    })
+    await startRunForTest(manager, { runId: 'review-off', projectId: 'p1', userId: 'u1', transcript: [{ id: 'u0', role: 'user', text: 'review' }], providerSettings: { type: 'openai', apiKey: 'k', model: 'gpt-4o' } })
+    const finished = mockStore.appendEvent.args.map(args => args[1]).find(e => e.type === 'toolCallFinished' && e.id === 'c1')
+    // The refusal the mocked reviewToolsRefusal gives
+    expect(finished.result).to.deep.equal({ status: 'denied', error: 'off' })
+    expect(mockTools.execute.calledWith('add_comment')).to.be.false
+  })
+
+  describe('the build after a fix', function () {
+    const UNDEFINED = { file: 'main.tex', line: 3, message: 'Undefined control sequence.' }
+    const MISSING = { file: 'main.tex', line: 9, message: 'Missing $ inserted.' }
+    const build = (...errors) => ({
+      status: errors.length ? 'success_with_errors' : 'success',
+      errors, warnings: [], errorCount: errors.length, warningCount: 0,
+    })
+    const editCall = (id = 'e1') => ({
+      type: 'tool_call', id, name: 'edit_file', args: { path: 'main.tex', oldText: 'a', newText: `b${id}` },
+    })
+    const compileCall = { type: 'tool_call', id: 'c1', name: 'compile_project', args: {} }
+    const say = text => ({ type: 'text', text })
+    const fixTurn = { id: 'u0', role: 'user', text: '', command: { id: 'fix', args: '' } }
+
+    // One entry per provider request: the chunks it streams, or an error
+    const script = (...steps) => {
+      let step = 0
+      requests = []
+      mockClient.streamChat.callsFake(async function* ({ messages }) {
+        // The run goes on appending to the list it sends
+        requests.push([...messages])
+        const next = steps[step++] ?? [say('done')]
+        if (next instanceof Error) throw next
+        yield* next
+      })
+    }
+    const run = (runId, args = {}) => startRunForTest(manager, {
+      runId, projectId: 'p1', userId: 'u1', chatId: 'chat-1', mode: 'acceptEdits',
+      transcript: [fixTurn],
+      providerSettings: { type: 'openai', apiKey: 'k', model: 'gpt-4o' },
+      ...args,
+    })
+    const events = () => mockStore.appendEvent.args.map(args => args[1])
+    const executed = () => mockTools.execute.args.map(([name]) => name)
+    const builds = () => events().filter(e => e.type === 'toolCallFinished' && e.name === 'compile_project')
+    let requests
+    let after
+
+    beforeEach(function () {
+      after = build()
+      const spec = name => ({ name, description: name, parameters: { type: 'object', properties: {} } })
+      mockTools.getToolSpecs = () => ['read_file', 'edit_file', 'compile_project'].map(spec)
+      mockTools.lastCompileResult = new Map([['p1', build(UNDEFINED)]])
+      mockTools.execute = sinon.stub().callsFake(async name => {
+        if (name !== 'compile_project') return { status: 'applied', path: 'main.tex' }
+        mockTools.lastCompileResult.set('p1', after)
+        return after
+      })
+      manager.webToolsFactory = () => null
+    })
+
+    it('builds when /fix ends its turn, and lets the model answer from the result', async function () {
+      script([editCall()], [say('It is fixed.')], [say('Report')])
+      await run('fix-forced')
+      expect(executed()).to.deep.equal(['edit_file', 'compile_project'])
+      expect(builds()).to.have.length(1)
+      expect(builds()[0].result.fixCheck).to.include({ compiled: true, targetResolved: true, newErrorCount: 0 })
+      expect(builds()[0].result.notice).to.include('Fix check:')
+      expect(mockClient.streamChat.callCount).to.equal(3)
+      // A valid pair: the call on the reply it follows, then its result
+      const [reply, result] = requests[2].slice(-2)
+      expect(reply).to.include({ role: 'assistant', content: 'It is fixed.' })
+      expect(reply.toolCalls.map(call => call.name)).to.deep.equal(['compile_project'])
+      expect(result).to.include({ role: 'tool', toolCallId: reply.toolCalls[0].id })
+    })
+
+    it('does not build again when the model compiled after its last edit', async function () {
+      after = build(MISSING)
+      script([editCall()], [compileCall], [say('Report')])
+      await run('fix-own-compile')
+      expect(executed()).to.deep.equal(['edit_file', 'compile_project'])
+      expect(builds()[0].id).to.equal('c1')
+      expect(builds()[0].result.fixCheck).to.deep.include({ targetResolved: true, newErrors: [MISSING], newErrorCount: 1 })
+    })
+
+    it('builds again for an edit made after the model compiled', async function () {
+      script([editCall()], [compileCall], [editCall('e2')], [say('ok')], [say('Report')])
+      await run('fix-second-edit')
+      expect(executed()).to.deep.equal(['edit_file', 'compile_project', 'edit_file', 'compile_project'])
+    })
+
+    it('says new errors cannot be told apart without a build from before', async function () {
+      mockTools.lastCompileResult = new Map()
+      after = build(MISSING)
+      script([editCall()], [say('ok')], [say('Report')])
+      await run('fix-no-baseline')
+      expect(builds()[0].result.fixCheck).to.include({ targetResolved: null, newErrors: null, newErrorCount: null, remainingErrors: 1 })
+    })
+
+    it('does not build a /fix without an edit, nor an edit outside a fix', async function () {
+      script([say('Nothing to fix.')])
+      await run('fix-no-edit')
+      script([editCall()], [say('done')])
+      await run('plain-edit', { transcript: [{ id: 'u0', role: 'user', text: 'hi' }] })
+      expect(executed()).to.deep.equal(['edit_file'])
+    })
+
+    it('still builds and reports in words when the provider fails after the edit', async function () {
+      after = build(UNDEFINED)
+      script([editCall()], Object.assign(new Error('bad key'), { status: 401 }))
+      await run('fix-provider-error')
+      expect(executed()).to.deep.equal(['edit_file', 'compile_project'])
+      expect(JSON.stringify(events())).to.include('Errors from before it are still there.')
+      expect(events().at(-1).type).to.equal('error')
+    })
+
+    it('does not build after the user stops the run', async function () {
+      let step = 0
+      mockClient.streamChat.callsFake(async function* () {
+        if (++step === 1) yield editCall()
+        else {
+          await manager.stopRun('fix-stopped')
+          yield say('late')
+        }
+      })
+      await run('fix-stopped')
+      expect(executed()).to.deep.equal(['edit_file'])
+    })
+
+    it('reports a build that could not run as not verified', async function () {
+      mockTools.execute = sinon.stub().callsFake(async name => {
+        if (name === 'compile_project') throw new Error('compile service down')
+        return { status: 'applied', path: 'main.tex' }
+      })
+      script([editCall()], [say('ok')], [say('Report')])
+      await run('fix-build-failed')
+      expect(builds()[0].isError).to.be.true
+      expect(builds()[0].result.fixCheck).to.include({ compiled: false, targetResolved: null })
+    })
+
+    it('signs the build call for Gemini when it opens the step', async function () {
+      script([editCall()], [say('ok')], [say('Report')])
+      await run('fix-gemini', { providerSettings: { type: 'google', apiKey: 'k', model: 'gemini-2.5-pro' } })
+      expect(requests[2].at(-2).toolCalls[0].thoughtSignature).to.equal('skip_thought_signature_validator')
+    })
+
+    it('builds a one-click fix right after its edit and takes no further edit', async function () {
+      after = build(UNDEFINED, MISSING)
+      script([editCall()], [editCall('e2')], [say('Report')])
+      const done = run('fix-one-click', {
+        source: 'suggest-fix', chatId: undefined, transcript: [{ id: 'u0', role: 'user', text: 'fix' }],
+      })
+      await vi.waitFor(() => expect(manager.activeRuns.get('fix-one-click')?.approvalResolver.pendingId).to.be.a('string'))
+      await approveFor(manager, 'fix-one-click', { accepted: true })
+      await done
+      expect(executed()).to.deep.equal(['edit_file', 'compile_project'])
+      // The build joins the step of the edit it follows
+      expect(requests[1].at(-3).toolCalls.map(call => call.name)).to.deep.equal(['edit_file', 'compile_project'])
+      expect(builds()[0].result.fixCheck).to.include({ targetResolved: false, newErrorCount: 1 })
+      expect(events().find(e => e.type === 'toolCallFinished' && e.id === 'e2').result.status).to.equal('denied')
+    })
+
+    it('compares a one-click fix with the log the editor sent', async function () {
+      mockStore.getWatcherCount = sinon.stub().resolves(1)
+      const baseExecute = mockTools.execute
+      mockTools.execute = sinon.stub().callsFake(async (name, args, context) => {
+        if (name !== 'compile_project') return baseExecute(name, args)
+        const pending = context.compileInEditor({ id: context.callId, clean: false })
+        await vi.waitFor(() => expect(events().some(e => e.type === 'awaitingCompile')).to.be.true)
+        await manager.submitCompileResult('fix-editor', { id: context.callId, outcome: after })
+        await pending
+        return baseExecute(name, args)
+      })
+      script([editCall()], [say('Report')])
+      const done = run('fix-editor', {
+        source: 'suggest-fix', chatId: undefined, transcript: [{ id: 'u0', role: 'user', text: 'fix' }],
+        fixContext: { target: { ...MISSING, level: 'error' }, before: { errors: [MISSING, UNDEFINED], warnings: [] } },
+      })
+      after = build(UNDEFINED)
+      await vi.waitFor(() => expect(manager.activeRuns.get('fix-editor')?.approvalResolver.pendingId).to.be.a('string'))
+      await approveFor(manager, 'fix-editor', { accepted: true })
+      await done
+      expect(builds()[0].result.fixCheck).to.include({ targetResolved: true, newErrorCount: 0, remainingErrors: 1 })
+    })
   })
 
   it('marks a background startup failure as error even if the error event cannot be written', async function () {
@@ -5178,7 +5368,7 @@ describe('AiAssistRunManager', function () {
         expect(call.result.status).to.equal('denied')
         expect(call.result.error).to.equal(scopeRefusal('review', 'edit_file'))
         expect(call.result.error).to.equal(
-          "`edit_file` is outside /review's scope: this command only reads. Report the change instead of making it."
+          "`edit_file` is outside /review's scope: this command only reads and comments. Report the change instead of making it."
         )
         // The refusal reaches the model as the tool's result
         expect(JSON.stringify(sent[1].messages)).to.include(

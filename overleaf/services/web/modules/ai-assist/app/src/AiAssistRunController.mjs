@@ -27,6 +27,7 @@ import {
   isValidChatId,
 } from './AiAssistChatHistoryStore.mjs'
 import { normalizeCommandInvocation } from './AiAssistSlashCommands.mjs'
+import { sanitizeFixContext } from './AiAssistFixCheck.mjs'
 import SessionManager from '../../../../app/src/Features/Authentication/SessionManager.mjs'
 import AuthorizationManager from '../../../../app/src/Features/Authorization/AuthorizationManager.mjs'
 import TokenAccessHandler from '../../../../app/src/Features/TokenAccess/TokenAccessHandler.mjs'
@@ -189,6 +190,10 @@ export class AiAssistRunController {
     const webSearchEnabled = req.body?.webSearchEnabled
     if (webSearchEnabled !== undefined && typeof webSearchEnabled !== 'boolean') {
       return res.status(400).json({ error: 'webSearchEnabled must be a boolean' })
+    }
+    const fixContext = sanitizeFixContext(req.body?.fixContext)
+    if (fixContext === false) {
+      return res.status(400).json({ error: 'Invalid fix context' })
     }
     const requestedChatModel = req.body?.chatModel
     if (requestedChatModel !== undefined && requestedChatModel !== 'fast' && requestedChatModel !== 'advanced') {
@@ -437,6 +442,7 @@ export class AiAssistRunController {
           connectorIds,
           kind,
           compaction,
+          ...(fixContext ? { fixContext } : {}),
         })
       } catch (err) {
         logger.error({ err, runId }, '[AiAssist] Run background failed')
@@ -859,6 +865,7 @@ export class AiAssistRunController {
       typeof decision.accepted !== 'boolean' ||
       (decision.always !== undefined && typeof decision.always !== 'boolean') ||
       (decision.revise !== undefined && typeof decision.revise !== 'boolean') ||
+      (decision.acceptedChanges !== undefined && (!decision.accepted || !Array.isArray(decision.acceptedChanges))) ||
       (decision.revise && (decision.accepted || typeof decision.note !== 'string' || !decision.note.trim()))
     ) {
       return res.status(409).json({ ok: false, error: 'Approval is no longer pending or its ID does not match.' })

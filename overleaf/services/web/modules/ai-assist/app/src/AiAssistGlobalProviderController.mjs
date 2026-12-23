@@ -9,7 +9,7 @@ export class AiAssistGlobalProviderController {
     this.store = providerStore
   }
 
-  adminPage = async (req, res) => res.render(ADMIN_VIEW, { title: 'Manage AI' })
+  adminPage = async (req, res) => res.render(ADMIN_VIEW, { title: 'ai_assist_admin_page_title' })
 
   getConfig = async (req, res) => res.json(await this.store.getAdminConfig())
 

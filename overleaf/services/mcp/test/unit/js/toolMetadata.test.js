@@ -9,6 +9,7 @@ describe('listToolMetadata', function () {
     expect(Object.keys(byKey)).to.have.members([
       'projects',
       'files',
+      'comments',
       'compile',
       'latex',
       'history',
@@ -17,7 +18,11 @@ describe('listToolMetadata', function () {
     ])
 
     const allTools = groups.flatMap(g => g.tools)
-    expect(allTools).to.have.length(43)
+    expect(allTools).to.have.length(45)
+    expect(byKey.comments.tools.map(t => t.name)).to.have.members([
+      'list_comments',
+      'add_comment',
+    ])
     expect(byKey.compile.tools.map(t => t.name)).to.include(
       'view_compiled_pdf_page'
     )

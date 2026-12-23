@@ -4,6 +4,7 @@ import { BANNED_QUICK_FIXES } from '../../../../../app/src/Features/PdfInspectio
 import {
   SYSTEM_PROMPT,
   HIGHLIGHT_PROMPT,
+  REVIEW_COMMENTS_PROMPT,
   MODE_PROMPTS,
   MODES_PROMPT,
   WEB_TOOLS_PROMPT,
@@ -115,10 +116,30 @@ describe('AiAssistSystemPrompt', function () {
     expect(HIGHLIGHT_PROMPT.replace(/\n/g, ' ')).to.include('It changes only the viewer')
   })
 
+  it('adds the review comment block only when the review tools are offered', function () {
+    expect(systemBlocksFor('manual').shared).not.to.include(REVIEW_COMMENTS_PROMPT)
+    const shared = systemBlocksFor('manual', { reviewTools: true }).shared
+    expect(shared).to.include(REVIEW_COMMENTS_PROMPT)
+    expect(shared.replace(/\n/g, ' ')).to.include('Add them when the user asks for a review or for comments')
+  })
+
+  it('gives the review comment block in every mode, and never to a suggest-fix run', function () {
+    const manual = systemBlocksFor('manual', { reviewTools: true })
+    expect(systemBlocksFor('plan', { reviewTools: true })).to.deep.equal(manual)
+    expect(systemBlocksFor('acceptEdits', { reviewTools: true })).to.deep.equal(manual)
+    expect(systemBlocksFor('manual', { reviewTools: true, suggestFix: true }).shared).not.to.include(
+      REVIEW_COMMENTS_PROMPT
+    )
+    for (const text of [FIX_SYSTEM_PROMPT, FIX_WEB_PROMPT, FIX_FETCH_PROMPT]) {
+      expect(text).not.to.include(REVIEW_COMMENTS_PROMPT)
+    }
+  })
+
   it('names no built-in tool, in any combination of sections', function () {
     const everything = {
       pdfTools: true,
       pdfHighlight: true,
+      reviewTools: true,
       webTools: true,
       webSearch: true,
       projectInstructions: { path: 'AGENTS.md', text: 'Use British spelling.' },
@@ -130,6 +151,8 @@ describe('AiAssistSystemPrompt', function () {
       { pdfTools: false },
       { webTools: true, webSearch: false },
       { pdfHighlight: true, webTools: true },
+      { reviewTools: true },
+      { reviewTools: true, pdfTools: false, webTools: true, webSearch: false },
       { connectors: everything.connectors, connectorState: { deferred: false, searchTool: false } },
       everything,
     ]

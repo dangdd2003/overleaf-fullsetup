@@ -13,6 +13,7 @@ import {
   saveStoredFix,
   recordLastCompletedFix,
 } from '../../../../frontend/js/features/ai-assist/agent/fix-store'
+import { getFixCompiler } from '../../../../frontend/js/features/ai-assist/agent/fix-follower'
 import LastFixBanner from '../../../../frontend/js/features/ai-assist/components/last-fix-banner'
 
 function setMeta() {
@@ -152,6 +153,25 @@ describe('LastFixBanner', function () {
         screen.getByText(/Add \\usepackage\{graphicx\} to the preamble\./)
       ).to.exist
     )
+  })
+
+  it('compiles for one-click fixes while it is mounted, with or without a fix to show', function () {
+    const { unmount } = renderBanner()
+    expect(getFixCompiler()?.compile).to.be.a('function')
+    unmount()
+    expect(getFixCompiler()).to.equal(null)
+  })
+
+  it('waits for a new run of the same problem to finish', function () {
+    saveStoredFix(PROJECT_ID, { ...STORED_FIX, running: true })
+    recordLastCompletedFix(PROJECT_ID, SUMMARY)
+    renderBanner([])
+    expect(screen.queryByText(/Last suggested fix/i)).to.not.exist
+
+    saveStoredFix(PROJECT_ID, { ...STORED_FIX, running: false })
+    recordLastCompletedFix(PROJECT_ID, { ...SUMMARY })
+    fireEvent(window, new CustomEvent('aiAssist:suggestDone', { detail: {} }))
+    expect(screen.getByText(/Last suggested fix/i)).to.exist
   })
 
   it('does not duplicate the fix while its log entry is still present in the log', async function () {

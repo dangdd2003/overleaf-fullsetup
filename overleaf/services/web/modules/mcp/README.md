@@ -31,7 +31,7 @@ OAuth grants and registered clients are stored in MongoDB. The OAuth signing key
 
 `services/mcp` accepts tool calls at `/mcp` (or stdio) and forwards them to the web module's `/api/v0/mcp/*` API. `McpRouter` dispatches to project, file, compile, history, and tag handlers; the web module handles OAuth discovery, consent, token exchange, and revocation.
 
-Each protected API call requires the `mcp` scope. OAuth uses authorization code with PKCE; optional `offline_access` allows refresh tokens. Project reads use Overleaf's read permission and mutations require content-write permission. Tags are scoped to the authenticated user. There are no new project roles.
+Each protected API call requires the `mcp` scope. OAuth uses authorization code with PKCE; optional `offline_access` allows refresh tokens. Project reads use Overleaf's read permission and mutations require content-write permission. Comments need comment permission, and comments and suggestions also need the user's "AI comments and suggestions" switch (off by default). Tags are scoped to the authenticated user. There are no new project roles.
 
 | Mongo collection                | Use                                                                                                       |
 | :------------------------------ | :-------------------------------------------------------------------------------------------------------- |

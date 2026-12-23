@@ -177,6 +177,10 @@ app.post(
   '/project/:project_id/doc/:doc_id/comment/:comment_id/reopen',
   HttpController.reopenComment
 )
+app.post(
+  '/project/:project_id/doc/:doc_id/comment/:comment_id',
+  HttpController.addComment
+)
 app.delete(
   '/project/:project_id/doc/:doc_id/comment/:comment_id',
   HttpController.deleteComment

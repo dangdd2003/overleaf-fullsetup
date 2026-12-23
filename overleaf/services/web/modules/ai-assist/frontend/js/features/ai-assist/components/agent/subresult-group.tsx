@@ -55,23 +55,25 @@ export function ApprovalSubmission({
   children,
 }: {
   onDecision: DecisionHandler
-  children: (decide: DecisionHandler) => ReactNode
+  children: (decide: (decision: ApprovalDecision) => Promise<boolean>) => ReactNode
 }) {
   const { t } = useTranslation()
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState(false)
   const submittingRef = useRef(false)
-  const decide: DecisionHandler = async decision => {
-    if (submittingRef.current) return
+  const decide = async (decision: ApprovalDecision): Promise<boolean> => {
+    if (submittingRef.current) return false
     submittingRef.current = true
     setSubmitting(true)
     setError(false)
     try {
       await onDecision(decision)
+      return true
     } catch {
       submittingRef.current = false
       setSubmitting(false)
       setError(true)
+      return false
     }
   }
   return (
@@ -169,6 +171,7 @@ function renderApprovalCard(
         <EditApprovalCard
           edit={approvalContext?.edit ?? getSafeEdit(pendingCall)}
           startLine={startLine}
+          callId={pendingCall.id}
           onDecision={submit}
         />
       )}

@@ -57,15 +57,15 @@ describe('AiAssistSlashCommands', function () {
       )
     })
 
-    it('makes the four review commands read-only and the rest edit', function () {
-      const read = Object.keys(SLASH_COMMAND_SCOPES).filter(
-        id => SLASH_COMMAND_SCOPES[id] === 'read'
-      )
-      expect(read.sort()).to.deep.equal(
-        ['check', 'explain', 'review', 'summarize'].sort()
-      )
+    it('makes review the review scope, the three others read-only and the rest edit', function () {
+      const scopeOf = scope =>
+        Object.keys(SLASH_COMMAND_SCOPES)
+          .filter(id => SLASH_COMMAND_SCOPES[id] === scope)
+          .sort()
+      expect(scopeOf('read')).to.deep.equal(['check', 'explain', 'summarize'])
+      expect(scopeOf('review')).to.deep.equal(['review'])
       for (const id of CATALOG_IDS) {
-        expect(SLASH_COMMAND_SCOPES[id], id).to.be.oneOf(['read', 'edit'])
+        expect(SLASH_COMMAND_SCOPES[id], id).to.be.oneOf(['read', 'review', 'edit'])
       }
     })
   })
@@ -133,6 +133,28 @@ describe('AiAssistSlashCommands', function () {
       }
     })
 
+    it('lets a review command read and comment, but not edit, compile or change settings', function () {
+      for (const tool of [...READ_TOOLS, 'list_comments', 'add_comment']) {
+        expect(scopeDecision('review', tool), tool).to.equal('allow')
+      }
+      for (const tool of ['edit_file', 'create_file', 'compile_project', ...SETTINGS]) {
+        expect(scopeDecision('review', tool), tool).to.equal('deny')
+      }
+    })
+
+    it('handles connectors for review like read: read-only ones only', function () {
+      expect(
+        scopeDecision('review', 'mcp__docs__search', { readOnly: true })
+      ).to.equal('allow')
+      expect(scopeDecision('review', 'mcp__docs__write', {})).to.equal('deny')
+    })
+
+    it('denies add_comment to read and edit commands, and allows it to a plain message', function () {
+      expect(scopeDecision('read', 'add_comment')).to.equal('deny')
+      expect(scopeDecision('edit', 'add_comment')).to.equal('deny')
+      expect(scopeDecision(null, 'add_comment')).to.equal('allow')
+    })
+
     it('denies a tool the scope does not know about', function () {
       expect(scopeDecision('read', 'some_new_tool')).to.equal('deny')
       expect(scopeDecision('edit', 'some_new_tool')).to.equal('deny')
@@ -186,7 +208,10 @@ describe('AiAssistSlashCommands', function () {
   describe('scopeRefusal', function () {
     it('says which command, which tool and what to do instead', function () {
       expect(scopeRefusal('review', 'edit_file')).to.equal(
-        "`edit_file` is outside /review's scope: this command only reads. Report the change instead of making it."
+        "`edit_file` is outside /review's scope: this command only reads and comments. Report the change instead of making it."
+      )
+      expect(scopeRefusal('explain', 'add_comment')).to.equal(
+        "`add_comment` is outside /explain's scope: this command only reads. Report the change instead of making it."
       )
     })
 
