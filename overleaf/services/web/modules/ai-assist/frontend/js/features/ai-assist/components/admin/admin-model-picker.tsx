@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import MaterialIcon from '@/shared/components/material-icon'
 import OLButton from '@/shared/components/ol/ol-button'
@@ -36,16 +37,27 @@ type AdminModelPickerProps = {
   onBlur?(): void
 }
 
-function formatModelSubtitle(entry: ProviderModel): string | undefined {
+function formatModelSubtitle(
+  entry: ProviderModel,
+  t: TFunction
+): string | undefined {
   const parts: string[] = []
   if (entry.label && entry.label !== entry.id) {
     parts.push(entry.id)
   }
   if (entry.contextWindow) {
-    parts.push(`ctx ${entry.contextWindow.toLocaleString()}`)
+    parts.push(
+      t('ai_assist_admin_model_ctx', 'ctx __tokens__', {
+        tokens: entry.contextWindow.toLocaleString(),
+      })
+    )
   }
   if (entry.maxOutputTokens) {
-    parts.push(`max out ${entry.maxOutputTokens.toLocaleString()}`)
+    parts.push(
+      t('ai_assist_admin_model_max_out', 'max out __tokens__', {
+        tokens: entry.maxOutputTokens.toLocaleString(),
+      })
+    )
   }
   return parts.length > 0 ? parts.join(' · ') : undefined
 }
@@ -359,7 +371,7 @@ export default function AdminModelPicker({
                                 : undefined
                             }
                             trailingIcon={isSelected ? 'check' : undefined}
-                            description={formatModelSubtitle(entry)}
+                            description={formatModelSubtitle(entry, t)}
                             onClick={() => handleSelect(entry)}
                           >
                             {entry.label || entry.id}

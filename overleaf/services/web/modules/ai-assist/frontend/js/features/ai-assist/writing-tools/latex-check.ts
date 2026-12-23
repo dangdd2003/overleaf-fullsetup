@@ -1,3 +1,4 @@
+import { findingText, Reader } from '../utils/finding-text'
 import { KEYED_COMMAND_PATTERN, MATH_PATTERN } from './latex-patterns'
 
 export type LatexWarning = {
@@ -66,8 +67,12 @@ export function braceBalance(text: string): number {
 export function checkLatex(
   original: string,
   result: string,
-  { translate = false }: { translate?: boolean } = {}
+  {
+    translate = false,
+    reader = 'author',
+  }: { translate?: boolean; reader?: Reader } = {}
 ): LatexWarning[] {
+  const say = findingText(reader)
   const warnings: LatexWarning[] = []
 
   const before = keyCounts(original)
@@ -76,13 +81,20 @@ export function checkLatex(
     if ((after.get(id)?.count ?? 0) < entry.count) {
       warnings.push({
         kind: 'droppedKey',
-        message: `${entry.display} was dropped`,
+        message: say('ai_assist_latex_key_dropped', '__command__ was dropped', {
+          command: entry.display,
+        }),
       })
     }
   }
   for (const [id, entry] of after) {
     if ((before.get(id)?.count ?? 0) < entry.count) {
-      warnings.push({ kind: 'addedKey', message: `${entry.display} was added` })
+      warnings.push({
+        kind: 'addedKey',
+        message: say('ai_assist_latex_key_added', '__command__ was added', {
+          command: entry.display,
+        }),
+      })
     }
   }
 
@@ -107,8 +119,12 @@ export function checkLatex(
       kind: 'math',
       message:
         changedMath === 1
-          ? 'A math expression was changed'
-          : `${changedMath} math expressions were changed`,
+          ? say('ai_assist_latex_math_changed', 'A math expression was changed')
+          : say(
+              'ai_assist_latex_math_changed_many',
+              '__number__ math expressions were changed',
+              { number: changedMath }
+            ),
     })
   }
 
@@ -127,13 +143,20 @@ export function checkLatex(
     ) {
       warnings.push({
         kind: 'environment',
-        message: `\\begin{${name}} / \\end{${name}} was changed`,
+        message: say(
+          'ai_assist_latex_environment_changed',
+          '\\begin{__name__} / \\end{__name__} was changed',
+          { name }
+        ),
       })
     }
   }
 
   if (braceBalance(original) !== braceBalance(result)) {
-    warnings.push({ kind: 'braces', message: 'Braces { } no longer balance' })
+    warnings.push({
+      kind: 'braces',
+      message: say('ai_assist_latex_braces_changed', 'Braces { } no longer balance'),
+    })
   }
 
   return warnings

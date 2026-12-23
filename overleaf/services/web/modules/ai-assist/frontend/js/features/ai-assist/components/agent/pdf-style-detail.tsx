@@ -68,15 +68,15 @@ function MeasuredRows({ rows }: { rows: Array<[string, unknown]> }) {
 
 /** Labels for the compared properties, keyed by the prop name the server sends. */
 const PROP_LABELS: Record<string, [string, string]> = {
-  'area.w': ['text_width', 'Text width'],
-  'area.h': ['text_height', 'Text height'],
+  'area.w': ['compared_text_width', 'Text width'],
+  'area.h': ['compared_text_height', 'Text height'],
   'area.left': ['left_margin', 'Left margin'],
   'area.right': ['right_margin', 'Right margin'],
   'area.top': ['top_margin', 'Top margin'],
   'area.bottom': ['bottom_margin', 'Bottom margin'],
   'area.gutter': ['column_gap', 'Column gap'],
   'area.cols': ['columns', 'Columns'],
-  'body.size': ['body_size', 'Body size'],
+  'body.size': ['compared_body_size', 'Body size'],
   'body.baseline': ['baseline_skip', 'Baseline skip'],
   'body.family': ['body_font', 'Body font'],
   parIndent: ['paragraph_indent', 'Paragraph indent'],
@@ -322,7 +322,12 @@ export function PdfStyleDetail({
             defaultValue: 'Packages',
           })}
           : {packages.slice(0, 10).join(', ')}
-          {packages.length > 10 ? ` +${packages.length - 10} more` : ''}
+          {packages.length > 10
+            ? ` ${tr('ai_assist_tool_more_count', {
+                count: packages.length - 10,
+                defaultValue: `+${packages.length - 10} more`,
+              })}`
+            : ''}
         </div>
       )}
 

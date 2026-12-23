@@ -153,7 +153,7 @@ export async function generateTexGpt({
   }
 
   const warnings: TexGptWarning[] = [
-    ...problems.map(message => ({
+    ...structureProblems(original, text, 'author').map(message => ({
       kind: 'structure' as const,
       message,
     })),

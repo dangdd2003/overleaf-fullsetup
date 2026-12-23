@@ -251,7 +251,7 @@ export const AgentMessageView: FC<AgentMessageViewProps> = memo(
             <div className="ai-assist-user-images-grid">
               {entry.images.map((img, idx) => {
                 const src = `data:${img.mediaType};base64,${img.data}`
-                const altText = img.name || 'Attached photo'
+                const altText = img.name || t('ai_assist_attached_photo', 'Attached photo')
                 const title =
                   img.name ||
                   suggestCaptureTitle({

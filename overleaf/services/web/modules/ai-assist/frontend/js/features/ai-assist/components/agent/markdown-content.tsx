@@ -498,7 +498,13 @@ function renderCitation(sources: WebSource[]): string {
       )
     })
     .join('')
-  const header = sources.length === 1 ? 'Source' : `${sources.length} sources`
+  const header = escapeHtml(
+    sources.length === 1
+      ? i18next.t('source', 'Source')
+      : i18next.t('ai_assist_citation_sources', '__number__ sources', {
+          number: sources.length,
+        })
+  )
   return (
     '<span class="ai-assist-citation">' +
     `<a class="ai-assist-citation-chip" href="${escapeHtml(first.url)}">${escapeHtml(siteName(first.url))}${more}</a>` +

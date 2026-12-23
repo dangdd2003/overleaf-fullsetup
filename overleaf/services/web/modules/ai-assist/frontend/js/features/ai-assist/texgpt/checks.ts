@@ -1,3 +1,5 @@
+import i18next from 'i18next'
+import { findingText, Reader } from '../utils/finding-text'
 import { braceBalance, checkLatex } from '../writing-tools/latex-check'
 import { maskComments } from './latex-text'
 
@@ -22,20 +24,37 @@ function environmentNet(text: string): Map<string, number> {
  * with the text it replaces — empty text when inserting. A selection that
  * was itself partial (half an itemize) may stay so.
  */
-export function structureProblems(original: string, result: string): string[] {
+export function structureProblems(
+  original: string,
+  result: string,
+  reader: Reader = 'model'
+): string[] {
+  const say = findingText(reader)
   const problems: string[] = []
   const before = environmentNet(original)
   const after = environmentNet(result)
   for (const name of new Set([...before.keys(), ...after.keys()])) {
     const diff = (after.get(name) ?? 0) - (before.get(name) ?? 0)
     if (diff > 0) {
-      problems.push(`\\begin{${name}} has no matching \\end{${name}}`)
+      problems.push(
+        say(
+          'ai_assist_latex_begin_unmatched',
+          '\\begin{__name__} has no matching \\end{__name__}',
+          { name }
+        )
+      )
     } else if (diff < 0) {
-      problems.push(`\\end{${name}} has no matching \\begin{${name}}`)
+      problems.push(
+        say(
+          'ai_assist_latex_end_unmatched',
+          '\\end{__name__} has no matching \\begin{__name__}',
+          { name }
+        )
+      )
     }
   }
   if (braceBalance(maskComments(result)) !== braceBalance(maskComments(original))) {
-    problems.push('Braces { } do not balance')
+    problems.push(say('ai_assist_latex_braces_unbalanced', 'Braces { } do not balance'))
   }
   return problems
 }
@@ -112,10 +131,17 @@ export function packageWarning(missing: string[]): TexGptWarning | null {
   const list =
     missing.length === 1
       ? missing[0]
-      : `${missing.slice(0, -1).join(', ')} and ${missing[missing.length - 1]}`
+      : i18next.t('ai_assist_latex_package_list', '__packages__ and __last__', {
+          packages: missing.slice(0, -1).join(', '),
+          last: missing[missing.length - 1],
+        })
   return {
     kind: 'package',
-    message: `Uses ${list}, which this project does not load`,
+    message: i18next.t(
+      'ai_assist_latex_packages_not_loaded',
+      'Uses __packages__, which this project does not load',
+      { packages: list }
+    ),
   }
 }
 

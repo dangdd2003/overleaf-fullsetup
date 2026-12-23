@@ -1,3 +1,4 @@
+import i18next from 'i18next'
 import type {
   Endpoint,
   MediaTypeObject,
@@ -78,6 +79,9 @@ export function matchesQuery(endpoint: Endpoint, query: string) {
   return terms.every((term) => haystack.includes(term))
 }
 
+/** Endpoints without a tag are listed under this one. */
+const UNTAGGED = 'Other'
+
 /**
  * Groups endpoints by their first tag, following x-tagGroups when present.
  * Tags missing from every group end up in an "Other" group, and the spec's
@@ -94,7 +98,7 @@ export function buildSections(
 
   const byTag = new Map<string, Endpoint[]>()
   for (const endpoint of endpoints) {
-    const tag = endpoint.operation.tags?.[0] || 'Other'
+    const tag = endpoint.operation.tags?.[0] || UNTAGGED
     byTag.set(tag, [...(byTag.get(tag) || []), endpoint])
   }
 
@@ -104,7 +108,7 @@ export function buildSections(
   ].filter((tag, index, all) => byTag.has(tag) && all.indexOf(tag) === index)
 
   const tagEntry = (name: string) => ({
-    name,
+    name: name === UNTAGGED ? i18next.t('other', 'Other') : name,
     anchor: `tag-${slugify(name)}`,
     description: tagDescriptions.get(name),
     endpoints: byTag.get(name) || [],
@@ -128,7 +132,7 @@ export function buildSections(
   }
   const rest = orderedTags.filter((tag) => !placed.has(tag))
   if (rest.length) {
-    sections.push({ groupName: 'Other', tags: rest.map(tagEntry) })
+    sections.push({ groupName: i18next.t('other', 'Other'), tags: rest.map(tagEntry) })
   }
   return sections
 }
@@ -374,11 +378,11 @@ export function schemeTitle(scheme?: SecuritySchemeObject) {
   if (scheme?.type === 'apiKey') {
     switch (scheme.in) {
       case 'cookie':
-        return 'Session cookie'
+        return i18next.t('api_docs_auth_session_cookie', 'Session cookie')
       case 'query':
-        return 'API key (query)'
+        return i18next.t('api_docs_auth_api_key_query', 'API key (query)')
       default:
-        return 'API key'
+        return i18next.t('ai_assist_provider_api_key', 'API key')
     }
   }
   if (scheme?.type === 'oauth2') {
@@ -388,9 +392,9 @@ export function schemeTitle(scheme?: SecuritySchemeObject) {
     return 'OpenID Connect'
   }
   if (scheme?.type === 'http' && scheme.scheme === 'basic') {
-    return 'Basic auth'
+    return i18next.t('api_docs_auth_basic', 'Basic auth')
   }
-  return 'Bearer token'
+  return i18next.t('api_docs_auth_bearer', 'Bearer token')
 }
 
 /** Header/parameter lines that show how a client sends credentials for a scheme */

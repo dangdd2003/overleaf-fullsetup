@@ -1,3 +1,4 @@
+import i18next from 'i18next'
 import {
   AgentMessage,
   ModelRole,
@@ -96,7 +97,13 @@ export function buildResult(
 
   const { form, coerced } = resolveForm(parsed.form, normalized.body, facts.where)
   if (coerced && facts.where.kind === 'text') {
-    warnings.push({ kind: 'form', message: 'Placed as inline math: display math cannot go here.' })
+    warnings.push({
+      kind: 'form',
+      message: i18next.t(
+        'ai_assist_equation_placed_inline',
+        'Placed as inline math: display math cannot go here.'
+      ),
+    })
   }
 
   let label: string | null = null
@@ -106,7 +113,11 @@ export function buildResult(
     if (label !== wanted) {
       warnings.push({
         kind: 'label',
-        message: `Label renamed to ${label}: ${wanted} is already used.`,
+        message: i18next.t(
+          'ai_assist_generator_label_renamed',
+          'Label renamed to __label__: __wanted__ is already used.',
+          { label, wanted }
+        ),
       })
     }
   }
@@ -200,7 +211,11 @@ async function assess(
     for (const macro of found?.undefinedMacros ?? []) {
       outcome.warnings.push({
         kind: 'math',
-        message: `The preview can't show ${macro}; check that it compiles.`,
+        message: i18next.t(
+          'ai_assist_equation_preview_macro',
+          "The preview can't show __macro__; check that it compiles.",
+          { macro }
+        ),
       })
     }
   }

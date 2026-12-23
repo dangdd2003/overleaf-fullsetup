@@ -1,4 +1,5 @@
 import { matchingBrace } from '../texgpt/latex-text'
+import { FindingText, findingText, Reader } from '../utils/finding-text'
 import { braceBalance } from '../writing-tools/latex-check'
 
 /** How many columns a column spec makes, and what in it is wrong. */
@@ -44,13 +45,24 @@ function skipOptional(text: string, at: number): number {
 }
 
 /** How many columns `spec` makes. `custom` holds the document's `\newcolumntype` letters. */
-export function countColumns(spec: string, custom: Set<string> = new Set()): SpecColumns {
+export function countColumns(
+  spec: string,
+  custom: Set<string> = new Set(),
+  reader: Reader = 'model'
+): SpecColumns {
+  const say = findingText(reader)
   let count = 0
   const problems: string[] = []
   const group = (at: number) => {
     const found = readGroup(spec, at)
     if (found) return found
-    problems.push(`The column spec "${spec}" is missing a { } argument.`)
+    problems.push(
+      say(
+        'ai_assist_table_problem_spec_braces',
+        'The column spec "__spec__" is missing a { } argument.',
+        { spec }
+      )
+    )
     return { content: '', end: spec.length }
   }
   let i = 0
@@ -67,9 +79,16 @@ export function countColumns(spec: string, custom: Set<string> = new Set()): Spe
       const times = group(i + 1)
       const repeated = group(times.end)
       const n = parseInt(times.content.trim(), 10)
-      const inner = countColumns(repeated.content, custom)
-      if (Number.isNaN(n)) problems.push(`*{${times.content}} needs a number.`)
-      else count += n * inner.count
+      const inner = countColumns(repeated.content, custom, reader)
+      if (Number.isNaN(n)) {
+        problems.push(
+          say(
+            'ai_assist_table_problem_repeat_number',
+            '*{__value__} needs a number.',
+            { value: times.content }
+          )
+        )
+      } else count += n * inner.count
       problems.push(...inner.problems)
       i = repeated.end
     } else if (char === 'p' || char === 'm' || char === 'b') {
@@ -82,7 +101,13 @@ export function countColumns(spec: string, custom: Set<string> = new Set()): Spe
       count++
       i = char === 'S' || char === 's' ? skipOptional(spec, i + 1) : i + 1
     } else {
-      problems.push(`Unknown column type "${char}" in the spec "${spec}".`)
+      problems.push(
+        say(
+          'ai_assist_table_problem_column_type',
+          'Unknown column type "__type__" in the spec "__spec__".',
+          { type: char, spec }
+        )
+      )
       i++
     }
   }
@@ -189,14 +214,31 @@ export function splitBody(body: string): { rows: TableRow[]; trailingRules: stri
 }
 
 /** `\cmidrule` and `\cline` ranges outside the columns. */
-function ruleRange(rule: string, columns: number, where: string): string[] {
+function ruleRange(
+  rule: string,
+  columns: number,
+  /** The row after the rule, or null after the last one. */
+  row: number | null,
+  say: FindingText
+): string[] {
   const match = /\\(?:cmidrule|cline)[^{]*\{\s*(\d+)\s*-\s*(\d+)\s*\}/.exec(rule)
   if (!match) return []
   const from = parseInt(match[1], 10)
   const to = parseInt(match[2], 10)
-  return from < 1 || from > to || to > columns
-    ? [`${rule} ${where} goes past the ${columns} columns.`]
-    : []
+  if (from >= 1 && from <= to && to <= columns) return []
+  return [
+    row === null
+      ? say(
+          'ai_assist_table_problem_rule_after_last',
+          '__rule__ after the last row goes past the __columns__ columns.',
+          { rule, columns }
+        )
+      : say(
+          'ai_assist_table_problem_rule_before_row',
+          '__rule__ before row __row__ goes past the __columns__ columns.',
+          { rule, row, columns }
+        ),
+  ]
 }
 
 /** A cell without its `$…$` and `\(…\)` math; null when a `$` is left open. */
@@ -218,28 +260,75 @@ function outsideMath(cell: string): string | null {
   return inMath ? null : out
 }
 
-function rowProblems(row: TableRow, columns: number): string[] {
+function rowProblems(row: TableRow, columns: number, say: FindingText): string[] {
   const problems: string[] = []
-  const name = `Row ${row.number}`
   if (row.span > columns) {
-    problems.push(`${name} has ${row.span} cells but the spec has ${columns} columns.`)
+    problems.push(
+      say(
+        'ai_assist_table_problem_row_cells',
+        'Row __row__ has __cells__ cells but the spec has __columns__ columns.',
+        { row: row.number, cells: row.span, columns }
+      )
+    )
   }
   for (const rule of row.rules) {
-    problems.push(...ruleRange(rule, columns, `before row ${row.number}`))
+    problems.push(...ruleRange(rule, columns, row.number, say))
   }
   if (row.misplacedRule) {
-    problems.push(`${name}: a rule command follows the cells; end the row with \\\\ first.`)
+    problems.push(
+      say(
+        'ai_assist_table_problem_row_rule',
+        'Row __row__: a rule command follows the cells; end the row with \\\\ first.',
+        { row: row.number }
+      )
+    )
   }
   const text = row.cells.join(' & ')
-  if (/(?<!\\)%/.test(text)) problems.push(`${name}: unescaped % (write \\%).`)
-  if (/(?<!\\)#/.test(text)) problems.push(`${name}: unescaped # (write \\#).`)
-  if (braceBalance(text) !== 0) problems.push(`${name}: braces { } do not balance.`)
+  if (/(?<!\\)%/.test(text)) {
+    problems.push(
+      say(
+        'ai_assist_table_problem_row_percent',
+        'Row __row__: unescaped % (write \\%).',
+        { row: row.number }
+      )
+    )
+  }
+  if (/(?<!\\)#/.test(text)) {
+    problems.push(
+      say(
+        'ai_assist_table_problem_row_hash',
+        'Row __row__: unescaped # (write \\#).',
+        { row: row.number }
+      )
+    )
+  }
+  if (braceBalance(text) !== 0) {
+    problems.push(
+      say(
+        'ai_assist_table_problem_row_braces',
+        'Row __row__: braces { } do not balance.',
+        { row: row.number }
+      )
+    )
+  }
   for (const cell of row.cells) {
     const outside = outsideMath(cell)
     if (outside === null) {
-      problems.push(`${name}: unbalanced $ in "${cell}".`)
+      problems.push(
+        say(
+          'ai_assist_table_problem_row_dollar',
+          'Row __row__: unbalanced $ in "__cell__".',
+          { row: row.number, cell }
+        )
+      )
     } else if (/(?<!\\)[_^]/.test(outside)) {
-      problems.push(`${name}: _ or ^ outside math in "${cell}" (write \\_ or use $…$).`)
+      problems.push(
+        say(
+          'ai_assist_table_problem_row_script',
+          'Row __row__: _ or ^ outside math in "__cell__" (write \\_ or use $…$).',
+          { row: row.number, cell }
+        )
+      )
     }
   }
   return problems
@@ -249,12 +338,19 @@ function rowProblems(row: TableRow, columns: number): string[] {
  * What in a tabular body would not compile with `columns` columns. Pass
  * `Infinity` when the spec is unknown: the counts are then not checked.
  */
-export function bodyProblems(body: string, columns: number): string[] {
+export function bodyProblems(
+  body: string,
+  columns: number,
+  reader: Reader = 'model'
+): string[] {
+  const say = findingText(reader)
   const { rows, trailingRules } = splitBody(body)
-  if (rows.length === 0) return ['The table has no rows.']
-  const problems = rows.flatMap(row => rowProblems(row, columns))
+  if (rows.length === 0) {
+    return [say('ai_assist_table_problem_no_rows', 'The table has no rows.')]
+  }
+  const problems = rows.flatMap(row => rowProblems(row, columns, say))
   for (const rule of trailingRules) {
-    problems.push(...ruleRange(rule, columns, 'after the last row'))
+    problems.push(...ruleRange(rule, columns, null, say))
   }
   return problems
 }

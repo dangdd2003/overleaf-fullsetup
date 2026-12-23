@@ -1,6 +1,8 @@
 import HoverHint from '@/shared/components/hover-hint'
 import { KeyboardEvent, ReactNode, useMemo } from 'react'
 import classNames from 'classnames'
+import type { TFunction } from 'i18next'
+import { useTranslation } from 'react-i18next'
 import {
   diffSegments,
   DiffSegment,
@@ -31,12 +33,19 @@ function chunks(text: string): string[] {
 
 type Change = Extract<DiffSegment, { kind: 'change' }>
 
-function changeLabel(changes: Change[]) {
+function changeLabel(changes: Change[], t: TFunction) {
   const original = changes.map(c => c.original).join(' … ').trim()
   const insert = changes.map(c => c.insert).join(' … ').trim()
-  if (!original) return `Insert "${insert}"`
-  if (!insert) return `Delete "${original}"`
-  return `Change "${original}" to "${insert}"`
+  if (!original) {
+    return t('ai_assist_diff_insert', 'Insert "__insert__"', { insert })
+  }
+  if (!insert) {
+    return t('ai_assist_diff_delete', 'Delete "__original__"', { original })
+  }
+  return t('ai_assist_diff_change', 'Change "__original__" to "__insert__"', {
+    original,
+    insert,
+  })
 }
 
 /**
@@ -52,6 +61,7 @@ export function DiffText({
   unit = 'phrase',
   segments: given,
 }: DiffTextProps) {
+  const { t } = useTranslation()
   const segments = useMemo(
     () => given ?? diffSegments(original, result, unit),
     [given, original, result, unit]
@@ -125,8 +135,8 @@ export function DiffText({
         const group = first.group as number
         const taken = !kept?.has(group)
         const label = taken
-          ? 'Click to keep your text'
-          : 'Click to accept this suggestion'
+          ? t('ai_assist_diff_keep', 'Click to keep your text')
+          : t('ai_assist_diff_accept', 'Click to accept this suggestion')
         const onKeyDown = (event: KeyboardEvent) => {
           if (event.key !== 'Enter' && event.key !== ' ') return
           event.preventDefault()
@@ -148,8 +158,9 @@ export function DiffText({
               )}
               aria-pressed={taken}
               aria-label={`${changeLabel(
-                run.filter((s): s is Change => s.kind === 'change')
-              )}: ${label.toLowerCase()}`}
+                run.filter((s): s is Change => s.kind === 'change'),
+                t
+              )}: ${label.charAt(0).toLowerCase()}${label.slice(1)}`}
               onClick={() => onToggle(group)}
               onKeyDown={onKeyDown}
             >

@@ -324,11 +324,16 @@ export default function ProviderSlotFields({
                 : t('ai_assist_admin_fast_model_id', 'Fast model ID')
             }
             value={draft.model}
-            placeholder={
-              slot === 'primary'
-                ? 'e.g. gpt-4o, claude-sonnet-4-5'
-                : 'e.g. gpt-4o-mini, claude-haiku-4-5'
-            }
+            placeholder={t(
+              'ai_assist_admin_model_placeholder',
+              'e.g. __models__',
+              {
+                models:
+                  slot === 'primary'
+                    ? 'gpt-4o, claude-sonnet-4-5'
+                    : 'gpt-4o-mini, claude-haiku-4-5',
+              }
+            )}
             disabled={disabled}
             error={errors?.model}
             models={models}

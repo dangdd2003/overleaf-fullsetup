@@ -1,3 +1,4 @@
+import i18next from 'i18next'
 import { ProviderError, ProviderSettings } from '../providers/types'
 import { documentClassOf, maskComments, matchingBrace } from '../texgpt/latex-text'
 import { documentHints } from '../writing-tools/prompt'
@@ -571,12 +572,18 @@ export class Scheduler {
       return
     }
     if (code === 'providerAuth' || code === 'modelsUnsupported') {
-      this.stoppedMessage = 'Language suggestions are currently unavailable.'
+      this.stoppedMessage = i18next.t(
+        'ai_language_suggestions_unavailable',
+        'Language suggestions are currently unavailable.'
+      )
       this.setStatus({ kind: 'stopped', message: this.stoppedMessage })
       return
     }
     // No retry on a timer: the next edit tries again quietly
-    this.failed = 'Couldn’t finish checking. It will try again after your next edit.'
+    this.failed = i18next.t(
+      'ai_language_suggestions_check_failed',
+      'Couldn’t finish checking. It will try again after your next edit.'
+    )
     this.setStatus({ kind: 'error', message: this.failed })
   }
 }

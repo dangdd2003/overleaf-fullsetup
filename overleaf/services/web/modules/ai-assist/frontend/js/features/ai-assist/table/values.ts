@@ -1,3 +1,4 @@
+import i18next from 'i18next'
 import { tabularCells } from '../generator/clipboard'
 import { SelectionKind } from './context'
 import { findTabulars, splitBody } from './columns'
@@ -55,7 +56,11 @@ export function missingValues(values: string[], body: string): string[] {
 export function valuesWarning(missing: string[]): string | null {
   if (missing.length === 0) return null
   const shown = missing.slice(0, 5).join(', ') + (missing.length > 5 ? '…' : '')
-  return missing.length === 1
-    ? `1 value from your data is not in the table: ${shown}`
-    : `${missing.length} values from your data are not in the table: ${shown}`
+  return i18next.t('ai_assist_table_missing_values', {
+    count: missing.length,
+    values: shown,
+    defaultValue: '__count__ value from your data is not in the table: __values__',
+    defaultValue_plural:
+      '__count__ values from your data are not in the table: __values__',
+  })
 }

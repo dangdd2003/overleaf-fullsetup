@@ -140,7 +140,9 @@ function EnabledSetting() {
   }, [update])
 
   // Only when it cannot be turned on yet: no provider
-  const description: ReactNode = !model ? NO_PROVIDER_TEXT : undefined
+  const description: ReactNode = !model
+    ? t('ai_assist_error_no_provider', NO_PROVIDER_TEXT)
+    : undefined
 
   return (
     <>

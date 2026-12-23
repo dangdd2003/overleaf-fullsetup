@@ -1,3 +1,4 @@
+import i18next from "i18next";
 import {
   ChatChunk,
   ChatRequest,
@@ -21,7 +22,7 @@ type ErrorBody = { code?: string; message?: string; hint?: string };
 function toError(body: ErrorBody | undefined, status?: number): ProviderError {
   return new ProviderError(
     (body?.code as ProviderErrorCode) || "providerError",
-    body?.message || "The provider request failed.",
+    body?.message || i18next.t("ai_assist_error_provider_request", "The provider request failed."),
     status,
     body?.hint ? { hint: body.hint } : undefined,
   );
@@ -42,14 +43,14 @@ async function post(
     });
   } catch (error) {
     if (signal?.aborted || (error as { name?: string })?.name === "AbortError") {
-      throw new ProviderError("aborted", "The request was cancelled.");
+      throw new ProviderError("aborted", i18next.t("ai_assist_error_cancelled", "The request was cancelled."));
     }
-    throw new ProviderError("network", "Could not reach the Overleaf server.");
+    throw new ProviderError("network", i18next.t("ai_assist_error_server_unreachable", "Could not reach the Overleaf server."));
   }
   if (!response.ok) {
     const payload = await response.json().catch(() => null);
     throw toError(
-      payload?.error ?? { message: `Request failed (${response.status})` },
+      payload?.error ?? { message: i18next.t("ai_assist_error_request_status", "Request failed (__status__)", { status: response.status }) },
       response.status,
     );
   }
@@ -191,7 +192,7 @@ export class ServerProviderClient implements ProviderClient {
   ): AsyncGenerator<ChatChunk> {
     const response = await post(path, body, signal);
     if (!response.body) {
-      throw new ProviderError("providerError", "The server sent no response.");
+      throw new ProviderError("providerError", i18next.t("ai_assist_error_no_response", "The server sent no response."));
     }
 
     const rawSlot = response.headers?.get?.("X-AI-Model-Slot");
@@ -223,7 +224,7 @@ export class ServerProviderClient implements ProviderClient {
       } catch {
         throw new ProviderError(
           "network",
-          "The provider stream ended unexpectedly.",
+          i18next.t("ai_assist_error_stream_ended", "The provider stream ended unexpectedly."),
         );
       }
       if (chunk.type === "error") throw toError(chunk.error);
@@ -239,11 +240,11 @@ export class ServerProviderClient implements ProviderClient {
           result = await chunks.next();
         } catch {
           if (signal?.aborted) {
-            throw new ProviderError("aborted", "The request was cancelled.");
+            throw new ProviderError("aborted", i18next.t("ai_assist_error_cancelled", "The request was cancelled."));
           }
           throw new ProviderError(
             "network",
-            "The connection to the Overleaf server was interrupted.",
+            i18next.t("ai_assist_error_interrupted", "The connection to the server was interrupted."),
           );
         }
         if (result.done) break;
@@ -267,12 +268,12 @@ export class ServerProviderClient implements ProviderClient {
 
     if (!finished) {
       if (signal?.aborted) {
-        throw new ProviderError("aborted", "The request was cancelled.");
+        throw new ProviderError("aborted", i18next.t("ai_assist_error_cancelled", "The request was cancelled."));
       }
       attachMeta(
         new ProviderError(
           "network",
-          "The provider stream ended unexpectedly.",
+          i18next.t("ai_assist_error_stream_ended", "The provider stream ended unexpectedly."),
         ),
       );
     }

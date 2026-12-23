@@ -1008,6 +1008,42 @@ export function AgentComposer({
     }
   };
 
+  const slashArgsFor = (command: SlashCommandDefinition): string => {
+    const hint = command.argumentHint ?? "";
+    switch (command.id) {
+      case "fix":
+        return t("ai_assist_slash_fix_args", hint);
+      case "layout":
+        return t("ai_assist_slash_layout_args", hint);
+      case "bib":
+        return t("ai_assist_slash_bib_args", hint);
+      case "explain":
+        return t("ai_assist_slash_explain_args", hint);
+      case "rewrite":
+        return t("ai_assist_slash_rewrite_args", hint);
+      case "proofread":
+        return t("ai_assist_slash_proofread_args", hint);
+      case "translate":
+        return t("ai_assist_slash_translate_args", hint);
+      case "cite":
+        return t("ai_assist_slash_cite_args", hint);
+      case "table":
+        return t("ai_assist_slash_table_args", hint);
+      case "figure":
+        return t("ai_assist_slash_figure_args", hint);
+      case "equation":
+        return t("ai_assist_slash_equation_args", hint);
+      case "review":
+        return t("ai_assist_slash_review_args", hint);
+      case "check":
+        return t("ai_assist_slash_check_args", hint);
+      case "summarize":
+        return t("ai_assist_slash_summarize_args", hint);
+      case "preamble":
+        return t("ai_assist_slash_preamble_args", hint);
+    }
+  };
+
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (disabled) return;
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "u") {
@@ -1169,7 +1205,7 @@ export function AgentComposer({
     slashCommand.args === "" &&
     /\s$/.test(value) &&
     slashCommand.command.argumentHint
-      ? slashCommand.command.argumentHint
+      ? slashArgsFor(slashCommand.command)
       : null;
 
   // A local command being typed with its words, e.g. `/compact keep the math`
@@ -1212,7 +1248,7 @@ export function AgentComposer({
             </div>
             {command.argumentHint && (
               <span className="ai-assist-slash-menu-args">
-                {command.argumentHint}
+                {t("ai_assist_slash_compact_args", command.argumentHint)}
               </span>
             )}
             <span className="ai-assist-slash-menu-desc">
@@ -1354,7 +1390,7 @@ export function AgentComposer({
                           </span>
                           {command.argumentHint && (
                             <span className="ai-assist-slash-menu-args">
-                              {command.argumentHint}
+                              {slashArgsFor(command)}
                             </span>
                           )}
                           <div className="ai-assist-slash-badges-wrapper">
@@ -1440,7 +1476,7 @@ export function AgentComposer({
               <span
                 className={`ai-assist-slash-hint-args ${slashMissing ? "is-missing" : ""}`}
               >
-                {slashCommand.command.argumentHint}
+                {slashArgsFor(slashCommand.command)}
               </span>
             )}
           </div>
@@ -1452,7 +1488,7 @@ export function AgentComposer({
               {localLabelFor(typedLocal.command)}
             </span>
             <span className="ai-assist-slash-hint-args">
-              {typedLocal.command.argumentHint}
+              {t("ai_assist_slash_compact_args", typedLocal.command.argumentHint)}
             </span>
           </div>
         )}

@@ -1,3 +1,4 @@
+import i18next from 'i18next'
 import {
   DEFAULT_BASE_URLS,
   normalizeProviderBaseUrl,
@@ -205,11 +206,19 @@ function validatePositiveIntField(
   const trimmed = raw.trim()
   if (!trimmed) return undefined
   if (!/^\d+$/.test(trimmed)) {
-    return `${label} must be a positive whole number.`
+    return i18next.t(
+      'ai_assist_admin_error_whole_number',
+      '__field__ must be a positive whole number.',
+      { field: label }
+    )
   }
   const n = Number(trimmed)
   if (!Number.isSafeInteger(n) || n <= 0 || n > max) {
-    return `${label} must be between 1 and ${max.toLocaleString()}.`
+    return i18next.t(
+      'ai_assist_admin_error_range',
+      '__field__ must be between 1 and __max__.',
+      { field: label, max: max.toLocaleString() }
+    )
   }
   return undefined
 }
@@ -221,7 +230,10 @@ export function validateProviderDraft(
   const errors: ProviderFieldErrors = {}
 
   if (!draft.model.trim()) {
-    errors.model = 'Model ID is required.'
+    errors.model = i18next.t(
+      'ai_assist_admin_error_model_required',
+      'Model ID is required.'
+    )
   }
 
   if (draft.baseUrl.trim()) {
@@ -229,10 +241,16 @@ export function validateProviderDraft(
       const normalized = normalizeProviderBaseUrl(draft.type, draft.baseUrl)
       const parsed = new URL(normalized)
       if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-        errors.baseUrl = 'Base URL must use http:// or https://.'
+        errors.baseUrl = i18next.t(
+          'ai_assist_admin_error_base_url_protocol',
+          'Base URL must use http:// or https://.'
+        )
       }
     } catch {
-      errors.baseUrl = 'Enter a valid http:// or https:// URL.'
+      errors.baseUrl = i18next.t(
+        'ai_assist_admin_error_base_url_invalid',
+        'Enter a valid http:// or https:// URL.'
+      )
     }
   }
 
@@ -243,28 +261,38 @@ export function validateProviderDraft(
     !canReuseDraftApiKey(draft) &&
     draft.type !== 'ollama'
   ) {
-    errors.apiKey =
+    errors.apiKey = i18next.t(
+      'ai_assist_admin_error_api_key_changed',
       'Enter a new API key when changing provider or base URL.'
+    )
   }
 
   const cwError = validatePositiveIntField(
     draft.contextWindow,
-    'Context window',
+    i18next.t('ai_assist_admin_context_window', 'Context window'),
     10000000
   )
   if (cwError) errors.contextWindow = cwError
 
   const maxOutError = validatePositiveIntField(
     draft.maxOutputTokens,
-    'Max output tokens',
+    i18next.t('ai_assist_max_output_tokens', 'Max output tokens'),
     128000
   )
   if (maxOutError) errors.maxOutputTokens = maxOutError
 
   if (validateInlineFast) {
     if (draft.fastModel.trim() && draft.fastModel.trim() !== draft.model.trim()) {
-      const contextError = validatePositiveIntField(draft.fastContextWindow, 'Fast context window', 10000000)
-      const outputError = validatePositiveIntField(draft.fastMaxOutputTokens, 'Fast max output tokens', 128000)
+      const contextError = validatePositiveIntField(
+        draft.fastContextWindow,
+        i18next.t('ai_assist_admin_fast_context_window', 'Fast context window'),
+        10000000
+      )
+      const outputError = validatePositiveIntField(
+        draft.fastMaxOutputTokens,
+        i18next.t('ai_assist_admin_fast_max_output_tokens', 'Fast max output tokens'),
+        128000
+      )
       if (contextError) errors.fastContextWindow = contextError
       if (outputError) errors.fastMaxOutputTokens = outputError
     }

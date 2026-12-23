@@ -85,22 +85,44 @@ function ToolbarControl() {
     onClick = openSettings
   } else if (isChecking) {
     const progress = status.progress
-    const done = progress ? `Checking ${progress.checked} / ${progress.total} sentences` : null
-    label =
-      count > 0
-        ? done
-          ? `${done}… (${count} found so far)`
-          : `Checking… (${count} found so far)`
-        : done
-          ? `${done}…`
-          : 'Checking for language suggestions…'
+    if (progress) {
+      const { checked, total } = progress
+      label =
+        count > 0
+          ? t(
+              'ai_language_suggestions_checking_progress_found',
+              'Checking __checked__ / __total__ sentences… (__found__ found so far)',
+              { checked, total, found: count }
+            )
+          : t(
+              'ai_language_suggestions_checking_progress',
+              'Checking __checked__ / __total__ sentences…',
+              { checked, total }
+            )
+    } else {
+      label =
+        count > 0
+          ? t(
+              'ai_language_suggestions_checking_found',
+              'Checking… (__found__ found so far)',
+              { found: count }
+            )
+          : t(
+              'ai_language_suggestions_checking',
+              'Checking for language suggestions…'
+            )
+    }
     icon = <OLSpinner size="sm" />
     onClick = count > 0 ? () => go(1) : undefined
   } else if (count === 0) {
-    label = 'No language suggestions'
+    label = t('ai_language_suggestions_none', 'No language suggestions')
     icon = <Check size={15} weight="bold" aria-hidden="true" />
   } else {
-    label = count === 1 ? '1 language suggestion' : `${count} language suggestions`
+    label = t('ai_language_suggestions_count', {
+      count,
+      defaultValue: '__count__ language suggestion',
+      defaultValue_plural: '__count__ language suggestions',
+    })
     icon = <MaterialIcon type="spellcheck" />
     onClick = () => go(1)
   }

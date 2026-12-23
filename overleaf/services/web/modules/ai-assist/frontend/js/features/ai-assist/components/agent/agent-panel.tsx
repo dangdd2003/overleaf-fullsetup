@@ -1799,7 +1799,11 @@ function AgentPanelInner({
       showChat(id, {
         transcript: prefix,
         mode: state.mode,
-        title: chatTitle ? `${chatTitle} (Fork)` : "Forked chat",
+        title: chatTitle
+          ? t("ai_assist_chat_fork_title", "__title__ (Fork)", {
+              title: chatTitle,
+            })
+          : t("ai_assist_chat_forked", "Forked chat"),
       });
       setRestoredDraft({
         text: entry.role === "compact" ? "" : entry.text,
@@ -1812,7 +1816,7 @@ function AgentPanelInner({
         forkCheckpoints(projectId, chatId, id, userMessageIds).catch(() => {});
       }
     },
-    [chatId, chatTitle, projectId, showChat, state.mode],
+    [chatId, chatTitle, projectId, showChat, state.mode, t],
   );
 
   const onRewindPrompt = useCallback(
@@ -1890,7 +1894,9 @@ function AgentPanelInner({
         window.dispatchEvent(new CustomEvent("aiAssist:filesRestored"));
         if (failed.length > 0) {
           throw new Error(
-            `Could not restore: ${failed.map((f) => f.path).join(", ")}`,
+            t("ai_assist_rewind_failed_files", "Could not restore: __files__", {
+              files: failed.map((f) => f.path).join(", "),
+            }),
           );
         }
       }
@@ -1907,6 +1913,7 @@ function AgentPanelInner({
       chatId,
       handle,
       forkChat,
+      t,
     ],
   );
 

@@ -1,5 +1,6 @@
 import { closeCompletion, completionStatus } from '@codemirror/autocomplete'
 import { EditorView } from '@codemirror/view'
+import i18next from 'i18next'
 import { hasConsented } from '../provider-store'
 import { resolveSlotModel, ResolvedModel } from '../language-suggestions/model-choice'
 import type { TexGptNotice } from '../components/texgpt/texgpt-notices'
@@ -224,7 +225,7 @@ function runCompletion(view: EditorView, run: CompletionRun) {
       if (!manual || view.state.selection.main.head !== pos) return
       showNotice(view, pos, {
         name: 'error',
-        message: 'Couldn’t finish this request.',
+        message: i18next.t('ai_assist_request_failed', 'Couldn’t finish this request.'),
         isAdvanced: false,
         canTryWithFast: false,
       })

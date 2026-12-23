@@ -1,3 +1,4 @@
+import i18next from 'i18next'
 import {
   AgentMessage,
   ModelRole,
@@ -7,6 +8,7 @@ import {
 } from '../providers/types'
 import { runWritingTool, StreamingClient } from '../writing-tools/run-writing-tool'
 import { packageWarning } from '../texgpt/checks'
+import { Reader } from '../utils/finding-text'
 import { uniqueLabel } from '../generator/labels'
 import { GeneratorProgress, NonResult } from '../generator/types'
 import { InsertWhere } from './context'
@@ -121,7 +123,14 @@ export function buildTableResult(
 
   const { env, coerced } = coerceEnv(parsed.env)
   if (coerced) {
-    warnings.push({ kind: 'env', message: `Written as tabular: ${parsed.env} is not supported here.` })
+    warnings.push({
+      kind: 'env',
+      message: i18next.t(
+        'ai_assist_table_written_as_tabular',
+        'Written as tabular: __env__ is not supported here.',
+        { env: parsed.env }
+      ),
+    })
   }
 
   let label: string | null = null
@@ -133,14 +142,24 @@ export function buildTableResult(
       if (label !== parsed.label) {
         warnings.push({
           kind: 'label',
-          message: `Label renamed to ${label}: ${parsed.label} is already used.`,
+          message: i18next.t(
+            'ai_assist_generator_label_renamed',
+            'Label renamed to __label__: __wanted__ is already used.',
+            { label, wanted: parsed.label }
+          ),
         })
       }
     }
   }
 
   if (parsed.wide && parsed.float && facts.where.kind === 'float' && !facts.habits.twoColumn) {
-    warnings.push({ kind: 'wide', message: 'Placed as a normal table: the document has one column.' })
+    warnings.push({
+      kind: 'wide',
+      message: i18next.t(
+        'ai_assist_table_placed_normal',
+        'Placed as a normal table: the document has one column.'
+      ),
+    })
   }
 
   const split = splitBody(body)
@@ -190,7 +209,11 @@ function outcomeFromParsed(parsed: ParsedTable, raw: string, facts: TableFacts):
   return buildTableResult(parsed, raw, facts)
 }
 
-function problemsFromParsed(parsed: ParsedTable, facts: TableFacts): string[] {
+function problemsFromParsed(
+  parsed: ParsedTable,
+  facts: TableFacts,
+  reader: Reader = 'model'
+): string[] {
   if (parsed.kind !== 'table') return []
   if (!parsed.body.trim()) {
     return ['Reply with a <table env="…" spec="…" label="…"> block whose <body> holds the rows.']
@@ -198,13 +221,13 @@ function problemsFromParsed(parsed: ParsedTable, facts: TableFacts): string[] {
   const problems: string[] = []
   let columns = Infinity
   if (parsed.spec) {
-    const counted = countColumns(parsed.spec, facts.habits.columnTypes)
+    const counted = countColumns(parsed.spec, facts.habits.columnTypes, reader)
     problems.push(...counted.problems)
     columns = counted.count
   } else {
     problems.push('Give the column spec in spec="…".')
   }
-  problems.push(...bodyProblems(parsed.body, columns))
+  problems.push(...bodyProblems(parsed.body, columns, reader))
   return problems
 }
 
@@ -224,7 +247,14 @@ function withProblems(result: TableResult, problems: string[]): TableResult {
   return {
     ...result,
     warnings: [
-      { kind: 'structure', message: `This table may not compile: ${problems[0]}` },
+      {
+        kind: 'structure',
+        message: i18next.t(
+          'ai_assist_table_may_not_compile',
+          'This table may not compile: __problem__',
+          { problem: problems[0] }
+        ),
+      },
       ...result.warnings,
     ],
   }
@@ -298,11 +328,16 @@ export async function generateTable({
     const second = outcomeFromParsed(repairedParsed, repairedRaw, facts)
     const left = problemsFromParsed(repairedParsed, facts)
     if (second.kind === 'table' && (first.kind !== 'table' || left.length < problems.length)) {
-      return withProblems(second, left)
+      return withProblems(
+        second,
+        problemsFromParsed(repairedParsed, facts, 'author')
+      )
     }
   } catch (error) {
     if (signal?.aborted) throw error
     // The first version, with its problems, is still worth showing
   }
-  return first.kind === 'table' ? withProblems(first, problems) : first
+  return first.kind === 'table'
+    ? withProblems(first, problemsFromParsed(parsed, facts, 'author'))
+    : first
 }

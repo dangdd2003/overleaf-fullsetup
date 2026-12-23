@@ -13,6 +13,7 @@ import {
   WritingRequest,
 } from './prompt'
 import { parseRewrite, parseSynonyms } from './parse-output'
+import { findingText, Reader } from '../utils/finding-text'
 import { checkLatex, LatexWarning } from './latex-check'
 import { maxTokensFor, runWritingTool, StreamingClient } from './run-writing-tool'
 import { scriptWarning, ScriptWarning } from './script-support'
@@ -58,7 +59,8 @@ export function contextEchoes(
   original: string,
   result: string,
   before: string,
-  after: string
+  after: string,
+  reader: Reader = 'author'
 ): WritingWarning[] {
   const text = squash(result)
   const source = squash(original)
@@ -72,7 +74,10 @@ export function contextEchoes(
     ? [
         {
           kind: 'context',
-          message: 'The result repeats text from around the selection',
+          message: findingText(reader)(
+            'ai_assist_writing_repeats_context',
+            'The result repeats text from around the selection'
+          ),
         },
       ]
     : []
@@ -82,13 +87,15 @@ function check(
   request: WritingRequest,
   original: string,
   result: string,
-  doc: string | undefined
+  doc: string | undefined,
+  reader: Reader = 'author'
 ): WritingWarning[] {
   const warnings: WritingWarning[] = [
     ...checkLatex(original, result, {
       translate: request.action === 'translate',
+      reader,
     }),
-    ...contextEchoes(original, result, request.before, request.after),
+    ...contextEchoes(original, result, request.before, request.after, reader),
   ]
   if (request.action === 'translate' && doc !== undefined) {
     const script = scriptWarning(request.targetLanguage, doc)
@@ -216,7 +223,11 @@ export async function generate({
         { role: 'assistant', content: raw },
         {
           role: 'user',
-          content: buildRepairMessage(problems.map(problem => problem.message)),
+          content: buildRepairMessage(
+            repairable(check(request, original, text, doc, 'model')).map(
+              problem => problem.message
+            )
+          ),
         },
       ],
       () => {}
