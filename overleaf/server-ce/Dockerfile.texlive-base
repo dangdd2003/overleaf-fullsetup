@@ -23,8 +23,9 @@ COPY server-ce/texlive/make-static-fonts.py /tmp/make-static-fonts.py
 RUN apt-get update && \
     apt-get install -y --no-install-recommends ca-certificates curl python3-fonttools && \
     mkdir -p /tmp/google-fonts /google-fonts && \
-    curl -fsSL https://github.com/google/fonts/archive/main.tar.gz | \
-      tar -xz -C /tmp/google-fonts --wildcards --wildcards-match-slash '*.ttf' && \
+    curl -fsSL --retry 5 --retry-all-errors https://github.com/google/fonts/archive/main.tar.gz -o /tmp/google-fonts.tar.gz && \
+    tar -xz -C /tmp/google-fonts --wildcards --wildcards-match-slash -f /tmp/google-fonts.tar.gz '*.ttf' && \
+    rm /tmp/google-fonts.tar.gz && \
     find /tmp/google-fonts -name '*.ttf' -exec install -m644 -t /google-fonts {} + && \
     python3 /tmp/make-static-fonts.py /google-fonts
 
@@ -229,7 +230,7 @@ RUN . /etc/os-release && \
     fi && \
     # The plantuml package of TeX Live 2024 needs a newer PlantUML than Ubuntu's
     if [ "$VERSION_CODENAME" = noble ]; then \
-      curl -fsSL https://github.com/plantuml/plantuml/releases/download/v1.2024.8/plantuml-1.2024.8.jar -o /usr/share/plantuml/plantuml.jar && \
+      curl -fsSL --retry 5 --retry-all-errors https://github.com/plantuml/plantuml/releases/download/v1.2024.8/plantuml-1.2024.8.jar -o /usr/share/plantuml/plantuml.jar && \
       echo "b88519d2f37c089a470ee7044ec011a72d130e70a61f7fcaa424179f1c1f4641  /usr/share/plantuml/plantuml.jar" | sha256sum -c -; \
     fi && \
     for policy in /etc/ImageMagick-*/policy.xml; do \

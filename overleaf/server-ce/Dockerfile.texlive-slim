@@ -12,6 +12,7 @@ ENV HOME=/tmp
 
 ARG TEXLIVE_YEAR=2026
 ARG TEXLIVE_MIRROR=https://mirror.ctan.org/systems/texlive/tlnet
+ARG TEXLIVE_HISTORIC_MIRROR=https://ftp.math.utah.edu/pub/tex/historic/systems/texlive
 
 # install-texlive.sh links the year's binaries for this architecture here
 ENV PATH=/usr/local/texlive/bin:/usr/local/bin:$PATH
@@ -37,7 +38,7 @@ RUN apt-get update && \
 
 # 2. Install official basic TeX Live scheme + essential packages, verified
 COPY server-ce/texlive/install-texlive.sh /tmp/install-texlive.sh
-RUN sh /tmp/install-texlive.sh "$TEXLIVE_YEAR" "$TEXLIVE_MIRROR" scheme-basic \
+RUN sh /tmp/install-texlive.sh "$TEXLIVE_YEAR" "$TEXLIVE_MIRROR" "$TEXLIVE_HISTORIC_MIRROR" scheme-basic \
       latexmk \
       texcount \
       synctex \

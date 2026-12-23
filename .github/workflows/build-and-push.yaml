@@ -35,6 +35,8 @@ env:
   # Dated snapshot, so a rebuild installs the same packages. Move the date to
   # update TeX Live. Earlier years install from their frozen archives.
   TEXLIVE_MIRROR: ${{ vars.TEXLIVE_MIRROR || 'https://texlive.info/tlnet-archive/2026/12/22/tlnet' }}
+  # Folder of the frozen archives, one per year
+  TEXLIVE_HISTORIC_MIRROR: ${{ vars.TEXLIVE_HISTORIC_MIRROR || 'https://ftp.math.utah.edu/pub/tex/historic/systems/texlive' }}
   TEXLIVE_YEARS: '["2026", "2025", "2024", "2023", "2022", "2021", "2020", "2019"]'
   # Image labels link each GHCR package to this repository
   SOURCE_URL: https://github.com/dangdd2003/overleaf-fullsetup
@@ -490,6 +492,7 @@ jobs:
             OVERLEAF_BASE_TAG=${{ needs.prepare.outputs.ghcr }}/${{ env.BASE_IMAGE_NAME }}@${{ steps.base.outputs.digest }}
             NODE_VERSION=${{ needs.prepare.outputs.node_version }}
             TEXLIVE_MIRROR=${{ env.TEXLIVE_MIRROR }}
+            TEXLIVE_HISTORIC_MIRROR=${{ env.TEXLIVE_HISTORIC_MIRROR }}
           no-cache: &no-cache ${{ (inputs.no_cache || github.event_name == 'schedule') }}
           provenance: false
           cache-from: *cache-from
@@ -1149,6 +1152,7 @@ jobs:
           build-args: |
             TEXLIVE_YEAR=${{ matrix.year }}
             TEXLIVE_MIRROR=${{ env.TEXLIVE_MIRROR }}
+            TEXLIVE_HISTORIC_MIRROR=${{ env.TEXLIVE_HISTORIC_MIRROR }}
             TEXLIVE_BASE=${{ needs.prepare.outputs.ghcr }}/texlive-base
             TEXLIVE_BASE_SUFFIX=${{ needs.prepare.outputs.texlive_base == 'true' && format('-sha-{0}', github.sha) || '' }}
           cache-from: |

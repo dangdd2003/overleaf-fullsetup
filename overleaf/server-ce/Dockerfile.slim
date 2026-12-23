@@ -38,10 +38,11 @@ ARG NODE_VERSION=v24.20.0
 RUN if ! /usr/bin/node -e "if (parseInt(process.versions.node) < 24) process.exit(1)" 2>/dev/null; then \
       NODE_TAG="v${NODE_VERSION#v}" && \
       NODE_TAR="node-${NODE_TAG}-linux-$(dpkg --print-architecture | sed s/amd64/x64/).tar.xz" && \
-      curl -fsSL "https://nodejs.org/dist/${NODE_TAG}/${NODE_TAR}" -o "/tmp/${NODE_TAR}" && \
-      curl -fsSL "https://nodejs.org/dist/${NODE_TAG}/SHASUMS256.txt" | grep "${NODE_TAR}" | (cd /tmp && sha256sum -c -) && \
+      curl -fsSL --retry 5 --retry-all-errors "https://nodejs.org/dist/${NODE_TAG}/${NODE_TAR}" -o "/tmp/${NODE_TAR}" && \
+      curl -fsSL --retry 5 --retry-all-errors "https://nodejs.org/dist/${NODE_TAG}/SHASUMS256.txt" -o /tmp/SHASUMS256.txt && \
+      grep "${NODE_TAR}" /tmp/SHASUMS256.txt | (cd /tmp && sha256sum -c -) && \
       tar -xJf "/tmp/${NODE_TAR}" -C /usr/local --strip-components=1 && \
-      rm -f "/tmp/${NODE_TAR}" && \
+      rm -f "/tmp/${NODE_TAR}" /tmp/SHASUMS256.txt && \
       ln -sf /usr/local/bin/node /usr/bin/node && \
       ln -sf /usr/local/bin/npm /usr/bin/npm && \
       ln -sf /usr/local/bin/npx /usr/bin/npx; \

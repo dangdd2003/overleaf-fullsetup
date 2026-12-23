@@ -2,28 +2,51 @@
 # Installs TeX Live <year> with <scheme> (and any extra packages) under
 # /usr/local/texlive, verifying the installer as Dockerfile-base does.
 #
-# Usage: install-texlive.sh <year> <mirror> <scheme> [package...]
+# Usage: install-texlive.sh <year> <mirror> <historic-mirror> <scheme> [package...]
 #
 # A CTAN mirror only serves the current release, so any other year is
 # installed from TUG's frozen archive of that year (tlnet-final). <mirror> can
 # also be a dated snapshot, which always installs the same packages.
+# <historic-mirror> is the archive to try first, without the year ("" for Utah's).
 # /usr/local/texlive/current links to the year and /usr/local/texlive/bin to
 # its binaries for this architecture (amd64 or arm64).
 set -eu
 
 year=$1
 mirror=${2%/}
-scheme=$3
-shift 3
+historic=${3:-https://ftp.math.utah.edu/pub/tex/historic/systems/texlive}
+historic=${historic%/}
+scheme=$4
+shift 4
 
-release=$(curl -fsSL "$mirror/tlpkg/texlive.tlpdb.xz" | xz -dc |
+# Retries any failure. curl's --retry-all-errors would do, but Ubuntu 18.04 and
+# 20.04 have a curl without it
+fetch() {
+  for delay in 1 2 4 8 16; do
+    curl -fsSL "$@" && return
+    sleep "$delay"
+  done
+  curl -fsSL "$@"
+}
+
+tlpdb=$(mktemp)
+fetch -o "$tlpdb" "$mirror/tlpkg/texlive.tlpdb.xz" || {
+  echo "Cannot download the TeX Live release from $mirror" >&2
+  exit 1
+}
+release=$(xz -dc "$tlpdb" |
   awk -F/ '/^depend release\// && !r { r = $2 } END { print r }')
+rm "$tlpdb"
+if [ -z "$release" ]; then
+  echo "Cannot read the TeX Live release of $mirror" >&2
+  exit 1
+fi
 if [ "$release" != "$year" ]; then
   mirror=
   for archive in \
-    https://ftp.math.utah.edu/pub/tex/historic/systems/texlive \
+    "$historic" \
     https://ftp.tu-chemnitz.de/pub/tug/historic/systems/texlive; do
-    if curl -fsSLI -o /dev/null "$archive/$year/tlnet-final/install-tl-unx.tar.gz"; then
+    if fetch -I -o /dev/null "$archive/$year/tlnet-final/install-tl-unx.tar.gz"; then
       mirror="$archive/$year/tlnet-final"
       break
     fi
@@ -45,9 +68,10 @@ work=$(mktemp -d)
 export GNUPGHOME="$work/gnupg"
 mkdir -m 700 "$GNUPGHOME"
 cd "$work"
-curl -fsSL https://tug.org/texlive/files/texlive.asc | gpg --import
+fetch -O https://tug.org/texlive/files/texlive.asc
+gpg --import texlive.asc
 for file in install-tl-unx.tar.gz install-tl-unx.tar.gz.sha512 install-tl-unx.tar.gz.sha512.asc; do
-  curl -fsSLO "$mirror/$file"
+  fetch -O "$mirror/$file"
 done
 gpg --verify install-tl-unx.tar.gz.sha512.asc install-tl-unx.tar.gz.sha512
 sha512sum -c install-tl-unx.tar.gz.sha512
@@ -76,8 +100,8 @@ if [ "$arch" = aarch64-linux ]; then
   root="/usr/local/texlive/$year"
   # unpack <year> <package> <sha256> <directory>
   unpack() {
-    curl -fsSL -o package.tar.xz \
-      "https://ftp.math.utah.edu/pub/tex/historic/systems/texlive/$1/tlnet-final/archive/$2.tar.xz"
+    fetch -o package.tar.xz \
+      "$historic/$1/tlnet-final/archive/$2.tar.xz"
     echo "$3  package.tar.xz" | sha256sum -c -
     tar -xJ -C "$4" --exclude=tlpkg -f package.tar.xz
   }

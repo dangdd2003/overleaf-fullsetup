@@ -38,8 +38,9 @@ ENV PATH=/usr/local/texlive/bin:/usr/local/bin:$PATH
 # 1. Install TeX Live full scheme (current or historic), verified
 ARG TEXLIVE_YEAR
 ARG TEXLIVE_MIRROR=https://mirror.ctan.org/systems/texlive/tlnet
+ARG TEXLIVE_HISTORIC_MIRROR=https://ftp.math.utah.edu/pub/tex/historic/systems/texlive
 COPY server-ce/texlive/install-texlive.sh /tmp/install-texlive.sh
-RUN sh /tmp/install-texlive.sh "$TEXLIVE_YEAR" "$TEXLIVE_MIRROR" scheme-full && \
+RUN sh /tmp/install-texlive.sh "$TEXLIVE_YEAR" "$TEXLIVE_MIRROR" "$TEXLIVE_HISTORIC_MIRROR" scheme-full && \
     rm /tmp/install-texlive.sh
 
 # 2. Overleaf's latexmk setup: chktex, knitr, glossaries, qpdf post-processing

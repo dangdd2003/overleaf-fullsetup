@@ -7,6 +7,7 @@ ARG OVERLEAF_BASE_TAG=dangdoan2003/sharelatex-base:latest
 FROM $OVERLEAF_BASE_TAG
 
 ARG TEXLIVE_MIRROR=https://mirrors.mit.edu/CTAN/systems/texlive/tlnet
+ARG TEXLIVE_HISTORIC_MIRROR=https://ftp.math.utah.edu/pub/tex/historic/systems/texlive
 
 # Fully set up image as production ready: the system packages and fonts of the
 # TeX Live images (Dockerfile.texlive-base) that Dockerfile-base lacks, with
@@ -115,10 +116,12 @@ RUN echo "ttf-mscorefonts-installer msttcorefonts/accepted-mscorefonts-eula sele
     echo "shell_escape = t" >> "$root/texmf.cnf" && \
     # A cached base may predate the rolling mirror's annual release. Use its final archive in that case.
     year=$(basename "$root") && \
-    remote=$(curl -fsSL "${TEXLIVE_MIRROR%/}/tlpkg/texlive.tlpdb.xz" | xz -dc | awk -F/ '/^depend release\// {print $2}') && \
+    curl -fsSL --retry 5 --retry-all-errors "${TEXLIVE_MIRROR%/}/tlpkg/texlive.tlpdb.xz" -o /tmp/texlive.tlpdb.xz && \
+    remote=$(xz -dc /tmp/texlive.tlpdb.xz | awk -F/ '/^depend release\// {print $2}') && \
+    rm /tmp/texlive.tlpdb.xz && \
     test -n "$remote" && \
     if [ "$year" != "$remote" ]; then \
-      TEXLIVE_MIRROR="https://ftp.math.utah.edu/pub/tex/historic/systems/texlive/$year/tlnet-final"; \
+      TEXLIVE_MIRROR="${TEXLIVE_HISTORIC_MIRROR%/}/$year/tlnet-final"; \
     fi && \
     tlmgr option repository "$TEXLIVE_MIRROR" && \
     tlmgr update --self && \
@@ -129,7 +132,7 @@ RUN echo "ttf-mscorefonts-installer msttcorefonts/accepted-mscorefonts-eula sele
       for package in \
         asymptote:bd5f0eb58c63108c18e70f51d873f9573f2ffb0e47fe0cff8bd9f5b92ef3dff9 \
         asymptote.aarch64-linux:e44f0773b19c34aceaa1cd112e7a41422ebaa309487bb125647d15814704a925; do \
-        curl -fsSL "https://ftp.math.utah.edu/pub/tex/historic/systems/texlive/2025/tlnet-final/archive/${package%:*}.tar.xz" -o /tmp/asymptote.tar.xz && \
+        curl -fsSL --retry 5 --retry-all-errors "${TEXLIVE_HISTORIC_MIRROR%/}/2025/tlnet-final/archive/${package%:*}.tar.xz" -o /tmp/asymptote.tar.xz && \
         echo "${package#*:}  /tmp/asymptote.tar.xz" | sha256sum -c - && \
         tar -xJ -C "$root" --exclude=tlpkg -f /tmp/asymptote.tar.xz && \
         rm /tmp/asymptote.tar.xz || exit 1; \
@@ -146,8 +149,9 @@ RUN Rscript -e 'install.packages("V8", repos = "https://cloud.r-project.org"); l
 # also get static Regular, Bold, Italic and Bold Italic copies
 COPY server-ce/texlive/make-static-fonts.py /tmp/make-static-fonts.py
 RUN mkdir -p /tmp/google-fonts /usr/share/fonts/truetype/google-fonts && \
-    curl -fsSL https://github.com/google/fonts/archive/main.tar.gz | \
-      tar -xz -C /tmp/google-fonts --wildcards --wildcards-match-slash '*.ttf' && \
+    curl -fsSL --retry 5 --retry-all-errors https://github.com/google/fonts/archive/main.tar.gz -o /tmp/google-fonts.tar.gz && \
+    tar -xz -C /tmp/google-fonts --wildcards --wildcards-match-slash -f /tmp/google-fonts.tar.gz '*.ttf' && \
+    rm /tmp/google-fonts.tar.gz && \
     find /tmp/google-fonts -name '*.ttf' -exec install -m644 -t /usr/share/fonts/truetype/google-fonts {} + && \
     python3 /tmp/make-static-fonts.py /usr/share/fonts/truetype/google-fonts && \
     rm -rf /tmp/google-fonts /tmp/make-static-fonts.py
@@ -190,10 +194,11 @@ ARG NODE_VERSION=v24.20.0
 RUN if ! /usr/bin/node -e "if (parseInt(process.versions.node) < 24) process.exit(1)" 2>/dev/null; then \
       NODE_TAG="v${NODE_VERSION#v}" && \
       NODE_TAR="node-${NODE_TAG}-linux-$(dpkg --print-architecture | sed s/amd64/x64/).tar.xz" && \
-      curl -fsSL "https://nodejs.org/dist/${NODE_TAG}/${NODE_TAR}" -o "/tmp/${NODE_TAR}" && \
-      curl -fsSL "https://nodejs.org/dist/${NODE_TAG}/SHASUMS256.txt" | grep "${NODE_TAR}" | (cd /tmp && sha256sum -c -) && \
+      curl -fsSL --retry 5 --retry-all-errors "https://nodejs.org/dist/${NODE_TAG}/${NODE_TAR}" -o "/tmp/${NODE_TAR}" && \
+      curl -fsSL --retry 5 --retry-all-errors "https://nodejs.org/dist/${NODE_TAG}/SHASUMS256.txt" -o /tmp/SHASUMS256.txt && \
+      grep "${NODE_TAR}" /tmp/SHASUMS256.txt | (cd /tmp && sha256sum -c -) && \
       tar -xJf "/tmp/${NODE_TAR}" -C /usr/local --strip-components=1 && \
-      rm -f "/tmp/${NODE_TAR}" && \
+      rm -f "/tmp/${NODE_TAR}" /tmp/SHASUMS256.txt && \
       ln -sf /usr/local/bin/node /usr/bin/node && \
       ln -sf /usr/local/bin/npm /usr/bin/npm && \
       ln -sf /usr/local/bin/npx /usr/bin/npx; \
