@@ -129,6 +129,8 @@ export class Scheduler {
   /** A request failed: nothing more is sent until the author edits or the settings change. */
   private failed: string | null = null
   private stoppedMessage: string | null = null
+  /** The stop is the AI credits running out: the toolbar offers asking for more. */
+  private stoppedForCredits = false
   private generation = 0
   private destroyed = false
   private scanned: {
@@ -176,6 +178,7 @@ export class Scheduler {
     this.retries = []
     this.failed = null
     this.stoppedMessage = null
+    this.stoppedForCredits = false
     this.schedule(0)
   }
 
@@ -186,6 +189,12 @@ export class Scheduler {
     if (this.timer) clearTimeout(this.timer)
     for (const controller of this.inFlight.keys()) controller.abort()
     this.inFlight.clear()
+  }
+
+  private stoppedStatus(): CheckStatus {
+    return this.stoppedForCredits
+      ? { kind: 'stopped', message: this.stoppedMessage!, credits: true }
+      : { kind: 'stopped', message: this.stoppedMessage! }
   }
 
   private units(): Unit[] {
@@ -265,7 +274,7 @@ export class Scheduler {
     }
     this.deliverKnown(context)
     if (this.stoppedMessage) {
-      this.setStatus({ kind: 'stopped', message: this.stoppedMessage })
+      this.setStatus(this.stoppedStatus())
       return
     }
     // Away from the page: keep what is shown, send nothing; the return looks again
@@ -571,12 +580,22 @@ export class Scheduler {
       this.retryOrGiveUp(rest, context)
       return
     }
+    if (code === 'aiCreditsExhausted') {
+      this.stoppedMessage = i18next.t(
+        'ai_assist_credits_exhausted_title',
+        'AI credits exhausted'
+      )
+      this.stoppedForCredits = true
+      this.setStatus(this.stoppedStatus())
+      return
+    }
     if (code === 'providerAuth' || code === 'modelsUnsupported') {
       this.stoppedMessage = i18next.t(
         'ai_language_suggestions_unavailable',
         'Language suggestions are currently unavailable.'
       )
-      this.setStatus({ kind: 'stopped', message: this.stoppedMessage })
+      this.stoppedForCredits = false
+      this.setStatus(this.stoppedStatus())
       return
     }
     // No retry on a timer: the next edit tries again quietly

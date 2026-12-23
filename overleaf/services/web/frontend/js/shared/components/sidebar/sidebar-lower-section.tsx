@@ -1,4 +1,4 @@
-import { type Ref } from 'react'
+import { type Ref, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Question, User } from '@phosphor-icons/react'
 import {
@@ -27,6 +27,7 @@ export function SidebarLowerSection({
   children?: React.ReactNode
 }) {
   const { t } = useTranslation()
+  const [accountOpen, setAccountOpen] = useState(false)
   const { showModal: showContactUsModal, modal: contactUsModal } =
     useContactUsModal({
       autofillProjectUrl: false,
@@ -83,6 +84,7 @@ export function SidebarLowerSection({
               className="ds-nav-dropdown"
               align="end"
               onToggle={show => {
+                setAccountOpen(show)
                 if (show) {
                   sendMB('menu-expand', {
                     item: 'account',
@@ -109,6 +111,7 @@ export function SidebarLowerSection({
                 }}
               >
                 <AccountMenuItems
+                  menuOpen={accountOpen}
                   sessionUser={sessionUser}
                   showSubscriptionLink={showSubscriptionLink}
                   showThemeToggle={showThemeToggle}

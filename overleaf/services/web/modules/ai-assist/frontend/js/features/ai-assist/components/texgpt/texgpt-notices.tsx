@@ -1,5 +1,6 @@
 import { useTranslation } from 'react-i18next'
 import AiConsentNotice from '../ai-consent-notice'
+import AiCreditsExhaustedNotice from '../ai-credits-exhausted-notice'
 import { RequestFailureActions } from '../retry-status'
 
 /**
@@ -18,6 +19,7 @@ export type TexGptNotice =
     }
   | { name: 'cannot'; reason: string }
   | { name: 'empty' }
+  | { name: 'creditsExhausted' }
 
 export function InlineNotice({
   notice,
@@ -60,6 +62,8 @@ export function InlineNotice({
           {t('ai_assist_writing_tools_empty', 'The model returned no text.')}
         </p>
       )
+    case 'creditsExhausted':
+      return <AiCreditsExhaustedNotice />
     case 'error':
       return (
         <div className="ai-texgpt-notice is-error" role="alert">

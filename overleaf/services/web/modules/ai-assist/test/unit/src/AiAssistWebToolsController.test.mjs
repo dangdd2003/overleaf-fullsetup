@@ -123,6 +123,7 @@ describe('AiAssistWebToolsController', function () {
       'web_search',
       { query: 'q' },
     ])
+    expect(tools.execute.firstCall.args[2].source).to.equal('suggest-fix')
     expect(r.body.result).to.deep.equal({ query: 'q', results: [] })
     expect(r.body.text).to.be.a('string').and.not.be.empty
   })

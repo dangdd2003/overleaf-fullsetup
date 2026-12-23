@@ -34,10 +34,10 @@ export default {
       await import('../../../../app/src/Features/Authorization/AuthorizationMiddleware.mjs')
 
     const { requireAiEnabled } = await import('./AiAssistPreference.mjs')
-    const { default: GlobalProviderController } = await import('./AiAssistGlobalProviderController.mjs')
+    const { default: GlobalProviderController, sendCreditError } = await import('./AiAssistGlobalProviderController.mjs')
     const { default: SessionManager } = await import('../../../../app/src/Features/Authentication/SessionManager.mjs')
-    // Check before allocating a run. History and stop remain available. Provider
-    // endpoints use a structured error, runs use text.
+    // Check before allocating a run or reserving credits. History, stop and credits
+    // remain available. Provider endpoints use a structured error, runs use text.
     function whenOpen(handler, { provider = false, unavailable, feature } = {}) {
       return expressify(async (req, res) => {
         req.aiRequestSignal = await control.requestSignal()
@@ -96,6 +96,24 @@ export default {
     webRouter.put('/admin/ai/api/config', requireSiteAdminJson, expressify(GlobalProviderController.saveConfig))
     webRouter.get('/admin/ai/api/web-tools', requireSiteAdminJson, expressify(GlobalProviderController.getWebTools))
     webRouter.put('/admin/ai/api/web-tools', requireSiteAdminJson, expressify(GlobalProviderController.saveWebTools))
+    webRouter.get('/admin/ai/api/credits', requireSiteAdminJson, expressify(GlobalProviderController.listCredits))
+    webRouter.get('/admin/ai/api/credits/:userId/history', requireSiteAdminJson, expressify(GlobalProviderController.getUserCreditHistory))
+    webRouter.post('/admin/ai/api/credits/:userId/adjust', requireSiteAdminJson, expressify(GlobalProviderController.adjustCredits))
+    webRouter.get('/admin/ai/api/credit-requests', requireSiteAdminJson, expressify(GlobalProviderController.listCreditRequests))
+    webRouter.post('/admin/ai/api/credit-requests/:requestId/approve', requireSiteAdminJson, expressify(GlobalProviderController.approveCreditRequest))
+    webRouter.post('/admin/ai/api/credit-requests/:requestId/decline', requireSiteAdminJson, expressify(GlobalProviderController.declineCreditRequest))
+    const { getCredits, getCreditHistory } = await import('./AiAssistCredits.mjs')
+    const { default: creditRequests } = await import('./AiAssistCreditRequests.mjs')
+    webRouter.get('/ai-assist/credits', AuthenticationController.requireLogin(), expressify(async (req, res) => {
+      const uid = String(SessionManager.getLoggedInUserId(req.session))
+      const [credits, request] = await Promise.all([getCredits(uid), creditRequests.latestRequest(uid)])
+      res.json({ ...credits, request })
+    }))
+    webRouter.get('/ai-assist/credits/history', AuthenticationController.requireLogin(), expressify(async (req, res) => {
+      const uid = String(SessionManager.getLoggedInUserId(req.session))
+      const limit = Number.parseInt(String(req.query?.limit ?? '50'), 10)
+      res.json(await getCreditHistory(uid, { limit }))
+    }))
 
     // Limits per user. Loaded here, not at import: the limiters connect to Redis.
     // A run is a long, paid model conversation; each provider call is one model
@@ -135,6 +153,24 @@ export default {
     )
     const chatWriteLimit = RateLimiterMiddleware.rateLimit(
       new RateLimiter('ai-assist-chat-write', { points: 60, duration: 60 })
+    )
+    const creditRequestLimit = RateLimiterMiddleware.rateLimit(
+      new RateLimiter('ai-assist-credit-requests', { points: 5, duration: 3600 })
+    )
+
+    webRouter.post(
+      '/ai-assist/credits/requests',
+      AuthenticationController.requireLogin(),
+      requireAiEnabled,
+      creditRequestLimit,
+      expressify(async (req, res) => {
+        const uid = String(SessionManager.getLoggedInUserId(req.session))
+        try {
+          res.status(201).json({ request: await creditRequests.createRequest(uid, req.body?.reason) })
+        } catch (err) {
+          sendCreditError(res, err)
+        }
+      })
     )
 
     // 0. Provider requests (model list, connection test, in-page agent turns)

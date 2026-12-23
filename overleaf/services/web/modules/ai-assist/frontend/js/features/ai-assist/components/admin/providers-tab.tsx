@@ -534,7 +534,7 @@ export default function ProvidersTab({
             <p className="text-muted mb-3">
               {t(
                 'ai_assist_admin_primary_provider_desc',
-                'Used for project-aware chat, agent runs, and Suggest Fix.'
+                'Used for project-aware chat, agent runs, and Suggest Fix. One credit equals $0.001 of modeled token cost.'
               )}
             </p>
             <ProviderSlotFields
@@ -668,6 +668,90 @@ export default function ProvidersTab({
                         fetchModelsForSlot('primary', { applyToDraft: false })
                       }
                     />
+                  </OLCol>
+
+                  <OLCol xs={12} sm={6} md={3}>
+                    <OLFormGroup className="mb-0">
+                      <OLFormLabel htmlFor="ai-admin-inline-fast-input">
+                        {t(
+                          'ai_assist_admin_fast_input_usd',
+                          'Fast input USD / 1M'
+                        )}
+                      </OLFormLabel>
+                      <OLFormControl
+                        id="ai-admin-inline-fast-input"
+                        type="text"
+                        inputMode="decimal"
+                        autoComplete="off"
+                        placeholder={t(
+                          'ai_assist_admin_primary_rate',
+                          'Primary rate'
+                        )}
+                        value={primary.fastInputUsdPerMillion}
+                        disabled={saving || clearing}
+                        isInvalid={Boolean(
+                          primaryErrors.fastInputUsdPerMillion
+                        )}
+                        onChange={(e: ChangeEvent<HTMLInputElement>) => {
+                          setPrimaryErrors(prev =>
+                            prev.fastInputUsdPerMillion
+                              ? { ...prev, fastInputUsdPerMillion: undefined }
+                              : prev
+                          )
+                          handlePrimaryChange({
+                            ...primary,
+                            fastInputUsdPerMillion: e.target.value,
+                          })
+                        }}
+                      />
+                      {primaryErrors.fastInputUsdPerMillion ? (
+                        <OLFormFeedback type="invalid">
+                          {primaryErrors.fastInputUsdPerMillion}
+                        </OLFormFeedback>
+                      ) : null}
+                    </OLFormGroup>
+                  </OLCol>
+
+                  <OLCol xs={12} sm={6} md={3}>
+                    <OLFormGroup className="mb-0">
+                      <OLFormLabel htmlFor="ai-admin-inline-fast-output">
+                        {t(
+                          'ai_assist_admin_fast_output_usd',
+                          'Fast output USD / 1M'
+                        )}
+                      </OLFormLabel>
+                      <OLFormControl
+                        id="ai-admin-inline-fast-output"
+                        type="text"
+                        inputMode="decimal"
+                        autoComplete="off"
+                        placeholder={t(
+                          'ai_assist_admin_primary_rate',
+                          'Primary rate'
+                        )}
+                        value={primary.fastOutputUsdPerMillion}
+                        disabled={saving || clearing}
+                        isInvalid={Boolean(
+                          primaryErrors.fastOutputUsdPerMillion
+                        )}
+                        onChange={(e: ChangeEvent<HTMLInputElement>) => {
+                          setPrimaryErrors(prev =>
+                            prev.fastOutputUsdPerMillion
+                              ? { ...prev, fastOutputUsdPerMillion: undefined }
+                              : prev
+                          )
+                          handlePrimaryChange({
+                            ...primary,
+                            fastOutputUsdPerMillion: e.target.value,
+                          })
+                        }}
+                      />
+                      {primaryErrors.fastOutputUsdPerMillion ? (
+                        <OLFormFeedback type="invalid">
+                          {primaryErrors.fastOutputUsdPerMillion}
+                        </OLFormFeedback>
+                      ) : null}
+                    </OLFormGroup>
                   </OLCol>
                 </OLRow>
 

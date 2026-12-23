@@ -15,6 +15,7 @@ import classNames from 'classnames'
 import OLButton from '@/shared/components/ol/ol-button'
 import OLIconButton from '@/shared/components/ol/ol-icon-button'
 import AiConsentNotice from '../ai-consent-notice'
+import AiCreditsExhaustedNotice from '../ai-credits-exhausted-notice'
 import {
   useCodeMirrorStateContext,
   useCodeMirrorViewContext,
@@ -110,6 +111,7 @@ type Phase =
   | {
       name: 'error'
       message: string
+      credits?: boolean
       isAdvanced?: boolean
       canTryWithFast?: boolean
     }
@@ -459,6 +461,10 @@ export function WritingToolsPanel({
         const errorRole =
           (error as { modelRole?: ModelRole } | null)?.modelRole ??
           activeModelRole
+        if (failure.code === 'aiCreditsExhausted') {
+          setPhase({ name: 'error', message: '', credits: true })
+          return
+        }
         const isAdvanced = errorRole === 'advanced'
         setPhase({
           name: 'error',
@@ -492,6 +498,8 @@ export function WritingToolsPanel({
     const onMouseDown = (event: MouseEvent) => {
       const node = event.target as Node
       if (cardRef.current?.contains(node) || refs.floating.current?.contains(node)) return
+      // A modal opened from here
+      if ((event.target as Element).closest('.modal')) return
       close()
     }
     document.addEventListener('mousedown', onMouseDown)
@@ -606,6 +614,9 @@ export function WritingToolsPanel({
   }
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    // Not for keys typed in a modal opened from here (React events cross portals)
+    const node = event.target as Node
+    if (!event.currentTarget.contains(node) && !refs.floating.current?.contains(node)) return
     if (event.key === 'Escape') {
       event.preventDefault()
       event.stopPropagation()
@@ -925,7 +936,8 @@ export function WritingToolsPanel({
             </p>
           )}
 
-          {phase.name === 'error' && (
+          {phase.name === 'error' && phase.credits ? <AiCreditsExhaustedNotice /> : null}
+          {phase.name === 'error' && !phase.credits && (
             <div className="ai-writing-tools-notice ai-writing-tools-error" role="alert">
               <p>{phase.message}</p>
               <RequestFailureActions

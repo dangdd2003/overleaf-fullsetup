@@ -436,13 +436,16 @@ describe('upstream-ai-search', () => {
         throw new Error(`Unexpected fallback call to ${url}`)
       })
 
+      const fresh = sinon.spy((_user, run) => run())
       const tools = new AiAssistWebTools(jinaSettings(), {
         upstreamProvider: upstreamOpenAi,
         fetchFn,
         userId: 'aaaaaaaaaaaaaaaaaaaaaaaa',
         isAiEnabled: async () => true,
+        billing: { fresh },
       })
-      const res = await tools.execute('web_search', { query: 'unlimited test' })
+      const res = await tools.execute('web_search', { query: 'unlimited test' }, { source: 'suggest-fix' })
+      assert.deepEqual(fresh.firstCall.args[2], { source: 'suggest-fix', model: upstreamOpenAi.model })
       assert.equal(res.provider, 'ai:openai')
       assert.equal(res.results.length, 25)
       assert.equal(fetchFn.callCount, 1)

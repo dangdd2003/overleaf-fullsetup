@@ -182,6 +182,7 @@ export function TexGptResult(props: TexGptResultProps) {
     phase.name === 'consent' ||
     phase.name === 'noProvider' ||
     phase.name === 'tooLong' ||
+    phase.name === 'creditsExhausted' ||
     phase.name === 'error'
 
   useEffect(() => () => window.clearTimeout(copiedTimer.current), [])
@@ -380,6 +381,8 @@ export function TexGptResult(props: TexGptResultProps) {
         {phase.name === 'cannot' && <InlineNotice notice={phase} />}
 
         {phase.name === 'empty' && <InlineNotice notice={phase} />}
+
+        {phase.name === 'creditsExhausted' && <InlineNotice notice={phase} />}
 
         {phase.name === 'error' && (
           <InlineNotice

@@ -184,6 +184,10 @@ describe('AiAssistRunRouter', function () {
         ['get', '/admin/ai/api/config'],
         ['put', '/admin/ai/api/config'],
         ['put', '/admin/ai/api/web-tools'],
+        ['get', '/admin/ai/api/credit-requests'],
+        ['post', '/admin/ai/api/credit-requests/:requestId/approve'],
+        ['post', '/admin/ai/api/credit-requests/:requestId/decline'],
+        ['post', '/admin/ai/api/credits/:userId/adjust'],
       ]) {
         const gate = webRouter[method].args.find(call => call[0] === path)[1]
         const res = { status: sinon.stub().returnsThis(), json: sinon.stub() }
@@ -272,6 +276,21 @@ describe('AiAssistRunRouter', function () {
       const route = webRouter.post.args.find((call) => call[0] === path)
       expect(route).to.include(requireAiEnabled)
     }
+    const credits = webRouter.get.args.find((call) => call[0] === '/ai-assist/credits')
+    expect(credits).not.to.include(requireAiEnabled)
+  })
+
+  it('requires login and a rate limit for credit requests', async function () {
+    await routerModule.apply(webRouter)
+    const route = webRouter.post.args.find((call) => call[0] === '/ai-assist/credits/requests')
+    // path, login, AI enabled, rate limit, handler
+    expect(route).to.have.length(5)
+    const next = sinon.spy()
+    const res = { setHeader: sinon.stub(), sendStatus: sinon.stub() }
+    route[1]({ accepts: () => 'json', session: {} }, res, next)
+    expect(next.called).to.be.false
+    expect(res.sendStatus.calledWith(401)).to.be.true
+    expect(route[3]).to.be.a('function')
   })
 
   it('lets Reviewers into chat runs, and leaves rewind to editors', async function () {

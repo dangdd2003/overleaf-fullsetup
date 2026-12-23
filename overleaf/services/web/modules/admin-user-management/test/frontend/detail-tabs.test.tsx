@@ -6,6 +6,16 @@ import AdminUserDetailPage from '../../frontend/js/components/admin-user-detail-
 const userUrl = '/admin/users/api/users/user-1'
 const sessionsUrl = `${userUrl}/sessions`
 
+const flagMetas: string[] = []
+
+function addFlagMeta(name: string) {
+  const meta = document.createElement('meta')
+  meta.setAttribute('name', name)
+  meta.setAttribute('content', 'true')
+  document.head.appendChild(meta)
+  flagMetas.push(name)
+}
+
 function renderPage() {
   render(<AdminUserDetailPage />)
 }
@@ -33,6 +43,23 @@ describe('admin user detail tabs', function () {
     cleanup()
     fetchMock.removeRoutes().clearHistory()
     window.location.hash = ''
+    flagMetas.splice(0).forEach(name => {
+      document.head.querySelector(`meta[name="${name}"]`)?.remove()
+    })
+  })
+
+  it('hides the AI tab when the AI meta is not set', async function () {
+    renderPage()
+    await screen.findByRole('tab', { name: 'Account' })
+    expect(screen.queryByRole('tab', { name: 'AI' })).to.be.null
+    expect(screen.getByRole('tab', { name: 'Audit log' })).to.exist
+  })
+
+  it('shows the AI tab when the AI meta is set', async function () {
+    addFlagMeta('ol-admin-ai-enabled')
+    renderPage()
+    await screen.findByRole('tab', { name: 'Account' })
+    expect(screen.getByRole('tab', { name: 'AI' })).to.exist
   })
 
   it('opens the tab named in the URL hash and updates the hash on click', async function () {

@@ -2,6 +2,14 @@ import { describe, it, expect, vi } from 'vitest'
 import { AiAssistGlobalProviderController } from '../../../app/src/AiAssistGlobalProviderController.mjs'
 import { ConnectorSecretUnavailableError } from '../../../app/src/connectors/ConnectorCrypto.mjs'
 
+const USER_ID = '0123456789abcdef01234567'
+const ADMIN_ID = '607f1f77bcf86cd799439099'
+const creditsConfig = { monthlyAllowance: 100, topUpExpiryDays: 365 }
+const configStore = {
+  getCreditsConfig: async () => creditsConfig,
+  saveCreditsConfig: async () => { throw new Error('unexpected credit save') },
+}
+
 function response() {
   return {
     statusCode: 200,
@@ -52,11 +60,11 @@ describe('global provider admin API', () => {
   it('accepts explicit null for deletion', async () => {
     const providers = { provider: null, fastProvider: null }
     const providerStore = { saveConfig: vi.fn().mockResolvedValue(providers) }
-    const controller = new AiAssistGlobalProviderController({ providerStore })
+    const controller = new AiAssistGlobalProviderController({ providerStore, configStore })
     const res = response()
     await controller.saveConfig({ body: { provider: null } }, res)
     expect(providerStore.saveConfig).toHaveBeenCalledWith({ provider: null, fastProvider: undefined })
-    expect(res.body).toEqual(providers)
+    expect(res.body).toEqual({ ...providers, creditsConfig })
   })
 
   it('passes only the provider fields to the store and returns what the store saved', async () => {
@@ -65,13 +73,155 @@ describe('global provider admin API', () => {
       saveConfig: vi.fn().mockResolvedValue(providers),
       getAdminConfig: vi.fn().mockResolvedValue(providers),
     }
-    const controller = new AiAssistGlobalProviderController({ providerStore })
+    const controller = new AiAssistGlobalProviderController({ providerStore, configStore })
     const res = response()
     await controller.saveConfig({ body: { ...providers, other: 1 } }, res)
     expect(providerStore.saveConfig).toHaveBeenCalledWith(providers)
-    expect(res.body).toEqual(providers)
+    expect(res.body).toEqual({ ...providers, creditsConfig })
     const read = response()
     await controller.getConfig({}, read)
-    expect(read.body).toEqual(providers)
+    expect(read.body).toEqual({ ...providers, creditsConfig })
+  })
+
+  it('saves credit config and combines it with the provider settings', async () => {
+    const providers = { provider: null, fastProvider: null }
+    const savedCredits = { monthlyAllowance: 50, topUpExpiryDays: 30 }
+    const providerStore = {
+      saveConfig: vi.fn().mockResolvedValue(providers),
+      getAdminConfig: vi.fn().mockResolvedValue(providers),
+    }
+    const creditStore = {
+      saveCreditsConfig: vi.fn().mockResolvedValue(savedCredits),
+      getCreditsConfig: vi.fn().mockResolvedValue(savedCredits),
+    }
+    const controller = new AiAssistGlobalProviderController({ providerStore, configStore: creditStore })
+    const mixed = response()
+    await controller.saveConfig({ body: { ...providers, creditsConfig: savedCredits } }, mixed)
+    expect(mixed.statusCode).toBe(400)
+    expect(providerStore.saveConfig).not.toHaveBeenCalled()
+    expect(creditStore.saveCreditsConfig).not.toHaveBeenCalled()
+    const res = response()
+    await controller.saveConfig({ body: providers }, res)
+    expect(providerStore.saveConfig).toHaveBeenCalledWith({ provider: null, fastProvider: null })
+    expect(creditStore.saveCreditsConfig).not.toHaveBeenCalled()
+    expect(res.body).toEqual({ ...providers, creditsConfig: savedCredits })
+    await controller.saveConfig({ body: { creditsConfig: savedCredits } }, res)
+    expect(providerStore.saveConfig).toHaveBeenCalledTimes(1)
+    expect(creditStore.saveCreditsConfig).toHaveBeenCalledWith(savedCredits)
+    expect(res.body).toEqual({ ...providers, creditsConfig: savedCredits })
+    const read = response()
+    await controller.getConfig({}, read)
+    expect(read.body).toEqual(res.body)
+  })
+
+  it('lists users with their credit balances', async () => {
+    const creditService = {
+      getCreditsForUsers: vi.fn().mockResolvedValue([{ allowance: 50, bonus: 0, used: 0, remaining: 50 }]),
+    }
+    const cursor = {
+      sort: vi.fn().mockReturnThis(), skip: vi.fn().mockReturnThis(),
+      limit: vi.fn().mockReturnThis(), lean: vi.fn().mockReturnThis(),
+      exec: async () => [{ _id: USER_ID, email: 'a@example.com' }],
+    }
+    const userModel = {
+      countDocuments: vi.fn(() => ({ exec: async () => 21 })),
+      find: vi.fn(() => cursor),
+    }
+    const controller = new AiAssistGlobalProviderController({ creditService, userModel })
+    const res = response()
+    await controller.listCredits({ query: { q: 'example.com', page: '99' } }, res)
+    expect(userModel.countDocuments).toHaveBeenCalledWith(userModel.find.mock.calls[0][0])
+    expect(cursor.skip).toHaveBeenCalledWith(20)
+    expect(cursor.limit).toHaveBeenCalledWith(20)
+    expect(res.body).toMatchObject({ page: 2, limit: 20, total: 21 })
+    expect(res.body.users[0]).toMatchObject({ userId: USER_ID, email: 'a@example.com', remaining: 50 })
+    expect(creditService.getCreditsForUsers).toHaveBeenCalledWith([USER_ID])
+  })
+
+  it('adjusts user credits via admin API', async () => {
+    const creditService = {
+      grantCredits: vi.fn().mockResolvedValue({ allowance: 50, bonus: 10, used: 0, remaining: 60 }),
+      deductCredits: vi.fn().mockResolvedValue({ allowance: 50, bonus: 0, used: 0, remaining: 50 }),
+      resetCredits: vi.fn().mockResolvedValue({ allowance: 50, bonus: 10, used: 0, remaining: 60 }),
+      setMonthlyAllowance: vi.fn().mockResolvedValue({ allowance: 80, bonus: 0, used: 0, remaining: 80 }),
+    }
+    const controller = new AiAssistGlobalProviderController({ creditService })
+    const params = { userId: USER_ID }
+
+    const adjRes = response()
+    await controller.adjustCredits({ params, body: { action: 'grant', amount: 10 } }, adjRes)
+    expect(creditService.grantCredits).toHaveBeenCalledWith(USER_ID, 10, { bucket: 'cycle', actorId: null, expiryDays: undefined, note: '' })
+    expect(adjRes.body.balance.bonus).toBe(10)
+
+    await controller.adjustCredits({ params, body: { action: 'grant', amount: 10, bucket: 'topup', expiryDays: null } }, response())
+    expect(creditService.grantCredits).toHaveBeenLastCalledWith(USER_ID, 10, expect.objectContaining({ bucket: 'topup', expiryDays: null }))
+    const invalidRes = response()
+    await controller.adjustCredits({ params, body: { action: 'grant', amount: 10, bucket: 'topup', expiryDays: -1 } }, invalidRes)
+    expect(invalidRes.statusCode).toBe(400)
+    expect(creditService.grantCredits).toHaveBeenCalledTimes(2)
+
+    await controller.adjustCredits({ params, body: { action: 'deduct', amount: 5 } }, response())
+    expect(creditService.deductCredits).toHaveBeenCalledWith(USER_ID, 5, { bucket: 'topup', actorId: null, note: '' })
+    await controller.adjustCredits({ params, body: { action: 'reset' } }, response())
+    expect(creditService.resetCredits).toHaveBeenCalledWith(USER_ID, { actorId: null, note: '' })
+
+    const allowanceRes = response()
+    await controller.adjustCredits({ params, body: { action: 'allowance', amount: 80 } }, allowanceRes)
+    expect(creditService.setMonthlyAllowance).toHaveBeenLastCalledWith(USER_ID, 80)
+    expect(allowanceRes.body.balance.remaining).toBe(80)
+    await controller.adjustCredits({ params, body: { action: 'allowance', amount: null } }, response())
+    expect(creditService.setMonthlyAllowance).toHaveBeenLastCalledWith(USER_ID, null)
+  })
+
+  it('passes the credit request query on to the request service', async () => {
+    const requestService = { listRequests: vi.fn().mockResolvedValue({ requests: [], total: 0 }) }
+    const controller = new AiAssistGlobalProviderController({ requestService })
+    const res = response()
+    await controller.listCreditRequests({ query: { status: 'pending', q: ' a@example.com ', page: '2', limit: '10' } }, res)
+    expect(requestService.listRequests).toHaveBeenCalledWith({ status: 'pending', q: 'a@example.com', page: '2', limit: '10' })
+    expect(res.body).toEqual({ requests: [], total: 0 })
+  })
+
+  it('approves a credit request with the actor and writes the audit entry', async () => {
+    const requestService = {
+      approveRequest: vi.fn().mockResolvedValue({ userId: USER_ID, id: 'r1', status: 'approved', credits: 20 }),
+    }
+    const auditLog = { addEntryInBackground: vi.fn() }
+    const controller = new AiAssistGlobalProviderController({ requestService, auditLog })
+    const req = { params: { requestId: 'r1' }, body: { credits: 20 }, session: { user: { _id: ADMIN_ID } }, ip: '127.0.0.1' }
+    const res = response()
+    await controller.approveCreditRequest(req, res)
+    expect(requestService.approveRequest).toHaveBeenCalledWith('r1', 20, { actorId: ADMIN_ID })
+    expect(res.body).toEqual({ request: { id: 'r1', status: 'approved', credits: 20 } })
+    expect(auditLog.addEntryInBackground).toHaveBeenCalledWith(USER_ID, 'admin-ai-credits-request', ADMIN_ID, '127.0.0.1', {
+      action: 'approve', amount: 20,
+    })
+  })
+
+  it('does not audit an approval that the request service refuses', async () => {
+    const error = Object.assign(new Error('closed'), { status: 409, code: 'creditRequestClosed' })
+    const requestService = { approveRequest: vi.fn().mockRejectedValue(error) }
+    const auditLog = { addEntryInBackground: vi.fn() }
+    const controller = new AiAssistGlobalProviderController({ requestService, auditLog })
+    const res = response()
+    await controller.approveCreditRequest({ params: { requestId: 'r1' }, body: { credits: 20 }, session: {}, ip: '127.0.0.1' }, res)
+    expect(res.statusCode).toBe(409)
+    expect(res.body).toEqual({ error: 'closed', code: 'creditRequestClosed' })
+    expect(auditLog.addEntryInBackground).not.toHaveBeenCalled()
+  })
+
+  it('declines a credit request and writes the audit entry', async () => {
+    const requestService = {
+      declineRequest: vi.fn().mockResolvedValue({ userId: USER_ID, id: 'r1', status: 'declined' }),
+    }
+    const auditLog = { addEntryInBackground: vi.fn() }
+    const controller = new AiAssistGlobalProviderController({ requestService, auditLog })
+    const res = response()
+    await controller.declineCreditRequest({ params: { requestId: 'r1' }, body: {}, session: {}, ip: '127.0.0.1' }, res)
+    expect(requestService.declineRequest).toHaveBeenCalledWith('r1', { actorId: null })
+    expect(res.body).toEqual({ request: { id: 'r1', status: 'declined' } })
+    expect(auditLog.addEntryInBackground).toHaveBeenCalledWith(USER_ID, 'admin-ai-credits-request', null, '127.0.0.1', {
+      action: 'decline',
+    })
   })
 })

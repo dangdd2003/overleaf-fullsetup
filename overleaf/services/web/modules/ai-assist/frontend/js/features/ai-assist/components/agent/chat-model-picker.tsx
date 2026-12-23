@@ -28,12 +28,19 @@ import {
   REASONING_EFFORTS,
   ReasoningEffort,
 } from "../../providers/types";
+import { RequestCreditsModal } from "@/features/subscription/components/shared/request-credits-button";
+import {
+  CreditBalanceMeter,
+  type CreditBalanceSnapshot,
+} from "./credit-balance-meter";
+import { CreditBalancePopover } from "./credit-balance-popover";
 
 export type ChatModelPickerProps = {
   selectedModel: "fast" | "advanced";
   advancedConfigured?: boolean;
   disabled?: boolean;
   onSelectModel: (model: "fast" | "advanced") => void;
+  creditBalance?: CreditBalanceSnapshot | null;
 };
 
 const SUBMENU_CLOSE_DELAY_MS = 120;
@@ -70,10 +77,15 @@ export function ChatModelPicker({
   advancedConfigured = true,
   disabled = false,
   onSelectModel,
+  creditBalance = null,
 }: ChatModelPickerProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const [effortOpen, setEffortOpen] = useState(false);
+  // Kept here, not in the menu: the menu unmounts on an outside click
+  const [creditPopoverOpen, setCreditPopoverOpen] = useState(false);
+  const [showRequest, setShowRequest] = useState(false);
+  const creditMeterRef = useRef<HTMLButtonElement | null>(null);
   const [activeProvider, setActiveProvider] = useState(() =>
     readChatProviderSettings(selectedModel),
   );
@@ -228,6 +240,7 @@ export function ChatModelPicker({
     (returnFocus = false) => {
       clearCloseTimer();
       setEffortOpen(false);
+      setCreditPopoverOpen(false);
       setOpen(false);
       if (returnFocus) toggleRef.current?.focus();
     },
@@ -247,6 +260,7 @@ export function ChatModelPicker({
     (focusFirst: boolean) => {
       clearCloseTimer();
       focusEffortOnOpenRef.current = focusFirst;
+      setCreditPopoverOpen(false);
       setEffortOpen(true);
     },
     [clearCloseTimer],
@@ -288,8 +302,14 @@ export function ChatModelPicker({
       if (
         toggleRef.current?.contains(target) ||
         menuRef.current?.contains(target) ||
-        effortMenuRef.current?.contains(target)
+        effortMenuRef.current?.contains(target) ||
+        target.closest?.('[data-ai-credit-popover="true"]')
       ) {
+        return;
+      }
+      if (creditPopoverOpen) {
+        setCreditPopoverOpen(false);
+        creditMeterRef.current?.focus();
         return;
       }
       closeAll(false);
@@ -300,6 +320,11 @@ export function ChatModelPicker({
       event.preventDefault();
       if (effortOpen) {
         closeEffortOnly(true);
+        return;
+      }
+      if (creditPopoverOpen) {
+        setCreditPopoverOpen(false);
+        creditMeterRef.current?.focus();
         return;
       }
       closeAll(true);
@@ -314,6 +339,7 @@ export function ChatModelPicker({
   }, [
     open,
     effortOpen,
+    creditPopoverOpen,
     closeAll,
     closeEffortOnly,
   ]);
@@ -556,6 +582,32 @@ export function ChatModelPicker({
           </button>
         </>
       )}
+
+      {creditBalance && (
+        <>
+          <div className="ai-assist-model-menu-divider" role="separator" />
+          <div
+            onMouseEnter={() => scheduleCloseEffort(0)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape" && creditPopoverOpen) {
+                event.stopPropagation();
+                setCreditPopoverOpen(false);
+                creditMeterRef.current?.focus();
+              }
+            }}
+          >
+            <CreditBalanceMeter
+              ref={creditMeterRef}
+              balance={creditBalance}
+              open={creditPopoverOpen}
+              onToggle={() => {
+                setEffortOpen(false);
+                setCreditPopoverOpen(!creditPopoverOpen);
+              }}
+            />
+          </div>
+        </>
+      )}
     </div>
   ) : null;
 
@@ -654,6 +706,24 @@ export function ChatModelPicker({
         (typeof document !== "undefined"
           ? createPortal(effortSubmenu, document.body)
           : effortSubmenu)}
+      {creditBalance && (
+        <CreditBalancePopover
+          show={creditPopoverOpen}
+          onHide={() => setCreditPopoverOpen(false)}
+          targetRef={creditMeterRef}
+          balance={creditBalance}
+          placement="left-end"
+          portal
+          onRequestCredits={() => {
+            closeAll(false);
+            setShowRequest(true);
+          }}
+        />
+      )}
+      <RequestCreditsModal
+        show={showRequest}
+        onHide={() => setShowRequest(false)}
+      />
     </>
   );
 }

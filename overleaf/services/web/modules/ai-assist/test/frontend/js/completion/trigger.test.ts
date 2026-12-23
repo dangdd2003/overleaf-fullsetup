@@ -21,7 +21,7 @@ import {
   forgetInlineSuggestionsPreferences,
   updateInlineSuggestionsPreferences,
 } from '../../../../frontend/js/features/ai-assist/inline-suggestion/preferences'
-import { completeAtCursor } from '../../../../frontend/js/features/ai-assist/completion/trigger'
+import { completeAtCursor, requestCompletion } from '../../../../frontend/js/features/ai-assist/completion/trigger'
 import { COMPLETION_SYSTEM } from '../../../../frontend/js/features/ai-assist/completion/prompt'
 import { resetCompletionRate } from '../../../../frontend/js/features/ai-assist/completion/rate'
 
@@ -361,6 +361,21 @@ describe('completion: Shift+Space', function () {
       })
     )
     expect(view.state.field(suggestionField)).to.equal(null)
+    view.destroy()
+  })
+
+  it('stops automatic completions once the AI credits are used up', async function () {
+    fetchMock.post(CHAT, { status: 402, body: { error: { code: 'aiCreditsExhausted', message: 'Out of credits' } } })
+    const view = makeView('Our method', 10)
+    completeAtCursor(view)
+    await waitFor(() =>
+      expect(view.state.field(inlinePopupField)?.notice).to.include({ name: 'creditsExhausted' })
+    )
+    expect(view.state.field(suggestionField)).to.equal(null)
+    // Automatic requests send nothing now; Shift+Space says why and sends nothing either
+    expect(requestCompletion(view, { manual: false })).to.equal(false)
+    expect(completeAtCursor(view)).to.equal(true)
+    expect(fetchMock.callHistory.calls(CHAT)).to.have.length(1)
     view.destroy()
   })
 })

@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import getMeta from '@/utils/meta'
 import type { NavbarSessionUser } from '@/shared/components/types/navbar'
 import DropdownListItem from '@/shared/components/dropdown/dropdown-list-item'
+import UsageMenuItem from '@/features/subscription/components/shared/usage-menu-item'
 import NavDropdownDivider from './nav-dropdown-divider'
 import NavDropdownLinkItem from './nav-dropdown-link-item'
 import { useDsNavStyle } from '@/features/project-list/components/use-is-ds-nav'
@@ -13,10 +14,12 @@ import { ConnectionOutageTracker } from '@/features/ide-react/editor/connection-
 
 export function AccountMenuItems({
   sessionUser,
+  menuOpen,
   showSubscriptionLink,
   showThemeToggle = false,
 }: {
   sessionUser: NavbarSessionUser
+  menuOpen: boolean
   showSubscriptionLink: boolean
   showThemeToggle?: boolean
 }) {
@@ -34,6 +37,11 @@ export function AccountMenuItems({
       <NavDropdownLinkItem href="/user/settings">
         {t('account_settings')}
       </NavDropdownLinkItem>
+      {getMeta('ol-aiAssistEnabled') && (
+        <DropdownListItem>
+          <UsageMenuItem menuOpen={menuOpen} />
+        </DropdownListItem>
+      )}
       {showSubscriptionLink ? (
         <NavDropdownLinkItem href="/user/subscription">
           {t('subscription')}

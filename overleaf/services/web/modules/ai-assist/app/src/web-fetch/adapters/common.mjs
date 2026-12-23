@@ -1,3 +1,4 @@
+import { noteSearchResponse } from '../search-response.mjs'
 import { documentFromResponse } from '../document.mjs'
 import { BROWSER_HEADERS, USER_AGENT } from '../transport.mjs'
 import { webError } from '../util.mjs'
@@ -26,6 +27,7 @@ export function adapterContext({ fetchPage, signal, fresh = false, ladder }) {
           ...headers,
         },
       })
+      noteSearchResponse(response.status)
       try {
         return JSON.parse(response.body.toString('utf8'))
       } catch {
@@ -33,13 +35,14 @@ export function adapterContext({ fetchPage, signal, fresh = false, ladder }) {
       }
     },
     /** GETs a text API, such as arXiv's Atom feed. */
-    getText: async (target, headers = {}) =>
-      (
-        await fetchPage(target, {
-          signal,
-          headers: { 'User-Agent': USER_AGENT, ...headers },
-        })
-      ).body.toString('utf8'),
+    getText: async (target, headers = {}) => {
+      const response = await fetchPage(target, {
+        signal,
+        headers: { 'User-Agent': USER_AGENT, ...headers },
+      })
+      noteSearchResponse(response.status)
+      return response.body.toString('utf8')
+    },
   }
 }
 

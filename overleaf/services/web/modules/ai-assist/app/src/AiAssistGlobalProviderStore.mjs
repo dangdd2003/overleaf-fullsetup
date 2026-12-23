@@ -42,6 +42,24 @@ function positiveInt(value, name, max = 10000000) {
   return n
 }
 
+function positiveRate(value, name) {
+  if (value === '' || value == null) return null
+  const n = Number(value)
+  if (!Number.isFinite(n) || n <= 0 || n > 1000000) {
+    throw new Error(`Invalid ${name}`)
+  }
+  return n
+}
+
+function optionalMultiplier(value, name, max) {
+  if (value === '' || value == null) return null
+  const n = Number(value)
+  if (!Number.isFinite(n) || n <= 0 || n > max) {
+    throw new Error(`Invalid ${name}`)
+  }
+  return Math.round(n * 1000) / 1000
+}
+
 async function validateProviderInput(
   input,
   previous,
@@ -61,6 +79,15 @@ async function validateProviderInput(
   const baseUrl = normalizeProviderBaseUrl(input.type, input.baseUrl || '')
   validateSafeProviderBaseUrl(baseUrl)
 
+  if (
+    input.inputUsdPerMillion === '' ||
+    input.inputUsdPerMillion == null ||
+    input.outputUsdPerMillion === '' ||
+    input.outputUsdPerMillion == null
+  ) {
+    throw new Error('Main input and output rates are required')
+  }
+
   let apiKey = null
   if (input.apiKey === MASKED_SECRET) {
     if (!canReuseStoredProviderSecret({ ...input, baseUrl }, previous)) {
@@ -76,6 +103,8 @@ async function validateProviderInput(
   }
 
   const normalized = {
+    inputUsdPerMillion: positiveRate(input.inputUsdPerMillion, 'input rate'),
+    outputUsdPerMillion: positiveRate(input.outputUsdPerMillion, 'output rate'),
     type: input.type,
     baseUrl,
     apiKey,
@@ -88,8 +117,26 @@ async function validateProviderInput(
       'maximum output tokens',
       128000,
     ),
+    cacheReadMultiplier: optionalMultiplier(
+      input.cacheReadMultiplier,
+      'cache read multiplier',
+      2,
+    ),
+    cacheCreationMultiplier: optionalMultiplier(
+      input.cacheCreationMultiplier,
+      'cache creation multiplier',
+      4,
+    ),
   }
   if (allowFastModel) {
+    normalized.fastInputUsdPerMillion = positiveRate(
+      input.fastInputUsdPerMillion,
+      'fast input rate',
+    )
+    normalized.fastOutputUsdPerMillion = positiveRate(
+      input.fastOutputUsdPerMillion,
+      'fast output rate',
+    )
     normalized.fastModel =
       typeof input.fastModel === 'string' ? input.fastModel.trim() : ''
     if (normalized.fastModel && normalized.fastModel !== normalized.model) {
@@ -145,6 +192,10 @@ function resolveProvider(doc, fast, strictFast = false) {
         // Sharing a credential and endpoint does not share a model's limits.
         contextWindow: provider.fastModel === provider.model ? provider.contextWindow : provider.fastContextWindow,
         maxOutputTokens: provider.fastModel === provider.model ? provider.maxOutputTokens : provider.fastMaxOutputTokens,
+        inputUsdPerMillion:
+          provider.fastInputUsdPerMillion ?? provider.inputUsdPerMillion,
+        outputUsdPerMillion:
+          provider.fastOutputUsdPerMillion ?? provider.outputUsdPerMillion,
       },
     }
   }
@@ -265,7 +316,7 @@ function validateWebSearchDraft(input) {
 export class AiAssistGlobalProviderStore {
   constructor({ model = Model, resolveCapacity = createCapacityResolver(), publicCache = null } = {}) {
     this.model = model
-    // Only for getPublicSettings: requests always use the saved provider
+    // Only for getPublicSettings: requests are charged by the rates in this document
     this.publicCache = publicCache
     this.resolveCapacity = resolveCapacity
   }

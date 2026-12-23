@@ -255,11 +255,12 @@ async function runTask(task, { makeClient, providerSettings, timeoutMs }, index)
     assertProjectAccess: async () => {},
     store: fakeStore(record),
     tools,
-    clientFactory: () => instrument(makeClient(task), stats),
     chatHistoryStore: fakeChatHistory,
     checkpointStore: { saveCheckpoint: async () => ({}) },
     loadAdminSwitches: async () => ({}),
   })
+  // An eval has no user account, so its model calls are not charged
+  manager.createRequestClient = () => instrument(makeClient(task), stats)
 
   const runId = `eval-${task.id}-${index}`
   const started = Date.now()

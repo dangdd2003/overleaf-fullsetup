@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import type { ReactElement, ReactNode } from 'react'
 import type { AvailableUnfilledIcon } from '@/shared/components/material-icon'
 
 export type Setting = {
@@ -17,9 +17,10 @@ export type SettingsSectionHook = () => SettingsSection | null
 
 export type SettingsTab = {
   key: string
-  icon: AvailableUnfilledIcon
+  icon: AvailableUnfilledIcon | ReactElement
   sections: SettingsSection[]
   title: string
+  preview?: ReactNode
   hidden?: boolean
 }
 

@@ -52,6 +52,7 @@ import { AgentMode, nextMode } from "../../agent/agent-mode";
 import { ContextUsageMeter } from "./context-usage-meter";
 import { ContextUsagePopover } from "./context-usage-popover";
 import { ChatModelPicker } from "./chat-model-picker";
+import useCreditBalance from "@/features/subscription/hooks/use-credit-balance";
 import { readSettings, resolveChatModel } from "../../provider-store";
 import type { ContextUsageSnapshot } from "../../agent/context/context-usage-types";
 import {
@@ -400,6 +401,7 @@ export function AgentComposer({
   );
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const contextMeterRef = useRef<HTMLButtonElement>(null);
+  const { balance: creditBalance } = useCreditBalance(running);
   const [, refreshModels] = useState(0);
   useEffect(() => {
     const refresh = () => refreshModels(value => value + 1);
@@ -1758,6 +1760,7 @@ export function AgentComposer({
               selectedModel={selectedModel}
               advancedConfigured={Boolean(readSettings()?.model)}
               onSelectModel={(model) => onChatModelChange?.(model)}
+              creditBalance={creditBalance}
             />
             <ChatSendButton
               running={running && !hasContent}

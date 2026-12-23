@@ -33,6 +33,7 @@ import AdminUserIntegrationsTab from './account/admin-user-integrations-tab'
 import AdminUserAccountStatusCard from './account/admin-user-account-status-card'
 import AdminUserPasswordCard from './account/admin-user-password-card'
 import { adminErrorMessage } from './account/admin-user-error-message'
+import AdminUserAiTab from './ai/admin-user-ai-tab'
 import { uiLocale } from '../utils/ui-dates'
 
 interface UserDetail {
@@ -85,6 +86,7 @@ type TabId =
   | 'sessions'
   | 'projects'
   | 'integrations'
+  | 'ai'
   | 'audit'
 
 const TAB_LABELS: Record<TabId, { key: string; defaultValue: string }> = {
@@ -93,6 +95,7 @@ const TAB_LABELS: Record<TabId, { key: string; defaultValue: string }> = {
   sessions: { key: 'sessions', defaultValue: 'Sessions' },
   projects: { key: 'projects', defaultValue: 'Projects' },
   integrations: { key: 'integrations', defaultValue: 'Integrations' },
+  ai: { key: 'admin_user_tab_ai', defaultValue: 'AI' },
   audit: { key: 'admin_user_tab_audit_log', defaultValue: 'Audit log' },
 }
 
@@ -141,6 +144,7 @@ export default function AdminUserDetailPage() {
     'sessions',
     'projects',
     'integrations',
+    ...(aiEnabled ? (['ai'] as TabId[]) : []),
     'audit',
   ]
 
@@ -809,6 +813,11 @@ export default function AdminUserDetailPage() {
           onError={handleError}
           onSuccess={handleSuccess}
         />
+      </OLCard>
+    ),
+    ai: (
+      <OLCard>
+        <AdminUserAiTab userId={user._id} userEmail={user.email} isSelf={isSelf} />
       </OLCard>
     ),
     audit: (

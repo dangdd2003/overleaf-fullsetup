@@ -87,9 +87,12 @@ export class RateGate {
 /** One of each per page: there is one editor. */
 export const completionGate = new RateGate()
 export const completionCache = new CompletionCache()
+/** Set once the AI credits are used up: no automatic completion is sent until the page reloads. */
+export const completionCredits = { exhausted: false }
 
-/** For tests: no waiting trigger, no recent start, nothing cached. */
+/** For tests: no waiting trigger, no recent start, nothing cached, credits back. */
 export function resetCompletionRate() {
   completionGate.reset()
   completionCache.clear()
+  completionCredits.exhausted = false
 }

@@ -126,6 +126,16 @@ describe('language suggestions: toolbar control', function () {
     view.destroy()
   })
 
+  it('says the AI credits are used up, with a request button', async function () {
+    const { view } = renderToolbar()
+    view.dispatch({
+      effects: setStatus.of({ kind: 'stopped', message: 'No credits left.', credits: true }),
+    })
+    expect(await screen.findByRole('button', { name: 'AI credits exhausted' })).to.exist
+    expect(screen.getByRole('button', { name: 'Request more credits' })).to.exist
+    view.destroy()
+  })
+
   it('shows a failure and opens the settings at the toggle', async function () {
     const { view } = renderToolbar()
     view.dispatch({

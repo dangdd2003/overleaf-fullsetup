@@ -13,6 +13,21 @@ import './features/autoplay-video'
 import './features/mathjax'
 import './features/contact-form'
 
+const usageItem = document.querySelector<HTMLElement>('[data-usage-menu-item]')
+const account = usageItem?.closest('.dropdown')
+if (usageItem && account) {
+  account.addEventListener(
+    'shown.bs.dropdown',
+    async () => {
+      const { mountUsageMenuItem } = await import(
+        './features/subscription/usage-menu'
+      )
+      await mountUsageMenuItem(usageItem, account)
+    },
+    { once: true }
+  )
+}
+
 const socketMonitor =
   document.getElementById('admin-socket-monitor') ||
   document.getElementById('admin-ai-monitor')

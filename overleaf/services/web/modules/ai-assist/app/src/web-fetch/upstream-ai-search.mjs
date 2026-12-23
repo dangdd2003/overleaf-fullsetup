@@ -1,3 +1,4 @@
+import { noteSearchResponse } from './search-response.mjs'
 import { cancelledError } from "../AiAssistErrors.mjs";
 import {
   normalizeProviderBaseUrl,
@@ -470,6 +471,7 @@ async function postJson(
       kind: "network",
     });
   }
+  noteSearchResponse(res.status);
   return res;
 }
 

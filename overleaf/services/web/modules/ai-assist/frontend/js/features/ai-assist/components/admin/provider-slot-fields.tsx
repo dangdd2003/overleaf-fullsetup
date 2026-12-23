@@ -438,6 +438,58 @@ export default function ProviderSlotFields({
             ) : null}
           </OLFormGroup>
         </OLCol>
+
+        <OLCol xs={12} sm={6} md={3}>
+          <OLFormGroup className="mb-0">
+            <OLFormLabel htmlFor={`${idPrefix}-inputRate`}>
+              {t('ai_assist_admin_input_usd_per_m', 'Input USD / 1M tokens')}
+            </OLFormLabel>
+            <OLFormControl
+              id={`${idPrefix}-inputRate`}
+              type="text"
+              inputMode="decimal"
+              autoComplete="off"
+              value={draft.inputUsdPerMillion}
+              disabled={disabled}
+              isInvalid={Boolean(errors?.inputUsdPerMillion)}
+              onChange={(e: ChangeEvent<HTMLInputElement>) => {
+                onClearFieldError?.('inputUsdPerMillion')
+                onChange({ ...draft, inputUsdPerMillion: e.target.value })
+              }}
+            />
+            {errors?.inputUsdPerMillion ? (
+              <OLFormFeedback type="invalid">
+                {errors.inputUsdPerMillion}
+              </OLFormFeedback>
+            ) : null}
+          </OLFormGroup>
+        </OLCol>
+
+        <OLCol xs={12} sm={6} md={3}>
+          <OLFormGroup className="mb-0">
+            <OLFormLabel htmlFor={`${idPrefix}-outputRate`}>
+              {t('ai_assist_admin_output_usd_per_m', 'Output USD / 1M tokens')}
+            </OLFormLabel>
+            <OLFormControl
+              id={`${idPrefix}-outputRate`}
+              type="text"
+              inputMode="decimal"
+              autoComplete="off"
+              value={draft.outputUsdPerMillion}
+              disabled={disabled}
+              isInvalid={Boolean(errors?.outputUsdPerMillion)}
+              onChange={(e: ChangeEvent<HTMLInputElement>) => {
+                onClearFieldError?.('outputUsdPerMillion')
+                onChange({ ...draft, outputUsdPerMillion: e.target.value })
+              }}
+            />
+            {errors?.outputUsdPerMillion ? (
+              <OLFormFeedback type="invalid">
+                {errors.outputUsdPerMillion}
+              </OLFormFeedback>
+            ) : null}
+          </OLFormGroup>
+        </OLCol>
       </OLRow>
 
       <SlotTestBar

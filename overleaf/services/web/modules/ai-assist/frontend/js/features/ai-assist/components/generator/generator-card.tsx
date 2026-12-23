@@ -12,6 +12,7 @@ import type { RetryingState } from '../../agent/agent-state'
 import { PopupStatusLine } from './streaming-text'
 import { RevealBox } from '../reveal-box'
 import AiConsentNotice from '../ai-consent-notice'
+import AiCreditsExhaustedNotice from '../ai-credits-exhausted-notice'
 import { RequestFailureActions, UsingFastBadge } from '../retry-status'
 
 /** What one generator's card says; the shell is the same for all. */
@@ -89,6 +90,7 @@ export function GeneratorCard(props: GeneratorCardProps) {
   const blocked =
     phase.name === 'consent' ||
     phase.name === 'noProvider' ||
+    phase.name === 'creditsExhausted' ||
     phase.name === 'error'
   const insertDisabled = phase.name !== 'ready' || !hasVersion || props.stale
 
@@ -261,6 +263,8 @@ export function GeneratorCard(props: GeneratorCardProps) {
             {t('ai_assist_writing_tools_empty', 'The model returned no text.')}
           </p>
         )}
+
+        {phase.name === 'creditsExhausted' && <AiCreditsExhaustedNotice />}
 
         {phase.name === 'error' && (
           <div className="ai-writing-tools-notice ai-writing-tools-error" role="alert">

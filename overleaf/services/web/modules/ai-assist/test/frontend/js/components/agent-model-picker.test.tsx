@@ -11,6 +11,12 @@ import {
 } from '../../../../frontend/js/features/ai-assist/provider-store'
 import customLocalStorage from '@/infrastructure/local-storage'
 
+const balance = {
+  allowance: 100, bonus: 0, used: 10, monthlyRemaining: 90, topUpRemaining: 0,
+  remaining: 90, cycleStart: '2026-01-01T00:00:00Z', cycleEnd: '2026-02-01T00:00:00Z',
+  topUpNextExpiry: null, topUpLotsCount: 0,
+}
+
 describe('chat model picker', function () {
   let fetchStub: sinon.SinonStub
   let settingsPayload: {
@@ -48,7 +54,7 @@ describe('chat model picker', function () {
       return {
         ok: true,
         headers: new Headers({ 'Content-Type': 'application/json' }),
-        json: async () => ({}),
+        json: async () => (url.includes('/ai-assist/credits') ? balance : {}),
       } as Response
     })
   })
@@ -85,6 +91,29 @@ describe('chat model picker', function () {
     expect(screen.getByRole('menuitemradio', { name: 'Advanced' }).getAttribute('aria-checked')).to.equal('true')
     expect(screen.getByRole('menuitemradio', { name: 'Fast' }).getAttribute('aria-checked')).to.equal('false')
     expect(screen.getByRole('menuitem', { name: /Effort/i })).to.exist
+  })
+
+  it('shows the credit meter in the model menu next to the effort picker', async function () {
+    await setup('advanced')
+    fireEvent.click(document.getElementById('ai-assist-model-toggle')!)
+    expect(await screen.findByRole('button', { name: /AI credits left/i })).to.exist
+    expect(screen.getByRole('menuitem', { name: /Effort/i })).to.exist
+  })
+
+  it('keeps credit details interactive and resets them when the menu closes', async function () {
+    await setup('fast')
+    const toggle = document.getElementById('ai-assist-model-toggle')!
+    fireEvent.click(toggle)
+    const meter = await screen.findByRole('button', { name: /AI credits left/i })
+    fireEvent.click(meter)
+    expect(screen.getByRole('dialog', { name: 'AI Credits' })).to.exist
+    fireEvent.keyDown(meter, { key: 'Escape' })
+    expect(screen.queryByRole('dialog', { name: 'AI Credits' })).to.equal(null)
+    expect(document.activeElement).to.equal(meter)
+    fireEvent.click(meter)
+    fireEvent.click(toggle)
+    fireEvent.click(toggle)
+    expect(screen.queryByRole('dialog', { name: 'AI Credits' })).to.equal(null)
   })
 
   it('locks unconfigured Advanced with its reason and falls back to Fast', async function () {

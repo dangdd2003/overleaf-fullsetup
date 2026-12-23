@@ -1,3 +1,5 @@
+import { SearchReceiptError } from './web-fetch/search-receipt.mjs';
+import { searchBilling, isSearchBillingFailure } from "./web-fetch/search-billing.mjs";
 import Settings from "@overleaf/settings";
 import { searchAcademic, ACADEMIC_SOURCES } from './web-fetch/academic-search.mjs';
 import { isAiEnabled as defaultIsAiEnabled } from "./AiAssistPreference.mjs";
@@ -1833,6 +1835,7 @@ export class AiAssistWebTools {
       runJob,
       prefetch = 0,
       userId,
+      billing = searchBilling,
       isAiEnabled = defaultIsAiEnabled,
       allowAdminEndpoint = settings === Settings.aiAssist?.serverWebSearch,
       upstreamProvider = null,
@@ -1844,6 +1847,7 @@ export class AiAssistWebTools {
     // Top search results read in the background, while the model reads the
     // results, so its web_fetch of one is answered at once
     this.userId = userId;
+    this.billing = billing;
     this.isAiEnabled = isAiEnabled;
     const rawUpstreams = [
       ...(Array.isArray(upstreamProviders) ? upstreamProviders : []),
@@ -2022,7 +2026,7 @@ export class AiAssistWebTools {
   }
 
   /** Tool failures come back as `{ error }` for the model, like project tools. */
-  async execute(name, args = {}, { signal } = {}) {
+  async execute(name, args = {}, { signal, replay, source = "chat" } = {}) {
     try {
       if (name === "web_search") {
         await this._assertWebAccess();
@@ -2036,20 +2040,24 @@ export class AiAssistWebTools {
         if (rawQuery.length > MAX_SEARCH_QUERY_CHARS) {
           return { error: "Search query is too long. Shorten it and try again." };
         }
-        const key = queryKey(rawQuery, args.source);
-        const repeated = Boolean(key) && this.searchedQueries.has(key);
-        const result = await this._shared(key, () =>
-          this.search(args, { signal, cacheTextKey: key }),
-        );
-        if (result?.error) return result;
-        if (key) this.searchedQueries.add(key);
-        return repeated
-          ? { ...result, notice: REPEATED_SEARCH_NOTICE }
-          : result;
+        const run = async () => {
+          const key = queryKey(rawQuery, args.source);
+          const repeated = Boolean(key) && this.searchedQueries.has(key);
+          const result = await this._shared(JSON.stringify([key, source]), () =>
+            this.search(args, { signal, cacheTextKey: key, source }),
+          );
+          if (result?.error) return result;
+          if (key) this.searchedQueries.add(key);
+          return repeated
+            ? { ...result, notice: REPEATED_SEARCH_NOTICE }
+            : result;
+        };
+        return replay ? await replay(run) : await run();
       }
       if (name === "web_fetch") return await this.fetch(args, { signal });
       return { error: `Unknown tool: ${name}` };
     } catch (err) {
+      if (err instanceof SearchReceiptError) throw err;
       const error = err?.message || "The web request failed.";
       if (name !== "web_fetch" || ["aborted", "aiFeaturesDisabled"].includes(err?.code)) {
         return { error };
@@ -2111,7 +2119,16 @@ export class AiAssistWebTools {
     if (this.userId !== undefined) await this._assertAiEnabled();
   }
 
-  async search(args, { signal, useCache = true, cacheTextKey } = {}) {
+  // One credit for a search that reaches a provider, 0.1 for one from the cache
+  _freshSearch(operation, source, model) {
+    return this.userId === undefined ? operation() : this.billing.fresh(this.userId, operation, { source, model });
+  }
+
+  async _chargeCachedSearch(source) {
+    if (this.userId !== undefined) await this.billing.cached(this.userId, source);
+  }
+
+  async search(args, { signal, useCache = true, cacheTextKey, source = "chat" } = {}) {
     const query = collapse(typeof args?.query === "string" ? args.query : "");
     if (!query) return { error: "web_search needs a query." };
     if (args.source !== undefined) {
@@ -2120,8 +2137,9 @@ export class AiAssistWebTools {
       const key = JSON.stringify(['academic', args.source, 20, query]);
       const age = (this.settings.cacheHours ?? WEB_SEARCH_DEFAULTS.cacheHours) * HOUR_MS;
       let hits = useCache && age > 0 && this.caches.searches.get(key, age);
-      if (!hits) {
-        hits = await searchAcademic({ source: args.source, query, limit: 20, ...this.fetcher.adapterContext({ signal }) });
+      if (hits) await this._chargeCachedSearch(source);
+      else {
+        hits = await this._freshSearch(() => searchAcademic({ source: args.source, query, limit: 20, ...this.fetcher.adapterContext({ signal }) }), source);
         if (useCache && age > 0 && hits.results.length) this.caches.searches.set(key, hits);
       }
       return { provider: args.source, query, results: hits.results.map(hit => ({ ...hit, source: this._source(hit.url, hit).n })) };
@@ -2166,6 +2184,7 @@ export class AiAssistWebTools {
       : [];
 
     let providerUsed = this.settings.type || "searxng";
+    if (found) await this._chargeCachedSearch(source);
     if (found?.provider) providerUsed = found.provider;
 
     if (!found) {
@@ -2186,11 +2205,11 @@ export class AiAssistWebTools {
           if (this._unsupportedUpstreams.has(idKey)) continue;
           if (this.userId !== undefined) await this._assertAiEnabled();
           try {
-            const upstream = await searchViaUpstreamAi(
+            const upstream = await this._freshSearch(() => searchViaUpstreamAi(
               candidate,
               query,
               { signal, fetchFn: this.upstreamFetchFn },
-            );
+            ), source, candidate.model);
             const normalized = normalizeResults(
               upstream?.results,
               Infinity,
@@ -2211,6 +2230,7 @@ export class AiAssistWebTools {
             providerUsed = `ai:${candidate.type}`;
           } catch (err) {
             if (signal?.aborted || err?.code === "aborted") throw err;
+            if (isSearchBillingFailure(err)) throw err;
             if (err?.unsupported) this._unsupportedUpstreams.add(idKey);
             errors.push({
               endpoint: `ai:${candidate.type}`,
@@ -2226,7 +2246,7 @@ export class AiAssistWebTools {
           for (const endpoint of endpoints) {
             if (this.userId !== undefined) await this._assertAiEnabled();
             try {
-              const res = await this.searchEndpoint(withResultDefault(endpoint), query, signal);
+              const res = await this._freshSearch(() => this.searchEndpoint(withResultDefault(endpoint), query, signal), source);
 
               if (res && res.results && res.results.length > 0) {
                 this.rotator.success(endpoint, "search");
@@ -2240,6 +2260,7 @@ export class AiAssistWebTools {
               providerUsed = provider;
               break; // move to next provider in outer loop
             } catch (err) {
+              if (isSearchBillingFailure(err)) throw err;
               const failure = this.rotator.failure(endpoint, err);
               errors.push({
                 endpoint: endpoint.id,
@@ -2262,6 +2283,7 @@ export class AiAssistWebTools {
           found = zeroResultAnswer;
         } else if (readPages.length > 0) {
           // Every endpoint failed, but pages already read still answer it
+          await this._chargeCachedSearch(source);
           found = { results: [] };
         } else {
           throw webError(

@@ -1,12 +1,24 @@
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import assert from 'node:assert/strict'
 import { createRequestClientFactory } from '../../../app/src/AiAssistRequestClient.mjs'
+import { reserveCredits, markReservationDispatched, settleReservation } from '../../../app/src/AiAssistCredits.mjs'
+import { requestCredits } from '../../../app/src/AiAssistMeteredProvider.mjs'
 import { AiAssistGlobalProviderStore } from '../../../app/src/AiAssistGlobalProviderStore.mjs'
 import { createCapacityResolver } from '../../../app/src/AiAssistModelCapacity.mjs'
 import { createProviderClient } from '../../../app/src/AiAssistProviders.mjs'
 
-const settings = { model: 'test-model' }
+vi.mock('../../../app/src/AiAssistCredits.mjs', () => ({
+  reserveCredits: vi.fn(),
+  markReservationDispatched: vi.fn(),
+  settleReservation: vi.fn(),
+  refundCredits: vi.fn(),
+}))
+
+const userId = '0123456789abcdef01234567'
+const settings = { model: 'test-model', inputUsdPerMillion: 2, outputUsdPerMillion: 10 }
 const options = { system: 'system', messages: [{ role: 'user', content: 'hello' }], tools: [], maxTokens: 100 }
+const meta = { feature: 'chat', model: 'test-model' }
+const measured = { ...meta, usage: { inputTokens: 20, outputTokens: 5 } }
 
 async function collect(stream) {
   const chunks = []
@@ -14,44 +26,66 @@ async function collect(stream) {
   return chunks
 }
 
+beforeEach(() => {
+  vi.resetAllMocks()
+  reserveCredits.mockImplementation(async () => ({ reservation: { id: 'hold' } }))
+  settleReservation.mockResolvedValue(undefined)
+})
+
 describe('request client factory', () => {
-  it('constructs and delegates count/list operations', async () => {
+  it('constructs and delegates count/list operations without billing', async () => {
     const transport = {
       countTokens: vi.fn().mockResolvedValue(42),
       listModels: vi.fn().mockResolvedValue(['model']),
     }
     const createTransport = vi.fn().mockReturnValue(transport)
-    const client = createRequestClientFactory(createTransport)(settings)
+    const client = createRequestClientFactory(createTransport)(settings, userId, 'chat')
     expect(createTransport).toHaveBeenCalledWith(settings)
     expect(await client.countTokens(options)).toBe(42)
     expect(await client.listModels()).toEqual(['model'])
+    expect(reserveCredits).not.toHaveBeenCalled()
+    expect(settleReservation).not.toHaveBeenCalled()
   })
 
-  it('passes a tool stream through unchanged, sent once', async () => {
+  it('reserves and settles once for a tool stream using reported usage', async () => {
     const chunks = [
       { type: 'tool_call_start', id: 'call-1' },
       { type: 'tool_call_delta', text: '{"x":1}' },
       { type: 'usage', usage: { inputTokens: 20, outputTokens: 5 } },
     ]
     const streamChat = vi.fn(async function* () { yield* chunks })
-    const client = createRequestClientFactory(() => ({ streamChat }))(settings)
+    const client = createRequestClientFactory(() => ({ streamChat }))(settings, userId, 'chat')
     expect(await collect(client.streamChat(options))).toEqual(chunks)
     expect(streamChat).toHaveBeenCalledOnce()
+    expect(reserveCredits).toHaveBeenCalledExactlyOnceWith(userId, requestCredits(options, settings), meta)
+    expect(settleReservation).toHaveBeenCalledExactlyOnceWith(userId, { id: 'hold' }, 0.09, measured)
   })
 
-  it('uses the selected transport window and leaves space for input before sending', async () => {
+  it('passes optional source metadata to reservation and settlement', async () => {
+    const streamChat = vi.fn(async function* () {
+      yield { type: 'usage', usage: { inputTokens: 20, outputTokens: 5 } }
+    })
+    const client = createRequestClientFactory(() => ({ streamChat }))(settings, userId, 'chat', 'suggest-fix')
+    await collect(client.streamChat(options))
+    expect(reserveCredits).toHaveBeenCalledExactlyOnceWith(userId, requestCredits(options, settings), { ...meta, source: 'suggest-fix' })
+    expect(settleReservation).toHaveBeenCalledExactlyOnceWith(userId, { id: 'hold' }, 0.09, { ...measured, source: 'suggest-fix' })
+  })
+
+  it('uses the selected transport window and leaves space for input before reserving or sending', async () => {
     const streamChat = vi.fn(async function* () {})
-    const client = createRequestClientFactory(() => ({ streamChat }))({ ...settings, contextWindow: 128000, maxOutputTokens: 65536 })
+    const client = createRequestClientFactory(() => ({ streamChat }))({ ...settings, contextWindow: 128000, maxOutputTokens: 65536 }, userId)
     const messages = [{ role: 'user', content: 'x'.repeat(400000) }]
     await collect(client.streamChat({ ...options, messages, contextWindow: 1000000, maxTokens: 65536 }))
     const wire = streamChat.mock.calls[0][0]
     expect(wire.contextWindow).toBe(128000)
     expect(wire.maxTokens).toBeGreaterThan(0)
     expect(wire.maxTokens).toBeLessThan(32000)
+    reserveCredits.mockClear()
     await assert.rejects(collect(client.streamChat({ ...options, contextWindow: 1000000,
       messages: [{ role: 'user', content: 'x'.repeat(520000) }],
     })), { code: 'contextExhausted' })
     expect(streamChat).toHaveBeenCalledTimes(1)
+    expect(reserveCredits).not.toHaveBeenCalled()
   })
 
   it('agrees from shared-key slot resolution through the serialized Ollama request after a model switch', async () => {
@@ -77,12 +111,59 @@ describe('request client factory', () => {
     const createClient = createRequestClientFactory(config => createProviderClient({ ...config, fetchFn }))
     for (const fast of [false, true]) {
       const config = await store.getInternal({ fast, strictFast: fast })
-      const client = createClient(config)
+      const client = createClient(config, userId, 'chat')
       await collect(client.streamChat({ ...options, contextWindow: 1000000, maxTokens: 20000 }))
     }
     expect(requests.map(({ model, options: { num_ctx, num_predict } }) => [model, num_ctx, num_predict]))
       .toEqual([[metadata.provider.model, 1000000, 20000], [metadata.editorProvider.model, 128000, 8000]])
     expect(metadata.editorProvider.contextWindow).toBe(requests[1].options.num_ctx)
     expect(show).toHaveBeenCalledTimes(2) // settings response and generation reuse capacity per model
+  })
+
+  it('uses a distinct hold for each stream', async () => {
+    reserveCredits
+      .mockResolvedValueOnce({ reservation: { id: 'first' } })
+      .mockResolvedValueOnce({ reservation: { id: 'second' } })
+    const streamChat = vi.fn(async function* () {
+      yield { type: 'usage', usage: { inputTokens: 20, outputTokens: 5 } }
+    })
+    const client = createRequestClientFactory(() => ({ streamChat }))(settings, userId, 'chat')
+    await collect(client.streamChat(options))
+    await collect(client.streamChat(options))
+    expect(streamChat).toHaveBeenCalledTimes(2)
+    expect(reserveCredits).toHaveBeenCalledTimes(2)
+    expect(settleReservation).toHaveBeenCalledTimes(2)
+    expect(settleReservation).toHaveBeenNthCalledWith(1, userId, { id: 'first' }, 0.09, measured)
+    expect(settleReservation).toHaveBeenNthCalledWith(2, userId, { id: 'second' }, 0.09, measured)
+  })
+
+  it('does not call upstream if reservation is rejected', async () => {
+    const error = new Error('credits exhausted')
+    reserveCredits.mockRejectedValue(error)
+    const streamChat = vi.fn(async function* () {})
+    const client = createRequestClientFactory(() => ({ streamChat }))(settings, userId, 'chat')
+    await assert.rejects(collect(client.streamChat(options)), err => err === error)
+    expect(reserveCredits).toHaveBeenCalledOnce()
+    expect(streamChat).not.toHaveBeenCalled()
+    expect(settleReservation).not.toHaveBeenCalled()
+  })
+
+  it('does not dispatch when the durable dispatch fence fails', async () => {
+    markReservationDispatched.mockRejectedValueOnce(new Error('hold closed'))
+    const streamChat = vi.fn(async function* () {})
+    const client = createRequestClientFactory(() => ({ streamChat }))(settings, userId, 'chat')
+    await assert.rejects(collect(client.streamChat(options)), /hold closed/)
+    expect(streamChat).not.toHaveBeenCalled()
+    expect(settleReservation).toHaveBeenCalledWith(userId, { id: 'hold' }, 0, expect.any(Object))
+  })
+
+  it('settles zero on upstream failure before content', async () => {
+    const error = new Error('upstream failed')
+    const streamChat = vi.fn(async function* () { throw error })
+    const client = createRequestClientFactory(() => ({ streamChat }))(settings, userId, 'chat')
+    await assert.rejects(collect(client.streamChat(options)), err => err === error)
+    expect(reserveCredits).toHaveBeenCalledOnce()
+    expect(streamChat).toHaveBeenCalledOnce()
+    expect(settleReservation).toHaveBeenCalledExactlyOnceWith(userId, { id: 'hold' }, 0, { ...meta, usage: null })
   })
 })

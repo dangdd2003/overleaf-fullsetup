@@ -10591,6 +10591,106 @@ $cursor-tool-failed-cross: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.o
   min-width: 18px;
 }
 
+.ai-assist-credit-popover {
+  @include ai-assist-floating-box;
+  z-index: 1070;
+
+  &.is-submenu-popover {
+    z-index: 1072;
+  }
+
+  box-sizing: border-box;
+  width: 260px;
+  max-width: min(92vw, var(--ai-floating-max-width, 92vw));
+  max-height: var(--ai-floating-max-height, 70vh);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  // Floating UI owns transform for positioning. As with the context popover,
+  // animate only opacity, including after the entrance animation finishes.
+  animation: ai-assist-fade-in 0.15s ease-out both;
+  padding: 12px;
+  font-family: inherit;
+  font-size: 13px;
+}
+
+.ai-assist-credit-popover-header,
+.ai-assist-credit-popover-row,
+.ai-assist-credit-popover-total {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.ai-assist-credit-popover-header {
+  margin-bottom: 10px;
+}
+
+.ai-assist-credit-popover-section {
+  margin-bottom: 10px;
+}
+
+.ai-assist-credit-popover-sub {
+  margin-top: 3px;
+  font-size: 11px;
+  color: var(--content-secondary-themed);
+}
+
+.ai-assist-credit-popover-total {
+  padding-top: 8px;
+  border-top: 1px solid var(--border-divider-themed);
+  margin-bottom: 10px;
+
+  &:last-child {
+    margin-bottom: 0;
+  }
+}
+
+.ai-assist-credit-popover-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.ai-assist-model-credit-trailing {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.ai-assist-model-credit-row {
+  min-height: 34px;
+  padding: 6px 10px;
+
+  .ai-assist-credit-meter-text {
+    font-size: 0.75rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--content-secondary-themed);
+  }
+
+  &.is-low {
+    .ai-assist-credit-meter-text,
+    .ai-assist-model-credit-leading svg {
+      color: var(--content-warning-themed);
+    }
+  }
+}
+
+.ai-assist-model-credit-leading {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--content-primary-themed);
+
+  svg {
+    color: var(--content-secondary-themed);
+    flex-shrink: 0;
+  }
+}
+
 .ai-assist-model-menu-divider {
   height: 1px;
   margin: 4px 10px;

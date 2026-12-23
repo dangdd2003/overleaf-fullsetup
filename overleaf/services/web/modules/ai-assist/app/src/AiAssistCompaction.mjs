@@ -1732,6 +1732,10 @@ async function summarizeOnce(ctx, prompt) {
       if (
         isAbort(err, ctx.signal) ||
         isPromptTooLong(err) ||
+        err?.code === 'aiCreditsExhausted' ||
+        err?.code === 'aiRequestLimit' ||
+        err?.code === 'aiDisabled' ||
+        err?.status === 402 ||
         classifyRetry(err).retryable
       ) {
         throw err

@@ -72,13 +72,18 @@ const SettingsNavLink = ({ entry }: { entry: SettingsEntry }) => {
           key={entry.key}
           as="button"
         >
-          <MaterialIcon
-            className="ide-settings-tab-link-icon"
-            type={entry.icon}
-            unfilled
-          />
+          {typeof entry.icon === 'string' ? (
+            <MaterialIcon
+              className="ide-settings-tab-link-icon"
+              type={entry.icon}
+              unfilled
+            />
+          ) : (
+            entry.icon
+          )}
           <span>{entry.title}</span>
           <div className="flex-grow-1" />
+          {entry.preview}
         </NavLink>
       </>
     )

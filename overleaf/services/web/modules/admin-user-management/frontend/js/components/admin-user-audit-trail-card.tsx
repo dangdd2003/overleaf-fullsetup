@@ -196,6 +196,16 @@ const OPERATION_BADGES: Record<
     defaultLabel: "AI Quota Exceeded",
     variant: "warning",
   },
+  "admin-ai-credits-adjust": {
+    key: "admin_audit_op_ai_credits_adjusted",
+    defaultLabel: "AI Credits Adjusted",
+    variant: "info",
+  },
+  "admin-ai-credits-request": {
+    key: "admin_audit_op_ai_credits_request",
+    defaultLabel: "AI Credit Request",
+    variant: "info",
+  },
   "admin-set-admin-status": {
     key: "admin_audit_op_admin_access",
     defaultLabel: "Admin Access",
@@ -443,6 +453,8 @@ const INFO_LABELS: Record<string, (t: TFunction) => string> = {
   bytes: (t) => t("size", "Size"),
   revokedCount: (t) => t("admin_audit_info_revoked_count", "Revoked sessions"),
   userToRemoveId: (t) => t("admin_audit_info_user_to_remove_id", "Removed user ID"),
+  action: (t) => t("admin_audit_info_action", "Action"),
+  amount: (t) => t("admin_audit_info_amount", "Amount"),
   fromKnownDevice: (t) => t("admin_audit_info_from_known_device", "Known device"),
   institutionEmail: (t) => t("admin_audit_info_institution_email", "Institution email"),
   providerName: (t) => t("admin_audit_info_provider_name", "Provider name"),
@@ -494,6 +506,15 @@ const ROLE_VALUES: Record<string, (t: TFunction) => string> = {
 };
 
 const INFO_VALUE_LABELS: Record<string, Record<string, (t: TFunction) => string>> = {
+  // admin-ai-credits-adjust and admin-ai-credits-request, as the AI tab names them
+  action: {
+    grant: (t) => t("ai_assist_admin_grant_credits", "Grant credits"),
+    deduct: (t) => t("ai_assist_admin_deduct_credits", "Deduct credits"),
+    reset: (t) => t("admin_ai_reset_credits", "Reset credits"),
+    allowance: (t) => t("ai_assist_monthly_allowance", "Monthly allowance"),
+    approve: (t) => t("ai_assist_admin_request_status_approved", "Approved"),
+    decline: (t) => t("ai_assist_admin_request_status_declined", "Declined"),
+  },
   publicAccessLevel: {
     private: (t) => t("private", "Private"),
     tokenBased: (t) => t("link_sharing", "Link sharing"),

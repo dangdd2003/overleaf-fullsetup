@@ -14,6 +14,11 @@ vi.mock('../../../app/src/AiAssistPreference.mjs', () => ({
   isAiEnabled: async () => true,
 }))
 
+vi.mock('../../../app/src/AiAssistMeteredProvider.mjs', () => ({
+  meteredProvider: client => client,
+  MAX_OUTPUT_TOKENS: 4096,
+}))
+
 const adminSwitches = vi.hoisted(() => ({ value: {} }))
 vi.mock('../../../../../app/src/Features/Subscription/AdminFeatureOverride.mjs', async importOriginal => ({
   ...await importOriginal(),
@@ -113,6 +118,28 @@ describe('AiAssistRunManager', function () {
       clientFactory: () => mockClient,
       checkpointStore: { saveCheckpoint: sinon.stub().resolves({}) },
     })
+  })
+
+  it('passes the validated run origin without changing the feature label', async function () {
+    mockTools.getToolSpecs = () => []
+    mockClient.streamChat.callsFake(async function* () { yield { type: 'text', text: 'Done' } })
+    const requestClient = sinon.spy(manager, 'createRequestClient')
+    const webFactory = sinon.stub().returns({ getToolSpecs: () => [], canSearch: () => true })
+    manager.webToolsFactory = webFactory
+    const cases = [
+      [{}, 'chat'], [{ source: 'suggest-fix' }, 'suggest-fix'],
+    ]
+    for (const [args, origin] of cases) {
+      await startRunForTest(manager, {
+        runId: `origin-${origin}`, projectId: 'p1', userId: 'u1',
+        transcript: [{ role: 'user', text: 'hello' }],
+        providerSettings: { type: 'openai', apiKey: 'k', model: 'gpt-4o' },
+        webSearchSettings: { type: 'searxng', baseUrl: 'http://searxng:8080' },
+        ...args,
+      })
+      expect(requestClient.lastCall.args.slice(2)).to.deep.equal(['chat', origin])
+      expect(webFactory.lastCall.args).to.have.length(2)
+    }
   })
 
   it('records suggest-fix runs as manual and refuses live mode changes', async function () {
@@ -3887,6 +3914,7 @@ describe('AiAssistRunManager', function () {
       expect(
         webTools.execute.calledOnceWith('web_search', { query: 'siunitx' })
       ).to.be.true
+      expect(webTools.execute.firstCall.args[2].source).to.equal('chat')
       expect(webTools.execute.firstCall.args[2].signal).to.be.an.instanceOf(
         AbortSignal
       )
@@ -6414,6 +6442,7 @@ describe('AiAssistRunManager context meter and automatic compaction', function (
       { text: 'Carrying on' },
     ])
     const manager = build({ client, store, history, compactor })
+    const requestClient = sinon.spy(manager, 'createRequestClient')
 
     await startRunForTest(manager, {
       runId: 'run-auto',
@@ -6424,6 +6453,7 @@ describe('AiAssistRunManager context meter and automatic compaction', function (
 
     expect(compactor.calledOnce).to.equal(true)
     expect(compactor.firstCall.args[0].trigger).to.equal('auto')
+    expect(requestClient.args.map(args => args.slice(2))).to.deep.include(['compaction', 'chat'])
     const events = eventsOf(store)
     const started = events.find(e => e.type === 'compactStarted')
     const finished = events.find(e => e.type === 'compactFinished')

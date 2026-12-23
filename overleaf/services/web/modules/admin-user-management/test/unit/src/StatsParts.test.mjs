@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { db } from '../../../../../app/src/infrastructure/mongodb.mjs'
+import Settings from '@overleaf/settings'
+import {
+  db,
+  getCollectionInternal,
+} from '../../../../../app/src/infrastructure/mongodb.mjs'
+import AiStats from '../../../app/src/stats/AiStats.mjs'
 import FeatureStats from '../../../app/src/stats/FeatureStats.mjs'
 import CollaborationStats from '../../../app/src/stats/CollaborationStats.mjs'
 import ProjectStats from '../../../app/src/stats/ProjectStats.mjs'
@@ -179,6 +184,59 @@ describe('statistics parts', () => {
       expect(match._id).toEqual({ $gte: `id@${start.getTime() / 1000}` })
     }
     expect(matchOf(db.users).signUpDate).toEqual({ $gte: openDay })
+  })
+})
+
+describe('statistics AI credits', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.useFakeTimers({ now: new Date('2026-03-15T12:00:00Z') })
+    Settings.aiAssist = { enabled: true }
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    delete Settings.aiAssist
+  })
+
+  it('sums the monthly and top-up credits of the ledger and reads the balances', async () => {
+    const ledger = { aggregate: vi.fn(() => ({ toArray: async () => [{
+      totals: [{ _id: null, calls: 2, credits: 3000, input: 5, output: 7, cached: 1, failed: 0, cacheWritten: 0, reasoning: 0, averageMs: 40 }],
+      days: [],
+      models: [],
+      tools: [],
+      users: [],
+      people: [{ n: 1 }],
+      searches: [{ _id: 'web_search_cache', count: 3 }],
+      changes: [
+        { _id: 'admin_grant', milli: 2000 },
+        { _id: 'admin_deduct', milli: -9000 },
+      ],
+    }] })) }
+    const wallets = { aggregate: vi.fn(() => ({ toArray: async () => [{ available: 4000, expiring: 1000 }] })) }
+    const cycles = { countDocuments: vi.fn(async () => 6) }
+    getCollectionInternal.mockImplementation(async name => ({
+      aiAssistCreditLedger: ledger,
+      aiAssistCreditWallets: wallets,
+      aiAssistCredits: cycles,
+    })[name])
+
+    const parts = AiStats.parts()
+    const usage = await parts.usage()
+    expect(ledger.aggregate.mock.calls[0][0][0].$match.userId).toEqual({ $gt: '' })
+    expect(usage.totals.credits).toBe(3)
+    expect(usage.people).toBe(1)
+    expect(usage.searches).toBe(0)
+    expect(usage.cachedSearches).toBe(3)
+    expect(usage.granted).toBe(2)
+    expect(usage.deducted).toBe(9)
+
+    const balances = await parts.balances()
+    expect(balances).toEqual({ available: 4, expiring: 1, usersThisCycle: 6 })
+    expect(cycles.countDocuments).toHaveBeenCalledWith(
+      { cycleEnd: { $gt: new Date('2026-03-15T12:00:00Z') }, used: { $gt: 0 } },
+      expect.any(Object)
+    )
   })
 })
 

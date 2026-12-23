@@ -64,6 +64,7 @@ export function resolvePreferredEditorModel({
  */
 export const NON_SWITCHABLE_ERROR_CODES = new Set([
   'aborted',
+  'aiCreditsExhausted',
   'runStepCeiling',
   'contextExhausted',
   'imageUnsupported',

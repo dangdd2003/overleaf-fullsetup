@@ -1712,6 +1712,8 @@ export class AiAssistRunManager {
     const controller = new AbortController();
     const approvalPromiseResolvers = { resolve: null };
     const compileResolvers = new Map();
+    // What the ledger names as the source of this run's calls
+    const origin = source === "suggest-fix" ? "suggest-fix" : "chat";
     const initialMode = source === "suggest-fix" ? "manual" : normalizeMode(mode);
     // Messages the user sent while this run was already going. Drained at the
     // top of the loop, which is the only point at which the model is between
@@ -1853,6 +1855,7 @@ export class AiAssistRunManager {
     let lastInputTokens = null;
     let requestHasImages = hasImages(transcript);
     const fastIneligibleCodes = new Set([
+      "aiCreditsExhausted",
       "runStepCeiling",
       "contextExhausted",
       "imageUnsupported",
@@ -1901,7 +1904,7 @@ export class AiAssistRunManager {
 
       await this._persistChat(projectId, userId, chatId, transcript, initialMode);
 
-      const client = this.createRequestClient(providerSettings);
+      const client = this.createRequestClient(providerSettings, userId, "chat", origin);
       // Snapshot the selected server-side slot once for the entire run, including
       // compactions, connector tools, retries, and all usage events.
       const resolvedLimits = resolveModelLimits(providerSettings);
@@ -2153,6 +2156,7 @@ export class AiAssistRunManager {
       }
       if (webTools && WEB_TOOL_NAMES.has(call.name)) {
         return webTools.execute(call.name, call.args, {
+          source: origin,
           signal: controller.signal,
         });
       }
@@ -2549,6 +2553,7 @@ export class AiAssistRunManager {
           });
           try {
             runEntries = await this._compactMidRun({
+              origin,
               runId,
               projectId,
               userId,
@@ -3939,6 +3944,7 @@ export class AiAssistRunManager {
    * Events: compactStarted and compactFinished, or the caller's compactFailed.
    */
   async _compactMidRun({
+    origin = "chat",
     runId,
     projectId,
     userId,
@@ -3960,6 +3966,7 @@ export class AiAssistRunManager {
       AbortSignal.timeout(MID_RUN_COMPACT_DEADLINE_MS),
     ]);
     const entry = await this._compactEntry({
+      origin,
       projectId,
       userId,
       transcript,
@@ -3992,6 +3999,7 @@ export class AiAssistRunManager {
    * 'compactFailed' for an entry the history cannot take.
    */
   async _compactEntry({
+    origin = "chat",
     projectId,
     userId,
     transcript,
@@ -4006,11 +4014,12 @@ export class AiAssistRunManager {
     midRun = false,
   }) {
     // Compaction uses the chat's configured model at its default effort.
-    const compactClient = this.createRequestClient({
-      ...providerSettings,
-      reasoningEffort: undefined,
-      thinking: undefined,
-    });
+    const compactClient = this.createRequestClient(
+      { ...providerSettings, reasoningEffort: undefined, thinking: undefined },
+      userId,
+      "compaction",
+      origin,
+    );
     const readExcerpt =
       typeof this.tools?.readLiveDocument === "function" ||
       typeof this.tools?._resolveDoc === "function"

@@ -10,6 +10,7 @@ import { useTranslation } from "react-i18next";
 import { useProjectContext } from "@/shared/context/project-context";
 import AgentPanelHeader from "./agent-panel-header";
 import AiConsentNotice from "../ai-consent-notice";
+import AiCreditsExhaustedNotice from "../ai-credits-exhausted-notice";
 import "../../../../../stylesheets/ai-assist.scss";
 import OLButton from "@/shared/components/ol/ol-button";
 import OLTooltip from "@/shared/components/ol/ol-tooltip";
@@ -2143,7 +2144,10 @@ function AgentPanelInner({
             <AiConsentNotice variant="info" onConsent={onAllowConsent} />
           )}
 
-          {state.error && (
+          {state.error?.code === "aiCreditsExhausted" && (
+            <AiCreditsExhaustedNotice />
+          )}
+          {state.error && state.error.code !== "aiCreditsExhausted" && (
             <div className="ai-assist-error" role="alert">
               {state.error.code === "runStepCeiling" ? (
                 <div className="ai-assist-error-body">

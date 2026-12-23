@@ -1,3 +1,4 @@
+import { createSearchBilling } from '../../../app/src/web-fetch/search-billing.mjs'
 import { serverSearchQuota } from '../../../app/src/web-fetch/limits.mjs'
 import fs from 'node:fs'
 import http from 'node:http'
@@ -30,6 +31,8 @@ import { clearWorkingSet, keepWorkingDocument } from '../../../app/src/web-fetch
 import { renderToolResult } from '../../../app/src/AiAssistToolRender.mjs'
 import { resetDockerHostCache } from '../../../app/src/DockerHost.mjs'
 import { webError } from '../../../app/src/web-fetch/util.mjs'
+
+const unmeteredTestBilling = { fresh: (_user, run) => run(), cached: async () => {} }
 
 function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -78,7 +81,7 @@ describe('AiAssistWebTools', function () {
     function toolsForUser() {
       const tools = new AiAssistWebTools(
         normalizeWebSearchSettings({ type: 'ollama', apiKey: 'key' }),
-        { cacheOwner: userId, userId, isAiEnabled: async () => true, prefetch: 3 }
+        { cacheOwner: userId, userId, isAiEnabled: async () => true, prefetch: 3, billing: unmeteredTestBilling }
       )
       return { tools }
     }
@@ -119,6 +122,83 @@ describe('AiAssistWebTools', function () {
         }
       })
     }
+
+    it('charges a shared in-flight search once, repeat searches at the cache rate, and fetches nothing', async function () {
+      const { tools } = toolsForUser()
+      const fresh = sinon.spy((_uid, run) => run())
+      const cached = sinon.stub().resolves()
+      tools.billing = { fresh, cached }
+      const args = { query: 'charge once' }
+      sinon.stub(tools, 'searchEndpoint').resolves({ results: [{ title: 'Source', url: 'https://example.com/' }] })
+      const results = await Promise.all([tools.execute('web_search', args), tools.execute('web_search', args)])
+      expect(results[0].results).to.have.length(1)
+      expect(fresh.calledOnceWith(userId)).to.equal(true)
+      expect(cached.called).to.equal(false)
+      await tools.execute('web_search', args)
+      expect(cached.calledOnceWith(userId)).to.equal(true)
+      expect(fresh.callCount).to.equal(1)
+      expect(cached.callCount).to.equal(1)
+    })
+
+    for (const [label, first, next, cachedUrl, amounts, cacheDebits] of [
+      ['failed retry then success', 'fail', 'hit', null, [0, 1], 0],
+      ['successful empty fallback then success', 'empty', 'hit', null, [1, 1], 0],
+      ['failures with eligible cached pages', 'fail', 'fail', 'https://example.com/page', [0, 0], 1],
+    ]) {
+      it(`settles the correct amount for ${label}`, async function () {
+        const { tools } = toolsForUser()
+        const ledger = {
+          reserveCredits: sinon.stub().resolves({ reservation: { id: 'held' } }),
+          markReservationDispatched: sinon.stub().resolves(),
+          settleReservation: sinon.stub().resolves(),
+          debitCredits: sinon.stub().resolves(),
+        }
+        tools.billing = createSearchBilling(ledger)
+        sinon.stub(tools.caches.documents, 'search').returns(cachedUrl ? [{ url: cachedUrl, title: 'Cached', snippet: 'found' }] : [])
+        try {
+          sinon.stub(tools.rotator, 'plan').returns(['ollama', 'exa'].map(provider => ({ provider, endpoints: [{ id: provider, provider }] })))
+          sinon.stub(tools.rotator, 'failure').returns({ class: 'other' })
+          const search = sinon.stub(tools, 'searchEndpoint')
+          for (const [i, outcome] of [first, next].entries()) {
+            if (outcome === 'fail') search.onCall(i).rejects(new Error('temporarily unavailable'))
+            else search.onCall(i).resolves({ results: outcome === 'hit' ? [{ url: 'https://example.org/hit', title: 'Found' }] : [] })
+          }
+          const result = await tools.execute('web_search', { query: label })
+          expect(search.callCount).to.equal(2)
+          expect(ledger.settleReservation.args.map(args => args[2])).to.deep.equal(amounts)
+          expect(ledger.debitCredits.callCount).to.equal(cacheDebits)
+          if (cacheDebits) expect(ledger.debitCredits.firstCall.args[1]).to.equal(0.1)
+          if (next === 'hit' || cacheDebits) expect(result.results).to.have.length(1)
+          else expect(result.error).to.exist
+        } finally {
+          tools.caches.documents.search.restore()
+        }
+      })
+    }
+
+    it('passes the run source to fresh and cached search billing, defaulting to chat', async function () {
+      const { tools } = toolsForUser()
+      const ledger = {
+        reserveCredits: sinon.stub().resolves({ reservation: { id: 'held' } }),
+        markReservationDispatched: sinon.stub().resolves(),
+        settleReservation: sinon.stub().resolves(),
+        debitCredits: sinon.stub().resolves(),
+      }
+      tools.billing = createSearchBilling(ledger)
+      sinon.stub(tools, 'searchEndpoint').resolves({ results: [{ url: 'https://example.org/hit', title: 'Found' }] })
+      await tools.execute('web_search', { query: 'source propagation' }, { source: 'suggest-fix' })
+      await tools.execute('web_search', { query: 'source propagation' }, { source: 'suggest-fix' })
+      await tools.execute('web_search', { query: 'source propagation' })
+      await tools.execute('web_search', { query: 'another query' })
+      expect(ledger.reserveCredits.args.map(args => args[2])).to.deep.equal([
+        { feature: 'web_search', source: 'suggest-fix' },
+        { feature: 'web_search', source: 'chat' },
+      ])
+      expect(ledger.debitCredits.args.map(args => args[2])).to.deep.equal([
+        { feature: 'web_search_cache', source: 'suggest-fix' },
+        { feature: 'web_search_cache', source: 'chat' },
+      ])
+    })
 
     it('offers search and fetch, and returns every result a provider sends', async function () {
       const tools = new AiAssistWebTools(normalizeWebSearchSettings({ type: 'ollama', apiKey: 'key' }), {})

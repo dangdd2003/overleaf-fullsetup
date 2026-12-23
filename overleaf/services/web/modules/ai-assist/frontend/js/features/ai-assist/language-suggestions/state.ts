@@ -36,7 +36,7 @@ export type CheckStatus =
       progress?: { checked: number; total: number }
     }
   | { kind: 'error'; message: string }
-  | { kind: 'stopped'; message: string }
+  | { kind: 'stopped'; message: string; credits?: boolean }
 
 export type CardState = {
   /** Tells this card's tooltip apart from every other card's (see `cardCreate`). */

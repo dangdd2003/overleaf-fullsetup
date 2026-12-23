@@ -30,6 +30,10 @@ export function daysAgo(days) {
   return new Date(Date.now() - days * DAY_MS)
 }
 
+export function daysAhead(days) {
+  return daysAgo(-days)
+}
+
 /** Midnight UTC of the first day in a per-day table */
 export function seriesStart() {
   return new Date(midnight(new Date()).getTime() - (SERIES_DAYS - 1) * DAY_MS)

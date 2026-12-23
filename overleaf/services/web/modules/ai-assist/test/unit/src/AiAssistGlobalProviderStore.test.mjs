@@ -13,6 +13,10 @@ const initial = {
   fastModel: 'fast',
   baseUrl: 'https://api.openai.com/v1',
   apiKey: 'secret-value',
+  inputUsdPerMillion: 5,
+  outputUsdPerMillion: 10,
+  fastInputUsdPerMillion: 1,
+  fastOutputUsdPerMillion: 2,
 }
 
 describe('global AI provider settings', function () {
@@ -161,6 +165,8 @@ describe('global AI provider settings', function () {
     for (const metadata of [provider, editorProvider]) {
       expect(metadata).not.to.have.property('apiKey')
       expect(metadata).not.to.have.property('baseUrl')
+      expect(metadata).not.to.have.property('inputUsdPerMillion')
+      expect(metadata).not.to.have.property('outputUsdPerMillion')
     }
     expect((await store.getInternal()).apiKey).to.equal(initial.apiKey)
   })
@@ -170,12 +176,16 @@ describe('global AI provider settings', function () {
     expect((await store.getInternal()).model).to.equal('main')
     const fast = await store.getInternal({ fast: true })
     expect(fast.model).to.equal('fast')
+    expect(fast.inputUsdPerMillion).to.equal(1)
+    expect(fast.outputUsdPerMillion).to.equal(2)
     const { provider, editorProvider, fastProvider } = await store.getPublicSettings()
     expect(provider).to.include({ model: 'main', modelName: 'Main model name' })
     expect(editorProvider).to.include({ slot: 'fast', model: fast.model, modelName: '' })
     expect(fastProvider).to.include({ model: fast.model, modelName: '' })
     expect(fastProvider).not.to.have.property('apiKey')
     expect(fastProvider).not.to.have.property('baseUrl')
+    expect(fastProvider).not.to.have.property('inputUsdPerMillion')
+    expect(provider).not.to.have.property('outputUsdPerMillion')
 
     await save({ ...initial, fastModel: '', apiKey: MASKED_SECRET })
     expect((await store.getInternal({ fast: true })).model).to.equal('main')
@@ -214,14 +224,19 @@ describe('global AI provider settings', function () {
     expect((await store.getInternal()).apiKey).to.equal(initial.apiKey)
   })
 
-  it('rejects invalid limits and supports explicit deletion', async function () {
-    let error
-    try {
-      await save({ ...initial, contextWindow: 0 })
-    } catch (err) {
-      error = err
+  it('rejects invalid limits and rates, and supports explicit deletion', async function () {
+    for (const [change, message] of [
+      [{ contextWindow: 0 }, /context window/],
+      [{ inputUsdPerMillion: 0 }, /rate/],
+    ]) {
+      let error
+      try {
+        await save({ ...initial, ...change })
+      } catch (err) {
+        error = err
+      }
+      expect(error?.message).to.match(message)
     }
-    expect(error?.message).to.match(/context window/)
     await save(initial)
     await save(null)
     expect(await store.getInternal()).to.equal(null)
@@ -238,12 +253,20 @@ describe('global AI provider settings', function () {
         contextWindow: 8192,
         maxOutputTokens: 2048,
         apiKey: 'fast-secret',
+        inputUsdPerMillion: 0.2,
+        outputUsdPerMillion: 0.4,
+      },
+      creditsConfig: {
+        monthlyAllowance: 100,
+        topUpExpiryDays: 365,
       },
     })
 
     expect(saved.provider.apiKey).to.equal(MASKED_SECRET)
     expect(saved.fastProvider.apiKey).to.equal(MASKED_SECRET)
     expect(saved.fastProvider.model).to.equal('qwen2.5:7b')
+    expect(saved).not.to.have.property('creditsConfig')
+    expect(doc).not.to.have.property('creditsConfig')
 
     const fastInternal = await store.getInternal({ fast: true })
     expect(fastInternal.type).to.equal('ollama')

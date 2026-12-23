@@ -243,6 +243,32 @@ describe('AgentPanel fallback and request UX', function () {
     expect(retryBody.modelOverride).to.equal('fast')
   })
 
+  it('hides the model switch and Retry when the credits are exhausted', async function () {
+    renderPanel()
+    send('fast request')
+    await waitFor(() => expect(FakeEventSource.instances).to.have.length(1))
+    FakeEventSource.instances[0].emit({
+      type: 'error',
+      code: 'providerError',
+      message: 'Failed',
+      modelRole: 'fast',
+    })
+    await screen.findByRole('alert')
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(FakeEventSource.instances).to.have.length(2))
+    FakeEventSource.instances[1].emit({
+      type: 'error',
+      code: 'aiCreditsExhausted',
+      message: 'Out of credits',
+      modelRole: 'advanced',
+      fastSupportsRequest: false,
+    })
+
+    await screen.findByText('AI credits exhausted')
+    expect(screen.queryByRole('button', { name: 'Try with Fast' })).to.be.null
+    expect(screen.queryByRole('button', { name: 'Retry' })).to.be.null
+  })
+
   it('runs a chat set to Fast on Fast, and a failure there is a Fast failure', async function () {
     renderPanel()
     fireEvent.click(document.getElementById('ai-assist-model-toggle')!)

@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import NavDropdownMenu from '@/shared/components/navbar/nav-dropdown-menu'
 import type { NavbarSessionUser } from '@/shared/components/types/navbar'
@@ -14,6 +15,7 @@ export default function LoggedInItems({
 }) {
   const { t } = useTranslation()
   const sendProjectListMB = useSendProjectListMB()
+  const [menuOpen, setMenuOpen] = useState(false)
   return (
     <>
       <NavLinkItem href="/project" className="nav-item-projects">
@@ -23,6 +25,7 @@ export default function LoggedInItems({
         title={t('Account')}
         className="nav-item-account"
         onToggle={nextShow => {
+          setMenuOpen(nextShow)
           if (nextShow) {
             sendProjectListMB('menu-expand', {
               item: 'account',
@@ -33,6 +36,7 @@ export default function LoggedInItems({
       >
         <AccountMenuItems
           sessionUser={sessionUser}
+          menuOpen={menuOpen}
           showSubscriptionLink={showSubscriptionLink}
         />
       </NavDropdownMenu>

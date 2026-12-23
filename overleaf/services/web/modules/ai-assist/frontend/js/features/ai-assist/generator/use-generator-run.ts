@@ -249,6 +249,10 @@ export function useGeneratorRun<Facts, Extra, Result extends { raw: string }, Re
         setPhase({ name: 'imageUnsupported' })
         return
       }
+      if (err?.code === 'aiCreditsExhausted') {
+        setPhase({ name: 'creditsExhausted' })
+        return
+      }
       const explained = errorPhase?.(error)
       if (explained) {
         setPhase(explained)

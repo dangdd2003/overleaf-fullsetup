@@ -39,6 +39,12 @@ import { useProjectSettingsContext } from '@/features/ide-settings/context/proje
 import { useFeatureFlag } from '@/shared/context/split-test-context'
 import ProjectNotificationsSetting from '@/features/ide-settings/components/editor-settings/project-notifications-setting'
 import getMeta from '@/utils/meta'
+import useCreditBalance from '@/features/subscription/hooks/use-credit-balance'
+import {
+  EditorCreditUsage,
+  UsagePreview,
+  UsageRing,
+} from '@/features/subscription/components/shared/credit-usage'
 import type {
   SettingsEntry,
   SettingsSection,
@@ -101,6 +107,12 @@ export const SettingsModalProvider: FC<React.PropsWithChildren> = ({
   )
 
   const { settingsShown, setSettingsShown } = useLayoutContext()
+  const showUsage = Boolean(
+    getMeta('ol-aiAssistEnabled') && getMeta('ol-user_id')
+  )
+  const { balance, loading } = useCreditBalance(false, {
+    enabled: settingsShown && showUsage,
+  })
 
   const hasEmailNotifications = useFeatureFlag('email-notifications')
   const hasToolbarMigration = useFeatureFlag('writefull-toolbar-migration')
@@ -340,12 +352,35 @@ export const SettingsModalProvider: FC<React.PropsWithChildren> = ({
         href: '/user/subscription',
         hidden: !isOverleaf,
       },
+      {
+        key: 'usage',
+        title: t('usage'),
+        icon: <UsageRing balance={balance} />,
+        preview: <UsagePreview balance={balance} />,
+        hidden: !showUsage,
+        sections: [
+          {
+            key: 'credits',
+            settings: [
+              {
+                key: 'creditUsage',
+                component: (
+                  <EditorCreditUsage balance={balance} loading={loading} />
+                ),
+              },
+            ],
+          },
+        ],
+      },
     ],
     [
       t,
       overallTheme,
       hasEmailNotifications,
       isOverleaf,
+      showUsage,
+      balance,
+      loading,
       editorTabExtraSections,
       spellcheckExtraSections,
       hasToolbarMigration,

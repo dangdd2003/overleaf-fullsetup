@@ -4,6 +4,7 @@ import { getAdminFeatureOverrides } from '../../../../app/src/Features/Subscript
 import { runPermitsTool } from './AiAssistCapabilities.mjs'
 import { MAX_OUTPUT_TOKENS } from '../../shared/model-limits.mjs'
 import { createRequestClientFactory } from './AiAssistRequestClient.mjs'
+import { getCredits as defaultGetCredits } from './AiAssistCredits.mjs'
 import logger from '@overleaf/logger'
 import Settings from '@overleaf/settings'
 import './ModuleSettings.mjs'
@@ -68,6 +69,9 @@ const TEST_MAX_TOKENS = 64
 const TEST_TIMEOUT_MS = 30000
 
 function httpStatusFor(err) {
+  if (err?.code === 'aiCreditsExhausted' || err?.status === 402) {
+    return 402
+  }
   if (
     err?.code === 'invalidProviderSettings' ||
     err?.code === 'invalidProviderUrl' ||
@@ -150,12 +154,14 @@ export class AiAssistProviderController {
     webSearchTester = testWebSearch,
     userSettingsStore = defaultUserSettingsStore,
     providerStore = globalProviderStore,
+    creditService = { getCredits: defaultGetCredits },
   } = {}) {
     this.createAdminTransport = clientFactory
     this.createRequestClient = createRequestClientFactory(clientFactory)
     this.webSearchTester = webSearchTester
     this.userSettingsStore = userSettingsStore
     this.providerStore = providerStore
+    this.creditService = creditService
   }
 
   async _resolveProviderSettings(req, { forceSlot } = {}) {
@@ -316,6 +322,7 @@ export class AiAssistProviderController {
     ])
     const startedAt = Date.now()
     try {
+      // Admin diagnostics are not personal AI usage.
       const client = this.createAdminTransport({
         ...providerSettings,
         connectTimeoutMs: TEST_TIMEOUT_MS,
@@ -508,6 +515,17 @@ export class AiAssistProviderController {
     const switches = tools.length > 0 ? await getAdminFeatureOverrides(userId) : {}
     const permittedTools = tools.filter(tool => runPermitsTool(tool?.name, { switches }))
 
+    const credits = await this.creditService.getCredits(userId)
+    if ((credits?.remaining ?? 0) <= 0) {
+      return res.status(402).json({
+        error: {
+          code: 'aiCreditsExhausted',
+          message: 'Your AI credits have been exhausted',
+        },
+        credits,
+      })
+    }
+
     const releaseStream = editor
       ? acquireStream(editorStreamsByUser, EDITOR_MAX_CONCURRENT, userId)
       : acquireStream(chatStreamsByUser, CHAT_MAX_CONCURRENT, userId)
@@ -552,7 +570,10 @@ export class AiAssistProviderController {
               connectTimeoutMs: EDITOR_CONNECT_MS,
               streamIdleTimeoutMs: EDITOR_IDLE_MS,
             }
-          : settings
+          : settings,
+        userId,
+        editor ? 'editor' : 'chat',
+        editor ? feature : 'chat'
       )
       const operationMax = editor ? Math.min(EDITOR_MAX_TOKENS, MAX_OUTPUT_TOKENS) : MAX_OUTPUT_TOKENS
       const configuredMax = Number.isSafeInteger(settings.maxOutputTokens) && settings.maxOutputTokens > 0 ? settings.maxOutputTokens : operationMax

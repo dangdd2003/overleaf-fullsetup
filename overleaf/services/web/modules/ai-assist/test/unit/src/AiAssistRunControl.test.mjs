@@ -1,8 +1,14 @@
-import { describe, it } from 'vitest'
+import { describe, it, vi } from 'vitest'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import { AiAssistRunControl } from '../../../app/src/AiAssistRunControl.mjs'
 import { AiAssistRunManager } from '../../../app/src/AiAssistRunManager.mjs'
+
+// These tests exercise cross-instance Redis control, not Mongo-backed billing.
+vi.mock('../../../app/src/AiAssistMeteredProvider.mjs', async importOriginal => ({
+  ...(await importOriginal()),
+  meteredProvider: client => client,
+}))
 
 // startRun resolves once the run record exists; wait for the loop to finish
 async function startAndWait(manager, args) {

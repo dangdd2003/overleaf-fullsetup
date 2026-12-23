@@ -14,6 +14,8 @@ import {
 } from './AiAssistCheckpointStore.mjs'
 import languageCheckStore from './AiAssistLanguageCheckStore.mjs'
 import preferencesStore from './AiAssistPreferencesStore.mjs'
+import { toUserIdString } from './AiAssistCreditCycle.mjs'
+import { getCollectionInternal } from '../../../../app/src/infrastructure/mongodb.mjs'
 
 const OBJECT_ID = /^[0-9a-f]{24}$/i
 
@@ -43,12 +45,22 @@ async function runAllCleanupSteps(steps) {
  * sealed credentials, sign-ins in flight, provider settings, chats,
  * checkpoints, preferences and active/buffered runs. The shared OAuth clients
  * belong to the instance, not to the user, so they stay. Safe to call again.
+ * With `keepCredits`, credits stay so that a deleted account can be restored.
  */
-export async function removeUserData(userId) {
+export async function removeUserData(userId, { keepCredits = false } = {}) {
   const uid = String(userId ?? '')
   if (!OBJECT_ID.test(uid)) throw new Error('invalid user id')
   await stopAndPurgeUserRuns(uid).catch(() => {})
+  const creditId = toUserIdString(uid)
+  const creditSteps = [
+    async () => (await getCollectionInternal('aiAssistCredits')).deleteMany({ userId: creditId }),
+    async () => (await getCollectionInternal('aiAssistCreditWallets')).deleteOne({ _id: creditId }),
+    async () => (await getCollectionInternal('aiAssistCreditLedger')).deleteMany({ userId: creditId }),
+  ]
   await runAllCleanupSteps([
+    ...(keepCredits ? [] : creditSteps),
+    async () => (await getCollectionInternal('aiAssistCreditRequests')).deleteMany({ userId: creditId }),
+    async () => (await getCollectionInternal('aiAssistSearchReceipts')).deleteMany({ userId: creditId }),
     () => ConnectorCredentialModel.deleteMany({ user_id: uid }).exec(),
     () => OAuthStateModel.deleteMany({ user_id: uid }).exec(),
     () => ConnectorModel.deleteMany({ user_id: uid }).exec(),

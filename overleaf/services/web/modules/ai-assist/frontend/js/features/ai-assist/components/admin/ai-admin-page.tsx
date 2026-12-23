@@ -4,8 +4,10 @@ import { useTranslation } from 'react-i18next'
 import { getJSON } from '@/infrastructure/fetch-json'
 import Notification from '@/shared/components/notification'
 import OLButton from '@/shared/components/ol/ol-button'
+import OLBadge from '@/shared/components/ol/ol-badge'
 import OLCard from '@/shared/components/ol/ol-card'
 import OLSpinner from '@/shared/components/ol/ol-spinner'
+import CreditsTab from './credits-tab'
 import ProvidersTab from './providers-tab'
 import WebToolsTab from './web-tools-tab'
 import {
@@ -22,6 +24,10 @@ const TAB_LABEL_KEYS: Record<AdminTab, { key: string; defaultValue: string }> = 
     key: 'ai_assist_admin_tab_providers',
     defaultValue: 'Providers & Models',
   },
+  credits: {
+    key: 'ai_assist_admin_tab_credits',
+    defaultValue: 'Credits',
+  },
   'web-tools': {
     key: 'ai_assist_admin_tab_web_tools',
     defaultValue: 'Web Tools',
@@ -32,7 +38,12 @@ const TAB_SUBTITLE_KEYS: Record<AdminTab, { key: string; defaultValue: string }>
   providers: {
     key: 'ai_assist_admin_tab_providers_subtitle',
     defaultValue:
-      'Configure server-wide AI providers and model endpoints.',
+      'Configure server-wide AI providers, model endpoints, and per-token pricing.',
+  },
+  credits: {
+    key: 'ai_assist_admin_tab_credits_subtitle',
+    defaultValue:
+      'Manage monthly credits, wallet expiry, credit requests and user balances.',
   },
   'web-tools': {
     key: 'ai_assist_admin_tab_web_tools_subtitle',
@@ -42,7 +53,7 @@ const TAB_SUBTITLE_KEYS: Record<AdminTab, { key: string; defaultValue: string }>
 }
 
 function usesConfig(tab: AdminTab) {
-  return tab === 'providers'
+  return tab === 'providers' || tab === 'credits'
 }
 
 function tabId(tab: AdminTab) {
@@ -57,6 +68,7 @@ export default function AiAdminPage() {
   const { t } = useTranslation()
   const [tab, setTab] = useState<AdminTab>(() => parseAdminTab(window.location.search))
   const [config, setConfig] = useState<AdminConfigResponse | null>(null)
+  const [pendingRequests, setPendingRequests] = useState(0)
   const [needsConfig, setNeedsConfig] = useState(usesConfig(tab))
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -170,6 +182,11 @@ export default function AiAdminPage() {
                       onClick={() => selectTab(item)}
                     >
                       {t(TAB_LABEL_KEYS[item].key, TAB_LABEL_KEYS[item].defaultValue)}
+                      {item === 'credits' && pendingRequests > 0 && (
+                        <OLBadge bg="warning" className="ms-2">
+                          {pendingRequests}
+                        </OLBadge>
+                      )}
                     </button>
                   </li>
                 ))}
@@ -219,12 +236,21 @@ export default function AiAdminPage() {
                     }
                   />
                 ) : config ? (
-                  <ProvidersTab
-                    initialPrimary={config.provider}
-                    initialFastProvider={config.fastProvider}
-                    onConfigUpdated={setConfig}
-                    onFlash={pushFlash}
-                  />
+                  tab === 'providers' ? (
+                    <ProvidersTab
+                      initialPrimary={config.provider}
+                      initialFastProvider={config.fastProvider}
+                      onConfigUpdated={setConfig}
+                      onFlash={pushFlash}
+                    />
+                  ) : (
+                    <CreditsTab
+                      initialCreditsConfig={config.creditsConfig}
+                      onConfigUpdated={setConfig}
+                      onFlash={pushFlash}
+                      onPendingCountChange={setPendingRequests}
+                    />
+                  )
                 ) : null}
               </div>
             </div>

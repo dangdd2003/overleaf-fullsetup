@@ -62,6 +62,7 @@ describe('AiAssistRunController', function () {
       subscriber: fakeSubscriber,
       authorization: mockAuthorization,
       providerStore: { getInternalWebSearch: sinon.stub().resolves(null), getInternal: sinon.stub().resolves({ type: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'server-model', apiKey: 'server-key' }) },
+      creditService: { getCredits: sinon.stub().resolves({ remaining: 100 }) },
     })
   })
 
@@ -1237,6 +1238,7 @@ describe('AiAssistRunController streamRun after headers are sent', function () {
         canUserReadProject: sinon.stub().resolves(true),
         canUserWriteProjectContent: sinon.stub().resolves(true),
       },
+      creditService: { getCredits: sinon.stub().resolves({ remaining: 100 }) },
     })
     const res = {
       headersSent: false,
@@ -1281,11 +1283,29 @@ describe('AiAssistRunController global provider isolation', function () {
       providerStore: { getInternalWebSearch: sinon.stub().resolves(null), getInternal: sinon.stub().resolves(provider) },
       userSettingsStore: { getInternalUserSettings: sinon.stub().resolves({ provider: { type: 'ollama', apiKey: 'user-key' } }) },
       store: { getActiveRuns: sinon.stub().resolves([]), getActiveRunsForUser: sinon.stub().resolves([]) },
+      creditService: { getCredits: sinon.stub().resolves({ remaining: 100 }) },
     })
     const res = { json: sinon.stub(), status: sinon.stub().returnsThis() }
     await controller.createRun({ params: { Project_id: 'proj-1' }, session: { user: { _id: USER_ID } }, body: { transcript: [{ role: 'user', content: 'test' }], providerSettings: { type: 'openai', baseUrl: 'https://evil.example/v1', apiKey: 'attacker-key', model: 'attacker-model' } } }, res)
     expect(manager.startRun.calledOnce).to.be.true
     expect(manager.startRun.firstCall.args[0].providerSettings).to.deep.equal(provider)
+  })
+
+  it('returns 402 aiCreditsExhausted before starting a run when credits are zero', async function () {
+    const manager = { startRun: sinon.stub().resolves() }
+    const provider = { type: 'openai', baseUrl: 'https://api.openai.com/v1', apiKey: 'server-key', model: 'server-model' }
+    const controller = new AiAssistRunController({
+      manager,
+      authorization,
+      providerStore: { getInternalWebSearch: sinon.stub().resolves(null), getInternal: sinon.stub().resolves(provider) },
+      store: { getActiveRuns: sinon.stub().resolves([]), getActiveRunsForUser: sinon.stub().resolves([]) },
+      creditService: { getCredits: sinon.stub().resolves({ remaining: 0 }) },
+    })
+    const res = { json: sinon.stub(), status: sinon.stub().returnsThis() }
+    await controller.createRun({ params: { Project_id: 'proj-1' }, session: { user: { _id: USER_ID } }, body: { transcript: [{ role: 'user', content: 'test' }] } }, res)
+    expect(res.status.calledWith(402)).to.be.true
+    expect(res.json.firstCall.args[0].code).to.equal('aiCreditsExhausted')
+    expect(manager.startRun.called).to.be.false
   })
 
   it('forwards validated reasoningEffort and thinking for the server provider type', async function () {
@@ -1296,6 +1316,7 @@ describe('AiAssistRunController global provider isolation', function () {
       authorization,
       providerStore: { getInternalWebSearch: sinon.stub().resolves(null), getInternal: sinon.stub().resolves(provider) },
       store: { getActiveRuns: sinon.stub().resolves([]), getActiveRunsForUser: sinon.stub().resolves([]) },
+      creditService: { getCredits: sinon.stub().resolves({ remaining: 100 }) },
     })
     const res = { json: sinon.stub(), status: sinon.stub().returnsThis() }
     await controller.createRun({
@@ -1329,6 +1350,7 @@ describe('AiAssistRunController global provider isolation', function () {
       authorization,
       providerStore: { getInternalWebSearch: sinon.stub().resolves(null), getInternal: sinon.stub().resolves(provider) },
       store: { getActiveRuns: sinon.stub().resolves([]), getActiveRunsForUser: sinon.stub().resolves([]) },
+      creditService: { getCredits: sinon.stub().resolves({ remaining: 100 }) },
     })
     const res1 = { json: sinon.stub(), status: sinon.stub().returnsThis() }
     await controller.createRun({
@@ -1366,6 +1388,7 @@ describe('AiAssistRunController global provider isolation', function () {
       authorization,
       providerStore: { getInternalWebSearch: sinon.stub().resolves(null), getInternal },
       store: { getActiveRuns: sinon.stub().resolves([]), getActiveRunsForUser: sinon.stub().resolves([]) },
+      creditService: { getCredits: sinon.stub().resolves({ remaining: 100 }) },
     })
     const res = { json: sinon.stub(), status: sinon.stub().returnsThis() }
     await controller.createRun({

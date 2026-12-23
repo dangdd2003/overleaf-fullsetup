@@ -505,6 +505,11 @@ export function TexGptPopup({
       }
     } catch (error: any) {
       if (controller.signal.aborted) return
+      const code = typeof error?.code === 'string' ? error.code : undefined
+      if (code === 'aiCreditsExhausted') {
+        setPhase({ name: 'creditsExhausted' })
+        return
+      }
       const errorRole: ModelRole = error?.modelRole ?? activeModelRole
       setPhase({
         name: 'error',
@@ -760,6 +765,8 @@ export function TexGptPopup({
         : t('ai_assist_texgpt_placeholder', 'Ask TeXGPT for help with anything')
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    // Not for keys typed in a modal opened from here (React events cross portals)
+    if (!event.currentTarget.contains(event.target as Node)) return
     if (event.key === 'Escape') {
       event.preventDefault()
       event.stopPropagation()

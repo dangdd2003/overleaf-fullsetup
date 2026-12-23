@@ -1,4 +1,5 @@
 import logger from '@overleaf/logger'
+import { replaySearch, SearchReceiptError } from './web-fetch/search-receipt.mjs'
 import './ModuleSettings.mjs'
 import { getAdminFeatureOverride } from '../../../../app/src/Features/Subscription/AdminFeatureOverride.mjs'
 import SessionManager from '../../../../app/src/Features/Authentication/SessionManager.mjs'
@@ -163,12 +164,20 @@ export class AiAssistWebToolsController {
       const args =
         req.body?.args && typeof req.body.args === 'object' ? req.body.args : {}
       const result = await tools.execute(name, args, {
+        ...(name === 'web_search' && {
+          replay: run => replaySearch({
+            userId: tools.userId, projectId: req.params.Project_id, requestId: req.body?.requestId,
+            query: args.query, source: args.source,
+          }, run),
+        }),
         signal: req.aiRequestSignal
           ? AbortSignal.any([controller.signal, req.aiRequestSignal])
           : controller.signal,
+        source: 'suggest-fix',
       })
       res.json({ result, text: renderToolResult(name, result) })
     } catch (err) {
+      if (err instanceof SearchReceiptError) return res.status(err.status).json({ error: err.message })
       logger.warn({ err, name }, '[AiAssist] Web tool failed')
       res.status(500).json({ error: 'The web request failed.' })
     }

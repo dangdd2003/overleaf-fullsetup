@@ -1,3 +1,4 @@
+import { v4 as uuid } from 'uuid'
 import { ToolSpec } from '../../providers/types'
 import { isWebToolsAvailable } from '../../provider-store'
 import { csrfHeaders } from '../../utils/csrf'
@@ -33,13 +34,19 @@ async function postJson(
   fetchImpl: typeof fetch,
   path: string,
   body: unknown,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  retry = false
 ): Promise<any> {
-  const response = await fetchImpl(path, {
+  const init = {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...csrfHeaders() },
     body: JSON.stringify(body),
     signal,
+  }
+  // Retry a transport failure once with the same body, so the server sees the same requestId
+  const response = await fetchImpl(path, init).catch(error => {
+    if (!retry || signal?.aborted) throw error
+    return fetchImpl(path, init)
   })
   const payload = await response.json().catch(() => null)
   if (!response.ok) {
@@ -65,6 +72,8 @@ export function createFixWebTools({
   fetchImpl?: typeof fetch
 }): Record<string, AgentTool> {
   const knownCalls: KnownCall[] = []
+  // One id per model call, reused by its retry, so the server charges it once
+  const requestIds = new Map<string, string>()
   // The model reads the server's rendering; the transcript keeps the result
   const texts = new WeakMap<object, string>()
 
@@ -76,11 +85,18 @@ export function createFixWebTools({
       suspends: false,
       mutates: false,
       async execute(args, _handle, options) {
+        let requestId: string | undefined
+        if (spec.name === 'web_search') {
+          const callId = options?.callId
+          requestId = (callId && requestIds.get(callId)) || `${Date.now()}:${uuid()}`
+          if (callId) requestIds.set(callId, requestId)
+        }
         const payload = await postJson(
           fetchImpl,
           `/ai-assist/projects/${encodeURIComponent(projectId)}/web-tools/${spec.name}`,
-          { args, contextWindow, knownCalls },
-          options?.signal
+          { args, contextWindow, knownCalls, requestId },
+          options?.signal,
+          requestId !== undefined
         )
         const result = payload?.result ?? { error: 'The web request failed.' }
         if (result && typeof result === 'object') {

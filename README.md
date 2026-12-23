@@ -393,6 +393,8 @@ Place an `AGENTS.md` file in the **project root** to give the agent project-spec
 
 Admins configure models at `/admin/ai`. Users opt in under **Account Settings → AI Features**.
 
+AI use is counted in credits (1 credit is $0.001 of provider cost). Every user gets 100 a month by default; admins set the default, set another value for one user, grant credits, and answer requests for more. Enter the model prices at `/admin/ai` first: a model without prices cannot be used. See [AI credits](overleaf/services/web/modules/ai-assist/README.md#ai-credits).
+
 | Feature                            | Description                                                                                                                                                       |
 | :--------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Multi-Provider Support**         | Connect OpenAI-compatible endpoints, Anthropic Claude, Google Gemini, or local Ollama instances. Provider URLs include SSRF validation against internal networks. |

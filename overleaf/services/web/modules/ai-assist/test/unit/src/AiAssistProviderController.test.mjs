@@ -1,4 +1,11 @@
 import { describe, it, beforeEach, afterEach, vi } from 'vitest'
+
+vi.mock('../../../app/src/AiAssistMeteredProvider.mjs', async importOriginal => ({
+  ...(await importOriginal()),
+  meteredProvider: client => client,
+}))
+vi.mock('../../../app/src/AiAssistCredits.mjs', () => ({ getCredits: async () => ({ remaining: 100 }) }))
+
 import globalProviderStore from '../../../app/src/AiAssistGlobalProviderStore.mjs'
 import { expect } from 'chai'
 import sinon from 'sinon'
@@ -494,6 +501,18 @@ describe('AiAssistProviderController', function () {
       messages: [{ role: 'user', content: 'hi' }],
       maxTokens: 50,
     }
+
+    it('uses the validated editor feature as source without changing the feature label', async function () {
+      const controller = new AiAssistProviderController({
+        clientFactory: () => ({ streamChat: async function* () {} }),
+        userSettingsStore: storeWith(storedProvider),
+      })
+      const createClient = sinon.spy(controller, 'createRequestClient')
+      await controller.editorText({ session, body: { request: editorRequest, editorFeature: 'writing', source: 'table' } }, fakeRes())
+      expect(createClient.firstCall.args.slice(1)).to.deep.equal(['user-1', 'editor', 'writing'])
+      await controller.editorText({ session, body: { request: editorRequest } }, fakeRes())
+      expect(createClient.secondCall.args.slice(1)).to.deep.equal(['user-1', 'editor', 'completion'])
+    })
 
     it('passes on text only: no tool call, no thinking reaches the page', async function () {
       const streamChat = sinon.spy(async function* () {
@@ -1348,6 +1367,25 @@ describe('AiAssistProviderController', function () {
       expect(webSearchTester.firstCall.args[0].providers.tavily.apiKeys).to.deep.equal(['global-secret'])
       expect(webSearchTester.firstCall.args[1]).not.to.have.property('userId')
       expect(userSettingsStore.getInternalUserSettings.called).to.equal(false)
+    })
+
+    it('returns 402 aiCreditsExhausted before opening NDJSON stream when credits are zero', async function () {
+      const clientFactory = sinon.stub()
+      const controller = new AiAssistProviderController({
+        clientFactory,
+        creditService: { getCredits: async () => ({ remaining: 0 }) },
+      })
+      const res = fakeRes()
+      await controller.chat(
+        {
+          session: SESSION,
+          body: { request: { messages: [{ role: 'user', content: 'hi' }] } },
+        },
+        res,
+      )
+      expect(res.statusCode).to.equal(402)
+      expect(res.body.error.code).to.equal('aiCreditsExhausted')
+      expect(clientFactory.called).to.equal(false)
     })
 
     it('forwards validated reasoningEffort and thinking on chat while keeping global credentials', async function () {

@@ -13,10 +13,22 @@ const MOCK_CONFIG = {
     modelName: "",
     contextWindow: 128000,
     maxOutputTokens: 4096,
+    inputUsdPerMillion: 2.5,
+    outputUsdPerMillion: 10,
+    fastInputUsdPerMillion: 0.15,
+    fastOutputUsdPerMillion: 0.6,
     hasApiKey: true,
   },
   fastProvider: null,
 };
+
+const MOCK_CONFIG_WITH_CREDITS = {
+  ...MOCK_CONFIG,
+  creditsConfig: { monthlyAllowance: 500, topUpExpiryDays: null },
+};
+
+const creditsUrl = /\/admin\/ai\/api\/credits(?:\?.*)?$/;
+const creditRequestsUrl = /\/admin\/ai\/api\/credit-requests(?:\?.*)?$/;
 
 function resetMeta() {
   window.metaAttributesCache?.clear();
@@ -545,6 +557,96 @@ describe("Manage AI admin page", function () {
     });
     const body = JSON.parse(putCall?.options.body as string);
     expect(body).to.deep.equal({ provider: null, fastProvider: null });
+  });
+
+  it("saves model rates per 1M tokens with the provider settings", async function () {
+    const config = {
+      ...MOCK_CONFIG,
+      provider: {
+        ...MOCK_CONFIG.provider,
+        inputUsdPerMillion: 2.5,
+        outputUsdPerMillion: 10,
+      },
+    };
+    fetchMock.get("/admin/ai/api/config", config);
+    fetchMock.put("/admin/ai/api/config", config);
+
+    render(<AiAdminPage />);
+
+    await screen.findByText("Configured");
+    const [inputRate] = screen.getAllByLabelText("Input USD / 1M tokens") as HTMLInputElement[];
+    const [outputRate] = screen.getAllByLabelText("Output USD / 1M tokens") as HTMLInputElement[];
+    expect(inputRate.value).to.equal("2.5");
+    expect(outputRate.value).to.equal("10");
+    fireEvent.click(
+      screen.getByRole("button", { name: /save provider settings/i }),
+    );
+
+    expect(await screen.findByText("AI provider settings saved.")).to.exist;
+    const putCall = fetchMock.callHistory.lastCall("/admin/ai/api/config", {
+      method: "PUT",
+    });
+    const savedBody = JSON.parse(putCall?.options.body as string);
+    expect(savedBody.provider.inputUsdPerMillion).to.equal("2.5");
+    expect(savedBody.provider.outputUsdPerMillion).to.equal("10");
+  });
+
+  it("shows the Credits tab with the credit settings, requests and balances", async function () {
+    fetchMock.get("/admin/ai/api/config", MOCK_CONFIG_WITH_CREDITS);
+    fetchMock.get(creditsUrl, { page: 1, limit: 20, total: 0, users: [] });
+    fetchMock.get(creditRequestsUrl, {
+      requests: [],
+      pendingCount: 0,
+      page: 1,
+      limit: 20,
+      total: 0,
+    });
+    window.history.replaceState(null, "", "/admin/ai?tab=credits");
+    render(<AiAdminPage />);
+
+    expect(await screen.findByRole("tab", { name: "Credits" })).to.exist;
+    expect(
+      (screen.getByLabelText("Monthly credits for every user") as HTMLInputElement).value,
+    ).to.equal("500");
+    expect(
+      (screen.getByLabelText("Wallet credits expiry (days)") as HTMLInputElement).value,
+    ).to.equal("");
+    expect(await screen.findByText("No requests match these filters.")).to.exist;
+  });
+
+  it("saves the monthly credits and wallet expiry with PUT /admin/ai/api/config", async function () {
+    fetchMock.get("/admin/ai/api/config", MOCK_CONFIG_WITH_CREDITS);
+    fetchMock.put("/admin/ai/api/config", {
+      ...MOCK_CONFIG_WITH_CREDITS,
+      creditsConfig: { monthlyAllowance: 800, topUpExpiryDays: 90 },
+    });
+    fetchMock.get(creditsUrl, { page: 1, limit: 20, total: 0, users: [] });
+    fetchMock.get(creditRequestsUrl, {
+      requests: [],
+      pendingCount: 0,
+      page: 1,
+      limit: 20,
+      total: 0,
+    });
+    window.history.replaceState(null, "", "/admin/ai?tab=credits");
+    render(<AiAdminPage />);
+
+    await screen.findByLabelText("Monthly credits for every user");
+    fireEvent.change(screen.getByLabelText("Monthly credits for every user"), {
+      target: { value: "800" },
+    });
+    fireEvent.change(screen.getByLabelText("Wallet credits expiry (days)"), {
+      target: { value: "90" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save credit settings" }));
+
+    expect(await screen.findByText("Credit settings saved.")).to.exist;
+    const putCall = fetchMock.callHistory.lastCall("/admin/ai/api/config", {
+      method: "PUT",
+    });
+    expect(JSON.parse(putCall?.options.body as string)).to.deep.equal({
+      creditsConfig: { monthlyAllowance: 800, topUpExpiryDays: 90 },
+    });
   });
 });
 

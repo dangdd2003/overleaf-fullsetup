@@ -295,6 +295,29 @@ describe('admin user account cards', function () {
       expect(screen.queryByText('Git bridge:')).to.be.null
     })
 
+    it('names AI credit adjustments by their action', async function () {
+      fetchMock.get(auditFirstPage, {
+        auditLogs: [
+          {
+            _id: '6700000000000000000000f1',
+            userId: 'u1',
+            operation: 'admin-ai-credits-adjust',
+            info: { action: 'deduct', amount: 1 },
+            timestamp: '2026-03-01T08:00:00Z',
+          },
+        ],
+        total: 1,
+        page: 1,
+        totalPages: 1,
+        counts: { all: 1, operations: [] },
+      })
+      render(<AdminUserAuditTrailCard userId="u1" />)
+
+      await screen.findByText('Deduct credits')
+      expect(screen.getByText('Action:')).to.exist
+      expect(screen.getByText('Amount:')).to.exist
+    })
+
     it('marks an initiator that was deleted', async function () {
       fetchMock.get(auditFirstPage, {
         auditLogs: [

@@ -249,6 +249,22 @@ describe('language suggestions: scheduler', function () {
     expect(calls).to.have.length(2)
   })
 
+  it('stops on exhausted AI credits and sends nothing on edits until reset', async function () {
+    const { scheduler, calls, statuses } = harness('The results shows a gain.')
+    scheduler.schedule(0)
+    await clock.tickAsync(0)
+    calls[0].reject(new ProviderError('aiCreditsExhausted', 'No credits left.'))
+    await clock.tickAsync(0)
+    expect(statuses.at(-1)).to.deep.equal({
+      kind: 'stopped',
+      message: 'AI credits exhausted',
+      credits: true,
+    })
+    scheduler.noteEdit()
+    await clock.tickAsync(600000)
+    expect(calls).to.have.length(1)
+  })
+
   it('retries the rest of a cut-off reply in halves', async function () {
     const { scheduler, calls } = harness(
       'One sentence is here now. Two sentence is here now. Three sentence is here now.'

@@ -1,4 +1,4 @@
-import { describe, it, beforeEach, afterEach } from 'vitest'
+import { describe, it, beforeEach, afterEach, vi } from 'vitest'
 import { expect } from 'chai'
 import fs from 'node:fs/promises'
 import os from 'node:os'
@@ -19,6 +19,28 @@ import {
   removeProjectData,
   removeUserData,
 } from '../../../app/src/AiAssistUserCleanup.mjs'
+
+const mocks = vi.hoisted(() => ({
+  collections: {
+    aiAssistCredits: { deleteMany: vi.fn().mockResolvedValue({}) },
+    aiAssistCreditWallets: { deleteOne: vi.fn().mockResolvedValue({}) },
+    aiAssistCreditLedger: { deleteMany: vi.fn().mockResolvedValue({}) },
+    aiAssistCreditRequests: { deleteMany: vi.fn().mockResolvedValue({}) },
+    aiAssistSearchReceipts: { deleteMany: vi.fn().mockResolvedValue({}) },
+  },
+}))
+vi.mock('../../../../../app/src/infrastructure/mongodb.mjs', async importOriginal => ({
+  ...(await importOriginal()),
+  getCollectionInternal: async name => {
+    if (!Object.hasOwn(mocks.collections, name)) throw new Error(`Unexpected collection: ${name}`)
+    return mocks.collections[name]
+  },
+}))
+vi.mock('../../../app/src/AiAssistRunStore.mjs', () => ({ default: {
+  getActiveRunsForUser: async () => [],
+  purgeUserRuns: async () => {},
+} }))
+vi.mock('../../../app/src/AiAssistRunManager.mjs', () => ({ default: {} }))
 
 const PROJECT = '0123456789abcdef01234567'
 const OTHER_PROJECT = 'fedcba9876543210fedcba98'
@@ -44,7 +66,10 @@ describe('AiAssistUserCleanup', function () {
     Settings.aiAssist = Settings.aiAssist || {}
     origDir = Settings.aiAssist.chatHistoryDir
     Settings.aiAssist.chatHistoryDir = dir
-    // The Mongo collections are not part of this test
+    for (const collection of Object.values(mocks.collections)) {
+      for (const operation of Object.values(collection)) operation.mockClear()
+    }
+    // Connector and settings collections are stubbed separately
     stubs = [ConnectorModel, ConnectorCredentialModel, OAuthStateModel, AiAssistUserSettingsModel].map(
       model => sinon.stub(model, 'deleteMany').returns({ exec: async () => {} })
     )
@@ -78,6 +103,20 @@ describe('AiAssistUserCleanup', function () {
     expect(await checkpointStore.getCheckpoint(OTHER_PROJECT, USER, 'b', 'u0')).to.equal(null)
     expect(await preferencesStore.get(USER)).to.equal(null)
     expect(stubs[0].calledWith({ user_id: USER })).to.equal(true)
+    for (const name of ['aiAssistCredits', 'aiAssistCreditLedger']) {
+      expect(mocks.collections[name].deleteMany.mock.calls).to.deep.equal([
+        [{ userId: USER }], [{ userId: USER }],
+      ])
+    }
+    expect(mocks.collections.aiAssistCreditWallets.deleteOne.mock.calls).to.deep.equal([
+      [{ _id: USER }], [{ _id: USER }],
+    ])
+  })
+
+  it('keeps purchases while a deleted account can be restored', async function () {
+    await removeUserData(USER, { keepCredits: true })
+    expect(await chatStore.listChats(PROJECT, USER)).to.deep.equal([])
+    expect(mocks.collections.aiAssistCreditWallets.deleteOne.mock.calls).to.deep.equal([])
   })
 
   it('leaves other users\' data alone', async function () {
@@ -85,6 +124,14 @@ describe('AiAssistUserCleanup', function () {
     expect(await chatStore.listChats(PROJECT, OTHER_USER)).to.have.length(1)
     expect(await checkpointStore.getCheckpoint(PROJECT, OTHER_USER, 'c', 'u0')).to.not.equal(null)
     expect(await preferencesStore.get(OTHER_USER)).to.not.equal(null)
+  })
+
+  it('normalizes user IDs when deleting credit records', async function () {
+    await removeUserData(USER.toUpperCase())
+    for (const name of ['aiAssistCredits', 'aiAssistCreditLedger']) {
+      expect(mocks.collections[name].deleteMany.mock.calls).to.deep.equal([[{ userId: USER }]])
+    }
+    expect(mocks.collections.aiAssistCreditWallets.deleteOne.mock.calls).to.deep.equal([[{ _id: USER }]])
   })
 
   it('removes a project\'s chats of every user, its checkpoints and language checks', async function () {

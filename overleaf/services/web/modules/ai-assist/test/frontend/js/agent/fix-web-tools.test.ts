@@ -48,6 +48,25 @@ describe('fix web tools', function () {
     expect(tools.web_search.suspends).to.equal(false)
   })
 
+  it('reuses the exact request ID and body after a lost response', async function () {
+    const bodies: string[] = []
+    const fetchImpl = async (_url: unknown, init: any) => {
+      bodies.push(init.body)
+      if (bodies.length === 1) throw new TypeError('response lost')
+      return new Response(JSON.stringify({ result: { results: [] } }))
+    }
+    const tools = createFixWebTools({ projectId: 'p', specs: SPECS, contextWindow: 1000, fetchImpl: fetchImpl as typeof fetch })
+    const run = (callId: string) => tools.web_search.execute({ query: 'q' }, null as any, { callId })
+    await run('first')
+    await run('first')
+    await run('second')
+    expect(bodies[0]).to.equal(bodies[1])
+    const ids = bodies.map(body => JSON.parse(body).requestId)
+    expect(ids[0]).to.match(/^\d{13}:/)
+    expect(ids[2]).to.equal(ids[0])
+    expect(ids[3]).not.to.equal(ids[0])
+  })
+
   it('sends earlier calls of this fix run with each request', async function () {
     const { impl, calls } = fakeFetch()
     const tools = createFixWebTools({

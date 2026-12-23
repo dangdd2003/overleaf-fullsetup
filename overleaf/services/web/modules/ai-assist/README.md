@@ -222,6 +222,45 @@ When metadata is unavailable the assistant uses a working budget of 32,768 conte
 
 **Reading the breakdown:** The counts come from Overleaf’s own request, not from the size of every feature installed on the server. Deferred tool schemas are shown separately because they have not been sent. **Other** groups smaller segments in the bar only; the individual counts remain in the list. **Compact buffer** replaces **Autocompact buffer** if automatic compaction has been disabled for the run. Custom agents and deferred system tools have no usage row unless there are actual definitions to count; restricted tools and ordinary agent-mode messages do not qualify.
 
+## AI credits
+
+Every AI call uses the administrator's provider and is charged to the user who makes it. **1 credit is $0.001 of provider cost**, worked out from the prices per million tokens saved for each model. Every user gets **100 credits a month** by default. Credits are the only limit on AI use; they are not money and nothing is sold.
+
+> **Enter the prices first.** A model without input and output prices cannot be charged, so its requests are refused with `AI provider pricing is not configured`. After an upgrade, open **Manage AI → Providers & Models** and enter the prices of the Advanced and Fast models.
+
+**The month.** A user's credit month starts on the monthly anniversary of the signup date (UTC); in shorter months it moves to the last day. Unused monthly credits do not roll over. A user without credit data has the default allowance and nothing used, so no migration is needed.
+
+**What is charged**
+
+| Use                                                             | Charge                                                                              |
+| :-------------------------------------------------------------- | :---------------------------------------------------------------------------------- |
+| Chat, Suggest Fix, compaction, writing tools, TeXGPT, generators, completion, language check | Once per request to the model, by its reported tokens, cache reads and cache writes |
+| `web_search`                                                    | 1 credit per successful provider attempt, 0.1 for a cached result                   |
+| Chat titles, `web_fetch`, project tools, compiles, admin connection tests | Nothing                                                                   |
+
+A request first reserves an estimate, then settles on the reported usage, so two requests at the same time cannot spend the same credits. Monthly credits are spent first, then wallet credits by earliest expiry. If the real cost is higher than the estimate, the difference comes from what was available when the request started, never from the next month. A request that fails before any reply costs nothing. One stopped after it was sent costs its prompt and the text received. Every 60 seconds the server settles what a crash left open: a request that was never sent is released after five minutes, and one with unknown usage after 24 hours is not charged. A search repeated with the same request ID is answered from its receipt and not charged again.
+
+**Out of credits.** New AI requests are refused with HTTP `402` and the code `aiCreditsExhausted`, and the AI features show **Request more credits**. The user writes a reason (up to 500 characters) and sees in **Usage** whether the request is pending, approved, or declined. A user can have one pending request and send 5 an hour. No email is sent.
+
+**For administrators**, in **Manage AI → Credits**:
+
+- Set the monthly credits for every user (0 to 1,000,000; 0 leaves only granted credits) and how many days wallet credits last (empty for no expiry).
+- Answer requests: approve with an amount, or decline. Approved credits go to the user's wallet, with a ledger entry and an entry in the user's audit log. A request can be answered only once.
+- For one user: set other monthly credits, grant or deduct credits, reset the month's usage, and read the history. The same actions are in **Manage Users → a user → AI**.
+
+| Route                                                                 | Who            | Purpose                                                   |
+| :-------------------------------------------------------------------- | :------------- | :-------------------------------------------------------- |
+| `GET /ai-assist/credits`                                              | User           | Balance, usage by feature, and the newest request         |
+| `GET /ai-assist/credits/history`                                      | User           | Wallet credits and ledger entries                         |
+| `POST /ai-assist/credits/requests`                                    | User           | Ask for more credits: `{ reason }`                        |
+| `GET /admin/ai/api/credits`                                           | Site admin     | Balances of all users, with search and pages              |
+| `GET /admin/ai/api/credits/:userId/history`                           | Site admin     | History of one user                                       |
+| `POST /admin/ai/api/credits/:userId/adjust`                           | Site admin     | `{ action, amount }`: `grant`, `deduct`, `reset`, `allowance` |
+| `GET /admin/ai/api/credit-requests`                                   | Site admin     | Requests, with the number of pending ones                 |
+| `POST /admin/ai/api/credit-requests/:requestId/approve` or `/decline` | Site admin     | Answer a request; approve takes `{ credits }`             |
+
+Credits use MongoDB transactions, so MongoDB must run as a replica set, as Overleaf already requires.
+
 ## Data and persistence
 
 ### MongoDB collections
@@ -234,6 +273,12 @@ When metadata is unavailable the assistant uses a working budget of 32,768 conte
 | `aiAssistConnectorCredentials` | One connector's secret bundle | Encrypted API-key headers and OAuth credentials, kept separate from connector metadata. |
 | `aiAssistOAuthClients`         | One issuer and callback pair  | OAuth client registration reused for connector authorization.                           |
 | `aiAssistOAuthStates`          | One in-flight OAuth sign-in   | Short-lived state and encrypted verifier; expired records are removed by a TTL index.   |
+| `aiAssistCreditsConfig`        | One installation              | Monthly credits for every user and wallet credit expiry.                                |
+| `aiAssistCredits`              | One user and credit month     | Used and bonus credits, usage by feature; `<userId>:current` holds the current month and a monthly value set for that user. |
+| `aiAssistCreditWallets`        | One user                      | Granted credits with their remaining amounts and expiry dates.                          |
+| `aiAssistCreditLedger`         | One credit operation          | Grants, deductions, resets, and reservations that become settlements.                   |
+| `aiAssistCreditRequests`       | One request for credits       | Reason, status, granted amount, and who answered it.                                    |
+| `aiAssistSearchReceipts`       | One web search                | Result of a search request ID, so a retry is not charged again; removed after 24 hours. |
 
 AI Assist creates no Overleaf project role. Existing account and project permissions authorize access, and they are re-checked on every agent read, write, compile, and settings change (`AgentProjectGateway.mjs`), so removing a collaborator stops their running chat; **Manual**, **Accept Edits**, and **Plan** are per-run tool policies, not roles. Indexes are ensured when the enabled module starts; there are no AI Assist data migrations.
 

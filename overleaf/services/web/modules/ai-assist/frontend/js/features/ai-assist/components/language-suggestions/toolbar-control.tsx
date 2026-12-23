@@ -4,6 +4,7 @@ import classNames from 'classnames'
 import { EditorView } from '@codemirror/view'
 import { CaretLeft, CaretRight, Check, Warning } from '@phosphor-icons/react'
 import MaterialIcon from '@/shared/components/material-icon'
+import RequestCreditsButton from '@/features/subscription/components/shared/request-credits-button'
 import OLSpinner from '@/shared/components/ol/ol-spinner'
 import OLTooltip from '@/shared/components/ol/ol-tooltip'
 import {
@@ -80,7 +81,10 @@ function ToolbarControl() {
   const isChecking = status.kind === 'checking'
 
   if (status.kind === 'error' || status.kind === 'stopped') {
-    label = status.message
+    label =
+      status.kind === 'stopped' && status.credits
+        ? t('ai_assist_credits_exhausted_title', 'AI credits exhausted')
+        : status.message
     icon = <Warning size={15} weight="bold" aria-hidden="true" />
     onClick = openSettings
   } else if (isChecking) {
@@ -194,6 +198,7 @@ function ToolbarControl() {
           <CaretRight size={14} weight="bold" aria-hidden="true" />
         </button>
       </OLTooltip>
+      {status.kind === 'stopped' && status.credits ? <RequestCreditsButton /> : null}
     </div>
   )
 }

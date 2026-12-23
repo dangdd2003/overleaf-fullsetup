@@ -25,9 +25,9 @@ import { buildCompletionMessage, COMPLETION_SYSTEM, MAX_TOKENS } from './prompt'
 import { cleanCompletion } from './clean'
 import { indentUnit } from './layout'
 import { CursorSituation, describeCursor } from './placement'
-import { cacheKey, completionCache, completionGate } from './rate'
+import { cacheKey, completionCache, completionCredits, completionGate } from './rate'
 import { claimModel } from '../inline-context/model-priority'
-import type { ProviderSettings } from '../providers/types'
+import { ProviderError, type ProviderSettings } from '../providers/types'
 
 /**
  * Added to a request's output budget: a reasoning model thinks before its
@@ -113,6 +113,13 @@ export function requestCompletion(
   const pos = state.selection.main.head
   const { kind } = detection ?? detectCompletion(state, pos, { automatic: !manual })
   if (!kind) return false
+  // Out of AI credits: nothing is sent automatically; Shift+Space says why
+  if (completionCredits.exhausted) {
+    if (!manual) return false
+    takeOver(view)
+    showNotice(view, pos, { name: 'creditsExhausted' })
+    return true
+  }
 
   const primaryModel = resolveSlotModel('fast')
 
@@ -220,9 +227,16 @@ function runCompletion(view: EditorView, run: CompletionRun) {
     .then(outcome => {
       if (outcome.status === 'shown' && final) completionCache.set(key, final)
     })
-    .catch(() => {
+    .catch((error: unknown) => {
+      if (error instanceof ProviderError && error.code === 'aiCreditsExhausted') {
+        completionCredits.exhausted = true
+      }
       // Automatic suggestions fail silently; a manual one says why, unless the author moved on
       if (!manual || view.state.selection.main.head !== pos) return
+      if (completionCredits.exhausted) {
+        showNotice(view, pos, { name: 'creditsExhausted' })
+        return
+      }
       showNotice(view, pos, {
         name: 'error',
         message: i18next.t('ai_assist_request_failed', 'Couldn’t finish this request.'),

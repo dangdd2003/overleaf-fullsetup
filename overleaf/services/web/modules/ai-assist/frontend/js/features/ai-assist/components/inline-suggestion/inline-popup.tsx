@@ -99,6 +99,8 @@ function InlinePopupContent({ popup }: { popup: InlinePopup }) {
   useEffect(() => {
     const onMouseDown = (event: MouseEvent) => {
       if (rootRef.current?.contains(event.target as Node)) return
+      // A modal opened from here
+      if ((event.target as Element).closest('.modal')) return
       if (runningRef.current) stop()
       close(false)
     }
@@ -173,6 +175,10 @@ function InlinePopupContent({ popup }: { popup: InlinePopup }) {
     } catch (error: any) {
       if (run !== runRef.current) return
       const code = typeof error?.code === 'string' ? error.code : undefined
+      if (code === 'aiCreditsExhausted') {
+        reopen(pos, text, { name: 'creditsExhausted' })
+        return
+      }
       const errorRole: ModelRole = error?.modelRole ?? activeModelRole
       reopen(pos, text, {
         name: 'error',
@@ -199,6 +205,8 @@ function InlinePopupContent({ popup }: { popup: InlinePopup }) {
 
   // The bar's own keys; TexGptPromptBar itself is unchanged
   const onKeyDownCapture = (event: KeyboardEvent<HTMLDivElement>) => {
+    // Not for keys typed in a modal opened from here (React events cross portals)
+    if (!event.currentTarget.contains(event.target as Node)) return
     if (event.nativeEvent.isComposing) return
     if (event.key === 'Escape') {
       event.preventDefault()

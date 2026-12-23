@@ -1,10 +1,12 @@
 import logger from '@overleaf/logger'
+import Settings from '@overleaf/settings'
 import AuthorizationMiddleware from '../../../../app/src/Features/Authorization/AuthorizationMiddleware.mjs'
 import RateLimiterMiddleware from '../../../../app/src/Features/Security/RateLimiterMiddleware.mjs'
 import { RateLimiter } from '../../../../app/src/infrastructure/RateLimiter.mjs'
 import Features from '../../../../app/src/infrastructure/Features.mjs'
 import AuthenticationController from '../../../../app/src/Features/Authentication/AuthenticationController.mjs'
 import AdminUserManagementController from './AdminUserManagementController.mjs'
+import AdminUserAiController from './AdminUserAiController.mjs'
 import AdminUserSelfServiceEmailsController from './AdminUserSelfServiceEmailsController.mjs'
 import AdminUserAccountRoutes from './AdminUserAccountRoutes.mjs'
 import AdminUserCredentialsRoutes from './AdminUserCredentialsRoutes.mjs'
@@ -243,6 +245,25 @@ export default {
       AuthorizationMiddleware.ensureUserIsSiteAdmin,
       AdminUserManagementController.transferAllProjects
     )
+
+    if (Settings.aiAssist?.enabled) {
+      webRouter.get(
+        '/admin/users/api/users/:userId/ai',
+        AuthorizationMiddleware.ensureUserIsSiteAdmin,
+        AdminUserAiController.getAiCredits
+      )
+      webRouter.get(
+        '/admin/users/api/users/:userId/ai/history',
+        AuthorizationMiddleware.ensureUserIsSiteAdmin,
+        AdminUserAiController.getAiHistory
+      )
+      webRouter.post(
+        '/admin/users/api/users/:userId/ai/adjust',
+        rateLimit,
+        AuthorizationMiddleware.ensureUserIsSiteAdmin,
+        AdminUserAiController.adjustAiCredits
+      )
+    }
 
     AdminUserAccountRoutes.apply(webRouter, { rateLimit })
     AdminUserCredentialsRoutes.apply(webRouter, { rateLimit })

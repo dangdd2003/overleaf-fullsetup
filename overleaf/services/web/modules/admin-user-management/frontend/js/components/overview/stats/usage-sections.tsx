@@ -2,6 +2,7 @@ import { useTranslation } from 'react-i18next'
 import getMeta from '@/utils/meta'
 import { featureLabels } from '../../account/admin-user-features-tab'
 import {
+  type Column,
   countColumn,
   countTable,
   dayTable,
@@ -105,12 +106,121 @@ function aiRunLabel(status: string, t: T) {
   }
 }
 
+function aiToolLabel(source: string | null, t: T) {
+  switch (source) {
+    case 'chat':
+      return t('admin_ai_feature_chat', 'Chat')
+    case 'suggest-fix':
+      return t('admin_ai_feature_suggest_fix', 'Suggest fix')
+    case 'completion':
+      return t('admin_ai_feature_completion', 'Completion')
+    case 'language':
+      return t('admin_ai_feature_language', 'Language')
+    case 'writing':
+      return t('admin_ai_feature_writing', 'Writing')
+    case 'texgpt':
+      return t('admin_ai_feature_texgpt', 'TeXGPT')
+    case 'equation':
+      return t('admin_ai_feature_equation', 'Equation')
+    case 'table':
+      return t('admin_ai_feature_table', 'Table')
+    default:
+      return source || t('other', 'Other')
+  }
+}
+
 export function AiSection({ section }: { section: Section }) {
   const { t } = useTranslation()
   const { parts } = section
+  const requests = numberColumn(t('admin_stats_requests', 'Requests'), 'calls')
+  const failed = numberColumn(t('failed', 'Failed'), 'failed')
+  const credits = numberColumn(t('usage_credits', 'Credits'), 'credits')
+  const input = numberColumn(
+    t('admin_stats_input_tokens', 'Input tokens'),
+    'input'
+  )
+  const output = numberColumn(
+    t('admin_stats_output_tokens', 'Output tokens'),
+    'output'
+  )
+  const cached = numberColumn(
+    t('admin_stats_cached_tokens', 'Input tokens from cache'),
+    'cached'
+  )
+  const usageColumns: Column[] = [requests, failed, credits, input, cached, output]
   return (
-    <StatsSection section={section}>
+    <StatsSection
+      section={section}
+      note={
+        parts.usage &&
+        t(
+          'admin_stats_ai_note',
+          'Requests, credits and tokens are of the last 30 days.'
+        )
+      }
+    >
       <StatGrid>
+        <StatCards
+          part={parts.usage}
+          stats={[
+            [t('admin_stats_requests', 'Requests'), v => v.totals.calls],
+            [
+              t('admin_stats_requests_failed', 'Requests without an answer'),
+              v => v.totals.failed,
+            ],
+            [
+              t('admin_stats_request_time', 'Average time of a request'),
+              v => v.totals.averageMs,
+              formatMilliseconds,
+            ],
+            [t('admin_stats_ai_people', 'Users who sent requests'), v => v.people],
+            [t('admin_stats_credits_used', 'Credits used'), v => v.totals.credits],
+            [t('admin_stats_input_tokens', 'Input tokens'), v => v.totals.input],
+            [
+              t('admin_stats_cached_tokens', 'Input tokens from cache'),
+              v => v.totals.cached,
+            ],
+            [
+              t('admin_stats_cache_written', 'Input tokens saved to cache'),
+              v => v.totals.cacheWritten,
+            ],
+            [t('admin_stats_output_tokens', 'Output tokens'), v => v.totals.output],
+            [
+              t('admin_stats_reasoning_tokens', 'Reasoning tokens'),
+              v => v.totals.reasoning,
+            ],
+            [t('admin_stats_web_searches', 'Web searches'), v => v.searches],
+            [
+              t('admin_stats_cached_searches', 'Web searches from cache'),
+              v => v.cachedSearches,
+            ],
+            [
+              t('admin_stats_credits_granted', 'Credits given by an admin'),
+              v => v.granted,
+            ],
+            [
+              t('admin_stats_credits_deducted', 'Credits taken by an admin'),
+              v => v.deducted,
+            ],
+          ]}
+        />
+        <StatCards
+          part={parts.balances}
+          stats={[
+            [t('admin_stats_credits_left', 'Extra credits left'), v => v.available],
+            [
+              t('admin_stats_credits_expiring', 'Extra credits that expire in 30 days'),
+              v => v.expiring,
+            ],
+            [
+              t(
+                'admin_stats_monthly_credits_users',
+                'Users who used monthly credits this period'
+              ),
+              v => v.usersThisCycle,
+            ],
+          ]}
+        />
         <StatCards
           part={parts.access}
           stats={[
@@ -167,6 +277,43 @@ export function AiSection({ section }: { section: Section }) {
       </StatGrid>
       <StatTables
         tables={[
+          dayTable(t, {
+            title: t('admin_stats_requests_per_day', 'AI requests per day'),
+            part: parts.usage,
+            list: 'days',
+            columns: [requests, failed, credits, input, output],
+          }),
+          {
+            title: t('admin_stats_by_model', 'By model'),
+            part: parts.usage,
+            list: 'models',
+            columns: [
+              {
+                label: t('model', 'Model'),
+                render: row => row.key,
+                sortBy: 'key',
+              },
+              ...usageColumns,
+            ],
+          },
+          {
+            title: t('admin_stats_by_tool', 'By tool'),
+            part: parts.usage,
+            list: 'tools',
+            columns: [
+              {
+                label: t('admin_stats_tool', 'Tool'),
+                render: row => aiToolLabel(row.key, t),
+              },
+              ...usageColumns,
+            ],
+          },
+          userTable({
+            title: t('admin_stats_most_ai', 'Most credits used'),
+            part: parts.usage,
+            list: 'users',
+            columns: [requests, credits],
+          }),
           countTable(t, {
             title: t('admin_stats_ai_runs', 'AI chat runs in the last 7 days'),
             part: parts.runs,

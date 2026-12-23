@@ -22,6 +22,10 @@ export type ProviderDraft = {
   modelName: string
   contextWindow: string
   maxOutputTokens: string
+  inputUsdPerMillion: string
+  outputUsdPerMillion: string
+  fastInputUsdPerMillion: string
+  fastOutputUsdPerMillion: string
   hasApiKey: boolean
   originalType: ProviderType | null
   originalBaseUrl: string
@@ -35,9 +39,13 @@ export type ProviderFieldErrors = Partial<
     | 'model'
     | 'contextWindow'
     | 'maxOutputTokens'
+    | 'inputUsdPerMillion'
+    | 'outputUsdPerMillion'
     | 'fastModel'
     | 'fastContextWindow'
-    | 'fastMaxOutputTokens',
+    | 'fastMaxOutputTokens'
+    | 'fastInputUsdPerMillion'
+    | 'fastOutputUsdPerMillion',
     string
   >
 >
@@ -50,9 +58,89 @@ export type ProviderTestResult = {
   ttftMs?: number
 }
 
+export type CreditsConfig = {
+  monthlyAllowance: number
+  topUpExpiryDays: number | null
+}
+
 export type AdminConfigResponse = {
   provider: Record<string, any> | null
   fastProvider: Record<string, any> | null
+  creditsConfig: CreditsConfig
+}
+
+export type UserCreditRow = {
+  userId: string
+  email: string
+  name: string
+  allowance: number
+  customAllowance: number | null
+  bonus: number
+  used: number
+  monthlyRemaining: number
+  topUpRemaining: number
+  topUpNextExpiry: string | null
+  topUpLotsCount: number
+  remaining: number
+  cycleStart: string
+  cycleEnd: string
+}
+
+export type CreditRequestStatus = 'pending' | 'approved' | 'declined'
+
+export type CreditRequestRow = {
+  id: string
+  reason: string
+  status: CreditRequestStatus
+  credits: number | null
+  createdAt: string
+  decidedAt: string | null
+  userId: string
+  email: string
+  name: string
+  usage: {
+    allowance: number
+    bonus: number
+    used: number
+    topUpRemaining: number
+    remaining: number
+  }
+}
+
+export type UserCreditHistoryResponse = {
+  lots: Array<{
+    lotId: string
+    source: string
+    initial: number
+    remaining: number
+    createdAt: string | null
+    expiresAt: string | null
+  }>
+  entries: Array<{
+    id: string
+    type: string
+    bucket: string
+    amount: number
+    feature: string | null
+    model: string | null
+    note: string
+    createdAt: string | null
+  }>
+}
+
+type CreditListPage = {
+  page: number
+  limit: number
+  total: number
+}
+
+export type CreditsListResponse = CreditListPage & {
+  users: UserCreditRow[]
+}
+
+export type CreditRequestsListResponse = CreditListPage & {
+  requests: CreditRequestRow[]
+  pendingCount: number
 }
 
 export type FlashMessage = {
@@ -63,7 +151,7 @@ export type FlashMessage = {
 
 export const ADMIN_PATH = '/admin/ai'
 
-export const ADMIN_TABS = ['providers', 'web-tools'] as const
+export const ADMIN_TABS = ['providers', 'credits', 'web-tools'] as const
 
 export type AdminTab = (typeof ADMIN_TABS)[number]
 
@@ -88,6 +176,10 @@ export function emptyProvider(): ProviderDraft {
     modelName: '',
     contextWindow: '',
     maxOutputTokens: '',
+    inputUsdPerMillion: '',
+    outputUsdPerMillion: '',
+    fastInputUsdPerMillion: '',
+    fastOutputUsdPerMillion: '',
     hasApiKey: false,
     originalType: null,
     originalBaseUrl: '',
@@ -112,6 +204,18 @@ export function toDraft(raw: Record<string, any> | null): ProviderDraft {
     contextWindow: raw.contextWindow != null ? String(raw.contextWindow) : '',
     maxOutputTokens:
       raw.maxOutputTokens != null ? String(raw.maxOutputTokens) : '',
+    inputUsdPerMillion:
+      raw.inputUsdPerMillion != null ? String(raw.inputUsdPerMillion) : '',
+    outputUsdPerMillion:
+      raw.outputUsdPerMillion != null ? String(raw.outputUsdPerMillion) : '',
+    fastInputUsdPerMillion:
+      raw.fastInputUsdPerMillion != null
+        ? String(raw.fastInputUsdPerMillion)
+        : '',
+    fastOutputUsdPerMillion:
+      raw.fastOutputUsdPerMillion != null
+        ? String(raw.fastOutputUsdPerMillion)
+        : '',
     hasApiKey,
     originalType: type,
     originalBaseUrl: normalizeProviderBaseUrl(type, raw.baseUrl || ''),
@@ -166,11 +270,15 @@ export function toPayload(draft: ProviderDraft, includeFastFields: boolean) {
     modelName: draft.modelName.trim(),
     contextWindow: draft.contextWindow.trim() || null,
     maxOutputTokens: draft.maxOutputTokens.trim() || null,
+    inputUsdPerMillion: draft.inputUsdPerMillion.trim(),
+    outputUsdPerMillion: draft.outputUsdPerMillion.trim(),
     ...(includeFastFields
       ? {
           fastModel: draft.fastModel.trim(),
           fastContextWindow: draft.fastContextWindow.trim() || null,
           fastMaxOutputTokens: draft.fastMaxOutputTokens.trim() || null,
+          fastInputUsdPerMillion: draft.fastInputUsdPerMillion.trim() || null,
+          fastOutputUsdPerMillion: draft.fastOutputUsdPerMillion.trim() || null,
         }
       : {}),
   }
@@ -218,6 +326,30 @@ function validatePositiveIntField(
       'ai_assist_admin_error_range',
       '__field__ must be between 1 and __max__.',
       { field: label, max: max.toLocaleString() }
+    )
+  }
+  return undefined
+}
+
+function validateRateField(
+  raw: string,
+  label: string,
+  required: boolean
+): string | undefined {
+  const trimmed = raw.trim()
+  if (!trimmed) {
+    return required
+      ? i18next.t('ai_assist_admin_error_required', '__field__ is required.', {
+          field: label,
+        })
+      : undefined
+  }
+  const n = Number(trimmed)
+  if (!Number.isFinite(n) || n <= 0 || n > 1000000) {
+    return i18next.t(
+      'ai_assist_admin_error_positive_number',
+      '__field__ must be a positive number.',
+      { field: label }
     )
   }
   return undefined
@@ -281,6 +413,20 @@ export function validateProviderDraft(
   )
   if (maxOutError) errors.maxOutputTokens = maxOutError
 
+  const inputRateError = validateRateField(
+    draft.inputUsdPerMillion,
+    i18next.t('ai_assist_admin_input_usd_per_m', 'Input USD / 1M tokens'),
+    true
+  )
+  if (inputRateError) errors.inputUsdPerMillion = inputRateError
+
+  const outputRateError = validateRateField(
+    draft.outputUsdPerMillion,
+    i18next.t('ai_assist_admin_output_usd_per_m', 'Output USD / 1M tokens'),
+    true
+  )
+  if (outputRateError) errors.outputUsdPerMillion = outputRateError
+
   if (validateInlineFast) {
     if (draft.fastModel.trim() && draft.fastModel.trim() !== draft.model.trim()) {
       const contextError = validatePositiveIntField(
@@ -296,6 +442,19 @@ export function validateProviderDraft(
       if (contextError) errors.fastContextWindow = contextError
       if (outputError) errors.fastMaxOutputTokens = outputError
     }
+    const fastInputError = validateRateField(
+      draft.fastInputUsdPerMillion,
+      i18next.t('ai_assist_admin_fast_input_usd', 'Fast input USD / 1M'),
+      false
+    )
+    if (fastInputError) errors.fastInputUsdPerMillion = fastInputError
+
+    const fastOutputError = validateRateField(
+      draft.fastOutputUsdPerMillion,
+      i18next.t('ai_assist_admin_fast_output_usd', 'Fast output USD / 1M'),
+      false
+    )
+    if (fastOutputError) errors.fastOutputUsdPerMillion = fastOutputError
   }
 
   return errors
@@ -310,4 +469,18 @@ export function adminTabUrl(tab: AdminTab, search: string): string {
   const params = new URLSearchParams(search)
   params.set('tab', tab)
   return `${ADMIN_PATH}?${params.toString()}`
+}
+
+export function formatCycleDate(iso: string | null | undefined, locale?: string): string {
+  if (!iso) return ''
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return ''
+  return date.toLocaleString(locale, {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    timeZoneName: 'short',
+  })
 }

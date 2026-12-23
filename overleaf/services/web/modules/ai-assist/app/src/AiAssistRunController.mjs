@@ -1,4 +1,5 @@
 import globalProviderStore from './AiAssistGlobalProviderStore.mjs'
+import { getCredits as defaultGetCredits } from './AiAssistCredits.mjs'
 import logger from '@overleaf/logger'
 import crypto from 'node:crypto'
 import Settings from '@overleaf/settings'
@@ -81,6 +82,7 @@ export class AiAssistRunController {
     authorization = AuthorizationManager.promises,
     chatHistoryStore = defaultChatHistoryStore,
     providerStore = globalProviderStore,
+    creditService = { getCredits: defaultGetCredits },
   } = {}) {
     this.manager = manager
     this.store = store
@@ -88,6 +90,7 @@ export class AiAssistRunController {
     this.authorization = authorization
     this.chatHistoryStore = chatHistoryStore
     this.providerStore = providerStore
+    this.creditService = creditService
     this._activeStreams = new Set()
     this._pendingRuns = 0
     this._pendingByUser = new Map()
@@ -263,6 +266,15 @@ export class AiAssistRunController {
     }
     const compactProblem = compactEntriesProblem(transcript)
     if (compactProblem) return res.status(400).json({ error: compactProblem })
+
+    const credits = await this.creditService.getCredits(userId)
+    if ((credits?.remaining ?? 0) <= 0) {
+      return res.status(402).json({
+        error: 'Your AI credits have been exhausted',
+        code: 'aiCreditsExhausted',
+        credits,
+      })
+    }
 
     // A run is a chat turn (the default) or a compaction of the chat
     const kind = req.body?.kind ?? 'chat'

@@ -35,6 +35,7 @@ import { renderFixHandoff } from '../agent/context/fix-handoff'
 import { requestChatHandoff } from '../agent/chat-handoff'
 import { useChatBusy } from '../agent/chat-activity'
 import { useAiDock } from '../hooks/use-ai-dock'
+import AiCreditsExhaustedNotice from './ai-credits-exhausted-notice'
 import { partitionBlocks } from './agent/agent-message'
 import { SubresultGroup } from './agent/subresult-group'
 import { AgentStatusLine } from './agent/agent-status-line'
@@ -604,10 +605,14 @@ export default function SuggestFixPanel({
           </div>
         </div>
       ) : null}
+      {error && !needsConsent && error.code === 'aiCreditsExhausted' ? (
+        <AiCreditsExhaustedNotice />
+      ) : null}
       {error &&
       !needsConsent &&
       error.code !== 'contextExhausted' &&
-      error.code !== 'runStepCeiling' ? (() => {
+      error.code !== 'runStepCeiling' &&
+      error.code !== 'aiCreditsExhausted' ? (() => {
         const failedModelRole =
           error.modelRole ?? (readSettings()?.model ? 'advanced' : 'fast')
         const isAdvancedFailure = failedModelRole === 'advanced'

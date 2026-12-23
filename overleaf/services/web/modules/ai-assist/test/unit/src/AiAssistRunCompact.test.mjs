@@ -309,6 +309,7 @@ describe('AiAssist compaction on the server', function () {
           getInternal: sinon.stub().resolves({ type: 'openai', model: 'gpt-4o' }),
           getInternalWebSearch: sinon.stub().resolves(null),
         },
+        creditService: { getCredits: sinon.stub().resolves({ remaining: 100 }) },
         chatHistoryStore: { getChat: sinon.stub().resolves({ transcript: body().transcript }) },
         store: {
           getActiveRuns: sinon.stub().resolves([]),
@@ -503,7 +504,9 @@ describe('AiAssist compaction on the server', function () {
     })
 
     it('runs the compactor with the chat provider, no thinking, and the run signal', async function () {
+      const requestClient = sinon.spy(manager, 'createRequestClient')
       await start()
+      expect(requestClient.lastCall.args.slice(2)).to.deep.equal(['compaction', 'chat'])
       const opts = compactor.firstCall.args[0]
       expect(opts.client.streamChat).to.be.a('function')
       expect(clientFactory.called).to.be.true

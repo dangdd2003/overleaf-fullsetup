@@ -1,3 +1,4 @@
+import { noteSearchResponse } from './search-response.mjs'
 import { fetchWithRetry } from "../AiAssistProviders.mjs";
 import { ProviderError } from "../AiAssistErrors.mjs";
 import { connectorFetch } from "../connectors/ConnectorFetch.mjs";
@@ -211,6 +212,7 @@ export async function apiRequest(
       { kind: "network" },
     );
   }
+  noteSearchResponse(res.status);
   if (!res.ok) throw await upstreamError(res, label, providerType);
   return res;
 }

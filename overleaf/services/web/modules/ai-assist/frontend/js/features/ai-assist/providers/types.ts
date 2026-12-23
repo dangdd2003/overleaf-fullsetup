@@ -641,7 +641,8 @@ export type ProviderErrorCode =
   | "runawayToolLoop"
   | "consecutiveToolFailures"
   | "outputTruncated"
-  | "imageUnsupported";
+  | "imageUnsupported"
+  | "aiCreditsExhausted";
 
 /**
  * A failure talking to the provider.

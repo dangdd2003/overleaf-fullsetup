@@ -76,26 +76,35 @@ const AiAssistModule = {
       () => manager.shutdown?.()
     )
 
-    // The connector collections' indexes, created only while the feature is on
+    const { startReservationRecovery } = await import(
+      './app/src/AiAssistReservationRecovery.mjs'
+    )
+    addRequiredCleanupHandlerBeforeDrainingConnections(
+      'ai-assist credit recovery',
+      startReservationRecovery()
+    )
+
+    // The collections' indexes, created only while the feature is on
     if (Settings.aiAssist?.enabled) {
       const { ensureAiAssistIndexes } = await import(
         './app/src/AiAssistIndexes.mjs'
       )
       await ensureAiAssistIndexes().catch(err =>
-        logger.error({ err }, '[AiAssist] connector indexes not created')
+        logger.error({ err }, '[AiAssist] indexes not created')
       )
     }
   },
   hooks: {
     promises: {
       // Fired by UserDeleter when an account is deleted and again when it
-      // expires; removing twice is a no-op
+      // expires; removing twice is a no-op. Credits stay until it expires, so
+      // that a restored account still has them.
       async deleteUser(userId) {
         if (!Settings.aiAssist?.enabled) return
         const { removeUserData } = await import(
           './app/src/AiAssistUserCleanup.mjs'
         )
-        await removeUserData(userId)
+        await removeUserData(userId, { keepCredits: true })
       },
       async expireDeletedUser(userId) {
         if (!Settings.aiAssist?.enabled) return

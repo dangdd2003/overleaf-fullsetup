@@ -751,7 +751,11 @@ export function useAgentRun({
           compacting: null,
           // A refused compaction says why (chatBusy)
           error: {
-            code: compact ? (err?.code ?? 'compactFailed') : 'runFailed',
+            code: compact
+              ? (err?.code ?? 'compactFailed')
+              : err?.code === 'aiCreditsExhausted'
+                ? 'aiCreditsExhausted'
+                : 'runFailed',
             message: err.message,
             ...(activeModelRoleRef.current
               ? { modelRole: activeModelRoleRef.current }

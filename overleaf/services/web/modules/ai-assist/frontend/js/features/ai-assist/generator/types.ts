@@ -9,6 +9,7 @@ export type GeneratorPhase<Reply> =
   | { name: 'cannot'; reason: string }
   | { name: 'imageUnsupported' }
   | { name: 'empty' }
+  | { name: 'creditsExhausted' }
   | {
       name: 'error'
       message: string
