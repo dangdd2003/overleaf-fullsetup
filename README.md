@@ -686,6 +686,16 @@ My Library, citation search in the editor, a visual `.bib` editor, and Zotero an
 
 Module guide: [References](overleaf/services/web/modules/references/README.md).
 
+#### Legal page
+
+Serves a Privacy & Terms page at `/legal` and adds a "Privacy & Terms" link to the footer. Off by default.
+
+| Environment Variable   | Default | Description                         |
+| :--------------------- | :------ | :---------------------------------- |
+| `LEGAL_PAGE_ENABLED`\* | `false` | Turn on the legal page at `/legal`. |
+
+Module guide: [Legal Page](overleaf/services/web/modules/legal/README.md).
+
 ---
 
 ### 10. Template Gallery

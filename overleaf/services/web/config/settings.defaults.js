@@ -1485,6 +1485,7 @@ module.exports = {
     'collaboration',
     'ai-assist',
     'api-docs',
+    'legal',
     'open-in-overleaf',
     'bulk-import',
     'pandoc-conversions',

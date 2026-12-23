@@ -1,0 +1,578 @@
+extends ../../../../app/views/layout-website-redesign
+
+block vars
+	- isWebsiteRedesign = true
+
+block entrypointVar
+	- entrypoint = 'modules/legal/pages/legal'
+
+mixin contactLink()
+	if contactEmail
+		a(href='mailto:' + contactEmail)= contactEmail
+	else
+		| the administrator of this instance
+
+mixin legalTab(id, title, active)
+	li(role='presentation')
+		a.nav-link(
+			class={active}
+			href='#' + id
+			aria-controls=id + '-pane'
+			role='tab'
+			id=id + '-tab'
+			data-bs-toggle='tab'
+			data-bs-target='#' + id + '-pane'
+			data-ol-bookmarkable-tab
+			aria-selected=active ? 'true' : 'false'
+			tabindex=active ? undefined : '-1'
+		)= title
+
+mixin legalPane(id, heading, active)
+	.tab-pane(
+		class={active}
+		role='tabpanel'
+		id=id + '-pane'
+		aria-labelledby=id + '-tab'
+	)
+		.row.section-row
+			.col-12.col-lg-12
+				.no-card
+					div
+						h2= heading
+						p Last Modified: #{lastModified}
+						block
+
+mixin limitedUse()
+	p
+		strong
+			| #{appName}'s use and transfer to any other app of information received from Google APIs will adhere to the
+			|
+			a(href='https://developers.google.com/terms/api-services-user-data-policy') Google API Services User Data Policy
+			| , including the Limited Use requirements.
+
+block content
+	main.content.cms-page.content-page#main-content
+		.content-container
+			section
+				.row.section-row
+					.col-12.col-lg-12
+						.no-card
+							div
+								h2 Privacy and Terms Overview
+								p Last Modified: #{lastModified}
+								p Thank you for using #{appName}!
+								p
+									| #{appName} is an independently operated instance of the free and open-source
+									|
+									a(href='https://github.com/overleaf/overleaf') Overleaf Community Edition
+									| , licensed under the
+									|
+									a(href='https://www.gnu.org/licenses/agpl-3.0.html') GNU Affero General Public License v3.0
+									| , with added features. The Software is free: it has no subscriptions, payments or advertising.
+								p
+									| #{appName} is an online LaTeX editor. You write documents in your browser, compile them to PDF, keep their version history, and work on them with other people in real time. Depending on what the administrator has turned on, you can also use comments and tracked changes, an AI writing assistant, a reference library, a template gallery, and connections to other services: Google Drive, Dropbox, Nextcloud, GitHub, GitLab, Gitea, Git, Zotero, Mendeley and external AI assistants.
+								p
+									| We collect the information needed to run the Service: your account details, the projects you create, the data of the optional features you use, and technical logs. We never sell your data, never use it for advertising, and never use it to train AI models.
+								p
+									strong Why #{appName} asks for Google data.
+									|  Connecting Google Drive is optional. If you connect it, #{appName} uses your Google account email address to show which account is connected, and uses access to your Drive to import folders as projects and to keep your projects and the “#{driveFolderName}” folder in your Drive in sync. Imported files become part of your projects, so the people you share a project with, and other services you use with it, can receive them. The full details, including exactly which Google data is accessed and how it is used, stored, shared, protected, retained and deleted, are in the
+									|
+									a(href='#Privacy' data-ol-legal-tab-link) Privacy Notice
+									| .
+								+limitedUse()
+								p
+									| Below you will find the full Terms of Service, Privacy Notice, Cookie Policy, Security Overview and Acceptable Use Policy for #{appName}. If you have any questions, please contact
+									|
+									+contactLink()
+									| .
+
+			section
+				.row.section-row
+					.col-sm-12
+						.ol-tabs(data-ol-bookmarkable-tabset)
+							.nav-tabs-container
+								ul.nav.nav-tabs(role='tablist')
+									+legalTab('Terms', 'Terms of Service', true)
+									+legalTab('Privacy', 'Privacy Notice')
+									+legalTab('Cookies', 'Cookie Policy')
+									+legalTab('Security', 'Security Overview')
+									+legalTab('Use', 'Acceptable Use Policy')
+
+							.tab-content(style='min-height:100vh')
+								+legalPane('Terms', appName + ' Terms of Service', true)
+									p
+										| These Terms of Service (the
+										|
+										strong “Terms”
+										| ) govern your use of #{appName} (the
+										|
+										strong “Service”
+										| ). The Service runs free and open-source software (the
+										|
+										strong “Software”
+										| ) developed by its community of contributors and hosted by the administrator of this instance (the
+										|
+										strong “Operator”
+										| , “we” or “us”).
+									p
+										| By creating an account or using the Service, you agree to these Terms and to our Privacy Notice. If you do not agree, please do not use the Service.
+
+									h3 The Software is Free and Open Source
+									p
+										| The Software is licensed under the
+										|
+										a(href='https://www.gnu.org/licenses/agpl-3.0.html') GNU Affero General Public License v3.0
+										| . Its source code is available at
+										|
+										a(href=sourceUrl)= sourceUrl
+										| .
+									p
+										| You are free to run, study, change, share and fork the Software, and to use it for any purpose, as long as you follow the AGPL. For example, if you run a modified version that people use over a network, you must offer those users its source code. Nothing in these Terms limits the rights the AGPL gives you.
+									p
+										| The Software costs nothing. It has no subscriptions, paid plans or payments.
+
+									h3 Your Content
+									p
+										| You keep ownership of everything you create or upload, including your documents, files and projects (your
+										|
+										strong “Content”
+										| ). We claim no ownership of it. You give us only the permission needed to run the Service for you: to store, back up, compile and display your Content to you and to the people you share it with, and to send it to the optional services you use. We never sell your Content and never use it to train AI models. You are responsible for your Content and for making sure you have the right to use it.
+
+									h3 Sharing Your Content
+									p
+										| You choose who can see and edit each project, including collaborators and anyone with a share link. If you submit a project to the template gallery and it is published, anyone who can reach this site can view and copy it under the license you choose. Only share content that you have the right to share.
+
+									h3 Your Account
+									p
+										| Keep your password secret and give accurate account information. You are responsible for activity on your account. If you think someone else has used your account, tell us straight away.
+
+									h3 Optional Features &amp; Third-Party Services
+									p
+										| The administrator decides which optional features are available. They include AI Assist with web search and connectors, Google Drive, Dropbox, Nextcloud, GitHub, GitLab, Gitea, Git access, Zotero, Mendeley and access for external AI assistants (MCP clients). When you or a member of your project uses one, the data needed for it is exchanged with that service, and that service's own terms and privacy policy also apply. The Privacy Notice lists what each service receives, and its Google user data section governs Google Drive access.
+									p
+										| Synchronization can change or delete files on both sides, so check a project's links before you make large changes. AI output may be wrong, so check it before you rely on it.
+
+									h3 Usage Limits
+									p
+										| We may set limits, such as storage, compile time, file size, number of projects or request rates, to keep the Service fair and working for everyone.
+
+									h3 Your Responsibilities
+									p
+										| You must follow the laws that apply to you and the Acceptable Use Policy. Keep your own copies of important work, for example by downloading your projects. Our backups are not a promise that your data can be recovered.
+
+									h3 Termination
+									p
+										| You can stop using the Service and delete your account at any time. We may suspend or remove accounts that break these Terms. What happens to your data after an account is deleted is described in the Privacy Notice.
+
+									h3 “AS-IS” Disclaimer &amp; Limitation of Liability
+									p
+										| The Software is provided “AS IS”, without warranty of any kind, as set out in sections 15 and 16 of the AGPL-3.0. Its contributors are not liable for any damages that come from using it. We provide the Service on the same terms and, as far as the law allows, are not liable for lost data or for the Service being unavailable.
+
+									h3 Trademarks
+									p
+										| “Overleaf” is a trademark of Digital Science. #{appName} is an independent deployment of the open-source Overleaf code. It is not affiliated with or endorsed by Digital Science. “Google” and “Google Drive” are trademarks of Google LLC.
+
+									h3 Changes to these Terms
+									p
+										| We may update these Terms. The “Last Modified” date shows when they last changed. If you keep using the Service after a change, you accept the new Terms.
+
+									h3 Contact
+									p
+										| Questions about these Terms? Contact
+										|
+										+contactLink()
+										| .
+
+								+legalPane('Privacy', appName + ' Privacy Notice')
+									p
+										| This Privacy Notice explains what personal data #{appName} collects, how we use it, who we share it with, how we protect it, how long we keep it, and the choices you have. It applies to everyone who uses #{appName}, including the optional Google Drive integration.
+									p
+										| #{appName} is operated independently by the Operator, who is responsible for your personal data. The contributors to the open-source Overleaf Software do not run this Service and do not receive your data.
+									p
+										| Many features described here are optional. They are available only if the administrator has turned them on, so some may not appear on this instance.
+
+									h3 How do we collect and use personal data?
+									p We collect personal data in these ways:
+									ul
+										li
+											strong Information you give us.
+											|  Your email address and password when an account is created, and your name if you add it. If public registration is turned on, you create the account yourself and confirm your email address with a code we send you. Your password is stored only as a bcrypt hash and is never stored in plain text.
+										li
+											strong Content you create.
+											|  The projects, documents, files, chat messages and version history you create or upload, and the compiled output (such as PDFs) generated from them.
+										li
+											strong Data from optional features you use.
+											|  See “Data stored by optional features” below.
+										li
+											strong Technical information.
+											|  Our servers record your IP address, browser user agent, request timestamps and error information. We also keep an audit log of account and project events, such as sign-ins and password changes, which can include your IP address.
+									p We use this personal data only to:
+									ul
+										li create and manage your account and sign you in;
+										li store, display, compile and back up your projects;
+										li let you collaborate with the people you choose;
+										li provide the optional features you choose to use, such as Google Drive synchronization;
+										li send you service emails, such as confirmation codes, password resets and, if you use comments, comment notifications; and
+										li keep the Service secure, prevent abuse and fix problems.
+									p
+										| We do not use your personal data for advertising or for any purpose unrelated to providing the Service.
+
+									h3 Data stored by optional features
+									ul
+										li
+											strong AI Assist.
+											|  Your chats with the assistant, your AI preferences, and checkpoints: copies of project files that let you undo the assistant's changes. Language suggestions are cached for the project and shared with its collaborators. Search results and web pages the assistant reads are cached on our server, for 24 hours by default.
+										li
+											strong AI connectors.
+											|  The address, tools and encrypted credentials of the external tool servers you connect to the assistant.
+										li
+											strong Comments and tracked changes.
+											|  Comments, replies, mentions and suggested edits, with their author and time, and your notification preferences. They are visible to the project's members.
+										li
+											strong Reference library.
+											|  The references you add or sync from Zotero or Mendeley.
+										li
+											strong Template gallery.
+											|  If you submit a project as a template, we store a copy of its source files and PDF with the title, author, description and license you enter. Once an administrator publishes it, anyone who can reach this site can see it, without signing in.
+										li
+											strong Connected accounts.
+											|  Your username or email address at the connected service, encrypted access credentials, and the link and sync state between your projects and that service.
+										li
+											strong Git access and personal access tokens.
+											|  A copy of the project's Git repository when you use Git access. For tokens, we store only a hash of the token, its first characters, permissions and dates.
+
+									h3#google-user-data How do we use Google user data?
+									p
+										| The Google Drive integration is optional. #{appName} accesses Google user data only after you choose to connect your Google account and approve access on Google's consent screen. Google authenticates you directly, and #{appName} never sees or stores your Google password.
+
+									h4 Data accessed
+									.table-styled
+										table
+											thead
+												tr
+													th Google permission (scope)
+													th Data accessed
+													th Why we need it
+											tbody
+												tr
+													td
+														code userinfo.email
+													td Your Google account email address and Google account ID.
+													td To show you which Google account is connected and to identify that connection.
+												tr
+													td
+														code drive
+													td
+														| The content, names, IDs and folder structure of files in the “#{driveFolderName}” folder at the top level of your Drive; and Drive change notifications, which include basic metadata (ID, name, type, parent folder, checksum, size, modification time, and whether the file was removed) of any changed file in your Drive.
+													td
+														| To import projects from Drive, to sync project changes to Drive, and to detect which synchronized files changed so both copies stay up to date.
+
+									h4 How we use Google user data
+									p
+										| We use Google user data only to provide the Google Drive import and synchronization features that you request in the #{appName} interface. The integration uses the “#{driveFolderName}” folder at the top level of your Drive, and creates it if there is none. Each folder directly inside it corresponds to a project. You can import these folders. While your account is connected, a new folder placed there is also imported as a project automatically.
+									p
+										| For linked projects, synchronization works in both directions: we create, update, rename, move and delete files in Drive to match the project, and change the project to match Drive. For example, deleting a synchronized file from a project also deletes its copy in Drive, unless that copy has changed since the last sync.
+									p
+										| The
+										|
+										code drive
+										|
+										| permission technically covers your whole Drive. We read the content of files only if they are inside the “#{driveFolderName}” folder, or if they already belong to a linked project and you later move them or their project folder elsewhere in your Drive. For other files, we receive only the change metadata listed above. We use it, and may look up the parent folders of a changed file, to decide whether the file belongs to a linked project. We do not read the content of those other files or save their metadata in our database.
+									p We do not:
+									ul
+										li sell Google user data;
+										li use or transfer Google user data for advertising, including personalized, retargeted or interest-based advertising;
+										li use Google user data to determine credit-worthiness or for lending purposes;
+										li use or transfer Google user data, including data obtained through Google Workspace APIs, to any third party to develop, improve or train generalized or non-personalized AI or machine-learning models; or
+										li allow humans to read Google user data, except with your explicit consent for specific content, when necessary for security purposes (such as investigating abuse), to comply with applicable law, or when the data has been aggregated and anonymized for internal operations. Collaborators you share a project with can read its files, as explained below.
+									+limitedUse()
+									p
+										strong
+											| #{appName} does not use data obtained through Google Workspace APIs, including the Google Drive API, to develop, improve, or train generalized or non-personalized AI or machine-learning models.
+
+									h4 How we store and protect Google user data
+									p
+										| Google OAuth access and refresh tokens are encrypted with AES-256 before they are stored in our database. Your Google account email address and ID, and the names, IDs, checksums and sync state of synchronized Drive files and folders, are stored in the same database. Files imported from Drive are stored as part of your #{appName} project, with the same access controls as the rest of your projects. All data is transferred to and from Google over encrypted HTTPS connections. Server logs can contain your Google account email address and the names of synchronized files and folders.
+
+									h4 How we share Google user data
+									p
+										| We send data to Google as needed to read and update your Drive files. We do not share your Google account details or tokens with anyone else.
+									p
+										| A file imported from Drive becomes ordinary project content. From then on it is handled like any other file in that project, and it can reach others when you, or a collaborator with access to the project, use these features:
+									ul
+										li
+											strong Collaborators and link sharing:
+											|  people who can open the project can read, download and copy its files.
+										li
+											strong AI Assist:
+											|  the parts of the project needed for a request are sent to the AI provider set up by the administrator, only to produce the result requested. If the assistant uses web search or a connector, that service receives the search query or tool request, which can include project text.
+										li
+											strong Other sync and Git services:
+											|  if the project is also linked to Dropbox, Nextcloud, GitHub, GitLab or Gitea, its files are copied there.
+										li
+											strong Git access and MCP clients:
+											|  a Git program or external AI assistant that a project member connects can read the project's files.
+										li
+											strong Template gallery:
+											|  a project you submit as a template is visible to anyone who can reach this site once it is published.
+									p
+										| If you do not use these features, the files are not sent to those services. Apart from this, we share Google user data only where required by law.
+
+									h4 How long we keep Google user data and how to delete it
+									p
+										| We keep your Google tokens, account details and sync records while your Google account is connected. You can disconnect Google Drive at any time in your #{appName} account settings. When you disconnect:
+									ul
+										li
+											| we ask Google to revoke our access. If that request fails, for example because Google cannot be reached, the disconnection still completes, and you can remove our access yourself on your
+											|
+											a(href='https://myaccount.google.com/permissions') Google Account permissions page
+											| ;
+										li we delete the stored tokens, your Google account email address and ID, and the records that link your projects to Drive files and folders; and
+										li we cancel any import or bulk sync still in progress. Records of finished and cancelled imports and bulk syncs, which contain folder and project names, Drive folder IDs and results, are deleted automatically 30 days after they end.
+									p
+										| Deleting your #{appName} account does the same and deletes those import and bulk sync records straight away.
+									p
+										| Disconnecting does not delete files. Files in your Drive stay there, and files already imported into #{appName} stay in your projects until you delete them, as do copies in version history, AI chats and checkpoints. Entries in server logs are kept as described under “Retention of your personal data”. To ask us to delete any Google user data, contact
+										|
+										+contactLink()
+										| .
+
+									h3 The legal basis for our use of your personal data
+									p
+										| Where data protection laws such as the GDPR apply, we process your personal data to perform our agreement with you (providing the Service and the features you request), for our legitimate interests in keeping the Service secure and working, to comply with legal obligations, and, for optional integrations such as Google Drive, on the basis of your consent, which you can withdraw at any time by disconnecting the integration.
+
+									h3#third-party-services Who we share your personal data with
+									ul
+										li
+											strong Collaborators you choose.
+											|  Projects are shared only with the people you invite or who have a share link you created.
+										li
+											strong Third-party services you choose to use.
+											|  The services in the table below. Each one is available only if the administrator has turned it on, and receives data only when you, or a member of your project, use it.
+										li
+											strong Administrators.
+											|  The administrators of this instance run its servers and can access accounts and projects to operate and support the Service.
+										li
+											strong Legal requirements.
+											|  We may disclose personal data when required by law.
+									.table-styled
+										table
+											thead
+												tr
+													th Service
+													th What it receives
+											tbody
+												tr
+													td AI provider chosen by the administrator (for AI Assist)
+													td Your messages, the relevant project text, compile output, page images and attached images, and the results of the tools the assistant uses. Each user must turn on AI features before using them.
+												tr
+													td Web search services and websites (for AI Assist)
+													td Search services receive the search query. Websites the assistant opens receive a request from our server for the page address.
+												tr
+													td AI connectors you add (external MCP servers)
+													td Your credentials for that server and the tool requests the assistant makes, which can include project text.
+												tr
+													td Google Drive
+													td The files and folder names of linked projects. See “How do we use Google user data?” above.
+												tr
+													td Dropbox, or a Nextcloud server you choose
+													td The files and folder names of linked projects, and changes to them.
+												tr
+													td GitHub, GitLab, or a Gitea server you choose
+													td The files of linked projects when you push, with your commit message and the name and email address of your account there as the author.
+												tr
+													td Git programs using a Git access token
+													td The files and saved versions of the projects you clone or pull, with your permissions.
+												tr
+													td MCP clients, such as external AI assistants you connect to #{appName}
+													td The projects, files, compile results, history and comments they request, with your permissions. They can also make changes for you.
+												tr
+													td Zotero and Mendeley
+													td Requests for your library, including the search text when you search for a reference.
+												tr
+													td Google reCAPTCHA (on the registration page)
+													td Information about your browser and device that Google collects to detect automated sign-ups.
+												tr
+													td Websites you add files from
+													td A request from our server for the address you enter.
+									p
+										| These services handle the data under their own terms and privacy policies. We do not sell, rent or trade your personal data.
+
+									h3 Security
+									p
+										| We protect your personal data with measures including bcrypt password hashing, encrypted storage of third-party access credentials, and access controls on projects. See the Security Overview for more details.
+
+									h3 Retention of your personal data
+									ul
+										li
+											strong Account and projects.
+											|  We keep them for as long as your account exists, or until you delete them. Deleted accounts and projects are first kept in a recoverable state. If the administrator has turned on automatic cleanup, they are permanently deleted after a waiting period, 90 days by default. Otherwise they are kept until the administrator removes them. You can ask us to remove them sooner.
+										li
+											strong AI Assist.
+											|  Chats and checkpoints are kept until you delete the chat, the project is permanently deleted, or your account is deleted. We keep up to 200 chats per user and 100 checkpoints per chat, and remove older ones beyond that. Temporary data of a running request is kept for up to 7 days.
+										li
+											strong Comments and tracked changes.
+											|  Kept with the project, and permanently deleted with it.
+										li
+											strong Reference library.
+											|  References in the trash are deleted after 30 days. Disconnecting Zotero or Mendeley deletes the references synced from it. The library is deleted when a deleted account is permanently removed.
+										li
+											strong Connected accounts.
+											|  Disconnecting an account deletes its stored credentials. For services other than Google Drive, the link between a project and its remote folder or repository can remain so that you can reconnect, until you unlink the project or delete your account. Files already copied to the other service stay there.
+										li
+											strong Personal access tokens.
+											|  They expire one year after creation, and you can revoke them at any time in your account settings.
+										li
+											strong Template submissions.
+											|  Kept until they are withdrawn or removed. They are not removed automatically when you delete your account, so withdraw them first or ask us to remove them.
+										li
+											strong Server logs and backups.
+											|  By default, application logs are rotated daily and five older files are kept. The Operator may keep server logs for a different time. Deleted data may remain in backups until those backups expire.
+
+									h3 Cookies
+									p
+										| We use the cookies needed to run the Service. See the Cookie Policy for details.
+
+									h3 Your rights
+									p
+										| You can view and correct your account details, download your projects, disconnect integrations, and delete your projects or your whole account from within #{appName}. Depending on where you live, you may also have the right to access, correct, delete, restrict or object to our use of your personal data, to data portability, and to complain to your local data protection authority. To use these rights, contact
+										|
+										+contactLink()
+										| .
+
+									h3 Children
+									p
+										| The Service is not directed at children under 13, and we do not knowingly collect personal data from them.
+
+									h3 Third party sites
+									p
+										| The Service may link to other websites and services, such as Google. Their privacy practices are governed by their own privacy policies.
+
+									h3 Contact details
+									p
+										| For any questions or requests about this Privacy Notice or your personal data, contact
+										|
+										+contactLink()
+										| .
+
+									h3 Changes to this Notice
+									p
+										| We may update this Privacy Notice. The “Last Modified” date shows when it last changed. If we make significant changes, we will make them clear on this page.
+
+								+legalPane('Cookies', appName + ' Cookie Policy')
+									h3 What is a cookie?
+									p
+										| A cookie is a small text file that a website stores in your browser. Websites can also store information in your browser's local storage.
+
+									h3 Which cookies does #{appName} use?
+									p
+										| #{appName} uses the cookies and browser storage below. The Software sets no advertising cookies, and no analytics cookies unless the administrator adds an analytics tool. In that case a cookie banner asks for your choice, and analytics cookies are used only if you accept.
+									.table-styled
+										table
+											thead
+												tr
+													th Name
+													th Type
+													th Purpose
+													th Opt-out
+											tbody
+												tr
+													td
+														code= cookieName
+													td Session cookie
+													td Keeps you signed in. It expires after a period without activity.
+													td Necessary
+												tr
+													td
+														code deviceHistory
+													td Cookie, 90 days by default
+													td Remembers, in encrypted form, the email addresses that signed in from this browser, so that you are not asked to solve a captcha each time. Set only if the administrator turns on a captcha for signing in.
+													td Necessary
+												tr
+													td
+														code oa
+													td Cookie, one year
+													td Remembers your choice in the cookie banner. Set only if this instance shows that banner.
+													td Necessary
+												tr
+													td
+														code readnotif-*
+													td Cookie, one year
+													td Remembers that you dismissed a notice, so that it is not shown again. Set only when you dismiss one.
+													td Necessary
+												tr
+													td
+														code doc.*
+														| ,
+														|
+														code editor.*
+														| ,
+														|
+														code layout.*
+														| ,
+														|
+														code pdf.*
+													td Local storage
+													td Remembers your editor preferences, such as layout, panel sizes and PDF view. Other entries with similar names do the same.
+													td Necessary
+												tr
+													td
+														code doc.offline-backup.*
+													td Session storage
+													td Keeps a temporary copy of unsaved edits if the connection is lost.
+													td Necessary
+
+									h3 How can I control cookies?
+									p
+										| You can block or delete cookies in your browser settings. If you block the session cookie, you will not be able to sign in. Clearing browser storage resets the preferences saved there.
+
+									h3 Changes to this policy
+									p
+										| We may update this Cookie Policy. The “Last Modified” date shows when it last changed.
+
+								+legalPane('Security', appName + ' Security Overview')
+									h3 Open Code
+									p
+										| The full source code is public, so anyone can check how the Software handles data.
+
+									h3 Secure Storage &amp; Transfers
+									p
+										if usesHttps
+											| The Service is served over HTTPS.
+											|
+										| Passwords are hashed with bcrypt and are never stored in plain text. Access credentials for connected services, such as Google Drive tokens, are encrypted with AES-256 before they are stored. Personal access tokens are stored only as hashes.
+									p
+										| Project files, chats and other content are not separately encrypted by the Software where they are stored.
+
+									h3 Access Control
+									p
+										| Access to a project is checked against its members and sharing settings, including for Git access, the AI assistant and MCP clients. Administrators of this instance can access projects and accounts to operate and support the Service.
+
+									h3 Backups
+									p
+										| Backups are managed by the Operator. Keep your own copies of important projects.
+
+									h3 Reporting Vulnerabilities
+									p
+										| Report problems in the Software itself through the
+										|
+										a(href=sourceUrl) source repository
+										| . Report problems with this instance, such as with accounts, data or configuration, to
+										|
+										+contactLink()
+										| .
+
+								+legalPane('Use', appName + ' Acceptable Use Policy')
+									p You agree not to misuse the Service. In particular, you will not:
+									ul
+										li Store, share or publish illegal content, or content that infringes the rights of others.
+										li Upload malware or use the Service to attack other systems.
+										li Probe, scan or test the Service for weaknesses, or try to get around its security or limits.
+										li Access accounts, projects or data that you have no permission to access.
+										li Send spam or phishing, or harass or abuse other people.
+										li Overload the Service with excessive automated requests or compile jobs.
+									p
+										| We may remove content or suspend accounts that break this policy. To report abuse, contact
+										|
+										+contactLink()
+										| .
