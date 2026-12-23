@@ -1181,20 +1181,67 @@ jobs:
         with:
           name: digest-${{ env.IMAGE }}-${{ matrix.year }}-${{ matrix.arch }}
           path: digests/${{ env.IMAGE }}_${{ matrix.year }}_${{ matrix.arch }}
-          retention-days: 1
+          # A later "Re-run failed jobs" still needs the digest of the other
+          # architecture. GitHub allows re-runs for 30 days.
+          retention-days: 30
           overwrite: true
 
-  publish-texlive:
-    name: Publish TeX Live ${{ matrix.year }}
+  # A job condition can't read the result of one matrix build, so pick the years
+  # whose amd64 and arm64 builds both saved a digest.
+  select-texlive:
+    name: Select TeX Live years to publish
     needs: [prepare, build-texlive]
-    # A year whose build failed has no images to join and fails here alone
     if: >-
       !cancelled() && needs.prepare.result == 'success' &&
       needs.build-texlive.result != 'skipped'
+    runs-on: ubuntu-latest
+    outputs:
+      years: ${{ steps.years.outputs.years }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: digest-texlive-full-*
+          merge-multiple: true
+          path: digests
+      - id: years
+        env:
+          YEARS: ${{ needs.prepare.outputs.texlive_years }}
+          BUILD_RESULT: ${{ needs.build-texlive.result }}
+        run: |
+          valid() {
+            [[ -f $1 && $(cat "$1") =~ ^sha256:[0-9a-f]{64}$ ]]
+          }
+          ready=() left_out=()
+          for year in $(jq -r '.[]' <<< "$YEARS"); do
+            if valid "digests/texlive-full_${year}_amd64" && valid "digests/texlive-full_${year}_arm64"; then
+              ready+=("$year")
+            else
+              left_out+=("$year")
+            fi
+          done
+          years=$(jq -cn '$ARGS.positional' --args "${ready[@]}")
+          echo "Years to publish: $years"
+          echo "Years left out: ${left_out[*]:-none}"
+          # Never let a run succeed with a year missing, it would become the checkpoint.
+          if [[ $BUILD_RESULT == success && ${#left_out[@]} -gt 0 ]]; then
+            echo 'All builds succeeded but digests are missing' >&2
+            exit 1
+          fi
+          echo "years=$years" >> "$GITHUB_OUTPUT"
+
+  # Only years with both architectures built. The others are left out, and their
+  # failed build keeps the run red.
+  publish-texlive:
+    name: Publish TeX Live ${{ matrix.year }}
+    needs: [prepare, select-texlive]
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' &&
+      needs.select-texlive.result == 'success' &&
+      needs.select-texlive.outputs.years != '[]'
     strategy:
       fail-fast: false
       matrix:
-        year: ${{ fromJson(needs.prepare.outputs.texlive_years) }}
+        year: ${{ fromJson(needs.select-texlive.outputs.years) }}
     runs-on: ubuntu-latest
     permissions: *publish
     concurrency: image-publish-texlive-${{ matrix.year }}-${{ github.ref }}
