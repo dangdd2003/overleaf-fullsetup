@@ -1,4 +1,3 @@
-import Settings from '@overleaf/settings'
 import { db } from '../../../app/src/infrastructure/mongodb.mjs'
 
 async function readImagesInUse() {
@@ -21,40 +20,30 @@ async function readImagesInUse() {
   return images
 }
 
-// Reads what the settings resolved, so the aliases (DOCKER_RUNNER,
-// TEXLIVE_IMAGE, ALLOWED_IMAGES) and list spacing count as they do for compiles
+function checkIsServerPro() {
+  if (process.env.OVERLEAF_IS_SERVER_PRO !== 'true') {
+    console.log('Running Overleaf Community Edition, skipping TexLive checks')
+    process.exit(0)
+  }
+}
+
 function checkSandboxedCompilesAreEnabled() {
-  if (Settings.clsi?.dockerRunner !== true) {
+  if (process.env.SANDBOXED_COMPILES !== 'true') {
     console.log('Sandboxed compiles disabled, skipping TexLive checks')
     process.exit(0)
   }
 }
 
 function checkTexLiveEnvVariablesAreProvided() {
-  if (!Settings.currentImageName || !Settings.allowedImageNames?.length) {
+  if (
+    !process.env.TEX_LIVE_DOCKER_IMAGE ||
+    !process.env.ALL_TEX_LIVE_DOCKER_IMAGES
+  ) {
     console.error(
       'Sandboxed compiles require TEX_LIVE_DOCKER_IMAGE and ALL_TEX_LIVE_DOCKER_IMAGES being set.'
     )
     process.exit(1)
   }
-}
-
-// The full names projects store: the editor's bare names under imageRoot
-function readAllTexLiveImages() {
-  const images = Settings.allowedImageNames.map(({ imageName }) =>
-    Settings.imageRoot ? `${Settings.imageRoot}/${imageName}` : imageName
-  )
-  // compiles only run images clsi allows, which are the names as configured
-  const outside = images.filter(
-    image => !Settings.clsi.docker?.allowedImages?.includes(image)
-  )
-  if (outside.length > 0) {
-    console.error(
-      `All images in ALL_TEX_LIVE_DOCKER_IMAGES must share the registry and namespace of TEX_LIVE_DOCKER_IMAGE (${Settings.imageRoot || 'none'}).`
-    )
-    process.exit(1)
-  }
-  return images
 }
 
 async function main() {
@@ -63,14 +52,13 @@ async function main() {
     process.exit(0)
   }
 
-  // Sandboxed compiles do not depend on OVERLEAF_IS_SERVER_PRO here, so
-  // neither does this check
+  checkIsServerPro()
   checkSandboxedCompilesAreEnabled()
   checkTexLiveEnvVariablesAreProvided()
 
-  const allTexLiveImages = readAllTexLiveImages()
+  const allTexLiveImages = process.env.ALL_TEX_LIVE_DOCKER_IMAGES.split(',')
 
-  if (!allTexLiveImages.includes(Settings.currentImageName)) {
+  if (!allTexLiveImages.includes(process.env.TEX_LIVE_DOCKER_IMAGE)) {
     console.error(
       `TEX_LIVE_DOCKER_IMAGE must be included in ALL_TEX_LIVE_DOCKER_IMAGES`
     )
