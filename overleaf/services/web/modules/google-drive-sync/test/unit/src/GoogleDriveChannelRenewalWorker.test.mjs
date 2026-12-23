@@ -50,7 +50,11 @@ describe('GoogleDriveChannelRenewalWorker', () => {
   }))
   vi.doMock(
     '../../../app/src/GoogleDriveWatchManager.mjs',
-    () => ({ default: GoogleDriveWatchManager, ...GoogleDriveWatchManager })
+    () => ({
+      default: GoogleDriveWatchManager,
+      ...GoogleDriveWatchManager,
+      CHANNEL_RENEW_THRESHOLD_MS: 24 * 60 * 60 * 1000,
+    })
   )
 
   beforeEach(async () => {
@@ -80,6 +84,19 @@ describe('GoogleDriveChannelRenewalWorker', () => {
 
       expect(GoogleDriveWatchManager.ensureChannel).toHaveBeenCalledWith('u1')
       expect(GoogleDriveWatchManager.ensureChannel).toHaveBeenCalledWith('u2')
+    })
+
+    it('reads only accounts without a channel or with one that expires within a day', async () => {
+      db.googleDriveUserCredentials.find.mockReturnValue(mockCursor([]))
+      const before = Date.now()
+
+      await GoogleDriveChannelRenewalWorker.renewAllChannels()
+
+      const [{ $or }] = db.googleDriveUserCredentials.find.mock.calls[0]
+      expect($or.slice(0, 2)).toEqual([{ watchChannelId: null }, { watchExpiresAt: null }])
+      const inOneDay = $or[2].watchExpiresAt.$lte.getTime() - 24 * 60 * 60 * 1000
+      expect(inOneDay).toBeGreaterThanOrEqual(before)
+      expect(inOneDay).toBeLessThanOrEqual(Date.now())
     })
 
     it('skips execution if feature disabled', async () => {

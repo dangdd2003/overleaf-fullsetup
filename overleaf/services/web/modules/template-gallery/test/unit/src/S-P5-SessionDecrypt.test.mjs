@@ -16,6 +16,7 @@ vi.mock('../../../../../app/src/infrastructure/RedisWrapper.mjs', () => ({
   },
 }))
 
+import SyncSettings from '../../../app/src/jobs/SyncSettings.mjs'
 import { DEFAULTS } from '../../../app/src/TemplateGalleryDefaults.mjs'
 import { mergePlain } from './support/mergePlain.mjs'
 import { setCollectionOverrideForTests } from '../../../app/src/persistence/Collections.mjs'
@@ -50,6 +51,7 @@ describe('S-P5 stored session cookie after a secret rotation', () => {
   let itemsCol
 
   beforeEach(async () => {
+    SyncSettings.resetForTests()
     tmpDir = await fsp.mkdtemp(Path.join(os.tmpdir(), 'tg-p5-decrypt-'))
     configCol = {
       findOne: vi.fn(async ({ _id }) => _id === 'syncSettings' ? { autoSync: true } : undecryptableDoc()),

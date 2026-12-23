@@ -1,7 +1,9 @@
 // overleaf/services/web/modules/template-gallery/app/src/jobs/SyncSettings.mjs
+import { SettingCache } from '../../../../../app/src/infrastructure/SettingCache.mjs'
 import { configCol } from '../persistence/Collections.mjs'
 
-// Read the persisted switch at each decision, including on another web worker.
+// The scheduler and the admin pages read the persisted switch at each decision,
+// including on another web worker. Page views use the cached isAutoSyncOn().
 // Only an explicit boolean true opts in to automatic sync.
 const DOC_ID = 'syncSettings'
 const DAY = 24 * 60 * 60 * 1000
@@ -18,6 +20,16 @@ export async function get() {
     autoSync: doc?.autoSync === true,
     refetchDays: parseRefetchDays(doc?.refetchDays) ?? DEFAULT_REFETCH_DAYS,
   }
+}
+
+const cache = new SettingCache('template-gallery-sync-settings', get)
+
+export async function isAutoSyncOn() {
+  return (await cache.read()).autoSync
+}
+
+export function resetForTests() {
+  cache.invalidate()
 }
 
 export async function refetchIntervalMs() {
@@ -55,11 +67,15 @@ export async function save({ autoSync, refetchDays } = {}) {
     set.autoSync = autoSync
   }
   const col = await configCol()
-  await col.updateOne(
-    { _id: DOC_ID },
-    { $set: { ...set, updatedAt: new Date() } },
-    { upsert: true }
-  )
+  try {
+    await col.updateOne(
+      { _id: DOC_ID },
+      { $set: { ...set, updatedAt: new Date() } },
+      { upsert: true }
+    )
+  } finally {
+    cache.invalidate()
+  }
   return get()
 }
 
@@ -71,6 +87,8 @@ function codedError(code, message) {
 
 export default {
   get,
+  isAutoSyncOn,
+  resetForTests,
   refetchIntervalMs,
   parseRefetchDays,
   save,

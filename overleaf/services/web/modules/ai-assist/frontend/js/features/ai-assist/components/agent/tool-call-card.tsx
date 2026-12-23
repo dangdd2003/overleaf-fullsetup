@@ -8,7 +8,6 @@ import {
   TreeStructure,
   Package,
   Bookmarks,
-  ChatCircleText,
   PencilSimple,
   FilePlus,
   Play,
@@ -27,6 +26,12 @@ import {
   GitDiff,
   Highlighter,
   TextAa,
+  ChatText,
+  ChatCenteredText,
+  CheckCircle,
+  ListMagnifyingGlass,
+  NotePencil,
+  ClockCounterClockwise,
 } from '@phosphor-icons/react'
 import { ToolCallRecord } from '../../agent/agent-messages'
 import { wantsCleanCompile } from '../../agent/tools/compile-args'
@@ -79,9 +84,6 @@ export function getToolIcon(name: string, size = 13) {
       return <PencilSimple size={size} />
     case 'create_file':
       return <FilePlus size={size} />
-    case 'list_comments':
-    case 'add_comment':
-      return <ChatCircleText size={size} />
     case 'compile_project':
       return <Play size={size} />
     case 'get_compile_result':
@@ -101,6 +103,21 @@ export function getToolIcon(name: string, size = 13) {
       return <TextAa size={size} />
     case 'highlight_in_pdf':
       return <Highlighter size={size} />
+    case 'list_comments':
+      return <ChatText size={size} />
+    case 'add_comment':
+    case 'reply_comment':
+      return <ChatCenteredText size={size} />
+    case 'resolve_comment':
+      return <CheckCircle size={size} />
+    case 'list_reviews':
+      return <ListMagnifyingGlass size={size} />
+    case 'add_review':
+      return <NotePencil size={size} />
+    case 'list_history':
+      return <ClockCounterClockwise size={size} />
+    case 'get_history_diff':
+      return <GitDiff size={size} />
     case 'get_project_settings':
     case 'configure_project_settings':
     case 'configure_compiler_settings':
@@ -357,10 +374,6 @@ function summariseCall(
         return t('ai_assist_tool_edit_file', 'Edited file')
       case 'create_file':
         return t('ai_assist_tool_create_file', 'Created file')
-      case 'list_comments':
-        return t('ai_assist_tool_list_comments', 'Read comments')
-      case 'add_comment':
-        return t('ai_assist_tool_add_comment', 'Added comment')
       case 'compile_project':
         return wantsCleanCompile(args)
           ? t('ai_assist_tool_compile_project_clean', 'Rebuilt from scratch')
@@ -382,6 +395,24 @@ function summariseCall(
         return t('ai_assist_tool_inspect_pdf_style', 'Checked PDF style')
       case 'highlight_in_pdf':
         return t('ai_assist_tool_highlight_pdf', 'Highlighted in PDF')
+      case 'list_comments':
+        return t('ai_assist_tool_list_comments', 'Read comments')
+      case 'add_comment':
+        return t('ai_assist_tool_add_comment', 'Added comment')
+      case 'reply_comment':
+        return t('ai_assist_tool_reply_comment', 'Replied to comment')
+      case 'resolve_comment':
+        return args.reopen === true
+          ? t('ai_assist_tool_reopen_comment', 'Reopened comment')
+          : t('ai_assist_tool_resolve_comment', 'Resolved comment')
+      case 'list_reviews':
+        return t('ai_assist_tool_list_reviews', 'Read tracked changes')
+      case 'add_review':
+        return t('ai_assist_tool_add_review', 'Suggested change')
+      case 'list_history':
+        return t('ai_assist_tool_list_history', 'Checked history')
+      case 'get_history_diff':
+        return t('ai_assist_tool_get_history_diff', 'Compared versions')
       case 'get_project_settings':
         return t(
           'ai_assist_tool_get_project_settings',
@@ -545,21 +576,6 @@ function summariseCall(
           defaultValue: `"__query__" — __count__ hit${result?.hits?.length === 1 ? '' : 's'}`,
         }).replace('\u0000', () => String(args.query ?? '')),
       }
-    case 'list_comments':
-      return {
-        action: t('ai_assist_tool_list_comments', 'Read comments'),
-        target: args.path,
-        isFile: Boolean(args.path),
-        meta: typeof result?.total === 'number' ? String(result.total) : undefined,
-      }
-    case 'add_comment':
-      return {
-        action: t('ai_assist_tool_add_comment', 'Added comment'),
-        target: result?.path ?? args.path,
-        isFile: true,
-        fileLine: result?.startLine,
-        lineRange: appliedLineRange(result),
-      }
     case 'edit_file': {
       const isRejected = result?.status === 'rejected'
       const lineCandidate =
@@ -673,6 +689,41 @@ function summariseCall(
                 count: result.count,
                 defaultValue: `${result.count} area${result.count === 1 ? '' : 's'}`,
               })
+            : undefined,
+      }
+    case 'add_comment':
+    case 'reply_comment':
+    case 'resolve_comment':
+    case 'add_review': {
+      const path = result?.path ?? args.path
+      const isRejected = result?.status === 'rejected'
+      return {
+        action: isRejected
+          ? `${getToolBaseAction()} (${t('ai_assist_decision_rejected', 'Rejected')})`
+          : getToolBaseAction(),
+        target: path,
+        isFile: Boolean(path),
+        fileLine: result?.startLine ?? args.startLine,
+        lineRange: isRejected ? undefined : appliedLineRange(result),
+      }
+    }
+    case 'list_comments':
+    case 'list_reviews':
+      return {
+        action: getToolBaseAction(),
+        target: result?.path,
+        isFile: Boolean(result?.path),
+        meta: typeof result?.total === 'number' ? String(result.total) : undefined,
+      }
+    case 'list_history':
+    case 'get_history_diff':
+      return {
+        action: getToolBaseAction(),
+        target: result?.path,
+        isFile: Boolean(result?.path),
+        meta:
+          typeof result?.toVersion === 'number'
+            ? `${result.fromVersion}–${result.toVersion}`
             : undefined,
       }
     case 'web_search': {

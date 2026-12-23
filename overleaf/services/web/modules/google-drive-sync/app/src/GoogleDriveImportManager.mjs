@@ -79,7 +79,17 @@ async function listImportableFolders(userId) {
   const rootFolderId = await GoogleDriveClient.getOrCreateRootFolder(userId)
 
   const rawProjectStates = await db.googleDriveProjectStates
-    .find({ userId: userObjectId })
+    .find(
+      { userId: userObjectId },
+      {
+        projection: {
+          projectId: 1,
+          driveFolderId: 1,
+          folderName: 1,
+          lastSyncedAt: 1,
+        },
+      }
+    )
     .toArray()
   const projectStates = await _filterStaleProjectStates(rawProjectStates)
 

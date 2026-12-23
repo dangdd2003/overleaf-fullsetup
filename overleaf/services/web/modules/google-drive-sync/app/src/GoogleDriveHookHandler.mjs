@@ -3,6 +3,7 @@ import Features from '../../../../app/src/infrastructure/Features.mjs'
 import { db, ObjectId } from '../../../../app/src/infrastructure/mongodb.mjs'
 import GoogleDriveSyncManager from './GoogleDriveSyncManager.mjs'
 import ProjectEntityHandler from '../../../../app/src/Features/Project/ProjectEntityHandler.mjs'
+import ProjectGetter from '../../../../app/src/Features/Project/ProjectGetter.mjs'
 import { checkPath, createProjectQueue } from '../../../file-sync/app/src/FileSyncCore.mjs'
 
 const projectQueue = createProjectQueue()
@@ -50,9 +51,11 @@ function _toObjectId(id) {
  * @param {string} rawPath
  * @param {object} entry
  * @param {string} source
+ * @param {object} [state] the project's sync state, when already read
+ * @param {object} [project] the project with owner_ref, when already read
  * @returns {Promise<void>}
  */
-async function _queueChange(projectId, rawPath, entry, source) {
+async function _queueChange(projectId, rawPath, entry, source, state, project) {
   if (!Features.hasFeature('google-drive-sync')) {
     return
   }
@@ -73,11 +76,11 @@ async function _queueChange(projectId, rawPath, entry, source) {
   }
 
   const projectObjectId = _toObjectId(projectId)
-  const state = await db.googleDriveProjectStates.findOne(
+  state ??= await db.googleDriveProjectStates.findOne(
     { projectId: projectObjectId },
     { projection: { _id: 1, userId: 1, unlinked: 1 } }
   )
-  if (!state || state.unlinked || !(await GoogleDriveSyncManager.hasProjectAccess(projectId, state.userId))) {
+  if (!state || state.unlinked || !(await GoogleDriveSyncManager.hasProjectAccess(projectId, state.userId, project))) {
     // Project isn't linked to Drive; nothing to track.
     return
   }
@@ -204,24 +207,33 @@ const GoogleDriveHookHandler = {
       // expensive to do on every doc flush for projects that aren't synced.
       const state = await db.googleDriveProjectStates.findOne(
         { projectId: _toObjectId(projectId) },
-        { projection: { _id: 1 } }
+        { projection: { _id: 1, userId: 1, unlinked: 1 } }
       )
-      if (!state) {
+      if (!state || state.unlinked) {
         return
       }
 
+      // One read serves both the path and the owner's access check.
+      const project = await ProjectGetter.promises.getProject(projectId, {
+        rootFolder: 1,
+        owner_ref: 1,
+      })
       const docPath =
-        await ProjectEntityHandler.promises.getDocPathByProjectIdAndDocId(
-          projectId,
+        project &&
+        (await ProjectEntityHandler.promises.getDocPathFromProjectByDocId(
+          project,
           docId
-        )
+        ))
+      if (!docPath) throw new Error('doc not found in project')
 
       await _queueChange(
         projectId,
         docPath,
         { op: 'upsert', entityId: docId, entityType: 'doc' },
         // No source available; the worker's content-hash check is the guard.
-        'docupdater'
+        'docupdater',
+        state,
+        project
       )
     } catch (err) {
       logger.error(

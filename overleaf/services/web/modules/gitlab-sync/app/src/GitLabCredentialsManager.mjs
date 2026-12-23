@@ -164,9 +164,9 @@ async function _refreshUnderLease(userId) {
   throw _error('busy', 409, 'GitLab token refresh is in progress, try again')
 }
 
-async function getAccessToken(userId) {
+async function getAccessToken(userId, existingCredentials) {
   await requireAccess(userId)
-  const doc = await getCredentials(userId)
+  const doc = existingCredentials || (await getCredentials(userId))
   if (!doc || !doc.encryptedTokens) {
     throw _error('reconnect_required', 401, 'GitLab account not linked')
   }

@@ -91,16 +91,15 @@ async function _updateActiveJob(job, update) {
 
 /**
  * One full reconcile of a project, retrying briefly when the outbound worker
- * or an inbound apply is already holding the project lock.
+ * or an inbound apply is already holding the project lock. syncProject clears
+ * the pending changes it handled and keeps the others.
  *
  * @param {object} job
  * @param {object} entry
  * @returns {Promise<void>}
  */
 async function _syncOneProject(job, entry) {
-  let syncStartedAt
   for (let attempt = 1; ; attempt++) {
-    syncStartedAt = new Date()
     try {
       await GoogleDriveSyncManager.syncProject(
         entry.projectId.toString(),
@@ -114,20 +113,6 @@ async function _syncOneProject(job, entry) {
       await sleep(LOCK_RETRY_DELAY_MS)
     }
   }
-
-  // Same as a manual "Sync now": a full reconcile subsumes every queued path,
-  // unless newer edits landed after this sync started.
-  await db.googleDriveProjectStates.updateOne(
-    {
-      projectId: entry.projectId,
-      $or: [
-        { outboundDirtyAt: { $lte: syncStartedAt } },
-        { outboundDirtyAt: null },
-        { outboundDirtyAt: { $exists: false } },
-      ],
-    },
-    { $set: { pendingChanges: {} }, $unset: { outboundDirtyAt: '' } }
-  )
 }
 
 /**

@@ -41,8 +41,11 @@ const fake = vi.hoisted(() => {
 
   const docs = []
   const collection = {
-    find(filter = {}) {
+    find(filter = {}, { projection = {} } = {}) {
       const found = docs.filter(doc => matches(doc, filter)).map(doc => ({ ...doc }))
+      for (const [field, shown] of Object.entries(projection)) {
+        if (shown === 0) found.forEach(doc => delete doc[field])
+      }
       const cursor = {
         sort: () => cursor,
         limit: n => ({ toArray: async () => found.slice(0, n) }),
@@ -235,8 +238,8 @@ describe('My Library store', () => {
       { limitBytes: LIMIT }
     )
     await LibraryManager.trashEntries(USER, [entry.id])
-    expect((await LibraryManager.listEntries(USER)).length).toBe(0)
-    const trashed = await LibraryManager.listEntries(USER, { trashed: true })
+    expect((await LibraryManager.listEntries(USER)).entries.length).toBe(0)
+    const { entries: trashed } = await LibraryManager.listEntries(USER, { trashed: true })
     expect(trashed.map(e => e.key)).toEqual(['k1'])
 
     // A new entry takes the key while the first one is in the trash
@@ -246,7 +249,7 @@ describe('My Library store', () => {
       { limitBytes: LIMIT }
     )
     await LibraryManager.restoreEntries(USER, [entry.id], { limitBytes: LIMIT })
-    const keys = (await LibraryManager.listEntries(USER)).map(e => e.key)
+    const keys = (await LibraryManager.listEntries(USER)).entries.map(e => e.key)
     expect(keys).toEqual(['k1', 'k1'])
   })
 
@@ -279,6 +282,27 @@ describe('My Library store', () => {
       limitBytes: 100,
     }).catch(err => err)
     expect(error.code).toBe('library_size_limit_reached')
+  })
+
+  it('gives the bytes used outside the trash with either list', async () => {
+    const [one, two] = await LibraryManager.addEntries(
+      USER,
+      [
+        { type: 'misc', key: 'one', fields: { title: 'One' } },
+        { type: 'misc', key: 'two', fields: { title: 'Two, longer' } },
+      ],
+      { limitBytes: LIMIT }
+    )
+    await seedSynced('synced')
+    // Stored without a size: counts as nothing, as in the aggregate
+    delete fake.docs.find(doc => String(doc._id) === two.id).size
+    await LibraryManager.trashEntries(USER, [one.id])
+    const live = await LibraryManager.listEntries(USER)
+    const trash = await LibraryManager.listEntries(USER, { trashed: true })
+    expect(live.entries).toHaveLength(2)
+    expect(live.entries.find(e => e.key === 'synced').source).toBe('zotero')
+    expect(live.usedBytes).toBe(50)
+    expect(trash.usedBytes).toBe(50)
   })
 
   it('searches every word across key, author, title, journal and year', async () => {

@@ -22,7 +22,7 @@ vi.mock('@overleaf/access-token-encryptor', () => ({
   },
 }))
 vi.mock('../../../../admin-user-management/app/src/AdminUserFeatures.mjs', () => ({
-  getAdminOverride: async () => ({ githubSync: undefined }),
+  getAdminOverride: async () => ({ githubSync: state.override }),
 }))
 
 function matches(doc, filter) {
@@ -75,6 +75,7 @@ describe('GitHub credentials: refresh and reconnect', function () {
   let fetchMock
 
   beforeEach(async function () {
+    state.override = undefined
     state.settings.enableGithubSync = true
     state.settings.githubSync = {
       clientId: 'id',
@@ -103,6 +104,18 @@ describe('GitHub credentials: refresh and reconnect', function () {
   })
 
   const jsonRes = (body, status = 200) => ({ ok: status < 400, status, json: async () => body })
+
+  it('uses credentials the caller has read, but refreshes from the stored ones', async function () {
+    const read = { ...state.row, encryptedAccessToken: 'enc:{"accessToken":"given"}' }
+    expect(
+      await Manager.promises.getAccessToken(USER, { ...read, accessTokenExpiresAt: null })
+    ).to.equal('given')
+    // Refreshed by someone else since the caller read them
+    state.row.accessTokenExpiresAt = new Date(Date.now() + 86400 * 1000)
+    expect(await Manager.promises.getAccessToken(USER, read)).to.equal('old-access')
+    state.override = false
+    await expect(Manager.promises.getAccessToken(USER, read)).to.be.rejected
+  })
 
   it('tokens without an expiry are used as they are, with no refresh call', async function () {
     state.row.accessTokenExpiresAt = null

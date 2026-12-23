@@ -24,11 +24,6 @@ describe('fix-run', function () {
     expect(buildFixTaskBlock('error')).to.match(/no text between/)
   })
 
-  it('says the fix is built on its own and reported as its check does', function () {
-    expect(buildFixTaskBlock('error')).to.include('fix check')
-    expect(buildFixTaskBlock('error')).to.match(/cannot call compile_project/)
-  })
-
   it('demands an edit, never an explanation in its place', function () {
     expect(buildFixTaskBlock('error')).to.include('Call edit_file')
     expect(buildFixTaskBlock('error')).to.match(/being unsure is not a reason to withhold it/)

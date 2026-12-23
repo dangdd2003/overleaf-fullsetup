@@ -86,7 +86,7 @@ public abstract class Request<T extends Result> {
               Arrays.asList(
                   "Rate-limit exceeded. Please wait a while and try again.",
                   "",
-                  "If this is unexpected, please contact us at support@overleaf.com, or",
+                  "If this is unexpected, please contact your administrator, or",
                   "see https://www.overleaf.com/learn/how-to/Git_integration for more information."));
         } else if (sc == HttpStatus.CONFLICT_409) {
           try {

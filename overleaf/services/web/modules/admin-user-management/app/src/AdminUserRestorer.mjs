@@ -180,13 +180,18 @@ export async function purgeDeletedUser(userId, callerUserId, ipAddress) {
     deletedUser.deleterData?.deletedUserId || deletedUser._id
 
   // A retained archive may belong to a partially restored, active account.
-  if (await db.users.findOne({ _id: actualDeletedUserId })) {
+  const activeUser = await db.users.findOne(
+    { _id: actualDeletedUserId },
+    { projection: { _id: 1 } }
+  )
+  if (activeUser) {
     throw new ConflictError('cannot_purge_restored_user')
   }
 
-  const projects = await DeletedProject.find({
-    'deleterData.deletedProjectOwnerId': actualDeletedUserId,
-  }).exec()
+  const projects = await DeletedProject.find(
+    { 'deleterData.deletedProjectOwnerId': actualDeletedUserId },
+    { 'deleterData.deletedProjectId': 1 }
+  ).exec()
   for (const project of projects) {
     await ProjectDeleter.promises.expireDeletedProject(
       project.deleterData.deletedProjectId

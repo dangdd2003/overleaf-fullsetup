@@ -35,6 +35,8 @@ export const RECENT_FULL_CHUNK_PAGES = 10
 const DETAIL_WORKERS = 3
 const SYNC_BATCH = 200
 const PROGRESS_WRITE_MS = 1_000
+// Unchanged progress is written this often, to stay live (LIVE_MS in SyncRun.mjs)
+const PROGRESS_HEARTBEAT_MS = 10_000
 // How often a running step looks for a stop request (read from Mongo), and
 // how often the details pool asks
 const STOP_CHECK_MS = 2_000
@@ -417,24 +419,33 @@ async function runDetailsPhase(run, phase, { isStopped }) {
     }
   }
 
-  const writeProgress = () =>
-    runs().update(run.id, {
-      fields: { inFlight: [...inFlight] },
-      phase: phase.name,
-      phaseFields: {
-        done: counters.done,
-        failed: counters.failed,
-        lastError: lastItemError,
-        // Templates found during the run (e.g. by the catalogue) raise the total
-        total: Math.max(total, counters.done + counters.failed + queue.length),
-      },
-    })
+  const progress = () => ({
+    fields: { inFlight: [...inFlight] },
+    phase: phase.name,
+    phaseFields: {
+      done: counters.done,
+      failed: counters.failed,
+      lastError: lastItemError,
+      // Templates found during the run (e.g. by the catalogue) raise the total
+      total: Math.max(total, counters.done + counters.failed + queue.length),
+    },
+  })
 
   let writing = false
+  let written = null
+  let writtenAt = 0
   const timer = setInterval(() => {
     if (writing) return
+    const next = progress()
+    const key = JSON.stringify(next)
+    if (key === written && Date.now() - writtenAt < PROGRESS_HEARTBEAT_MS) return
     writing = true
-    writeProgress()
+    runs()
+      .update(run.id, next)
+      .then(() => {
+        written = key
+        writtenAt = Date.now()
+      })
       .catch(err =>
         logWarn('mirror_sync_progress_failed', { message: err?.message })
       )
@@ -468,7 +479,7 @@ async function runDetailsPhase(run, phase, { isStopped }) {
     clearInterval(timer)
   }
   inFlight.clear()
-  await writeProgress()
+  await runs().update(run.id, progress())
   if (stopped) return { complete: false }
   if (noRoute) {
     return { complete: false, waitMs: waitForLanesMs(), refusal: lastRefusal }

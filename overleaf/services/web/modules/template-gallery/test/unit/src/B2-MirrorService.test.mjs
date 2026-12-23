@@ -209,6 +209,11 @@ function createMockCollection(initialDocs = []) {
       }
       return { acknowledged: true, matchedCount: 0, modifiedCount: 0 }
     },
+    async bulkWrite(ops) {
+      for (const { updateOne } of ops) {
+        await this.updateOne(updateOne.filter, updateOne.update, updateOne)
+      }
+    },
   }
 }
 

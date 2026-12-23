@@ -10,5 +10,5 @@ block content
 				.col-lg-6.offset-lg-3.col-xl-4.offset-xl-4
 					.page-header
 						h1 #{translate('we_are_back')}
-					p #{translate('app_running_normally', {appName: 'Overleaf'})}
+					p #{translate('app_running_normally', {appName: settings.appName})}
 					p !{translate('log_in_to_continue_working', {}, [{name: 'a', attrs: {href: '/login'}}])}

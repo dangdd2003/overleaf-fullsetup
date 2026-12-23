@@ -1,4 +1,3 @@
-import { ReactNode, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ParsedEquation } from '../../equation/parse-output'
 import { EquationResult } from '../../equation/generate'
@@ -7,7 +6,6 @@ import { MathKind } from '../../equation/context'
 import { previewTex } from '../../equation/math-render'
 import { normalizeBody } from '../../equation/wrap'
 import { GeneratorPhase, Versioned } from '../../generator/types'
-import { GeneratorImage } from '../../generator/image'
 import { GeneratorCard } from '../generator/generator-card'
 import { StreamingCodeBlock } from '../generator/streaming-text'
 import { DiffText } from '../writing-tools/diff-text'
@@ -25,8 +23,6 @@ export type EquationCardProps = {
   /** A provider retry while streaming; see GeneratorCard. */
   retry?: RetryingState | null
   imageAttached: boolean
-  /** The author's image, shown beside the preview to compare. */
-  image?: GeneratorImage | null
   phase: EquationPhase
   versions: EquationVersion[]
   index: number
@@ -61,23 +57,8 @@ export type EquationCardProps = {
 /** The review card under the passage. Renders only; the host decides. */
 export function EquationCard(props: EquationCardProps) {
   const { t } = useTranslation()
-  const { phase, versions, index, image } = props
+  const { phase, versions, index } = props
   const current: EquationVersion | undefined = versions[index]
-
-  const imageSrc = useMemo(
-    () => image && `data:${image.mediaType};base64,${image.data}`,
-    [image?.mediaType, image?.data]
-  )
-
-  const besideImage = (preview: ReactNode) =>
-    imageSrc ? (
-      <div className="ai-equation-compare">
-        <img src={imageSrc} alt={t('ai_assist_equation_image_alt', 'The equation image')} />
-        {preview}
-      </div>
-    ) : (
-      preview
-    )
 
   const editsLabel =
     current?.editCount === 1
@@ -94,12 +75,12 @@ export function EquationCard(props: EquationCardProps) {
       const body = normalizeBody(reply.body).body
       if (!body) return null
       const preview = previewTex(reply.form ?? 'display', body, props.math)
-      return besideImage(
+      return (
         <MathPreview tex={preview.tex} display={preview.display} definitions={props.definitions} />
       )
     }
     if (reply.body) {
-      return besideImage(
+      return (
         <div className="ai-generator-latex ai-equation-latex">
           <StreamingCodeBlock code={reply.body} isLive language="latex" />
         </div>
@@ -160,12 +141,10 @@ export function EquationCard(props: EquationCardProps) {
     >
       {current && (
         <>
-          {besideImage(
-            <MathPreview
-              {...previewTex(current.form, current.body, props.math)}
-              definitions={props.definitions}
-            />
-          )}
+          <MathPreview
+            {...previewTex(current.form, current.body, props.math)}
+            definitions={props.definitions}
+          />
           <details className="ai-generator-latex-details">
             <summary>{t('ai_assist_equation_latex', 'LaTeX')}</summary>
             <div className="ai-generator-latex ai-equation-latex">

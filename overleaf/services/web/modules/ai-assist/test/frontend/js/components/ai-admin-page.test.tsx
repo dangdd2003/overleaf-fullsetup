@@ -50,6 +50,40 @@ describe("Manage AI admin page", function () {
     expect(modelInput.value).to.equal("gpt-4o");
   });
 
+  it("says that a saved provider key has to be entered again, until it is changed", async function () {
+    fetchMock.get("/admin/ai/api/config", {
+      ...MOCK_CONFIG,
+      provider: { ...MOCK_CONFIG.provider, apiKeyUnreadable: true },
+    });
+    render(<AiAdminPage />);
+
+    expect(await screen.findAllByText(/A saved key can no longer be decrypted/)).to.not.be.empty;
+    fireEvent.change(screen.getByLabelText("API key"), { target: { value: "sk-new" } });
+    expect(screen.queryAllByText(/A saved key can no longer be decrypted/)).to.be.empty;
+  });
+
+  it("says that a saved web search key has to be entered again, and shows why a save failed", async function () {
+    const webSearch = {
+      sourceMode: "custom",
+      providers: { tavily: { enabled: true, apiKeys: ["••••••••"] } },
+    };
+    fetchMock.get("/admin/ai/api/web-tools", {
+      webSearch,
+      webToolsEnabled: true,
+      secretsUnreadable: true,
+    });
+    fetchMock.put("/admin/ai/api/web-tools", {
+      status: 400,
+      body: { error: "Reason from the server" },
+    });
+    window.history.replaceState(null, "", "/admin/ai?tab=web-tools");
+    render(<AiAdminPage />);
+
+    expect(await screen.findByText(/A saved key can no longer be decrypted/)).to.exist;
+    fireEvent.click(screen.getByRole("button", { name: "Disable web tools" }));
+    expect(await screen.findByText("Reason from the server")).to.exist;
+  });
+
   it("saves provider settings via PUT /admin/ai/api/config", async function () {
     fetchMock.get("/admin/ai/api/config", MOCK_CONFIG);
     fetchMock.put("/admin/ai/api/config", MOCK_CONFIG);

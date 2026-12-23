@@ -5,6 +5,7 @@
 import JobStore from '../jobs/JobStore.mjs'
 import { jobsCol } from '../persistence/Collections.mjs'
 import DedupCollector from '../storage/DedupCollector.mjs'
+import GalleryReadService from '../services/GalleryReadService.mjs'
 import StorageUsage from '../storage/StorageUsage.mjs'
 import { isValidToken } from '../util/GalleryUrls.mjs'
 import { logError } from '../observability/Log.mjs'
@@ -124,7 +125,9 @@ export async function restoreDuplicate(req, res) {
   const token = req.params?.token
   if (!isValidToken(token)) return sendCode(res, 400, 'invalid_token')
   try {
-    const result = await DedupCollector.restoreDuplicate(token)
+    const result = await DedupCollector.restoreDuplicate(token).finally(
+      GalleryReadService.clearListCache
+    )
     if (!result.restored) {
       return sendCode(res, result.reason === 'invalid_token' ? 400 : 404, result.reason)
     }

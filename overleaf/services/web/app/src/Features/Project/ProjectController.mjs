@@ -1,4 +1,4 @@
-import { getAdminFeatureOverrides } from '../Subscription/AdminFeatureOverride.mjs'
+import { getAdminFeatureOverrides, toolGroupSwitches } from '../Subscription/AdminFeatureOverride.mjs'
 import _ from 'lodash'
 import OError from '@overleaf/o-error'
 import crypto from 'node:crypto'
@@ -1045,6 +1045,13 @@ const _ProjectController = {
       if (!anonymous) {
         fullFeatureSet = await UserGetter.promises.getUserFeatures(userId)
       }
+      // The site admin's switch wins over the stored value, whatever set it
+      if (typeof userValues.adminOverrides.offlineMode === 'boolean') {
+        fullFeatureSet = {
+          ...fullFeatureSet,
+          offlineMode: userValues.adminOverrides.offlineMode,
+        }
+      }
 
       const hasPaidSubscription = isPaidSubscription(subscription)
       const aiFeaturesDisabled =
@@ -1119,6 +1126,7 @@ const _ProjectController = {
         projectName: project.name,
         gitBridgeAccess: userValues.adminOverrides.gitBridge !== false,
         gitBridgeTurnedOffByAdmin: userValues.adminOverrides.gitBridge === false,
+        aiToolSwitches: toolGroupSwitches(userValues.adminOverrides),
         canUseClsiCache:
           Features.hasFeature('saas') &&
           ownerFeatures?.compileGroup === 'priority',

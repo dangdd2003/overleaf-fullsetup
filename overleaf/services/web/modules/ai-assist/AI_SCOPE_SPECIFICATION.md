@@ -13,7 +13,7 @@ This document defines the architectural boundary, security perimeter, authorizat
 3. **Dedicated Module Spaces**:
    - `services/web/modules/ai-assist`: Frontend UI, agent execution coordinator, context builder, tool runners, connectors client, and web fetch pipelines.
    - `services/web/modules/mcp`: OAuth2 Authorization Server and REST API bridging Overleaf project resources to Model Context Protocol clients.
-   - `services/mcp`: Standalone MCP server exposing Overleaf tools (compile, file management, history, LaTeX parsing) over stdio / SSE.
+   - `services/mcp`: Standalone MCP server exposing Overleaf tools (compile, file management, comments, tracked changes, history, LaTeX parsing) over stdio / SSE.
 
 ---
 
@@ -24,6 +24,8 @@ This document defines the architectural boundary, security perimeter, authorizat
    - Run management routes (`streamRun`, `stopRun`, `approve`, `queueMessage`, `sendQueuedNow`, `setMode`) enforce ownership: non-owners cannot observe, stream, approve, cancel, or manipulate another user's run, even if they possess read/write access to the project.
 2. **Dynamic Permission Validation**:
    - Background runs do not retain permanent authorization. Before every state-mutating tool call (`edit_file`, `create_file`, `configure_compiler_settings`, and connector write tools), user project write permissions (`canUserWriteProjectContent`) are re-evaluated.
+   - Comment and tracked-change tools accept write or review permission (`canUserWriteOrReviewProjectContent`), and check it on every call. Users of a view-only link cannot use them.
+   - A run started by a Reviewer has no file edit, project setting, or compile tools; it can change a document only through a tracked change.
    - If user permissions are revoked mid-run, the agent immediately terminates with `accessRevoked`.
    - On account deletion or expiration, `AiAssistUserCleanup` immediately terminates all active user runs and removes associated private chats, checkpoints, and preferences.
 3. **Cross-Project Confinement**:
@@ -66,13 +68,16 @@ This document defines the architectural boundary, security perimeter, authorizat
 
 1. **Approval Gating**:
    - Destructive operations (`create_file`, `edit_file`, compiler configuration changes, and external connector write actions) require user review and explicit approval.
+   - Comment writes (`add_comment`, `reply_comment`, `resolve_comment`) ask for approval in Manual mode, post directly in Accept Edits mode, and are refused in Plan mode.
+   - `add_review` asks for no approval, because people accept or reject the tracked change in the review panel. It is refused in Plan mode, for `AGENTS.md`, and when its text does not match exactly.
+   - No AI or MCP tool deletes a comment, accepts or rejects a tracked change, or restores a file from history.
    - Unannotated MCP tools default to requiring user confirmation.
    - Instructions protection: edits or modifications to project agent instructions (`AGENTS.md`) always prompt for approval, even under automated edit modes (`acceptEdits`).
    - Approval decisions are cryptographically/uniquely bound to the specific `approvalId` to prevent replay or race exploitation.
 2. **Exfiltration Mitigation**:
    - Web fetch and search requests containing novel, model-constructed query parameters or oversized search payloads require verification to mitigate automated prompt exfiltration channels.
 3. **Untrusted Data Framing**:
-   - Content retrieved from project files, web fetches, PDF logs, and external connectors is explicitly demarcated as untrusted input in system prompts, preventing tool outputs from overriding system-level instructions.
+   - Content retrieved from project files, comments, version history, web fetches, PDF logs, and external connectors is explicitly demarcated as untrusted input in system prompts, preventing tool outputs from overriding system-level instructions.
 
 ---
 

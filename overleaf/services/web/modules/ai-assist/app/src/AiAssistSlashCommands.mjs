@@ -1,5 +1,4 @@
 import {
-  COMMENT_TOOLS,
   FILE_EDIT_TOOLS,
   PLAN_TOOL,
   READ_ONLY_TOOLS,
@@ -11,9 +10,8 @@ import {
  * (frontend/js/features/ai-assist/agent/slash-commands/catalog.ts). The ids
  * must match it exactly: the unit tests check the set.
  *
- * `read` commands only look at the project; `review` commands may also add
- * comments; `edit` commands may change files and compile. None may change
- * settings.
+ * `read` commands only look at the project; `edit` commands may also change
+ * files and compile. Neither may change settings.
  */
 export const SLASH_COMMAND_SCOPES = {
   fix: 'edit',
@@ -29,7 +27,7 @@ export const SLASH_COMMAND_SCOPES = {
   equation: 'edit',
   explain: 'read',
   summarize: 'read',
-  review: 'review',
+  review: 'read',
   check: 'read',
 }
 
@@ -70,15 +68,15 @@ export function activeCommandFrom(entry) {
  * `options` is the connector description for an mcp__ tool, as decide takes.
  */
 export function scopeDecision(scope, toolName, options = {}) {
-  if (scope !== 'read' && scope !== 'review' && scope !== 'edit') return 'allow'
+  if (scope !== 'read' && scope !== 'edit') return 'allow'
 
   // Like Plan's present_plan: the mode alone decides whether a plan is shown
   if (toolName === PLAN_TOOL) return 'allow'
 
   if (isConnectorTool(toolName)) {
     // Read-only connectors are looked up in the mode; the rest are not reads
-    if (scope === 'edit') return 'allow'
-    return options?.readOnly === true ? 'allow' : 'deny'
+    if (scope === 'read') return options?.readOnly === true ? 'allow' : 'deny'
+    return 'allow'
   }
 
   if (READ_ONLY_TOOLS.has(toolName)) return 'allow'
@@ -93,8 +91,6 @@ export function scopeDecision(scope, toolName, options = {}) {
   ) {
     return 'allow'
   }
-
-  if (scope === 'review' && COMMENT_TOOLS.has(toolName)) return 'allow'
 
   // Settings, compiling and file changes under `read`, and any tool this list
   // does not know: a command that reads does not get to act
@@ -114,7 +110,6 @@ export function combineDecisions(...decisions) {
 
 const SCOPE_LIMITS = {
   read: 'this command only reads',
-  review: 'this command only reads and comments',
   edit: 'this command only edits files and compiles',
 }
 

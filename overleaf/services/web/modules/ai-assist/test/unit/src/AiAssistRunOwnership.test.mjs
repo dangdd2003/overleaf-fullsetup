@@ -44,7 +44,7 @@ describe('AiAssistRunController initiating-user ownership', function () {
         expectDenied(ctx)
         // The ownership gate answers before any project check
         expect(ctx.authorization.canUserReadProject.called).to.equal(false)
-        expect(ctx.authorization.canUserWriteProjectContent.called).to.equal(
+        expect(ctx.authorization.canUserWriteOrReviewProjectContent.called).to.equal(
           false
         )
       })
@@ -79,7 +79,7 @@ describe('AiAssistRunController initiating-user ownership', function () {
         expectDenied(ctx)
         const checked =
           ctx.authorization.canUserReadProject.calledWith(owner, 'p1') ||
-          ctx.authorization.canUserWriteProjectContent.calledWith(owner, 'p1')
+          ctx.authorization.canUserWriteOrReviewProjectContent.calledWith(owner, 'p1')
         expect(checked).to.equal(true)
       })
     }
@@ -120,7 +120,7 @@ describe('AiAssistRunController initiating-user ownership', function () {
     const subscriber = { subscribe: sinon.stub().resolves(() => {}) }
     const authorization = {
       canUserReadProject: sinon.stub().resolves(projectAccess),
-      canUserWriteProjectContent: sinon.stub().resolves(projectAccess),
+      canUserWriteOrReviewProjectContent: sinon.stub().resolves(projectAccess),
     }
     const controller = new AiAssistRunController({
       manager,

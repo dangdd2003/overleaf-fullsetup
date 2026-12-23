@@ -49,16 +49,23 @@ function invalid(res, message, { allowed, hint } = {}) {
 
 /**
  * Yields accessible projects from ProjectGetter.findAllUsersProjects in
- * ACCESS_BUCKETS order, tagged with accessLevel and owned flag.
+ * ACCESS_BUCKETS order, tagged with accessLevel, owned flag, and whether the
+ * access comes from a sharing link rather than an invitation.
  *
  * @param {Record<string, Array<object>>} all
- * @returns {Array<{ project: object, accessLevel: string, owned: boolean }>}
+ * @returns {Array<{ project: object, accessLevel: string, owned: boolean,
+ *   viaLink: boolean }>}
  */
 function accessibleProjects(all) {
   const rows = []
   for (const [bucket, accessLevel] of ACCESS_BUCKETS) {
     for (const project of all[bucket] || []) {
-      rows.push({ project, accessLevel, owned: bucket === 'owned' })
+      rows.push({
+        project,
+        accessLevel,
+        owned: bucket === 'owned',
+        viaLink: bucket.startsWith('token'),
+      })
     }
   }
   return rows

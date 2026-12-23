@@ -291,16 +291,42 @@ describe('GoogleDriveOutboundWorker', () => {
       )
     })
 
-    it('clears the failure state when the queue drains cleanly', async () => {
+    it.each([
+      { consecutiveFailures: 2 },
+      { backoffUntil: new Date() },
+      { lastOutboundError: 'boom' },
+    ])('clears the failure state when the queue drains cleanly: %o', async failure => {
       const state = stateWith({
         'main%2Etex': { op: 'upsert', entityType: 'doc', entityId: 'doc-1' },
-      })
+      }, failure)
 
       await GoogleDriveOutboundWorker.flushProject(state)
 
       expect(GoogleDriveSyncManager.clearSyncFailure).toHaveBeenCalledWith(
         projectId
       )
+    })
+
+    it('does not write the failure state when there was no failure', async () => {
+      await GoogleDriveOutboundWorker.flushProject(stateWith({
+        'main%2Etex': { op: 'upsert', entityType: 'doc', entityId: 'doc-1' },
+      }, { consecutiveFailures: 0 }))
+
+      expect(GoogleDriveSyncManager.handleOutboundDocUpdate).toHaveBeenCalled()
+      expect(GoogleDriveSyncManager.clearSyncFailure).not.toHaveBeenCalled()
+    })
+
+    it('stops before the next change once access is lost', async () => {
+      GoogleDriveSyncManager.hasProjectAccess
+        .mockResolvedValueOnce(true)
+        .mockResolvedValueOnce(true)
+        .mockResolvedValueOnce(false)
+      await GoogleDriveOutboundWorker.flushProject(stateWith({
+        'a%2Etex': { op: 'upsert', entityType: 'doc', entityId: 'doc-1' },
+        'b%2Etex': { op: 'upsert', entityType: 'doc', entityId: 'doc-2' },
+      }))
+      expect(GoogleDriveSyncManager.handleOutboundDocUpdate).toHaveBeenCalledTimes(1)
+      expect(db.googleDriveProjectStates.updateOne).not.toHaveBeenCalled()
     })
 
     it('skips the project entirely when the lock is held', async () => {

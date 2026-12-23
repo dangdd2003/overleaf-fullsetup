@@ -8,7 +8,6 @@ import UserAuditLogHandler from '../../../../app/src/Features/User/UserAuditLogH
 import OneTimeTokenHandler from '../../../../app/src/Features/Security/OneTimeTokenHandler.mjs'
 import { db, ObjectId } from '../../../../app/src/infrastructure/mongodb.mjs'
 import {
-  countUsersByStatus,
   getActiveUsers,
   getDeletedUsers,
   getUserById,
@@ -94,11 +93,14 @@ const ADMIN_DELETED_USER_FIELDS = [
 ]
 
 // A deleted user keeps its document in deletedUsers until it expires
-async function findDeletedUserRecord(userId) {
-  return await db.deletedUsers.findOne({
-    'deleterData.deletedUserId': new ObjectId(String(userId)),
-    user: { $type: 'object' },
-  })
+async function findDeletedUserRecord(userId, projection = {}) {
+  return await db.deletedUsers.findOne(
+    {
+      'deleterData.deletedUserId': new ObjectId(String(userId)),
+      user: { $type: 'object' },
+    },
+    { projection }
+  )
 }
 
 // The page's view of a deleted user: the archived fields, with the deleter
@@ -181,14 +183,6 @@ export const AdminUserManagementController = {
     res.render(Path.resolve(__dirname, '../views/users_overview'))
   },
 
-  async getOverview(req, res, next) {
-    try {
-      res.json({ users: await countUsersByStatus() })
-    } catch (err) {
-      next(err)
-    }
-  },
-
   async renderUserDetailPage(req, res, next) {
     try {
       const { userId } = req.params
@@ -197,7 +191,7 @@ export const AdminUserManagementController = {
       }
 
       const targetUser = await getUserById(userId)
-      if (!targetUser && !(await findDeletedUserRecord(userId))) {
+      if (!targetUser && !(await findDeletedUserRecord(userId, { _id: 1 }))) {
         return res.status(404).render('general/404')
       }
 
@@ -282,31 +276,10 @@ export const AdminUserManagementController = {
       const callerUserId = SessionManager.getLoggedInUserId(req.session)
       const isSelf = String(callerUserId) === String(userId)
       const { user: login, locked } = await loadAccountAuth(userId)
-      const githubSync = Settings.enableGithubSync
-        ? await (await import('./AdminUserFeatures.mjs')).effectiveGithubSync(userId)
-        : undefined
-      const syncFeatures = Settings.enableGoogleDriveSync || Settings.enableGitlabSync || Settings.enableGiteaSync || Settings.enableDropboxSync || Settings.enableNextcloudSync
-        ? await (await import('./AdminUserFeatures.mjs')).effectiveSyncFeatures(userId)
-        : {}
-      const importExport =
-        Settings.enablePandocConversions ||
-        Settings.enableBulkImport ||
-        Settings.enablePythonRunner
-          ? await (
-              await import('./AdminUserFeatures.mjs')
-            ).effectiveImportExport(userId)
-          : {}
-      const references = Settings.enableReferences
-        ? await (
-            await import('./AdminUserFeatures.mjs')
-          ).effectiveReferences(userId)
-        : {}
-      const access = await (
-        await import('./AdminUserFeatures.mjs')
-      ).effectiveAccessFeatures(userId)
-      const adminPanel = (login?.featuresOverrides ?? []).find(
-        override => override.note === 'admin-panel'
+      const { effectiveFeatures, getAdminOverride } = await import(
+        './AdminUserFeatures.mjs'
       )
+      const adminFeatures = await getAdminOverride(login ?? {})
       res.json({
         user: {
           ...user,
@@ -317,13 +290,9 @@ export const AdminUserManagementController = {
           locked,
           features: {
             ...user.features,
-            ...(githubSync !== undefined && { githubSync }),
-            ...syncFeatures,
-            ...importExport,
-            ...references,
-            ...access,
+            ...(await effectiveFeatures(userId, adminFeatures)),
           },
-          adminFeatures: adminPanel?.features ?? {},
+          adminFeatures,
         },
         config: { retentionDays },
         isSelf,
@@ -873,16 +842,31 @@ export const AdminUserManagementController = {
         ]
       }
       const statusMatches = {
-        all: liveMatch,
-        active: { ...liveMatch, archived: { $ne: ownerId }, trashed: { $ne: ownerId } },
-        archived: { ...liveMatch, archived: ownerId, trashed: { $ne: ownerId } },
-        trashed: { ...liveMatch, trashed: ownerId },
+        all: {},
+        active: { archived: { $ne: ownerId }, trashed: { $ne: ownerId } },
+        archived: { archived: ownerId, trashed: { $ne: ownerId } },
+        trashed: { trashed: ownerId },
       }
-      const [all, active, archived, trashed, deleted] = await Promise.all([
-        ...Object.values(statusMatches).map(match => Project.countDocuments(match)),
+      const [[live], deleted] = await Promise.all([
+        // One pass over the owner's projects answers every status
+        Project.aggregate([
+          { $match: liveMatch },
+          { $project: { archived: 1, trashed: 1 } },
+          {
+            $facet: Object.fromEntries(
+              Object.entries(statusMatches).map(([key, match]) => [
+                key,
+                [{ $match: match }, { $count: 'n' }],
+              ])
+            ),
+          },
+        ]).exec(),
         db.deletedProjects.countDocuments(deletedMatch),
       ])
-      const counts = { all, active, archived, trashed, deleted }
+      const counts = { deleted }
+      for (const key of Object.keys(statusMatches)) {
+        counts[key] = live[key][0]?.n ?? 0
+      }
 
       let rows
       let total
@@ -922,7 +906,7 @@ export const AdminUserManagementController = {
           deletedAt: entry.deleterData.deletedAt || null,
         }))
       } else {
-        const projects = await Project.find(statusMatches[status], {
+        const projects = await Project.find({ ...liveMatch, ...statusMatches[status] }, {
             name: 1,
             lastUpdated: 1,
             collaberator_refs: 1,
@@ -935,6 +919,7 @@ export const AdminUserManagementController = {
             .sort({ [sort]: order, _id: order })
             .skip((page - 1) * limit)
             .limit(limit)
+            .lean()
         total = counts[status]
         rows = (projects || []).map(p => ({
           _id: p._id.toString(),
@@ -1114,15 +1099,17 @@ export const AdminUserManagementController = {
       }
       const searchMatch = matchQuery.$or ? { $or: matchQuery.$or } : {}
       if (operation) matchQuery.operation = operation
-      const [entries, total, counts] = await Promise.all([
+      const [entries, counts] = await Promise.all([
         UserAuditLogEntry.find(matchQuery)
           .sort({ timestamp: -1, _id: -1 })
           .skip((page - 1) * limit)
           .limit(limit)
           .lean(),
-        UserAuditLogEntry.countDocuments(matchQuery),
         getUserAuditLogCounts(userId, searchMatch),
       ])
+      const total = operation
+        ? (counts.operations.find(row => row.operation === operation)?.count ?? 0)
+        : counts.all
 
       const initiatorIds = [
         ...new Set(

@@ -1,6 +1,14 @@
 import { describe, it, afterEach, vi } from 'vitest'
+
+const adminSwitches = vi.hoisted(() => ({ value: {} }))
+vi.mock('../../../../../../app/src/Features/Subscription/AdminFeatureOverride.mjs', async importOriginal => ({
+  ...await importOriginal(),
+  getAdminFeatureOverrides: async () => adminSwitches.value,
+  getAdminFeatureOverride: async (_userId, key) => adminSwitches.value[key],
+}))
 import { expect } from 'chai'
 import Settings from '@overleaf/settings'
+import { connectorRefusal } from '../../../../app/src/connectors/ConnectorAccess.mjs'
 import ConnectorService from '../../../../app/src/connectors/ConnectorService.mjs'
 import { ConnectorController } from '../../../../app/src/connectors/ConnectorController.mjs'
 
@@ -35,7 +43,21 @@ describe('ConnectorController.oauthCallback', function () {
 
   afterEach(function () {
     vi.restoreAllMocks()
+    adminSwitches.value = {}
     Settings.siteUrl = originalSiteUrl
+  })
+
+  it('does not finish OAuth after an admin switched connectors off', async function () {
+    for (const switches of [{ connectorTools: false }, { ai: false, connectorTools: true }]) {
+      adminSwitches.value = switches
+      expect((await connectorRefusal(USER_ID)).code).to.equal('connectors_turned_off')
+    }
+    vi.spyOn(ConnectorService, 'pendingConnectorId').mockResolvedValue(CONNECTOR_ID)
+    const callback = vi.spyOn(ConnectorService, 'handleCallback')
+    const outcome = await runCallback({ code: 'c', state: 's' })
+    expect(outcome.status).to.equal('error')
+    expect(outcome.error).to.equal('Connectors are not available for this account.')
+    expect(callback.mock.calls).to.have.lengthOf(0)
   })
 
   it('reports connected only when the follow-up connect succeeded', async function () {

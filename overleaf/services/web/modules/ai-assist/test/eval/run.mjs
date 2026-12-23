@@ -258,6 +258,7 @@ async function runTask(task, { makeClient, providerSettings, timeoutMs }, index)
     clientFactory: () => instrument(makeClient(task), stats),
     chatHistoryStore: fakeChatHistory,
     checkpointStore: { saveCheckpoint: async () => ({}) },
+    loadAdminSwitches: async () => ({}),
   })
 
   const runId = `eval-${task.id}-${index}`

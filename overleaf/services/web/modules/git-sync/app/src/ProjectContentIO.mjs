@@ -6,6 +6,7 @@ import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import ProjectEntityHandler from '../../../../app/src/Features/Project/ProjectEntityHandler.mjs'
 import DocstoreManager from '../../../../app/src/Features/Docstore/DocstoreManager.mjs'
+import Errors from '../../../../app/src/Features/Errors/Errors.js'
 import HistoryManager from '../../../../app/src/Features/History/HistoryManager.mjs'
 import { classifySyncEntry, isExcludedSyncPath } from './Exclusions.mjs'
 import SyncEngine from './SyncEngine.mjs'
@@ -96,9 +97,23 @@ function _docText(lines) {
   return lines.join('\n') + '\n'
 }
 
+export function docHash(lines) {
+  return `doc:${crypto.createHash('sha1').update(lines.join('\n')).digest('hex')}`
+}
+
 function docTarget(doc, lines) {
-  const hash = crypto.createHash('sha1').update(lines.join('\n')).digest('hex')
-  return { id: String(doc._id), hash: `doc:${hash}` }
+  return { id: String(doc._id), hash: docHash(lines) }
+}
+
+// The hash of one document as Overleaf holds it now, or null when it is gone
+async function getDocHash(projectId, docId) {
+  try {
+    const { lines } = await DocstoreManager.promises.getDoc(projectId, docId)
+    return docHash(lines)
+  } catch (err) {
+    if (err instanceof Errors.NotFoundError) return null
+    throw err
+  }
 }
 
 /**
@@ -256,7 +271,7 @@ async function readProjectTree(repoDir, symlinkPaths) {
 }
 
 const ProjectContentIO = {
-  promises: { materializeProject, readProjectTree, snapshotProject },
+  promises: { materializeProject, readProjectTree, snapshotProject, getDocHash },
 }
 
 export default ProjectContentIO

@@ -173,12 +173,17 @@ export class AiAssistCheckpointController {
 
     const lines = (fileInfo.originalContent ?? '').split('\n')
     if (docId && this.docUpdater?.setDocument) {
+      // Undoing, so that putting back text a tracked change replaced also
+      // clears that tracked change
       await this.docUpdater.setDocument(
         ids.projectId,
         docId,
         ids.userId,
         lines,
-        'ai-assist'
+        'ai-assist',
+        false,
+        undefined,
+        true
       )
     } else if (this.editorController?.promises?.upsertDocWithPath) {
       // The doc was deleted after the checkpoint: recreate it at its path.

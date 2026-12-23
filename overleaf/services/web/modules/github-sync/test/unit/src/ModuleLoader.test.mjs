@@ -29,6 +29,7 @@ describe('github-sync module', function () {
     syncManager = {
       promises: {
         markProjectModified: vi.fn().mockResolvedValue(undefined),
+        checkProjectChanges: vi.fn().mockResolvedValue(undefined),
         onUserRemoved: vi.fn().mockResolvedValue(undefined),
         unlinkAccount: vi.fn().mockResolvedValue(undefined),
         onProjectInactive: vi.fn().mockResolvedValue(undefined),
@@ -160,6 +161,24 @@ describe('github-sync module', function () {
       expect(syncManager.promises.markProjectModified).toHaveBeenCalledWith(
         'project-1'
       )
+    })
+
+    it('checks a project once for its edits, but not for its own file writes', async function () {
+      const { default: GithubSyncModule } = await import(INDEX)
+      const hooks = GithubSyncModule.hooks.promises
+      vi.useFakeTimers()
+      try {
+        await hooks.fileModified('own', 'f', '/f', 'github')
+        await hooks.docModified('p', 'd')
+        await hooks.fileModified('p', 'f', '/f', 'editor')
+        await hooks.entityDeleted('p', '/f', 'file', 'editor')
+        await vi.advanceTimersByTimeAsync(60_000)
+      } finally {
+        vi.useRealTimers()
+      }
+      expect(syncManager.promises.checkProjectChanges.mock.calls).toEqual([
+        ['p', { docIds: ['d'], changedAt: expect.any(Date) }],
+      ])
     })
 
     it('forwards lifecycle hooks to the sync manager', async function () {

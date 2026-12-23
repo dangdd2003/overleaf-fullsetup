@@ -9,6 +9,7 @@ import Scheduler from './Scheduler.mjs'
 import { logError, logInfo, logWarn } from '../observability/Log.mjs'
 
 const STOP_WAIT_MS = 5_000
+const MAINTENANCE_CHECK_MS = 60_000
 
 // One lease, one leader. The process holding the 'crawler' lease drives the
 // overleaf.com mirror (Scheduler) and runs the maintenance jobs (gc, integrity).
@@ -23,6 +24,7 @@ let lastTickAt = null
 let activeJob = null
 let tickInFlight = null
 let holdsCrawler = false
+let maintenanceCheckAt = 0
 
 const HANDLERS = {
   integrity: IntegrityJob,
@@ -110,7 +112,10 @@ async function runTick(cfg) {
 
 async function runJobsTick(cfg, jobLeaseMs) {
   try {
-    await Scheduler.enqueueMaintenanceIfDue(cfg)
+    if (Date.now() >= maintenanceCheckAt) {
+      await Scheduler.enqueueMaintenanceIfDue(cfg)
+      maintenanceCheckAt = Date.now() + MAINTENANCE_CHECK_MS
+    }
     // Nothing new is claimed once stopping.
     if (!running) return
     const job = await JobStore.claimNext(RUNNER_ID, Date.now(), jobLeaseMs)
@@ -216,6 +221,7 @@ async function heartbeat(cfg) {
 export function start(cfg = DEFAULTS) {
   if (running) return
   running = true
+  maintenanceCheckAt = 0
   const pollIntervalMs = cfg?.runner?.pollIntervalMs || 15_000
   const heartbeatMs = cfg?.runner?.heartbeatMs || 60_000
 

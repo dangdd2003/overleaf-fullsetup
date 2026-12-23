@@ -46,20 +46,22 @@ const ITEM_INDEXES = [
     keys: { 'integrity.lastCheckedAt': 1 },
     options: { name: 'integrity_lastCheckedAt' },
   },
-  // dedup: tombstones are excluded from every read path; PDFs are grouped by hash
-  { keys: { duplicateOf: 1 }, options: { name: 'duplicateOf_1' } },
-  { keys: { 'media.pdfSha': 1 }, options: { name: 'media_pdfSha_1' } },
   // matches the admin list sort; its filters never constrain duplicateOf
   {
     keys: { title: 1, _id: 1 },
     options: { name: 'admin_list_title' },
   },
+  // Holds every field of CatalogueService.getSummaryCounts, and serves the
+  // lookups of tombstoned duplicates
   {
     keys: {
       duplicateOf: 1,
       'mirror.removedAt': 1,
       'mirror.detailAt': 1,
       'mirror.attempts': 1,
+      state: 1,
+      'mirror.unpublishedByCrawler': 1,
+      token: 1,
     },
     options: { name: 'admin_summary_counts' },
   },

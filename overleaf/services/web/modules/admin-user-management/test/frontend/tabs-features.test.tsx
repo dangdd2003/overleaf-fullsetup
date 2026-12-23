@@ -172,6 +172,29 @@ describe('admin user features tab', function () {
     await waitFor(() => expect(body).to.deep.equal({ pythonRunner: false }))
   })
 
+  it('switches offline editing when it is enabled, and shows an unset one as off', async function () {
+    const user = makeUser({
+      features: { ...makeUser().features, offlineMode: true },
+    })
+    let body: unknown
+    fetchMock.post(endpoint, ({ options }) => {
+      body = JSON.parse(options.body as string)
+      return { features: user.features, adminFeatures: {} }
+    })
+    const { unmount } = renderTab({ user })
+    expect(input('offlineMode')).to.not.exist
+    unmount()
+    const { unmount: unmountUnset } = renderTab({ offlineEditingEnabled: true })
+    expect(input('offlineMode').checked).to.be.false
+    unmountUnset()
+
+    renderTab({ user, offlineEditingEnabled: true })
+    expect(input('offlineMode').checked).to.be.true
+    fireEvent.click(input('offlineMode'))
+    fireEvent.click(saveButton())
+    await waitFor(() => expect(body).to.deep.equal({ offlineMode: false }))
+  })
+
   it('switches the References features when they are enabled', async function () {
     const user = makeUser({
       features: { ...makeUser().features, library: true, librarySync: false },
@@ -263,6 +286,45 @@ describe('admin user features tab', function () {
     await waitFor(() => expect(onUserUpdated.calledOnce).to.be.true)
     expect(body).to.deep.equal({ ai: null })
     expect(input('ai').checked).to.be.true
+  })
+
+  it('switches the tool groups the site offers', async function () {
+    const user = makeUser({
+      features: { ...makeUser().features, editingTools: true, tagTools: false },
+    })
+    let body: unknown
+    fetchMock.post(endpoint, ({ options }) => {
+      body = JSON.parse(options.body as string)
+      return { features: user.features, adminFeatures: {} }
+    })
+    renderTab({ user })
+    expect(input('tagTools').checked).to.be.false
+    expect(input('webTools')).to.be.null
+    fireEvent.click(input('editingTools'))
+    fireEvent.click(input('tagTools'))
+    fireEvent.click(saveButton())
+    await waitFor(() =>
+      expect(body).to.deep.equal({ editingTools: false, tagTools: true })
+    )
+  })
+
+  it('shows what a saved switch changed in other rows, and keeps unsaved edits', async function () {
+    const user = makeUser({
+      features: { ...makeUser().features, mcp: false, tagTools: false },
+    })
+    let answer: (value: unknown) => void = () => {}
+    fetchMock.post(endpoint, () => new Promise<any>(resolve => (answer = resolve)))
+    const { onUserUpdated } = renderTab({ user, mcpEnabled: true })
+    fireEvent.click(input('mcp'))
+    fireEvent.click(saveButton())
+    fireEvent.click(input('trackChanges'))
+    answer({
+      features: { ...user.features, mcp: true, tagTools: true },
+      adminFeatures: { mcp: true },
+    })
+    await waitFor(() => expect(onUserUpdated.calledOnce).to.be.true)
+    await waitFor(() => expect(input('tagTools').checked).to.be.true)
+    expect(input('trackChanges').checked).to.be.false
   })
 
   it('blocks saving an invalid collaborator limit or compile timeout', function () {

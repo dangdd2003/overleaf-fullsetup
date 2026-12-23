@@ -336,6 +336,7 @@ describe('A1 GalleryUrls & GalleryCopy', function () {
 
 describe('A1 GalleryReadService', function () {
   beforeEach(function () {
+    SyncSettings.resetForTests()
     GalleryReadService.clearComputedTagCacheForTests()
   })
 
@@ -481,7 +482,7 @@ describe('A1 GalleryReadService', function () {
     })
     expect(p2.topPicks).toEqual([])
 
-    vi.spyOn(SyncSettings, 'get').mockResolvedValue({ autoSync: true })
+    vi.spyOn(SyncSettings, 'isAutoSyncOn').mockResolvedValue(true)
     // Unscraped scope triggers ensureTag and falls back to computeTagFallback
     const ensureTagSpy = vi
       .spyOn(MirrorService, 'ensureTag')
@@ -532,7 +533,7 @@ describe('A1 GalleryReadService', function () {
   })
 
   it('fetches detail on demand in automatic mode when mirror.detailAt is missing', async function () {
-    vi.spyOn(SyncSettings, 'get').mockResolvedValue({ autoSync: true })
+    vi.spyOn(SyncSettings, 'isAutoSyncOn').mockResolvedValue(true)
     const unhydrated = {
       token: 'fqrcrzrkynpp',
       objectID: '12345',
@@ -547,8 +548,7 @@ describe('A1 GalleryReadService', function () {
     const mockItems = {
       findOne: vi
         .fn()
-        // servedToken lookup, then the item itself, then the hydrated re-read
-        .mockResolvedValueOnce({ token: 'fqrcrzrkynpp' })
+        // the item, then the hydrated re-read
         .mockResolvedValueOnce(unhydrated)
         .mockResolvedValueOnce(hydrated),
     }
@@ -724,7 +724,7 @@ describe('A1 TemplateGalleryRouter & GalleryController', function () {
   })
 
   it('renders detail page with canonical URL for wrong slug and supports admin preview', async function () {
-    vi.spyOn(GalleryReadService, 'getItemByToken').mockResolvedValue({
+    const draft = {
       token: 'fqrcrzrkynpp',
       family: 'template',
       slug: 'lecture-notes',
@@ -738,7 +738,10 @@ describe('A1 TemplateGalleryRouter & GalleryController', function () {
       mainText: '\\documentclass{article}',
       lastUpdatedAt: new Date('2026-01-01T00:00:00Z'),
       tags: [{ name: 'cv', title: 'CVs and résumés' }],
-    })
+    }
+    vi.spyOn(GalleryReadService, 'getItemByToken').mockImplementation(
+      async (token, { includeUnpublished }) => (includeUnpublished ? draft : null)
+    )
     vi.spyOn(SessionManager, 'getLoggedInUserId').mockReturnValue('admin-1')
     vi.spyOn(
       AuthorizationManager.promises,

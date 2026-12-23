@@ -352,9 +352,10 @@ describe('GitHubSyncManager', function () {
     ]
     const original = new Map([['removed-on-github.tex', 'old'], ['main.tex', 'old']])
     state.contentIO.materializeProject = async (_, __, { snapshot }) => {
-      for (const [path, hash] of original) snapshot.set(path, hash)
+      for (const [path, hash] of original) snapshot.set(path, { id: path, hash })
     }
-    state.contentIO.snapshotProject = async () => new Map(original)
+    state.contentIO.snapshotProject = async () =>
+      new Map([...original].map(([path, hash]) => [path, { id: path, hash }]))
     const appliedChangeSets = []
     state.fileOps.applyChangeSet = async (_pid, _uid, _dir, changes) => {
       appliedChangeSets.push(changes)

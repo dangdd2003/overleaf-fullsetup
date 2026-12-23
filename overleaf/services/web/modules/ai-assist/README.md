@@ -30,6 +30,12 @@ The assistant can inspect a project outline and included files, packages, labels
 
 Slash commands provide focused prompts: `/fix`, `/layout`, `/preamble`, `/rewrite`, `/proofread`, `/translate`, `/cite`, `/bib`, `/table`, `/figure`, `/equation`, `/explain`, `/summarize`, `/review`, and `/check`.
 
+### Comments, tracked changes, and version history
+
+The assistant can list, add, answer, and resolve comments, list tracked changes, save an edit as a tracked change, and report who changed a file and what changed between two versions. Writes are made under the user's name and appear live in open editors. In Manual mode the user approves each comment action; a tracked change needs no approval, because people accept or reject it in the review panel. The assistant cannot delete comments, accept or reject tracked changes, or restore files. Rewinding a chat undoes the assistant's tracked changes, but not the comments it posted.
+
+Comment and tracked-change tools are offered only when the `collaboration` module is on. The Reviewer role can use the chat too: the assistant can then comment and suggest, but not edit files, change project settings, or compile. A site administrator can turn the whole group off for one user.
+
 ### Compiled PDF tools
 
 The assistant can view a PDF page or overview, search rendered text, map a page element back to source, compare the latest two builds, inspect typography and layout, and move the user's PDF viewer to highlighted source. PDF tools are read-only and available in every mode. The current PDF view and selected text or region can also provide context to a chat turn.
@@ -159,6 +165,7 @@ The editor applies model output only through the feature's UI: chat mode gates a
 - `frontend/js/features/ai-assist/{completion,language-suggestions,writing-tools,texgpt,equation,table,generator}/`: editor feature workflows and result handling.
 - `app/src/AiAssistRunRouter.mjs`: API routes; `AiAssistRunManager.mjs` owns chat and compile-log runs; `AiAssistProviderController.mjs` relays individual provider calls.
 - `app/src/AiAssistTools.mjs` and `app/src/connectors/`: agent tool behavior and external MCP connectors.
+- `app/src/AiAssistCollaboratorTools.mjs` and `AiAssistHistory.mjs`: comment, tracked-change, and version-history tools. The comment and review logic is in the `collaboration` module, shared with the MCP server.
 - `app/src/AiAssistChatHistoryStore.mjs`, `AiAssistCheckpointStore.mjs`, and `AiAssistLanguageCheckStore.mjs`: local-file persistence for chats, rewind snapshots, and shared language-check results.
 
 ## Configuration
@@ -168,6 +175,7 @@ Set these in `variable.env` (or the environment for the `overleaf` service). Res
 | Environment variable                       | Default | Purpose                                                                                                                                            |
 | :----------------------------------------- | :------ | :------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `AI_ASSIST_ENABLED`                        | `false` | Enables the module and its editor features.                                                                                                        |
+| `AI_ASSIST_TOKEN_ENCRYPTION_SECRET`        | Generated | Encrypts saved provider keys, web search keys and connector credentials. Generated and persisted under `/var/lib/overleaf/secret/` by `server-ce/init_scripts/100_generate_ai_assist_secret.sh` when unset. At least 16 characters. |
 | `AI_ASSIST_REQUEST_TIMEOUT_SECONDS`        | `180`   | Maximum wait for a model's first response.                                                                                                         |
 | `DOCKER_HOST_GATEWAY`                      | auto    | Docker host address for reaching a model at `localhost` from the Overleaf container; set it for host networking or Podman if auto-detection fails. |
 | `AI_ASSIST_WEB_TOOLS_ENABLED`              | AI Assist setting | Enables web search and fetch; set to `false` to disable. Search requires a configured provider.                                          |
@@ -239,4 +247,14 @@ AI Assist creates no Overleaf project role. Existing account and project permiss
 | Web cache                         | `/var/lib/overleaf/data/ai-assist/web-cache.sqlite` | Cached search results and fetched pages; rebuildable.                            |
 | Active run status and events      | Redis                                               | Reconnectable run state; expires after up to 7 days and is not the chat archive. |
 
-Back up the Overleaf data volume and MongoDB to retain chat history, checkpoints, user configuration, and connectors. Preserve the Overleaf session secret so encrypted credentials remain readable. The model provider receives the prompt, selected context, and tool results needed for the request; configure the hosted provider according to your data policies.
+Back up the Overleaf data volume and MongoDB to retain chat history, checkpoints, user configuration, and connectors. The data volume also holds the secret that encrypts saved credentials (see below), so keep it with the database backup. The model provider receives the prompt, selected context, and tool results needed for the request; configure the hosted provider according to your data policies.
+
+### Saved credentials
+
+Provider keys, web search keys, connector headers, OAuth tokens and OAuth client secrets are encrypted with `@overleaf/access-token-encryptor` under `AI_ASSIST_TOKEN_ENCRYPTION_SECRET`. Each value also carries an HMAC of its content and of the record it belongs to, so a changed value, or one copied into another record, is refused. Older versions of this module cannot read these values.
+
+Values saved before this secret existed were encrypted with the session secret. They still open while that secret is unchanged, and are rewritten under the new one the first time they are used.
+
+> **Before upgrading an instance without `OVERLEAF_SESSION_SECRET`:** its session secret is random and is lost with the old container. To keep the saved credentials, read it from the running container with `docker exec <container> cat /etc/container_environment/CRYPTO_RANDOM` and set it as `OVERLEAF_SESSION_SECRET` before you start the new one. Keep it set: values that have not been used yet still depend on it.
+
+A value that can no longer be opened has to be entered again. `/admin/ai` says so for provider and web search keys, and connectors ask for a new sign-in.

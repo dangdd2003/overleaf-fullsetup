@@ -14,29 +14,7 @@ vi.mock(
   })
 )
 
-// The review service needs the whole core; these tests stub it per call.
-vi.mock(
-  '../../../../collaboration/app/src/ReviewService.mjs',
-  () => {
-    class ReviewError extends Error {
-      constructor(code, message) {
-        super(message)
-        this.code = code
-        this.name = 'ReviewError'
-      }
-    }
-    return {
-      ReviewError,
-      listComments: async () => [],
-      addComment: async () => ({}),
-    }
-  }
-)
-
-import {
-  ReviewError,
-  runInProjectScope,
-} from '../../../app/src/AgentProjectGateway.mjs'
+import { runInProjectScope } from '../../../app/src/AgentProjectGateway.mjs'
 import { parsePdfBoxes } from '../../../app/src/AiAssistTools.mjs'
 import {
   AiAssistTools,
@@ -1895,7 +1873,7 @@ describe('AiAssistTools', function () {
     ])
   })
 
-  it('returns all 24 tool specifications in getToolSpecs', function () {
+  it('returns all 30 tool specifications in getToolSpecs', function () {
     const specs = tools.getToolSpecs()
     const names = specs.map(s => s.name)
     const expected = [
@@ -1907,8 +1885,6 @@ describe('AiAssistTools', function () {
       'search_text',
       'edit_file',
       'create_file',
-      'list_comments',
-      'add_comment',
       'compile_project',
       'get_compile_result',
       'view_compiled_pdf_page',
@@ -1923,10 +1899,18 @@ describe('AiAssistTools', function () {
       'configure_editor_settings',
       'list_available_settings',
       'highlight_in_pdf',
+      'list_comments',
+      'add_comment',
+      'reply_comment',
+      'resolve_comment',
+      'list_reviews',
+      'add_review',
+      'list_history',
+      'get_history_diff',
     ]
 
     expect(names).to.deep.equal(expected)
-    expect(specs).to.have.lengthOf(24)
+    expect(specs).to.have.lengthOf(30)
 
     // Verify parameter schemas for settings specs
     const compSpec = specs.find(s => s.name === 'configure_compiler_settings')
@@ -2772,339 +2756,5 @@ describe('parsePdfBoxes', function () {
       { page: 1, h: 1, v: 1, width: -1, height: 1 },
     ])
     expect(boxes).to.have.lengthOf(1)
-  })
-})
-
-const COMMENT_USER = '012345678901234567890123'
-const commentCtx = { projectId: 'p1', userId: COMMENT_USER }
-
-// Tools with a stubbed review service and refusal check.
-function makeReviewTools({ lines = ['one', 'two', 'three', 'four', 'five'] } = {}) {
-  const reviewService = {
-    listComments: sinon.stub().resolves([]),
-    addComment: sinon.stub().resolves({
-      path: '/main.tex',
-      startLine: 3,
-      endLine: 3,
-      text: 'x',
-    }),
-  }
-  const reviewRefusal = sinon.stub().resolves(null)
-  const docUpdater = {
-    getDocument: sinon.stub().resolves({ lines, version: 1 }),
-    setDocument: sinon.stub().resolves({ rev: 1, modified: true }),
-  }
-  const tools = new AiAssistTools({
-    docUpdater,
-    entityHandler: {
-      getAllDocs: sinon.stub().resolves([
-        { _id: 'doc-1', name: 'main.tex', path: 'main.tex' },
-        { _id: 'doc-2', name: 'intro.tex', path: 'chapters/intro.tex' },
-      ]),
-      getDocIdByPath: sinon
-        .stub()
-        .callsFake(async (pid, path) => (path === 'main.tex' ? 'doc-1' : null)),
-    },
-    settings: {},
-    reviewService,
-    reviewRefusal,
-  })
-  return { tools, reviewService, reviewRefusal, docUpdater }
-}
-
-const thread = (count, content = i => `m${i}`) =>
-  Array.from({ length: count }, (_, i) => ({ author: 'Ann', content: content(i) }))
-
-describe('AiAssistTools comment tools', function () {
-  it('returns the refusal and calls no service', async function () {
-    const { tools, reviewService, reviewRefusal } = makeReviewTools()
-    reviewRefusal.resolves('AI comments and suggestions are off.')
-
-    const list = await tools.execute('list_comments', {}, commentCtx)
-    expect(list).to.deep.include({
-      status: 'error',
-      error: 'AI comments and suggestions are off.',
-      isError: true,
-    })
-    const add = await tools.execute(
-      'add_comment',
-      { path: 'main.tex', startLine: 1, endLine: 1, oldText: 'one', comment: 'c' },
-      commentCtx
-    )
-    expect(add).to.deep.include({ status: 'error', isError: true })
-    expect(reviewService.listComments.called).to.equal(false)
-    expect(reviewService.addComment.called).to.equal(false)
-  })
-
-  it('reads the refusal on every call', async function () {
-    const { tools, reviewService, reviewRefusal } = makeReviewTools()
-    await tools.execute('list_comments', {}, commentCtx)
-    reviewRefusal.resolves('Turned off.')
-    const res = await tools.execute('list_comments', {}, commentCtx)
-    expect(reviewRefusal.callCount).to.equal(2)
-    expect(res.error).to.equal('Turned off.')
-    expect(reviewService.listComments.callCount).to.equal(1)
-  })
-
-  it('lists comments without the leading slash of their path', async function () {
-    const { tools, reviewService } = makeReviewTools()
-    reviewService.listComments.resolves([
-      {
-        path: '/main.tex',
-        startLine: 1,
-        endLine: 2,
-        text: 'hello',
-        messages: [{ author: 'Ann', content: 'fix' }],
-      },
-    ])
-    const res = await tools.execute('list_comments', {}, commentCtx)
-    expect(res.total).to.equal(1)
-    expect(res.truncated).to.equal(false)
-    expect(res.comments).to.deep.equal([
-      {
-        path: 'main.tex',
-        startLine: 1,
-        endLine: 2,
-        text: 'hello',
-        messages: [{ author: 'Ann', content: 'fix' }],
-      },
-    ])
-  })
-
-  it('caps the list at 50 rows and reports the total', async function () {
-    const { tools, reviewService } = makeReviewTools()
-    reviewService.listComments.resolves(
-      Array.from({ length: 60 }, (_, i) => ({
-        path: '/a.tex',
-        startLine: i + 1,
-        endLine: i + 1,
-        text: 'x',
-        messages: [{ author: 'Ann', content: 'y' }],
-      }))
-    )
-    const res = await tools.execute('list_comments', {}, commentCtx)
-    expect(res.total).to.equal(60)
-    expect(res.truncated).to.equal(true)
-    expect(res.comments).to.have.lengthOf(50)
-  })
-
-  it('caps quoted text at 200 characters and each message at 500', async function () {
-    const { tools, reviewService } = makeReviewTools()
-    reviewService.listComments.resolves([
-      {
-        path: '/a.tex',
-        startLine: 1,
-        endLine: 1,
-        text: 'q'.repeat(300),
-        messages: [{ author: 'Ann', content: 'm'.repeat(600) }],
-      },
-    ])
-    const res = await tools.execute('list_comments', {}, commentCtx)
-    expect(res.comments[0].text).to.equal('q'.repeat(200) + '... [truncated]')
-    expect(res.comments[0].messages[0].content).to.equal(
-      'm'.repeat(500) + '... [truncated]'
-    )
-  })
-
-  it('keeps the first message and the last four of a long thread', async function () {
-    const { tools, reviewService } = makeReviewTools()
-    reviewService.listComments.resolves([
-      { path: '/a.tex', startLine: 1, endLine: 1, text: 'x', messages: thread(7) },
-    ])
-    const res = await tools.execute('list_comments', {}, commentCtx)
-    expect(res.comments[0].messages.map(m => m.content)).to.deep.equal([
-      'm0',
-      'm3',
-      'm4',
-      'm5',
-      'm6',
-    ])
-  })
-
-  it('narrows the list to one file and resolves a partial path', async function () {
-    const { tools, reviewService } = makeReviewTools()
-    await tools.execute('list_comments', { path: 'intro.tex' }, commentCtx)
-    expect(reviewService.listComments.lastCall.args).to.deep.equal([
-      'p1',
-      'chapters/intro.tex',
-    ])
-    await tools.execute('list_comments', {}, commentCtx)
-    expect(reviewService.listComments.lastCall.args[1]).to.equal(undefined)
-  })
-
-  it('add_comment passes numbers, and returns the path without a leading slash', async function () {
-    const { tools, reviewService } = makeReviewTools()
-    reviewService.addComment.resolves({
-      path: '/main.tex',
-      startLine: 3,
-      endLine: 4,
-      text: 'x',
-    })
-    const res = await tools.execute(
-      'add_comment',
-      {
-        path: 'main.tex',
-        startLine: '3',
-        endLine: '4',
-        oldText: 'x',
-        comment: 'c',
-      },
-      commentCtx
-    )
-    expect(reviewService.addComment.firstCall.args).to.deep.equal([
-      'p1',
-      { path: 'main.tex', startLine: 3, endLine: 4, oldText: 'x', comment: 'c' },
-    ])
-    expect(res).to.deep.equal({
-      status: 'added',
-      path: 'main.tex',
-      startLine: 3,
-      endLine: 4,
-      text: 'x',
-    })
-  })
-
-  it('turns a ReviewError into an error result', async function () {
-    const { tools, reviewService } = makeReviewTools()
-    reviewService.addComment.rejects(
-      new ReviewError('notFound', 'Document not found: x.tex')
-    )
-    const res = await tools.execute(
-      'add_comment',
-      { path: 'x.tex', startLine: 1, endLine: 1, oldText: 'a', comment: 'c' },
-      commentCtx
-    )
-    expect(res).to.deep.include({
-      status: 'error',
-      error: 'Document not found: x.tex',
-      isError: true,
-    })
-  })
-
-  it('rethrows any other error', async function () {
-    const { tools, reviewService } = makeReviewTools()
-    reviewService.addComment.rejects(new Error('database down'))
-    let caught
-    try {
-      await tools.execute(
-        'add_comment',
-        { path: 'main.tex', startLine: 1, endLine: 1, oldText: 'a', comment: 'c' },
-        commentCtx
-      )
-    } catch (err) {
-      caught = err
-    }
-    expect(caught?.message).to.equal('database down')
-  })
-
-  it('writes no comment when the signal is already aborted', async function () {
-    const { tools, reviewService } = makeReviewTools()
-    const controller = new AbortController()
-    controller.abort()
-    let caught
-    try {
-      await tools.execute(
-        'add_comment',
-        { path: 'main.tex', startLine: 1, endLine: 1, oldText: 'a', comment: 'c' },
-        { ...commentCtx, signal: controller.signal }
-      )
-    } catch (err) {
-      caught = err
-    }
-    expect(caught?.code).to.equal('aborted')
-    expect(reviewService.addComment.called).to.equal(false)
-  })
-
-  it('calls onCommit before the comment is written', async function () {
-    const { tools, reviewService } = makeReviewTools()
-    const onCommit = sinon.spy()
-    await tools.execute(
-      'add_comment',
-      { path: 'main.tex', startLine: 1, endLine: 1, oldText: 'a', comment: 'c' },
-      { ...commentCtx, onCommit }
-    )
-    expect(onCommit.calledOnce).to.equal(true)
-    expect(onCommit.calledBefore(reviewService.addComment)).to.equal(true)
-  })
-})
-
-describe('AiAssistTools partial accept of edit_file', function () {
-  // Replacing lines 1-5 changes "one" (c1) and "four" (c2), with "two" and
-  // "three" unchanged between them.
-  const args = {
-    path: 'main.tex',
-    startLine: 1,
-    endLine: 5,
-    newText: 'ONE\ntwo\nthree\nFOUR\nfive',
-  }
-
-  it('reports the changes of a proposed edit in checkEdit', async function () {
-    const { tools } = makeReviewTools()
-    const review = await tools.checkEdit(args, commentCtx)
-    expect(review.changes.map(change => change.id)).to.deep.equal(['c1', 'c2'])
-    expect(review.changes[1].startLine).to.equal(4)
-  })
-
-  it('writes only the accepted change', async function () {
-    const { tools, docUpdater } = makeReviewTools()
-    const res = await tools.execute('edit_file', args, {
-      ...commentCtx,
-      acceptedChanges: ['c1'],
-    })
-    expect(res.status).to.equal('applied')
-    expect(docUpdater.setDocument.firstCall.args[3]).to.deep.equal([
-      'ONE',
-      'two',
-      'three',
-      'four',
-      'five',
-    ])
-    expect(res.acceptedChanges).to.deep.equal([
-      { startLine: 1, oldText: 'one', newText: 'ONE' },
-    ])
-    expect(res.rejectedChanges).to.deep.equal([
-      { startLine: 4, oldText: 'four', newText: 'FOUR' },
-    ])
-    expect(res.notice).to.include('accepted 1 of 2 changes')
-  })
-
-  it('writes the whole edit when every change is accepted', async function () {
-    const { tools, docUpdater } = makeReviewTools()
-    const res = await tools.execute('edit_file', args, {
-      ...commentCtx,
-      acceptedChanges: ['c1', 'c2'],
-    })
-    expect(docUpdater.setDocument.firstCall.args[3]).to.deep.equal([
-      'ONE',
-      'two',
-      'three',
-      'FOUR',
-      'five',
-    ])
-    expect(res.rejectedChanges).to.deep.equal([])
-    expect(res.notice).to.equal('The user accepted all 2 changes.')
-  })
-
-  it('reports drifted and writes nothing for an id that is not a change', async function () {
-    const { tools, docUpdater } = makeReviewTools()
-    const res = await tools.execute('edit_file', args, {
-      ...commentCtx,
-      acceptedChanges: ['c9'],
-    })
-    expect(res.status).to.equal('drifted')
-    expect(docUpdater.setDocument.called).to.equal(false)
-  })
-
-  it('writes the whole edit when no decisions are passed', async function () {
-    const { tools, docUpdater } = makeReviewTools()
-    const res = await tools.execute('edit_file', args, commentCtx)
-    expect(docUpdater.setDocument.firstCall.args[3]).to.deep.equal([
-      'ONE',
-      'two',
-      'three',
-      'FOUR',
-      'five',
-    ])
-    expect(res.acceptedChanges).to.equal(undefined)
   })
 })

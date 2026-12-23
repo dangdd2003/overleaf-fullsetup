@@ -248,7 +248,7 @@ async function acquireUncached(item, opts) {
   // In manual mode an editor may still open a cached ZIP or reconstruct
   // one locally. Do not fetch a detail, replay the session or penalize a
   // missing local source with an upstream backoff.
-  if (opts.priority !== 'admin' && !(await SyncSettings.get()).autoSync) {
+  if (opts.priority !== 'admin' && !(await SyncSettings.isAutoSyncOn())) {
     if (cached && FULL_SOURCE_TIERS.has(cached.tier)) return cached
     const result = await acquireViaSynthesis(item, cfg, { storageDir })
     if (!result.acquired) return cached || result

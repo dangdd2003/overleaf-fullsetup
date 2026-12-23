@@ -1,13 +1,13 @@
 vi.mock('../../../../../app/src/Features/Project/ProjectGetter.mjs', () => ({ default: { promises: { findAllUsersProjects: async () => ({}) } } }))
 vi.mock('../../../../../app/src/Features/Editor/EditorRealTimeController.mjs', () => ({ default: { emitToRoom: () => {} } }))
 vi.mock('../../../../../app/src/Features/Tags/TagsHandler.mjs', () => ({ default: { promises: { createTag: async () => ({ _id: 'tag-1' }), addProjectToTag: async () => {} } } }))
-vi.mock('../../../app/src/AdminUserFeatures.mjs', async importOriginal => ({ ...(await importOriginal()), effectiveAccessFeatures: async () => ({}) }))
+vi.mock('../../../app/src/AdminUserFeatures.mjs', async importOriginal => ({ ...(await importOriginal()), effectiveFeatures: async () => ({}) }))
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { db } from '../../../../../app/src/infrastructure/mongodb.mjs'
 import SessionManager from '../../../../../app/src/Features/Authentication/SessionManager.mjs'
 import UserSessionsManager from '../../../../../app/src/Features/User/UserSessionsManager.mjs'
 import UserAuditLogHandler from '../../../../../app/src/Features/User/UserAuditLogHandler.mjs'
-import { countUsersByStatus, getActiveUsers, getUserById } from '../../../app/src/AdminUserQuery.mjs'
+import { getActiveUsers, getUserById } from '../../../app/src/AdminUserQuery.mjs'
 
 vi.mock('@overleaf/settings', () => ({
   default: { siteUrl: 'https://overleaf.example.com' },
@@ -101,7 +101,6 @@ vi.mock('../../../app/src/AdminUserRestorer.mjs', () => ({
 }))
 
 vi.mock('../../../app/src/AdminUserQuery.mjs', () => ({
-  countUsersByStatus: vi.fn(),
   getActiveUsers: vi.fn(),
   getDeletedUsers: vi.fn(),
   getUserById: vi.fn(),
@@ -297,26 +296,6 @@ describe('AdminUserManagementController', () => {
         { type: 'saml', externalUserId: 'saml-1' },
         { type: 'oidc', providerId: 'github', name: 'github', externalUserId: 'gh-1' },
       ])
-    })
-  })
-
-  describe('getOverview', () => {
-    it('responds with site-wide user counts', async () => {
-      const users = { all: 10, active: 4, deleted: 1 }
-      countUsersByStatus.mockResolvedValue(users)
-      const next = vi.fn()
-      await AdminUserManagementController.getOverview(req, res, next)
-      expect(res.json).toHaveBeenCalledWith({ users })
-      expect(next).not.toHaveBeenCalled()
-    })
-
-    it('passes errors to next', async () => {
-      const err = new Error('db down')
-      countUsersByStatus.mockRejectedValue(err)
-      const next = vi.fn()
-      await AdminUserManagementController.getOverview(req, res, next)
-      expect(next).toHaveBeenCalledWith(err)
-      expect(res.json).not.toHaveBeenCalled()
     })
   })
 

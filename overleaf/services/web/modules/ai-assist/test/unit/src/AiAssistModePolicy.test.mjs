@@ -8,6 +8,8 @@ import {
   toolSpecsFor,
   PRESENT_PLAN_SPEC,
   FILE_EDIT_TOOLS,
+  COLLABORATOR_TOOLS,
+  COMMENT_TOOLS,
   READ_ONLY_TOOLS,
   SETTINGS_TOOLS,
   PROJECT_SETTINGS_TOOLS,
@@ -51,17 +53,28 @@ describe('AiAssistModePolicy', () => {
       }
     })
 
-    it('lets every mode read the margin comments', () => {
-      expect(READ_ONLY_TOOLS.has('list_comments')).to.equal(true)
-      for (const mode of MODES) {
-        expect(decide(mode, 'list_comments')).to.equal('allow')
+    it('asks before a comment in manual mode only, never before a tracked change', () => {
+      for (const tool of COMMENT_TOOLS) {
+        expect(decide('manual', tool), tool).to.equal('ask')
+        expect(decide('acceptEdits', tool), tool).to.equal('allow')
+        expect(decide('plan', tool), tool).to.equal('deny')
       }
+      expect(decide('manual', 'add_review')).to.equal('allow')
+      expect(decide('acceptEdits', 'add_review')).to.equal('allow')
+      expect(decide('plan', 'add_review')).to.equal('deny')
     })
 
-    it('lets the editing modes add a comment, and plan refuses it', () => {
-      expect(decide('manual', 'add_comment')).to.equal('allow')
-      expect(decide('acceptEdits', 'add_comment')).to.equal('allow')
-      expect(decide('plan', 'add_comment')).to.equal('deny')
+    it('lets every mode read comments, tracked changes and history', () => {
+      const reads = [...COLLABORATOR_TOOLS].filter(tool => READ_ONLY_TOOLS.has(tool))
+      expect(reads).to.have.members([
+        'list_comments',
+        'list_reviews',
+        'list_history',
+        'get_history_diff',
+      ])
+      for (const mode of MODES) {
+        for (const tool of reads) expect(decide(mode, tool)).to.equal('allow')
+      }
     })
 
     it('handles manual mode', () => {

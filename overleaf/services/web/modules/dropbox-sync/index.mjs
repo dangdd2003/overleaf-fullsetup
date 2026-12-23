@@ -4,6 +4,7 @@ import Settings from '@overleaf/settings'
 import logger from '@overleaf/logger'
 import DropboxRouter from './app/src/DropboxRouter.mjs'
 import { projects } from './app/src/DropboxProjects.mjs'
+import { createChangeHooks } from '../file-sync/app/src/ProjectChanges.mjs'
 import dropboxPollScheduler from './app/src/DropboxPollScheduler.mjs'
 
 /**
@@ -15,6 +16,12 @@ import dropboxPollScheduler from './app/src/DropboxPollScheduler.mjs'
 function isEnabled() {
   return Boolean(Settings.enableDropboxSync)
 }
+
+const changeHooks = createChangeHooks({
+  source: 'dropbox',
+  isEnabled,
+  check: projects.checkChanges,
+})
 
 /** @type {WebModule} */
 const DropboxSyncModule = {
@@ -37,6 +44,8 @@ const DropboxSyncModule = {
   },
   async start() {
     if (!isEnabled()) return
+    // The api process starts modules too, but one set of timers is enough.
+    if (!Settings.enabledServices?.includes('web')) return
     dropboxPollScheduler.setPollHandler(async accountId => {
       const { DropboxSyncUserCredentials } = await import('./app/src/models/DropboxSyncModels.mjs')
       const users = await DropboxSyncUserCredentials.find({ dropboxAccountId: accountId }).select('user_id').lean()
@@ -53,6 +62,7 @@ const DropboxSyncModule = {
   get hooks() {
     return {
       promises: {
+        ...changeHooks,
         projectModified: async ({ projectId }) => {
           if (isEnabled()) await projects.modified(projectId)
         },

@@ -2,7 +2,9 @@ import Settings from '@overleaf/settings'
 import logger from '@overleaf/logger'
 import Features from '../../../../app/src/infrastructure/Features.mjs'
 import { db } from '../../../../app/src/infrastructure/mongodb.mjs'
-import GoogleDriveWatchManager from './GoogleDriveWatchManager.mjs'
+import GoogleDriveWatchManager, {
+  CHANNEL_RENEW_THRESHOLD_MS,
+} from './GoogleDriveWatchManager.mjs'
 
 let renewTimer = null
 let isRenewing = false
@@ -31,7 +33,17 @@ const GoogleDriveChannelRenewalWorker = {
     isRenewing = true
     try {
       const cursor = db.googleDriveUserCredentials.find(
-        {},
+        {
+          $or: [
+            { watchChannelId: null },
+            { watchExpiresAt: null },
+            {
+              watchExpiresAt: {
+                $lte: new Date(Date.now() + CHANNEL_RENEW_THRESHOLD_MS),
+              },
+            },
+          ],
+        },
         { projection: { user_id: 1 } }
       )
       for await (const creds of cursor) {

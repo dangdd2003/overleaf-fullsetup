@@ -2,7 +2,7 @@ import { ConnectorCredentialModel, ConnectorModel } from './ConnectorModel.mjs'
 import {
   seal,
   open,
-  isStale,
+  upgradeStored,
   ConnectorSecretUnavailableError,
 } from './ConnectorCrypto.mjs'
 
@@ -27,24 +27,44 @@ export async function loadCredentials(connectorId) {
   })
     .lean()
     .exec()
+  return openCredentials(connectorId, doc)
+}
+
+/** loadCredentials for many connectors, in the same order. */
+export async function loadManyCredentials(connectorIds) {
+  if (!connectorIds.length) return []
+  const docs = await ConnectorCredentialModel.find({
+    connector_id: { $in: connectorIds },
+  })
+    .lean()
+    .exec()
+  const byConnector = new Map(docs.map(doc => [String(doc.connector_id), doc]))
+  return Promise.all(
+    connectorIds.map(id => openCredentials(id, byConnector.get(String(id))))
+  )
+}
+
+async function openCredentials(connectorId, doc) {
   const result = { headers: null, clientSecret: null, tokens: null, lost: [] }
   if (!doc) return result
-  const resealed = {}
   for (const field of FIELDS) {
     if (!doc[field]) continue
     try {
-      result[field] = open(doc[field], contextFor(connectorId, field))
-      if (isStale(doc[field])) {
-        resealed[field] = seal(result[field], contextFor(connectorId, field))
-      }
+      result[field] = await open(doc[field], contextFor(connectorId, field))
+      await upgradeStored(
+        ConnectorCredentialModel,
+        { connector_id: connectorId },
+        field,
+        doc[field],
+        contextFor(connectorId, field)
+      )
     } catch (err) {
       if (!(err instanceof ConnectorSecretUnavailableError)) throw err
       result.lost.push(field)
     }
   }
-  // Reseal what a rotated session secret still opened, so the old secret can
-  // be retired; drop what nothing opens any more, and tell the user why the
-  // connector needs them again.
+  // Drop what nothing opens any more, and tell the user why the connector
+  // needs them again.
   const unset = Object.fromEntries(result.lost.map(field => [field, '']))
   if (result.lost.length) {
     await ConnectorModel.updateOne(
@@ -65,13 +85,10 @@ export async function loadCredentials(connectorId) {
       }
     ).exec()
   }
-  if (Object.keys(resealed).length || result.lost.length) {
+  if (result.lost.length) {
     await ConnectorCredentialModel.updateOne(
       { connector_id: connectorId },
-      {
-        ...(Object.keys(resealed).length ? { $set: resealed } : {}),
-        ...(result.lost.length ? { $unset: unset } : {}),
-      }
+      { $unset: unset }
     ).exec()
   }
   return result
@@ -91,7 +108,7 @@ export async function saveCredentials(connectorId, userId, fields) {
       value === undefined ||
       (typeof value === 'object' && Object.keys(value).length === 0)
     if (empty) $unset[field] = ''
-    else $set[field] = seal(value, contextFor(connectorId, field))
+    else $set[field] = await seal(value, contextFor(connectorId, field))
   }
   if (!Object.keys($set).length && !Object.keys($unset).length) return
   await ConnectorCredentialModel.updateOne(

@@ -391,18 +391,6 @@ function normalizeAuth(auth) {
   return 'all'
 }
 
-// Site-wide counts for the overview page; not affected by any search or filter
-export async function countUsersByStatus() {
-  const counts = {}
-  await Promise.all(
-    STATUS_KEYS.map(async key => {
-      counts[key] = await db.users.countDocuments(buildUserMatch({ status: key }))
-    })
-  )
-  counts.deleted = await db.deletedUsers.countDocuments({})
-  return counts
-}
-
 export async function getActiveUsers({
   search = '',
   page = 1,
@@ -429,20 +417,23 @@ export async function getActiveUsers({
   const criteria = sortCriteria(USER_SORT_KEYS[sortField], sortDir)
 
   const providers = await getAuthProviders()
-  const total = await db.users.countDocuments(match)
-  const currentPage = clampPage(safePage, total, safeLimit)
-  const [users, counts] = await Promise.all([
+  const findPage = pageNumber =>
     db.users
       .find(match, {
         projection: { ...USER_ADMIN_LIST_PROJECTION, ...AUTH_LIST_PROJECTION },
       })
       .sort(criteria)
       .collation(COLLATION)
-      .skip((currentPage - 1) * safeLimit)
+      .skip((pageNumber - 1) * safeLimit)
       .limit(safeLimit)
-      .toArray(),
+      .toArray()
+  let [users, counts] = await Promise.all([
+    findPage(safePage),
     countUserGroups(filters, providers),
   ])
+  const total = counts.status[filters.status]
+  const currentPage = clampPage(safePage, total, safeLimit)
+  if (currentPage !== safePage) users = await findPage(currentPage)
 
   return {
     users: users.map(user => toUserListRow(user, cleanSearchTerm(search))),
@@ -486,11 +477,36 @@ export async function getDeletedUsers({
     : 'deletedAt'
   const criteria = sortCriteria(DELETED_SORT_KEYS[sortField], sortDir)
 
-  const [total, activeTotal, providers] = await Promise.all([
-    db.deletedUsers.countDocuments(match),
+  const [activeTotal, providers] = await Promise.all([
     db.users.countDocuments(buildUserMatch({ ...filters, status: 'all' })),
     getAuthProviders(),
   ])
+  // The archive is small: both groups in one pass. As above, each one counts
+  // with the other filter applied, but not its own.
+  const roleMatch = key => buildRoleMatch(key, 'user.isAdmin')
+  const authMatch = key => buildAuthMatch(key, 'user.')
+  const authKeys = [...AUTH_KEYS, ...providers.map(p => `oidc:${p.id}`)]
+  const optionCounts = await countGroup(
+    db.deletedUsers,
+    buildDeletedSearchMatch(term),
+    Object.fromEntries([
+      ...ROLE_KEYS.map(key => [
+        `role ${key}`,
+        combineClauses(roleMatch(key), authMatch(filters.auth)),
+      ]),
+      ...authKeys.map(key => [
+        `auth ${key}`,
+        combineClauses(authMatch(key), roleMatch(filters.role)),
+      ]),
+    ])
+  )
+  const countsOf = (group, keys) =>
+    Object.fromEntries(keys.map(key => [key, optionCounts[`${group} ${key}`]]))
+  const counts = {
+    role: countsOf('role', ROLE_KEYS),
+    auth: countsOf('auth', authKeys),
+  }
+  const total = counts.role[filters.role]
   const currentPage = clampPage(safePage, total, safeLimit)
   const deletedUsers = await db.deletedUsers
     .aggregate([
@@ -502,16 +518,8 @@ export async function getDeletedUsers({
     ], { collation: COLLATION })
     .toArray()
 
-  const [roleCounts, authCounts] = await Promise.all([
-    countGroup(db.deletedUsers, buildDeletedMatch({ search: term, auth: filters.auth }),
-      Object.fromEntries(ROLE_KEYS.map(key => [key, buildRoleMatch(key, 'user.isAdmin')]))),
-    countGroup(db.deletedUsers, buildDeletedMatch({ search: term, role: filters.role }),
-      Object.fromEntries([...AUTH_KEYS, ...providers.map(p => `oidc:${p.id}`)]
-        .map(key => [key, buildAuthMatch(key, 'user.')]))),
-  ])
-
   return {
-    counts: { status: { all: activeTotal, deleted: total }, role: roleCounts, auth: authCounts },
+    counts: { status: { all: activeTotal, deleted: total }, ...counts },
     providers,
     enabledLogins: { ldap: Boolean(Settings.ldap?.enable), saml: Boolean(Settings.saml?.enable) },
     deletedUsers: deletedUsers.map(doc =>

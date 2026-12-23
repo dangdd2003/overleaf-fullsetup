@@ -1,7 +1,6 @@
 import { expect } from 'chai'
 import sinon from 'sinon'
 import { registerFileTools } from '../../../../src/tools/files.js'
-import { CODES, OverleafApiError } from '../../../../src/errors.js'
 
 const TOKEN = 'olp_0123456789abcdef'
 const CTX = { http: { authInfo: { token: TOKEN } } }
@@ -758,7 +757,7 @@ describe('file tools', function () {
     expect(envelope(result).data.deleted).to.deep.equal({ docs: 0, files: 2, folders: 1 })
     expect(textOf(result)).to.include('Deleted /figures/old: 0 doc(s), 2 file(s), 1 folder(s)')
     expect(result.structuredContent.summary).to.include('Deleted /figures/old')
-    expect(envelope(result).warnings[0]).to.include('restore_file')
+    expect(envelope(result).warnings[0]).to.include('Overleaf History')
   })
 
   it('delete_file refuses the project root without calling web', async function () {
@@ -788,98 +787,6 @@ describe('file tools', function () {
       url: 'https://example.com/a.pdf',
     })
     expect(client.post.firstCall.args[2].url).to.equal('https://example.com/a.pdf')
-  })
-
-  describe('suggest', function () {
-    const DOC = 'one\ntwo\nthree'
-    const NOTE = 'Saved as a suggestion, not a direct edit'
-
-    beforeEach(function () {
-      client.get.resolves({ path: '/main.tex', content: DOC })
-      client.post.resolves({ status: 'ok', docId: 'd1', suggested: true })
-    })
-
-    it('edit_file sends suggest and reports a suggestion', async function () {
-      const result = await server.call('edit_file', {
-        projectId: 'p1',
-        path: '/main.tex',
-        oldString: 'two',
-        newString: 'TWO',
-        suggest: true,
-      })
-      const body = client.post.firstCall.args[2]
-      expect(body.suggest).to.equal(true)
-      expect(body.expectedHash).to.be.a('string')
-      expect(envelope(result).data.suggested).to.equal(true)
-      expect(envelope(result).summary).to.match(/^Suggested edit to \/main\.tex/)
-      expect(textOf(result)).to.include(NOTE)
-    })
-
-    it('edit_lines sends suggest and reports a suggestion', async function () {
-      const result = await server.call('edit_lines', {
-        projectId: 'p1',
-        path: '/main.tex',
-        startLine: 2,
-        newText: 'TWO',
-        suggest: true,
-      })
-      expect(client.post.firstCall.args[2].suggest).to.equal(true)
-      expect(envelope(result).data.suggested).to.equal(true)
-      expect(envelope(result).summary).to.match(/^Suggested: /)
-      expect(textOf(result)).to.include(NOTE)
-    })
-
-    it('a call without suggest, or with false, is a direct edit', async function () {
-      for (const suggest of [undefined, false]) {
-        client.post.reset()
-        client.post.resolves({ status: 'ok', docId: 'd1' })
-        const args = { projectId: 'p1', path: '/main.tex', oldString: 'two', newString: 'TWO' }
-        const result = await server.call('edit_file', suggest === undefined ? args : { ...args, suggest })
-        expect(Object.keys(client.post.firstCall.args[2]).sort()).to.deep.equal([
-          'content',
-          'expectedHash',
-          'path',
-        ])
-        expect(envelope(result).data).to.not.have.property('suggested')
-        expect(textOf(result)).to.not.include('suggestion')
-      }
-    })
-
-    it('a conflict on a suggest write is retried once with suggest kept', async function () {
-      client.post.onFirstCall().rejects(new OverleafApiError(CODES.CONFLICT, 'changed', 409))
-      const result = await server.call('edit_lines', {
-        projectId: 'p1',
-        path: '/main.tex',
-        startLine: 2,
-        newText: 'TWO',
-        suggest: true,
-      })
-      expect(client.post.callCount).to.equal(2)
-      expect(client.post.secondCall.args[2].suggest).to.equal(true)
-      expect(result.isError).to.be.undefined
-      expect(envelope(result).data.suggested).to.equal(true)
-    })
-
-    it('a forbidden suggest write is returned with its hint and not retried', async function () {
-      client.post.rejects(
-        new OverleafApiError(CODES.FORBIDDEN, 'suggestions are off', 403, {
-          hint: 'Ask the user to turn on AI review functions.',
-        })
-      )
-      const result = await server.call('edit_file', {
-        projectId: 'p1',
-        path: '/main.tex',
-        oldString: 'two',
-        newString: 'TWO',
-        suggest: true,
-      })
-      expect(client.post.callCount).to.equal(1)
-      expect(result.isError).to.equal(true)
-      expect(result.structuredContent.error.code).to.equal(CODES.FORBIDDEN)
-      expect(result.structuredContent.error.hint).to.equal(
-        'Ask the user to turn on AI review functions.'
-      )
-    })
   })
 
   it('accepts long queries, many edits and large match counts without a schema cap', function () {

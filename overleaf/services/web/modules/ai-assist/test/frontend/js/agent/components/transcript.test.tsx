@@ -1,11 +1,6 @@
 import { expect } from 'chai'
 import sinon from 'sinon'
-import { act, fireEvent, render, screen } from '@testing-library/react'
-import { FileTreePathContext } from '@/features/file-tree/contexts/file-tree-path'
-import {
-  decideChange,
-  getPendingEdits,
-} from '../../../../../frontend/js/features/ai-assist/edit-review/store'
+import { fireEvent, render, screen } from '@testing-library/react'
 import {
   ToolCallCard,
 } from '../../../../../frontend/js/features/ai-assist/components/agent/tool-call-card'
@@ -345,67 +340,6 @@ describe('EditApprovalCard', function () {
     expect(container.querySelector('.diff-gutter')?.textContent).to.contain(
       '13'
     )
-  })
-
-  describe('with edit review in the editor', function () {
-    const CHANGES = [
-      { id: 'c1', startLine: 1, oldLines: ['alpha'], newLines: ['beta'] },
-      { id: 'c2', startLine: 3, oldLines: ['gamma'], newLines: ['delta'] },
-    ]
-    const fileTree = {
-      findEntityByPath: () => ({ type: 'doc', entity: { _id: 'doc1' } }),
-    }
-
-    const renderWithTree = (props: { callId?: string; onDecision?: any; edit?: any }) =>
-      render(
-        <FileTreePathContext.Provider value={fileTree as any}>
-          <EditApprovalCard
-            edit={{ ...EDIT, changes: CHANGES } as any}
-            onDecision={sinon.stub()}
-            {...props}
-          />
-        </FileTreePathContext.Provider>
-      )
-
-    it('registers the edit while mounted and removes it on unmount', function () {
-      const { unmount } = renderWithTree({ callId: 'card-edit-1' })
-      expect(getPendingEdits().some(edit => edit.id === 'card-edit-1')).to.be.true
-
-      unmount()
-      expect(getPendingEdits().some(edit => edit.id === 'card-edit-1')).to.be.false
-    })
-
-    it('does not register an edit without changes', function () {
-      renderWithTree({
-        callId: 'card-edit-2',
-        edit: { ...EDIT } as any,
-      })
-      expect(getPendingEdits().some(edit => edit.id === 'card-edit-2')).to.be.false
-    })
-
-    it('counts the changes decided in the editor and accepts only the rest', async function () {
-      const onDecision = sinon.stub().resolves(true)
-      renderWithTree({ callId: 'card-edit-3', onDecision })
-
-      await act(async () => {
-        await decideChange('card-edit-3', 'c1', 'rejected')
-      })
-      expect(screen.getByText('1 of 2 decided')).to.exist
-
-      fireEvent.click(screen.getByRole('button', { name: /accept/i }))
-      expect(onDecision).to.have.been.calledWithMatch({
-        accepted: true,
-        acceptedChanges: ['c2'],
-      })
-    })
-
-    it('sends a rejection for the whole edit', function () {
-      const onDecision = sinon.stub().resolves(true)
-      renderWithTree({ callId: 'card-edit-4', onDecision })
-
-      fireEvent.click(screen.getByRole('button', { name: /reject/i }))
-      expect(onDecision).to.have.been.calledWithMatch({ accepted: false })
-    })
   })
 })
 

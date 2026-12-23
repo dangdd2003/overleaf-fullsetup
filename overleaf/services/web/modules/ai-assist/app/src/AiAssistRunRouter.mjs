@@ -243,12 +243,14 @@ export default {
       )
     }
 
-    // 1. Primary project-scoped routes with strict authorization
+    // 1. Primary project-scoped routes with strict authorization. A Reviewer may
+    // run the chat, to comment and suggest changes: such a run has no tool that
+    // edits the project (reviewOnly), and the gateway checks every write.
     webRouter.post(
       '/ai-assist/projects/:Project_id/runs',
       AuthenticationController.requireLogin(),
       requireAiEnabled,
-      AuthorizationMiddleware.ensureUserCanWriteProjectContent,
+      AuthorizationMiddleware.ensureUserCanWriteOrReviewProjectContent,
       runLimit,
       whenOpen(AiAssistRunController.createRun, { feature: 'run' })
     )
@@ -264,7 +266,7 @@ export default {
     webRouter.post(
       '/ai-assist/projects/:Project_id/runs/:runId/stop',
       AuthenticationController.requireLogin(),
-      AuthorizationMiddleware.ensureUserCanWriteProjectContent,
+      AuthorizationMiddleware.ensureUserCanWriteOrReviewProjectContent,
       expressify(AiAssistRunController.stopRun)
     )
 
@@ -272,7 +274,7 @@ export default {
       '/ai-assist/projects/:Project_id/runs/:runId/approve',
       AuthenticationController.requireLogin(),
       requireAiEnabled,
-      AuthorizationMiddleware.ensureUserCanWriteProjectContent,
+      AuthorizationMiddleware.ensureUserCanWriteOrReviewProjectContent,
       whenOpen(AiAssistRunController.approve)
     )
 
@@ -282,7 +284,7 @@ export default {
       '/ai-assist/projects/:Project_id/runs/:runId/message',
       AuthenticationController.requireLogin(),
       requireAiEnabled,
-      AuthorizationMiddleware.ensureUserCanWriteProjectContent,
+      AuthorizationMiddleware.ensureUserCanWriteOrReviewProjectContent,
       chatWriteLimit,
       whenOpen(AiAssistRunController.queueMessage)
     )
@@ -292,7 +294,7 @@ export default {
       '/ai-assist/projects/:Project_id/runs/:runId/message/:messageId',
       AuthenticationController.requireLogin(),
       requireAiEnabled,
-      AuthorizationMiddleware.ensureUserCanWriteProjectContent,
+      AuthorizationMiddleware.ensureUserCanWriteOrReviewProjectContent,
       expressify(AiAssistRunController.unqueueMessage)
     )
 
@@ -302,7 +304,7 @@ export default {
       '/ai-assist/projects/:Project_id/runs/:runId/message/:messageId/now',
       AuthenticationController.requireLogin(),
       requireAiEnabled,
-      AuthorizationMiddleware.ensureUserCanWriteProjectContent,
+      AuthorizationMiddleware.ensureUserCanWriteOrReviewProjectContent,
       whenOpen(AiAssistRunController.sendQueuedNow)
     )
 
@@ -310,7 +312,7 @@ export default {
       '/ai-assist/projects/:Project_id/runs/:runId/mode',
       AuthenticationController.requireLogin(),
       requireAiEnabled,
-      AuthorizationMiddleware.ensureUserCanWriteProjectContent,
+      AuthorizationMiddleware.ensureUserCanWriteOrReviewProjectContent,
       expressify(AiAssistRunController.setMode)
     )
 
@@ -319,7 +321,7 @@ export default {
       '/ai-assist/projects/:Project_id/runs/:runId/compile',
       AuthenticationController.requireLogin(),
       requireAiEnabled,
-      AuthorizationMiddleware.ensureUserCanWriteProjectContent,
+      AuthorizationMiddleware.ensureUserCanWriteOrReviewProjectContent,
       expressify(AiAssistRunController.compileResult)
     )
 
@@ -475,6 +477,12 @@ export default {
     if (Settings.aiAssist?.enabled) {
       const { default: ConnectorController } =
         await import('./connectors/ConnectorController.mjs')
+      const { connectorRefusal } = await import('./connectors/ConnectorAccess.mjs')
+      const requireConnectorAccess = expressify(async (req, res, next) => {
+        const refusal = await connectorRefusal(req.user?._id)
+        if (refusal) return res.status(403).json(refusal)
+        next()
+      })
 
       webRouter.get(
         '/ai-assist/connectors',
@@ -485,6 +493,7 @@ export default {
       webRouter.post(
         '/ai-assist/connectors/probe',
         AuthenticationController.requireLogin(),
+        requireConnectorAccess,
         connectorProbeLimit,
         expressify(ConnectorController.probe)
       )
@@ -492,6 +501,7 @@ export default {
       webRouter.post(
         '/ai-assist/connectors',
         AuthenticationController.requireLogin(),
+        requireConnectorAccess,
         connectorWriteLimit,
         expressify(ConnectorController.create)
       )
@@ -499,6 +509,7 @@ export default {
       webRouter.post(
         '/ai-assist/connectors/import',
         AuthenticationController.requireLogin(),
+        requireConnectorAccess,
         connectorWriteLimit,
         expressify(ConnectorController.import)
       )
@@ -506,6 +517,7 @@ export default {
       webRouter.patch(
         '/ai-assist/connectors/:id',
         AuthenticationController.requireLogin(),
+        requireConnectorAccess,
         connectorWriteLimit,
         expressify(ConnectorController.update)
       )
@@ -520,6 +532,7 @@ export default {
       webRouter.post(
         '/ai-assist/connectors/:id/authorize',
         AuthenticationController.requireLogin(),
+        requireConnectorAccess,
         connectorWriteLimit,
         expressify(ConnectorController.authorize)
       )
@@ -527,6 +540,7 @@ export default {
       webRouter.post(
         '/ai-assist/connectors/:id/refresh',
         AuthenticationController.requireLogin(),
+        requireConnectorAccess,
         connectorWriteLimit,
         expressify(ConnectorController.refresh)
       )
@@ -545,6 +559,7 @@ export default {
       webRouter.get(
         '/ai-assist/connectors/:connectorId/icon',
         AuthenticationController.requireLogin(),
+        requireConnectorAccess,
         connectorIconLimit,
         expressify(ConnectorController.icon)
       )

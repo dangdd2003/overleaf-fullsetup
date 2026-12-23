@@ -84,6 +84,31 @@ const COMPUTED_TAG_TTL_MS = 10 * 60 * 1000
 const COMPUTED_TAG_CACHE_MAX = 500
 const computedTagCache = new Map()
 
+// Mirrored items only change through the sync and admin actions, so what every
+// visitor reads of them is kept for a minute. Published templates are always
+// read live. An admin action on mirrored items has to call clearListCache().
+const LIST_CACHE_TTL_MS = 60 * 1000
+const listCache = new Map()
+let listCacheVersion = 0
+
+export function clearListCache() {
+  listCacheVersion++
+  listCache.clear()
+}
+
+// Empty results (0, []) are not kept
+async function cachedList(key, read) {
+  const cached = cacheGet(key, listCache)
+  if (cached) return cached
+  const version = listCacheVersion
+  const value = await read()
+  // A read that began before a change may have the old value
+  if ((value?.length ?? value) && version === listCacheVersion) {
+    cacheSet(key, value, listCache, LIST_CACHE_TTL_MS)
+  }
+  return value
+}
+
 export function normalizeTagName(name) {
   const value = String(name ?? '').trim()
   if (!value || value.length > TAG_NAME_MAX || value.includes('/')) return null
@@ -111,17 +136,13 @@ async function findUpload(token, opts, projection) {
 }
 
 // Aggregation that lists mirrored items and published templates together.
-// Both collections share the listing fields and sort keys.
-function unionPipeline(filter, projection) {
+// Both collections share the listing fields and sort keys. `top` limits what
+// each collection contributes, e.g. to its first items in listing order.
+function unionPipeline(filter, projection, top = []) {
+  const stages = [{ $match: filter }, ...top, { $project: projection }]
   return [
-    { $match: filter },
-    { $project: projection },
-    {
-      $unionWith: {
-        coll: UPLOADS_COLLECTION,
-        pipeline: [{ $match: filter }, { $project: projection }],
-      },
-    },
+    ...stages,
+    { $unionWith: { coll: UPLOADS_COLLECTION, pipeline: stages } },
   ]
 }
 
@@ -148,7 +169,7 @@ async function settleWithin(label, ms, task) {
   const pending = Promise.resolve()
     .then(async () => {
       // A public cache miss is not a request to start a manual sync.
-      if (!(await SyncSettings.get()).autoSync) return null
+      if (!(await SyncSettings.isAutoSyncOn())) return null
       return task()
     })
     .catch(err => {
@@ -176,15 +197,17 @@ function clampPage(page) {
 async function findCardsByTokens(tokens) {
   const wanted = (tokens || []).filter(isValidToken)
   if (wanted.length === 0) return []
-  const col = await itemsCol()
-  const docs = await col
-    .find(
-      { token: { $in: wanted }, ...listingFilter('gallery') },
-      { projection: CARD_PROJECTION }
-    )
-    .toArray()
-  const byToken = new Map(docs.map(doc => [doc.token, doc]))
-  return wanted.map(token => byToken.get(token)).filter(Boolean)
+  return cachedList(`cards:${wanted.join()}`, async () => {
+    const col = await itemsCol()
+    const docs = await col
+      .find(
+        { token: { $in: wanted }, ...listingFilter('gallery') },
+        { projection: CARD_PROJECTION }
+      )
+      .toArray()
+    const byToken = new Map(docs.map(doc => [doc.token, doc]))
+    return wanted.map(token => byToken.get(token)).filter(Boolean)
+  })
 }
 
 /**
@@ -197,7 +220,9 @@ export async function listPage({ scope, tagName = null, page = 1 }) {
   const filter = listingFilter(scope, tagName)
   const uploads = await uploadsCol()
   const [itemTotal, uploadTotal] = await Promise.all([
-    col.countDocuments(filter),
+    cachedList(`count:${scope}\u0000${tagName ?? ''}`, () =>
+      col.countDocuments(filter)
+    ),
     uploads.countDocuments(filter),
   ])
   const total = itemTotal + uploadTotal
@@ -211,11 +236,15 @@ export async function listPage({ scope, tagName = null, page = 1 }) {
       .limit(PAGE_SIZE)
       .toArray()
   } else if (current <= totalPages) {
+    const skip = (current - 1) * PAGE_SIZE
     items = await col
       .aggregate([
-        ...unionPipeline(filter, UNION_CARD_PROJECTION),
+        ...unionPipeline(filter, UNION_CARD_PROJECTION, [
+          { $sort: LISTING_SORT },
+          { $limit: skip + PAGE_SIZE },
+        ]),
         { $sort: LISTING_SORT },
-        { $skip: (current - 1) * PAGE_SIZE },
+        { $skip: skip },
         { $limit: PAGE_SIZE },
         { $project: CARD_PROJECTION },
       ])
@@ -256,25 +285,31 @@ function tagTitleFromHeading(heading) {
   return idx >= 0 ? value.slice(idx + 3).trim() || null : value
 }
 
-function cacheGet(key) {
-  const entry = computedTagCache.get(key)
+function cacheGet(key, cache = computedTagCache) {
+  const entry = cache.get(key)
   if (!entry) return null
   if (entry.expiresAt < Date.now()) {
-    computedTagCache.delete(key)
+    cache.delete(key)
     return null
   }
   return entry.value
 }
 
-function cacheSet(key, value) {
-  if (computedTagCache.size >= COMPUTED_TAG_CACHE_MAX) {
-    computedTagCache.delete(computedTagCache.keys().next().value)
+function cacheSet(
+  key,
+  value,
+  cache = computedTagCache,
+  ttlMs = COMPUTED_TAG_TTL_MS
+) {
+  if (cache.size >= COMPUTED_TAG_CACHE_MAX) {
+    cache.delete(cache.keys().next().value)
   }
-  computedTagCache.set(key, { value, expiresAt: Date.now() + COMPUTED_TAG_TTL_MS })
+  cache.set(key, { value, expiresAt: Date.now() + ttlMs })
 }
 
 export function clearComputedTagCacheForTests() {
   computedTagCache.clear()
+  clearListCache()
 }
 
 /**
@@ -378,24 +413,29 @@ export async function getItemByToken(
   { includeUnpublished = false, viewerId = null } = {}
 ) {
   if (!isValidToken(requestedToken)) return null
-  const token = await servedToken(requestedToken, { includeUnpublished })
-  if (!token) {
+  const item = await findServedItem(
+    requestedToken,
+    { includeUnpublished },
+    DETAIL_PROJECTION
+  )
+  if (!item) {
     return findUpload(
       requestedToken,
       { includeUnpublished, viewerId },
       DETAIL_PROJECTION
     )
   }
-  const col = await itemsCol()
-  const filter = { token, ...visibilityFilter({ includeUnpublished }) }
-  const item = await col.findOne(filter, { projection: DETAIL_PROJECTION })
-  if (!item) return null
+  const { token } = item
   if ((item.objectID || item.mirror?.listedAt) && !item.mirror?.detailAt) {
     const fresh = await settleWithin(`detail:${token}`, DETAIL_WAIT_MS, () =>
       MirrorService.ensureDetail(token, { priority: 'interactive' })
     )
     if (fresh && fresh.token === token) {
-      return col.findOne(filter, { projection: DETAIL_PROJECTION })
+      const col = await itemsCol()
+      return col.findOne(
+        { token, ...visibilityFilter({ includeUnpublished }) },
+        { projection: DETAIL_PROJECTION }
+      )
     }
   }
   return item
@@ -409,43 +449,41 @@ export async function getMediaItem(
   { includeUnpublished = false, viewerId = null } = {}
 ) {
   if (!isValidToken(requestedToken)) return null
-  const token = await servedToken(requestedToken, { includeUnpublished })
-  if (!token) {
-    return findUpload(
+  const item = await findServedItem(
+    requestedToken,
+    { includeUnpublished },
+    MEDIA_PROJECTION
+  )
+  return (
+    item ||
+    findUpload(
       requestedToken,
       { includeUnpublished, viewerId },
       UPLOAD_MEDIA_PROJECTION
     )
-  }
-  const col = await itemsCol()
-  return col.findOne(
-    { token, ...visibilityFilter({ includeUnpublished }) },
-    { projection: MEDIA_PROJECTION }
   )
 }
 
 /**
- * The token whose content a request is served from. A tombstoned duplicate
+ * The item whose content a request is served from. A tombstoned duplicate
  * serves its canonical item (one hop, so a chain or a cycle cannot loop).
  * Returns null when the item is missing or its canonical is not visible.
  */
-async function servedToken(token, { includeUnpublished = false } = {}) {
+async function findServedItem(token, { includeUnpublished }, projection) {
   const col = await itemsCol()
   const item = await col.findOne(
     { token, ...visibilityFilter({ includeUnpublished }) },
-    { projection: { token: 1, duplicateOf: 1 } }
+    { projection }
   )
-  if (!item) return null
-  if (!item.duplicateOf) return token
-  const canonical = await col.findOne(
+  if (!item?.duplicateOf) return item
+  return col.findOne(
     {
       token: item.duplicateOf,
       duplicateOf: null,
       ...visibilityFilter({ includeUnpublished }),
     },
-    { projection: { token: 1 } }
+    { projection }
   )
-  return canonical?.token ?? null
 }
 
 /**
@@ -495,6 +533,7 @@ export async function findLegacyItemBySlug(slug) {
 
 export default {
   FEATURED_LIMIT,
+  clearListCache,
   normalizeTagName,
   listPage,
   listFeatured,

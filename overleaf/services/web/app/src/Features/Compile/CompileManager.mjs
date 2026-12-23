@@ -5,6 +5,7 @@ import ProjectGetter from '../Project/ProjectGetter.mjs'
 import ProjectRootDocManager from '../Project/ProjectRootDocManager.mjs'
 import UserGetter from '../User/UserGetter.mjs'
 import ClsiManager from './ClsiManager.mjs'
+import { trackCompile } from './CompileStats.mjs'
 import Metrics from '@overleaf/metrics'
 import { RateLimiter } from '../../infrastructure/RateLimiter.mjs'
 import { callbackify, callbackifyMultiResult } from '@overleaf/promise-utils'
@@ -112,11 +113,8 @@ async function compile(projectId, userId, options = {}) {
     clsiCacheShard,
     baseHistoryVersion,
     instanceType,
-  } = await ClsiManager.promises.sendRequest(
-    project,
-    projectId,
-    compileAsUser,
-    options
+  } = await trackCompile(userId, options, () =>
+    ClsiManager.promises.sendRequest(project, projectId, compileAsUser, options)
   )
 
   return {

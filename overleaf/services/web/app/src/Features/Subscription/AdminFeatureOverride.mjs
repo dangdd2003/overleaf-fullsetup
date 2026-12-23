@@ -2,6 +2,30 @@
 // this note (written by the admin-user-management module).
 export const ADMIN_OVERRIDE_NOTE = 'admin-panel'
 
+// The switches for groups of AI chat and MCP tools. AiAssistModePolicy.mjs says
+// which chat tool is in which group, McpRouter.mjs which MCP route.
+export const TOOL_GROUP_KEYS = [
+  'readingTools',
+  'editingTools',
+  'compileTools',
+  'pdfTools',
+  'settingsTools',
+  'collaboratorTools',
+  'webTools',
+  'connectorTools',
+  'projectTools',
+  'tagTools',
+]
+
+/** The tool group switches a site admin set, for the pages that show them. */
+export function toolGroupSwitches(overrides) {
+  return Object.fromEntries(
+    TOOL_GROUP_KEYS.filter(key => typeof overrides[key] === 'boolean').map(
+      key => [key, overrides[key]]
+    )
+  )
+}
+
 /**
  * Everything a site admin set for an account, {} when nothing.
  *

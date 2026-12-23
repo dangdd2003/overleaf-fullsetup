@@ -5,7 +5,6 @@ import {
   getDeletedUsers,
   userStatusOf,
   getUserById,
-  countUsersByStatus,
   USER_ADMIN_LIST_PROJECTION,
   DELETED_USER_ADMIN_LIST_PROJECTION,
   USER_DETAIL_PROJECTION,
@@ -86,6 +85,11 @@ function pipelineHandler({ count = 0, rows = [] } = {}) {
   }
 }
 
+// The aggregate that reads a page of deleted users, not the counts
+function pageCall() {
+  return db.deletedUsers.aggregate.mock.calls.find(([p]) => p.some(s => s.$sort))
+}
+
 describe('AdminUserQuery', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -125,7 +129,7 @@ describe('AdminUserQuery', () => {
 
   describe('getActiveUsers', () => {
     it('escapes regex search strings to avoid ReDoS and searches across fields', async () => {
-      db.users.countDocuments.mockResolvedValue(1)
+      db.users.aggregate.mockImplementation(pipelineHandler({ count: 1 }))
       db.users.find.mockReturnValue(
         findCursor([{ _id: '1', email: 'test@example.com' }])
       )
@@ -218,7 +222,7 @@ describe('AdminUserQuery', () => {
     it('moves a page past the last one back to the last page', async () => {
       const cursor = findCursor([])
       db.users.find.mockReturnValue(cursor)
-      db.users.countDocuments.mockResolvedValue(45)
+      db.users.aggregate.mockImplementation(pipelineHandler({ count: 45 }))
 
       const result = await getActiveUsers({ page: 9, limit: 20 })
 
@@ -286,8 +290,9 @@ describe('AdminUserQuery', () => {
 
       await getActiveUsers({ status: 'suspended', auth: 'local' })
 
-      // total is the only countDocuments on users; the groups use $facet
-      expect(db.users.countDocuments).toHaveBeenCalledTimes(1)
+      // the total is one of the status counts
+      expect(db.users.countDocuments).not.toHaveBeenCalled()
+      expect(db.users.find).toHaveBeenCalledTimes(1)
       const facetCalls = db.users.aggregate.mock.calls.filter(([p]) =>
         p.some(stage => stage.$facet)
       )
@@ -305,35 +310,22 @@ describe('AdminUserQuery', () => {
     })
   })
 
-  describe('countUsersByStatus', () => {
-    it('returns site-wide counts for every status plus deleted', async () => {
-      db.users.countDocuments.mockResolvedValue(7)
-      db.deletedUsers.countDocuments.mockResolvedValue(1)
-
-      const counts = await countUsersByStatus()
-
-      expect(counts).toEqual({
-        all: 7,
-        active: 7,
-        suspended: 7,
-        never_logged_in: 7,
-        inactive: 7,
-        deleted: 1,
-      })
-    })
-  })
-
   describe('getDeletedUsers', () => {
     it('counts deleted role and auth options excluding their own filter', async () => {
       db.deletedUsers.countDocuments.mockResolvedValue(0)
       db.deletedUsers.distinct.mockResolvedValue(['deleted-only'])
       const result = await getDeletedUsers({ search: 'alice', role: 'admin', auth: 'oidc:deleted-only' })
       const facets = db.deletedUsers.aggregate.mock.calls.filter(([pipeline]) => pipeline.some(stage => stage.$facet))
-      expect(facets).toHaveLength(2)
-      expect(JSON.stringify(facets[0][0][0])).toContain('user.thirdPartyIdentifiers.providerId')
-      expect(JSON.stringify(facets[0][0][0])).not.toContain('user.isAdmin')
-      expect(JSON.stringify(facets[1][0][0])).toContain('user.isAdmin')
-      expect(JSON.stringify(facets[1][0][0])).not.toContain('user.thirdPartyIdentifiers.providerId')
+      expect(facets).toHaveLength(1)
+      const [{ $match }, { $facet }] = facets[0][0]
+      expect(JSON.stringify($match)).not.toMatch(/isAdmin|providerId/)
+      const matches = Object.values($facet).slice(1).map(([stage]) => stage.$match)
+      const provider = { 'user.thirdPartyIdentifiers.providerId': 'deleted-only' }
+      // all, admin, user; then all, local, saml, ldap, pending, the provider
+      expect(matches[0]).toEqual(provider)
+      expect(matches[2]).toEqual({ $and: [{ 'user.isAdmin': { $ne: true } }, provider] })
+      expect(matches[3]).toEqual({ 'user.isAdmin': true })
+      expect(matches[8]).toEqual({ $and: [provider, { 'user.isAdmin': true }] })
       expect(result.counts.auth).toHaveProperty('oidc:deleted-only')
       expect(result.providers.map(provider => provider.id)).toContain('deleted-only')
     })
@@ -342,13 +334,14 @@ describe('AdminUserQuery', () => {
       db.deletedUsers.countDocuments.mockResolvedValue(1)
       db.deletedUsers.aggregate.mockImplementation(
         pipelineHandler({
+          count: 1,
           rows: [{ _id: 'del-1', deleterData: { deletedAt: new Date() } }],
         })
       )
 
       const result = await getDeletedUsers({ search: 'alice', page: 1, limit: 10 })
 
-      const pipeline = db.deletedUsers.aggregate.mock.calls[0][0]
+      const [pipeline] = pageCall()
       expect(pipeline.find(s => s.$sort).$sort).toEqual({
         'deleterData.deletedAt': -1,
         _id: -1,
@@ -362,16 +355,15 @@ describe('AdminUserQuery', () => {
 
       await getDeletedUsers({ search: 'bo', sortBy: 'name', sortOrder: 'asc' })
 
-      const pipeline = db.deletedUsers.aggregate.mock.calls[0][0]
+      const [pipeline] = pageCall()
       expect(pipeline.find(s => s.$sort).$sort).toEqual({
         'user.last_name': 1,
         'user.first_name': 1,
         'user.email': 1,
         _id: 1,
       })
-      const [countMatch] = db.deletedUsers.countDocuments.mock.calls[0]
-      expect(countMatch.$or).toBeDefined()
-      expect(db.deletedUsers.aggregate.mock.calls[0][1]).toEqual({
+      expect(db.deletedUsers.countDocuments).not.toHaveBeenCalled()
+      expect(pageCall()[1]).toEqual({
         collation: { locale: 'en', strength: 2 },
       })
     })
@@ -439,7 +431,7 @@ describe('AdminUserQuery', () => {
 
     it('applies the auth filter to deleted users under the user subdocument', async () => {
       await getDeletedUsers({ role: 'admin', auth: 'oidc:google' })
-      const pipeline = db.deletedUsers.aggregate.mock.calls[0][0]
+      const [pipeline] = pageCall()
       expect(pipeline[0].$match).toEqual({
         $and: [
           { 'user.isAdmin': true },

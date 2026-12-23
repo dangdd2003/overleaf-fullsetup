@@ -454,6 +454,7 @@ const INFO_LABELS: Record<string, (t: TFunction) => string> = {
   trackChanges: (t) => t("track_changes", "Track changes"),
   versioning: (t) => t("full_project_history", "Full project history"),
   symbolPalette: (t) => t("symbol_palette", "Symbol palette"),
+  offlineMode: (t) => t("offline_editing", "Offline editing"),
   gitBridge: (t) => t("git_integration", "Git integration"),
   googleDrive: (t) => t("google_drive", "Google Drive"),
   pandocConversions: (t) => t("document_conversion", "Document conversion"),
@@ -469,6 +470,16 @@ const INFO_LABELS: Record<string, (t: TFunction) => string> = {
   liveReferenceSearch: (t) => t("live_reference_search", "Live search in reference managers"),
   ai: (t) => t("ai_features", "AI features"),
   mcp: (t) => t("personal_access_token_scope_mcp", "AI assistant (MCP)"),
+  readingTools: (t) => t("ai_reading_tools", "AI reading tools"),
+  editingTools: (t) => t("ai_editing_tools", "AI file editing tools"),
+  compileTools: (t) => t("ai_compile_tools", "AI compile tools"),
+  pdfTools: (t) => t("ai_pdf_tools", "AI PDF tools"),
+  settingsTools: (t) => t("ai_settings_tools", "AI settings tools"),
+  collaboratorTools: (t) => t("ai_collaborator_tools", "AI collaborator tools"),
+  webTools: (t) => t("ai_web_tools", "AI web tools"),
+  connectorTools: (t) => t("ai_connector_tools", "AI connector tools"),
+  projectTools: (t) => t("mcp_project_tools", "MCP project tools"),
+  tagTools: (t) => t("mcp_tag_tools", "MCP tag tools"),
   collaborators: (t) => t("collaborators_per_project", "Collaborators per project"),
   compileTimeout: (t) => t("compile_timeout", "Compile timeout"),
 };
@@ -517,7 +528,7 @@ function infoLabel(key: string, t: TFunction): string {
 function infoValue(key: string, value: unknown, t: TFunction, operation?: string): string {
   // admin-update-features stores the admin's changes; null is a reset
   if (operation === "admin-update-features") {
-    if (value === null) return t("default", "Default");
+    if (value === null) return t("admin_stats_default", "Default");
     if (typeof value === "boolean") return value ? t("on", "On") : t("off", "Off");
     if (key === "collaborators" && value === -1) return t("unlimited", "Unlimited");
   }

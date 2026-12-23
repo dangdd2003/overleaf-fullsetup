@@ -19,15 +19,6 @@ export type LogEntrySummary = {
   excerpt?: string
 }
 
-/** One change of a proposed edit, in whole lines, as the server numbers them. */
-export type EditChange = {
-  id: string
-  /** 1-based line of the first old line; an insertion (no old lines) goes before it. */
-  startLine: number
-  oldLines: string[]
-  newLines: string[]
-}
-
 export type EditRequest = {
   path: string
   oldText: string
@@ -36,12 +27,7 @@ export type EditRequest = {
   endLine?: number
   action?: 'create' | 'append' | 'delete' | 'edit'
   toolName?: string
-  /** What the user accepts or rejects one by one; absent for a new file. */
-  changes?: EditChange[]
 }
-
-/** Present when the user decided the changes one by one. */
-export type DecidedChange = { startLine: number; oldText: string; newText: string }
 
 export type EditOutcome =
   | {
@@ -52,8 +38,6 @@ export type EditOutcome =
       newText?: string
       oldText?: string
       mode?: AgentMode
-      acceptedChanges?: DecidedChange[]
-      rejectedChanges?: DecidedChange[]
     }
   | { status: 'rejected'; note?: string; revise?: boolean }
   | { status: 'noMatch'; message?: string }

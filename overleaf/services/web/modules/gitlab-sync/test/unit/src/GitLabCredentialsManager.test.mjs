@@ -100,6 +100,19 @@ describe('GitLab credentials: refresh', function () {
     expect(hoisted.refreshTokens).not.toHaveBeenCalled()
   })
 
+  it('uses credentials the caller has read, but refreshes from the stored ones', async function () {
+    await seed(EXPIRING)
+    const read = { ...Model.__store.get(USER) }
+    // Refreshed by someone else since the caller read them
+    await seed(FRESH, 'AT2', 'RT2')
+    expect(await M.getAccessToken(USER, read)).toBe('AT2')
+    const fresh = { ...Model.__store.get(USER) }
+    Model.__reset()
+    expect(await M.getAccessToken(USER, fresh)).toBe('AT2')
+    hoisted.override = { gitlabSync: false }
+    expect(await caught(M.getAccessToken(USER, fresh))).toMatchObject({ code: 'disabled_by_admin' })
+  })
+
   it('refreshes early, five minutes before expiry', async function () {
     await seed(EXPIRING)
     hoisted.refreshTokens.mockResolvedValue({

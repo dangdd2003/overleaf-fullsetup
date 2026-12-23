@@ -154,7 +154,7 @@ describe('MCP HTTP transport', function () {
       'search',
       'fetch',
     ])
-    expect(names).to.have.length(45)
+    expect(names).to.have.length(42)
   })
 
   it('calls a tool with a valid token', async function () {

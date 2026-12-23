@@ -2,11 +2,9 @@ import { expressify } from '@overleaf/promise-utils'
 import ChatApiHandler from '../../../../app/src/Features/Chat/ChatApiHandler.mjs'
 import EditorRealTimeController from '../../../../app/src/Features/Editor/EditorRealTimeController.mjs'
 import SessionManager from '../../../../app/src/Features/Authentication/SessionManager.mjs'
-import UserInfoManager from '../../../../app/src/Features/User/UserInfoManager.mjs'
-import UserInfoController from '../../../../app/src/Features/User/UserInfoController.mjs'
 import ChatManager from '../../../../app/src/Features/Chat/ChatManager.mjs'
 import DocumentUpdaterHandler from '../../../../app/src/Features/DocumentUpdater/DocumentUpdaterHandler.mjs'
-import { notifyCommentSent, saveCommentMessage } from './CommentMessages.mjs'
+import * as CommentThreads from './CommentThreads.mjs'
 
 async function getThreads(req, res) {
   const { project_id: projectId } = req.params
@@ -33,7 +31,7 @@ async function sendComment(req, res) {
     throw new Error('no logged-in user')
   }
 
-  const message = await saveCommentMessage({
+  const message = await CommentThreads.saveCommentMessage({
     projectId,
     threadId,
     userId,
@@ -44,7 +42,7 @@ async function sendComment(req, res) {
   res.json(message)
 
   // Notifications run after the response; a failure must not fail the comment.
-  notifyCommentSent({ projectId, threadId, userId, content, message })
+  CommentThreads.notifyCommentSent({ projectId, threadId, userId, content, message })
 }
 
 // The /doc/:doc_id/ variants also update the comment range held by
@@ -58,28 +56,7 @@ async function resolveThread(req, res) {
     thread_id: threadId,
   } = req.params
   const userId = SessionManager.getLoggedInUserId(req.session)
-  await ChatApiHandler.promises.resolveThread(projectId, threadId, userId)
-  if (docId) {
-    await DocumentUpdaterHandler.promises.resolveThread(
-      projectId,
-      docId,
-      threadId,
-      userId
-    )
-  }
-
-  const user = await UserInfoManager.promises.getPersonalInfo(userId)
-  const formattedUser = user
-    ? UserInfoController.formatPersonalInfo(user)
-    : { id: userId }
-
-  // Emits socket 'resolve-thread' with (threadId, user) to match frontend threads-context.tsx
-  EditorRealTimeController.emitToRoom(
-    projectId,
-    'resolve-thread',
-    threadId,
-    formattedUser
-  )
+  await CommentThreads.resolveThread({ projectId, docId, threadId, userId })
   res.sendStatus(204)
 }
 
@@ -90,18 +67,7 @@ async function reopenThread(req, res) {
     thread_id: threadId,
   } = req.params
   const userId = SessionManager.getLoggedInUserId(req.session)
-  await ChatApiHandler.promises.reopenThread(projectId, threadId)
-  if (docId) {
-    await DocumentUpdaterHandler.promises.reopenThread(
-      projectId,
-      docId,
-      threadId,
-      userId
-    )
-  }
-
-  // Emits socket 'reopen-thread' with (threadId) to match frontend threads-context.tsx
-  EditorRealTimeController.emitToRoom(projectId, 'reopen-thread', threadId)
+  await CommentThreads.reopenThread({ projectId, docId, threadId, userId })
   res.sendStatus(204)
 }
 

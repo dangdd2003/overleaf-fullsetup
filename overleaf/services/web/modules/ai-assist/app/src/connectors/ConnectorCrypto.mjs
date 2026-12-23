@@ -1,144 +1,146 @@
 import crypto from 'node:crypto'
+import AccessTokenEncryptor from '@overleaf/access-token-encryptor'
+import logger from '@overleaf/logger'
 import Settings from '@overleaf/settings'
+import '../ModuleSettings.mjs'
 
-// Connector secrets are sealed with AES-256-GCM under a key derived from the
-// instance's session secret (OVERLEAF_SESSION_SECRET), so there is nothing
-// extra to configure. Each value is bound to the document and field it was
-// written for (the GCM additional data), so a ciphertext copied into another
-// connector does not decrypt. The key id in front lets a rotated secret
-// (security.sessionSecretFallback) still open what the old one sealed.
+// Saved AI secrets (provider and web search keys, connector credentials) are
+// encrypted with @overleaf/access-token-encryptor under the module's own
+// secret, AI_ASSIST_TOKEN_ENCRYPTION_SECRET, which is kept in the data volume.
 //
-//   v2:<keyId>:<iv>:<authTag>:<ciphertext>   (hex)
-//
-// The key id is an HMAC of the key, not a hash of it: a plain SHA-256 of the
-// key let anyone who can read the rows test guesses of the secret against a
-// fingerprint. Seals written before this (keyId = SHA-256 of the key) still
-// open: `open` tries every configured key when no id matches.
+// That format neither detects changes nor knows which record a value belongs
+// to, so the encrypted JSON is { json, mac }: `mac` is an HMAC over the value
+// and the document field it was written for. A ciphertext that was changed, or
+// copied into another record, does not open.
 
-const SALT = Buffer.from('overleaf-ai-connectors-salt', 'utf8')
-const INFO = Buffer.from('connectors-encryption-key', 'utf8')
-const VERSION = 'v2'
+const LEGACY_VERSION = 'v2'
 
 export class ConnectorSecretUnavailableError extends Error {
   constructor() {
     super(
-      'Saved credentials can no longer be decrypted: the instance session secret changed. Sign in or enter them again.'
+      'A saved key or sign-in can no longer be decrypted because the encryption secret changed. Enter the key or sign in again.'
     )
     this.name = 'ConnectorSecretUnavailableError'
     this.code = 'SECRET_UNAVAILABLE'
   }
 }
 
-function keyFor(secret) {
-  const key = Buffer.from(
-    crypto.hkdfSync(
-      'sha256',
-      Buffer.from(String(secret), 'utf8'),
-      SALT,
-      INFO,
-      32
+/** The message of `err` for the admin page, in the admin's language. */
+export function adminErrorMessage(req, err) {
+  return err?.code === 'SECRET_UNAVAILABLE' && req.i18n
+    ? req.i18n.translate('ai_assist_saved_secret_unreadable')
+    : err?.message
+}
+
+function encryptorOptions() {
+  const options = Settings.aiAssistEncryptorOptions
+  if (!options) {
+    const err = new Error(
+      'AI_ASSIST_TOKEN_ENCRYPTION_SECRET is not set, so AI keys and sign-ins cannot be saved or read.'
     )
-  )
-  const id = crypto
-    .createHmac('sha256', key)
-    .update('ai-assist-key-id')
-    .digest('hex')
-    .slice(0, 8)
-  // The id the seals of earlier versions carry
-  const legacyId = crypto.createHash('sha256').update(key).digest('hex').slice(0, 8)
-  return { id, legacyId, key }
+    err.code = 'SECRET_NOT_CONFIGURED'
+    throw err
+  }
+  return options
 }
 
-const keyCache = new Map()
-
-/** The current key first, then any the instance is rotating away from. */
-function keys() {
-  const security = Settings.security || {}
-  const secrets = [
-    security.sessionSecret,
-    security.sessionSecretUpcoming,
-    security.sessionSecretFallback,
-  ].filter(Boolean)
-  if (secrets.length === 0) {
-    throw new Error('The instance has no session secret to seal credentials')
-  }
-  // Forget the keys of secrets the instance has rotated out of its settings
-  for (const secret of keyCache.keys()) {
-    if (!secrets.includes(secret)) keyCache.delete(secret)
-  }
-  return secrets.map(secret => {
-    if (!keyCache.has(secret)) keyCache.set(secret, keyFor(secret))
-    return keyCache.get(secret)
-  })
-}
-
-function aadFor(context) {
-  return Buffer.from(String(context || ''), 'utf8')
+function macFor(password, json, context) {
+  return crypto
+    .createHmac('sha256', password)
+    .update(JSON.stringify(['ai-assist', String(context || ''), json]))
+    .digest('base64')
 }
 
 /** Seals `value` (any JSON) for the document field named by `context`. */
-export function seal(value, context) {
+export async function seal(value, context) {
   if (value === undefined || value === null) return null
-  const { id, key } = keys()[0]
-  const iv = crypto.randomBytes(12)
-  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv)
-  cipher.setAAD(aadFor(context))
-  const ciphertext = Buffer.concat([
-    cipher.update(JSON.stringify(value), 'utf8'),
-    cipher.final(),
-  ])
-  return [
-    VERSION,
-    id,
-    iv.toString('hex'),
-    cipher.getAuthTag().toString('hex'),
-    ciphertext.toString('hex'),
-  ].join(':')
+  const options = encryptorOptions()
+  const json = JSON.stringify(value)
+  const password = options.cipherPasswords[options.cipherLabel]
+  return await new AccessTokenEncryptor(options).promises.encryptJson({
+    json,
+    mac: macFor(password, json, context),
+  })
 }
 
 /**
  * Opens what `seal` wrote for the same `context`. Null for an empty field;
- * throws ConnectorSecretUnavailableError when no configured key opens it.
+ * throws ConnectorSecretUnavailableError when the value cannot be opened.
  */
-export function open(sealed, context) {
+export async function open(sealed, context) {
   if (!sealed || typeof sealed !== 'string') return null
-  const parts = sealed.split(':')
-  if (parts.length !== 5 || parts[0] !== VERSION) {
-    throw new ConnectorSecretUnavailableError()
-  }
-  const [, keyId, ivHex, tagHex, cipherHex] = parts
-  if (
-    !/^[0-9a-f]{24}$/i.test(ivHex) ||
-    !/^[0-9a-f]{32}$/i.test(tagHex)
-  ) {
-    throw new ConnectorSecretUnavailableError()
-  }
-  const iv = Buffer.from(ivHex, 'hex')
-  const tag = Buffer.from(tagHex, 'hex')
-  const ciphertext = Buffer.from(cipherHex, 'hex')
-  const all = keys()
-  const matching = all.filter(k => k.id === keyId || k.legacyId === keyId)
-  // An id that matches no key (or a key that changed) still gets every key tried
-  const candidates = matching.length ? matching : all
-  for (const { key } of candidates) {
+  if (isLegacy(sealed)) return openLegacy(sealed, context)
+  const options = encryptorOptions()
+  const encryptor = new AccessTokenEncryptor(options)
+  try {
+    const { json, mac } = await encryptor.promises.decryptToJson(sealed)
+    const [label] = sealed.split(':', 1)
+    const expected = macFor(options.cipherPasswords[label], json, context)
+    if (crypto.timingSafeEqual(Buffer.from(mac), Buffer.from(expected))) {
+      return JSON.parse(json)
+    }
+  } catch {}
+  throw new ConnectorSecretUnavailableError()
+}
+
+// Before the switch to @overleaf/access-token-encryptor, values were
+// `v2:<keyId>:<ivHex>:<authTagHex>:<dataHex>`: AES-256-GCM under a key derived
+// from the session secret, with the context as additional data. They are only
+// read, then rewritten in the current format on use (upgradeStored).
+function isLegacy(sealed) {
+  return sealed.startsWith(`${LEGACY_VERSION}:`)
+}
+
+function openLegacy(sealed, context) {
+  const [, , iv, tag, data] = sealed
+    .split(':')
+    .map(part => Buffer.from(part, 'hex'))
+  const { sessionSecret, sessionSecretUpcoming, sessionSecretFallback } =
+    Settings.security || {}
+  for (const secret of [
+    sessionSecret,
+    sessionSecretUpcoming,
+    sessionSecretFallback,
+  ].filter(Boolean)) {
     try {
-      const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv, {
-        authTagLength: 16,
-      })
-      decipher.setAAD(aadFor(context))
+      const key = crypto.hkdfSync(
+        'sha256',
+        String(secret),
+        'overleaf-ai-connectors-salt',
+        'connectors-encryption-key',
+        32
+      )
+      const decipher = crypto.createDecipheriv(
+        'aes-256-gcm',
+        Buffer.from(key),
+        iv,
+        { authTagLength: 16 }
+      )
+      decipher.setAAD(Buffer.from(String(context || ''), 'utf8'))
       decipher.setAuthTag(tag)
-      const text = Buffer.concat([
-        decipher.update(ciphertext),
-        decipher.final(),
-      ]).toString('utf8')
-      return JSON.parse(text)
+      return JSON.parse(
+        Buffer.concat([decipher.update(data), decipher.final()]).toString()
+      )
     } catch {}
   }
   throw new ConnectorSecretUnavailableError()
 }
 
-/** True when `sealed` was written with a key other than the current one. */
-export function isStale(sealed) {
-  if (!sealed || typeof sealed !== 'string') return false
-  return sealed.split(':')[1] !== keys()[0].id
+/**
+ * Rewrites a legacy value that was just opened, at `path` of the document
+ * `filter` finds. Best effort: it only replaces the value that was read, so
+ * a secret saved meanwhile is never overwritten. True when it was rewritten.
+ */
+export async function upgradeStored(model, filter, path, sealed, context) {
+  if (typeof sealed !== 'string' || !isLegacy(sealed)) return false
+  try {
+    const current = await seal(await open(sealed, context), context)
+    await model
+      .updateOne({ ...filter, [path]: sealed }, { $set: { [path]: current } })
+      .exec()
+    return true
+  } catch (err) {
+    logger.warn({ err, context }, 'failed to re-encrypt a saved AI secret')
+    return false
+  }
 }

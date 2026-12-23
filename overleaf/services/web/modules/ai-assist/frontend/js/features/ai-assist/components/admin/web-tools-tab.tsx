@@ -10,6 +10,7 @@ import WebSearchForm from '../web-search-form'
 import { webSearchStatusSummary } from '../web-search-status-summary'
 import SectionBlock from './section-block'
 import ConfirmActionModal from './confirm-action-modal'
+import { extractApiError } from './types'
 import {
   getWebSearchLabel,
   WEB_SEARCH_LABELS,
@@ -22,6 +23,7 @@ import type {
 type WebToolsResponse = {
   webSearch: MultiWebSearchSettings | null
   webToolsEnabled: boolean
+  secretsUnreadable?: boolean
 }
 
 const MODE_LABEL_KEYS = {
@@ -87,11 +89,13 @@ export default function WebToolsTab() {
       )
     } catch (err: any) {
       setError(
-        err?.message ||
+        extractApiError(
+          err,
           t(
             'ai_assist_admin_web_tools_save_error',
             'Failed to save web tools settings.'
           )
+        )
       )
     } finally {
       setBusy(false)
@@ -144,6 +148,15 @@ export default function WebToolsTab() {
           content={t(
             'ai_assist_admin_web_tools_disabled_notice',
             'Web tools are disabled by the AI_ASSIST_WEB_TOOLS_ENABLED deployment setting. You can still configure settings here.'
+          )}
+        />
+      )}
+      {data.secretsUnreadable && (
+        <Notification
+          type="error"
+          content={t(
+            'ai_assist_saved_secret_unreadable',
+            'A saved key can no longer be decrypted because the encryption secret changed. Enter the key again.'
           )}
         />
       )}

@@ -312,9 +312,9 @@ export function createBearerAuthMiddleware(
     }
 
     try {
-      // Validation only needs one row: an unbounded listing costs web a full
+      // The cheapest authenticated route: listing projects costs web a full
       // project scan for every token that is not yet cached.
-      await activeClient.get(token, '/projects', { limit: 1 })
+      await activeClient.get(token, '/profile')
       rememberToken(token, { expiresAt: now + cacheTtlMs })
     } catch (err) {
       // Only errors the client raised deliberately reach the caller. Any other
@@ -394,7 +394,13 @@ export function originHostnames(origins) {
  * @returns {{ app: import('express').Express }}
  */
 export function createHttpApp({ config, client }) {
-  const handler = createMcpHandler(createMcpServerFactory({ client, siteUrl: config.siteUrl }))
+  const handler = createMcpHandler(
+    createMcpServerFactory({
+      client,
+      siteUrl: config.siteUrl,
+      collaboration: config.collaboration,
+    })
+  )
   const allowedHosts = expandHosts(config.allowedHosts)
   // Uploads travel as base64 inside JSON, so the SDK's default 100kb cap
   // would refuse most files. Limit request body size to maxBodyMb.
@@ -460,7 +466,7 @@ export function createHttpApp({ config, client }) {
   app.get(TOOLS_METADATA_PATH, (req, res) => {
     res.setHeader('Cache-Control', 'public, max-age=300')
     res.json({
-      categories: listToolMetadata(),
+      categories: listToolMetadata({ collaboration: config.collaboration }),
     })
   })
 

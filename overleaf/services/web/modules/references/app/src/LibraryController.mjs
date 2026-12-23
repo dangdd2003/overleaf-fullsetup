@@ -1,12 +1,10 @@
 import Path from 'node:path'
 import { expressify } from '@overleaf/promise-utils'
 import SessionManager from '../../../../app/src/Features/Authentication/SessionManager.mjs'
-import { getAccess } from './ReferencesAccess.mjs'
 import UserGetter from '../../../../app/src/Features/User/UserGetter.mjs'
 import TagsHandler from '../../../../app/src/Features/Tags/TagsHandler.mjs'
 import UserSettingsHelper from '../../../../app/src/Features/Project/UserSettingsHelper.mjs'
 import * as LibraryManager from './LibraryManager.mjs'
-import { getUsedBytes } from './LibraryModels.mjs'
 import { LibraryError } from './LibraryManager.mjs'
 
 const VIEW = Path.resolve(import.meta.dirname, '../views/library')
@@ -71,13 +69,13 @@ const LibraryController = {
 
   list: answer(async (req, res) => {
     const userId = userIdOf(req)
-    const access = await getAccess(userId)
-    const entries = await LibraryManager.listEntries(userId, {
+    const access = req.referencesAccess
+    const { entries, usedBytes } = await LibraryManager.listEntries(userId, {
       trashed: req.query.trashed === 'true',
     })
     res.json({
       entries,
-      usedBytes: await getUsedBytes(userId),
+      usedBytes,
       // null without a limit: JSON has no Infinity
       limitBytes: Number.isFinite(access.librarySizeBytes)
         ? access.librarySizeBytes
@@ -87,7 +85,7 @@ const LibraryController = {
 
   add: answer(async (req, res) => {
     const userId = userIdOf(req)
-    const access = await getAccess(userId)
+    const access = req.referencesAccess
     const entries = await LibraryManager.addEntries(userId, bodyEntries(req), {
       limitBytes: access.librarySizeBytes,
     })
@@ -117,7 +115,7 @@ const LibraryController = {
 
   update: answer(async (req, res) => {
     const userId = userIdOf(req)
-    const access = await getAccess(userId)
+    const access = req.referencesAccess
     const entry = await LibraryManager.updateEntry(userId, req.params.id, req.body, {
       limitBytes: access.librarySizeBytes,
     })
@@ -130,7 +128,7 @@ const LibraryController = {
 
   restore: answer(async (req, res) => {
     const userId = userIdOf(req)
-    const access = await getAccess(userId)
+    const access = req.referencesAccess
     res.json(
       await LibraryManager.restoreEntries(userId, idsFrom(req.body?.ids), {
         limitBytes: access.librarySizeBytes,

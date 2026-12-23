@@ -13,15 +13,6 @@ vi.mock(
     default: { promises: mockAuth },
   })
 )
-// The gateway loads the review service; these tests do not use comments.
-vi.mock(
-  '../../../../collaboration/app/src/ReviewService.mjs',
-  () => ({
-    ReviewError: class ReviewError extends Error {},
-    listComments: async () => [],
-    addComment: async () => ({}),
-  })
-)
 import { AiAssistTools } from '../../../app/src/AiAssistTools.mjs'
 import { PdfPageError, PDF_PAGE_ERRORS } from '../../../../../app/src/Features/PdfInspection/PdfPageInspector.mjs'
 
@@ -161,9 +152,9 @@ describe('highlight_in_pdf', function () {
     })
   }
 
-  it('is offered with the other PDF tools, last', function () {
-    const specs = makeHighlightTools().getToolSpecs()
-    expect(specs[specs.length - 1].name).to.equal('highlight_in_pdf')
+  it('is offered with the other PDF tools', function () {
+    const names = makeHighlightTools().getToolSpecs().map(spec => spec.name)
+    expect(names).to.include('highlight_in_pdf')
   })
 
   it('highlights the boxes a source line is typeset in, on every page it reaches', async function () {

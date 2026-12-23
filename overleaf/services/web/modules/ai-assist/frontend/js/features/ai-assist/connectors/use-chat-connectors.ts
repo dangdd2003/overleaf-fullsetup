@@ -11,6 +11,7 @@ import {
   CHAT_CONNECTORS_CHANGED_EVENT,
 } from './chat-selection'
 import { ConnectorView } from './types'
+import { toolGroupAllowed } from '../agent/tool-switch'
 
 /**
  * The connected connectors and which of them this chat may use.
@@ -34,7 +35,7 @@ export function useChatConnectors(
   }, [chatId])
 
   useEffect(() => {
-    if (!enabled || !active) return
+    if (!enabled || !active || !toolGroupAllowed('connectorTools')) return
 
     let cancelled = false
     const load = () => {

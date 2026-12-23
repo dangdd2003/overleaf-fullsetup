@@ -1,34 +1,11 @@
-import {
-  useCallback,
-  useContext,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react'
+import { useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import getMeta from '@/utils/meta'
 import useEventListener from '@/shared/hooks/use-event-listener'
 import { ProjectContext } from '@/shared/context/project-context'
 import { useDetachCompileContext } from '@/shared/context/detach-compile-context'
-import {
-  getLastCompletedFix,
-  getStoredFix,
-  LastFixSummary,
-  buildLogEntryFingerprint,
-} from '../agent/fix-store'
-import { registerFixCompiler } from '../agent/fix-follower'
-import { useProjectHandle } from '../agent/use-project-handle'
+import { getLastCompletedFix, LastFixSummary, buildLogEntryFingerprint } from '../agent/fix-store'
 import SuggestFixPanel from './suggest-fix-panel'
 import '../../../../stylesheets/ai-assist.scss'
-
-/** Compiles for one-click fixes: unlike their panels, this stays mounted. */
-function FixCompiler() {
-  const handle = useProjectHandle()
-  const handleRef = useRef(handle)
-  handleRef.current = handle
-  useEffect(() => registerFixCompiler(() => handleRef.current), [])
-  return null
-}
 
 /**
  * Keeps the last suggested fix reachable after its log entry is gone.
@@ -75,29 +52,18 @@ export default function LastFixBanner() {
     )
   }, [summary, logEntries])
 
-  if (!enabled) return null
-
-  // A new run for the same problem, still going after its panel left with the
-  // old log, shows here once it is done
-  const running =
-    summary &&
-    getStoredFix(projectId, summary.entryId, summary.fingerprint)?.running
+  if (!enabled || !summary || stillLive) return null
 
   return (
-    <>
-      <FixCompiler />
-      {summary && !stillLive && !running ? (
-        <SuggestFixPanel
-          forceCollapsed
-          logEntry={{
-            key: summary.entryId,
-            file: summary.file,
-            line: summary.line,
-            message: summary.message,
-            level: summary.level,
-          }}
-        />
-      ) : null}
-    </>
+    <SuggestFixPanel
+      forceCollapsed
+      logEntry={{
+        key: summary.entryId,
+        file: summary.file,
+        line: summary.line,
+        message: summary.message,
+        level: summary.level,
+      }}
+    />
   )
 }

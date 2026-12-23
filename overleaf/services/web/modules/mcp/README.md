@@ -1,6 +1,6 @@
 # Overleaf MCP Server (`mcp`)
 
-Exposes Overleaf projects to MCP-compatible clients through the instance's `/mcp` endpoint. Clients can manage projects and files, search source, compile, inspect logs and PDFs, and access project history. Access is checked against the signed-in user's project permissions.
+Exposes Overleaf projects to MCP-compatible clients through the instance's `/mcp` endpoint. Clients can manage projects and files, search source, compile, inspect logs and PDFs, read project history, work with comments, and suggest tracked changes. Access is checked against the signed-in user's project permissions.
 
 Clients can authorize with OAuth 2.1 (authorization code with PKCE and refresh tokens) or a personal access token with the `mcp` scope. The MCP REST API also has an OpenAPI description at `/api/v0/mcp/openapi.json`.
 
@@ -29,9 +29,9 @@ OAuth grants and registered clients are stored in MongoDB. The OAuth signing key
 
 ## Developer design
 
-`services/mcp` accepts tool calls at `/mcp` (or stdio) and forwards them to the web module's `/api/v0/mcp/*` API. `McpRouter` dispatches to project, file, compile, history, and tag handlers; the web module handles OAuth discovery, consent, token exchange, and revocation.
+`services/mcp` accepts tool calls at `/mcp` (or stdio) and forwards them to the web module's `/api/v0/mcp/*` API. `McpRouter` dispatches to project, file, compile, history, comment and review, and tag handlers; the web module handles OAuth discovery, consent, token exchange, and revocation.
 
-Each protected API call requires the `mcp` scope. OAuth uses authorization code with PKCE; optional `offline_access` allows refresh tokens. Project reads use Overleaf's read permission and mutations require content-write permission. Comments need comment permission, and comments and suggestions also need the user's "AI comments and suggestions" switch (off by default). Tags are scoped to the authenticated user. There are no new project roles.
+Each protected API call requires the `mcp` scope. A site administrator can turn groups of tools off for one user; `requireToolGroup` in `McpRouter.mjs` names the group of each route and answers 403. OAuth uses authorization code with PKCE; optional `offline_access` allows refresh tokens. Every project route uses the `AuthorizationManager` check of the matching editor route, or a stricter one: project reads need read permission, file changes content-write permission, and settings settings-write permission; only the owner can rename or delete a project. As in the editor, a user who only has the view-only link cannot read history, comments or tracked changes, and is not told the owner's name. Comments and tracked changes also accept review permission; their logic is in the `collaboration` module, shared with the AI chat. Without that module the six comment and review tools are not listed over HTTP. Tags are scoped to the authenticated user. There are no new project roles.
 
 | Mongo collection                | Use                                                                                                       |
 | :------------------------------ | :-------------------------------------------------------------------------------------------------------- |

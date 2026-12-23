@@ -151,7 +151,8 @@ async function setDocument(
   docLines,
   source,
   trackChanges = false,
-  expectedVersion
+  expectedVersion,
+  undoing = false
 ) {
   let maybeJson
   try {
@@ -165,6 +166,7 @@ async function setDocument(
           user_id: userId,
           trackChanges,
           expectedVersion,
+          ...(undoing ? { undoing } : {}),
         },
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       }

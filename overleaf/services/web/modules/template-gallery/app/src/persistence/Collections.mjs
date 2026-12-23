@@ -198,6 +198,16 @@ export async function itemsCol() {
 }
 
 /**
+ * The items collection for usage counters: writes do not notify onWrite, so
+ * opening a template does not start a snapshot export of the whole catalogue.
+ */
+export async function itemStatsCol() {
+  const override = globalThis[COLLECTION_OVERRIDE_SYMBOL]?.templateGalleryItems
+  if (override) return override
+  return (await loadMongodbInternal())('templateGalleryItems')
+}
+
+/**
  * Collection storing facet partition crawler checkpoint state.
  */
 export async function crawlerStateCol() {
@@ -282,6 +292,7 @@ export default {
   tagsCol,
   listingsCol,
   itemsCol,
+  itemStatsCol,
   crawlerStateCol,
   jobsCol,
   locksCol,

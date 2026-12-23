@@ -193,6 +193,7 @@ Module guide: [AI Assist](overleaf/services/web/modules/ai-assist/README.md).
 | :---------------------------------- | :------ | :---------------------------------------------------------------------------------- |
 | `AI_ASSIST_ENABLED`\*               | `false` | Turn on AI Assist.                                                                  |
 | `AI_ASSIST_REQUEST_TIMEOUT_SECONDS` | `180`   | Seconds to wait for a model's first reply. Raise for slow local models.             |
+| `AI_ASSIST_TOKEN_ENCRYPTION_SECRET` | Generated | Encrypts saved AI keys and connector sign-ins. Kept in the data volume. |
 | `DOCKER_HOST_GATEWAY`               | auto    | Docker host IP, used for `localhost` model URLs. Set for host networking or Podman. |
 
 #### Optional Web Research & Search Providers
@@ -255,7 +256,7 @@ The AI agent operates in three execution modes that control how tool calls are h
 
 #### Agent Tools
 
-The agent has access to 25 tools (15 project tools, 7 PDF tools, 2 web research tools, and 1 mode tool). Read-only tools execute automatically in all modes; editing and settings tools are gated by the active mode.
+The agent has access to 33 tools (15 project tools, 7 PDF tools, 8 collaborator tools, 2 web research tools, and 1 mode tool). Read-only tools execute automatically in all modes; editing and settings tools are gated by the active mode.
 
 **Project tools** (15):
 
@@ -288,6 +289,19 @@ The agent has access to 25 tools (15 project tools, 7 PDF tools, 2 web research 
 | `diff_compiled_pdf`          | Compare the new build with the one before it, page by page: changed regions and one annotated image. The user's PDF viewer highlights the same regions.                                                                                                                                                                                                                                                                          |
 | `inspect_compiled_style`     | Text area, margins, columns, fonts and sizes per role, line spacing, rules and colours read from the PDF, each linked to the preamble setting that controls it.                                                                                                                                                                                                                                                                  |
 | `highlight_in_pdf`           | Scroll the user's PDF viewer to a source line or region and highlight it.                                                                                                                                                                                                                                                                                                                                                        |
+
+**Collaborator tools** (8), for comments, tracked changes, and version history. Writes are made under the user's name. Manual mode asks before a comment is posted or resolved, Accept Edits posts it directly, and Plan mode allows only the reading tools. `add_review` never asks, because a tracked change is itself a proposal. Comment and tracked-change tools need `COLLABORATION_ENABLED=true`. No tool deletes a comment, accepts or rejects a tracked change, or restores a file:
+
+| Tool               | Description |
+| :----------------- | :---------- |
+| `list_comments`    | Open comment threads with file, lines, quoted text, messages, and authors. |
+| `add_comment`      | Start a comment thread on existing text. The document text does not change. |
+| `reply_comment`    | Reply in an open thread. |
+| `resolve_comment`  | Resolve a thread, or reopen a resolved one. |
+| `list_reviews`     | Tracked changes still waiting: file, lines, added or deleted text, author, and time. |
+| `add_review`       | Save an edit as a tracked change for people to accept or reject in the review panel. |
+| `list_history`     | Who changed which files, and when, for a period; or the editing sessions of one file. |
+| `get_history_diff` | Text added and deleted in a file between two versions, with authors. |
 
 **Web tools** (2):
 
@@ -520,7 +534,7 @@ The feature runs across two containers:
 
 ### 6. Overleaf Model Context Protocol (MCP) Server
 
-Exposes an MCP server for Overleaf, allowing external AI agents and IDEs (ChatGPT, Claude Desktop, Cursor, etc.) to interact with projects, files, and compilation runs via Streamable HTTP or stdio. The HTTP server supports OAuth 2.1 refresh tokens, ChatGPT account identification, and Company Knowledge `search`/`fetch` tools.
+Exposes an MCP server for Overleaf, allowing external AI agents and IDEs (ChatGPT, Claude Desktop, Cursor, etc.) to interact with projects, files, compilation runs, comments, and tracked changes via Streamable HTTP or stdio. The HTTP server supports OAuth 2.1 refresh tokens, ChatGPT account identification, and Company Knowledge `search`/`fetch` tools.
 
 Module guide: [Overleaf MCP Server](overleaf/services/web/modules/mcp/README.md).
 

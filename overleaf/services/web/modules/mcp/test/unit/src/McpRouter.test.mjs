@@ -6,7 +6,6 @@ import McpRouter, {
   mcpHandler,
 } from '../../../app/src/McpRouter.mjs'
 import Errors from '../../../../../app/src/Features/Errors/Errors.js'
-import { ReviewError } from '../../../../collaboration/app/src/ReviewService.mjs'
 
 function makeRouter() {
   return {
@@ -249,37 +248,77 @@ describe('McpRouter', function () {
     }
   })
 
-  it('registers comment routes behind read authz, not write authz', function () {
-    Settings.enableMcp = true
-    apply()
-
-    for (const [stub, path] of [
-      [publicApiRouter.get, '/api/v0/mcp/projects/:projectId/comments'],
-      [publicApiRouter.post, '/api/v0/mcp/projects/:projectId/comments'],
-    ]) {
-      const call = stub.getCalls().find(c => c.args[0] === path)
-      expect(call, path).toBeDefined()
-      const names = call.args.slice(1).map(h => h.name)
-      expect(names).toContain('requireMcpAuth')
-      expect(names).toContain('requireMcpProjectRead')
-      expect(names).not.toContain('requireMcpProjectWrite')
-    }
-  })
-
-  it('registers history reads behind read authz and restore behind write authz', function () {
+  it('registers history, comment and review routes behind read authz', function () {
     Settings.enableMcp = true
     apply()
 
     for (const [stub, path, guard] of [
       [publicApiRouter.get, '/api/v0/mcp/projects/:projectId/history', 'requireMcpProjectRead'],
       [publicApiRouter.get, '/api/v0/mcp/projects/:projectId/history/diff', 'requireMcpProjectRead'],
-      [publicApiRouter.post, '/api/v0/mcp/projects/:projectId/history/restore', 'requireMcpProjectWrite'],
+      // Reviewers may comment and suggest; the services check who may do what.
+      [publicApiRouter.get, '/api/v0/mcp/projects/:projectId/comments', 'requireMcpProjectRead'],
+      [publicApiRouter.post, '/api/v0/mcp/projects/:projectId/comments', 'requireMcpProjectRead'],
+      [publicApiRouter.post, '/api/v0/mcp/projects/:projectId/comments/:threadId/reply', 'requireMcpProjectRead'],
+      [publicApiRouter.post, '/api/v0/mcp/projects/:projectId/comments/:threadId/resolve', 'requireMcpProjectRead'],
+      [publicApiRouter.get, '/api/v0/mcp/projects/:projectId/reviews', 'requireMcpProjectRead'],
+      [publicApiRouter.post, '/api/v0/mcp/projects/:projectId/reviews', 'requireMcpProjectRead'],
     ]) {
       const call = stub.getCalls().find(c => c.args[0] === path)
       expect(call, path).toBeDefined()
       const names = call.args.slice(1).map(h => h.name)
       expect(names).toContain('requireMcpAuth')
       expect(names).toContain(guard)
+    }
+  })
+
+  it('blocks view-only link users from both history routes', function () {
+    Settings.enableMcp = true
+    apply()
+
+    for (const path of [
+      '/api/v0/mcp/projects/:projectId/history',
+      '/api/v0/mcp/projects/:projectId/history/diff',
+    ]) {
+      const call = publicApiRouter.get.getCalls().find(c => c.args[0] === path)
+      const names = call.args.slice(1).map(h => h.name)
+      // After the read check, so a stranger still gets a plain 404
+      expect(names.indexOf('blockMcpRestrictedUser')).toBeGreaterThan(
+        names.indexOf('requireMcpProjectRead')
+      )
+    }
+  })
+
+  it('guards settings with the settings check, not the content check', function () {
+    Settings.enableMcp = true
+    apply()
+
+    const names = publicApiRouter.patch
+      .getCalls()
+      .find(c => c.args[0] === '/api/v0/mcp/projects/:projectId/settings')
+      .args.slice(1)
+      .map(h => h.name)
+    expect(names).toContain('requireMcpProjectSettingsWrite')
+    expect(names).not.toContain('requireMcpProjectWrite')
+  })
+
+  it('guards every project route with a project check', function () {
+    Settings.enableMcp = true
+    apply()
+
+    const guards = [
+      'requireMcpProjectRead',
+      'requireMcpProjectWrite',
+      'requireMcpProjectSettingsWrite',
+    ]
+    for (const method of ['get', 'post', 'patch', 'delete']) {
+      for (const { args } of publicApiRouter[method].getCalls()) {
+        if (!String(args[0]).includes('/projects/:projectId')) continue
+        const names = args.slice(1).map(h => h.name)
+        expect(
+          names.some(name => guards.includes(name)),
+          `${method} ${args[0]}`
+        ).toBe(true)
+      }
     }
   })
 
@@ -322,6 +361,47 @@ describe('McpRouter', function () {
       expect(names[0], c.args[0]).toBe('requireMcpAuth')
     }
   })
+
+  it('checks the admin switch of a tool group right after requireMcpAuth', function () {
+    Settings.enableMcp = true
+    apply()
+
+    const groups = {}
+    for (const method of ['get', 'post', 'patch', 'delete']) {
+      for (const { args } of publicApiRouter[method].getCalls()) {
+        const [path, ...handlers] = args
+        if (!String(path).startsWith('/api/v0/mcp/')) continue
+        const group = handlers[1]?.group ?? 'none'
+        const route = `${method} ${path.slice('/api/v0/mcp'.length)}`
+        ;(groups[group] ??= []).push(route)
+      }
+    }
+    for (const routes of Object.values(groups)) routes.sort()
+
+    // The profile route is how the MCP service checks a token
+    expect(groups.none).toEqual(['get /openapi.json', 'get /profile'])
+    expect(Object.keys(groups).sort()).toEqual([
+      'collaboratorTools',
+      'compileTools',
+      'editingTools',
+      'none',
+      'pdfTools',
+      'projectTools',
+      'readingTools',
+      'settingsTools',
+      'tagTools',
+    ])
+    expect(groups.settingsTools).toEqual(['patch /projects/:projectId/settings'])
+    expect(groups.collaboratorTools).toEqual(
+      expect.arrayContaining([
+        'get /projects/:projectId/history',
+        'get /projects/:projectId/history/diff',
+      ])
+    )
+    expect(groups.tagTools.every(route => route.includes(' /tags'))).toBe(true)
+    expect(groups.pdfTools).toContain('get /projects/:projectId/synctex')
+    expect(groups.compileTools).toContain('post /projects/:projectId/compile')
+  })
 })
 
 describe('mcpHandler', function () {
@@ -354,14 +434,6 @@ describe('mcpHandler', function () {
     expect(res.statusCode).toBe(400)
     expect(res.body.code).toBe('validation_error')
     expect(res.body.message).toBe('blocked element name')
-  })
-
-  it('reports a refused review action as forbidden with a hint', async function () {
-    const res = await runHandlerThrowing(new ReviewError('disabled', 'x'))
-    expect(res.statusCode).toBe(403)
-    expect(res.body.code).toBe('forbidden')
-    expect(res.body.message).toBe('x')
-    expect(res.body.hint).toBeTruthy()
   })
 
   it('reports a name already in use as a conflict', async function () {

@@ -35,6 +35,14 @@ describe('config', function () {
       expect(config.authServerUrl).to.equal('https://overleaf.example.com')
     })
 
+    it('offers comments and tracked changes only where web does', function () {
+      expect(loadConfig(BASE).collaboration).to.be.false
+      expect(loadConfig({ ...BASE, COLLABORATION_ENABLED: 'true' }).collaboration).to.be.true
+      // A local server cannot see web's switch; web refuses the calls itself.
+      const env = { MCP_TOKEN: 'olp_x', OVERLEAF_SITE_URL: BASE.OVERLEAF_SITE_URL }
+      expect(loadConfig(env, { stdio: true }).collaboration).to.be.true
+    })
+
     it('ignores the variables that are no longer read', function () {
       const config = loadConfig({
         ...BASE,

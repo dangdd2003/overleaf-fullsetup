@@ -265,6 +265,16 @@ describe('ConnectorsWidget', function () {
     expect(fetchMock.callHistory.calls()).to.have.length(0)
   })
 
+  it('offers no new connector when an admin switched connectors off', async function () {
+    window.metaAttributesCache.set('ol-aiToolSwitches', { connectorTools: false })
+    fetchMock.get('/ai-assist/connectors', { connectors: [], meta: MOCK_META })
+
+    render(<ConnectorsWidget />)
+    const widget = await screen.findByTestId('connectors-settings')
+    expect(widget.textContent).to.include('Connectors are not available for this account.')
+    expect(screen.queryByRole('button', { name: 'Add custom connector' })).to.not.exist
+  })
+
   it('renders empty state when no connectors exist', async function () {
     fetchMock.get('/ai-assist/connectors', {
       connectors: [],

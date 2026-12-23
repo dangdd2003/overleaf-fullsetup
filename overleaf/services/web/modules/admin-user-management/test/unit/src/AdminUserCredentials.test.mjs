@@ -202,9 +202,10 @@ describe('AdminUserCredentials', () => {
     it('saves the override, refreshes features, audits and responds', async () => {
       req.body = { collaborators: -1, gitBridge: null, ai: false }
       db.users.findOne.mockImplementation(async (query, { projection }) => {
-        if (projection.features) return { features: { collaborators: -1 } }
-        if (projection.featuresOverrides) {
+        // one read after the write: the features and what the admin set
+        if (projection.features && projection.featuresOverrides) {
           return {
+            features: { collaborators: -1 },
             featuresOverrides: [
               { note: 'admin-panel', features: { collaborators: -1, ai: false } },
             ],
@@ -242,6 +243,10 @@ describe('AdminUserCredentials', () => {
         adminFeatures: { collaborators: -1, ai: false },
       })
       expect(GoogleDriveOAuthManager.unlinkAccount).not.toHaveBeenCalled()
+      expect(db.users.findOne).toHaveBeenCalledTimes(2)
+      expect(db.users.findOne.mock.invocationCallOrder[1]).toBeGreaterThan(
+        FeaturesUpdater.promises.refreshFeatures.mock.invocationCallOrder[0]
+      )
     })
 
     it.each([
@@ -265,6 +270,18 @@ describe('AdminUserCredentials', () => {
       } finally {
         settings[flag] = false
       }
+    })
+
+    it.each([false, true])('answers with the offline editing switch %s, not the stored value', async offlineMode => {
+      req.body = { offlineMode }
+      userWith({
+        _id: USER_ID,
+        features: { offlineMode: !offlineMode },
+        featuresOverrides: [{ note: 'admin-panel', features: { offlineMode } }],
+      })
+      await AdminUserCredentialsController.setFeatures(req, res)
+      expect(sentStatus()).toBeUndefined()
+      expect(sentBody().features.offlineMode).toBe(offlineMode)
     })
 
     it('fires core removeGithub when GitHub Sync is turned off', async () => {

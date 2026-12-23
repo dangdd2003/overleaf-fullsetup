@@ -54,7 +54,7 @@ async function addEntity(params) {
     entityId,
     entityType,
   } = params
-  if (isUnsyncableProjectName(projectName)) return
+  if (!tpdsUrl || isUnsyncableProjectName(projectName)) return
 
   const projectUserIds = await getProjectUsersIds(projectId)
 
@@ -133,7 +133,7 @@ async function deleteEntity(params) {
     entityType,
     subtreeEntityIds,
   } = params
-  if (isUnsyncableProjectName(projectName)) return
+  if (!tpdsUrl || isUnsyncableProjectName(projectName)) return
 
   const projectUserIds = await getProjectUsersIds(projectId)
 
@@ -222,6 +222,7 @@ async function moveEntity(params) {
   metrics.inc('tpds.move-entity')
   const { projectId, rev, entityId, entityType, folderId } = params
   if (
+    !tpdsUrl ||
     isUnsyncableProjectName(params.projectName) ||
     isUnsyncableProjectName(params.newProjectName)
   ) {

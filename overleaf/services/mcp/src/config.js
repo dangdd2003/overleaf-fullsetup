@@ -72,6 +72,9 @@ export function loadConfig(env = process.env, { stdio = false } = {}) {
 
   return Object.freeze({
     enabled,
+    // web's own switch for comments and tracked changes. A local stdio server
+    // cannot see it, and web refuses the calls where it is off.
+    collaboration: stdio || env.COLLABORATION_ENABLED === 'true',
     transport: stdio ? 'stdio' : 'http',
     host: LISTEN_HOST,
     port: LISTEN_PORT,

@@ -38,7 +38,11 @@
     },
     {
       "name": "MCP History",
-      "description": "Read project history, diff a document between two versions, and restore one file to an earlier version. Requires a token with the mcp scope."
+      "description": "Read project history and diff a document between two versions. Requires a token with the mcp scope."
+    },
+    {
+      "name": "MCP Reviewing",
+      "description": "List and write comments, and list and suggest tracked changes. Needs the collaboration feature. No route deletes a comment, or accepts or rejects a change. Requires a token with the mcp scope."
     },
     {
       "name": "MCP Tags",
@@ -73,6 +77,7 @@
         "MCP Files",
         "MCP Compile",
         "MCP History",
+        "MCP Reviewing",
         "MCP Tags"
       ]
     },
@@ -3554,13 +3559,13 @@
         ]
       }
     },
-    "/api/v0/mcp/projects/{projectId}/history/restore": {
-      "post": {
-        "operationId": "restoreProjectFileFromHistory",
-        "summary": "Restore a file to an earlier version",
-        "description": "Replaces one file with its content at a history version. This is destructive: the current file is deleted and recreated. If the old content cannot be read, the file is left unchanged. A write failure after the delete can still lose it. Missing parent folders are created. Requires write access and history ranges support on the project.",
+    "/api/v0/mcp/projects/{projectId}/comments": {
+      "get": {
+        "operationId": "listMcpComments",
+        "summary": "List open comments",
+        "description": "Lists the open comment threads in document order, with their lines, quoted text and messages. Resolved threads are left out. Requires read access; not available through a view-only link.",
         "tags": [
-          "MCP History"
+          "MCP Reviewing"
         ],
         "x-feature": "mcp",
         "security": [
@@ -3568,19 +3573,41 @@
             "mcpBearerAuth": []
           }
         ],
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "description": "Project id (MongoDB ObjectId, 24 hex characters). A malformed or unknown id returns 404 not_found. ",
+            "schema": {
+              "type": "string"
+            },
+            "example": "64f0c2a1b3d4e5f607081920"
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "required": false,
+            "description": "Only comments in this document, such as /main.tex.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "/main.tex"
+          }
+        ],
         "responses": {
           "200": {
-            "description": "The file was restored.",
+            "description": "Open comment threads.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/McpHistoryRestoreResponse"
+                  "$ref": "#/components/schemas/McpCommentListResponse"
                 }
               }
             }
           },
           "400": {
-            "description": "Invalid path or version, or history ranges not enabled.",
+            "description": "Invalid parameter or body.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3608,21 +3635,22 @@
             }
           },
           "403": {
-            "description": "Token lacks the mcp scope.",
+            "description": "Token lacks the mcp scope, no permission for this in the project, or the feature is off for this server or account.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/McpError"
                 },
                 "example": {
-                  "code": "insufficient_scope",
-                  "message": "token is missing the required mcp scope"
+                  "code": "forbidden",
+                  "message": "The user does not have permission to do this in this project.",
+                  "hint": "Do not retry; tell the user."
                 }
               }
             }
           },
           "404": {
-            "description": "Version or path not found.",
+            "description": "Project or document not found, or not visible to you.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3635,8 +3663,157 @@
               }
             }
           },
+          "429": {
+            "description": "Rate limited, see Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "example": 30
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpError"
+                },
+                "example": {
+                  "code": "rate_limited",
+                  "message": "rate limit exceeded",
+                  "hint": "Wait 30 seconds before retrying."
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Upstream service failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpError"
+                },
+                "example": {
+                  "code": "upstream_error",
+                  "message": "an upstream service failed"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "addMcpComment",
+        "summary": "Add a comment",
+        "description": "Starts a comment thread on existing text, as the token's user. The document text does not change. `oldString` must be on the given lines, or occur once in the document. Requires write or review access.",
+        "tags": [
+          "MCP Reviewing"
+        ],
+        "x-feature": "mcp",
+        "security": [
+          {
+            "mcpBearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "description": "Project id (MongoDB ObjectId, 24 hex characters). A malformed or unknown id returns 404 not_found. ",
+            "schema": {
+              "type": "string"
+            },
+            "example": "64f0c2a1b3d4e5f607081920"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The new thread and the lines it is on.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpCommentThreadRef"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "path, oldString or comment is missing, the lines are not in the document, or the comment is over 10000 characters.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpError"
+                },
+                "example": {
+                  "code": "validation_error",
+                  "message": "invalid request"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpError"
+                },
+                "example": {
+                  "code": "unauthorized",
+                  "message": "valid authentication required"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Token lacks the mcp scope, no permission for this in the project, or the feature is off for this server or account.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpError"
+                },
+                "example": {
+                  "code": "forbidden",
+                  "message": "The user does not have permission to do this in this project.",
+                  "hint": "Do not retry; tell the user."
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project or document not found, or not visible to you.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpError"
+                },
+                "example": {
+                  "code": "not_found",
+                  "message": "not found"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The quoted text is not there, or the document changed. Nothing is written.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpError"
+                },
+                "example": {
+                  "code": "conflict",
+                  "message": "The quoted text is not on lines 12-12 of /main.tex.",
+                  "hint": "Read those lines again and quote what they say now."
+                }
+              }
+            }
+          },
           "413": {
-            "description": "Body over 12 MB.",
+            "description": "Body too large.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3644,7 +3821,7 @@
                 },
                 "example": {
                   "code": "payload_too_large",
-                  "message": "request body too large"
+                  "message": "request body is over the 12582912-byte limit for this route"
                 }
               }
             }
@@ -3689,28 +3866,689 @@
             }
           }
         },
-        "parameters": [
-          {
-            "name": "projectId",
-            "in": "path",
-            "required": true,
-            "description": "24-character hex project id.",
-            "schema": {
-              "type": "string"
-            },
-            "example": "64f1c2a9e4b0a1b2c3d4e5f6"
-          }
-        ],
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/McpHistoryRestoreRequest"
+                "$ref": "#/components/schemas/McpCommentAddRequest"
               },
               "example": {
-                "path": "/chapters/intro.tex",
-                "version": 40
+                "path": "/main.tex",
+                "startLine": 12,
+                "endLine": 12,
+                "oldString": "a novel method",
+                "comment": "What is new here?"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v0/mcp/projects/{projectId}/comments/{threadId}/reply": {
+      "post": {
+        "operationId": "replyMcpComment",
+        "summary": "Reply to a comment",
+        "description": "Adds a message to an open thread, as the token's user. Requires write or review access.",
+        "tags": [
+          "MCP Reviewing"
+        ],
+        "x-feature": "mcp",
+        "security": [
+          {
+            "mcpBearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "description": "Project id (MongoDB ObjectId, 24 hex characters). A malformed or unknown id returns 404 not_found. ",
+            "schema": {
+              "type": "string"
+            },
+            "example": "64f0c2a1b3d4e5f607081920"
+          },
+          {
+            "name": "threadId",
+            "in": "path",
+            "required": true,
+            "description": "Comment thread id, from listMcpComments.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "64f0c2a1b3d4e5f607081930"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The thread that was replied to.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpCommentThreadRef"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "comment is missing or over 10000 characters, or the thread is resolved.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpError"
+                },
+                "example": {
+                  "code": "validation_error",
+                  "message": "invalid request"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpError"
+                },
+                "example": {
+                  "code": "unauthorized",
+                  "message": "valid authentication required"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Token lacks the mcp scope, no permission for this in the project, or the feature is off for this server or account.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpError"
+                },
+                "example": {
+                  "code": "forbidden",
+                  "message": "The user does not have permission to do this in this project.",
+                  "hint": "Do not retry; tell the user."
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project or thread not found, or not visible to you.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpError"
+                },
+                "example": {
+                  "code": "not_found",
+                  "message": "not found"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Body too large.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpError"
+                },
+                "example": {
+                  "code": "payload_too_large",
+                  "message": "request body is over the 12582912-byte limit for this route"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited, see Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "example": 30
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpError"
+                },
+                "example": {
+                  "code": "rate_limited",
+                  "message": "rate limit exceeded",
+                  "hint": "Wait 30 seconds before retrying."
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Upstream service failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpError"
+                },
+                "example": {
+                  "code": "upstream_error",
+                  "message": "an upstream service failed"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/McpCommentReplyRequest"
+              },
+              "example": {
+                "comment": "Fixed, thanks."
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v0/mcp/projects/{projectId}/comments/{threadId}/resolve": {
+      "post": {
+        "operationId": "resolveMcpComment",
+        "summary": "Resolve or reopen a comment",
+        "description": "Marks an open thread as resolved, or reopens a resolved one with `reopen` true. Nothing is deleted. Requires write access; a reviewer may only do this to threads they started.",
+        "tags": [
+          "MCP Reviewing"
+        ],
+        "x-feature": "mcp",
+        "security": [
+          {
+            "mcpBearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "description": "Project id (MongoDB ObjectId, 24 hex characters). A malformed or unknown id returns 404 not_found. ",
+            "schema": {
+              "type": "string"
+            },
+            "example": "64f0c2a1b3d4e5f607081920"
+          },
+          {
+            "name": "threadId",
+            "in": "path",
+            "required": true,
+            "description": "Comment thread id, from listMcpComments.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "64f0c2a1b3d4e5f607081930"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The thread and whether it is resolved now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpCommentResolveResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "reopen is not a boolean, or the thread is already in that state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpError"
+                },
+                "example": {
+                  "code": "validation_error",
+                  "message": "invalid request"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpError"
+                },
+                "example": {
+                  "code": "unauthorized",
+                  "message": "valid authentication required"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Token lacks the mcp scope, no permission for this in the project, or the feature is off for this server or account.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpError"
+                },
+                "example": {
+                  "code": "forbidden",
+                  "message": "The user does not have permission to do this in this project.",
+                  "hint": "Do not retry; tell the user."
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project or thread not found, or not visible to you.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpError"
+                },
+                "example": {
+                  "code": "not_found",
+                  "message": "not found"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Body too large.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpError"
+                },
+                "example": {
+                  "code": "payload_too_large",
+                  "message": "request body is over the 12582912-byte limit for this route"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited, see Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "example": 30
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpError"
+                },
+                "example": {
+                  "code": "rate_limited",
+                  "message": "rate limit exceeded",
+                  "hint": "Wait 30 seconds before retrying."
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Upstream service failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpError"
+                },
+                "example": {
+                  "code": "upstream_error",
+                  "message": "an upstream service failed"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/McpCommentResolveRequest"
+              },
+              "example": {
+                "reopen": false
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v0/mcp/projects/{projectId}/reviews": {
+      "get": {
+        "operationId": "listMcpReviews",
+        "summary": "List tracked changes",
+        "description": "Lists the tracked changes waiting to be accepted or rejected, in document order. Requires read access; not available through a view-only link.",
+        "tags": [
+          "MCP Reviewing"
+        ],
+        "x-feature": "mcp",
+        "security": [
+          {
+            "mcpBearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "description": "Project id (MongoDB ObjectId, 24 hex characters). A malformed or unknown id returns 404 not_found. ",
+            "schema": {
+              "type": "string"
+            },
+            "example": "64f0c2a1b3d4e5f607081920"
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "required": false,
+            "description": "Only changes in this document, such as /main.tex.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "/main.tex"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Tracked changes that are waiting.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpReviewListResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid parameter or body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpError"
+                },
+                "example": {
+                  "code": "validation_error",
+                  "message": "invalid request"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpError"
+                },
+                "example": {
+                  "code": "unauthorized",
+                  "message": "valid authentication required"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Token lacks the mcp scope, no permission for this in the project, or the feature is off for this server or account.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpError"
+                },
+                "example": {
+                  "code": "forbidden",
+                  "message": "The user does not have permission to do this in this project.",
+                  "hint": "Do not retry; tell the user."
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project or document not found, or not visible to you.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpError"
+                },
+                "example": {
+                  "code": "not_found",
+                  "message": "not found"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited, see Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "example": 30
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpError"
+                },
+                "example": {
+                  "code": "rate_limited",
+                  "message": "rate limit exceeded",
+                  "hint": "Wait 30 seconds before retrying."
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Upstream service failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpError"
+                },
+                "example": {
+                  "code": "upstream_error",
+                  "message": "an upstream service failed"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "addMcpReview",
+        "summary": "Save tracked changes",
+        "description": "Saves the new full text of a document as tracked changes by the token's user, for people to accept or reject in the editor. `expectedHash` is the `hash` from a full getMcpDoc read. Requires write or review access.",
+        "tags": [
+          "MCP Reviewing"
+        ],
+        "x-feature": "mcp",
+        "security": [
+          {
+            "mcpBearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "description": "Project id (MongoDB ObjectId, 24 hex characters). A malformed or unknown id returns 404 not_found. ",
+            "schema": {
+              "type": "string"
+            },
+            "example": "64f0c2a1b3d4e5f607081920"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The document that was changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpReviewAddResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "path, content or expectedHash is missing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpError"
+                },
+                "example": {
+                  "code": "validation_error",
+                  "message": "invalid request"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpError"
+                },
+                "example": {
+                  "code": "unauthorized",
+                  "message": "valid authentication required"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Token lacks the mcp scope, no permission for this in the project, or the feature is off for this server or account.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpError"
+                },
+                "example": {
+                  "code": "forbidden",
+                  "message": "The user does not have permission to do this in this project.",
+                  "hint": "Do not retry; tell the user."
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project or document not found, or not visible to you.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpError"
+                },
+                "example": {
+                  "code": "not_found",
+                  "message": "not found"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The document changed since it was read. Nothing is written.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpError"
+                },
+                "example": {
+                  "code": "conflict",
+                  "message": "/main.tex changed since it was read; nothing was written",
+                  "hint": "Read the document again, then retry."
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Body too large.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpError"
+                },
+                "example": {
+                  "code": "payload_too_large",
+                  "message": "request body is over the 12582912-byte limit for this route"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited, see Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "example": 30
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpError"
+                },
+                "example": {
+                  "code": "rate_limited",
+                  "message": "rate limit exceeded",
+                  "hint": "Wait 30 seconds before retrying."
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Upstream service failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpError"
+                },
+                "example": {
+                  "code": "upstream_error",
+                  "message": "an upstream service failed"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/McpReviewAddRequest"
+              },
+              "example": {
+                "path": "/main.tex",
+                "content": "\\documentclass{article}\n\\begin{document}\nHello\n\\end{document}",
+                "expectedHash": "9b71d224bd62f3785d96d46ad3ea3d73319bfbc2890caadae2dff72519673ca72"
               }
             }
           }
@@ -11086,7 +11924,7 @@
           },
           "toVersion": {
             "type": "integer",
-            "description": "History version after this update. Use it with the diff and restore routes.",
+            "description": "History version after this update. Use it with the diff route.",
             "example": 42
           },
           "startedAt": {
@@ -11188,69 +12026,348 @@
           "path": null
         }
       },
-      "McpHistoryRestoreRequest": {
+      "McpCommentAddRequest": {
         "type": "object",
         "required": [
           "path",
-          "version"
+          "startLine",
+          "endLine",
+          "oldString",
+          "comment"
         ],
         "properties": {
           "path": {
             "type": "string",
-            "description": "File to restore. Leading slash optional.",
-            "example": "/chapters/intro.tex"
+            "description": "Document to comment on.",
+            "example": "/main.tex"
           },
-          "version": {
+          "startLine": {
             "type": "integer",
-            "description": "History version to restore from (a toVersion from the list).",
-            "example": 40,
-            "minimum": 0
+            "description": "First line of the quoted text, 1-based.",
+            "example": 12,
+            "minimum": 1
+          },
+          "endLine": {
+            "type": "integer",
+            "description": "Last line, inclusive.",
+            "example": 12,
+            "minimum": 1
+          },
+          "oldString": {
+            "type": "string",
+            "description": "Text to comment on, as it is in the document.",
+            "example": "a novel method"
+          },
+          "comment": {
+            "type": "string",
+            "description": "The comment, as plain text.",
+            "example": "What is new here?",
+            "maxLength": 10000
           }
-        },
-        "example": {
-          "path": "/chapters/intro.tex",
-          "version": 40
         }
       },
-      "McpHistoryRestoreResponse": {
+      "McpCommentListResponse": {
+        "type": "object",
+        "required": [
+          "comments"
+        ],
+        "properties": {
+          "comments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/McpCommentThread"
+            }
+          }
+        }
+      },
+      "McpCommentMessage": {
+        "type": "object",
+        "required": [
+          "author",
+          "content",
+          "time"
+        ],
+        "properties": {
+          "author": {
+            "type": "string",
+            "description": "Display name of the author.",
+            "example": "Ada Lovelace"
+          },
+          "content": {
+            "type": "string",
+            "description": "The message text.",
+            "example": "What is new here?"
+          },
+          "time": {
+            "type": "string",
+            "description": "When it was written.",
+            "example": "2026-10-18T09:30:00.000Z",
+            "format": "date-time"
+          }
+        }
+      },
+      "McpCommentReplyRequest": {
+        "type": "object",
+        "required": [
+          "comment"
+        ],
+        "properties": {
+          "comment": {
+            "type": "string",
+            "description": "The reply, as plain text.",
+            "example": "Fixed, thanks.",
+            "maxLength": 10000
+          }
+        }
+      },
+      "McpCommentResolveRequest": {
+        "type": "object",
+        "required": [],
+        "properties": {
+          "reopen": {
+            "type": "boolean",
+            "description": "Reopen a resolved thread instead.",
+            "example": false,
+            "default": false
+          }
+        }
+      },
+      "McpCommentResolveResponse": {
+        "type": "object",
+        "required": [
+          "threadId",
+          "path",
+          "startLine",
+          "endLine",
+          "text",
+          "resolved"
+        ],
+        "properties": {
+          "threadId": {
+            "type": "string",
+            "description": "Id of the comment thread.",
+            "example": "64f0c2a1b3d4e5f607081930"
+          },
+          "path": {
+            "type": "string",
+            "description": "Document the comment is on.",
+            "example": "/main.tex"
+          },
+          "startLine": {
+            "type": "integer",
+            "description": "First commented line, 1-based.",
+            "example": 12
+          },
+          "endLine": {
+            "type": "integer",
+            "description": "Last commented line, inclusive.",
+            "example": 12
+          },
+          "text": {
+            "type": "string",
+            "description": "The commented text.",
+            "example": "a novel method"
+          },
+          "resolved": {
+            "type": "boolean",
+            "description": "Whether the thread is resolved now.",
+            "example": true
+          }
+        }
+      },
+      "McpCommentThread": {
+        "type": "object",
+        "required": [
+          "threadId",
+          "path",
+          "startLine",
+          "endLine",
+          "text",
+          "messages"
+        ],
+        "properties": {
+          "threadId": {
+            "type": "string",
+            "description": "Id of the comment thread.",
+            "example": "64f0c2a1b3d4e5f607081930"
+          },
+          "path": {
+            "type": "string",
+            "description": "Document the comment is on.",
+            "example": "/main.tex"
+          },
+          "startLine": {
+            "type": "integer",
+            "description": "First commented line, 1-based.",
+            "example": 12
+          },
+          "endLine": {
+            "type": "integer",
+            "description": "Last commented line, inclusive.",
+            "example": 12
+          },
+          "text": {
+            "type": "string",
+            "description": "The commented text.",
+            "example": "a novel method"
+          },
+          "messages": {
+            "type": "array",
+            "description": "Messages, oldest first.",
+            "items": {
+              "$ref": "#/components/schemas/McpCommentMessage"
+            }
+          }
+        }
+      },
+      "McpCommentThreadRef": {
+        "type": "object",
+        "required": [
+          "threadId",
+          "path",
+          "startLine",
+          "endLine",
+          "text"
+        ],
+        "properties": {
+          "threadId": {
+            "type": "string",
+            "description": "Id of the comment thread.",
+            "example": "64f0c2a1b3d4e5f607081930"
+          },
+          "path": {
+            "type": "string",
+            "description": "Document the comment is on.",
+            "example": "/main.tex"
+          },
+          "startLine": {
+            "type": "integer",
+            "description": "First commented line, 1-based.",
+            "example": 12
+          },
+          "endLine": {
+            "type": "integer",
+            "description": "Last commented line, inclusive.",
+            "example": 12
+          },
+          "text": {
+            "type": "string",
+            "description": "The commented text.",
+            "example": "a novel method"
+          }
+        }
+      },
+      "McpReview": {
         "type": "object",
         "required": [
           "path",
-          "version",
           "type",
-          "id"
+          "startLine",
+          "endLine",
+          "text",
+          "author",
+          "time"
         ],
         "properties": {
           "path": {
             "type": "string",
-            "description": "Path of the restored file.",
-            "example": "/chapters/intro.tex"
-          },
-          "version": {
-            "type": "integer",
-            "description": "Version the content came from.",
-            "example": 40
+            "description": "Document the change is in.",
+            "example": "/main.tex"
           },
           "type": {
             "type": "string",
-            "description": "Kind of entity now at the path: doc for a text document, file for a binary file.",
-            "example": "doc",
+            "description": "Whether text was added or deleted.",
+            "example": "added",
             "enum": [
-              "doc",
-              "file"
+              "added",
+              "deleted"
             ]
           },
-          "id": {
+          "startLine": {
+            "type": "integer",
+            "description": "First line of the added text, or the line the deleted text was on.",
+            "example": 12
+          },
+          "endLine": {
+            "type": "integer",
+            "description": "Last line, inclusive.",
+            "example": 12
+          },
+          "text": {
             "type": "string",
-            "description": "Id of the restored document or file.",
-            "example": "64f1c2a9e4b0a1b2c3d4e5f9"
+            "description": "The added or deleted text.",
+            "example": "new "
+          },
+          "author": {
+            "type": "string",
+            "description": "Display name of the author.",
+            "example": "Ada Lovelace"
+          },
+          "time": {
+            "type": "string",
+            "description": "When the change was made, or null.",
+            "example": "2026-10-18T09:30:00.000Z",
+            "format": "date-time",
+            "nullable": true
           }
-        },
-        "example": {
-          "path": "/chapters/intro.tex",
-          "version": 40,
-          "type": "doc",
-          "id": "64f1c2a9e4b0a1b2c3d4e5f9"
+        }
+      },
+      "McpReviewAddRequest": {
+        "type": "object",
+        "required": [
+          "path",
+          "content",
+          "expectedHash"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Document to change.",
+            "example": "/main.tex"
+          },
+          "content": {
+            "type": "string",
+            "description": "The full new text.",
+            "example": "Hello"
+          },
+          "expectedHash": {
+            "type": "string",
+            "description": "SHA-256 of the text the change was made from.",
+            "example": "9b71d224bd62f3785d96d46ad3ea3d73319bfbc2890caadae2dff72519673ca72"
+          }
+        }
+      },
+      "McpReviewAddResponse": {
+        "type": "object",
+        "required": [
+          "path",
+          "docId"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Document that was changed.",
+            "example": "/main.tex"
+          },
+          "docId": {
+            "type": "string",
+            "description": "Id of the document.",
+            "example": "64f0c2a1b3d4e5f607081923"
+          }
+        }
+      },
+      "McpReviewListResponse": {
+        "type": "object",
+        "required": [
+          "reviews"
+        ],
+        "properties": {
+          "reviews": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/McpReview"
+            }
+          }
         }
       },
       "McpPdfBlockResponse": {

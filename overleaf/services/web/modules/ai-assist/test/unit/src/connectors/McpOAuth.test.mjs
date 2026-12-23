@@ -22,6 +22,7 @@ import {
   OAuthStateModel,
 } from '../../../../app/src/connectors/ConnectorModel.mjs'
 import { open, seal } from '../../../../app/src/connectors/ConnectorCrypto.mjs'
+import { encryptorOptions, legacySeal } from '../helpers/aiSecrets.mjs'
 
 const CONNECTOR_ID = '507f1f77bcf86cd799439011'
 const USER_ID = '607f1f77bcf86cd799439099'
@@ -65,16 +66,19 @@ const AS_METADATA = {
 
 describe('McpOAuth', function () {
   const originalSecurity = Settings.security
+  const originalOptions = Settings.aiAssistEncryptorOptions
   const originalSiteUrl = Settings.siteUrl
 
   beforeEach(function () {
     Settings.security = { sessionSecret: SECRET }
+    Settings.aiAssistEncryptorOptions = encryptorOptions(`ai-${SECRET}`)
     Settings.siteUrl = 'https://overleaf.example.com'
   })
 
   afterEach(function () {
     vi.restoreAllMocks()
     Settings.security = originalSecurity
+    Settings.aiAssistEncryptorOptions = originalOptions
     Settings.siteUrl = originalSiteUrl
   })
 
@@ -374,6 +378,52 @@ describe('McpOAuth', function () {
       expect(calls).to.have.lengthOf(1)
     })
 
+    describe('with a shared client secret saved with the session secret', function () {
+      const REDIRECT = 'https://overleaf.example.com/ai-assist/connectors/oauth/callback'
+      const CLIENT_CONTEXT = `aiAssistOAuthClients:${AS_METADATA.issuer}:${REDIRECT}:clientSecret`
+
+      async function resolveWith(clientSecret) {
+        vi.spyOn(OAuthClientModel, 'findOne').mockReturnValue(
+          query({ issuer: AS_METADATA.issuer, clientId: 'shared-client', clientSecret })
+        )
+        const updateOne = vi
+          .spyOn(OAuthClientModel, 'updateOne')
+          .mockReturnValue({ exec: async () => undefined })
+        const { fetch, calls } = respondWith({
+          'https://as.example.com/register': {
+            status: 201,
+            body: { client_id: 'fresh-client', client_secret: 'fresh-secret' },
+          },
+        })
+        const reg = await resolveClient({
+          connector: { oauth: { clientMode: 'auto' } },
+          as: AS_METADATA,
+          fetch,
+        })
+        return { reg, calls, updateOne }
+      }
+
+      it('reuses it and rewrites the secret', async function () {
+        const clientSecret = legacySeal('shh', CLIENT_CONTEXT, SECRET)
+        const { reg, calls, updateOne } = await resolveWith(clientSecret)
+        expect(reg.clientId).to.equal('shared-client')
+        expect(calls).to.have.lengthOf(0)
+        expect(updateOne.mock.calls[0][0]).to.deep.equal({
+          issuer: AS_METADATA.issuer,
+          redirectUri: REDIRECT,
+          clientSecret,
+        })
+        expect(await open(updateOne.mock.calls[0][1].$set.clientSecret, CLIENT_CONTEXT)).to.equal('shh')
+      })
+
+      it('registers again when the secret can no longer be opened', async function () {
+        const { reg, calls, updateOne } = await resolveWith(legacySeal('shh', CLIENT_CONTEXT, 'gone'))
+        expect(reg.clientId).to.equal('fresh-client')
+        expect(calls).to.have.lengthOf(1)
+        expect(await open(updateOne.mock.calls[0][1].$set.clientSecret, CLIENT_CONTEXT)).to.equal('fresh-secret')
+      })
+    })
+
     it('asks for a client when the server offers neither metadata documents nor registration', async function () {
       let error = null
       try {
@@ -451,7 +501,7 @@ describe('McpOAuth', function () {
       expect(stored.verifier).to.not.include(state)
 
       // The challenge is the S256 of the verifier that was sealed with the state
-      const verifier = open(
+      const verifier = await open(
         stored.verifier,
         `aiAssistOAuthStates:${stateHash}:verifier`
       )
@@ -514,12 +564,12 @@ describe('McpOAuth', function () {
     const STATE_HASH = crypto.createHash('sha256').update(STATE).digest('hex')
     const VERIFIER = 'verifier-that-was-sealed'
 
-    function pendingSignIn(overrides = {}) {
+    async function pendingSignIn(overrides = {}) {
       return {
         stateHash: STATE_HASH,
         connector_id: CONNECTOR_ID,
         user_id: USER_ID,
-        verifier: seal(VERIFIER, `aiAssistOAuthStates:${STATE_HASH}:verifier`),
+        verifier: await seal(VERIFIER, `aiAssistOAuthStates:${STATE_HASH}:verifier`),
         redirectUri: CALLBACK,
         clientId: 'client-123',
         scope: 'read',
@@ -558,7 +608,7 @@ describe('McpOAuth', function () {
     })
 
     it('refuses an issuer that does not match the one the sign-in started with', async function () {
-      vi.spyOn(OAuthStateModel, 'findOneAndDelete').mockReturnValue(query(pendingSignIn()))
+      vi.spyOn(OAuthStateModel, 'findOneAndDelete').mockReturnValue(query(await pendingSignIn()))
 
       let error = null
       try {
@@ -575,7 +625,7 @@ describe('McpOAuth', function () {
     })
 
     it('exchanges the code with the verifier and stores the tokens sealed, marking the connector connected', async function () {
-      vi.spyOn(OAuthStateModel, 'findOneAndDelete').mockReturnValue(query(pendingSignIn()))
+      vi.spyOn(OAuthStateModel, 'findOneAndDelete').mockReturnValue(query(await pendingSignIn()))
       const connector = {
         _id: CONNECTOR_ID,
         user_id: USER_ID,
@@ -610,7 +660,7 @@ describe('McpOAuth', function () {
 
       const sealedTokens = updateOne.mock.calls[0][1].$set.tokens
       expect(sealedTokens).to.not.include('at-1')
-      expect(open(sealedTokens, `aiAssistConnectorCredentials:${CONNECTOR_ID}:tokens`))
+      expect(await open(sealedTokens, `aiAssistConnectorCredentials:${CONNECTOR_ID}:tokens`))
         .to.include({ access_token: 'at-1', refresh_token: 'rt-1' })
 
       expect(result.connector.status).to.equal('connected')
@@ -638,9 +688,9 @@ describe('McpOAuth', function () {
       }
     }
 
-    function storedTokens(tokens) {
+    async function storedTokens(tokens) {
       vi.spyOn(ConnectorCredentialModel, 'findOne').mockReturnValue(
-        query({ tokens: seal(tokens, TOKENS_CONTEXT) })
+        query({ tokens: await seal(tokens, TOKENS_CONTEXT) })
       )
       // The renewal lease is free unless a test says otherwise
       vi.spyOn(ConnectorModel, 'findOneAndUpdate').mockReturnValue(
@@ -668,7 +718,7 @@ describe('McpOAuth', function () {
     })
 
     it('sends the token request without following a redirect, and refuses one', async function () {
-      storedTokens({ access_token: 'old', refresh_token: 'rt-old' })
+      await storedTokens({ access_token: 'old', refresh_token: 'rt-old' })
       const { fetch, calls } = respondWith({
         'https://as.example.com/token': {
           status: 302,
@@ -697,7 +747,7 @@ describe('McpOAuth', function () {
     })
 
     it('refreshes inside the five-minute window and keeps the refresh token it was not given a new one for', async function () {
-      const updateOne = storedTokens({ access_token: 'old', refresh_token: 'rt-old' })
+      const updateOne = await storedTokens({ access_token: 'old', refresh_token: 'rt-old' })
       const connector = connectorExpiringIn(2 * 60 * 1000)
       const { fetch, calls } = respondWith({
         'https://as.example.com/token': {
@@ -715,13 +765,13 @@ describe('McpOAuth', function () {
       const form = new URLSearchParams(calls[0].options.body)
       expect(form.get('grant_type')).to.equal('refresh_token')
       expect(form.get('refresh_token')).to.equal('rt-old')
-      const saved = open(updateOne.mock.calls[0][1].$set.tokens, TOKENS_CONTEXT)
+      const saved = await open(updateOne.mock.calls[0][1].$set.tokens, TOKENS_CONTEXT)
       expect(saved).to.include({ access_token: 'new', refresh_token: 'rt-old' })
       expect(connector.status).to.equal('connected')
     })
 
     it('takes the renewal lease for the request and releases it when the renewal ends', async function () {
-      storedTokens({ access_token: 'old', refresh_token: 'rt-old' })
+      await storedTokens({ access_token: 'old', refresh_token: 'rt-old' })
       const lease = ConnectorModel.findOneAndUpdate
       const release = ConnectorModel.updateOne
       const connector = connectorExpiringIn(60 * 1000)
@@ -745,14 +795,14 @@ describe('McpOAuth', function () {
     })
 
     it('waits for a renewal another replica is running, and uses the token it stores', async function () {
-      storedTokens({ access_token: 'old', refresh_token: 'rt-old' })
+      await storedTokens({ access_token: 'old', refresh_token: 'rt-old' })
       vi.spyOn(ConnectorModel, 'findOneAndUpdate').mockReturnValue(query(null))
       vi.spyOn(ConnectorCredentialModel, 'findOne')
         .mockReturnValueOnce(
-          query({ tokens: seal({ access_token: 'old', refresh_token: 'rt-old' }, TOKENS_CONTEXT) })
+          query({ tokens: await seal({ access_token: 'old', refresh_token: 'rt-old' }, TOKENS_CONTEXT) })
         )
         .mockReturnValue(
-          query({ tokens: seal({ access_token: 'from-other', refresh_token: 'rt-new' }, TOKENS_CONTEXT) })
+          query({ tokens: await seal({ access_token: 'from-other', refresh_token: 'rt-new' }, TOKENS_CONTEXT) })
         )
       const connector = connectorExpiringIn(60 * 1000)
       const { fetch, calls } = respondWith({})
@@ -764,16 +814,16 @@ describe('McpOAuth', function () {
     })
 
     it('does not sign the connector out when the refresh token it sent was rotated by another replica', async function () {
-      const updateOne = storedTokens({ access_token: 'old', refresh_token: 'rt-old' })
+      const updateOne = await storedTokens({ access_token: 'old', refresh_token: 'rt-old' })
       vi.spyOn(ConnectorCredentialModel, 'findOne')
         .mockReturnValueOnce(
-          query({ tokens: seal({ access_token: 'old', refresh_token: 'rt-old' }, TOKENS_CONTEXT) })
+          query({ tokens: await seal({ access_token: 'old', refresh_token: 'rt-old' }, TOKENS_CONTEXT) })
         )
         .mockReturnValueOnce(
-          query({ tokens: seal({ access_token: 'old', refresh_token: 'rt-old' }, TOKENS_CONTEXT) })
+          query({ tokens: await seal({ access_token: 'old', refresh_token: 'rt-old' }, TOKENS_CONTEXT) })
         )
         .mockReturnValue(
-          query({ tokens: seal({ access_token: 'rotated-at', refresh_token: 'rt-new' }, TOKENS_CONTEXT) })
+          query({ tokens: await seal({ access_token: 'rotated-at', refresh_token: 'rt-new' }, TOKENS_CONTEXT) })
         )
       const connector = connectorExpiringIn(60 * 1000)
       const { fetch } = respondWith({
@@ -793,7 +843,7 @@ describe('McpOAuth', function () {
     })
 
     it('sends one refresh request for concurrent callers, so a rotating refresh token is spent once', async function () {
-      storedTokens({ access_token: 'old', refresh_token: 'rt-old' })
+      await storedTokens({ access_token: 'old', refresh_token: 'rt-old' })
       const connector = connectorExpiringIn(60 * 1000)
       const { fetch, calls } = respondWith({
         'https://as.example.com/token': {
@@ -813,7 +863,7 @@ describe('McpOAuth', function () {
     })
 
     it('clears the saved tokens and asks for sign-in when the refresh token is rejected', async function () {
-      const updateOne = storedTokens({ access_token: 'old', refresh_token: 'rt-revoked' })
+      const updateOne = await storedTokens({ access_token: 'old', refresh_token: 'rt-revoked' })
       const connector = connectorExpiringIn(60 * 1000)
       const { fetch } = respondWith({
         'https://as.example.com/token': {
@@ -836,7 +886,7 @@ describe('McpOAuth', function () {
     })
 
     it('keeps the current access token when a refresh fails for another reason', async function () {
-      const updateOne = storedTokens({ access_token: 'old', refresh_token: 'rt' })
+      const updateOne = await storedTokens({ access_token: 'old', refresh_token: 'rt' })
       const connector = connectorExpiringIn(60 * 1000)
       const { fetch } = respondWith({
         'https://as.example.com/token': { status: 500, body: 'oops' },
@@ -963,12 +1013,12 @@ describe('McpOAuth', function () {
     const PRM_URL = 'https://mcp.example.com/.well-known/oauth-protected-resource'
     const TOKENS_CONTEXT = `aiAssistConnectorCredentials:${CONNECTOR_ID}:tokens`
 
-    function pending() {
+    async function pending() {
       return {
         stateHash: STATE_HASH,
         connector_id: CONNECTOR_ID,
         user_id: USER_ID,
-        verifier: seal('v', `aiAssistOAuthStates:${STATE_HASH}:verifier`),
+        verifier: await seal('v', `aiAssistOAuthStates:${STATE_HASH}:verifier`),
         redirectUri: CALLBACK,
         clientId: 'client-123',
         scope: 'read',
@@ -978,7 +1028,7 @@ describe('McpOAuth', function () {
       }
     }
 
-    function stubConnector(oauth) {
+    async function stubConnector(oauth) {
       const connector = {
         _id: CONNECTOR_ID,
         user_id: USER_ID,
@@ -986,7 +1036,7 @@ describe('McpOAuth', function () {
         oauth,
         save: vi.fn(async () => undefined),
       }
-      vi.spyOn(OAuthStateModel, 'findOneAndDelete').mockReturnValue(query(pending()))
+      vi.spyOn(OAuthStateModel, 'findOneAndDelete').mockReturnValue(query(await pending()))
       vi.spyOn(ConnectorModel, 'findOne').mockReturnValue(query(connector))
       vi.spyOn(ConnectorCredentialModel, 'findOne').mockReturnValue(query(null))
       const updateOne = vi
@@ -996,7 +1046,7 @@ describe('McpOAuth', function () {
     }
 
     it('sends the code to the token endpoint discovered now when no URL is saved', async function () {
-      const { connector } = stubConnector({})
+      const { connector } = await stubConnector({})
       const { fetch, calls } = respondWith({
         [PRM_URL]: { body: { resource: 'https://mcp.example.com', authorization_servers: ['https://as.example.com'] } },
         'https://as.example.com/.well-known/oauth-authorization-server': { body: AS_METADATA },
@@ -1012,7 +1062,7 @@ describe('McpOAuth', function () {
     })
 
     it('refuses to send the code when the issuer metadata now names a different authorization server', async function () {
-      stubConnector({})
+      await stubConnector({})
       // The metadata of the issuer the sign-in started with now names another one
       const { fetch, calls } = respondWith({
         'https://as.example.com/.well-known/oauth-authorization-server': {
@@ -1048,7 +1098,7 @@ describe('McpOAuth', function () {
         token_endpoint: 'https://as.example.com/token',
       }
       vi.spyOn(ConnectorCredentialModel, 'findOne').mockReturnValue(
-        query({ connector_id: CONNECTOR_ID, tokens: seal(tokens, TOKENS_CONTEXT) })
+        query({ connector_id: CONNECTOR_ID, tokens: await seal(tokens, TOKENS_CONTEXT) })
       )
       const { fetch, calls } = respondWith({
         'https://as.example.com/token': { body: { access_token: 'new', expires_in: 3600 } },

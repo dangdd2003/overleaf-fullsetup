@@ -32,6 +32,7 @@ describe('google-drive-sync module', () => {
   beforeEach(() => {
     mockSettings = {
       enableGoogleDriveSync: false,
+      enabledServices: ['web'],
     }
     router = {
       apply: vi.fn(),
@@ -194,6 +195,20 @@ describe('google-drive-sync module', () => {
       expect(GoogleDriveChannelRenewalWorker.start).toHaveBeenCalled()
       expect(GoogleDriveBulkSyncWorker.start).toHaveBeenCalled()
       expect(GoogleDriveImportWorker.start).toHaveBeenCalled()
+    })
+
+    it('starts no workers in the api-only process but keeps its hooks', async () => {
+      mockSettings.enabledServices = ['api']
+      const { default: module } = await import(INDEX)
+
+      await module.start()
+
+      expect(GoogleDrivePollingWorker.start).not.toHaveBeenCalled()
+      expect(GoogleDriveOutboundWorker.start).not.toHaveBeenCalled()
+      expect(GoogleDriveChannelRenewalWorker.start).not.toHaveBeenCalled()
+      expect(GoogleDriveBulkSyncWorker.start).not.toHaveBeenCalled()
+      expect(GoogleDriveImportWorker.start).not.toHaveBeenCalled()
+      expect(module.hooks.promises.docModified).toBeTypeOf('function')
     })
 
     it('ensures the job indexes when started', async () => {

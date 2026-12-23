@@ -414,12 +414,7 @@ const updateUserSettingsSchema = z.object({
     referencesSearchMode: z.string().optional(),
     darkModePdf: z.coerce.boolean().optional(),
     floatingMenu: z.coerce.boolean().optional(),
-    aiFeatures: z
-      .strictObject({
-        enabled: z.boolean().optional(),
-        reviewTools: z.boolean().optional(),
-      })
-      .optional(),
+    aiFeatures: z.strictObject({ enabled: z.boolean() }).optional(),
     zotero: refProviderSettingsSchema,
     mendeley: refProviderSettingsSchema,
     papers: refProviderSettingsSchema,
@@ -438,25 +433,22 @@ const updateUserSettingsFallbackSchema = z.object({
       papers: refProviderSettingsFallbackSchema,
       aiFeatures: z
         .object({
-          enabled: z.boolean().optional(),
-          reviewTools: z.boolean().optional(),
+          enabled: z.boolean(),
         })
         .optional(),
     })
     .passthrough(),
 })
 
-const AI_FEATURE_KEYS = ['enabled', 'reviewTools']
-
 async function updateUserSettings(req, res, next) {
   // Enforce this preference even when request validation runs in log-only mode.
-  if (Object.hasOwn(req.body ?? {}, 'aiFeatures')) {
-    const sent = AI_FEATURE_KEYS.map(key => req.body.aiFeatures?.[key]).filter(
-      value => value !== undefined
-    )
-    if (!sent.length || sent.some(value => typeof value !== 'boolean')) {
-      return res.sendStatus(400)
-    }
+  if (
+    Object.hasOwn(req.body ?? {}, 'aiFeatures') &&
+    (typeof req.body.aiFeatures !== 'object' ||
+      req.body.aiFeatures === null ||
+      typeof req.body.aiFeatures.enabled !== 'boolean')
+  ) {
+    return res.sendStatus(400)
   }
   const { body } = parseReq(req, updateUserSettingsSchema, {
     fallbackSchema: updateUserSettingsFallbackSchema,
@@ -560,13 +552,9 @@ async function updateUserSettings(req, res, next) {
   if (body.papers != null) {
     user.ace.papers = { ...user.ace.papers, ...body.papers }
   }
-  if (body.aiFeatures != null) {
+  if (body.aiFeatures?.enabled != null) {
     user.aiFeatures ??= {}
-    for (const key of AI_FEATURE_KEYS) {
-      if (body.aiFeatures[key] != null) {
-        user.aiFeatures[key] = body.aiFeatures[key]
-      }
-    }
+    user.aiFeatures.enabled = body.aiFeatures.enabled
   }
   await user.save()
 

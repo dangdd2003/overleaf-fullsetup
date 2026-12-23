@@ -161,7 +161,13 @@ export async function finish(runId, state, error = null) {
  * @returns {Promise<Set<string>>}
  */
 export async function syncingTokens() {
-  const run = await read()
+  return tokensOf(await read())
+}
+
+/**
+ * The same for a run that was already read.
+ */
+export function tokensOf(run) {
   const live =
     run?.state === 'running' &&
     run.updatedAt &&
@@ -210,5 +216,6 @@ export default {
   update,
   finish,
   syncingTokens,
+  tokensOf,
   view,
 }

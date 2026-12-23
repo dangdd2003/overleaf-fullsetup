@@ -10,6 +10,7 @@ export type RunTrigger = 'manual' | 'auto'
 
 export type ApprovalKind =
   | 'edit'
+  | 'comment'
   | 'settings'
   | 'plan'
   | 'connector'
@@ -18,6 +19,21 @@ export type ApprovalKind =
 export type SettingsApproval = {
   toolName: string
   args: Record<string, unknown>
+}
+
+/** What a comment tool would write, and the thread or text it is about. */
+export type CommentApproval = {
+  toolName: string
+  path?: string
+  startLine?: number
+  endLine?: number
+  /** The document text the thread is on. */
+  text?: string
+  threadId?: string
+  /** The thread's messages so far, for a reply or a resolve. */
+  messages?: Array<{ author: string; content: string; time: string }>
+  comment?: string
+  reopen?: boolean
 }
 
 export type ConnectorApproval = {
@@ -36,8 +52,6 @@ export type ApprovalDecision = {
   revise?: boolean
   note?: string
   nextMode?: AgentMode
-  /** The changes of an edit to save, by id; left out, all of them. */
-  acceptedChanges?: string[]
 }
 
 /** What the chat shows while an approval is pending, beyond the call itself. */
@@ -47,6 +61,7 @@ export type ApprovalContext = {
   startLine?: number
   edit?: EditRequest
   kind?: ApprovalKind
+  comment?: CommentApproval
   connector?: Partial<ConnectorApproval>
 }
 
@@ -77,6 +92,7 @@ export type AgentEvent =
       id: string
       kind?: ApprovalKind
       edit?: EditRequest
+      comment?: CommentApproval
       settings?: SettingsApproval
       plan?: string
       connector?: ConnectorApproval

@@ -180,9 +180,10 @@ function compactProject(project, { accessLevel, owner, userId, status }) {
 
 /** Documents and files of a project, as normalised paths. */
 async function loadTree(projectId) {
-  const { docs, files } = await ProjectEntityHandler.promises.getAllEntities(
-    projectId
-  )
+  return treeOf(await ProjectEntityHandler.promises.getAllEntities(projectId))
+}
+
+function treeOf({ docs, files }) {
   return {
     docs: docs.map(d => ({ id: d.doc._id.toString(), path: normalisePath(d.path) })),
     files: files.map(f => ({
@@ -261,7 +262,7 @@ async function listProjects(req, res) {
   // so a project the caller owns is never reported as shared.
   const seen = new Set()
   let rows = []
-  for (const { project, accessLevel, owned } of accessibleProjects(all)) {
+  for (const { project, accessLevel, owned, viaLink } of accessibleProjects(all)) {
     const id = project._id.toString()
     if (seen.has(id)) continue
     seen.add(id)
@@ -269,6 +270,13 @@ async function listProjects(req, res) {
       project,
       accessLevel,
       owned,
+      // The dashboard does not tell a view-only link user who the owner is
+      hideOwner: AuthorizationManager.isRestrictedUser(
+        userId,
+        accessLevel,
+        viaLink,
+        !viaLink
+      ),
       time: new Date(project.lastUpdated || 0).getTime(),
       status: statusOf(project, userId),
     })
@@ -287,16 +295,19 @@ async function listProjects(req, res) {
 
   const total = rows.length
   const page = rows.slice(0, limit)
-  const owners = await ownersById(page.map(row => row.project.owner_ref))
-  const projects = page.map(({ project, accessLevel, status: rowStatus }) =>
-    compactProject(project, {
-      accessLevel,
-      owner: owners.get(project.owner_ref?.toString()) || {
-        id: project.owner_ref?.toString(),
-      },
-      userId,
-      status: rowStatus,
-    })
+  const owners = await ownersById(
+    page.filter(row => !row.hideOwner).map(row => row.project.owner_ref)
+  )
+  const projects = page.map(
+    ({ project, accessLevel, hideOwner, status: rowStatus }) =>
+      compactProject(project, {
+        accessLevel,
+        owner: (!hideOwner && owners.get(project.owner_ref?.toString())) || {
+          id: project.owner_ref?.toString(),
+        },
+        userId,
+        status: rowStatus,
+      })
   )
 
   res.json({
@@ -453,14 +464,24 @@ async function createProject(req, res) {
 async function getProject(req, res) {
   const projectId = req.params.projectId
   const userId = req.mcpUserId
-  const project = await ProjectGetter.promises.getProject(projectId, DETAIL_FIELDS)
+  const project = await ProjectGetter.promises.getProject(projectId, {
+    ...DETAIL_FIELDS,
+    rootFolder: 1,
+  })
   if (!project) {
     return McpErrors.send(res, McpErrors.CODES.NOT_FOUND)
   }
 
-  const tree = await loadTree(projectId)
+  const tree = treeOf(ProjectEntityHandler.getAllEntitiesFromProject(project))
+  // The editor does not tell a view-only link user who the owner is
+  const isRestricted =
+    await AuthorizationManager.promises.isRestrictedUserForProject(
+      userId,
+      projectId,
+      null
+    )
   const [owners, accessLevel, canWrite, canAdmin] = await Promise.all([
-    ownersById([project.owner_ref]),
+    ownersById(isRestricted ? [] : [project.owner_ref]),
     AuthorizationManager.promises.getPrivilegeLevelForProject(userId, projectId, null),
     AuthorizationManager.promises.canUserWriteProjectSettings(userId, projectId, null),
     AuthorizationManager.promises.canUserAdminProject(userId, projectId, null),

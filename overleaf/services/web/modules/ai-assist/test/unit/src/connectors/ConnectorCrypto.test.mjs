@@ -1,223 +1,178 @@
-import { describe, it, beforeEach, afterEach } from 'vitest'
+import { describe, it, beforeEach, afterEach, vi } from 'vitest'
 import { expect } from 'chai'
-import crypto from 'node:crypto'
+import AccessTokenEncryptor from '@overleaf/access-token-encryptor'
 import Settings from '@overleaf/settings'
 import {
+  adminErrorMessage,
   seal,
   open,
-  isStale,
+  upgradeStored,
   ConnectorSecretUnavailableError,
 } from '../../../../app/src/connectors/ConnectorCrypto.mjs'
+import { encryptorOptions, legacySeal } from '../helpers/aiSecrets.mjs'
 
-const SECRET_A = 'session-secret-a-0123456789abcdef'
-const SECRET_B = 'session-secret-b-fedcba9876543210'
+const SECRET_A = 'ai-secret-a-0123456789abcdef'
+const SECRET_B = 'ai-secret-b-fedcba9876543210'
+const SESSION = 'session-secret-0123456789'
 const CONTEXT = 'aiAssistConnectorCredentials:507f1f77bcf86cd799439011:headers'
 const OTHER_CONTEXT =
   'aiAssistConnectorCredentials:507f1f77bcf86cd799439022:headers'
 
+async function failure(promise) {
+  try {
+    await promise
+  } catch (err) {
+    return err
+  }
+  throw new Error('expected a rejection')
+}
+
 describe('ConnectorCrypto', function () {
   const originalSecurity = Settings.security
+  const originalOptions = Settings.aiAssistEncryptorOptions
 
   beforeEach(function () {
-    Settings.security = { sessionSecret: SECRET_A }
+    Settings.security = { sessionSecret: SESSION }
+    Settings.aiAssistEncryptorOptions = encryptorOptions(SECRET_A)
   })
 
   afterEach(function () {
     Settings.security = originalSecurity
+    Settings.aiAssistEncryptorOptions = originalOptions
   })
 
-  it('seals to the v2 format: version, key id, iv, auth tag, ciphertext', function () {
-    const sealed = seal({ token: 'abc' }, CONTEXT)
-    const parts = sealed.split(':')
-
-    expect(parts).to.have.lengthOf(5)
-    expect(parts[0]).to.equal('v2')
-    expect(parts[1]).to.match(/^[0-9a-f]{8}$/)
-    expect(parts[2]).to.match(/^[0-9a-f]{24}$/) // 12-byte IV
-    expect(parts[3]).to.match(/^[0-9a-f]{32}$/) // 16-byte GCM tag
-    expect(parts[4]).to.match(/^[0-9a-f]+$/)
+  it('writes the format of the upstream encryptor, without the plain value', async function () {
+    const sealed = await seal({ token: 'abc-plain' }, CONTEXT)
+    expect(sealed).to.match(/^2026\.12-v3:[0-9a-f]{32}:[^:]+:[0-9a-f]{32}$/)
+    expect(sealed).to.not.include('abc-plain')
+    const { json } = await new AccessTokenEncryptor(
+      Settings.aiAssistEncryptorOptions
+    ).promises.decryptToJson(sealed)
+    expect(JSON.parse(json)).to.deep.equal({ token: 'abc-plain' })
   })
 
-  it('derives the key id with an HMAC of the key, not a plain hash of it', function () {
-    const sealed = seal({ token: 'id' }, CONTEXT)
-    const key = Buffer.from(
-      crypto.hkdfSync(
-        'sha256',
-        Buffer.from(SECRET_A, 'utf8'),
-        Buffer.from('overleaf-ai-connectors-salt', 'utf8'),
-        Buffer.from('connectors-encryption-key', 'utf8'),
-        32
-      )
-    )
-    const hmacId = crypto
-      .createHmac('sha256', key)
-      .update('ai-assist-key-id')
-      .digest('hex')
-      .slice(0, 8)
-    const plainId = crypto.createHash('sha256').update(key).digest('hex').slice(0, 8)
-
-    expect(sealed.split(':')[1]).to.equal(hmacId)
-    expect(sealed.split(':')[1]).to.not.equal(plainId)
-  })
-
-  it('opens a seal in the earlier format, whose key id was a plain hash of the key', function () {
-    // Written the way the previous version sealed: SHA-256 of the key as the id
-    const key = Buffer.from(
-      crypto.hkdfSync(
-        'sha256',
-        Buffer.from(SECRET_A, 'utf8'),
-        Buffer.from('overleaf-ai-connectors-salt', 'utf8'),
-        Buffer.from('connectors-encryption-key', 'utf8'),
-        32
-      )
-    )
-    const legacyId = crypto.createHash('sha256').update(key).digest('hex').slice(0, 8)
-    const iv = crypto.randomBytes(12)
-    const cipher = crypto.createCipheriv('aes-256-gcm', key, iv)
-    cipher.setAAD(Buffer.from(CONTEXT, 'utf8'))
-    const ciphertext = Buffer.concat([
-      cipher.update(JSON.stringify({ token: 'legacy' }), 'utf8'),
-      cipher.final(),
-    ])
-    const legacy = [
-      'v2',
-      legacyId,
-      iv.toString('hex'),
-      cipher.getAuthTag().toString('hex'),
-      ciphertext.toString('hex'),
-    ].join(':')
-
-    expect(open(legacy, CONTEXT)).to.deep.equal({ token: 'legacy' })
-    // Still the same secret, but not sealed in the current format: re-seal it
-    expect(isStale(legacy)).to.be.true
-    expect(() => open(legacy, OTHER_CONTEXT)).to.throw(ConnectorSecretUnavailableError)
-  })
-
-  it('round-trips strings, nested JSON and falsy values', function () {
-    const values = [
-      'Authorization: Bearer secret-token-xyz',
-      { access_token: 'at', nested: { a: [1, 2, 3], flag: true } },
-      0,
-      false,
-      '',
-    ]
-    for (const value of values) {
-      expect(open(seal(value, CONTEXT), CONTEXT)).to.deep.equal(value)
+  it('round-trips any JSON value, whatever the session secret is', async function () {
+    for (const value of ['text', 'ünï', 0, false, '', [1, 'b'], { a: { b: null } }]) {
+      const sealed = await seal(value, CONTEXT)
+      Settings.security = { sessionSecret: `new-container-${Math.random()}` }
+      expect(await open(sealed, CONTEXT)).to.deep.equal(value)
     }
   })
 
-  it('uses a fresh IV, so sealing the same value twice differs', function () {
-    const first = seal({ same: 'value' }, CONTEXT)
-    const second = seal({ same: 'value' }, CONTEXT)
-
-    expect(first).to.not.equal(second)
-    expect(open(first, CONTEXT)).to.deep.equal(open(second, CONTEXT))
+  it('seals null and undefined to null and opens an empty field to null', async function () {
+    expect(await seal(null, CONTEXT)).to.be.null
+    expect(await seal(undefined, CONTEXT)).to.be.null
+    for (const empty of [null, undefined, '', 42]) {
+      expect(await open(empty, CONTEXT)).to.be.null
+    }
   })
 
-  it('seals null and undefined to null and opens an empty field to null', function () {
-    expect(seal(null, CONTEXT)).to.be.null
-    expect(seal(undefined, CONTEXT)).to.be.null
-    expect(open(null, CONTEXT)).to.be.null
-    expect(open(undefined, CONTEXT)).to.be.null
-    expect(open('', CONTEXT)).to.be.null
-    expect(open(42, CONTEXT)).to.be.null
+  it('refuses a value copied into another record or field', async function () {
+    const sealed = await seal({ token: 'secret' }, CONTEXT)
+    for (const context of [OTHER_CONTEXT, CONTEXT.replace(/headers$/, 'tokens')]) {
+      expect(await failure(open(sealed, context))).to.be.instanceOf(
+        ConnectorSecretUnavailableError
+      )
+    }
   })
 
-  it('refuses a value that is not in the v2 format', function () {
-    for (const sealed of ['invalid-payload', 'iv:tag:ct', 'v1:00:11:22:33']) {
-      let error = null
-      try {
-        open(sealed, CONTEXT)
-      } catch (err) {
-        error = err
+  it('refuses a value changed anywhere, and one the encryptor wrote without a mac', async function () {
+    const sealed = await seal('sk-1234567890', CONTEXT)
+    const [label, salt, data, iv] = sealed.split(':')
+    const bytes = Buffer.from(data, 'base64')
+    for (let i = 0; i < bytes.length; i++) {
+      const changed = Buffer.from(bytes)
+      changed[i] ^= 1
+      const err = await failure(
+        open([label, salt, changed.toString('base64'), iv].join(':'), CONTEXT)
+      )
+      expect(err, `byte ${i}`).to.be.instanceOf(ConnectorSecretUnavailableError)
+    }
+    const { promises } = new AccessTokenEncryptor(Settings.aiAssistEncryptorOptions)
+    for (const bare of ['sk-1', { json: '"sk-1"' }, { json: '"sk-1"', mac: 'AAAA' }]) {
+      expect(
+        await failure(open(await promises.encryptJson(bare), CONTEXT))
+      ).to.be.instanceOf(ConnectorSecretUnavailableError)
+    }
+  })
+
+  it('reports a malformed value or another secret as unavailable, asking to enter it again', async function () {
+    const sealed = await seal('x', CONTEXT)
+    Settings.aiAssistEncryptorOptions = encryptorOptions(SECRET_B)
+    for (const value of [sealed, 'invalid-payload', 'iv:tag:ct', 'v2:00', 'v2:a:b:c:d']) {
+      const err = await failure(open(value, CONTEXT))
+      expect(err, value).to.be.instanceOf(ConnectorSecretUnavailableError)
+      expect(err.code).to.equal('SECRET_UNAVAILABLE')
+      expect(err.message).to.match(/Enter the key or sign in again/)
+    }
+  })
+
+  it('says so when the instance has no secret, instead of calling saved values lost', async function () {
+    const sealed = await seal('x', CONTEXT)
+    Settings.aiAssistEncryptorOptions = undefined
+    for (const attempt of [seal('x', CONTEXT), open(sealed, CONTEXT)]) {
+      const err = await failure(attempt)
+      expect(err).to.not.be.instanceOf(ConnectorSecretUnavailableError)
+      expect(err.code).to.equal('SECRET_NOT_CONFIGURED')
+      expect(err.message).to.match(/AI_ASSIST_TOKEN_ENCRYPTION_SECRET/)
+    }
+  })
+
+  it('translates only the unreadable-secret message for the admin page', function () {
+    const req = { i18n: { translate: key => `t:${key}` } }
+    expect(adminErrorMessage(req, new ConnectorSecretUnavailableError())).to.equal(
+      't:ai_assist_saved_secret_unreadable'
+    )
+    expect(adminErrorMessage(req, new Error('other'))).to.equal('other')
+  })
+
+  describe('values sealed with the session secret', function () {
+    // Written by the previous version of this module with SESSION and CONTEXT
+    const RECORDED = 'v2:c87637a6:e53ce01dd880acdb6f7bf666:919fb2c1155a3ea6f001adea30d414bd:968d943ad5ed3778d9ff623385a59f71bb6d1438'
+
+    it('opens a value the previous version wrote', async function () {
+      expect(await open(RECORDED, CONTEXT)).to.deep.equal({ token: 'recorded' })
+    })
+
+    it('opens them with the current, upcoming or fallback session secret, even without the new secret', async function () {
+      Settings.aiAssistEncryptorOptions = undefined
+      const sealed = legacySeal({ token: 'old' }, CONTEXT, SESSION)
+      for (const name of ['sessionSecret', 'sessionSecretUpcoming', 'sessionSecretFallback']) {
+        Settings.security = { sessionSecret: 'another-secret', [name]: SESSION }
+        expect(await open(sealed, CONTEXT)).to.deep.equal({ token: 'old' })
       }
-      expect(error).to.be.instanceOf(ConnectorSecretUnavailableError)
-      expect(error.code).to.equal('SECRET_UNAVAILABLE')
-    }
-  })
+    })
 
-  it('fails to open when the ciphertext or auth tag has been tampered with', function () {
-    const sealed = seal({ key: 'value' }, CONTEXT)
-    const [version, keyId, iv, tag, cipher] = sealed.split(':')
-    const flipped = cipher.slice(0, -2) + (cipher.endsWith('aa') ? 'bb' : 'aa')
-    const badTag = (tag.startsWith('0') ? '1' : '0') + tag.slice(1)
+    it('still refuses another record, a changed value and a changed session secret', async function () {
+      const sealed = legacySeal('old', CONTEXT, SESSION)
+      const flipped = sealed.slice(0, -1) + (sealed.endsWith('0') ? '1' : '0')
+      expect(await failure(open(sealed, OTHER_CONTEXT))).to.be.instanceOf(ConnectorSecretUnavailableError)
+      expect(await failure(open(flipped, CONTEXT))).to.be.instanceOf(ConnectorSecretUnavailableError)
+      Settings.security = { sessionSecret: 'new-container' }
+      expect(await failure(open(sealed, CONTEXT))).to.be.instanceOf(ConnectorSecretUnavailableError)
+    })
 
-    expect(() =>
-      open([version, keyId, iv, tag, flipped].join(':'), CONTEXT)
-    ).to.throw(ConnectorSecretUnavailableError)
-    expect(() =>
-      open([version, keyId, iv, badTag, cipher].join(':'), CONTEXT)
-    ).to.throw(ConnectorSecretUnavailableError)
-  })
+    it('rewrites one in the new format, replacing only the value that was read', async function () {
+      const sealed = legacySeal('old', CONTEXT, SESSION)
+      const model = { updateOne: vi.fn(() => ({ exec: async () => {} })) }
+      expect(await upgradeStored(model, { _id: 'x' }, 'a.key', sealed, CONTEXT)).to.be.true
+      const [filter, update] = model.updateOne.mock.calls[0]
+      expect(filter).to.deep.equal({ _id: 'x', 'a.key': sealed })
+      Settings.security = { sessionSecret: 'new-container' }
+      expect(await open(update.$set['a.key'], CONTEXT)).to.equal('old')
+    })
 
-  it('does not open a ciphertext copied to another connector or field', function () {
-    // The context is the GCM additional data: a copied row must not decrypt
-    const sealed = seal({ token: 'secret' }, CONTEXT)
-
-    expect(() => open(sealed, OTHER_CONTEXT)).to.throw(
-      ConnectorSecretUnavailableError
-    )
-    expect(() =>
-      open(sealed, CONTEXT.replace(/headers$/, 'tokens'))
-    ).to.throw(ConnectorSecretUnavailableError)
-  })
-
-  it('reports ConnectorSecretUnavailableError when the session secret has changed', function () {
-    const sealed = seal({ token: 'secret' }, CONTEXT)
-    Settings.security = { sessionSecret: SECRET_B }
-
-    expect(() => open(sealed, CONTEXT)).to.throw(
-      ConnectorSecretUnavailableError,
-      /session secret changed/
-    )
-  })
-
-  it('keeps opening what the previous secret sealed while it is the fallback, and marks it stale', function () {
-    const sealed = seal({ token: 'rotate-me' }, CONTEXT)
-    Settings.security = {
-      sessionSecret: SECRET_B,
-      sessionSecretFallback: SECRET_A,
-    }
-
-    expect(open(sealed, CONTEXT)).to.deep.equal({ token: 'rotate-me' })
-    expect(isStale(sealed)).to.be.true
-  })
-
-  it('opens what an upcoming secret sealed, during a rollout that has not switched yet', function () {
-    Settings.security = { sessionSecret: SECRET_B }
-    const sealed = seal({ token: 'upcoming' }, CONTEXT)
-
-    Settings.security = {
-      sessionSecret: SECRET_A,
-      sessionSecretUpcoming: SECRET_B,
-    }
-    expect(open(sealed, CONTEXT)).to.deep.equal({ token: 'upcoming' })
-    expect(isStale(sealed)).to.be.true
-  })
-
-  it('seals with the current secret after rotation, which the old secret alone cannot open', function () {
-    Settings.security = {
-      sessionSecret: SECRET_B,
-      sessionSecretFallback: SECRET_A,
-    }
-    const resealed = seal({ token: 'new' }, CONTEXT)
-    expect(isStale(resealed)).to.be.false
-
-    Settings.security = { sessionSecret: SECRET_A }
-    expect(() => open(resealed, CONTEXT)).to.throw(
-      ConnectorSecretUnavailableError
-    )
-  })
-
-  it('treats a value sealed under the current secret as fresh, and empty fields as not stale', function () {
-    expect(isStale(seal({ a: 1 }, CONTEXT))).to.be.false
-    expect(isStale(null)).to.be.false
-    expect(isStale('')).to.be.false
-  })
-
-  it('refuses to seal when the instance has no session secret', function () {
-    Settings.security = {}
-
-    expect(() => seal({ a: 1 }, CONTEXT)).to.throw(/no session secret/)
+    it('leaves values in the new format alone, and never fails the read', async function () {
+      const model = {
+        updateOne: vi.fn(() => ({ exec: async () => { throw new Error('mongo down') } })),
+      }
+      expect(await upgradeStored(model, {}, 'k', await seal('x', CONTEXT), CONTEXT)).to.be.false
+      expect(await upgradeStored(model, {}, 'k', null, CONTEXT)).to.be.false
+      expect(model.updateOne.mock.calls).to.have.lengthOf(0)
+      const sealed = legacySeal('old', CONTEXT, SESSION)
+      expect(await upgradeStored(model, {}, 'k', sealed, CONTEXT)).to.be.false
+      Settings.aiAssistEncryptorOptions = undefined
+      expect(await upgradeStored(model, {}, 'k', sealed, CONTEXT)).to.be.false
+    })
   })
 })

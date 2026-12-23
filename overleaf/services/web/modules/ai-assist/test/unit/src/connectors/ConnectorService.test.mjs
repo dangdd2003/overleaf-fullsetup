@@ -8,6 +8,8 @@ import {
   OAuthStateModel,
 } from '../../../../app/src/connectors/ConnectorModel.mjs'
 import { open, seal } from '../../../../app/src/connectors/ConnectorCrypto.mjs'
+import { loadCredentials } from '../../../../app/src/connectors/ConnectorCredentials.mjs'
+import { encryptorOptions, legacySeal } from '../helpers/aiSecrets.mjs'
 import {
   McpClient,
   ConnectorAuthError,
@@ -39,16 +41,19 @@ function credentialsCtx(id, field) {
 
 describe('ConnectorService', function () {
   const originalSecurity = Settings.security
+  const originalOptions = Settings.aiAssistEncryptorOptions
   const originalSiteUrl = Settings.siteUrl
 
   beforeEach(function () {
     Settings.security = { sessionSecret: 'service-test-session-secret-0123456789' }
+    Settings.aiAssistEncryptorOptions = encryptorOptions('service-test-ai-secret-0123456789')
     Settings.siteUrl = 'https://overleaf.example.com'
   })
 
   afterEach(function () {
     vi.restoreAllMocks()
     Settings.security = originalSecurity
+    Settings.aiAssistEncryptorOptions = originalOptions
     Settings.siteUrl = originalSiteUrl
   })
 
@@ -282,23 +287,91 @@ describe('ConnectorService', function () {
         { _id: OTHER_ID, name: 'b', url: 'https://b.example.com' },
       ]
       vi.spyOn(ConnectorModel, 'find').mockReturnValue(query(docs))
-      vi.spyOn(ConnectorCredentialModel, 'findOne').mockImplementation(filter =>
-        query(
-          filter.connector_id === CONNECTOR_ID
-            ? {
-                clientSecret: seal(
-                  secret,
-                  credentialsCtx(CONNECTOR_ID, 'clientSecret')
-                ),
-              }
-            : null
-        )
+      const find = vi.spyOn(ConnectorCredentialModel, 'find').mockReturnValue(
+        query([
+          {
+            connector_id: CONNECTOR_ID,
+            clientSecret: await seal(
+              secret,
+              credentialsCtx(CONNECTOR_ID, 'clientSecret')
+            ),
+          },
+        ])
       )
 
       const { connectors } = await ConnectorService.list(USER_ID)
 
       expect(connectors.map(c => c.oauth.hasClientSecret)).to.deep.equal([true, false])
       expect(JSON.stringify(connectors)).to.not.include(secret)
+      expect(find.mock.calls).to.have.lengthOf(1)
+    })
+
+    it('asks only the connector whose secret cannot be read for a new sign-in', async function () {
+      vi.spyOn(ConnectorModel, 'find').mockReturnValue(
+        query([
+          { _id: CONNECTOR_ID, name: 'a', url: 'https://a.example.com' },
+          { _id: OTHER_ID, name: 'b', url: 'https://b.example.com' },
+        ])
+      )
+      const good = await seal('secret', credentialsCtx(OTHER_ID, 'clientSecret'))
+      Settings.aiAssistEncryptorOptions = encryptorOptions('another-ai-secret-0123456789')
+      const lost = await seal('secret', credentialsCtx(CONNECTOR_ID, 'clientSecret'))
+      Settings.aiAssistEncryptorOptions = encryptorOptions('service-test-ai-secret-0123456789')
+      vi.spyOn(ConnectorCredentialModel, 'find').mockReturnValue(
+        query([
+          { connector_id: OTHER_ID, clientSecret: good },
+          { connector_id: CONNECTOR_ID, clientSecret: lost },
+        ])
+      )
+      const connectorUpdate = vi.spyOn(ConnectorModel, 'updateOne').mockReturnValue(query({}))
+      const credentialUpdate = vi.spyOn(ConnectorCredentialModel, 'updateOne').mockReturnValue(query({}))
+
+      const { connectors } = await ConnectorService.list(USER_ID)
+
+      expect(connectors.map(c => c.oauth.hasClientSecret)).to.deep.equal([false, true])
+      expect(connectorUpdate.mock.calls.map(c => c[0])).to.deep.equal([{ _id: CONNECTOR_ID }])
+      expect(credentialUpdate.mock.calls.map(c => c[0])).to.deep.equal([{ connector_id: CONNECTOR_ID }])
+    })
+  })
+
+  describe('credentials saved with the session secret', function () {
+    it('are opened and rewritten one by one, and only a lost one is dropped', async function () {
+      const session = Settings.security.sessionSecret
+      const headers = legacySeal({ 'X-Key': 'v' }, credentialsCtx(CONNECTOR_ID, 'headers'), session)
+      const tokens = legacySeal({ access_token: 'at' }, credentialsCtx(CONNECTOR_ID, 'tokens'), 'gone')
+      vi.spyOn(ConnectorCredentialModel, 'findOne').mockReturnValue(query({ connector_id: CONNECTOR_ID, headers, tokens }))
+      const status = vi.spyOn(ConnectorModel, 'updateOne').mockReturnValue(query({}))
+      const update = vi.spyOn(ConnectorCredentialModel, 'updateOne').mockReturnValue(query({}))
+
+      const credentials = await loadCredentials(CONNECTOR_ID)
+
+      expect(credentials).to.deep.equal({ headers: { 'X-Key': 'v' }, clientSecret: null, tokens: null, lost: ['tokens'] })
+      const [rewrite, drop] = update.mock.calls
+      expect(rewrite[0]).to.deep.equal({ connector_id: CONNECTOR_ID, headers })
+      expect(await open(rewrite[1].$set.headers, credentialsCtx(CONNECTOR_ID, 'headers'))).to.deep.equal({ 'X-Key': 'v' })
+      expect(drop[1]).to.deep.equal({ $unset: { tokens: '' } })
+      expect(status.mock.calls[0][1].$set).to.include({ status: 'needs_auth' })
+      expect(status.mock.calls[0][1].$set.lastError.code).to.equal('SECRET_UNAVAILABLE')
+    })
+  })
+
+  describe('iconSource', function () {
+    it('reads only the icon fields, and only of the owner', async function () {
+      const findOne = vi
+        .spyOn(ConnectorModel, 'findOne')
+        .mockReturnValueOnce(query({ url: 'https://a.example.com', serverIcons: [] }))
+        .mockReturnValueOnce(query(null))
+
+      expect(await ConnectorService.iconSource(CONNECTOR_ID, USER_ID)).to.deep.equal({
+        url: 'https://a.example.com',
+        serverIcons: [],
+      })
+      expect(findOne.mock.calls[0]).to.deep.equal([
+        { _id: CONNECTOR_ID, user_id: USER_ID },
+        { url: 1, serverIcons: 1 },
+      ])
+      const err = await ConnectorService.iconSource(CONNECTOR_ID, USER_ID).catch(e => e)
+      expect(err.status).to.equal(404)
     })
   })
 
@@ -348,11 +421,11 @@ describe('ConnectorService', function () {
       expect(connector.headers).to.deep.equal([{ name: 'X-Api-Key', hasValue: true }])
 
       const sealed = updateOne.mock.calls[0][1].$set.headers
-      expect(sealed.startsWith('v2:')).to.be.true
+      expect(sealed.startsWith('2026.12-v3:')).to.be.true
       expect(sealed).to.not.include('k-123')
       // Sealed to this connector: it opens for it and for nothing else
       expect(
-        open(sealed, credentialsCtx(connector.id, 'headers'))
+        await open(sealed, credentialsCtx(connector.id, 'headers'))
       ).to.deep.equal({ 'X-Api-Key': 'k-123' })
     })
 
@@ -817,7 +890,7 @@ describe('ConnectorService', function () {
       expect(update.$unset).to.not.have.property('clientSecret')
       const sealed = update.$set.clientSecret
       expect(
-        open(sealed, `aiAssistConnectorCredentials:${CONNECTOR_ID}:clientSecret`)
+        await open(sealed, `aiAssistConnectorCredentials:${CONNECTOR_ID}:clientSecret`)
       ).to.equal('new-secret')
       expect(doc.oauth.scopes).to.equal('calendar')
     })
@@ -968,12 +1041,12 @@ describe('ConnectorService', function () {
     const STATE_HASH = crypto.createHash('sha256').update(STATE).digest('hex')
     const CALLBACK_URL = 'https://overleaf.example.com/ai-assist/connectors/oauth/callback'
 
-    function pendingSignIn() {
+    async function pendingSignIn() {
       return {
         stateHash: STATE_HASH,
         connector_id: CONNECTOR_ID,
         user_id: USER_ID,
-        verifier: seal('verifier-x', `aiAssistOAuthStates:${STATE_HASH}:verifier`),
+        verifier: await seal('verifier-x', `aiAssistOAuthStates:${STATE_HASH}:verifier`),
         redirectUri: CALLBACK_URL,
         clientId: 'client-123',
         scope: 'read',
@@ -997,8 +1070,8 @@ describe('ConnectorService', function () {
       return { fetch, calls }
     }
 
-    function stubCallbackStores(connector) {
-      vi.spyOn(OAuthStateModel, 'findOneAndDelete').mockReturnValue(query(pendingSignIn()))
+    async function stubCallbackStores(connector) {
+      vi.spyOn(OAuthStateModel, 'findOneAndDelete').mockReturnValue(query(await pendingSignIn()))
       vi.spyOn(ConnectorModel, 'findOne').mockReturnValue(query(connector))
       vi.spyOn(ConnectorModel.prototype, 'save').mockResolvedValue(undefined)
       vi.spyOn(ConnectorCredentialModel, 'findOne').mockReturnValue(query(null))
@@ -1017,7 +1090,7 @@ describe('ConnectorService', function () {
         save: vi.fn(async () => undefined),
         markModified: vi.fn(),
       }
-      stubCallbackStores(connector)
+      await stubCallbackStores(connector)
       vi.spyOn(McpClient.prototype, 'connect').mockRejectedValue(
         new Error('Server unreachable after sign-in')
       )
@@ -1045,7 +1118,7 @@ describe('ConnectorService', function () {
         save: vi.fn(async () => undefined),
         markModified: vi.fn(),
       }
-      stubCallbackStores(connector)
+      await stubCallbackStores(connector)
       vi.spyOn(McpClient.prototype, 'connect').mockResolvedValue(undefined)
       vi.spyOn(McpClient.prototype, 'listTools').mockResolvedValue([])
       const { fetch } = tokenFetch()
@@ -1064,7 +1137,7 @@ describe('ConnectorService', function () {
     it('finds the connector a state belongs to without consuming it', async function () {
       const find = vi
         .spyOn(OAuthStateModel, 'findOne')
-        .mockReturnValue(query(pendingSignIn()))
+        .mockReturnValue(query(await pendingSignIn()))
       const consume = vi.spyOn(OAuthStateModel, 'findOneAndDelete')
 
       const id = await ConnectorService.pendingConnectorId({

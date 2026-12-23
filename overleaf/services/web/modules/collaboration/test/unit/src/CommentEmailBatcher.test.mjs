@@ -251,5 +251,15 @@ describe('durable comment digest worker', () => {
     expect(
       mocks.getUser.mock.calls.filter(([id]) => id === 'author')
     ).toHaveLength(1)
+    // membership is still checked for every comment
+    expect(mocks.recipients).toHaveBeenCalledTimes(2)
+    expect(mocks.getProject).toHaveBeenCalledExactlyOnceWith('project', {
+      name: 1,
+    })
+    expect(mocks.getUser).toHaveBeenCalledWith('recipient', {
+      email: 1,
+      first_name: 1,
+      suspended: 1,
+    })
   })
 })

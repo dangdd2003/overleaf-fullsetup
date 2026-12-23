@@ -5,6 +5,7 @@ import CompileManager from '../../../../app/src/Features/Compile/CompileManager.
 import ClsiManager from '../../../../app/src/Features/Compile/ClsiManager.mjs'
 import AuthorizationManager from '../../../../app/src/Features/Authorization/AuthorizationManager.mjs'
 import DocumentHelper from '../../../../app/src/Features/Documents/DocumentHelper.mjs'
+import DocstoreManager from '../../../../app/src/Features/Docstore/DocstoreManager.mjs'
 import ProjectEntityHandler from '../../../../app/src/Features/Project/ProjectEntityHandler.mjs'
 import ProjectEntityUpdateHandler from '../../../../app/src/Features/Project/ProjectEntityUpdateHandler.mjs'
 import ProjectGetter from '../../../../app/src/Features/Project/ProjectGetter.mjs'
@@ -476,18 +477,21 @@ async function fingerprintOf(projectId, rootOverride, compilerOverride) {
     imageName: 1,
   })
   if (!project) return null
-  const docs = await ProjectEntityHandler.promises.getAllDocs(projectId)
-  const files = await ProjectEntityHandler.promises.getAllFiles(projectId)
+  const { docs, files } = ProjectEntityHandler.getAllEntitiesFromProject(project)
+  const stored = await DocstoreManager.promises.getAllDocs(projectId)
+  const revById = new Map(stored.map(({ _id, rev }) => [String(_id), rev]))
   return buildFingerprint({
     rootDocPath: rootOverride ?? (await rootPathOf(project)),
     compiler: compilerOverride ?? project.compiler ?? null,
     imageName: project.imageName ?? null,
     entries: [
-      ...Object.entries(docs).map(([path, doc]) => ({
-        path,
-        digest: `doc:${doc.rev ?? ''}`,
-      })),
-      ...Object.entries(files).map(([path, file]) => ({
+      ...docs
+        .filter(({ doc }) => revById.has(String(doc._id)))
+        .map(({ path, doc }) => ({
+          path,
+          digest: `doc:${revById.get(String(doc._id)) ?? ''}`,
+        })),
+      ...files.map(({ path, file }) => ({
         path,
         digest: `file:${file._id ?? ''}`,
       })),

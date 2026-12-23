@@ -7,7 +7,11 @@ import UserAuditLogHandler from '../../../../../app/src/Features/User/UserAuditL
 import { getUserById } from '../../../app/src/AdminUserQuery.mjs'
 import { NotFoundError } from '../../../app/src/AdminUserGuards.mjs'
 
-vi.mock('../../../app/src/AdminUserFeatures.mjs', () => ({ effectiveGithubSync: async () => false, effectiveAccessFeatures: async () => ({}) }))
+vi.mock('../../../app/src/AdminUserFeatures.mjs', () => ({
+  effectiveFeatures: vi.fn(async () => ({ githubSync: false })),
+  getAdminOverride: async user =>
+    user.featuresOverrides?.find(o => o.note === 'admin-panel')?.features ?? {},
+}))
 
 vi.mock('@overleaf/settings', () => ({
   default: { siteUrl: 'https://overleaf.example.com' },
@@ -128,6 +132,7 @@ import UserDeleter from '../../../../../app/src/Features/User/UserDeleter.mjs'
 import OwnershipTransferHandler from '../../../../../app/src/Features/Collaborators/OwnershipTransferHandler.mjs'
 import Settings from '@overleaf/settings'
 import AdminUserManagementController from '../../../app/src/AdminUserManagementController.mjs'
+import { effectiveFeatures } from '../../../app/src/AdminUserFeatures.mjs'
 
 vi.mock('../../../../../app/src/Features/User/UserSessionsRedis.mjs', () => ({
   default: { client: () => ({}), sessionSetKey: () => 'key' },
@@ -195,6 +200,9 @@ describe('AdminUserManagementController account parts', () => {
         locked: { details: false, isAdmin: false },
         adminFeatures: { googleDrive: true },
       })
+      // the override read with the login state decides the features too
+      expect(effectiveFeatures).toHaveBeenCalledWith(targetId, { googleDrive: true })
+      expect(db.users.findOne).toHaveBeenCalledTimes(1)
       expect(body.user).not.toHaveProperty('hashedPassword')
       expect(JSON.stringify(body)).not.toContain('secret-hash')
       expect(body.isSelf).toBe(false)

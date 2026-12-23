@@ -27,6 +27,8 @@ block append meta
 		meta(name='ol-admin-bulk-import-enabled' content='true')
 	if settings.enablePythonRunner
 		meta(name='ol-admin-python-runner-enabled' content='true')
+	if settings.splitTestOverrides && settings.splitTestOverrides['intermittent-connection-improvements'] === 'enabled'
+		meta(name='ol-admin-offline-editing-enabled' content='true')
 	if settings.enableGitBridge
 		meta(name='ol-admin-git-bridge-enabled' content='true')
 	if settings.enableMcp

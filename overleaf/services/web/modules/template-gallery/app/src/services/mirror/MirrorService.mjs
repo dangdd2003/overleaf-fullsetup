@@ -369,21 +369,40 @@ function cardInsertFields(card, now) {
 
 /**
  * Records listed cards. Unknown tokens become minimal items for the
- * catalogue to complete. `orders` maps token -> recentOrder to set.
+ * catalogue to complete. `orders` maps token -> recentOrder to set. A listed
+ * card is always written (mirror.listedAt), any other only when it changes.
  */
 async function upsertCards(cards, { orders = new Map(), listed = false } = {}) {
   if (cards.length === 0) return
   const col = await itemsCol()
   const now = new Date()
+  const stored = listed
+    ? []
+    : await col
+        .find(
+          { token: { $in: cards.map(card => card.token) } },
+          { projection: { token: 1, publishedId: 1, recentOrder: 1 } }
+        )
+        .toArray()
+  const known = new Map(stored.map(item => [item.token, item]))
+  const ops = []
   for (const card of cards) {
     const set = {}
     if (card.publishedId) set.publishedId = card.publishedId
     if (orders.has(card.token)) set.recentOrder = orders.get(card.token)
     if (listed) set['mirror.listedAt'] = now
+    const item = known.get(card.token)
+    if (item && Object.keys(set).every(field => item[field] === set[field])) {
+      continue
+    }
+    known.set(card.token, { ...item, ...set })
     const update = { $setOnInsert: cardInsertFields(card, now) }
     if (Object.keys(set).length > 0) update.$set = set
-    await col.updateOne({ token: card.token }, update, { upsert: true })
+    ops.push({
+      updateOne: { filter: { token: card.token }, update, upsert: true },
+    })
   }
+  if (ops.length > 0) await col.bulkWrite(ops)
 }
 
 // ---------------------------------------------------------------------------
@@ -960,9 +979,10 @@ async function refreshDetail(
     priority = 'background',
     forceImage = false,
     ignoreImageBackoff = false,
+    item: current,
   } = {}
 ) {
-  const item = await findItem(token)
+  const item = current ?? (await findItem(token))
   if (!isMirrorable(item)) return item ? findFullItem(token) : null
 
   const attempts = (item.mirror?.attempts || 0) + 1
@@ -1169,8 +1189,11 @@ export async function runDetailBatch({
 // ---------------------------------------------------------------------------
 // pdf
 
-async function refreshPdf(token, { priority = 'background' } = {}) {
-  const item = await findItem(token)
+async function refreshPdf(
+  token,
+  { priority = 'background', item: current } = {}
+) {
+  const item = current ?? (await findItem(token))
   if (!isMirrorable(item)) return null
   const storedHref = item.mirror?.pdfHref
   // A detail refresh can change the PDF while a download is in flight.
@@ -1389,7 +1412,7 @@ export async function syncItem(token, { before = defaultBefore() } = {}) {
   const stale = !detailAt || new Date(detailAt) < before
   if (stale && !isFuture(item.mirror?.nextAttemptAt)) {
     item = await singleFlight(`detail:${token}`, () =>
-      refreshDetail(token, { priority: 'background' })
+      refreshDetail(token, { priority: 'background', item })
     )
     if (!item) return null
   }
@@ -1402,7 +1425,7 @@ export async function syncItem(token, { before = defaultBefore() } = {}) {
   ) {
     try {
       await singleFlight(`pdf:${token}`, () =>
-        refreshPdf(token, { priority: 'background' })
+        refreshPdf(token, { priority: 'background', item })
       )
     } catch (err) {
       if (isHostRejection(err)) throw err

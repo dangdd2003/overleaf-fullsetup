@@ -74,6 +74,10 @@ vi.mock('../../../../../app/src/Features/Docstore/DocstoreManager.mjs', () => ({
         if (hook) await hook()
         return [...state.docs.entries()].map(([p, lines]) => ({ _id: p, lines }))
       },
+      getDoc: async (projectId, id) => {
+        if (!state.docs.has(id)) throw new Errors.NotFoundError('gone')
+        return { lines: state.docs.get(id) }
+      },
     },
   },
 }))
@@ -102,6 +106,7 @@ vi.mock('../../../../../app/src/Features/Editor/EditorController.mjs', () => ({
           throw new Error('disk full while applying remote change')
         }
         state.docs.set(relPath, lines)
+        return { doc: { _id: relPath } }
       },
       upsertFileWithPath: async (projectId, relPath, fsPath, _x, source) => {
         state.sources.push(source)
@@ -560,6 +565,98 @@ describe('shared git sync core, second provider', function () {
     expect(state.states[0].outgoing).to.equal(true)
   })
 
+  describe('checkProjectChanges', function () {
+    const outgoing = () => state.states[0].outgoing
+    const edited = (manager, docIds, changedAt = null) =>
+      manager.promises.checkProjectChanges(PROJECT, { docIds, changedAt })
+
+    it('ignores the documents a pull wrote, and marks a later edit of one', async function () {
+      const manager = managerFor()
+      const bare = remotePath(state.users.user1.serverUrl, 'carol', 'paper')
+      await linkProject()
+      await remoteChange(bare, { 'main.tex': 'remote\n', 'extra.tex': 'new\n' })
+      await manager.promises.pull(PROJECT)
+      await edited(manager, ['main.tex', 'extra.tex'])
+      expect(outgoing()).to.equal(false)
+      state.docs.set('extra.tex', ['mine'])
+      await edited(manager, ['main.tex', 'extra.tex'])
+      expect(outgoing()).to.equal(true)
+    })
+
+    it('ignores an edit that a push already sent, and marks one made during the push', async function () {
+      const manager = managerFor()
+      await linkProject()
+      state.docs.set('main.tex', ['sent'])
+      await manager.promises.push(PROJECT, 'edit')
+      await edited(manager, ['main.tex'])
+      expect(outgoing()).to.equal(false)
+      state.docs.set('main.tex', ['second'])
+      state.docCalls = 0
+      // After the content was read for the commit
+      state.docCallHooks.set(2, () => state.docs.set('main.tex', ['during']))
+      await manager.promises.push(PROJECT, 'edit')
+      await edited(manager, ['main.tex'])
+      expect(outgoing()).to.equal(true)
+    })
+
+    it('marks a file change made after the last sync only', async function () {
+      const manager = managerFor()
+      await linkProject()
+      await manager.promises.pull(PROJECT)
+      const { readAt } = state.states[0].localBase
+      await edited(manager, [], new Date(readAt.getTime() - 1))
+      expect(outgoing()).to.equal(false)
+      await edited(manager, [], new Date(readAt.getTime() + 1))
+      expect(outgoing()).to.equal(true)
+    })
+
+    it('marks a removed document, and any edit of a link without a stored base', async function () {
+      const manager = managerFor()
+      await linkProject()
+      await edited(manager, ['main.tex'])
+      expect(outgoing()).to.equal(true)
+      await manager.promises.pull(PROJECT)
+      state.states[0].outgoing = false
+      state.docs.delete('main.tex')
+      await edited(manager, ['main.tex'])
+      expect(outgoing()).to.equal(true)
+    })
+
+    it('stores the base for a new link and for an import', async function () {
+      const manager = managerFor()
+      state.docs.set('main.tex', ['hello'])
+      await manager.promises.createRepoAndLink('user1', PROJECT, { name: 'fresh' })
+      await edited(manager, ['main.tex'])
+      expect(outgoing()).not.to.equal(true)
+      state.states = []
+      state.docs = new Map()
+      await makeRemote(remotePath(state.users.user1.serverUrl, 'carol', 'paper'), { 'main.tex': 'hi\n' })
+      await manager.promises.importProject('user1', { repoOwner: 'carol', repoName: 'paper' })
+      await edited(manager, ['main.tex'])
+      expect(outgoing()).not.to.equal(true)
+    })
+
+    it('marks the first document of a project that had none at the last sync', async function () {
+      const manager = managerFor()
+      await linkProject()
+      await manager.promises.pull(PROJECT)
+      // Mongoose drops an empty docs when it creates the link
+      delete state.states[0].localBase.docs
+      state.docs.set('main.tex', ['mine'])
+      await edited(manager, ['main.tex'])
+      expect(outgoing()).to.equal(true)
+    })
+
+    it('waits for a running sync and reports a project without a link', async function () {
+      const manager = managerFor()
+      expect(await edited(manager, ['main.tex'])).to.equal('unlinked')
+      await linkProject()
+      state.states[0].syncLock = { token: 'busy', expiresAt: new Date(Date.now() + 60000) }
+      expect(await edited(manager, ['main.tex'])).to.equal('busy')
+      expect(outgoing()).to.equal(false)
+    })
+  })
+
   it('a sync that takes over a crashed lock keeps the flag the crashed sync had cleared', async function () {
     const manager = managerFor()
     await linkProject()
@@ -752,6 +849,22 @@ describe('shared git sync core, second provider', function () {
     await linkProject()
     await manager.promises.pull(PROJECT)
     expect(seen).to.equal(state.users.user1)
+  })
+
+  it('reads the credentials once for a status check', async function () {
+    const provider = makeProvider()
+    let reads = 0
+    const original = provider.credentials.getCredentials
+    provider.credentials.getCredentials = async userId => {
+      reads++
+      return original(userId)
+    }
+    provider.api.compareCommits = async () => ({ ahead_by: 3 })
+    const manager = createGitSyncManager(provider)
+    await linkProject()
+    state.states[0].status = null
+    expect(await manager.promises.getStatus(PROJECT)).to.include({ incoming: 3 })
+    expect(reads).to.equal(1)
   })
 
   it('preserves refused paths during a manual conflict reset', async function () {

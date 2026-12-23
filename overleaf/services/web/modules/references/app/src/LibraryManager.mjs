@@ -34,6 +34,9 @@ const DOI_AGENCY_HOSTS = [
 const DOI_PATTERN = /^10\.\d{4,9}\/[^\s]+$/
 const ENTRY_TYPE_PATTERN = /^[a-z][a-z0-9_-]{0,63}$/i
 
+// What only the searches in Mongo use, and no reader shows
+const WITHOUT_INDEXES = { projection: { searchText: 0, matchTokens: 0 } }
+
 export class LibraryError extends Error {
   constructor(code, status = 400) {
     super(code)
@@ -197,15 +200,21 @@ async function assertRoom(userId, limitBytes, extraBytes) {
   }
 }
 
+/** The entries, with the bytes used outside the trash. */
 export async function listEntries(userId, { trashed = false } = {}) {
   const filter = trashed
     ? { ...ownerOf(userId), trashedAt: { $exists: true } }
     : { ...ownerOf(userId), trashedAt: { $exists: false } }
   const docs = await db.libraryReferences
-    .find(filter)
+    .find(filter, WITHOUT_INDEXES)
     .sort({ updatedAt: -1, _id: -1 })
     .toArray()
-  return docs.map(serialize)
+  return {
+    entries: docs.map(serialize),
+    usedBytes: trashed
+      ? await getUsedBytes(userId)
+      : docs.reduce((sum, doc) => sum + (doc.size ?? 0), 0),
+  }
 }
 
 /** Adds manual entries. The caller passes the Library size. */
@@ -324,7 +333,10 @@ export async function exportBibtex(userId, ids) {
   const filter = ids?.length
     ? { ...ownerOf(userId), _id: { $in: objectIds(ids) } }
     : { ...ownerOf(userId), trashedAt: { $exists: false } }
-  const docs = await db.libraryReferences.find(filter).sort({ key: 1 }).toArray()
+  const docs = await db.libraryReferences
+    .find(filter, WITHOUT_INDEXES)
+    .sort({ key: 1 })
+    .toArray()
   return {
     // One reference is saved under its key, several together in one file
     fileName:
@@ -371,19 +383,22 @@ export async function searchLibrary(userId, query, { limit = 50 } = {}) {
   const live = { ...ownerOf(userId), trashedAt: { $exists: false } }
   if (words.length === 0) {
     const latest = await db.libraryReferences
-      .find(live)
+      .find(live, WITHOUT_INDEXES)
       .sort({ updatedAt: -1, _id: -1 })
       .limit(limit)
       .toArray()
     return latest.map(hitOf)
   }
   const docs = await db.libraryReferences
-    .find({
-      ...live,
-      $and: words.map(word => ({
-        searchText: { $regex: word.replace(/[^\p{L}\p{N}\s]/gu, '\\$&') },
-      })),
-    })
+    .find(
+      {
+        ...live,
+        $and: words.map(word => ({
+          searchText: { $regex: word.replace(/[^\p{L}\p{N}\s]/gu, '\\$&') },
+        })),
+      },
+      WITHOUT_INDEXES
+    )
     .limit(limit)
     .toArray()
   return docs.map(hitOf)

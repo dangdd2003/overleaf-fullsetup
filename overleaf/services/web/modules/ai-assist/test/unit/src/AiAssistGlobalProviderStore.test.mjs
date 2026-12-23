@@ -3,6 +3,9 @@ import { expect } from 'chai'
 import Settings from '@overleaf/settings'
 import { AiAssistGlobalProviderStore } from '../../../app/src/AiAssistGlobalProviderStore.mjs'
 import { MASKED_SECRET } from '../../../app/src/AiAssistUserSettingsStore.mjs'
+import { encryptorOptions, legacySeal } from './helpers/aiSecrets.mjs'
+
+const SESSION_SECRET = 'test-global-provider-secret'
 
 const initial = {
   type: 'openai',
@@ -17,12 +20,14 @@ describe('global AI provider settings', function () {
   const save = provider => store.saveConfig({ provider })
   let doc
   let originalSecurity
+  const originalOptions = Settings.aiAssistEncryptorOptions
   beforeEach(function () {
     originalSecurity = Settings.security
     Settings.security = {
       ...Settings.security,
-      sessionSecret: 'test-global-provider-secret',
+      sessionSecret: SESSION_SECRET,
     }
+    Settings.aiAssistEncryptorOptions = encryptorOptions('test-ai-secret-0123456789')
     doc = null
     const exec = (value) => ({ lean: () => ({ exec: async () => value }) })
     const model = {
@@ -47,6 +52,7 @@ describe('global AI provider settings', function () {
 
   afterEach(function () {
     Settings.security = originalSecurity
+    Settings.aiAssistEncryptorOptions = originalOptions
   })
 
   it('does not fall back to the primary model when strict fast is requested', async function () {
@@ -266,5 +272,127 @@ describe('global AI provider settings', function () {
       fastProvider: metadata.fastProvider,
     })
     expect((await store.getInternal({ fast: true })).model).to.equal(fastInternal.model)
+  })
+
+  it('caches only the public settings, and drops them on every save, even a failed one', async function () {
+    let version = 0
+    const cached = { read: async () => ({ provider: { type: 'openai', model: `cached-${version}` } }), invalidate: () => version++ }
+    const model = store.model
+    store = new AiAssistGlobalProviderStore({ model, resolveCapacity: provider => provider, publicCache: cached })
+    await store.saveConfig({ provider: initial })
+    expect((await store.getPublicSettings()).provider.model).to.equal('cached-1')
+    expect((await store.getInternal()).model).to.equal('main')
+    await store.saveConfig({ provider: initial })
+    await store.saveWebSearch(null)
+    expect(version).to.equal(3)
+    store.model = { ...model, findOneAndUpdate: () => ({ lean: () => ({ exec: async () => { throw new Error('unknown result') } }) }) }
+    expect((await store.saveConfig({ provider: initial }).catch(err => err)).message).to.equal('unknown result')
+    expect(version).to.equal(4)
+  })
+
+  describe('secrets saved with the session secret', function () {
+    const get = (value, path) => path.split('.').reduce((v, key) => v?.[key], value)
+    let writes
+
+    // Applies { $set: { 'a.b.0': value } } only when every filter path matches
+    function updateOne(filter, { $set }) {
+      return {
+        exec: async () => {
+          writes++
+          if (Object.entries(filter).some(([path, value]) => get(doc, path) !== value)) return
+          doc = structuredClone(doc)
+          for (const [path, value] of Object.entries($set)) {
+            const keys = path.split('.')
+            const last = keys.pop()
+            get(doc, keys.join('.'))[last] = value
+          }
+        },
+      }
+    }
+
+    beforeEach(function () {
+      writes = 0
+      store.model.updateOne = updateOne
+      const key = (value, field) => legacySeal(value, `aiAssistGlobalProvider:${field}`, SESSION_SECRET)
+      doc = {
+        _id: 'provider',
+        provider: { ...initial, apiKey: key('main-key', 'provider:apiKey') },
+        fastProvider: { ...initial, model: 'small', apiKey: key('fast-key', 'fastProvider:apiKey') },
+        webSearch: {
+          sourceMode: 'custom',
+          providers: {
+            tavily: { enabled: true, apiKeys: [key('t1', 'webSearch:providers:tavily:apiKeys:0'), key('t2', 'webSearch:providers:tavily:apiKeys:1')] },
+            mcp: { enabled: true, serverUrls: ['https://mcp.example'], bearerToken: key('b', 'webSearch:providers:mcp:bearerToken'), headers: [{ key: 'X', value: key('h', 'webSearch:providers:mcp:headers:0:value') }] },
+          },
+        },
+      }
+    })
+
+    function newContainer() {
+      Settings.security = { sessionSecret: 'random-secret-of-the-new-container' }
+    }
+
+    it('are read once with it, and then survive a new container', async function () {
+      const read = async () => [
+        (await store.getInternal()).apiKey,
+        (await store.getInternal({ fast: true })).apiKey,
+        await store.getInternalWebSearch(),
+      ]
+      const before = await read()
+      expect(before.slice(0, 2)).to.deep.equal(['main-key', 'fast-key'])
+      expect(before[2].providers.tavily.apiKeys).to.deep.equal(['t1', 't2'])
+      expect(before[2].providers.mcp).to.include({ bearerToken: 'b' })
+      expect(before[2].providers.mcp.headers).to.deep.equal([{ key: 'X', value: 'h' }])
+      expect(JSON.stringify(doc)).to.not.include('v2:')
+      expect(writes).to.equal(6)
+
+      newContainer()
+      expect(await read()).to.deep.equal(before)
+      expect(writes).to.equal(6)
+    })
+
+    it('are not overwritten when a new key was saved meanwhile, and refresh the public cache', async function () {
+      let invalidated = 0
+      store.publicCache = { read: async () => doc, invalidate: () => invalidated++ }
+      const stale = structuredClone(doc)
+      await save({ ...initial, apiKey: 'newer' })
+      const { apiKey } = doc.provider
+      invalidated = 0
+      store.publicCache.read = async () => stale
+      await store.getPublicSettings()
+      expect(doc.provider.apiKey).to.equal(apiKey)
+      expect(invalidated).to.be.above(0)
+    })
+
+    it('are asked for again when nothing opens them any more', async function () {
+      newContainer()
+      const config = await store.getAdminConfig()
+      expect(config.provider).to.include({ apiKey: MASKED_SECRET, hasApiKey: true, apiKeyUnreadable: true })
+      expect(config.fastProvider.apiKeyUnreadable).to.equal(true)
+      expect(await store.hasUnreadableWebSearch()).to.equal(true)
+      const { load } = store
+      store.load = async () => { throw new Error('mongo down') }
+      expect(await store.hasUnreadableWebSearch().catch(e => e.message)).to.equal('mongo down')
+      store.load = load
+      const web = await store.getAdminWebSearch()
+
+      for (const attempt of [
+        () => store.getInternal(),
+        () => save({ ...initial, apiKey: MASKED_SECRET }),
+        () => store.saveConfig({ fastProvider: { ...initial, apiKey: MASKED_SECRET } }),
+        () => store.saveWebSearch(web),
+        () => store.resolveWebSearchDraft(web),
+      ]) {
+        const err = await attempt().then(() => null, e => e)
+        expect(err?.code).to.equal('SECRET_UNAVAILABLE')
+      }
+
+      await store.saveConfig({ provider: initial, fastProvider: { ...initial, model: 'small' } })
+      await store.saveWebSearch({ sourceMode: 'custom', providers: { tavily: { enabled: true, apiKeys: ['again'] } } })
+      const entered = await store.getAdminConfig()
+      expect(entered.provider).to.not.have.property('apiKeyUnreadable')
+      expect(entered.fastProvider).to.not.have.property('apiKeyUnreadable')
+      expect(await store.hasUnreadableWebSearch()).to.equal(false)
+    })
   })
 })

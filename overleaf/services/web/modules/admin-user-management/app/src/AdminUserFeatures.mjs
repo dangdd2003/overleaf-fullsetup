@@ -1,5 +1,6 @@
 import Settings from '@overleaf/settings'
 import { db, ObjectId } from '../../../../app/src/infrastructure/mongodb.mjs'
+import { TOOL_GROUP_KEYS } from '../../../../app/src/Features/Subscription/AdminFeatureOverride.mjs'
 import UserFeaturesUpdater from '../../../../app/src/Features/Subscription/UserFeaturesUpdater.mjs'
 
 // What an admin sets for one account lives in one featuresOverrides entry with
@@ -15,6 +16,7 @@ export const CORE_FEATURE_KEYS = [
   'trackChanges',
   'versioning',
   'symbolPalette',
+  'offlineMode',
   'gitBridge',
 ]
 
@@ -44,6 +46,7 @@ export const FEATURE_KEYS = [
   ...REFERENCES_KEYS,
   'ai',
   'mcp',
+  ...TOOL_GROUP_KEYS,
 ]
 
 function isUserDoc(value) {
@@ -117,77 +120,65 @@ export async function saveAdminOverride(userId, changes) {
   }
 }
 
-export async function effectiveGithubSync(userId) {
-  if (!Settings.enableGithubSync) return undefined
-  const { default: GitHubCredentialsManager } = await import(
-    '../../../github-sync/app/src/GitHubCredentialsManager.mjs'
-  )
-  return await GitHubCredentialsManager.promises.hasAccess(userId)
-}
-
-/** Effective integration access: on, unless an admin switched it off. */
-export async function effectiveSyncFeatures(userId) {
-  const enabled = {
-    googleDrive: Settings.enableGoogleDriveSync,
-    gitlabSync: Settings.enableGitlabSync,
-    giteaSync: Settings.enableGiteaSync,
-    dropboxSync: Settings.enableDropboxSync,
-    nextcloudSync: Settings.enableNextcloudSync,
+/**
+ * The features an account really has, as their gates decide it: on, unless the
+ * admin switched them off. Only what is on site-wide. The gates read the
+ * override on every call; here it is read once.
+ *
+ * @param {string} userId
+ * @param {Record<string, any>} overrides from getAdminOverride
+ */
+export async function effectiveFeatures(userId, overrides) {
+  const ai = Boolean(Settings.aiAssist?.enabled)
+  const mcp = Boolean(Settings.enableMcp)
+  // [key, on site-wide]
+  const gates = [
+    ['githubSync', Settings.enableGithubSync],
+    ['googleDrive', Settings.enableGoogleDriveSync],
+    ['gitlabSync', Settings.enableGitlabSync],
+    ['giteaSync', Settings.enableGiteaSync],
+    ['dropboxSync', Settings.enableDropboxSync],
+    ['nextcloudSync', Settings.enableNextcloudSync],
+    ['pandocConversions', Settings.enablePandocConversions],
+    ['bulkImport', Settings.enableBulkImport],
+    ['pythonRunner', Settings.enablePythonRunner],
+    ['symbolPalette', true],
+    // the user still opts in on their settings page
+    ['ai', true],
+    ['gitBridge', Settings.enableGitBridge],
+    ['mcp', Settings.enableMcp],
+    // groups of AI chat and MCP tools
+    ['readingTools', ai || mcp],
+    ['editingTools', ai || mcp],
+    ['compileTools', ai || mcp],
+    ['pdfTools', ai || mcp],
+    ['settingsTools', ai || mcp],
+    ['collaboratorTools', ai || mcp],
+    ['webTools', ai && Settings.aiAssist.webToolsEnabled],
+    ['connectorTools', ai],
+    ['projectTools', mcp],
+    ['tagTools', mcp],
+  ]
+  const features = await effectiveReferences(userId)
+  for (const [key, enabled] of gates) {
+    if (enabled) features[key] = overrides[key] !== false
   }
-  const keys = Object.keys(enabled).filter(key => enabled[key])
-  if (!keys.length) return {}
-  const overrides = await getAdminOverride(userId)
-  return Object.fromEntries(keys.map(key => [key, overrides[key] !== false]))
-}
-
-/** Effective access to the import/export features and Python runner, when on site-wide. */
-export async function effectiveImportExport(userId) {
-  const features = {}
-  if (Settings.enablePandocConversions) {
-    const { hasAccess } = await import(
-      '../../../pandoc-conversions/app/src/PandocAccess.mjs'
-    )
-    features.pandocConversions = await hasAccess(userId)
-  }
-  if (Settings.enableBulkImport) {
-    const { hasAccess } = await import(
-      '../../../bulk-import/app/src/BulkImportAccess.mjs'
-    )
-    features.bulkImport = await hasAccess(userId)
-  }
-  if (Settings.enablePythonRunner) {
-    const { hasAccess } = await import(
-      '../../../python-runner/app/src/PythonRunnerAccess.mjs'
-    )
-    features.pythonRunner = await hasAccess(userId)
+  // As in the editor, the switch wins over the stored value, which a migration
+  // can have set since
+  if (typeof overrides.offlineMode === 'boolean') {
+    features.offlineMode = overrides.offlineMode
   }
   return features
 }
 
 /** Effective access to each References feature, when on site-wide. */
-export async function effectiveReferences(userId) {
+async function effectiveReferences(userId) {
   if (!Settings.enableReferences) return {}
   const { getAccess } = await import(
     '../../../references/app/src/ReferencesAccess.mjs'
   )
   const access = await getAccess(userId)
   return Object.fromEntries(REFERENCES_KEYS.map(key => [key, access[key]]))
-}
-
-/**
- * Effective Git bridge, MCP server, symbol palette and AI access: on, unless
- * an admin switched them off. Git bridge and MCP only when on site-wide.
- */
-export async function effectiveAccessFeatures(userId) {
-  const overrides = await getAdminOverride(userId)
-  const features = {
-    symbolPalette: overrides.symbolPalette !== false,
-    // the user still opts in on their settings page
-    ai: overrides.ai !== false,
-  }
-  if (Settings.enableGitBridge) features.gitBridge = overrides.gitBridge !== false
-  if (Settings.enableMcp) features.mcp = overrides.mcp !== false
-  return features
 }
 
 let installed = false

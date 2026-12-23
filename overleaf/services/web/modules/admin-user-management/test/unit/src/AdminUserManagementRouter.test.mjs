@@ -80,7 +80,6 @@ vi.mock("../../../app/src/AdminUserManagementController.mjs", () => ({
   default: {
     renderUserListPage: vi.fn(),
     renderOverviewPage: vi.fn(),
-    getOverview: vi.fn(),
     renderUserDetailPage: vi.fn(),
     getActiveUsers: vi.fn(),
     getDeletedUsers: vi.fn(),
@@ -166,7 +165,7 @@ describe("AdminUserManagementRouter", () => {
     expect(getPaths).toContain("/admin/user");
     expect(getPaths).toContain("/admin/users");
     expect(getPaths).toContain("/admin/users/overview");
-    expect(getPaths).toContain("/admin/users/api/overview");
+    expect(getPaths).toContain("/admin/users/api/stats");
     expect(getPaths).toContain("/admin/users/api/users");
     expect(getPaths).toContain("/admin/users/api/deleted-users");
     expect(getPaths).toContain("/admin/users/api/search-users");

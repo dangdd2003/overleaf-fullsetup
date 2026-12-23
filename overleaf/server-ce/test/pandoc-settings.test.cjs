@@ -27,8 +27,19 @@ test("Pandoc conversions are off by default", () => {
     assert.equal(settings.enablePandocConversions, false);
     assert.deepEqual(settings.splitTestOverrides, {
       "themed-modals": "enabled",
+      "intermittent-connection-improvements": "enabled",
     });
   }
+});
+
+test("offline editing is on, with the longer limit for every user", () => {
+  const settings = loadSettings();
+  assert.equal(
+    settings.splitTestOverrides["intermittent-connection-improvements"],
+    "enabled",
+  );
+  assert.equal(settings.defaultFeatures.offlineMode, true);
+  assert.equal(settings.docOpsMaxLength, 1000);
 });
 
 for (const key of ENV_KEYS) {

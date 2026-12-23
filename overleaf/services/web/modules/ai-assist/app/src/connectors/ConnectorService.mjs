@@ -4,6 +4,7 @@ import {
 } from './ConnectorModel.mjs'
 import {
   loadCredentials,
+  loadManyCredentials,
   saveCredentials,
   deleteCredentials,
 } from './ConnectorCredentials.mjs'
@@ -242,13 +243,22 @@ export class ConnectorService {
     const docs = await ConnectorModel.find({ user_id: userId })
       .sort({ createdAt: 1 })
       .exec()
-    await Promise.all(docs.map(withSecretFlags))
+    const credentials = await loadManyCredentials(docs.map(doc => doc._id))
+    docs.forEach((doc, i) => {
+      doc.hasClientSecret = Boolean(credentials[i].clientSecret)
+    })
     return { connectors: docs.map(toView), meta: getMeta() }
   }
 
   /** What the icon route needs: the URL and the icons the server declared. */
   static async iconSource(id, userId) {
-    const doc = await this._find(id, userId)
+    const doc = await ConnectorModel.findOne(
+      { _id: id, user_id: userId },
+      { url: 1, serverIcons: 1 }
+    )
+      .lean()
+      .exec()
+    if (!doc) throw notFound()
     return { url: doc.url, serverIcons: doc.serverIcons }
   }
 

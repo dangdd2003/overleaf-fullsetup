@@ -48,14 +48,6 @@ import {
 } from "./AiAssistImages.mjs";
 import { systemBlocksFor, joinSystemBlocks } from "./AiAssistSystemPrompt.mjs";
 import { coerceToolArgs } from "./AiAssistToolSchema.mjs";
-import { isAcceptedSubset } from "./AiAssistEditChanges.mjs";
-import { reviewToolsRefusal } from "./AiAssistPreference.mjs";
-import {
-  baselineFrom,
-  checkFix,
-  describeFixCheck,
-  fixCheckNotice,
-} from "./AiAssistFixCheck.mjs";
 import {
   contextBreakdownFor,
   breakdownInputTokens,
@@ -85,15 +77,20 @@ import {
   isConnectorCallName,
   normalizeMode,
   modeLabel,
+  COLLABORATOR_TOOLS,
+  COMMENT_TOOLS,
   FILE_EDIT_TOOLS,
+  HISTORY_TOOLS,
   READ_ONLY_TOOLS,
+  REVIEW_TOOL,
+  REVIEWING_TOOLS,
   SETTINGS_TOOLS,
   PLAN_TOOL,
   CONNECTOR_SEARCH_TOOL,
   isConnectorTool,
-  FIX_TOOLS,
-  REVIEW_TOOLS,
 } from "./AiAssistModePolicy.mjs";
+import { runPermitsTool, toolRefusal } from "./AiAssistCapabilities.mjs";
+import { getAdminFeatureOverrides } from "../../../../app/src/Features/Subscription/AdminFeatureOverride.mjs";
 import {
   SLASH_COMMAND_SCOPES,
   activeCommandFrom,
@@ -818,8 +815,7 @@ const KNOWN_TOOLS = new Set([
   "configure_appearance_settings",
   "configure_editor_settings",
   "list_available_settings",
-  "list_comments",
-  "add_comment",
+  ...COLLABORATOR_TOOLS,
 ]);
 
 export function extractTextToolCall(text, toolSpecs = []) {
@@ -1203,15 +1199,12 @@ function isValidDecision(decision) {
     typeof decision.accepted === "boolean" &&
     (decision.always === undefined || typeof decision.always === "boolean") &&
     (decision.revise === undefined || typeof decision.revise === "boolean") &&
-    // The changes of an edit the user accepted one by one; left out, all of them
-    (decision.acceptedChanges === undefined || (decision.accepted === true && Array.isArray(decision.acceptedChanges))) &&
     (!decision.revise || (decision.accepted === false && typeof decision.note === "string" && decision.note.trim().length > 0));
 }
 
 function isDecisionForPending(resolver, decision) {
   const pending = resolver.pendingId;
-  return isValidDecision(decision) && typeof pending === "string" && pending.length > 0 && decision.id === pending &&
-    (decision.acceptedChanges === undefined || isAcceptedSubset(decision.acceptedChanges, resolver.pendingChanges)) && (!decision.revise || ["edit", "settings", "connector"].includes(resolver.pendingKind));
+  return isValidDecision(decision) && typeof pending === "string" && pending.length > 0 && decision.id === pending && (!decision.revise || ["edit", "comment", "settings", "connector"].includes(resolver.pendingKind));
 }
 
 /**
@@ -1307,6 +1300,8 @@ export class AiAssistRunManager {
       }),
     // Summarizes a chat for /compact (AiAssistCompaction.mjs); injected in tests
     compactor = compactConversation,
+    // The site admin's switches for a user; injected in the eval, which has no database
+    loadAdminSwitches = getAdminFeatureOverrides,
     connectorSessionFactory = async ({
       userId,
       connectorIds,
@@ -1333,6 +1328,7 @@ export class AiAssistRunManager {
     this.connectorSessionFactory = connectorSessionFactory;
     this.createRequestClient = createRequestClientFactory(clientFactory);
     this.compactor = compactor;
+    this.loadAdminSwitches = loadAdminSwitches;
     this.chatHistoryStore = chatHistoryStore;
     this.checkpointStore = checkpointStore;
     this.activeRuns = new Map();
@@ -1710,8 +1706,8 @@ export class AiAssistRunManager {
     kind = "chat",
     source = null,
     compaction = null,
-    // What a fix is measured against, from the editor (sanitizeFixContext)
-    fixContext = null,
+    timeZone = null,
+    reviewOnly = false,
   }) {
     const controller = new AbortController();
     const approvalPromiseResolvers = { resolve: null };
@@ -1775,6 +1771,18 @@ export class AiAssistRunManager {
 
     let watchdog = null;
     let connectorSession = null;
+    // What the site admin set for the account (see refreshSwitches)
+    let switches = {};
+    const permitsTool = (name) =>
+      runPermitsTool(name, { source, reviewOnly, switches });
+    const refusal = (name) => toolRefusal(name, { source, switches });
+    const refreshSwitches = async () => {
+      try {
+        switches = await this.loadAdminSwitches(userId);
+      } catch (err) {
+        logger.warn({ err, userId }, "[AiAssist] could not re-read the admin switches");
+      }
+    };
     // Streamed text and thinking are buffered and written in batches: every
     // appendEvent is INCR + RPUSH + PUBLISH, and the provider stream is not
     // read again until the write resolves. Only one kind is buffered at a
@@ -1904,6 +1912,10 @@ export class AiAssistRunManager {
         ...(fallbackFrom ? { fallbackFrom } : {}),
         ...resolvedLimits,
       };
+      // The site admin's switches are read again before every step and after a
+      // wait for approval, so a tool group turned off stops in a run already
+      // going.
+      switches = await this.loadAdminSwitches(userId);
       // Only runs whose user configured web search get the web tools, and the
       // prompt section describing them. Fetched pages are cut to fit the model.
       const upstreams = [];
@@ -1918,7 +1930,7 @@ export class AiAssistRunManager {
         }
       }
       const webTools =
-        webSearchSettings && kind !== "compact"
+        webSearchSettings && kind !== "compact" && permitsTool("web_fetch")
           ? this.webToolsFactory(
               webSearchSettings,
               {
@@ -1933,7 +1945,7 @@ export class AiAssistRunManager {
       // Told to the model in the system prompt: a user who connected tools
       // should not get an answer that silently ignores them
       let connectorsFailed = false;
-      if (Settings.aiAssist?.enabled && userId && kind !== "compact" && source !== "suggest-fix") {
+      if (Settings.aiAssist?.enabled && userId && kind !== "compact" && source !== "suggest-fix" && permitsTool(CONNECTOR_SEARCH_TOOL)) {
         try {
           connectorSession = await this.connectorSessionFactory({
             userId,
@@ -1961,15 +1973,6 @@ export class AiAssistRunManager {
       // The command the run starts under: the newest user turn's, or none. A
       // queued message later takes over (see the queue below).
       let activeCommandId = activeCommandFrom(findLatestUserEntry(transcript));
-      let reviewRefusal = await reviewToolsRefusal(userId);
-      // A suggest-fix run gets only the tools a fix needs
-      const permitsTool = (name) =>
-        (source !== "suggest-fix" || FIX_TOOLS.has(name)) &&
-        (!REVIEW_TOOLS.has(name) || reviewRefusal === null);
-
-      const notPermitted = (name) => REVIEW_TOOLS.has(name) && reviewRefusal
-        ? { status: 'denied', error: reviewRefusal }
-        : { status: 'denied', error: 'This tool is not available for suggest-fix runs.' };
 
       // Rebuilt byte for byte from the chat's history, cut where the last run
       // had cut it, so this run's first request reads the whole conversation
@@ -2035,11 +2038,7 @@ export class AiAssistRunManager {
     // Asks the editor watching this run to compile, through the same compiler
     // as its Recompile button, and waits for the outcome. Resolves null when no
     // editor is watching, so the tool can compile on the server instead.
-    // Who ran the last compile: the editor and the server read a log with
-    // different parsers, so a fix is only compared between two of the same.
-    let editorCompiled = false;
     const compileInEditor = async ({ id, clean }) => {
-      editorCompiled = false;
       if (!this.store.getWatcherCount) return null;
       if ((await this.store.getWatcherCount(runId)) === 0) return null;
       const requestId =
@@ -2086,7 +2085,6 @@ export class AiAssistRunManager {
           clean: Boolean(clean),
         });
         const outcome = await outcomePromise;
-        editorCompiled = true;
         await this.store.touchHeartbeat?.(runId, 0);
         return outcome;
       } finally {
@@ -2112,6 +2110,7 @@ export class AiAssistRunManager {
       compileInEditor,
       images: !imagesUnsupported,
       imageProvider,
+      timeZone,
       signal: controller.signal,
       ...extra,
     });
@@ -2148,9 +2147,7 @@ export class AiAssistRunManager {
       if (call.name === "web_search" && !webSearchEnabled) {
         return { status: "denied", message: "Web search is not available for this message: web search is turned off for it. Continue with the sources already read." };
       }
-      if (!permitsTool(call.name)) {
-        return notPermitted(call.name);
-      }
+      if (!permitsTool(call.name)) return refusal(call.name);
       if (!webTools && WEB_TOOL_NAMES.has(call.name)) {
         return { status: "denied", error: "Web tools are not available for this run." };
       }
@@ -2166,7 +2163,13 @@ export class AiAssistRunManager {
           }),
         ).then(connectorOutcome);
       }
-      return this.tools.execute(call.name, call.args, toolContext(call, { onCommit: gate.onCommit }));
+      const result = await this.tools.execute(call.name, call.args, toolContext(call, { onCommit: gate.onCommit }));
+      // A clean compile's hint names the PDF tools; drop it where they are refused
+      if (result?.visualCheck && !permitsTool("view_compiled_pdf_page")) {
+        const { visualCheck: _hint, ...rest } = result;
+        return rest;
+      }
+      return result;
     };
 
     const awaitUserApproval = async (approvalData) => {
@@ -2200,7 +2203,6 @@ export class AiAssistRunManager {
         approvalPromiseResolvers.resolve = null;
         approvalPromiseResolvers.pendingId = null;
         approvalPromiseResolvers.pendingKind = null;
-        approvalPromiseResolvers.pendingChanges = null;
         // However the wait ended (decision, timeout, stop), the approval is
         // no longer pending in Redis
         cleanupPromise ||= pendingWrite.catch(() => {}).then(() =>
@@ -2210,7 +2212,6 @@ export class AiAssistRunManager {
 
       approvalPromiseResolvers.pendingId = approvalData.id;
       approvalPromiseResolvers.pendingKind = approvalData.kind;
-      approvalPromiseResolvers.pendingChanges = approvalData.edit?.changes;
       const decisionPromise = new Promise((resolve) => {
         const settle = (value) => {
           if (settled) return;
@@ -2240,7 +2241,7 @@ export class AiAssistRunManager {
         const decision = await decisionPromise;
         await cleanupPromise;
         if (controller.signal.aborted) throw abortedError();
-        reviewRefusal = await reviewToolsRefusal(userId);
+        await refreshSwitches();
         await this.store.touchHeartbeat?.(runId, 0);
         return decision;
       } catch (err) {
@@ -2315,25 +2316,6 @@ export class AiAssistRunManager {
       // with search_connector_tools is offered from the next step on. The
       // built-in tools stay first, the connector tools follow as the session
       // lists them, and the mode policy is applied to the whole list.
-      // A fix is always built, by the run itself when the model has not done
-      // it: `due` is set by an applied edit and cleared by the compile that
-      // covers it. The build is compared with the entries from before the fix:
-      // the editor's when it sent them, else the project's last compile here.
-      const lastCompile = () =>
-        this.tools?.lastCompileResult?.get?.(String(projectId)) ?? null;
-      const newFixTurn = (context = null) => ({
-        target: context?.target ?? null,
-        before: context?.before ?? baselineFrom(lastCompile()),
-        beforeInEditor: context?.before ? true : null,
-        edited: false,
-        due: false,
-        check: null,
-        // The model has answered since the check, or need not
-        answered: true,
-      });
-      let fixTurn = newFixTurn(fixContext);
-      // A plain message sent during /fix leaves the fix going
-      let fixing = source === "suggest-fix" || activeCommandId === "fix";
       const currentToolSpecs = () =>
         toolSpecsFor(initialMode, [
           ...builtInToolSpecs,
@@ -2347,7 +2329,6 @@ export class AiAssistRunManager {
       // Never advertise a disabled tool: the prompt names only what is offered
       const systemBlocks = systemBlocksFor(initialMode, {
         suggestFix: source === "suggest-fix",
-        reviewTools: modeToolSpecs.some((spec) => spec.name === "add_comment"),
         // Named in the prompt only when the tool is actually offered
         pdfTools: modeToolSpecs.some(
           (spec) => spec.name === "view_compiled_pdf_page",
@@ -2355,6 +2336,10 @@ export class AiAssistRunManager {
         pdfHighlight: modeToolSpecs.some(
           (spec) => spec.name === "highlight_in_pdf",
         ),
+        reviewing: modeToolSpecs.some((spec) => REVIEWING_TOOLS.has(spec.name)),
+        history: modeToolSpecs.some((spec) => HISTORY_TOOLS.has(spec.name)),
+        reviewOnly,
+        fileEditing: permitsTool("edit_file"),
         webTools: source === "suggest-fix" ? modeToolSpecs.some(spec => spec.name === "web_fetch" || spec.name === "web_search") : Boolean(webTools),
         webSearch: source === "suggest-fix" ? modeToolSpecs.some(spec => spec.name === "web_search") : webTools?.canSearch
           ? webTools.canSearch()
@@ -2377,8 +2362,6 @@ export class AiAssistRunManager {
       // transcript can be split back into the messages sent (modelSteps)
       const initialModelStep = maxStepInTranscript(transcript);
       let modelStep = initialModelStep;
-      // The request the last tool calls came from (see runFixBuild)
-      let lastCallStep = initialModelStep;
       // The run's stored-shape transcript (see recordRunStep): what an automatic
       // compaction summarizes, and what the messages are rebuilt from after one
       let runEntries = [...transcript];
@@ -2425,112 +2408,7 @@ export class AiAssistRunManager {
           logger.debug({ err }, "[AiAssist] exact token count unavailable"),
       });
 
-      // The compile result with what it says about the fix
-      const withFixCheck = (result) => {
-        const full = lastCompile();
-        const check = checkFix({
-          target: fixTurn.target,
-          before: fixTurn.before,
-          // The result lists only the first entries
-          after: full && full.errors.length === result?.errorCount ? full : result,
-          comparable:
-            fixTurn.beforeInEditor === null ||
-            fixTurn.beforeInEditor === editorCompiled,
-        });
-        fixTurn.check = check;
-        fixTurn.answered = false;
-        return withNotice(
-          { ...result, fixCheck: check },
-          fixCheckNotice(check, { hasTarget: Boolean(fixTurn.target) }),
-        );
-      };
-
-      // Runs the build a fix still owes, as a compile_project call of the last
-      // request answered. On that message, a call of the run's own is one the
-      // provider takes: its thinking blocks and signatures are already there.
-      const runFixBuild = async () => {
-        if (!fixTurn.due || controller.signal.aborted) return;
-        fixTurn.due = false;
-        await flushText().catch(() => {});
-        const index = messages.findLastIndex((m) => m.role !== "tool");
-        const host = messages[index]?.role === "assistant" ? messages[index] : null;
-        const joinsCalls = host?.toolCalls?.length > 0;
-        const call = {
-          id: `call_${crypto.randomUUID()}`,
-          name: "compile_project",
-          args: {},
-          // Gemini refuses a step whose first call is unsigned; this value is
-          // its documented one for calls the model did not make
-          ...(providerSettings?.type === "google" && !joinsCalls
-            ? { thoughtSignature: "skip_thought_signature_validator" }
-            : {}),
-        };
-        usedCallIds.add(call.id);
-        const step = joinsCalls ? lastCallStep : modelStep;
-        await emitEvent({
-          type: "toolCallStarted",
-          id: call.id,
-          name: call.name,
-          args: call.args,
-          step,
-        });
-        let result;
-        let isError = false;
-        try {
-          setPhase(`tool:${call.name}`);
-          result = await runWrite(call.name, call.args, call);
-        } catch (err) {
-          rethrowEnded(err, controller);
-          result = toolFailure(err);
-          isError = true;
-        }
-        if (!controller.signal.aborted) result = withFixCheck(result);
-        isError = toolMessageIsError(result, isError);
-        await emitEvent({
-          type: "toolCallFinished",
-          id: call.id,
-          name: call.name,
-          result,
-          isError,
-          mode: activeRun.mode || "manual",
-        });
-        if (host) {
-          messages[index] = { ...host, toolCalls: [...(host.toolCalls ?? []), call] };
-        } else {
-          messages.push({ role: "assistant", content: "", toolCalls: [call] });
-        }
-        messages.push({
-          role: "tool",
-          toolCallId: call.id,
-          name: call.name,
-          content: renderToolResult(call.name, result, { contextWindow: resolvedLimits.contextWindow }),
-          isError,
-        });
-        recordRunStep(runEntries, {
-          runId,
-          step,
-          calls: [call],
-          results: new Map([[call, { result, isError }]]),
-        });
-        toolsRanThisRun = true;
-        doomCalls.clear();
-      };
-
-      // Before a run ends with no further reply: the build a fix owes, and its
-      // outcome in words, which the fix panel shows itself
-      const endFixTurn = async () => {
-        await runFixBuild();
-        if (!fixTurn.check || fixTurn.answered || controller.signal.aborted) return;
-        fixTurn.answered = true;
-        if (source === "suggest-fix") return;
-        await emitChunk(
-          "text",
-          describeFixCheck(fixTurn.check, { hasTarget: Boolean(fixTurn.target) }),
-        );
-      };
-
       const finishWithError = async (code, message, details = {}) => {
-        await endFixTurn();
         closeQueue();
         await bestEffort(() =>
           emitEvent({
@@ -2556,17 +2434,6 @@ export class AiAssistRunManager {
         if (await honourDurableStop()) break;
         await this.assertProjectAccess(projectId, userId, "read");
 
-        // The one-click fix is built as soon as its edit is in. /fix may take
-        // several edits, so it is built when the turn ends (below), or here
-        // before another message takes over.
-        if (
-          fixTurn.due &&
-          (source === "suggest-fix" || queuedMessages.length > 0)
-        ) {
-          await runFixBuild();
-          if (controller.signal.aborted) break;
-        }
-
         // A run that keeps calling tools successfully has no other end: a
         // prompt that loops the model would spend tokens until someone stops it
         if (modelStep - initialModelStep >= MAX_MODEL_STEPS) {
@@ -2577,6 +2444,8 @@ export class AiAssistRunManager {
           );
           break;
         }
+
+        await refreshSwitches();
 
         // Anything the user typed while the model was busy goes in here, before
         // the next request is built. A new instruction also resets the run's
@@ -2600,10 +2469,6 @@ export class AiAssistRunManager {
             // The scope of the turn that is now being answered
             webSearchEnabled = queued.webSearchEnabled ?? true;
             activeCommandId = activeCommandFrom(queued);
-            if (activeCommandId) {
-              fixing = activeCommandId === "fix";
-              fixTurn = newFixTurn();
-            }
             // Everything a tab needs to store the turn byte for byte, even
             // one that never saw it sent
             await emitEvent({
@@ -2973,10 +2838,7 @@ export class AiAssistRunManager {
               attempt: streamAttempts - 1,
               policy: retryPolicy,
             });
-            if (!plan.retry) {
-              await endFixTurn();
-              throw plan.error;
-            }
+            if (!plan.retry) throw plan.error;
 
             logger.warn(
               {
@@ -3006,16 +2868,12 @@ export class AiAssistRunManager {
 
         if (controller.signal.aborted) break;
 
-        if (text.trim() || calls.length > 0) fixTurn.answered = true;
-
         // Cut short for a message the user wants answered now: what the reply
         // said so far stays, as Claude Code keeps it, and the calls it was
         // still writing are dropped unrun. The top of the loop then reads the
         // message in, straight after it.
         if (interrupted) {
           await flushText().catch(() => {});
-          // Before the cut-short text: its message has no thinking to go with a call
-          await runFixBuild();
           if (text) {
             messages.push({ role: "assistant", content: text });
             anchor = anchorAt(stepUsage, messages.length);
@@ -3039,21 +2897,6 @@ export class AiAssistRunManager {
             fixNudged = true;
             if (text) messages.push({ role: "assistant", content: text });
             messages.push({ role: "user", content: "If a safe fix is possible, call edit_file to propose it for approval. Otherwise say clearly why no safe fix can be proposed; do not claim an edit was made." });
-            continue;
-          }
-          // The fix has not been built since its last edit: build it now and
-          // let the model answer from the result
-          if (fixTurn.due) {
-            if (text) {
-              messages.push({
-                role: "assistant",
-                content: text,
-                ...(providerState ? { providerState } : {}),
-              });
-              anchor = anchorAt(stepUsage, messages.length);
-              recordRunStep(runEntries, { runId, step: requestStep, text });
-            }
-            await runFixBuild();
             continue;
           }
           // A message waiting in the queue gets the reply instead; nudging
@@ -3121,7 +2964,6 @@ export class AiAssistRunManager {
         );
 
         toolsRanThisRun = true;
-        lastCallStep = requestStep;
         messages.push({
           role: "assistant",
           content: text,
@@ -3152,7 +2994,7 @@ export class AiAssistRunManager {
             { ...(connectorDesc || {}), path: call.args?.path },
             { args: call.args, knownUrls },
           );
-          if (source === "suggest-fix" && !FIX_TOOLS.has(call.name)) break;
+          if (!permitsTool(call.name)) break;
           const scopeVerdict = scopeDecision(
             activeCommandId ? SLASH_COMMAND_SCOPES[activeCommandId] : null,
             call.name,
@@ -3225,15 +3067,21 @@ export class AiAssistRunManager {
           // cannot apply goes straight back to the model, and one that applies
           // to a different file than named is shown under its real path.
           let editPlan = null;
+          const planEdit =
+            call.name === "edit_file"
+              ? "checkEdit"
+              : call.name === REVIEW_TOOL
+                ? "checkReview"
+                : null;
           if (
-            call.name === "edit_file" &&
-            this.tools?.checkEdit &&
+            planEdit &&
+            this.tools?.[planEdit] &&
             !incomplete.has(call) &&
             !userDeclinedEdit && !revisionInStep
           ) {
             try {
               editPlan = await raceAbort(
-                this.tools.checkEdit(call.args, {
+                this.tools[planEdit](call.args, {
                   projectId,
                   userId,
                   signal: controller.signal,
@@ -3290,7 +3138,7 @@ export class AiAssistRunManager {
           );
           let verdict = combineDecisions(modeVerdict, scopeVerdict);
           if (revisionRequiresApproval && verdict === "allow" &&
-              (SETTINGS_TOOLS.has(call.name) || connectorDesc || call.name === "web_fetch")) {
+              (SETTINGS_TOOLS.has(call.name) || COMMENT_TOOLS.has(call.name) || connectorDesc || call.name === "web_fetch")) {
             verdict = "ask";
           }
 
@@ -3310,15 +3158,8 @@ export class AiAssistRunManager {
               error: incompleteCallError(call, incomplete.get(call), maxTokens),
             };
             isError = true;
-          } else if (source === "suggest-fix" && !FIX_TOOLS.has(call.name)) {
-            result = { status: "denied", error: "This tool is not available for suggest-fix runs." };
-            isError = true;
-          } else if (source === "suggest-fix" && fixTurn.check && call.name === "edit_file") {
-            // The rebuilt log has replaced the panel a new edit would be shown in
-            result = { status: "denied", error: "This fix is applied and built, so no further edit is taken. Report the result of the build." };
-            isError = true;
           } else if (!permitsTool(call.name)) {
-            result = notPermitted(call.name);
+            result = refusal(call.name);
             isError = true;
           } else if (call.name === "web_fetch" && !webTools) {
             result = { status: "denied", error: "Web tools are not available for this run." };
@@ -3370,7 +3211,6 @@ export class AiAssistRunManager {
                 oldText: resolvedOldText,
                 newText: resolvedNewText,
                 startLine: editPlan?.startLine,
-                ...(editPlan?.changes ? { changes: editPlan.changes } : {}),
                 action,
                 toolName: call.name,
               };
@@ -3445,6 +3285,7 @@ export class AiAssistRunManager {
                   };
                 } else {
                   try {
+                    if (!permitsTool(call.name)) throw new Error(refusal(call.name).error);
                     await raceAbort(this._recordCheckpointBeforeFileChange({
                       projectId,
                       userId,
@@ -3462,20 +3303,111 @@ export class AiAssistRunManager {
                       call.name,
                       execArgs,
                       call,
-                      {
-                        ...(editPlan?.reviewAnchor
-                          ? { reviewAnchor: editPlan.reviewAnchor }
-                          : {}),
-                        ...(decision.acceptedChanges
-                          ? { acceptedChanges: decision.acceptedChanges }
-                          : {}),
-                      },
+                      editPlan?.reviewAnchor
+                        ? { reviewAnchor: editPlan.reviewAnchor }
+                        : {},
                     );
                   } catch (err) {
                     rethrowEnded(err, controller);
                     result = toolFailure(err);
                     isError = true;
                   }
+                }
+              }
+            }
+          } else if (call.name === REVIEW_TOOL) {
+            // No approval: a tracked change is itself put to people to accept
+            // or reject. It still changes the file's text, so it is
+            // checkpointed as an edit is.
+            if (userDeclinedEdit) {
+              result = {
+                status: "rejected",
+                error:
+                  "The user declined an edit earlier in this turn, so file changes are blocked until they send a new message, tracked ones too. Say what you would change and why, or ask how they want to proceed.",
+              };
+            } else if (editPlan && editPlan.status !== "ok") {
+              result = editPlan;
+            } else {
+              const execArgs = editPlan
+                ? {
+                    ...call.args,
+                    path: editPlan.path,
+                    oldText: editPlan.oldText,
+                    newText: editPlan.newText,
+                  }
+                : call.args;
+              try {
+                await raceAbort(this._recordCheckpointBeforeFileChange({
+                  projectId,
+                  userId,
+                  chatId,
+                  activeUserMessageId,
+                  toolName: call.name,
+                  args: execArgs,
+                }), controller.signal, READ_CALL_DEADLINE_MS);
+                if (controller.signal.aborted) throw abortedError();
+                result = await runWrite(
+                  call.name,
+                  execArgs,
+                  call,
+                  editPlan ? { reviewAnchor: editPlan.reviewAnchor } : {},
+                );
+              } catch (err) {
+                rethrowEnded(err, controller);
+                result = toolFailure(err);
+                isError = true;
+              }
+            }
+          } else if (COMMENT_TOOLS.has(call.name) && verdict === "ask") {
+            // Checked first, so nobody approves a comment that cannot be made
+            let preview;
+            try {
+              preview = await raceAbort(
+                this.tools.checkComment(call.name, call.args, toolContext(call)),
+                controller.signal,
+                READ_CALL_DEADLINE_MS,
+              );
+            } catch (err) {
+              rethrowEnded(err, controller);
+              preview = toolFailure(err);
+              isError = true;
+            }
+            if (preview.status !== "ok") {
+              result = preview;
+            } else {
+              const { status: _status, ...target } = preview;
+              const decision = await awaitUserApproval({
+                id: call.id,
+                kind: "comment",
+                comment: {
+                  toolName: call.name,
+                  ...target,
+                  ...(call.args.comment ? { comment: call.args.comment } : {}),
+                  ...(call.args.reopen ? { reopen: true } : {}),
+                },
+              });
+
+              if (decision?.revise) {
+                revisionInStep = true;
+                revisionRequiresApproval = true;
+                result = revisionResult(decision.note);
+              } else if (!decision?.accepted) {
+                const userNote = decision?.note
+                  ? ` with note: "${decision.note}"`
+                  : "";
+                result = {
+                  status: "rejected",
+                  message: `The user declined this comment action${userNote}. Do not retry it in this turn.`,
+                  note: decision?.note,
+                };
+              } else {
+                try {
+                  if (!permitsTool(call.name)) throw new Error(refusal(call.name).error);
+                  result = await runWrite(call.name, call.args, call);
+                } catch (err) {
+                  rethrowEnded(err, controller);
+                  result = toolFailure(err);
+                  isError = true;
                 }
               }
             }
@@ -3501,6 +3433,7 @@ export class AiAssistRunManager {
               };
             } else {
               try {
+                if (!permitsTool(call.name)) throw new Error(refusal(call.name).error);
                 result = await runWrite(call.name, call.args, call);
               } catch (err) {
                 rethrowEnded(err, controller);
@@ -3588,7 +3521,7 @@ export class AiAssistRunManager {
               isError = true;
               if (!decision?.note) declinedWithoutNote = true;
             } else {
-              if (decision.always) {
+              if (decision.always && permitsTool(call.name)) {
                 await connectorSession.allowAlways(call.name).catch(() => {});
               }
               try {
@@ -3662,28 +3595,6 @@ export class AiAssistRunManager {
               error: `${call.name} requires approval or is not permitted.`,
             };
             isError = true;
-          }
-
-          if (fixing) {
-            if (FILE_EDIT_TOOLS.has(call.name) && result?.status === "applied") {
-              fixTurn.edited = true;
-              fixTurn.due = true;
-            } else if (
-              call.name === "compile_project" &&
-              typeof result?.errorCount === "number"
-            ) {
-              if (fixTurn.due) {
-                // A compile that did not start covers nothing
-                fixTurn.due = result.status === "skipped";
-                result = withFixCheck(result);
-              } else if (!fixTurn.edited) {
-                const before = baselineFrom(lastCompile());
-                if (before) {
-                  fixTurn.before = before;
-                  fixTurn.beforeInEditor = editorCompiled;
-                }
-              }
-            }
           }
 
           // Pages a search returned may be fetched later without asking
@@ -3795,7 +3706,7 @@ export class AiAssistRunManager {
             turnSucceeded = true;
             // The project changed, so a call that failed before may succeed
             // now, and repeating a compile or read is no longer a loop.
-            if (result?.status === "applied") {
+            if (result?.status === "applied" || result?.status === "suggested") {
               failedCallSignatures.clear();
               doomCalls.clear();
             }
@@ -3848,7 +3759,6 @@ export class AiAssistRunManager {
 
         // A message already queued is the user's next word: read it in
         if (declinedWithoutNote && queuedMessages.length === 0) {
-          await endFixTurn();
           closeQueue();
           await emitEvent({ type: "turnFinished", reason: "stop" });
           await this.store.updateStatus(runId, "done");
@@ -4248,7 +4158,7 @@ export class AiAssistRunManager {
     } catch {
       return false;
     }
-    if (run?.status !== 'awaitingApproval' || pending?.id !== decision.id || (decision.acceptedChanges !== undefined && !isAcceptedSubset(decision.acceptedChanges, pending.edit?.changes)) || (decision.revise && !['edit', 'settings', 'connector'].includes(pending.kind))) return false;
+    if (run?.status !== 'awaitingApproval' || pending?.id !== decision.id || (decision.revise && !['edit', 'comment', 'settings', 'connector'].includes(pending.kind))) return false;
     try {
       await this.control.publish(runId, { action: "approve", decision });
       return true; // Published to the owner; execution is confirmed by run events.

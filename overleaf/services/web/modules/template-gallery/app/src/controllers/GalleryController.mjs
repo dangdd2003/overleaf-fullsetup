@@ -64,6 +64,19 @@ function viewerIdOf(req) {
     : null
 }
 
+// The item as its visitor may see it. The admin check is a user lookup and only
+// matters for an item that is not public, so it is made when nothing was found.
+async function findVisible(req, find) {
+  const { token } = req.params
+  const viewerId = viewerIdOf(req)
+  const item = await find(token, { viewerId })
+  if (item || !(await isSiteAdmin(req))) return { item, isAdmin: false }
+  return {
+    item: await find(token, { viewerId, includeUnpublished: true }),
+    isAdmin: true,
+  }
+}
+
 function isLocal(item) {
   return item?.origin === 'local'
 }
@@ -296,11 +309,10 @@ export async function renderDetail(req, res, next) {
   if (!isValidToken(token)) return next()
 
   try {
-    const isAdmin = await isSiteAdmin(req)
-    const item = await GalleryReadService.getItemByToken(token, {
-      includeUnpublished: isAdmin,
-      viewerId: viewerIdOf(req),
-    })
+    const { item, isAdmin } = await findVisible(
+      req,
+      GalleryReadService.getItemByToken
+    )
     if (!item) return next()
     const local = isLocal(item)
     const notPublic = item.state !== 'published'
@@ -364,11 +376,7 @@ export async function renderDetail(req, res, next) {
 async function lookupMediaItem(req) {
   const token = req.params?.token
   if (!isValidToken(token)) return null
-  const isAdmin = await isSiteAdmin(req)
-  return GalleryReadService.getMediaItem(token, {
-    includeUnpublished: isAdmin,
-    viewerId: viewerIdOf(req),
-  })
+  return (await findVisible(req, GalleryReadService.getMediaItem)).item
 }
 
 // Media of a published template, streamed from filestore. Images are the

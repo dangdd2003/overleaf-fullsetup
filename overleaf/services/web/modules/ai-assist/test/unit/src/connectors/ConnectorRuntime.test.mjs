@@ -1,4 +1,10 @@
 import { describe, it, afterEach, vi } from 'vitest'
+
+const adminSwitches = vi.hoisted(() => ({ value: {} }))
+vi.mock('../../../../../../app/src/Features/Subscription/AdminFeatureOverride.mjs', async importOriginal => ({
+  ...await importOriginal(),
+  getAdminFeatureOverrides: async () => adminSwitches.value,
+}))
 import { expect } from 'chai'
 import {
   ConnectorSession,
@@ -997,6 +1003,23 @@ describe('ConnectorRuntime', function () {
   })
 
   describe('createConnectorSession', function () {
+    it('refuses the tools of a session once an admin turned connectors off', async function () {
+      vi.spyOn(ConnectorModel, 'find').mockReturnValue(
+        query([connectorWith({ tools: [{ name: 'search' }] })])
+      )
+      vi.spyOn(ConnectorCredentialModel, 'find').mockReturnValue(query([]))
+      const callTool = vi.spyOn(McpClient.prototype, 'callTool').mockResolvedValue(TEXT('found'))
+      const session = await createConnectorSession({ userId: USER_ID })
+      try {
+        expect((await session.execute('mcp__docs__search', {})).result).to.equal('found')
+        adminSwitches.value = { connectorTools: false }
+        expect((await session.execute('mcp__docs__search', {})).error).to.match(/turned connectors off/)
+        expect(callTool.mock.calls).to.have.lengthOf(1)
+      } finally {
+        adminSwitches.value = {}
+      }
+    })
+
     it('opens nothing without a user, and without asking the database', async function () {
       const find = vi.spyOn(ConnectorModel, 'find')
 
@@ -1018,7 +1041,7 @@ describe('ConnectorRuntime', function () {
       const find = vi
         .spyOn(ConnectorModel, 'find')
         .mockReturnValue(query([connectorWith({ tools: [{ name: 'search' }] })]))
-      vi.spyOn(ConnectorCredentialModel, 'findOne').mockReturnValue(query(null))
+      vi.spyOn(ConnectorCredentialModel, 'find').mockReturnValue(query([]))
 
       const session = await createConnectorSession({
         userId: USER_ID,
@@ -1051,7 +1074,7 @@ describe('ConnectorRuntime', function () {
       vi.spyOn(ConnectorModel, 'find').mockReturnValue(
         query([connectorWith({ tools: [{ name: 'search' }] }), needsAuth, broken])
       )
-      vi.spyOn(ConnectorCredentialModel, 'findOne').mockReturnValue(query(null))
+      vi.spyOn(ConnectorCredentialModel, 'find').mockReturnValue(query([]))
 
       const session = await createConnectorSession({ userId: USER_ID, connectorIds: [CONNECTOR_ID] })
 
@@ -1075,7 +1098,7 @@ describe('ConnectorRuntime', function () {
 
     it('passes the deferral mode and timeout through to the session', async function () {
       vi.spyOn(ConnectorModel, 'find').mockReturnValue(query([connectorWith({ tools: [{ name: 'search' }] })]))
-      vi.spyOn(ConnectorCredentialModel, 'findOne').mockReturnValue(query(null))
+      vi.spyOn(ConnectorCredentialModel, 'find').mockReturnValue(query([]))
 
       const session = await createConnectorSession({
         userId: USER_ID,

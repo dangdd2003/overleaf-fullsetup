@@ -5,12 +5,13 @@ import EditorController from '../../../../app/src/Features/Editor/EditorControll
 import FileTypeManager from '../../../../app/src/Features/Uploads/FileTypeManager.mjs'
 import Errors from '../../../../app/src/Features/Errors/Errors.js'
 import SyncEngine from './SyncEngine.mjs'
-import ProjectContentIO from './ProjectContentIO.mjs'
+import ProjectContentIO, { docHash } from './ProjectContentIO.mjs'
 import { classifyText, classifySyncEntry, overleafRejects } from './Exclusions.mjs'
 
 // ctx: { source, codePrefix }. source tags the editor changes; codePrefix names
 // the warning codes ('github' gives 'github_symlink_error'). Both come from the
-// provider, so this module carries no provider name.
+// provider, so this module carries no provider name. ctx.written, when given, is
+// a Map filled with the content hash of every document written, by document id.
 
 // On import there is no prior snapshot. Only create files in the blank
 // project; never overwrite a path added while the clone was downloading.
@@ -105,7 +106,7 @@ async function _upsertFromRepo(projectId, userId, repoDir, relPath, warnings, sy
       const content = await fs.readFile(fsPath, encoding)
       const lines = content.split(/\r\n|\n|\r/)
       if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop()
-      await EditorController.promises.upsertDocWithPath(
+      const result = await EditorController.promises.upsertDocWithPath(
         projectId,
         relPath,
         lines,
@@ -113,6 +114,7 @@ async function _upsertFromRepo(projectId, userId, repoDir, relPath, warnings, sy
         userId,
         target
       )
+      if (result?.doc) ctx.written?.set(String(result.doc._id), docHash(lines))
     } else {
       await EditorController.promises.upsertFileWithPath(
         projectId,

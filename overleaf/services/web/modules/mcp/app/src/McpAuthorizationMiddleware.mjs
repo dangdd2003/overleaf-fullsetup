@@ -42,15 +42,15 @@ async function requireMcpProjectRead(req, res, next) {
   }
 }
 
-async function requireMcpProjectWrite(req, res, next) {
+/** `check` is the AuthorizationManager function of the matching editor route. */
+async function requireWrite(check, req, res, next) {
   const { projectId } = req.params
   try {
-    const canWrite =
-      await AuthorizationManager.promises.canUserWriteProjectContent(
-        req.mcpUserId,
-        projectId,
-        null
-      )
+    const canWrite = await AuthorizationManager.promises[check](
+      req.mcpUserId,
+      projectId,
+      null
+    )
     if (canWrite) {
       return next()
     }
@@ -68,5 +68,45 @@ async function requireMcpProjectWrite(req, res, next) {
   }
 }
 
-export default { requireMcpProjectRead, requireMcpProjectWrite }
-export { requireMcpProjectRead, requireMcpProjectWrite }
+function requireMcpProjectWrite(req, res, next) {
+  return requireWrite('canUserWriteProjectContent', req, res, next)
+}
+
+function requireMcpProjectSettingsWrite(req, res, next) {
+  return requireWrite('canUserWriteProjectSettings', req, res, next)
+}
+
+/**
+ * Refuses a user who only has the project's view-only link, as the editor's
+ * history routes do. Runs after requireMcpProjectRead.
+ */
+async function blockMcpRestrictedUser(req, res, next) {
+  const { projectId } = req.params
+  try {
+    const isRestricted =
+      await AuthorizationManager.promises.isRestrictedUserForProject(
+        req.mcpUserId,
+        projectId,
+        null
+      )
+    if (isRestricted) {
+      return McpErrors.send(res, McpErrors.CODES.FORBIDDEN)
+    }
+    return next()
+  } catch (err) {
+    return handleAuthzError(err, req, res, 'mcp restricted user authz error')
+  }
+}
+
+export default {
+  requireMcpProjectRead,
+  requireMcpProjectWrite,
+  requireMcpProjectSettingsWrite,
+  blockMcpRestrictedUser,
+}
+export {
+  requireMcpProjectRead,
+  requireMcpProjectWrite,
+  requireMcpProjectSettingsWrite,
+  blockMcpRestrictedUser,
+}

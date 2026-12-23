@@ -166,7 +166,10 @@ const GoogleDriveOutboundWorker = {
 
     // Catch up an independently tracked project before sending local edits.
     // Do this before the project lock, which replay itself must acquire.
-    const beforeLock = await db.googleDriveProjectStates.findOne?.({ projectId }) || state
+    const beforeLock = await db.googleDriveProjectStates.findOne?.(
+      { projectId },
+      { projection: { reconciliationRequired: 1, userId: 1, deferredPageToken: 1 } }
+    ) || state
     if (beforeLock.reconciliationRequired) return
     if (!(await GoogleDriveSyncManager.hasProjectAccess(projectId, beforeLock.userId))) return
     if (beforeLock.deferredPageToken) {
@@ -225,7 +228,7 @@ const GoogleDriveOutboundWorker = {
             : { projectId }
 
         try {
-          if (!(await GoogleDriveSyncManager.hasProjectAccess(projectId, activeState.userId))) return
+          // Access was checked just above, or after the previous change.
           const res = await _applyChange(projectId, filePath, entry, activeState)
           if (!(await GoogleDriveSyncManager.hasProjectAccess(projectId, activeState.userId))) return
           if (res?.diverged) {
@@ -281,7 +284,13 @@ const GoogleDriveOutboundWorker = {
       }
 
       if (allSucceeded) {
-        await GoogleDriveSyncManager.clearSyncFailure(projectId)
+        if (
+          activeState.consecutiveFailures ||
+          activeState.backoffUntil ||
+          activeState.lastOutboundError
+        ) {
+          await GoogleDriveSyncManager.clearSyncFailure(projectId)
+        }
         const clearFilter = activeState.outboundDirtyAt
           ? { projectId, outboundDirtyAt: activeState.outboundDirtyAt }
           : { projectId }
@@ -328,7 +337,7 @@ const GoogleDriveOutboundWorker = {
           { backoffUntil: null },
           { backoffUntil: { $lt: now } },
         ],
-      })
+      }, { projection: { fileMap: 0, folderMap: 0 } })
 
       for await (const state of cursor) {
         try {

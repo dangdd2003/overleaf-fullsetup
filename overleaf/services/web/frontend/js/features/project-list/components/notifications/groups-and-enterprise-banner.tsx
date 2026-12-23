@@ -129,7 +129,7 @@ function BannerContent({
   variant: GroupsAndEnterpriseBannerVariant
 }) {
   const { t } = useTranslation()
-  const appName = 'Overleaf'
+  const { appName } = getMeta('ol-ExposedSettings')
 
   switch (variant) {
     case 'on-premise':

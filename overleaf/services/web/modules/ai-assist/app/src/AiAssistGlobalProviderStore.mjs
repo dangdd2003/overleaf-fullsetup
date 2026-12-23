@@ -1,6 +1,7 @@
 import mongoose from 'mongoose'
+import { SettingCache } from '../../../../app/src/infrastructure/SettingCache.mjs'
 import { createCapacityResolver } from './AiAssistModelCapacity.mjs'
-import { seal, open } from './connectors/ConnectorCrypto.mjs'
+import { seal, open, upgradeStored } from './connectors/ConnectorCrypto.mjs'
 import {
   MASKED_SECRET,
   canReuseStoredProviderSecret,
@@ -26,6 +27,10 @@ const Model =
 
 const PRIMARY_KEY_CONTEXT = 'aiAssistGlobalProvider:provider:apiKey'
 const FAST_KEY_CONTEXT = 'aiAssistGlobalProvider:fastProvider:apiKey'
+const KEY_PATHS = {
+  [PRIMARY_KEY_CONTEXT]: 'provider.apiKey',
+  [FAST_KEY_CONTEXT]: 'fastProvider.apiKey',
+}
 const TYPES = new Set(['openai', 'anthropic', 'google', 'ollama'])
 
 function positiveInt(value, name, max = 10000000) {
@@ -37,7 +42,7 @@ function positiveInt(value, name, max = 10000000) {
   return n
 }
 
-function validateProviderInput(
+async function validateProviderInput(
   input,
   previous,
   cryptoContext,
@@ -64,8 +69,10 @@ function validateProviderInput(
       )
     }
     apiKey = previous.apiKey || null
+    // A key that can no longer be opened has to be entered again
+    await open(apiKey, cryptoContext)
   } else if (typeof input.apiKey === 'string' && input.apiKey.trim()) {
-    apiKey = seal(input.apiKey.trim(), cryptoContext)
+    apiKey = await seal(input.apiKey.trim(), cryptoContext)
   }
 
   const normalized = {
@@ -102,6 +109,18 @@ function maskForAdmin(provider) {
   }
 }
 
+// The key is masked, so the page has to be told when it needs entering again
+async function maskSavedForAdmin(provider, keyContext) {
+  const masked = maskForAdmin(provider)
+  if (!masked?.hasApiKey) return masked
+  try {
+    await open(provider.apiKey, keyContext)
+    return masked
+  } catch {
+    return { ...masked, apiKeyUnreadable: true }
+  }
+}
+
 function publicProvider(provider) {
   if (!provider) return null
   const { type, model, modelName, contextWindow, maxOutputTokens } = provider
@@ -134,10 +153,23 @@ function resolveProvider(doc, fast, strictFast = false) {
 }
 
 // All header values are treated as secrets, not just well-known authorization headers.
-function transformWebSearch(input, previous, mode) {
+async function transformWebSearch(input, previous, mode, onOpen = null) {
   if (input === null) return null
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Invalid web search settings')
   const urls = obj => JSON.stringify(['type', 'baseUrl', 'baseUrls', 'serverUrls'].map(k => obj?.[k] ?? null))
+  // Sealing and opening are async: null keeps the field's place until they run
+  const pending = []
+  const later = (target, key, run) => {
+    target[key] = null
+    pending.push(async () => {
+      target[key] = await run()
+    })
+  }
+  const openSecret = async (sealed, path, context) => {
+    const value = await open(sealed, context)
+    await onOpen?.(sealed, `webSearch.${path.join('.')}`, context)
+    return value
+  }
   const visit = (value, old, path, reusable) => {
     if (Array.isArray(value)) return value.map((v, i) => visit(v, old?.[i], [...path, String(i)], reusable))
     if (!value || typeof value !== 'object') return value
@@ -151,22 +183,29 @@ function transformWebSearch(input, previous, mode) {
         if (v != null && typeof v !== 'string') throw new Error('Invalid web search credential')
         const context = `aiAssistGlobalProvider:webSearch:${next.join(':')}`
         if (mode === 'mask') result[key] = v ? MASKED_SECRET : v
-        else if (mode === 'open') result[key] = v ? open(v, context) : v
+        else if (mode === 'open') {
+          if (v) later(result, key, () => openSecret(v, next, context))
+          else result[key] = v
+        }
         else if (v === MASKED_SECRET) {
           if (!reusable || !old?.[key]) throw new Error('Enter new credentials when changing web search endpoint')
           result[key] = old[key]
-        } else result[key] = typeof v === 'string' && v ? seal(v, context) : v
+        } else if (v) later(result, key, () => seal(v, context))
+        else result[key] = v
       } else if (key === 'apiKeys') {
         if (!Array.isArray(v) || v.some(item => typeof item !== 'string')) throw new Error('Invalid web search credentials')
-        result[key] = v.map((item, i) => {
-          const context = `aiAssistGlobalProvider:webSearch:${[...next, String(i)].join(':')}`
-          if (mode === 'mask') return item ? MASKED_SECRET : item
-          if (mode === 'open') return item ? open(item, context) : item
-          if (item === MASKED_SECRET) {
+        const items = [...v]
+        result[key] = items
+        v.forEach((item, i) => {
+          if (!item) return
+          const itemPath = [...next, String(i)]
+          const context = `aiAssistGlobalProvider:webSearch:${itemPath.join(':')}`
+          if (mode === 'mask') items[i] = MASKED_SECRET
+          else if (mode === 'open') later(items, i, () => openSecret(item, itemPath, context))
+          else if (item === MASKED_SECRET) {
             if (!reusable || !old?.[key]?.[i]) throw new Error('Enter new credentials when changing web search endpoint')
-            return old[key][i]
-          }
-          return item ? seal(item, context) : item
+            items[i] = old[key][i]
+          } else later(items, i, () => seal(item, context))
         })
       } else {
         let allowed = reusable
@@ -180,7 +219,9 @@ function transformWebSearch(input, previous, mode) {
     }
     return result
   }
-  return visit(input, previous, [], true)
+  const result = visit(input, previous, [], true)
+  await Promise.all(pending.map(run => run()))
+  return result
 }
 
 function validateWebSearchDraft(input) {
@@ -222,8 +263,10 @@ function validateWebSearchDraft(input) {
 }
 
 export class AiAssistGlobalProviderStore {
-  constructor({ model = Model, resolveCapacity = createCapacityResolver() } = {}) {
+  constructor({ model = Model, resolveCapacity = createCapacityResolver(), publicCache = null } = {}) {
     this.model = model
+    // Only for getPublicSettings: requests always use the saved provider
+    this.publicCache = publicCache
     this.resolveCapacity = resolveCapacity
   }
   async load(projection) {
@@ -232,45 +275,69 @@ export class AiAssistGlobalProviderStore {
   async getInternal({ fast = false, strictFast = false } = {}) {
     return this.withCapacity(resolveProvider(await this.load(), fast, strictFast))
   }
+  async update(filter, set, upsert) {
+    try {
+      return await this.model
+        .findOneAndUpdate(filter, { $set: set }, { upsert, new: true })
+        .lean()
+        .exec()
+    } finally {
+      this.publicCache?.invalidate()
+    }
+  }
   async withCapacity(resolved) {
     if (!resolved) return null
     const { provider, keyContext } = resolved
-    return this.resolveCapacity({
-      ...provider,
-      apiKey: provider.apiKey ? open(provider.apiKey, keyContext) : '',
-    })
+    const apiKey = provider.apiKey ? await open(provider.apiKey, keyContext) : ''
+    await this.upgradeSecret(provider.apiKey, KEY_PATHS[keyContext], keyContext)
+    return this.resolveCapacity({ ...provider, apiKey })
+  }
+  upgradeSecret = async (sealed, path, context) => {
+    if (await upgradeStored(this.model, { _id: 'provider' }, path, sealed, context)) {
+      this.publicCache?.invalidate()
+    }
   }
   async getAdminConfig() {
     const doc = await this.load()
     return {
-      provider: maskForAdmin(doc?.provider),
-      fastProvider: maskForAdmin(doc?.fastProvider),
+      provider: await maskSavedForAdmin(doc?.provider, PRIMARY_KEY_CONTEXT),
+      fastProvider: await maskSavedForAdmin(doc?.fastProvider, FAST_KEY_CONTEXT),
     }
   }
   async getInternalWebSearch() {
-    return transformWebSearch((await this.load())?.webSearch ?? null, null, 'open')
+    return transformWebSearch((await this.load())?.webSearch ?? null, null, 'open', this.upgradeSecret)
   }
   async getAdminWebSearch() {
     return transformWebSearch((await this.load())?.webSearch ?? null, null, 'mask')
   }
+  /** Whether a saved web search secret has to be entered again. */
+  async hasUnreadableWebSearch() {
+    const webSearch = (await this.load())?.webSearch ?? null
+    try {
+      await transformWebSearch(webSearch, null, 'open', this.upgradeSecret)
+      return false
+    } catch {
+      return true
+    }
+  }
   async resolveWebSearchDraft(input) {
     const previous = (await this.load())?.webSearch ?? null
-    const draft = transformWebSearch(transformWebSearch(input, previous, 'seal'), null, 'open')
+    const draft = await transformWebSearch(await transformWebSearch(input, previous, 'seal'), null, 'open')
     validateWebSearchDraft(draft)
     return draft
   }
   async saveWebSearch(input) {
     const previous = (await this.load())?.webSearch ?? null
-    const webSearch = transformWebSearch(input, previous, 'seal')
-    validateWebSearchDraft(transformWebSearch(webSearch, null, 'open'))
+    const webSearch = await transformWebSearch(input, previous, 'seal')
+    validateWebSearchDraft(await transformWebSearch(webSearch, null, 'open'))
     const usesMasked = JSON.stringify(input).includes(MASKED_SECRET)
     const filter = { _id: 'provider', ...(usesMasked ? { webSearch: previous } : {}) }
-    const saved = await this.model.findOneAndUpdate(filter, { $set: { webSearch } }, { upsert: !usesMasked, new: true }).lean().exec()
+    const saved = await this.update(filter, { webSearch }, !usesMasked)
     if (!saved) throw new Error('Web search settings changed; reload and try again')
     return transformWebSearch(saved.webSearch, null, 'mask')
   }
   async getPublicSettings() {
-    const doc = await this.load()
+    const doc = await (this.publicCache ? this.publicCache.read() : this.load())
     const editor = resolveProvider(doc, true, true)
     const [main, editorProvider] = await Promise.all([
       this.withCapacity(resolveProvider(doc, false)),
@@ -291,7 +358,7 @@ export class AiAssistGlobalProviderStore {
 
     if (provider !== undefined) {
       const prevPrimary = doc?.provider || null
-      set.provider = validateProviderInput(
+      set.provider = await validateProviderInput(
         provider,
         prevPrimary,
         PRIMARY_KEY_CONTEXT,
@@ -305,7 +372,7 @@ export class AiAssistGlobalProviderStore {
 
     if (fastProvider !== undefined) {
       const prevFast = doc?.fastProvider || null
-      set.fastProvider = validateProviderInput(
+      set.fastProvider = await validateProviderInput(
         fastProvider,
         prevFast,
         FAST_KEY_CONTEXT,
@@ -321,10 +388,7 @@ export class AiAssistGlobalProviderStore {
       return this.getAdminConfig()
     }
 
-    const saved = await this.model
-      .findOneAndUpdate(filter, { $set: set }, { upsert: !doc && !usesMaskedSecret, new: true })
-      .lean()
-      .exec()
+    const saved = await this.update(filter, set, !doc && !usesMaskedSecret)
     if (!saved) throw new Error('Provider changed; reload and try again')
     return {
       provider: maskForAdmin(saved.provider),
@@ -332,4 +396,6 @@ export class AiAssistGlobalProviderStore {
     }
   }
 }
-export default new AiAssistGlobalProviderStore()
+export default new AiAssistGlobalProviderStore({
+  publicCache: new SettingCache('ai-global-provider', () => Model.findById('provider').lean().exec()),
+})

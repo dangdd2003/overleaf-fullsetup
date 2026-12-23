@@ -99,6 +99,17 @@ function updateRefusedPaths(previous, changes, warnings, remoteChanges = changes
   return [...refused]
 }
 
+// What a finished sync leaves in the project, for checkProjectChanges: the
+// documents it read, replaced by the ones it wrote.
+function localBase(readAt, before, written) {
+  const docs = {}
+  for (const { id, hash } of before.values()) {
+    if (hash.startsWith('doc:')) docs[id] = hash
+  }
+  for (const [id, hash] of written) docs[id] = hash
+  return { readAt, docs }
+}
+
 // Extends the lock only while this sync still holds it. False means the lock
 // was taken over (it expired) and the caller must stop before writing.
 export async function renewLock(States, projectId, token) {
@@ -145,8 +156,8 @@ export function createGitSyncManager(provider) {
     return States.findOne({ project_id: projectId })
   }
 
-  async function _session(userId, expectedServerUrl) {
-    const creds = await provider.credentials.getCredentials(userId)
+  async function _session(userId, expectedServerUrl, existingCredentials) {
+    const creds = existingCredentials || await provider.credentials.getCredentials(userId)
     if (!creds) {
       throw _err('reconnect_required', `the ${provider.label} account is not linked`, 401)
     }
@@ -381,6 +392,8 @@ export function createGitSyncManager(provider) {
       const { token, creds, repoDir, remote, branch } = await _prepareRepo(projectId, stateDoc)
       const identity = provider.commitIdentity(creds)
       const before = new Map()
+      const written = new Map()
+      const readAt = new Date()
       await DocumentUpdaterHandler.promises.flushProjectToMongo(projectId)
       await ProjectContentIO.promises.materializeProject(projectId, repoDir, {
         snapshot: before,
@@ -419,7 +432,7 @@ export function createGitSyncManager(provider) {
       await DocumentUpdaterHandler.promises.flushProjectToMongo(projectId)
       const now = await ProjectContentIO.promises.snapshotProject(projectId)
       const { apply, skipped } = planRemoteApply(changes, before, now)
-      const ctx = { source: provider.source, codePrefix: provider.codePrefix, expected: now }
+      const ctx = { source: provider.source, codePrefix: provider.codePrefix, expected: now, written }
       const warnings = apply.length
         ? await SyncFileOps.promises.applyChangeSet(projectId, userId, repoDir, apply, ctx)
         : []
@@ -441,7 +454,8 @@ export function createGitSyncManager(provider) {
       // A path the editor changed during the sync was not applied. The base stays
       // where it was, so the next merge sees the conflict and nothing is reverted.
       const advance = !hasEditConflict(warnings)
-      if (!advance) patch.outgoing = true
+      if (advance) patch.localBase = localBase(readAt, before, written)
+      else patch.outgoing = true
       if (mode === 'pull') {
         if (advance) {
           // Origin's commit is the base, not the local merge: the project then holds
@@ -488,8 +502,10 @@ export function createGitSyncManager(provider) {
         { resetToBase: false }
       )
       const identity = provider.commitIdentity(creds)
-      const ctx = { source: provider.source, codePrefix: provider.codePrefix }
       const before = new Map()
+      const written = new Map()
+      const ctx = { source: provider.source, codePrefix: provider.codePrefix, written }
+      const readAt = new Date()
       await DocumentUpdaterHandler.promises.flushProjectToMongo(projectId)
       await ProjectContentIO.promises.materializeProject(projectId, repoDir, {
         snapshot: before,
@@ -521,7 +537,10 @@ export function createGitSyncManager(provider) {
         status: { incomingCommits: 0, checkedAt: new Date() },
       }
       if (hasEditConflict(warnings)) patch.outgoing = true
-      else patch.lastSyncedCommitSha = remoteSha
+      else {
+        patch.lastSyncedCommitSha = remoteSha
+        patch.localBase = localBase(readAt, before, written)
+      }
       await releaseLock(projectId, lockToken, patch)
       return { code: 'ok', sha: remoteSha, warnings }
     })
@@ -571,7 +590,8 @@ export function createGitSyncManager(provider) {
     const repo = { owner: repoOwner, name: repoName }
     const username = provider.gitUsername(session.creds)
     const gitConfig = await provider.gitConfig(session)
-    const ctx = { source: provider.source, codePrefix: provider.codePrefix }
+    const written = new Map()
+    const ctx = { source: provider.source, codePrefix: provider.codePrefix, written }
     try {
       await SyncEngine.promises.setRepoAuth(repoDir, {
         token: session.token,
@@ -591,6 +611,7 @@ export function createGitSyncManager(provider) {
           blobless: provider.partialClone !== false,
         }
       )
+      const readAt = new Date()
       const warnings = await SyncFileOps.promises.applyImportTree(project._id, userId, repoDir, ctx)
       await SyncEngine.promises.clearRepoAuth(repoDir)
       const headSha = await SyncEngine.promises.getHeadSha(repoDir)
@@ -603,6 +624,7 @@ export function createGitSyncManager(provider) {
         lastSyncedCommitSha: headSha,
         syncState: 'idle',
         refusedPaths: updateRefusedPaths([], [], warnings),
+        localBase: localBase(readAt, new Map(), written),
       })
       await provider.audit?.('link', { userId, projectId: project._id, repo })
       return { projectId: project._id.toString(), warnings }
@@ -650,7 +672,7 @@ export function createGitSyncManager(provider) {
         err.code = 'alreadyLinked'
         throw err
       }
-      const project = await ProjectGetter.promises.getProject(projectId)
+      const project = await ProjectGetter.promises.getProject(projectId, { owner_ref: 1 })
       if (!project || String(project.owner_ref) !== String(userId)) {
         const err = new Error(`only the project owner can link to ${provider.label}`)
         err.code = codes.ownerOnlyLink
@@ -675,8 +697,12 @@ export function createGitSyncManager(provider) {
       const identity = provider.commitIdentity(creds)
       try {
         await SyncEngine.promises.createRepo(repoDir, provider.repoUrl(session, repoRef), defaultBranch)
+        const before = new Map()
+        const readAt = new Date()
         await DocumentUpdaterHandler.promises.flushProjectToMongo(projectId)
-        await ProjectContentIO.promises.materializeProject(projectId, repoDir)
+        await ProjectContentIO.promises.materializeProject(projectId, repoDir, {
+          snapshot: before,
+        })
         // After materialize, not before: materializeProject prunes the working tree
         // down to Overleaf's content, which would drop a .gitignore written first.
         // Skip it when the project already ships one of its own.
@@ -697,6 +723,7 @@ export function createGitSyncManager(provider) {
           serverUrl: session.serverUrl,
           lastSyncedCommitSha: headSha,
           syncState: 'idle',
+          localBase: localBase(readAt, before, new Map()),
         })
         await provider.audit?.('link', { userId, projectId, repo: repoRef })
         await SyncEngine.promises.deleteRepoDir(repoDir).catch(() => {})
@@ -833,7 +860,7 @@ export function createGitSyncManager(provider) {
     if (!base.canSync) return { ...base, incoming: cache?.incomingCommits || 0 }
     try {
       if (!ownerId) return { ...base, incoming: cache?.incomingCommits || 0 }
-      const session = await _session(stateDoc.user_id, stateDoc.serverUrl)
+      const session = await _session(stateDoc.user_id, stateDoc.serverUrl, creds)
       const cmp = await provider.api.compareCommits(
         session,
         stateDoc.repo.owner,
@@ -856,6 +883,27 @@ export function createGitSyncManager(provider) {
   // a sync, so an edit made while the sync runs survives to the next one.
   async function markProjectModified(projectId) {
     await States.updateOne({ project_id: projectId }, { $set: { outgoing: true } })
+  }
+
+  // Runs once edits have settled (see createChangeHooks). A document with the
+  // content of the last sync was written or already sent by that sync.
+  async function checkProjectChanges(projectId, { docIds, changedAt }) {
+    const stateDoc = await States.findOne(
+      { project_id: projectId },
+      { outgoing: 1, syncLock: 1, localBase: 1 }
+    )
+    if (!stateDoc) return 'unlinked'
+    const lockedUntil = stateDoc.syncLock?.expiresAt
+    if (lockedUntil && new Date(lockedUntil) >= new Date()) return 'busy'
+    if (stateDoc.outgoing) return
+    const base = stateDoc.localBase
+    let changed = !base || (Boolean(changedAt) && changedAt > base.readAt)
+    for (const docId of docIds) {
+      if (changed) break
+      // Mongoose does not store an empty docs
+      changed = (await ProjectContentIO.promises.getDocHash(projectId, docId)) !== base.docs?.[docId]
+    }
+    if (changed) await markProjectModified(projectId)
   }
 
   // The clone is only a cache: removing it while a sync runs would break that sync
@@ -894,6 +942,7 @@ export function createGitSyncManager(provider) {
       unlinkAllForUser,
       getStatus,
       markProjectModified,
+      checkProjectChanges,
       onProjectInactive,
       onProjectExpired,
       onUserRemoved,

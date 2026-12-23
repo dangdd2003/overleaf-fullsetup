@@ -20,7 +20,7 @@ const {
   },
   mockDocstoreManager: { promises: { getAllDeletedDocs: vi.fn() } },
   mockProject: { find: vi.fn(), countDocuments: vi.fn() },
-  mockAuditLog: { find: vi.fn(), countDocuments: vi.fn(), aggregate: vi.fn() },
+  mockAuditLog: { find: vi.fn(), aggregate: vi.fn() },
   mockOwnershipTransferHandler: { promises: { transferOwnership: vi.fn() } },
   mockSessionManager: { getSessionUser: vi.fn() },
   mockEditorController: { promises: { setImageName: vi.fn() } },
@@ -251,7 +251,6 @@ describe('AdminProjectManagementController', () => {
           },
         ])
       )
-      mockAuditLog.countDocuments.mockReturnValue(query(12))
       mockAuditLog.aggregate.mockReturnValue(
         query([
           { _id: 'send-invite', count: 10 },
@@ -276,7 +275,7 @@ describe('AdminProjectManagementController', () => {
       expect($match.operation).toBeUndefined()
       expect($match.$or).toBeDefined()
       const body = res.json.mock.calls[0][0]
-      expect(body).toMatchObject({ total: 12, page: 2, totalPages: 2 })
+      expect(body).toMatchObject({ total: 10, page: 2, totalPages: 1 })
       expect(body.counts).toEqual({
         all: 12,
         operations: [
@@ -295,6 +294,7 @@ describe('AdminProjectManagementController', () => {
 
       await AdminProjectManagementController.getAuditLogs(req, res)
 
+      expect(res.json.mock.calls[0][0].total).toBe(12)
       const [match] = mockAuditLog.find.mock.calls[0]
       expect(match.$or).toContainEqual({
         operation: { $in: ['send-invite', 'resend-invite'] },

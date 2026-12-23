@@ -102,13 +102,22 @@ export default function ProvidersTab({
   const catalogEpoch = useRef({ primary: 0, fast: 0 })
   const [primaryModels, setPrimaryModels] = useState<ProviderModel[]>([])
   const [fetchingPrimaryModels, setFetchingPrimaryModels] = useState(false)
+  const unreadableKeyError = (saved: Record<string, any> | null) =>
+    saved?.apiKeyUnreadable
+      ? t(
+          'ai_assist_saved_secret_unreadable',
+          'A saved key can no longer be decrypted because the encryption secret changed. Enter the key again.'
+        )
+      : null
   const [primaryFetchError, setPrimaryFetchError] = useState<string | null>(
-    null
+    () => unreadableKeyError(initialPrimary)
   )
 
   const [fastModels, setFastModels] = useState<ProviderModel[]>([])
   const [fetchingFastModels, setFetchingFastModels] = useState(false)
-  const [fastFetchError, setFastFetchError] = useState<string | null>(null)
+  const [fastFetchError, setFastFetchError] = useState<string | null>(() =>
+    unreadableKeyError(initialFastProvider)
+  )
 
   const [testingPrimary, setTestingPrimary] = useState(false)
   const [primaryTestStatus, setPrimaryTestStatus] = useState<TestStatus>(null)

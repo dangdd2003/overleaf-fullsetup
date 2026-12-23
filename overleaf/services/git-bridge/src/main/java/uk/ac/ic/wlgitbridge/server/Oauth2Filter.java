@@ -176,7 +176,7 @@ public class Oauth2Filter implements Filter {
             "You can find the project's git remote url by opening it in your browser",
             "and selecting Git from the left sidebar in the project view.",
             "",
-            "If this is unexpected, please contact us at support@overleaf.com, or",
+            "If this is unexpected, please contact your administrator, or",
             "see https://www.overleaf.com/learn/how-to/Git_integration for more information."));
   }
 
@@ -190,7 +190,7 @@ public class Oauth2Filter implements Filter {
         Arrays.asList(
             "This Overleaf project does not exist.",
             "",
-            "If this is unexpected, please contact us at support@overleaf.com, or",
+            "If this is unexpected, please contact your administrator, or",
             "see https://www.overleaf.com/learn/how-to/Git_integration for more information."));
   }
 
@@ -328,7 +328,7 @@ public class Oauth2Filter implements Filter {
           403,
           Arrays.asList(
               "Overleaf now only supports Git authentication tokens to access git. See: https://www.overleaf.com/learn/how-to/Git_integration_authentication_tokens",
-              "Please make sure your Git URL is correctly formatted. For example: https://git@git.overleaf.com/<YOUR_PROJECT_ID> or https://git:<AUTHENTICATION_TOKEN>@git.overleaf.com/<YOUR_PROJECT_ID>"));
+              "Please make sure your Git URL is correctly formatted. Copy it from the Git option in your project."));
     }
   }
 

@@ -8709,35 +8709,6 @@ $ai-card-width: 600px;
   color: var(--content-danger-themed);
 }
 
-// The author's image beside the preview; stacked when the card is narrow
-.ai-equation-compare {
-  display: flex;
-  flex-wrap: wrap;
-  flex-shrink: 0;
-  gap: var(--spacing-03);
-
-  > img,
-  > .ai-equation-preview,
-  > .ai-equation-latex {
-    flex: 1 1 220px;
-    min-width: 0;
-  }
-
-  > .ai-equation-latex {
-    margin-top: 0;
-  }
-
-  > img {
-    max-width: 100%;
-    max-height: 200px;
-    padding: var(--spacing-03);
-    object-fit: contain;
-    border: 1px solid var(--border-divider-themed);
-    border-radius: var(--border-radius-base);
-    background-color: var(--bg-secondary-themed);
-  }
-}
-
 .ai-generator-latex-details {
   flex-shrink: 0;
 

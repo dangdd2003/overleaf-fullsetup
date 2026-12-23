@@ -1,4 +1,8 @@
-import { describe, it, beforeEach, afterEach } from 'vitest'
+import { describe, it, beforeEach, afterEach, vi } from 'vitest'
+
+vi.mock('../../../../../app/src/Features/Subscription/AdminFeatureOverride.mjs', async importOriginal => ({
+  ...await importOriginal(), getAdminFeatureOverrides: async () => ({}),
+}))
 import { expect } from 'chai'
 import sinon from 'sinon'
 import fs from 'node:fs/promises'
@@ -311,7 +315,7 @@ describe('AiAssist compaction on the server', function () {
           getActiveRunsForUser: sinon.stub().resolves([]),
         },
         subscriber: {},
-        authorization: {},
+        authorization: { canUserWriteProjectContent: sinon.stub().resolves(true) },
       })
       res = { status: sinon.stub().returnsThis(), json: sinon.stub() }
     })

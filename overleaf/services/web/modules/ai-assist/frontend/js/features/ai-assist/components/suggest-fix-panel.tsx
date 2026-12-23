@@ -42,13 +42,6 @@ import { MarkdownContent } from './agent/markdown-content'
 import { isFixableLevel } from '../log-entry-levels'
 import { AiAssistant } from '../assistant'
 import { takePendingSuggestFix } from '../agent/suggest-fix-pending'
-import { buildFixContext, FixContext, fixCheckOf } from '../agent/fix-context'
-import {
-  followFix,
-  isFixFollowed,
-  takeFollowedFix,
-} from '../agent/fix-follower'
-import FixCheckNotice from './fix-check-notice'
 import AiConsentNotice from './ai-consent-notice'
 import '../../../../stylesheets/ai-assist.scss'
 
@@ -95,10 +88,6 @@ export default function SuggestFixPanel({
       : typeof logEntry?.line === 'string'
         ? parseInt(logEntry.line, 10) || null
         : null
-
-  // The pane opens for warnings as often as errors; calling an overfull hbox
-  // an "error" overstates what the build said.
-  const entryKind = logEntry?.level === 'warning' ? 'warning' : 'error'
 
   const fingerprint = useMemo(
     () => buildLogEntryFingerprint(logEntry),
@@ -152,8 +141,6 @@ export default function SuggestFixPanel({
     approvalContext,
     run,
     stop,
-    attach,
-    releaseFix,
     onDecision,
     needsConsent,
     allowConsent,
@@ -163,9 +150,17 @@ export default function SuggestFixPanel({
   })
 
   const preparing = useRef<AbortController | null>(null)
-  // What the build after the fix is compared with: the log before the first
-  // attempt, kept for a retry
-  const fixContextRef = useRef<FixContext | null>(null)
+
+  // The panel lives inside a compile-log entry. A recompile that fixes the
+  // error removes the entry and unmounts this panel with a run still in
+  // flight — there is no consumer left for its output, so cancel it.
+  useEffect(() => {
+    return () => {
+      preparing.current?.abort()
+      void stop()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   // Stamped when a run begins so the status line can count from it; the
   // agent state carries no start time of its own.
@@ -191,47 +186,6 @@ export default function SuggestFixPanel({
   const waitedMsRef = useRef(0)
   const waitStartRef = useRef<number | null>(null)
   const awaitingUser = Boolean(state.pendingApproval)
-
-  const followRef = useRef<() => boolean>(() => false)
-  followRef.current = () => {
-    const released = entryId ? releaseFix() : null
-    if (!released || !entryId) return false
-    followFix({
-      ...released,
-      projectId,
-      state,
-      startedAt: (runStartedAt ?? Date.now()) + waitedMsRef.current,
-      view: { open, collapsed, feedback },
-      summary: {
-        entryId,
-        fingerprint,
-        file: fileName,
-        line: lineNum,
-        message: logEntry?.message ?? '',
-        level: entryKind,
-      },
-    })
-    return true
-  }
-
-  // The panel lives inside a compile-log entry, and every recompile replaces
-  // the log. A run whose edit is in goes on to report its build, so it is
-  // followed off the page; any other has no consumer left and is cancelled.
-  useEffect(() => {
-    const followed = forceCollapsed
-      ? null
-      : takeFollowedFix(projectId, fingerprint)
-    if (followed) {
-      setRunStartedAt(followed.startedAt)
-      setState(followed.state)
-      attach(followed.runId, { since: followed.seq })
-    }
-    return () => {
-      preparing.current?.abort()
-      if (!followRef.current()) void stop()
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
 
   useEffect(() => {
     if (awaitingUser) {
@@ -290,11 +244,7 @@ export default function SuggestFixPanel({
     setState({
       ...emptyAgentState(cancelPendingToolCalls(stored.transcript)),
       // Fix panels cancel on unmount; cached tool rows cannot authorize a new run.
-      error:
-        stored.error ??
-        (stored.running && !isFixFollowed(projectId, fingerprint)
-          ? { code: 'network', message: '' }
-          : null),
+      error: stored.error ?? (stored.running ? { code: 'network', message: '' } : null),
     })
   }
 
@@ -325,18 +275,6 @@ export default function SuggestFixPanel({
     error,
     feedback,
   ])
-
-  const newFixContext = useCallback(
-    () =>
-      buildFixContext(handle.lastCompile(), {
-        level: logEntry?.level,
-        message: logEntry?.message,
-        file: logEntry?.file,
-        line: lineNum,
-        raw: logEntry?.raw,
-      }),
-    [handle, lineNum, logEntry]
-  )
 
   const startRun = useCallback(async (modelOverride?: 'fast' | 'advanced') => {
     if (running || (preparing.current && !preparing.current.signal.aborted)) return
@@ -382,11 +320,7 @@ export default function SuggestFixPanel({
 
       clearTimeout(timer)
       setRequesting(false)
-      fixContextRef.current = newFixContext()
-      await run(transcript, {
-        ...(modelOverride ? { modelOverride } : {}),
-        fixContext: fixContextRef.current,
-      })
+      await run(transcript, modelOverride ? { modelOverride } : undefined)
     } catch (err) {
       if (!controller.signal.aborted) {
         setRequesting(false)
@@ -398,7 +332,7 @@ export default function SuggestFixPanel({
       clearTimeout(timer)
       if (preparing.current === controller) preparing.current = null
     }
-  }, [handle, lineNum, logEntry, newFixContext, run, running, setState])
+  }, [handle, lineNum, logEntry, run, running, setState])
 
   const onSuggestFix = useCallback(
     async (event: Event) => {
@@ -436,15 +370,15 @@ export default function SuggestFixPanel({
           entry.toolCalls.some(call => 'result' in call)
       )
       if (error && hasRecordedTools) {
-        await run(prepareTranscriptForRetry(state.transcript), {
-          ...(modelOverride ? { modelOverride } : {}),
-          fixContext: fixContextRef.current ?? newFixContext(),
-        })
+        await run(
+          prepareTranscriptForRetry(state.transcript),
+          modelOverride ? { modelOverride } : undefined
+        )
         return
       }
       await startRun(modelOverride)
     },
-    [error, newFixContext, run, startRun, state.transcript]
+    [error, run, startRun, state.transcript]
   )
 
   const onAllow = useCallback(async () => {
@@ -455,11 +389,6 @@ export default function SuggestFixPanel({
   // Citations in the fix's explanation resolve against its own web results
   const webSources = useMemo(
     () => collectWebSources(state.transcript),
-    [state.transcript]
-  )
-
-  const fixCheck = useMemo(
-    () => fixCheckOf(state.transcript),
     [state.transcript]
   )
 
@@ -481,6 +410,10 @@ export default function SuggestFixPanel({
       ),
     [assistantEntries]
   )
+
+  // The pane opens for warnings as often as errors; calling an overfull hbox
+  // an "error" overstates what the build said.
+  const entryKind = logEntry?.level === 'warning' ? 'warning' : 'error'
 
   // Everything the run produced is already in `state.transcript` — including
   // the original fix context frozen onto its first turn — so the handoff is a
@@ -763,7 +696,6 @@ export default function SuggestFixPanel({
               </OLButton>
             </div>
           </div>
-          {fixCheck ? <FixCheckNotice check={fixCheck} /> : null}
           {busyWarning}
         </div>
       ) : null}
@@ -853,8 +785,6 @@ export default function SuggestFixPanel({
               </div>
             )
           })}
-
-          {fixCheck ? <FixCheckNotice check={fixCheck} /> : null}
 
           {/*
             Below the activity rows, never inside one: the rows report what

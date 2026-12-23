@@ -32,7 +32,7 @@ block body
 						hr
 
 						p
-							| #{tr('supported_browsers_last_12_months', 'Overleaf officially supports versions of Chrome, Firefox, Safari and Microsoft Edge released in the last 12 months.', {appName: 'Overleaf'})}
+							| #{tr('supported_browsers_last_12_months', 'Overleaf officially supports versions of Chrome, Firefox, Safari and Microsoft Edge released in the last 12 months.', {appName: settings.appName})}
 							br
 							| #{tr('firefox_esr_supported_12_months', 'Firefox ESR is also supported for 12 months.')}
 						p
@@ -42,7 +42,7 @@ block body
 							|
 							| #{tr('if_issues_with_beta_browsers', 'if you encounter any issues while using the service with beta or developer-preview releases of supported browsers.')}
 						p
-							strong #{tr('internet_explorer_blocked', 'Overleaf has stopped supporting Internet Explorer as of April 26, 2021, and access is now blocked.', {appName: 'Overleaf'})}
+							strong #{tr('internet_explorer_blocked', 'Overleaf has stopped supporting Internet Explorer as of April 26, 2021, and access is now blocked.', {appName: settings.appName})}
 						p
 							| #{tr('if_you_cannot_upgrade_browser', 'If you cannot upgrade to one of the supported browsers,')}
 							|

@@ -4,12 +4,14 @@ const zotero = vi.hoisted(() => ({
   getItemVersions: null,
   getDeletedItems: null,
   getItems: null,
+  getAccount: null,
 }))
 
 vi.mock('../../../app/src/ZoteroClient.mjs', () => ({
   getItemVersions: (...args) => zotero.getItemVersions(...args),
   getDeletedItems: (...args) => zotero.getDeletedItems(...args),
   getItems: (...args) => zotero.getItems(...args),
+  getAccount: (...args) => zotero.getAccount(...args),
 }))
 const mendeley = vi.hoisted(() => ({ getDocuments: null, getDocument: null }))
 vi.mock('../../../app/src/MendeleyClient.mjs', () => ({
@@ -35,9 +37,11 @@ vi.mock('../../../../../app/src/infrastructure/mongodb.mjs', () => ({
   },
 }))
 
-const { applyPlan, planMendeley, planZotero } = await import(
+const { applyPlan, planMendeley, planZotero, requestSync, setSyncedLibraries } = await import(
   '../../../app/src/ReferencesSyncManager.mjs'
 )
+
+const { getAccess } = await import('../../../app/src/ReferencesAccess.mjs')
 
 const state = (extra = {}) => ({
   libraryType: 'user',
@@ -80,6 +84,29 @@ function library({ version, items, collections = {}, trash = {}, deleted = [] })
     }))
   )
 }
+
+describe('requestSync', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    db.librarySyncStates = { find: vi.fn(() => ({ toArray: async () => [] })) }
+  })
+
+  it('leaves the access check to its caller', async () => {
+    expect(await requestSync('u1')).toEqual({ queued: false })
+    expect(db.librarySyncStates.find).toHaveBeenCalledTimes(1)
+    expect(getAccess).not.toHaveBeenCalled()
+  })
+
+  it('is not reached from the settings when the access is gone', async () => {
+    zotero.getAccount = vi.fn(async () => ({ accountId: '1' }))
+    getAccess.mockResolvedValue({ librarySync: false })
+    expect(await setSyncedLibraries('u1', 'zotero', [])).toEqual({
+      queued: false,
+    })
+    // Only the read of the saved libraries
+    expect(db.librarySyncStates.find).toHaveBeenCalledTimes(1)
+  })
+})
 
 describe('planZotero', () => {
   beforeEach(() => vi.clearAllMocks())

@@ -321,6 +321,10 @@ describe('AiAssistCheckpointController', function () {
         USER,
         ['line 1', 'line 2'],
         'ai-assist',
+        false,
+        undefined,
+        // An undo also takes back the tracked changes of the undone text
+        true,
       ])
     })
 

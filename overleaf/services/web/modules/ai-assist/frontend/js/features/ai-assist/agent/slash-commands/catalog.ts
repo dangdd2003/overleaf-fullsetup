@@ -356,7 +356,7 @@ export const SLASH_COMMANDS: SlashCommandDefinition[] = [
       notes('the whole paper'),
     ],
     selection: 'none',
-    scope: 'review',
+    scope: 'read',
     gather: ['outline'],
   },
   {

@@ -5,6 +5,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import Settings from '@overleaf/settings'
 import { DEFAULTS } from '../../../app/src/TemplateGalleryDefaults.mjs'
 import { setCollectionOverrideForTests } from '../../../app/src/persistence/Collections.mjs'
+import SyncSettings from '../../../app/src/jobs/SyncSettings.mjs'
 import * as Fetch from '../../../app/src/services/mirror/Fetch.mjs'
 import * as MirrorService from '../../../app/src/services/mirror/MirrorService.mjs'
 import * as GalleryReadService from '../../../app/src/services/GalleryReadService.mjs'
@@ -98,6 +99,7 @@ describe('S-P4 MirrorService: public views and crawl runs respect backoff', () =
   let listings
 
   beforeEach(async () => {
+    SyncSettings.resetForTests()
     tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'tg-p4-mirror-'))
     DEFAULTS.storageDir = tmpDir
     Settings.templateGallery = { ...DEFAULTS, storageDir: tmpDir }

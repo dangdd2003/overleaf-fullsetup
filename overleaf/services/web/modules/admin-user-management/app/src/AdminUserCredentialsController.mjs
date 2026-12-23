@@ -6,11 +6,7 @@ import { db, ObjectId } from '../../../../app/src/infrastructure/mongodb.mjs'
 import {
   FEATURE_KEYS,
   REFERENCES_KEYS,
-  effectiveGithubSync,
-  effectiveSyncFeatures,
-  effectiveImportExport,
-  effectiveReferences,
-  effectiveAccessFeatures,
+  effectiveFeatures,
   getAdminOverride,
   saveAdminOverride,
 } from './AdminUserFeatures.mjs'
@@ -19,7 +15,7 @@ const ONE_WEEK_IN_S = 7 * 24 * 60 * 60
 const ONE_HOUR_IN_S = 60 * 60
 const MAX_BATCH_SIZE = 500
 
-const FEATURE_SNAPSHOT_PROJECTION = { features: 1 }
+const FEATURE_SNAPSHOT_PROJECTION = { features: 1, featuresOverrides: 1 }
 
 // Loaded on first use: the audit handler reaches the subscription stack
 async function addAuditEntry(...args) {
@@ -235,20 +231,14 @@ export const AdminUserCredentialsController = {
       )
 
       const updated = await findUser(userId, FEATURE_SNAPSHOT_PROJECTION)
-      const features = updated?.features ?? {}
-      const githubSync = await effectiveGithubSync(userId)
-      if (githubSync !== undefined) features.githubSync = githubSync
-      Object.assign(
-        features,
-        await effectiveSyncFeatures(userId),
-        await effectiveImportExport(userId),
-        await effectiveReferences(userId),
-        await effectiveAccessFeatures(userId)
-      )
+      const adminFeatures = await getAdminOverride(updated ?? {})
       return res.json({
         success: true,
-        features,
-        adminFeatures: await getAdminOverride(userId),
+        features: {
+          ...updated?.features,
+          ...(await effectiveFeatures(userId, adminFeatures)),
+        },
+        adminFeatures,
       })
     } catch (err) {
       logger.error({ err, userId: req.params.userId }, 'Failed to update features')

@@ -26,8 +26,20 @@ const ProjectEntityHandler = {
   promises: {
     getDocPathFromProjectByDocId: vi.fn(),
     getAllDocs: vi.fn(),
-    getAllFiles: vi.fn(),
   },
+  getAllEntitiesFromProject: vi.fn(),
+}
+const DocstoreManager = { promises: { getAllDocs: vi.fn() } }
+
+/** Puts docs ({ path: rev }) and files ({ path: id }) in the project. */
+function projectHolds(docs, files = {}) {
+  ProjectEntityHandler.getAllEntitiesFromProject.mockReturnValue({
+    docs: Object.keys(docs).map(path => ({ path, doc: { _id: `id:${path}` } })),
+    files: Object.entries(files).map(([path, _id]) => ({ path, file: { _id } })),
+  })
+  DocstoreManager.promises.getAllDocs.mockResolvedValue(
+    Object.entries(docs).map(([path, rev]) => ({ _id: `id:${path}`, rev }))
+  )
 }
 
 vi.mock('../../../../../app/src/Features/Compile/CompileManager.mjs', () => ({
@@ -38,6 +50,9 @@ vi.mock('../../../../../app/src/Features/Compile/ClsiManager.mjs', () => ({
 }))
 vi.mock('../../../../../app/src/Features/Project/ProjectGetter.mjs', () => ({
   default: ProjectGetter,
+}))
+vi.mock('../../../../../app/src/Features/Docstore/DocstoreManager.mjs', () => ({
+  default: DocstoreManager,
 }))
 vi.mock('../../../../../app/src/Features/Project/ProjectLocator.mjs', () => ({
   default: ProjectLocator,
@@ -269,8 +284,7 @@ describe('McpCompileController.compile result', () => {
       rootDoc_id: 'd1',
       rootFolder: [],
     })
-    ProjectEntityHandler.promises.getAllDocs.mockResolvedValue({})
-    ProjectEntityHandler.promises.getAllFiles.mockResolvedValue({})
+    projectHolds({})
     CompileManager.promises.compile.mockResolvedValue({
       status: 'success',
       buildId: 'b-custom-compiler',
@@ -297,8 +311,7 @@ describe('McpCompileController.compile result', () => {
       rootDoc_id: 'd1',
       rootFolder: [],
     })
-    ProjectEntityHandler.promises.getAllDocs.mockResolvedValue({})
-    ProjectEntityHandler.promises.getAllFiles.mockResolvedValue({})
+    projectHolds({})
     CompileManager.promises.compile.mockResolvedValue({
       status: 'success',
       buildId: 'b-default-compiler',
@@ -1101,13 +1114,7 @@ describe('McpCompileController staleness', () => {
       imageName: 'texlive-2025',
     })
     ProjectEntityHandler.promises.getDocPathFromProjectByDocId.mockResolvedValue('/main.tex')
-    ProjectEntityHandler.promises.getAllDocs.mockResolvedValue({
-      'main.tex': { rev: 1 },
-      'ch/intro.tex': { rev: 4 },
-    })
-    ProjectEntityHandler.promises.getAllFiles.mockResolvedValue({
-      'fig.png': { _id: 'f1' },
-    })
+    projectHolds({ '/main.tex': 1, '/ch/intro.tex': 4 }, { '/fig.png': 'f1' })
     CompileManager.promises.compile.mockResolvedValue({
       status: 'success',
       buildId: BUILD_ID,
@@ -1140,10 +1147,7 @@ describe('McpCompileController staleness', () => {
       { mcpUserId: 'u1', params: { projectId: 'p1' }, body: {} },
       res()
     )
-    ProjectEntityHandler.promises.getAllDocs.mockResolvedValue({
-      'main.tex': { rev: 2 },
-      'ch/intro.tex': { rev: 4 },
-    })
+    projectHolds({ '/main.tex': 2, '/ch/intro.tex': 4 }, { '/fig.png': 'f1' })
     const r = res()
     await McpCompileController.getPdfPage(
       { mcpUserId: 'u1', params: { projectId: 'p1' }, query: { buildId: BUILD_ID, page: '1' } },
@@ -1171,7 +1175,7 @@ describe('McpCompileController staleness', () => {
       { mcpUserId: 'u1', params: { projectId: 'p1' }, body: {} },
       res()
     )
-    ProjectEntityHandler.promises.getAllDocs.mockRejectedValue(new Error('docstore down'))
+    DocstoreManager.promises.getAllDocs.mockRejectedValue(new Error('docstore down'))
     const r = res()
     await McpCompileController.getPdfPage(
       { mcpUserId: 'u1', params: { projectId: 'p1' }, query: { buildId: BUILD_ID, page: '1' } },
@@ -1194,7 +1198,20 @@ describe('McpCompileController staleness', () => {
   it('records the build as compiled when its PDF was written', async () => {
     const r = await compileThenView()
     expect(r.body.page).toBe(1)
-    expect(ProjectEntityHandler.promises.getAllDocs).toHaveBeenCalledWith('p1')
+    expect(DocstoreManager.promises.getAllDocs).toHaveBeenCalledWith('p1')
+  })
+
+  it('fingerprints each doc by its rev and each file by its id', async () => {
+    projectHolds({ '/main.tex': 1, '/new.tex': undefined }, { '/fig.png': 'f1' })
+    const entities = ProjectEntityHandler.getAllEntitiesFromProject()
+    // Not in docstore, so not in the build
+    entities.docs.push({ path: '/gone.tex', doc: { _id: 'gone' } })
+    await compileThenView()
+    expect(findBuild('p1', BUILD_ID).fingerprint.entries).toEqual([
+      { path: 'fig.png', digest: 'file:f1' },
+      { path: 'main.tex', digest: 'doc:1' },
+      { path: 'new.tex', digest: 'doc:' },
+    ])
   })
 })
 

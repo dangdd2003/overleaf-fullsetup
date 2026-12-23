@@ -45,16 +45,15 @@ describe('history tools', function () {
   let client, server
 
   beforeEach(function () {
-    client = { get: sinon.stub(), post: sinon.stub() }
+    client = { get: sinon.stub() }
     server = fakeServer()
     registerHistoryTools(server, { client, staticToken: '' })
   })
 
-  it('registers list_history, get_history_diff and restore_file', function () {
+  it('registers list_history and get_history_diff', function () {
     expect([...server.tools.keys()]).to.deep.equal([
       'list_history',
       'get_history_diff',
-      'restore_file',
     ])
   })
 
@@ -203,28 +202,9 @@ describe('history tools', function () {
     expect(body(result)).to.equal('')
   })
 
-  it('restore_file posts the path and version', async function () {
-    client.post.resolves({ path: '/main.tex', version: 3, type: 'doc', id: 'd1' })
-    const result = await server.call('restore_file', {
-      projectId: 'p1',
-      path: '/main.tex',
-      version: 3,
-    })
-    expect(client.post.firstCall.args[1]).to.equal('/projects/p1/history/restore')
-    expect(client.post.firstCall.args[2]).to.deep.equal({ path: '/main.tex', version: 3 })
-    expect(result.structuredContent.summary).to.equal('Restored /main.tex to v3')
-    expect(result.structuredContent.nextSteps).to.be.undefined
-    expect(result.content[0].text).to.equal('Restored /main.tex to v3')
-    await validOutput(server, 'restore_file', result)
-  })
-
   it('surfaces an upstream failure as an error envelope', async function () {
-    client.post.rejects(new Error('boom'))
-    const result = await server.call('restore_file', {
-      projectId: 'p1',
-      path: '/main.tex',
-      version: 3,
-    })
+    client.get.rejects(new Error('boom'))
+    const result = await server.call('list_history', { projectId: 'p1' })
     expect(result.isError).to.be.true
     expect(result.structuredContent.ok).to.equal(false)
   })

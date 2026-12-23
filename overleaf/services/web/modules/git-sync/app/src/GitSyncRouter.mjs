@@ -185,8 +185,10 @@ export function createGitAccountRouter(provider, manager) {
     const creds = await provider.credentials.getCredentials(req.user._id)
     // Loaded here, so importing this router does not open Mongo
     const { isTurnedOff } = await import('../../../admin-user-management/app/src/AdminUserFeatures.mjs')
+    const hasAccess = await provider.credentials.hasAccess(req.user._id)
     res.json({ linked: Boolean(creds), username: provider.usernameOf(creds),
-      ...((await isTurnedOff(req.user._id, `${provider.id}Sync`)) && { turnedOff: true }),
+      // An account that is turned off never has access
+      ...(!hasAccess && (await isTurnedOff(req.user._id, `${provider.id}Sync`)) && { turnedOff: true }),
       ...(creds?.reconnectRequired && { reconnectRequired: true }),
       ...(creds?.serverUrl && { serverUrl: creds.serverUrl }),
     })

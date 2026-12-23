@@ -87,17 +87,8 @@ describe('GoogleDriveBulkSyncWorker', () => {
       ['project-1', 'user-1'],
       ['project-2', 'user-1'],
     ])
-    expect(db.googleDriveProjectStates.updateOne).toHaveBeenCalledWith(
-      {
-        projectId: 'project-1',
-        $or: [
-          { outboundDirtyAt: { $lte: expect.any(Date) } },
-          { outboundDirtyAt: null },
-          { outboundDirtyAt: { $exists: false } },
-        ],
-      },
-      { $set: { pendingChanges: {} }, $unset: { outboundDirtyAt: '' } }
-    )
+    // syncProject keeps the changes it deferred, so nothing may clear them here
+    expect(db.googleDriveProjectStates.updateOne).not.toHaveBeenCalled()
     expect(db.googleDriveBulkSyncJobs.updateOne).toHaveBeenCalledWith(
       { _id: 'job-1' },
       { $set: { 'projects.1.status': 'synced' } }
@@ -179,23 +170,6 @@ describe('GoogleDriveBulkSyncWorker', () => {
       ([, update]) => update.$set?.status === 'completed'
     )
     expect(completed).toBe(false)
-  })
-
-  it('guards pendingChanges clearing with a timestamp captured before syncProject runs', async () => {
-    const job = makeJob(['queued'])
-    let duringSyncTime
-    GoogleDriveSyncManager.syncProject.mockImplementation(async () => {
-      await new Promise(resolve => setTimeout(resolve, 10))
-      duringSyncTime = new Date()
-      return { success: true }
-    })
-
-    await GoogleDriveBulkSyncWorker.processJob(job)
-
-    const [filter] = db.googleDriveProjectStates.updateOne.mock.calls[0]
-    const cutoff = filter.$or[0].outboundDirtyAt.$lte
-    expect(cutoff).toBeInstanceOf(Date)
-    expect(cutoff.getTime()).toBeLessThanOrEqual(duringSyncTime.getTime())
   })
 
   it('kick claims queued jobs', async () => {

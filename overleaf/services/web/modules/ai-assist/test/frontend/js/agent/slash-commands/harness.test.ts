@@ -29,8 +29,6 @@ const REAL_TOOLS = new Set([
   'web_search',
   'web_fetch',
   'present_plan',
-  'list_comments',
-  'add_comment',
 ])
 
 const READ_SCOPE_COMMANDS = SLASH_COMMANDS.filter(
@@ -95,15 +93,13 @@ describe('slash command harnesses', function () {
     }
   })
 
-  it('keeps read-scope commands away from edits, compiles and comments', function () {
+  it('keeps read-scope commands away from edits and compiles', function () {
     expect(READ_SCOPE_COMMANDS).to.have.members([
       'explain',
+      'review',
       'check',
       'summarize',
     ])
-    expect(SLASH_COMMANDS.find(command => command.id === 'review')?.scope).to.equal(
-      'review'
-    )
     for (const id of READ_SCOPE_COMMANDS) {
       expect(SLASH_HARNESS[id], `${id} edits`).to.not.match(
         /\b(edit_file|create_file|compile_project)\b/
@@ -112,32 +108,6 @@ describe('slash command harnesses', function () {
         /Read only/
       )
     }
-  })
-
-  it('lets review list the open comments before it adds one, only when the run offers add_comment', function () {
-    const review = SLASH_HARNESS.review
-    expect(review).to.include('If this run has add_comment')
-    expect(review.indexOf('Call list_comments')).to.be.greaterThan(-1)
-    expect(review.indexOf('Call list_comments')).to.be.lessThan(review.indexOf('Call add_comment'))
-    expect(review).to.include('Otherwise, reply with')
-    expect(review.indexOf('If this run has add_comment')).to.be.lessThan(
-      review.indexOf('Otherwise, reply with')
-    )
-  })
-
-  it('names add_comment in review only', function () {
-    for (const command of SLASH_COMMANDS) {
-      if (command.id === 'review') continue
-      expect(SLASH_HARNESS[command.id], `${command.id} names add_comment`).to.not.include(
-        'add_comment'
-      )
-    }
-  })
-
-  it('has fix say the build runs by itself and report the target error and new errors', function () {
-    expect(SLASH_HARNESS.fix).to.include('the build runs by itself')
-    expect(SLASH_HARNESS.fix).to.include('target error')
-    expect(SLASH_HARNESS.fix).to.include('new error')
   })
 
   it('says when an edit command compiles, so the model never guesses', function () {

@@ -152,6 +152,40 @@ const WINDOW_LIMITS = { contextWindow: 32000, maxOutputTokens: 8000 }
 // ---------------------------------------------------------------- ledger
 
 describe('AiAssistCompaction ledger', () => {
+  it('keeps comments, tracked changes and history reads, one line each', function () {
+    const thread = { threadId: 't1', path: 'main.tex', startLine: 3, endLine: 3, text: 'fox' }
+    const ledger = extractLedger([
+      user('u1', 'review it'),
+      assistant('a1', '', [
+        call('c1', 'list_comments', {}, { comments: [thread], total: 1 }),
+        call('c2', 'add_comment', { comment: 'Why?' }, { status: 'commented', ...thread, comment: 'Why?' }),
+        call('c3', 'resolve_comment', {}, { status: 'resolved', ...thread }),
+        call('c4', 'add_review', {}, {
+          status: 'suggested', path: 'main.tex', startLine: 5, endLine: 6, oldText: 'a', newText: 'b',
+        }),
+        call('c5', 'list_history', { path: 'main.tex', startDate: '2026-12-22' }, {
+          path: 'main.tex',
+          sessions: [{ start: '2026-12-22 20:00', end: '2026-12-22 21:00', authors: ['Ann', 'Bo'] }],
+        }),
+        call('c6', 'get_history_diff', {}, { path: 'main.tex', fromVersion: 3, toVersion: 7 }),
+        call('c7', 'reply_comment', {}, { status: 'error', error: 'No such thread.' }),
+      ]),
+    ])
+    const text = renderLedger(ledger)
+    for (const line of [
+      'list_comments: 1 open',
+      'add_comment main.tex:3 (threadId t1): Why?',
+      'resolve_comment main.tex:3 (threadId t1): resolved',
+      'add_review main.tex:5-6: "a" -> "b"',
+      'list_history main.tex 2026-12-22 to now: 2026-12-22 20:00 to 2026-12-22 21:00 Ann, Bo',
+      'get_history_diff main.tex: versions 3 to 7',
+    ]) {
+      expect(text).to.include(`- ${line}`)
+    }
+    expect(text).not.to.include('No such thread')
+    expect(mergeLedgers(ledger, ledger).comments).to.deep.equal(ledger.comments)
+  })
+
   it('records user turns, with command turns as /name args and head+tail clipping', () => {
     const long = `a${'b'.repeat(2000)}c`
     const ledger = extractLedger([
@@ -255,25 +289,6 @@ describe('AiAssistCompaction ledger', () => {
     expect(ledger.rejected[0]).to.include('edit_file a.tex rejected')
     expect(ledger.rejected[0]).to.include('too long')
     expect(ledger.rejected[1]).to.include('create_file d.tex rejected')
-  })
-
-  it('keeps the changes rejected inside a partly accepted edit', () => {
-    const ledger = extractLedger([
-      user('u1', 'Change things'),
-      assistant('a1', '', [
-        call('c1', 'edit_file', { path: 'a.tex', oldText: 'x', newText: 'y' }, {
-          status: 'applied',
-          path: 'a.tex',
-          rejectedChanges: [{ startLine: 7, oldText: 'x', newText: 'y' }],
-        }),
-      ]),
-    ])
-    expect(ledger.edits.map(e => [e.path, e.status])).to.deep.equal([
-      ['a.tex', 'applied'],
-    ])
-    expect(ledger.rejected).to.deep.equal([
-      'edit_file a.tex change at line 7 rejected',
-    ])
   })
 
   it('records created files and a denied non-edit call as rejected', () => {

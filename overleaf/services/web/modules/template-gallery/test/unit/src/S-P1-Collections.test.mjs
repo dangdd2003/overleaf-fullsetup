@@ -44,6 +44,7 @@ vi.mock('../../../../../app/src/infrastructure/mongodb.mjs', () => ({
 const {
   SNAPSHOT_COLLECTIONS,
   collectionByName,
+  itemStatsCol,
   onWrite,
   setCollectionOverrideForTests,
 } = await import('../../../app/src/persistence/Collections.mjs')
@@ -62,6 +63,16 @@ describe('Collections write notification', () => {
     unsubscribers.push(onWrite(listener))
     return listener
   }
+
+  it('does not notify for a usage counter, so opening a template exports nothing', async () => {
+    const listener = listen(() => {})
+    const update = { $inc: { 'stats.opens': 1 } }
+    await (await itemStatsCol()).updateOne({ _id: 1 }, update)
+    expect(
+      mongo.handles.get('templateGalleryItems').updateOne
+    ).toHaveBeenCalledWith({ _id: 1 }, update)
+    expect(listener).not.toHaveBeenCalled()
+  })
 
   it('lists the four rebuildable collections and freezes the list', () => {
     expect(Object.isFrozen(SNAPSHOT_COLLECTIONS)).toBe(true)

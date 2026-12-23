@@ -84,9 +84,9 @@ export async function decryptToken(stored) {
  * The site flag must be on, and a site admin must not have turned Dropbox off
  * for the account.
  */
-export async function hasAccess(userId) {
+export async function hasAccess(userId, user) {
   if (!userId || !Settings.enableDropboxSync) return false
-  return (await getAdminOverride(userId)).dropboxSync !== false
+  return (await getAdminOverride(user ?? userId)).dropboxSync !== false
 }
 
 export async function requireAccess(userId) {

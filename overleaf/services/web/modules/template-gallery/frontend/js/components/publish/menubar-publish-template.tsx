@@ -21,13 +21,18 @@ function MenubarPublishTemplate() {
   // A new key for each opening, so the form starts from the saved values
   const [openCount, setOpenCount] = useState(0)
 
+  // The server refuses everyone else
+  const mayManage = Boolean(
+    user.id && (user.isAdmin || project?.owner?._id === user.id)
+  )
+
   useEffect(() => {
-    if (!enabled || !projectId) return
+    if (!enabled || !projectId || !mayManage) return
     getProjectTemplate(projectId)
       .then(setData)
-      // Not the owner, or the gallery is unavailable: no menu entry
+      // The gallery is unavailable: no menu entry
       .catch(err => debugConsole.debug(err))
-  }, [enabled, projectId])
+  }, [enabled, projectId, mayManage])
 
   // Shown to whoever may publish, and to an owner whose template exists
   const available = Boolean(data && (data.mode || data.template))

@@ -277,6 +277,17 @@ function _forbidden(message, info) {
   return err
 }
 
+function _lockIsFree(now) {
+  return {
+    $or: [
+      { isSyncing: { $ne: true } },
+      { lockExpiresAt: { $lt: now } },
+      { lockExpiresAt: null },
+      { lockExpiresAt: { $exists: false } },
+    ],
+  }
+}
+
 /**
  * Keeps the given project locks alive while the caller works on them. Each
  * renewal is fenced on the lock token, so a holder whose lease expired and was
@@ -575,8 +586,29 @@ function driveOperations(projectId, userId, editorUserId) {
 async function _acquireAvailableProjectLocks(projectIds) {
   const lockedIds = []
   const busyProjectIds = new Set()
+  // One write takes every free project; the others go through the single lock.
+  const sharedToken = crypto.randomUUID()
+  let taken = []
+  if (projectIds.length > 1) {
+    try {
+      const lockExpiresAt = new Date(Date.now() + PROJECT_LOCK_TTL_MS)
+      await db.googleDriveProjectStates.updateMany(
+        { projectId: { $in: projectIds }, ..._lockIsFree(new Date()) },
+        { $set: { isSyncing: true, lockExpiresAt, lockToken: sharedToken } }
+      )
+      taken = await db.googleDriveProjectStates.find(
+        { projectId: { $in: projectIds }, lockToken: sharedToken },
+        { projection: { projectId: 1 } }
+      ).toArray()
+    } catch (err) {
+      logger.warn({ err }, 'Failed to acquire project locks together')
+    }
+  }
+  const takenIds = new Set(taken.map(state => String(state.projectId)))
   for (const projectId of projectIds) {
-    const token = await acquireProjectLock(projectId)
+    const token = takenIds.has(String(projectId))
+      ? sharedToken
+      : await acquireProjectLock(projectId)
     if (token) {
       lockedIds.push({ projectId, token })
     } else {
@@ -584,6 +616,24 @@ async function _acquireAvailableProjectLocks(projectIds) {
     }
   }
   return { lockedIds, busyProjectIds }
+}
+
+/**
+ * Which of the projects the user owns, read fresh. An owner can always write,
+ * and their Drive access is the account's own, so these need no check each.
+ */
+async function _ownedProjectIds(userId, projectIds) {
+  if (!projectIds.length) return new Set()
+  const owned = await db.projects
+    .find(
+      {
+        _id: { $in: projectIds.map(_toObjectId) },
+        owner_ref: _toObjectId(userId),
+      },
+      { projection: { _id: 1 } }
+    )
+    .toArray()
+  return new Set(owned.map(project => String(project._id)))
 }
 
 /**
@@ -957,12 +1007,7 @@ async function acquireProjectLock(projectId, ttlMs = 60000) {
     const result = await db.googleDriveProjectStates.findOneAndUpdate(
       {
         projectId: projectObjectId,
-        $or: [
-          { isSyncing: { $ne: true } },
-          { lockExpiresAt: { $lt: now } },
-          { lockExpiresAt: null },
-          { lockExpiresAt: { $exists: false } },
-        ],
+        ..._lockIsFree(now),
       },
       {
         $set: {
@@ -1876,8 +1921,9 @@ async function syncProject(projectId, userId, driveFolderId = null) {
     await _assertUserMaySyncProject(projectId, project, userId)
   }
 
-  await assertProjectAccess(projectId, userId || project.owner_ref, project)
-  if (unlinkedState?.userId) {
+  const syncUserId = userId || project.owner_ref
+  await assertProjectAccess(projectId, syncUserId, project)
+  if (unlinkedState?.userId && String(unlinkedState.userId) !== String(syncUserId)) {
     await assertProjectAccess(projectId, unlinkedState.userId, project)
   }
 
@@ -2120,6 +2166,8 @@ async function syncProject(projectId, userId, driveFolderId = null) {
     }
 
     await assertProjectAccess(projectId, effectiveUserId)
+    // Clear skip warnings for files that now sync.
+    const syncedPaths = Object.keys(fileMap).filter(p => !blockedMoves.has(p) && !report.skipped.some(skip => skip.path === p))
     await db.googleDriveProjectStates.updateOne(
       { projectId: projectObjectId },
       {
@@ -2130,6 +2178,9 @@ async function syncProject(projectId, userId, driveFolderId = null) {
           lastSyncedAt: new Date(),
           lastError: null,
         },
+        ...(syncedPaths.length && {
+          $pull: { skippedFiles: { path: { $in: syncedPaths } } },
+        }),
       }
     )
 
@@ -2146,15 +2197,6 @@ async function syncProject(projectId, userId, driveFolderId = null) {
           ],
         },
         { $set: { pendingChanges: {} }, $unset: { outboundDirtyAt: '' } }
-      )
-    }
-
-    // Clear skip warnings for files that now sync.
-    const syncedPaths = Object.keys(fileMap).filter(p => !blockedMoves.has(p) && !report.skipped.some(skip => skip.path === p))
-    if (syncedPaths.length) {
-      await db.googleDriveProjectStates.updateOne(
-        { projectId: projectObjectId },
-        { $pull: { skippedFiles: { path: { $in: syncedPaths } } } }
       )
     }
 
@@ -2660,10 +2702,15 @@ async function _getPollProjectDocsById(cache, projectId) {
  */
 async function _pollUserChangesLeased(userId, userObjectId, replay = null) {
   if (!(await hasGoogleDriveAccess(userId))) return { skipped: 'access-denied' }
-  const linked = await db.googleDriveProjectStates.find({ userId: userObjectId }).toArray()
+  // The file and folder maps are read below, once the locks are held.
+  const linked = await db.googleDriveProjectStates.find(
+    { userId: userObjectId },
+    { projection: { projectId: 1, unlinked: 1, driveFolderId: 1, deferredPageToken: 1 } }
+  ).toArray()
   const deniedProjectIds = new Set()
+  let ownedIds = await _ownedProjectIds(userId, linked.filter(state => !state.unlinked).map(state => state.projectId))
   for (const state of linked) {
-    if (!state.unlinked && (!(await hasProjectAccess(state.projectId, userId)) || !(await _userCanWriteProject(userObjectId, state.projectId)))) {
+    if (!state.unlinked && !ownedIds.has(String(state.projectId)) && (!(await hasProjectAccess(state.projectId, userId)) || !(await _userCanWriteProject(userObjectId, state.projectId)))) {
       deniedProjectIds.add(String(state.projectId))
     }
   }
@@ -2788,17 +2835,14 @@ async function _pollUserChangesLeased(userId, userObjectId, replay = null) {
   // Only projects the user can still write to are applied to. The link can
   // outlive the access, for example after a collaborator is removed.
   const projectStates = []
-  const blockedFolderIds = new Set()
-  const blockedFileIds = new Set()
+  const blockedStates = []
+  const candidates = linkedStates.filter(st => (!replay || String(st.projectId) === replay.projectId) && !deniedProjectIds.has(String(st.projectId)))
+  ownedIds = await _ownedProjectIds(userId, candidates.map(st => st.projectId))
   for (const st of linkedStates) {
-    if ((!replay || String(st.projectId) === replay.projectId) && !deniedProjectIds.has(String(st.projectId)) && await _userCanWriteProject(userObjectId, st.projectId)) {
+    if (candidates.includes(st) && (ownedIds.has(String(st.projectId)) || await _userCanWriteProject(userObjectId, st.projectId))) {
       projectStates.push(st)
     } else {
-      if (st.driveFolderId) blockedFolderIds.add(st.driveFolderId)
-      for (const id of Object.keys(st.folderMap || {})) blockedFolderIds.add(id)
-      for (const file of Object.values(st.fileMap || {})) {
-        if (file?.driveFileId) blockedFileIds.add(file.driveFileId)
-      }
+      blockedStates.push(st)
     }
   }
 
@@ -2825,6 +2869,19 @@ async function _pollUserChangesLeased(userId, userObjectId, replay = null) {
     for (let i = 0; i < projectStates.length; i++) {
       const fresh = freshByProjectId.get(String(projectStates[i].projectId))
       if (fresh) projectStates[i] = fresh
+      // Unlinked since the first read: its file map is gone, so apply nothing.
+      else busyProjectIds.add(String(projectStates[i].projectId))
+    }
+
+    const blockedFolderIds = new Set()
+    const blockedFileIds = new Set()
+    for (const { projectId, driveFolderId } of blockedStates) {
+      const fresh = freshByProjectId.get(String(projectId))
+      if (driveFolderId) blockedFolderIds.add(driveFolderId)
+      for (const id of Object.keys(fresh?.folderMap || {})) blockedFolderIds.add(id)
+      for (const file of Object.values(fresh?.fileMap || {})) {
+        if (file?.driveFileId) blockedFileIds.add(file.driveFileId)
+      }
     }
 
     const projectByFolderId = {}
@@ -3317,8 +3374,9 @@ async function _pollUserChangesLeased(userId, userObjectId, replay = null) {
     // it again. Changes applied in this poll are then seen again, and the
     // checksum check skips those that carry an md5Checksum.
     if (!(await hasGoogleDriveAccess(userId))) deferredChanges = true
+    ownedIds = await _ownedProjectIds(userId, projectStates.map(state => state.projectId))
     for (const state of projectStates) {
-      if (!(await hasProjectAccess(state.projectId, userId))) deferredChanges = true
+      if (!ownedIds.has(String(state.projectId)) && !(await hasProjectAccess(state.projectId, userId))) deferredChanges = true
     }
     if (!replay && newStartPageToken && !deferredChanges) {
       await db.googleDriveUserCredentials.updateOne(
@@ -3341,9 +3399,18 @@ async function _pollUserChangesLeased(userId, userObjectId, replay = null) {
     }
   } finally {
     stopHeartbeat()
-    await Promise.all(
-      lockedIds.map(lock => releaseProjectLock(lock.projectId, lock.token))
-    )
+    if (lockedIds.length) {
+      const result = await db.googleDriveProjectStates.updateMany(
+        {
+          projectId: { $in: lockedIds.map(lock => lock.projectId) },
+          lockToken: { $in: lockedIds.map(lock => lock.token) },
+        },
+        { $set: { isSyncing: false, lockExpiresAt: null }, $unset: { lockToken: '' } }
+      ).catch(err => logger.warn({ err, userId }, 'Failed to release project locks'))
+      if (result && result.matchedCount !== lockedIds.length) {
+        logger.warn({ userId }, 'Some Google Drive project locks were no longer held by this owner; not released')
+      }
+    }
   }
 }
 

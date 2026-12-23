@@ -3,13 +3,13 @@ import Errors from '../../../../../app/src/Features/Errors/Errors.js'
 import { Readable } from 'node:stream'
 
 const mocks = vi.hoisted(() => ({
-  flush: vi.fn(), entities: vi.fn(), docs: vi.fn(), blob: vi.fn(),
+  flush: vi.fn(), entities: vi.fn(), docs: vi.fn(), doc: vi.fn(), blob: vi.fn(),
   upsertDoc: vi.fn(), upsertFile: vi.fn(), deleteEntity: vi.fn(),
   mkdirp: vi.fn(), move: vi.fn(), rename: vi.fn(),
 }))
 vi.mock('../../../../../app/src/Features/DocumentUpdater/DocumentUpdaterHandler.mjs', () => ({ default: { promises: { flushProjectToMongo: mocks.flush } } }))
 vi.mock('../../../../../app/src/Features/Project/ProjectEntityHandler.mjs', () => ({ default: { promises: { getAllEntities: mocks.entities } } }))
-vi.mock('../../../../../app/src/Features/Docstore/DocstoreManager.mjs', () => ({ default: { promises: { getAllDocs: mocks.docs } } }))
+vi.mock('../../../../../app/src/Features/Docstore/DocstoreManager.mjs', () => ({ default: { promises: { getAllDocs: mocks.docs, getDoc: mocks.doc } } }))
 vi.mock('../../../../../app/src/Features/History/HistoryManager.mjs', () => ({ default: { promises: { requestBlobWithProjectId: mocks.blob } } }))
 vi.mock('../../../../../app/src/Features/Editor/EditorController.mjs', () => ({ default: { promises: {
   upsertDocWithPath: mocks.upsertDoc, upsertFileWithPath: mocks.upsertFile,
@@ -26,6 +26,11 @@ describe('project adapter', () => {
     docs = [{ _id: 'd1', rev: 0, lines: ['hello', 'world'] }]
     mocks.entities.mockImplementation(async () => tree)
     mocks.docs.mockImplementation(async () => docs)
+    mocks.doc.mockImplementation(async (_, id) => {
+      const doc = docs.find(doc => doc._id === id)
+      if (!doc) throw new Errors.NotFoundError()
+      return doc
+    })
     adapter = createProjectAdapter('project', 'user', 'sync')
   })
   it('lists relative paths and reads docs and binary blobs', async () => {
@@ -64,6 +69,29 @@ describe('project adapter', () => {
     expect(await adapter.writeLocal('new.tex', Buffer.from('new'), { expectedVersion: null })).toEqual({ id: 'd2', version: '4' })
     expect(mocks.upsertDoc).toHaveBeenCalledWith('project', '/new.tex', ['new'], 'sync', 'user', 'new')
     expect(await adapter.writeLocal('main.tex', Buffer.from('bad'), { expectedVersion: null }).then(() => null, err => err.code)).to.equal('local_changed')
+  })
+  it('loads only the doc that is read, replaced or deleted', async () => {
+    tree.docs.push({ path: '/other.tex', doc: { _id: 'd2' } })
+    docs.push({ _id: 'd2', rev: 1, lines: ['other'] })
+    mocks.upsertDoc.mockResolvedValue({ doc: { _id: 'd1', rev: 1 } })
+    await adapter.readLocal('d1')
+    await adapter.writeLocal('main.tex', Buffer.from('new'), { localId: 'd1', expectedVersion: '0' })
+    await adapter.deleteLocal('d1', 'main.tex', { expectedVersion: '0' })
+    expect(mocks.doc.mock.calls).toEqual(Array(3).fill(['project', 'd1']))
+    mocks.blob.mockResolvedValue({ stream: Readable.from([]) })
+    await adapter.readLocal('f1')
+    await adapter.deleteLocal('dir', 'empty', { expectedVersion: 'folder' })
+    expect(mocks.doc).toHaveBeenCalledTimes(3)
+    expect(mocks.docs).not.toHaveBeenCalled()
+  })
+  it('reports a target doc missing from the docstore as a local change', async () => {
+    docs.length = 0
+    const code = promise => promise.then(() => null, err => err.code)
+    expect(await code(adapter.readLocal('d1'))).toBe('local_changed')
+    expect(await code(adapter.writeLocal('main.tex', Buffer.from('new'), { localId: 'd1', expectedVersion: '0' }))).toBe('local_changed')
+    expect(await code(adapter.deleteLocal('d1', 'main.tex', { expectedVersion: '0' }))).toBe('local_changed')
+    expect(mocks.upsertDoc).not.toHaveBeenCalled()
+    expect(mocks.deleteEntity).not.toHaveBeenCalled()
   })
   it('does not delete a nonempty folder', async () => {
     tree.docs.push({ path: '/empty/nested.tex', doc: { _id: 'd2' } })

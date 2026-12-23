@@ -29,7 +29,8 @@ const GitHubProvider = {
     hasAccess: userId => GitHubCredentialsManager.promises.hasAccess(userId),
     requireAccess: userId => GitHubCredentialsManager.promises.requireAccess(userId),
     getCredentials: userId => GitHubCredentialsManager.promises.getCredentials(userId),
-    getAccessToken: userId => GitHubCredentialsManager.promises.getAccessToken(userId),
+    getAccessToken: (userId, creds) =>
+      GitHubCredentialsManager.promises.getAccessToken(userId, creds),
     touch: userId => GitHubCredentialsManager.promises.touch(userId),
     markReconnectRequired: userId =>
       GitHubCredentialsManager.promises.markReconnectRequired(userId),

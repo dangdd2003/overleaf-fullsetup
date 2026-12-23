@@ -50,6 +50,8 @@ const GoogleDriveSyncModule = {
   },
   async start() {
     if (!isEnabled()) return
+    // The api process starts modules too, but one set of timers is enough.
+    if (!Settings.enabledServices?.includes('web')) return
 
     const workers = await loadWorkers()
     for (const worker of workers) {

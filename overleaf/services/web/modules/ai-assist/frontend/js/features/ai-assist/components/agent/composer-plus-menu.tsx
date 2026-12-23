@@ -14,6 +14,7 @@ import { useChatConnectors } from '../../connectors/use-chat-connectors'
 import { ConnectorView } from '../../connectors/types'
 import { placementSide, useFloatingBox } from '../../floating/use-floating-box'
 import { SiteIcon, connectorIconUrl } from './site-icon'
+import { toolGroupAllowed } from '../../agent/tool-switch'
 import { isWebToolsAvailable } from '../../provider-store'
 
 export interface ComposerPlusMenuProps {
@@ -152,7 +153,7 @@ export function ComposerPlusMenu({
   const [searchAvailable, setSearchAvailable] = useState(false)
   useEffect(() => {
     setSearchAvailable(false)
-    if (!isOpen || !projectId || !isWebToolsAvailable()) return
+    if (!isOpen || !projectId || !isWebToolsAvailable() || !toolGroupAllowed('webTools')) return
     const controller = new AbortController()
     fetch(`/ai-assist/projects/${encodeURIComponent(projectId)}/web-tools/search-availability`, {
       signal: controller.signal,
@@ -459,6 +460,7 @@ export function ComposerPlusMenu({
           className={`ai-assist-plus-menu-item ${submenuOpen ? 'is-open' : ''}`}
           role="menuitem"
           aria-haspopup="menu"
+          disabled={!toolGroupAllowed('connectorTools')}
           aria-expanded={submenuOpen}
           onClick={handleConnectorsClick}
           onKeyDown={handleConnectorsKeyDown}

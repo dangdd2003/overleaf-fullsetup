@@ -1,5 +1,5 @@
 import { AiAssistUserSettingsModel } from './AiAssistUserSettingsModel.mjs'
-import { seal, open } from './connectors/ConnectorCrypto.mjs'
+import { seal, open, upgradeStored } from './connectors/ConnectorCrypto.mjs'
 import { normalizeProviderBaseUrl } from './AiAssistProviders.mjs'
 
 export const MASKED_SECRET = '••••••••'
@@ -286,7 +286,7 @@ function webSearchTokenContext(userId, providerName) {
   return `aiAssistUserSettings:${userId}:webSearch:${providerName}:bearerToken`
 }
 
-function sealProvider(userId, slot, incoming, existing) {
+async function sealProvider(userId, slot, incoming, existing) {
   if (!incoming || typeof incoming !== 'object' || !incoming.type) {
     return null
   }
@@ -296,7 +296,7 @@ function sealProvider(userId, slot, incoming, existing) {
       ? (existing?.apiKey ?? null)
       : null
   } else if (typeof incoming.apiKey === 'string' && incoming.apiKey.trim()) {
-    apiKey = seal(incoming.apiKey.trim(), providerContext(userId, slot, 'apiKey'))
+    apiKey = await seal(incoming.apiKey.trim(), providerContext(userId, slot, 'apiKey'))
   }
 
   const type = String(incoming.type)
@@ -337,23 +337,37 @@ function maskProvider(stored) {
   }
 }
 
-function openProvider(userId, slot, stored) {
-  if (!stored || !stored.type) return null
-  let apiKey = ''
-  if (stored.apiKey) {
-    try {
-      apiKey = open(stored.apiKey, providerContext(userId, slot, 'apiKey')) || ''
-    } catch {
-      apiKey = ''
-    }
-  }
-  return {
-    ...stored,
-    apiKey,
+// '' for a secret that can no longer be opened: it has to be entered again
+async function openSecret(userId, path, sealed, context) {
+  try {
+    const value = (await open(sealed, context)) || ''
+    await upgradeStored(
+      AiAssistUserSettingsModel,
+      { user_id: userId },
+      path,
+      sealed,
+      context
+    )
+    return value
+  } catch {
+    return ''
   }
 }
 
-function sealWebSearch(userId, incoming, existing) {
+async function openProvider(userId, slot, stored) {
+  if (!stored || !stored.type) return null
+  return {
+    ...stored,
+    apiKey: await openSecret(
+      userId,
+      `${slot}.apiKey`,
+      stored.apiKey,
+      providerContext(userId, slot, 'apiKey')
+    ),
+  }
+}
+
+async function sealWebSearch(userId, incoming, existing) {
   if (!incoming || typeof incoming !== 'object') return null
   const existingProviders = existing?.providers || {}
   const sealed = { ...incoming }
@@ -366,8 +380,8 @@ function sealWebSearch(userId, incoming, existing) {
       const canReuse = canReuseStoredWebProviderSecret(p, existingP)
 
       if (Array.isArray(p.apiKeys)) {
-        p.apiKeys = p.apiKeys
-          .map((k, idx) => {
+        const apiKeys = await Promise.all(
+          p.apiKeys.map((k, idx) => {
             if (k === MASKED_SECRET) {
               return canReuse ? (existingP.apiKeys?.[idx] ?? null) : null
             }
@@ -376,7 +390,8 @@ function sealWebSearch(userId, incoming, existing) {
             }
             return null
           })
-          .filter(Boolean)
+        )
+        p.apiKeys = apiKeys.filter(Boolean)
       }
       if (p.apiKey === MASKED_SECRET) {
         delete p.apiKey
@@ -386,7 +401,7 @@ function sealWebSearch(userId, incoming, existing) {
         if (p.bearerToken === MASKED_SECRET) {
           p.bearerToken = canReuse ? (existingP.bearerToken ?? null) : null
         } else if (typeof p.bearerToken === 'string' && p.bearerToken.trim()) {
-          p.bearerToken = seal(p.bearerToken.trim(), webSearchTokenContext(userId, name))
+          p.bearerToken = await seal(p.bearerToken.trim(), webSearchTokenContext(userId, name))
         } else {
           p.bearerToken = null
         }
@@ -422,7 +437,7 @@ function maskWebSearch(stored) {
   return masked
 }
 
-function openWebSearch(userId, stored) {
+async function openWebSearch(userId, stored) {
   if (!stored || typeof stored !== 'object') return null
   const opened = { ...stored }
   if (stored.providers && typeof stored.providers === 'object') {
@@ -431,22 +446,25 @@ function openWebSearch(userId, stored) {
       if (!pConfig || typeof pConfig !== 'object') continue
       const p = { ...pConfig }
       if (Array.isArray(p.apiKeys)) {
-        p.apiKeys = p.apiKeys
-          .map((k, idx) => {
-            try {
-              return open(k, webSearchKeyContext(userId, name, idx))
-            } catch {
-              return null
-            }
-          })
-          .filter(Boolean)
+        const apiKeys = await Promise.all(
+          p.apiKeys.map((k, idx) =>
+            openSecret(
+              userId,
+              `webSearch.providers.${name}.apiKeys.${idx}`,
+              k,
+              webSearchKeyContext(userId, name, idx)
+            )
+          )
+        )
+        p.apiKeys = apiKeys.filter(Boolean)
       }
       if (p.bearerToken) {
-        try {
-          p.bearerToken = open(p.bearerToken, webSearchTokenContext(userId, name)) || ''
-        } catch {
-          p.bearerToken = ''
-        }
+        p.bearerToken = await openSecret(
+          userId,
+          `webSearch.providers.${name}.bearerToken`,
+          p.bearerToken,
+          webSearchTokenContext(userId, name)
+        )
       }
       providers[name] = p
     }
@@ -480,9 +498,9 @@ export class AiAssistUserSettingsStore {
     const doc = await this._loadDoc(userId)
     if (!doc) return emptySettings()
     return {
-      provider: openProvider(userId, 'provider', doc.provider),
-      fastProvider: openProvider(userId, 'fastProvider', doc.fastProvider),
-      webSearch: openWebSearch(userId, doc.webSearch),
+      provider: await openProvider(userId, 'provider', doc.provider),
+      fastProvider: await openProvider(userId, 'fastProvider', doc.fastProvider),
+      webSearch: await openWebSearch(userId, doc.webSearch),
     }
   }
 
@@ -494,13 +512,13 @@ export class AiAssistUserSettingsStore {
       updatedAt: new Date(),
     }
     if (provider !== undefined) {
-      updateSet.provider = sealProvider(userId, 'provider', provider, existing?.provider)
+      updateSet.provider = await sealProvider(userId, 'provider', provider, existing?.provider)
     }
     if (fastProvider !== undefined) {
-      updateSet.fastProvider = sealProvider(userId, 'fastProvider', fastProvider, existing?.fastProvider)
+      updateSet.fastProvider = await sealProvider(userId, 'fastProvider', fastProvider, existing?.fastProvider)
     }
     if (webSearch !== undefined) {
-      updateSet.webSearch = sealWebSearch(userId, webSearch, existing?.webSearch)
+      updateSet.webSearch = await sealWebSearch(userId, webSearch, existing?.webSearch)
     }
 
     const saved = await AiAssistUserSettingsModel.findOneAndUpdate(

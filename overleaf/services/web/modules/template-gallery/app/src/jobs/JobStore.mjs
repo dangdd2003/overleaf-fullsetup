@@ -271,6 +271,17 @@ async function failExhaustedLeases(col, nowMs) {
  */
 export async function claimNext(owner, nowMs = Date.now(), leaseMs = 600_000) {
   const col = await jobsCol()
+  // Most ticks find nothing, so look before the two writes
+  const due = await col.findOne(
+    {
+      $or: [
+        { state: 'queued', runAfter: { $lte: nowMs } },
+        { state: 'running', leaseExpiresAt: { $lt: nowMs } },
+      ],
+    },
+    { projection: { _id: 1 } }
+  )
+  if (!due) return null
   await failExhaustedLeases(col, nowMs)
 
   const filter = {

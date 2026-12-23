@@ -1,6 +1,7 @@
 import { redactSystemDetail } from './AiAssistRedact.mjs'
 import { PROSE_CHARS_PER_TOKEN } from './AiAssistContextUsage.mjs'
 import {
+  COLLABORATOR_TOOLS,
   CONNECTOR_SEARCH_TOOL,
   READ_CONNECTOR_RESULT_TOOL,
   isConnectorTool,
@@ -460,11 +461,6 @@ function oneLine(text, max = 200) {
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat
 }
 
-/** "12" for one line, "12-14" for more. */
-function lineSpan({ startLine, endLine }) {
-  return endLine > startLine ? `${startLine}-${endLine}` : `${startLine}`
-}
-
 /** Up to eight names, then how many more there are. */
 function nameList(names, max = 8) {
   const shown = names.slice(0, max).join(', ')
@@ -637,7 +633,172 @@ function pdfSearchLines(result) {
   return lines
 }
 
+function lineSpan(from, to) {
+  return to && to !== from ? `${from}-${to}` : `${from}`
+}
+
+function plural(count, word) {
+  return `${count} ${word}${count === 1 ? '' : 's'}`
+}
+
+/** Text with its line breaks kept, indented under the line it belongs to. */
+function indented(text) {
+  return String(text ?? '')
+    .split('\n')
+    .map(line => `    ${line}`)
+}
+
+function omittedNote(result, items) {
+  const omitted = result.total - items.length
+  return omitted > 0 ? [`(${omitted} more not shown; pass path to narrow the list)`] : []
+}
+
+/** One line about a comment thread a tool wrote to. */
+function threadLine(result, done) {
+  return `${done} ${result.path}:${lineSpan(result.startLine, result.endLine)}, on "${oneLine(result.text)}" (threadId ${result.threadId}).`
+}
+
+function periodText(result) {
+  return `${result.from ?? 'the start'} to ${result.to} (${result.timeZone})`
+}
+
+/** The lines above a history listing: the period, the counts, and any cut. */
+function historyHeader(result) {
+  const lines = [
+    result.versions > 0
+      ? `History of ${result.path ?? 'the project'}, ${periodText(result)}: versions ${result.firstVersion} to ${result.lastVersion}, ${[
+          plural(result.versions, 'version'),
+          plural(result.sessionCount, 'session'),
+          ...(result.files ? [plural(result.fileCount, 'file')] : []),
+        ].join(', ')}.`
+      : `No changes to ${result.path ?? 'the project'}, ${periodText(result)}.`,
+  ]
+  if (result.readBackTo) {
+    lines.push(
+      `The history is long: it was read back to ${result.readBackTo} only, so anything older is missing here. Say so if it matters.`
+    )
+  }
+  return lines
+}
+
 const RENDERERS = {
+  list_comments(result) {
+    if (!Array.isArray(result.comments)) return JSON.stringify(result)
+    const where = result.path ? ` in ${result.path}` : ''
+    if (result.comments.length === 0) return `No open comments${where}.`
+    return [
+      `${plural(result.total, 'open comment thread')}${where} (times in ${result.timeZone}):`,
+      ...result.comments.flatMap(thread => [
+        `threadId ${thread.threadId}  ${thread.path}:${lineSpan(thread.startLine, thread.endLine)} on "${oneLine(thread.text)}"`,
+        ...thread.messages.flatMap(message => [
+          `  ${message.author}, ${message.time}:`,
+          ...indented(message.content),
+        ]),
+      ]),
+      ...omittedNote(result, result.comments),
+    ].join('\n')
+  },
+
+  add_comment(result) {
+    if (result.status !== 'commented') return JSON.stringify(result)
+    return threadLine(result, 'Comment added at')
+  },
+
+  reply_comment(result) {
+    if (result.status !== 'replied') return JSON.stringify(result)
+    return threadLine(result, 'Reply added to the thread at')
+  },
+
+  resolve_comment(result) {
+    if (!['resolved', 'reopened'].includes(result.status)) {
+      return JSON.stringify(result)
+    }
+    return threadLine(
+      result,
+      result.status === 'resolved' ? 'Resolved the thread at' : 'Reopened the thread at'
+    )
+  },
+
+  list_reviews(result) {
+    if (!Array.isArray(result.reviews)) return JSON.stringify(result)
+    const where = result.path ? ` in ${result.path}` : ''
+    if (result.reviews.length === 0) return `No tracked changes are waiting${where}.`
+    return [
+      `${plural(result.total, 'tracked change')} waiting${where} (times in ${result.timeZone}):`,
+      ...result.reviews.flatMap(change => [
+        `${change.path}:${lineSpan(change.startLine, change.endLine)} ${change.type} by ${change.author}${change.time ? `, ${change.time}` : ''}:`,
+        ...indented(change.text),
+      ]),
+      ...omittedNote(result, result.reviews),
+    ].join('\n')
+  },
+
+  add_review(result) {
+    if (result.status !== 'suggested') return JSON.stringify(result)
+    const shift = result.lineDelta
+      ? ` Later lines moved by ${result.lineDelta > 0 ? '+' : ''}${result.lineDelta}; use these line numbers, not ones read before this change.`
+      : ''
+    return [
+      `Saved as a tracked change in ${result.path} at line ${lineSpan(result.startLine, result.endLine)}. It waits in the review panel for someone to accept or reject it.${shift}`,
+      ...(result.excerpt ? ['```', result.excerpt, '```'] : []),
+    ].join('\n')
+  },
+
+  list_history(result) {
+    if (result.sessions) {
+      return [
+        ...historyHeader(result),
+        ...result.sessions.map(session => {
+          const changes = session.changes.filter(change => change !== 'edited')
+          const notes = [
+            ...changes,
+            ...(session.pathThen ? [`then named ${session.pathThen}`] : []),
+          ]
+          return `${session.start} to ${session.end}  ${session.authors.join(', ')}  versions ${session.fromVersion} to ${session.toVersion}${notes.length ? `  (${notes.join('; ')})` : ''}`
+        }),
+        ...(result.omitted > 0 ? [`(${plural(result.omitted, 'older session')} not shown; pass an earlier endDate)`] : []),
+      ].join('\n')
+    }
+    if (!Array.isArray(result.files)) return JSON.stringify(result)
+    return [
+      ...historyHeader(result),
+      ...result.files.map(
+        file =>
+          `${file.path}  ${file.changes.join('; ')}  versions ${file.fromVersion} to ${file.toVersion}, ${plural(file.sessions, 'session')}  ${file.authors.join(', ')}  last ${file.lastTime}`
+      ),
+      ...(result.omitted > 0 ? [`(${plural(result.omitted, 'more file')} not shown; pass a shorter period)`] : []),
+    ].join('\n')
+  },
+
+  get_history_diff(result) {
+    const title = `${result.path}, version ${result.fromVersion} to ${result.toVersion}`
+    if (result.binary) return `${title}: a binary file, so there is no text to compare.`
+    if (result.ranges) {
+      return [
+        `${title}: ${plural(result.changeCount, 'change')}, too long to show at once. Call again with startLine and endLine of a range to read it (lines of version ${result.toVersion}):`,
+        ...result.ranges.map(
+          range =>
+            `lines ${lineSpan(range.startLine, range.endLine)}  +${range.addedChars} -${range.deletedChars} characters  ${range.authors.join(', ')}`
+        ),
+      ].join('\n')
+    }
+    if (!Array.isArray(result.changes)) return JSON.stringify(result)
+    const where = result.startLine
+      ? `, lines ${result.startLine} to ${result.endLine ?? 'the end'}`
+      : ''
+    if (result.changes.length === 0) return `${title}${where}: no text changed.`
+    return [
+      `${title}${where} (lines of version ${result.toVersion}):`,
+      ...result.changes.flatMap(change => [
+        `line ${lineSpan(change.startLine, change.endLine)} ${change.type} by ${change.authors.join(', ')}:`,
+        ...indented(change.text),
+      ]),
+      ...(result.nextStartLine
+        ? [`(more changes follow; call again with startLine ${result.nextStartLine})`]
+        : []),
+    ].join('\n')
+  },
+
   web_search(result) {
     if (!Array.isArray(result.results)) return JSON.stringify(result)
     const filters = [
@@ -1000,31 +1161,6 @@ const RENDERERS = {
     return lines.join('\n')
   },
 
-  list_comments(result) {
-    if (!Array.isArray(result.comments)) return JSON.stringify(result)
-    if (result.comments.length === 0) return 'No open comments.'
-    const lines = [`${result.total} open comment(s):`]
-    for (const comment of result.comments) {
-      lines.push(
-        `${comment.path}:${lineSpan(comment)} on "${oneLine(comment.text)}"`,
-        ...comment.messages.map(
-          message => `  ${oneLine(message.author)}: ${oneLine(message.content, 500)}`
-        )
-      )
-    }
-    if (result.truncated) {
-      lines.push(
-        `(${result.total - result.comments.length} more; pass path to list one file)`
-      )
-    }
-    return lines.join('\n')
-  },
-
-  add_comment(result) {
-    if (result.status !== 'added') return JSON.stringify(result)
-    return `Comment added at ${result.path}:${lineSpan(result)} on "${oneLine(result.text)}".`
-  },
-
   create_file(result) {
     if (result.status !== 'applied') return JSON.stringify(result)
     return `Created file ${result.path}.`
@@ -1177,8 +1313,6 @@ const UNTRUSTED_SOURCE = {
   get_references: 'project',
   get_packages: 'project',
   get_project_settings: 'project',
-  list_comments: 'project',
-  add_comment: 'project',
   compile_project: 'log',
   get_compile_result: 'log',
   get_compile_log: 'log',
@@ -1190,6 +1324,7 @@ const UNTRUSTED_SOURCE = {
   inspect_compiled_style: 'pdf',
   web_search: 'web',
   web_fetch: 'web',
+  ...Object.fromEntries([...COLLABORATOR_TOOLS].map(name => [name, 'project'])),
 }
 
 function untrustedSourceOf(name) {
@@ -1256,13 +1391,12 @@ const VERBATIM_TOOLS = new Set([
   'list_files',
   'edit_file',
   'create_file',
-  'list_comments',
-  'add_comment',
   'web_search',
   'web_fetch',
   'present_plan',
   CONNECTOR_SEARCH_TOOL,
   READ_CONNECTOR_RESULT_TOOL,
+  ...COLLABORATOR_TOOLS,
 ])
 
 function passesVerbatim(name) {

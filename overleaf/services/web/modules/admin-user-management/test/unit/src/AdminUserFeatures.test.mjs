@@ -1,10 +1,7 @@
-import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { db } from '../../../../../app/src/infrastructure/mongodb.mjs'
 import UserFeaturesUpdater from '../../../../../app/src/Features/Subscription/UserFeaturesUpdater.mjs'
-import Settings from '@overleaf/settings'
 import {
-  effectiveImportExport,
-  effectiveSyncFeatures,
   getAdminOverride,
   saveAdminOverride,
   installAdminFeaturesOnRefresh,
@@ -46,29 +43,6 @@ const USER_ID = '507f1f77bcf86cd799439011'
 describe('AdminUserFeatures', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-  })
-
-  describe('effectiveSyncFeatures', () => {
-    it.each(['googleDrive', 'gitlabSync', 'giteaSync', 'dropboxSync', 'nextcloudSync'])(
-      'honours site flag and override, on by default, for %s', async key => {
-        const flags = { googleDrive: 'enableGoogleDriveSync', gitlabSync: 'enableGitlabSync', giteaSync: 'enableGiteaSync', dropboxSync: 'enableDropboxSync', nextcloudSync: 'enableNextcloudSync' }
-        const flag = flags[key]
-        const previous = Settings[flag]
-        try {
-          Settings[flag] = false
-          expect((await effectiveSyncFeatures(USER_ID))[key]).toBeUndefined()
-          Settings[flag] = true
-          for (const value of [true, false]) {
-            db.users.findOne.mockResolvedValue({ featuresOverrides: [{ note: 'admin-panel', features: { [key]: value } }] })
-            expect((await effectiveSyncFeatures(USER_ID))[key]).toBe(value)
-          }
-          db.users.findOne.mockResolvedValue({ featuresOverrides: [] })
-          expect((await effectiveSyncFeatures(USER_ID))[key]).toBe(true)
-        } finally {
-          Settings[flag] = previous
-        }
-      }
-    )
   })
 
   describe('getAdminOverride', () => {
@@ -151,55 +125,6 @@ describe('AdminUserFeatures', () => {
     })
   })
 
-  describe('effectiveImportExport', () => {
-    const original = {
-      enablePandocConversions: Settings.enablePandocConversions,
-      enableBulkImport: Settings.enableBulkImport,
-      enablePythonRunner: Settings.enablePythonRunner,
-    }
-    afterEach(() => Object.assign(Settings, original))
-
-    it('reports only the features that are on site-wide', async () => {
-      db.users.findOne.mockResolvedValue({ featuresOverrides: [] })
-      Settings.enablePandocConversions = false
-      Settings.enableBulkImport = false
-      Settings.enablePythonRunner = false
-      expect(await effectiveImportExport(USER_ID)).toEqual({})
-
-      Settings.enablePandocConversions = true
-      Settings.enableBulkImport = true
-      Settings.enablePythonRunner = true
-      expect(await effectiveImportExport(USER_ID)).toEqual({
-        pandocConversions: true,
-        bulkImport: true,
-        pythonRunner: true,
-      })
-    })
-
-    it('follows the admin override', async () => {
-      Settings.enablePandocConversions = true
-      Settings.enableBulkImport = true
-      Settings.enablePythonRunner = true
-      db.users.findOne.mockResolvedValue({
-        featuresOverrides: [
-          {
-            note: 'admin-panel',
-            features: {
-              pandocConversions: false,
-              bulkImport: false,
-              pythonRunner: false,
-            },
-          },
-        ],
-      })
-      expect(await effectiveImportExport(USER_ID)).toEqual({
-        pandocConversions: false,
-        bulkImport: false,
-        pythonRunner: false,
-      })
-    })
-  })
-
   describe('installAdminFeaturesOnRefresh', () => {
     it('applies the admin core values last and passes every other argument on', async () => {
       const original = UserFeaturesUpdater.promises.updateFeatures
@@ -208,7 +133,12 @@ describe('AdminUserFeatures', () => {
         featuresOverrides: [
           {
             note: 'admin-panel',
-            features: { collaborators: 3, ai: true, googleDrive: false },
+            features: {
+              collaborators: 3,
+              offlineMode: false,
+              ai: true,
+              googleDrive: false,
+            },
           },
         ],
       })
@@ -217,7 +147,7 @@ describe('AdminUserFeatures', () => {
       installAdminFeaturesOnRefresh()
       await UserFeaturesUpdater.promises.updateFeatures(
         USER_ID,
-        { collaborators: 10, trackChanges: true },
+        { collaborators: 10, trackChanges: true, offlineMode: true },
         { extra: 'x' }
       )
 
@@ -225,7 +155,7 @@ describe('AdminUserFeatures', () => {
       expect(db.users.findOne).toHaveBeenCalledTimes(1)
       expect(original).toHaveBeenCalledWith(
         USER_ID,
-        { collaborators: 3, trackChanges: true },
+        { collaborators: 3, trackChanges: true, offlineMode: false },
         { extra: 'x' }
       )
     })

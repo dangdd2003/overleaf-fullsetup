@@ -30,8 +30,10 @@ describe('GoogleDriveHookHandler', () => {
   }
 
   const ProjectEntityHandler = {
-    promises: { getDocPathByProjectIdAndDocId: vi.fn(), getAllEntities: vi.fn() },
+    promises: { getDocPathFromProjectByDocId: vi.fn(), getAllEntities: vi.fn() },
   }
+
+  const ProjectGetter = { promises: { getProject: vi.fn() } }
 
   class MockObjectId {
     constructor(id) {
@@ -63,6 +65,10 @@ describe('GoogleDriveHookHandler', () => {
     () => ({ default: ProjectEntityHandler })
   )
 
+  vi.doMock('../../../../../app/src/Features/Project/ProjectGetter.mjs', () => ({
+    default: ProjectGetter,
+  }))
+
   const projectId = 'project-1'
   const entityId = 'entity-1'
 
@@ -73,7 +79,8 @@ describe('GoogleDriveHookHandler', () => {
     GoogleDriveSyncManager.hasProjectAccess.mockResolvedValue(true)
     db.googleDriveProjectStates.findOne.mockResolvedValue({ projectId, userId: "user-1" })
     db.googleDriveProjectStates.updateOne.mockResolvedValue({})
-    ProjectEntityHandler.promises.getDocPathByProjectIdAndDocId.mockResolvedValue(
+    ProjectGetter.promises.getProject.mockResolvedValue({ owner_ref: 'user-1' })
+    ProjectEntityHandler.promises.getDocPathFromProjectByDocId.mockResolvedValue(
       '/main.tex'
     )
 
@@ -229,7 +236,7 @@ describe('GoogleDriveHookHandler', () => {
 
   describe('onDocModified', () => {
     it('resolves the doc path and queues a doc upsert', async () => {
-      ProjectEntityHandler.promises.getDocPathByProjectIdAndDocId.mockResolvedValue(
+      ProjectEntityHandler.promises.getDocPathFromProjectByDocId.mockResolvedValue(
         '/chapters/intro.tex'
       )
 
@@ -242,6 +249,38 @@ describe('GoogleDriveHookHandler', () => {
       expect(entry.entityId).toBe('doc-9')
     })
 
+    it('reads the sync state and the project once each', async () => {
+      const project = { owner_ref: 'user-1' }
+      ProjectGetter.promises.getProject.mockResolvedValue(project)
+
+      await GoogleDriveHookHandler.onDocModified(projectId, 'doc-9', null, null)
+
+      expect(db.googleDriveProjectStates.findOne).toHaveBeenCalledTimes(1)
+      expect(ProjectGetter.promises.getProject).toHaveBeenCalledTimes(1)
+      expect(GoogleDriveSyncManager.hasProjectAccess).toHaveBeenCalledWith(
+        projectId,
+        'user-1',
+        project
+      )
+      expect(db.googleDriveProjectStates.updateOne).toHaveBeenCalledTimes(1)
+    })
+
+    it('queues nothing for an unlinked project, a missing doc or lost access', async () => {
+      db.googleDriveProjectStates.findOne.mockResolvedValueOnce({ userId: 'user-1', unlinked: true })
+      await GoogleDriveHookHandler.onDocModified(projectId, 'doc-9', null, null)
+      expect(ProjectGetter.promises.getProject).not.toHaveBeenCalled()
+
+      ProjectEntityHandler.promises.getDocPathFromProjectByDocId.mockResolvedValueOnce(null)
+      await GoogleDriveHookHandler.onDocModified(projectId, 'doc-9', null, null)
+      ProjectGetter.promises.getProject.mockResolvedValueOnce(null)
+      await GoogleDriveHookHandler.onDocModified(projectId, 'doc-9', null, null)
+      expect(logger.error).toHaveBeenCalledTimes(2)
+
+      GoogleDriveSyncManager.hasProjectAccess.mockResolvedValueOnce(false)
+      await GoogleDriveHookHandler.onDocModified(projectId, 'doc-9', null, null)
+      expect(db.googleDriveProjectStates.updateOne).not.toHaveBeenCalled()
+    })
+
     it('checks the project is linked before resolving the path', async () => {
       // Path resolution loads the whole project; skip it for unlinked projects.
       db.googleDriveProjectStates.findOne.mockResolvedValue(null)
@@ -249,7 +288,7 @@ describe('GoogleDriveHookHandler', () => {
       await GoogleDriveHookHandler.onDocModified(projectId, 'doc-9', null, null)
 
       expect(
-        ProjectEntityHandler.promises.getDocPathByProjectIdAndDocId
+        ProjectGetter.promises.getProject
       ).not.toHaveBeenCalled()
       expect(db.googleDriveProjectStates.updateOne).not.toHaveBeenCalled()
     })
@@ -263,7 +302,7 @@ describe('GoogleDriveHookHandler', () => {
     })
 
     it('ignores a doc whose path resolves to a build artefact', async () => {
-      ProjectEntityHandler.promises.getDocPathByProjectIdAndDocId.mockResolvedValue(
+      ProjectEntityHandler.promises.getDocPathFromProjectByDocId.mockResolvedValue(
         '/main.aux'
       )
       GoogleDriveSyncManager.isIgnoredFile.mockReturnValue(true)
@@ -274,7 +313,7 @@ describe('GoogleDriveHookHandler', () => {
     })
 
     it('never throws when the path cannot be resolved', async () => {
-      ProjectEntityHandler.promises.getDocPathByProjectIdAndDocId.mockRejectedValue(
+      ProjectEntityHandler.promises.getDocPathFromProjectByDocId.mockRejectedValue(
         new Error('doc not in project')
       )
 

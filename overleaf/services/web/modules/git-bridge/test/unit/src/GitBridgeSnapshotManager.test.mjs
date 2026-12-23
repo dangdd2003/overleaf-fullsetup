@@ -1,4 +1,4 @@
-import { describe, it, beforeEach, afterEach, expect } from 'vitest'
+import { describe, it, beforeEach, afterEach, expect, vi } from 'vitest'
 import sinon from 'sinon'
 import nock from 'nock'
 import GitBridgeSnapshotManager from '../../../app/src/GitBridgeSnapshotManager.mjs'
@@ -274,6 +274,25 @@ describe('GitBridgeSnapshotManager', function () {
     })
   })
 
+  it('reads the owner for getDoc only, not to check a push version', async function () {
+    const origGetUser = UserGetter.promises.getUser
+    const getUser = vi.fn(async () => ({ email: 'owner@example.com' }))
+    UserGetter.promises.getUser = getUser
+    try {
+      setMockProject(async () => ({ _id: projectId, version: 12, owner_ref: 'owner' }))
+      DocstoreManager.promises.getAllDocVersions = async () => []
+      expect(
+        await GitBridgeSnapshotManager.validatePushVersion(projectId, 11)
+      ).toMatchObject({ valid: false, code: 'outOfDate' })
+      expect(getUser).not.toHaveBeenCalled()
+      const meta = await GitBridgeSnapshotManager.getDoc(projectId)
+      expect(meta.latestVerBy.email).toBe('owner@example.com')
+      expect(getUser).toHaveBeenCalledTimes(1)
+    } finally {
+      UserGetter.promises.getUser = origGetUser
+    }
+  })
+
   describe('getSnapshotForVersion', function () {
     it('flushes document-updater, traverses project tree and returns srcs and atts', async function () {
       let flushed = false
@@ -356,11 +375,11 @@ describe('GitBridgeSnapshotManager', function () {
       expect(snapshot).toBeNull()
     })
 
-    it('returns null without calling getDoc when versionId is negative or non-integer', async function () {
-      let getDocCalled = false
-      const origGetDoc = GitBridgeSnapshotManager.getDoc
-      GitBridgeSnapshotManager.getDoc = async () => {
-        getDocCalled = true
+    it('returns null without reading the version when versionId is negative or non-integer', async function () {
+      let versionRead = false
+      const origGetLatestVersion = GitBridgeSnapshotManager._getLatestVersion
+      GitBridgeSnapshotManager._getLatestVersion = async () => {
+        versionRead = true
         return { latestVerId: 10 }
       }
       try {
@@ -372,7 +391,7 @@ describe('GitBridgeSnapshotManager', function () {
         'user-123'
           )
         ).toBeNull()
-        expect(getDocCalled).toBe(false)
+        expect(versionRead).toBe(false)
 
         expect(
           await GitBridgeSnapshotManager.getSnapshotForVersion(
@@ -382,7 +401,7 @@ describe('GitBridgeSnapshotManager', function () {
         'user-123'
           )
         ).toBeNull()
-        expect(getDocCalled).toBe(false)
+        expect(versionRead).toBe(false)
 
         expect(
           await GitBridgeSnapshotManager.getSnapshotForVersion(
@@ -392,7 +411,7 @@ describe('GitBridgeSnapshotManager', function () {
         'user-123'
           )
         ).toBeNull()
-        expect(getDocCalled).toBe(false)
+        expect(versionRead).toBe(false)
 
         expect(
           await GitBridgeSnapshotManager.getSnapshotForVersion(
@@ -402,7 +421,7 @@ describe('GitBridgeSnapshotManager', function () {
         'user-123'
           )
         ).toBeNull()
-        expect(getDocCalled).toBe(false)
+        expect(versionRead).toBe(false)
 
         expect(
           await GitBridgeSnapshotManager.getSnapshotForVersion(
@@ -412,9 +431,9 @@ describe('GitBridgeSnapshotManager', function () {
         'user-123'
           )
         ).toBeNull()
-        expect(getDocCalled).toBe(false)
+        expect(versionRead).toBe(false)
       } finally {
-        GitBridgeSnapshotManager.getDoc = origGetDoc
+        GitBridgeSnapshotManager._getLatestVersion = origGetLatestVersion
       }
     })
 

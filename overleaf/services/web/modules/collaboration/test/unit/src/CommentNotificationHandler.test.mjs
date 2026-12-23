@@ -562,6 +562,19 @@ describe('CommentNotificationHandler', () => {
         content: `Hey @[${memberId}] check this`,
       })
 
+      // Read once, without the file tree
+      expect(mockProjectGetter.promises.getProject).toHaveBeenCalledTimes(1)
+      expect(mockProjectGetter.promises.getProject).toHaveBeenCalledWith(
+        projectId,
+        {
+          name: 1,
+          owner_ref: 1,
+          collaberator_refs: 1,
+          readOnly_refs: 1,
+          reviewer_refs: 1,
+        }
+      )
+
       expect(
         mockNotificationsHandler.promises.createNotification
       ).toHaveBeenCalled()

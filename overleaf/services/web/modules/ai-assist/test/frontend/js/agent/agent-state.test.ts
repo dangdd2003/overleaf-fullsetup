@@ -271,6 +271,7 @@ describe('reduceAgentEvent', function () {
       id: 'plan_call_1',
       kind: 'plan',
       edit: undefined,
+      comment: undefined,
       settings: undefined,
       plan: '# The Plan',
       connector: undefined,

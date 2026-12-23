@@ -2,6 +2,7 @@ import './app/src/ModuleSettings.mjs'
 import Settings from '@overleaf/settings'
 import logger from '@overleaf/logger'
 import Router from './app/src/GiteaRouter.mjs'
+import { createChangeHooks } from '../file-sync/app/src/ProjectChanges.mjs'
 
 /**
  * @import { WebModule } from "../../types/web-module"
@@ -16,6 +17,14 @@ function isEnabled() {
 async function _provider() {
   return (await import('./app/src/GiteaSyncProvider.mjs')).default
 }
+
+const changeHooks = createChangeHooks({
+  source: 'gitea',
+  isEnabled,
+  async check(projectId, changes) {
+    return (await _provider()).manager.promises.checkProjectChanges(projectId, changes)
+  },
+})
 
 /** @type {WebModule} */
 const GiteaSyncModule = {
@@ -46,6 +55,7 @@ const GiteaSyncModule = {
       callback()
     },
     promises: {
+      ...changeHooks,
       projectModified: async ({ projectId }) => {
         if (!isEnabled()) return
         await (await _provider()).manager.promises.markProjectModified(projectId)

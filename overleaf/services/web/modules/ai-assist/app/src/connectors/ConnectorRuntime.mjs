@@ -1,6 +1,7 @@
 import crypto from 'node:crypto'
+import { connectorRefusal } from './ConnectorAccess.mjs'
 import { ConnectorModel } from './ConnectorModel.mjs'
-import { loadCredentials } from './ConnectorCredentials.mjs'
+import { loadManyCredentials } from './ConnectorCredentials.mjs'
 import {
   McpClient,
   ConnectorAuthError,
@@ -334,8 +335,10 @@ export class ConnectorSession {
       unavailable = [],
       toolSearch = 'auto',
       toolTimeoutSeconds,
+      userId = null,
     } = {}
   ) {
+    this.userId = userId
     this.signal = signal
     this.contextWindow = positiveNumber(contextWindow) ?? DEFAULT_CONTEXT_TOKENS
     this.pageChars = resultPageChars(contextWindow)
@@ -695,6 +698,8 @@ export class ConnectorSession {
   }
 
   async execute(name, args = {}, { signal } = {}) {
+    const refusal = this.userId && (await connectorRefusal(this.userId))
+    if (refusal) return { error: refusal.error }
     if (name === READ_RESULT_TOOL) return this._page(args?.id, args?.page)
     if (name === CONNECTOR_SEARCH_TOOL && this.deferred) {
       return this._search(args || {})
@@ -800,8 +805,7 @@ export class ConnectorSession {
   }
 }
 
-async function sessionEntry(connector) {
-  const credentials = await loadCredentials(connector._id)
+async function sessionEntry(connector, credentials) {
   const accessToken = await McpOAuth.currentAccessToken({
     connector,
     credentials,
@@ -854,7 +858,7 @@ export async function createConnectorSession({
   toolSearch,
   toolTimeoutSeconds,
 } = {}) {
-  const options = { signal, contextWindow, toolSearch, toolTimeoutSeconds }
+  const options = { signal, contextWindow, toolSearch, toolTimeoutSeconds, userId }
   if (!userId) return new ConnectorSession([], options)
 
   const query = { user_id: userId, enabled: true }
@@ -868,7 +872,10 @@ export async function createConnectorSession({
   const unavailable = docs
     .filter(doc => doc.status !== 'connected')
     .map(unavailableView)
-  const entries = await Promise.all(usable.map(sessionEntry))
+  const credentials = await loadManyCredentials(usable.map(doc => doc._id))
+  const entries = await Promise.all(
+    usable.map((doc, i) => sessionEntry(doc, credentials[i]))
+  )
   return new ConnectorSession(entries, { ...options, unavailable })
 }
 

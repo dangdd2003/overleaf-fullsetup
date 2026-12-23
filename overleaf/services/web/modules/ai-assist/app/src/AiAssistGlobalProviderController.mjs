@@ -1,6 +1,7 @@
 import Path from 'node:path'
 import Settings from '@overleaf/settings'
 import store from './AiAssistGlobalProviderStore.mjs'
+import { adminErrorMessage } from './connectors/ConnectorCrypto.mjs'
 
 const ADMIN_VIEW = Path.resolve(import.meta.dirname, '../views/admin')
 
@@ -21,7 +22,7 @@ export class AiAssistGlobalProviderController {
     try {
       res.json(await this.store.saveConfig({ provider: body.provider, fastProvider: body.fastProvider }))
     } catch (err) {
-      res.status(400).json({ error: err.message })
+      res.status(400).json({ error: adminErrorMessage(req, err) })
     }
   }
 
@@ -31,14 +32,17 @@ export class AiAssistGlobalProviderController {
     serverSearchEnabled: Boolean(Settings.aiAssist?.serverWebSearch?.enabled),
   })
 
-  getWebTools = async (req, res) => res.json(this.webToolsResponse(await this.store.getAdminWebSearch()))
+  getWebTools = async (req, res) => res.json({
+    ...this.webToolsResponse(await this.store.getAdminWebSearch()),
+    secretsUnreadable: await this.store.hasUnreadableWebSearch(),
+  })
 
   saveWebTools = async (req, res) => {
     if (!req.body || !Object.hasOwn(req.body, 'webSearch')) return res.status(400).json({ error: 'Missing webSearch' })
     try {
       return res.json(this.webToolsResponse(await this.store.saveWebSearch(req.body.webSearch)))
     } catch (err) {
-      return res.status(400).json({ error: err.message })
+      return res.status(400).json({ error: adminErrorMessage(req, err) })
     }
   }
 }

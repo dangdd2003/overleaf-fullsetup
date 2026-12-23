@@ -556,6 +556,13 @@ describe('compile tools', function () {
     expect(validated.issues).to.be.undefined
   })
 
+  it('sync_pdf_source reports a refused call instead of an empty page', async function () {
+    client.get.rejects(new OverleafApiError('forbidden', 'turned off', 403))
+    const result = await server.call('sync_pdf_source', { projectId: 'p1', page: 2 })
+    expect(result.isError).to.be.true
+    expect(result.structuredContent.error.code).to.equal('forbidden')
+  })
+
   it('sync_pdf_source looks up one spot when x and y are given', async function () {
     client.get.resolves({ synctex: { code: [{ file: 'main.tex', line: 3 }] } })
     await server.call('sync_pdf_source', { projectId: 'p1', page: 1, x: 100, y: 200 })

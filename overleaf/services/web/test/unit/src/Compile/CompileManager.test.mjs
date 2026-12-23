@@ -104,6 +104,12 @@ describe('CompileManager', function () {
       default: (ctx.ClsiManager = { promises: {} }),
     }))
 
+    vi.doMock('../../../../app/src/Features/Compile/CompileStats.mjs', () => ({
+      trackCompile: (ctx.trackCompile = sinon.spy(
+        (userId, options, compile) => compile()
+      )),
+    }))
+
     vi.doMock('../../../../app/src/infrastructure/RateLimiter.mjs', () => ({
       RateLimiter: sinon.stub().returns(ctx.rateLimiter),
     }))
@@ -186,6 +192,15 @@ describe('CompileManager', function () {
         ctx.UserGetter.promises.getUser
           .calledWith(ctx.project.owner_ref)
           .should.equal(true)
+      })
+
+      it('should count the compile for the user', function (ctx) {
+        sinon.assert.calledOnceWithExactly(
+          ctx.trackCompile,
+          ctx.user_id,
+          ctx.ClsiManager.promises.sendRequest.firstCall.args[3],
+          sinon.match.func
+        )
       })
 
       it('should run the compile with the compile limits', function (ctx) {

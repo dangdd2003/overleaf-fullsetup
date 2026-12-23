@@ -6,6 +6,7 @@ import Scheduler from '../jobs/Scheduler.mjs'
 import SyncSettings from '../jobs/SyncSettings.mjs'
 import SyncRun from '../jobs/SyncRun.mjs'
 import CatalogueService from '../services/CatalogueService.mjs'
+import GalleryReadService from '../services/GalleryReadService.mjs'
 import TemplateCrawlerService from '../services/TemplateCrawlerService.mjs'
 import TemplateHydrationService from '../services/TemplateHydrationService.mjs'
 import TemplateSourceAcquisitionService from '../services/TemplateSourceAcquisitionService.mjs'
@@ -176,10 +177,10 @@ export async function getStatus(req, res) {
 
 export async function getStatusSummary(req, res) {
   try {
-    const [summary, run] = await Promise.all([
-      CatalogueService.getSummaryCounts(),
-      SyncRun.read(),
-    ])
+    const run = await SyncRun.read()
+    const summary = await CatalogueService.getSummaryCounts(
+      SyncRun.tokensOf(run)
+    )
     return res.status(200).json({
       counts: summary.counts,
       run: SyncRun.view(run),
@@ -246,6 +247,8 @@ export async function hydrateItem(req, res) {
     } catch (err) {
       failure = err
       logError('tg.admin.hydrate_failed', err)
+    } finally {
+      GalleryReadService.clearListCache()
     }
     const sync = await currentSync(id, item)
     const failed = Boolean(failure) || sync.detailStatus === 'failed'
@@ -291,6 +294,8 @@ export async function refetchSource(req, res) {
       failure = err
       logError('tg.admin.source_failed', err)
       result = { status: 'failed' }
+    } finally {
+      GalleryReadService.clearListCache()
     }
     if (result?.status === 'in_progress') {
       return sendCode(res, 409, 'source_in_progress')

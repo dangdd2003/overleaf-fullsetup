@@ -1165,7 +1165,7 @@ export function registerCompileTools(server, deps) {
             .get(token, `/projects/${id}/synctex`, { ...common, page, h, v })
             .then(r => r?.synctex?.code ?? [])
             .catch(err => {
-              if (spots.length === 1) throw err
+              if (spots.length === 1 || err?.status === 403) throw err
               return []
             })
         )

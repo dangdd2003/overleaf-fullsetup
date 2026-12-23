@@ -18,6 +18,7 @@ const requireLibrary = expressify(async (req, res, next) => {
   if (!access.library) {
     return res.status(403).json({ error: 'feature_not_available' })
   }
+  req.referencesAccess = access
   next()
 })
 

@@ -200,7 +200,8 @@ async function _getSnapshotFromHistory(projectId, versionId, baseUrl, project, u
 }
 
 const GitBridgeSnapshotManager = {
-  async getDoc(projectId) {
+  /** The project with its latest version, or null if it does not exist. */
+  async _getLatestVersion(projectId) {
     try {
       if (DocumentUpdaterHandler?.promises?.flushProjectToMongo) {
         await DocumentUpdaterHandler.promises.flushProjectToMongo(projectId)
@@ -275,6 +276,13 @@ const GitBridgeSnapshotManager = {
       docstoreVersion,
       baseProjectVersion
     )
+    return { project, latestVerId }
+  },
+
+  async getDoc(projectId) {
+    const latest = await this._getLatestVersion(projectId)
+    if (!latest) return null
+    const { project, latestVerId } = latest
 
     let authorEmail = `git@${new URL(Settings.siteUrl).hostname}`
     let authorName = `${Settings.appName} User`
@@ -428,7 +436,7 @@ const GitBridgeSnapshotManager = {
       throw new Error('getSnapshotForVersion needs the base URL for file links')
     }
     if (!Number.isInteger(versionId) || versionId < 0) return null
-    const docInfo = await this.getDoc(projectId)
+    const docInfo = await this._getLatestVersion(projectId)
     if (!docInfo) return null
 
     try {
@@ -547,7 +555,7 @@ const GitBridgeSnapshotManager = {
   },
 
   async validatePushVersion(projectId, latestVerId) {
-    const docInfo = await this.getDoc(projectId)
+    const docInfo = await this._getLatestVersion(projectId)
     if (!docInfo) {
       return { valid: false, code: 'invalidProject' }
     }
@@ -808,7 +816,7 @@ const GitBridgeSnapshotManager = {
         }
       }
 
-      const docInfo = await this.getDoc(projectId)
+      const docInfo = await this._getLatestVersion(projectId)
       const newVersion = docInfo?.latestVerId || 0
 
       if (trustedPostbackUrl) {

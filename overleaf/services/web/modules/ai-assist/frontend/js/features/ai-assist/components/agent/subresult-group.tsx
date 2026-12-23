@@ -8,6 +8,8 @@ import { ToolCallCard } from './tool-call-card'
 import { ThinkingBlock } from './thinking-block'
 import { EditApprovalCard } from './edit-approval-card'
 import { SettingsApprovalCard } from './settings-approval-card'
+import { CommentApprovalCard } from './comment-approval-card'
+import { COMMENT_WRITE_TOOLS } from '../../agent/tools/collaborator-tools'
 import { PlanApprovalCard } from './plan-approval-card'
 import { ConnectorApprovalCard } from './connector-approval-card'
 import { ConnectorAuthCard } from './connector-auth-card'
@@ -55,25 +57,23 @@ export function ApprovalSubmission({
   children,
 }: {
   onDecision: DecisionHandler
-  children: (decide: (decision: ApprovalDecision) => Promise<boolean>) => ReactNode
+  children: (decide: DecisionHandler) => ReactNode
 }) {
   const { t } = useTranslation()
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState(false)
   const submittingRef = useRef(false)
-  const decide = async (decision: ApprovalDecision): Promise<boolean> => {
-    if (submittingRef.current) return false
+  const decide: DecisionHandler = async decision => {
+    if (submittingRef.current) return
     submittingRef.current = true
     setSubmitting(true)
     setError(false)
     try {
       await onDecision(decision)
-      return true
     } catch {
       submittingRef.current = false
       setSubmitting(false)
       setError(true)
-      return false
     }
   }
   return (
@@ -104,6 +104,20 @@ function renderApprovalCard(
     return (
       <ApprovalSubmission key={pendingCall.id} onDecision={decide}>
         {submit => <PlanApprovalCard plan={firstText(args.plan)} onDecision={submit} />}
+      </ApprovalSubmission>
+    )
+  }
+  if (COMMENT_WRITE_TOOLS.has(pendingCall.name)) {
+    const comment = approvalContext?.comment ?? {
+      path: firstText(args.path),
+      text: firstText(args.oldText),
+      comment: firstText(args.comment),
+      reopen: args.reopen === true,
+      toolName: pendingCall.name,
+    }
+    return (
+      <ApprovalSubmission key={pendingCall.id} onDecision={decide}>
+        {submit => <CommentApprovalCard comment={comment} onDecision={submit} />}
       </ApprovalSubmission>
     )
   }
@@ -171,7 +185,6 @@ function renderApprovalCard(
         <EditApprovalCard
           edit={approvalContext?.edit ?? getSafeEdit(pendingCall)}
           startLine={startLine}
-          callId={pendingCall.id}
           onDecision={submit}
         />
       )}
@@ -232,6 +245,13 @@ export function summariseToolCallActions(
       cancelledTools++
       continue
     }
+    // Not posted or not saved: leave it to the count of tools
+    if (
+      (COMMENT_WRITE_TOOLS.has(call.name) || call.name === 'add_review') &&
+      (isRejected || status === 'denied' || status === 'error')
+    ) {
+      continue
+    }
     counts[call.name] = (counts[call.name] ?? 0) + 1
   }
 
@@ -288,6 +308,26 @@ export function summariseToolCallActions(
     parts.push(n === 1
       ? i18next.t('ai_assist_recap_create_one', 'created __n__ file', { n })
       : i18next.t('ai_assist_recap_create_many', 'created __n__ files', { n }))
+  }
+  if (counts['list_comments']) {
+    parts.push(i18next.t('ai_assist_recap_read_comments', 'read comments'))
+  }
+  const suffix = (n: number) => (n > 1 ? ` (${n})` : '')
+  const commentWrites = [...COMMENT_WRITE_TOOLS].reduce(
+    (sum, name) => sum + (counts[name] ?? 0),
+    0
+  )
+  if (commentWrites > 0) {
+    parts.push(i18next.t('ai_assist_recap_updated_comments', 'updated comments__suffix__', { suffix: suffix(commentWrites) }))
+  }
+  if (counts['list_reviews']) {
+    parts.push(i18next.t('ai_assist_recap_read_reviews', 'read tracked changes'))
+  }
+  if (counts['add_review']) {
+    parts.push(i18next.t('ai_assist_recap_suggested_changes', 'suggested changes__suffix__', { suffix: suffix(counts['add_review']) }))
+  }
+  if (counts['list_history'] || counts['get_history_diff']) {
+    parts.push(i18next.t('ai_assist_recap_history', 'checked history'))
   }
   if (counts['present_plan']) {
     parts.push(i18next.t('ai_assist_recap_plan', 'presented plan'))
@@ -530,6 +570,7 @@ export const SubresultGroup: FC<{
       i.call.id === pendingApprovalId &&
       (i.call.name === 'edit_file' ||
         i.call.name === 'create_file' ||
+        COMMENT_WRITE_TOOLS.has(i.call.name) ||
         i.call.name.startsWith('configure_') ||
         i.call.name.startsWith('mcp__') ||
         i.call.name === 'web_fetch' ||

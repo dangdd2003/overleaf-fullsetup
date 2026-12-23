@@ -15,9 +15,7 @@ import DocstoreManager from '../../../../app/src/Features/Docstore/DocstoreManag
 import DocumentUpdaterHandler from '../../../../app/src/Features/DocumentUpdater/DocumentUpdaterHandler.mjs'
 import EditorController from '../../../../app/src/Features/Editor/EditorController.mjs'
 import Errors from '../../../../app/src/Features/Errors/Errors.js'
-import ReviewService from '../../../collaboration/app/src/ReviewService.mjs'
 import McpErrors from './McpErrors.mjs'
-import { assertReviewTools } from './McpReviewController.mjs'
 import { MAX_BINARY_BYTES, limitBinaryStream, tooLargeMessage } from './McpBinaryLimit.mjs'
 import McpUrlFetcher from './McpUrlFetcher.mjs'
 import { regexSearchLines } from './McpRegexSearch.mjs'
@@ -296,13 +294,20 @@ function globMatcher(glob) {
   }
 }
 
+/** The project's tree and root document, from one read. */
+async function entitiesWithRootDoc(projectId) {
+  const project = await ProjectGetter.promises.getProject(projectId, {
+    rootFolder: 1,
+    rootDoc_id: 1,
+  })
+  if (!project) throw new Errors.NotFoundError('project not found')
+  return { ...ProjectEntityHandler.getAllEntitiesFromProject(project), project }
+}
+
 async function getTree(req, res) {
   const projectId = req.params.projectId
-  const [{ docs, files, folders }, project] = await Promise.all([
-    ProjectEntityHandler.promises.getAllEntities(projectId),
-    ProjectGetter.promises.getProject(projectId, { rootDoc_id: 1 }),
-  ])
-  const rootDocId = project?.rootDoc_id?.toString()
+  const { docs, files, folders, project } = await entitiesWithRootDoc(projectId)
+  const rootDocId = project.rootDoc_id?.toString()
   const rootDoc = rootDocId
     ? docs.find(d => d.doc._id.toString() === rootDocId)
     : undefined
@@ -502,40 +507,12 @@ async function readDocs(req, res) {
  * SHA-256 of a document's text, as lines joined by newlines. Edit clients send
  * the hash of what they read, so a write made on a stale read is refused.
  */
-function contentHash(lines) {
+export function contentHash(lines) {
   return crypto.createHash('sha256').update(lines.join('\n')).digest('hex')
 }
 
-/**
- * Save new contents as tracked changes. The hash is checked against the live
- * text, and the write is tied to that version, so nothing typed since is lost.
- */
-async function suggestDoc(res, { projectId, docId, userId, target, lines, expectedHash }) {
-  const { lines: live, version } =
-    await DocumentUpdaterHandler.promises.getDocument(projectId, docId, -1)
-  if (expectedHash != null && contentHash(live) !== expectedHash) {
-    // Reads come from docstore: flush, so reading again returns the live text.
-    await DocumentUpdaterHandler.promises.flushDocToMongo(projectId, docId)
-    return McpErrors.send(
-      res,
-      McpErrors.CODES.CONFLICT,
-      `${target} changed since it was read; nothing was written`,
-      { hint: 'Read the document again, reapply the edit, then write it.' }
-    )
-  }
-  await ReviewService.suggestEdit({ projectId, docId, userId, lines, source: 'mcp', version })
-  res.json({
-    status: 'ok',
-    docId,
-    created: false,
-    suggested: true,
-    lineCount: lines.length,
-    previousLineCount: live.length,
-  })
-}
-
 async function writeDoc(req, res) {
-  const { path: docPath, content, expectedHash, suggest } = req.body || {}
+  const { path: docPath, content, expectedHash } = req.body || {}
   if (!docPath || typeof content !== 'string') {
     return McpErrors.send(
       res,
@@ -550,18 +527,10 @@ async function writeDoc(req, res) {
       'expectedHash must be a string'
     )
   }
-  if (suggest != null && typeof suggest !== 'boolean') {
-    return McpErrors.send(
-      res,
-      McpErrors.CODES.VALIDATION,
-      'suggest must be a boolean'
-    )
-  }
   const target = normalise(docPath)
   if (hasDotSegment(target)) {
     return McpErrors.send(res, McpErrors.CODES.VALIDATION, 'invalid path')
   }
-  if (suggest) await assertReviewTools(req.mcpUserId)
   const projectId = req.params.projectId
   const { docs, files, folders } =
     await ProjectEntityHandler.promises.getAllEntities(projectId)
@@ -576,17 +545,6 @@ async function writeDoc(req, res) {
   const variant = caseVariantFolder(path.dirname(target), folders)
   if (variant) return folderCaseConflict(res, target, variant)
   const existing = docs.find(d => normalise(d.path) === target)
-  if (suggest) {
-    if (!existing) return notFound(res, target, pathsOf(docs, files))
-    return suggestDoc(res, {
-      projectId,
-      docId: existing.doc._id.toString(),
-      userId: req.mcpUserId,
-      target,
-      lines: splitLines(content),
-      expectedHash,
-    })
-  }
   let previousLineCount
   if (existing) {
     const { lines: previous } = await DocstoreManager.promises.getDoc(
@@ -1083,6 +1041,22 @@ async function downloadFile(req, res) {
   return notFound(res, target, pathsOf(docs, files))
 }
 
+/**
+ * Reads the lines of a project's documents by id. More than a few come from
+ * one docstore call; an id it misses is fetched on its own.
+ */
+async function linesReader(projectId, count) {
+  const linesById = new Map()
+  if (count > 2) {
+    const all = await DocstoreManager.promises.getAllDocs(projectId)
+    for (const d of all || []) linesById.set(String(d._id), d.lines)
+  }
+  return async id =>
+    linesById.has(String(id))
+      ? linesById.get(String(id))
+      : (await DocstoreManager.promises.getDoc(projectId, id)).lines
+}
+
 async function searchFiles(req, res) {
   const { projectId } = req.params
   const query = req.query?.query
@@ -1141,6 +1115,7 @@ async function searchFiles(req, res) {
     .filter(d => inScope(d.path) && matchesGlob(d.path))
     .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
 
+  const readLines = await linesReader(projectId, candidates.length)
   const matches = []
   let filesSearched = 0
   let truncated = false
@@ -1155,15 +1130,13 @@ async function searchFiles(req, res) {
 
   if (regex) {
     // Each document is copied into the search worker, so the text is capped
-    // and checked batch by batch: a large project is refused before the rest
-    // of it is fetched.
     const docLines = []
     let chars = 0
     for (let start = 0; start < candidates.length; start += SEARCH_BATCH_SIZE) {
       const batch = candidates.slice(start, start + SEARCH_BATCH_SIZE)
       const batchLines = await Promise.all(
         batch.map(async d => {
-          const { lines } = await DocstoreManager.promises.getDoc(projectId, d.id)
+          const lines = await readLines(d.id)
           return Array.isArray(lines) ? lines : []
         })
       )
@@ -1234,20 +1207,18 @@ async function searchFiles(req, res) {
     })
   }
 
-  // Documents are fetched a batch at a time, so a large project is not one
-  // round trip per document. The early stop still happens within a batch.
+  // Documents are searched a batch at a time. The early stop still happens
+  // within a batch.
   search: for (
     let start = 0;
     start < candidates.length;
     start += SEARCH_BATCH_SIZE
   ) {
     const batch = candidates.slice(start, start + SEARCH_BATCH_SIZE)
-    const batchDocs = await Promise.all(
-      batch.map(d => DocstoreManager.promises.getDoc(projectId, d.id))
-    )
+    const batchLines = await Promise.all(batch.map(d => readLines(d.id)))
     for (let k = 0; k < batch.length; k++) {
       const d = batch[k]
-      const { lines } = batchDocs[k]
+      const lines = batchLines[k]
       filesSearched++
       if (!Array.isArray(lines)) continue
       for (let i = 0; i < lines.length; i++) {
@@ -1290,10 +1261,7 @@ async function deleteEntity(req, res) {
     )
   }
 
-  const [{ docs, files, folders }, project] = await Promise.all([
-    ProjectEntityHandler.promises.getAllEntities(projectId),
-    ProjectGetter.promises.getProject(projectId, { rootDoc_id: 1 }),
-  ])
+  const { docs, files, folders, project } = await entitiesWithRootDoc(projectId)
   const doc = docs.find(d => normalise(d.path) === target)
   const file = files.find(f => normalise(f.path) === target)
   const folder = folders.find(f => normalise(f.path) === target)
@@ -1301,7 +1269,7 @@ async function deleteEntity(req, res) {
     return notFound(res, target, pathsOf(docs, files, folders))
   }
 
-  const rootDocId = project?.rootDoc_id?.toString()
+  const rootDocId = project.rootDoc_id?.toString()
   const insideTarget = path => path === target || path.startsWith(`${target}/`)
   if (
     rootDocId &&

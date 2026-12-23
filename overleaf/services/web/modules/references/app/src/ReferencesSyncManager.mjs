@@ -93,6 +93,9 @@ export async function setSyncedLibraries(userId, provider, libraries) {
       { upsert: true }
     )
   }
+  // The provider's answer above can take a while
+  const { librarySync } = await getAccess(userId)
+  if (!librarySync) return { queued: false }
   return await requestSync(userId, { force: true })
 }
 
@@ -107,12 +110,10 @@ export async function removeProvider(userId, provider) {
 
 /**
  * Queues a sync of everything ticked. Without `force`, only when the last one
- * is older than the sync interval.
+ * is older than the sync interval. The caller checks access to Library sync.
  * @returns {Promise<{ queued: boolean }>}
  */
 export async function requestSync(userId, { force = false } = {}) {
-  const { librarySync } = await getAccess(userId)
-  if (!librarySync) return { queued: false }
   const states = await db.librarySyncStates.find(owner(userId)).toArray()
   if (states.length === 0) return { queued: false }
   const dueBefore =

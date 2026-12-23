@@ -6,6 +6,7 @@ import { EventEmitter } from 'node:events'
 import { AiAssistProviderController } from '../../../app/src/AiAssistProviderController.mjs'
 import { createProviderClient } from '../../../app/src/AiAssistProviders.mjs'
 import { ProviderError } from '../../../app/src/AiAssistErrors.mjs'
+import { ConnectorSecretUnavailableError } from '../../../app/src/connectors/ConnectorCrypto.mjs'
 
 function fakeRes() {
   const res = new EventEmitter()
@@ -111,6 +112,26 @@ describe('AiAssistProviderController', function () {
     await controller.listModels({ body: {} }, res)
 
     expect(res.statusCode).to.equal(400)
+  })
+
+  it('answers a saved key that cannot be opened with a 400 and the reason, which proxies pass on', async function () {
+    const controller = new AiAssistProviderController({ clientFactory: sinon.stub() })
+    globalProviderStore.getInternal.rejects(new ConnectorSecretUnavailableError())
+    globalProviderStore.getInternalWebSearch.rejects(new ConnectorSecretUnavailableError())
+    for (const route of ['listModels', 'testPrimary', 'testFast', 'testWebSearch']) {
+      const res = fakeRes()
+      await controller[route]({ body: {}, i18n: { translate: key => `t:${key}` } }, res)
+      expect(res.statusCode, route).to.equal(400)
+      expect(res.body.error).to.deep.equal({
+        code: 'SECRET_UNAVAILABLE',
+        message: 't:ai_assist_saved_secret_unreadable',
+      })
+    }
+    globalProviderStore.getInternal.rejects(Object.assign(new Error('not set'), { code: 'SECRET_NOT_CONFIGURED' }))
+    const res = fakeRes()
+    await controller.listModels({ body: {} }, res)
+    expect(res.statusCode).to.equal(400)
+    expect(res.body.error.message).to.equal('not set')
   })
 
   it('returns upstream failures as 502 with the provider message', async function () {

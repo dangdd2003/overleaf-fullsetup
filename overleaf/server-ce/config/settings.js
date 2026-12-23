@@ -103,6 +103,8 @@ const settings = {
   splitTestOverrides: {
     // Modals follow the user's overall theme, as on overleaf.com
     'themed-modals': 'enabled',
+    // Enhanced offline editing (time limit: see defaultFeatures.offlineMode)
+    'intermittent-connection-improvements': 'enabled',
     ...(pandocConversionsEnabled && {
       'import-docx': 'enabled',
       'import-markdown': 'enabled',
@@ -111,6 +113,10 @@ const settings = {
       'export-html': 'enabled',
     }),
   },
+
+  // Read by document-updater: ops kept per doc for clients to catch up on after
+  // being offline. Upstream keeps 100, too few for the longer offline limit.
+  docOpsMaxLength: 1000,
 
   // Read by web (routes and UI) and by clsi (conversion endpoints)
   enablePandocConversions: pandocConversionsEnabled,
@@ -400,6 +406,8 @@ const settings = {
     compileGroup: 'standard',
     trackChanges: true,
     references: true,
+    // Keep typing for 10 minutes after losing the connection, not 2
+    offlineMode: true,
   },
 }
 

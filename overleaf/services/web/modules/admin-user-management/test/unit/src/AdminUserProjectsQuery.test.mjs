@@ -134,7 +134,7 @@ vi.mock('../../../app/src/AdminUserQuery.mjs', () => ({
 vi.mock('../../../../../app/src/models/Project.mjs', () => ({
   Project: {
     find: vi.fn(),
-    countDocuments: vi.fn(),
+    aggregate: vi.fn(),
   },
 }))
 
@@ -172,9 +172,20 @@ describe('AdminUserProjectsQuery Controller', () => {
   let req
   let res
 
+  // The $facet answer: a status without projects has no rows
+  function mockLiveCounts(counts) {
+    const facet = Object.fromEntries(
+      ['all', 'active', 'archived', 'trashed'].map(key => [
+        key,
+        counts[key] ? [{ n: counts[key] }] : [],
+      ])
+    )
+    Project.aggregate.mockReturnValue({ exec: async () => [facet] })
+  }
+
   beforeEach(() => {
     vi.clearAllMocks()
-    Project.countDocuments.mockResolvedValue(0)
+    mockLiveCounts({})
     db.deletedProjects.countDocuments.mockResolvedValue(0)
 
     req = {
@@ -193,11 +204,11 @@ describe('AdminUserProjectsQuery Controller', () => {
   describe('getUserProjects', () => {
     // A find() chain that resolves to the given projects, with the calls kept
     function mockLiveFind(projects, total) {
-      const mockLimit = vi.fn().mockResolvedValue(projects)
+      const mockLimit = vi.fn(() => ({ lean: async () => projects }))
       const mockSkip = vi.fn().mockReturnValue({ limit: mockLimit })
       const mockSort = vi.fn().mockReturnValue({ skip: mockSkip })
       Project.find.mockReturnValue({ sort: mockSort })
-      Project.countDocuments.mockResolvedValue(total)
+      mockLiveCounts({ all: total, active: total, archived: total, trashed: total })
       return { mockSort, mockSkip, mockLimit }
     }
 
@@ -376,18 +387,18 @@ describe('AdminUserProjectsQuery Controller', () => {
     it('counts each disjoint status for the owner and searches IDs in both collections', async () => {
       mockLiveFind([], 0)
       mockDeletedFind([], 0)
-      Project.countDocuments.mockReset()
-        .mockResolvedValueOnce(6).mockResolvedValueOnce(2)
-        .mockResolvedValueOnce(1).mockResolvedValueOnce(3)
+      mockLiveCounts({ all: 6, active: 2, archived: 1, trashed: 3 })
       db.deletedProjects.countDocuments.mockResolvedValue(4)
       req.query = { status: 'archived', search: validUserId }
       await AdminUserManagementController.getUserProjects(req, res)
-      const queries = Project.countDocuments.mock.calls.map(([query]) => query)
-      expect(queries).toHaveLength(4)
-      expect(queries[0]).toEqual({ owner_ref: expect.any(ObjectId), $or: [{ name: expect.any(RegExp) }, { _id: expect.any(ObjectId) }] })
-      expect(queries[1]).toMatchObject({ archived: { $ne: expect.any(ObjectId) }, trashed: { $ne: expect.any(ObjectId) } })
-      expect(queries[2]).toMatchObject({ archived: expect.any(ObjectId), trashed: { $ne: expect.any(ObjectId) } })
-      expect(queries[3]).toMatchObject({ trashed: expect.any(ObjectId) })
+      expect(Project.aggregate).toHaveBeenCalledTimes(1)
+      const [{ $match }, { $project }, { $facet }] = Project.aggregate.mock.calls[0][0]
+      expect($match).toEqual({ owner_ref: expect.any(ObjectId), $or: [{ name: expect.any(RegExp) }, { _id: expect.any(ObjectId) }] })
+      expect($project).toEqual({ archived: 1, trashed: 1 })
+      expect($facet.all[0].$match).toEqual({})
+      expect($facet.active[0].$match).toEqual({ archived: { $ne: expect.any(ObjectId) }, trashed: { $ne: expect.any(ObjectId) } })
+      expect($facet.archived[0].$match).toEqual({ archived: expect.any(ObjectId), trashed: { $ne: expect.any(ObjectId) } })
+      expect($facet.trashed[0].$match).toEqual({ trashed: expect.any(ObjectId) })
       expect(db.deletedProjects.countDocuments).toHaveBeenCalledWith(expect.objectContaining({
         'deleterData.deletedProjectOwnerId': expect.any(ObjectId),
         $or: [{ 'project.name': expect.any(RegExp) }, { 'deleterData.deletedProjectId': expect.any(ObjectId) }],
@@ -527,11 +538,12 @@ describe('AdminUserProjectsQuery Controller', () => {
       Project.find.mockReturnValue({
         sort: vi.fn().mockReturnValue({
           skip: vi.fn().mockReturnValue({
-            limit: vi.fn().mockRejectedValue(new Error('DB error')),
+            limit: vi.fn(() => ({
+              lean: vi.fn().mockRejectedValue(new Error('DB error')),
+            })),
           }),
         }),
       })
-      Project.countDocuments.mockResolvedValue(0)
 
       await AdminUserManagementController.getUserProjects(req, res)
 

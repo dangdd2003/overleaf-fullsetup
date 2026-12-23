@@ -1,5 +1,6 @@
 // overleaf/services/web/modules/template-gallery/app/src/jobs/handlers/DedupJob.mjs
 import { runDedup } from '../../storage/DedupCollector.mjs'
+import GalleryReadService from '../../services/GalleryReadService.mjs'
 import { DEFAULTS } from '../../TemplateGalleryDefaults.mjs'
 
 /**
@@ -19,7 +20,7 @@ export async function run(job, ctx = {}) {
     dryRun: payload.dryRun === true,
     purge: payload.purge === true,
     budgetMs: cfg?.runner?.dedupBudgetMs || undefined,
-  })
+  }).finally(GalleryReadService.clearListCache)
   return {
     ok: true,
     dryRun: report.dryRun,

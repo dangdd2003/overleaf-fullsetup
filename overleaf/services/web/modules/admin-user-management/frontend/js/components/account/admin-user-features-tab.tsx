@@ -7,10 +7,25 @@ import OLFormControl from '@/shared/components/ol/ol-form-control'
 import OLFormSwitch from '@/shared/components/ol/ol-form-switch'
 import { postJSON } from '@/infrastructure/fetch-json'
 
+// Groups of AI assistant and MCP tools, in display order
+const TOOL_GROUPS = [
+  'readingTools',
+  'editingTools',
+  'compileTools',
+  'pdfTools',
+  'settingsTools',
+  'collaboratorTools',
+  'webTools',
+  'connectorTools',
+  'projectTools',
+  'tagTools',
+] as const
+type ToolGroupKey = (typeof TOOL_GROUPS)[number]
 type SwitchKey =
   | 'trackChanges'
   | 'versioning'
   | 'symbolPalette'
+  | 'offlineMode'
   | 'gitBridge'
   | 'googleDrive'
   | 'githubSync'
@@ -31,13 +46,114 @@ type SwitchKey =
   | 'liveReferenceSearch'
   | 'ai'
   | 'mcp'
+  | ToolGroupKey
 type NumberKey = 'collaborators' | 'compileTimeout'
 type Form = Record<SwitchKey, boolean> & Record<NumberKey, string>
+
+export function featureLabels(
+  t: ReturnType<typeof useTranslation>['t']
+): Record<SwitchKey | NumberKey, string> {
+  return {
+    trackChanges: t('track_changes', 'Track changes'),
+    versioning: t('full_project_history', 'Full project history'),
+    symbolPalette: t('symbol_palette', 'Symbol palette'),
+    offlineMode: t('offline_editing', 'Offline editing'),
+    gitBridge: t('git_integration', 'Git integration'),
+    googleDrive: t('google_drive', 'Google Drive'),
+    githubSync: t('github', 'GitHub'),
+    gitlabSync: t('gitlab', 'GitLab'),
+    giteaSync: t('gitea', 'Gitea'),
+    dropboxSync: t('dropbox', 'Dropbox'),
+    nextcloudSync: t('nextcloud', 'Nextcloud'),
+    pandocConversions: t('document_conversion', 'Document conversion'),
+    bulkImport: t('bulk_project_import', 'Bulk project import'),
+    pythonRunner: t('python_runner', 'Python runner'),
+    library: t('my_library', 'My Library'),
+    visualBibEditor: t('visual_bib_editor', 'Visual .bib editor'),
+    citeAutocomplete: t(
+      'cite_autocomplete_with_library',
+      'Citation suggestions from your library'
+    ),
+    referencePicker: t('reference_search', 'Advanced reference search'),
+    accountLinking: t('reference_manager_linking', 'Zotero and Mendeley linking'),
+    linkedBibFiles: t(
+      'linked_bib_files',
+      'Zotero and Mendeley .bib files in projects'
+    ),
+    librarySync: t('reference_sync', 'Reference manager sync'),
+    liveReferenceSearch: t(
+      'live_reference_search',
+      'Live search in reference managers'
+    ),
+    ai: t('ai_features', 'AI features'),
+    mcp: t('personal_access_token_scope_mcp', 'AI assistant (MCP)'),
+    readingTools: t('ai_reading_tools', 'AI reading tools'),
+    editingTools: t('ai_editing_tools', 'AI file editing tools'),
+    compileTools: t('ai_compile_tools', 'AI compile tools'),
+    pdfTools: t('ai_pdf_tools', 'AI PDF tools'),
+    settingsTools: t('ai_settings_tools', 'AI settings tools'),
+    collaboratorTools: t('ai_collaborator_tools', 'AI collaborator tools'),
+    webTools: t('ai_web_tools', 'AI web tools'),
+    connectorTools: t('ai_connector_tools', 'AI connector tools'),
+    projectTools: t('mcp_project_tools', 'MCP project tools'),
+    tagTools: t('mcp_tag_tools', 'MCP tag tools'),
+    collaborators: t('collaborators_per_project', 'Collaborators per project'),
+    compileTimeout: t('compile_timeout', 'Compile timeout'),
+  }
+}
+
+function toolGroupHints(
+  t: ReturnType<typeof useTranslation>['t']
+): Record<ToolGroupKey, string> {
+  return {
+    readingTools: t(
+      'ai_reading_tools_hint',
+      'Listing, reading and searching files, in the AI assistant and over MCP; listing projects and downloading, over MCP. Edits and suggested changes over MCP that read the file first need it too.'
+    ),
+    editingTools: t(
+      'ai_editing_tools_hint',
+      'Editing and creating files, in the AI assistant and over MCP; fixing compile errors with AI; moving, deleting and uploading files, over MCP'
+    ),
+    compileTools: t(
+      'ai_compile_tools_hint',
+      'Compiling and reading the log, in the AI assistant and over MCP; counting words, over MCP'
+    ),
+    pdfTools: t(
+      'ai_pdf_tools_hint',
+      'Viewing, searching and comparing the compiled PDF, in the AI assistant and over MCP; downloading it, over MCP. The AI assistant needs the compile tools for this.'
+    ),
+    settingsTools: t(
+      'ai_settings_tools_hint',
+      'Project, editor and appearance settings, in the AI assistant; changing project settings and the project name, over MCP'
+    ),
+    collaboratorTools: t(
+      'ai_collaborator_tools_hint',
+      'Comments, tracked changes and history, in the AI assistant and over MCP'
+    ),
+    webTools: t(
+      'ai_web_tools_hint',
+      'Web search and opening web pages, in the AI assistant'
+    ),
+    connectorTools: t(
+      'ai_connector_tools_hint',
+      'Adding connectors and using their tools, in the AI assistant'
+    ),
+    projectTools: t(
+      'mcp_project_tools_hint',
+      'Creating, copying, archiving, trashing, restoring and deleting projects, over MCP'
+    ),
+    tagTools: t(
+      'mcp_tag_tools_hint',
+      'Listing, creating, changing and deleting project tags, over MCP'
+    ),
+  }
+}
 
 const SWITCHES: SwitchKey[] = [
   'trackChanges',
   'versioning',
   'symbolPalette',
+  'offlineMode',
   'gitBridge',
   'googleDrive',
   'githubSync',
@@ -58,11 +174,13 @@ const SWITCHES: SwitchKey[] = [
   'liveReferenceSearch',
   'ai',
   'mcp',
+  ...TOOL_GROUPS,
 ]
 
-// a switch left unset counts as on
+// a switch left unset counts as on, but the editor needs
+// offline editing to be set
 const isOn = (features: Record<string, any>, key: string) =>
-  features[key] !== false
+  key === 'offlineMode' ? features[key] === true : features[key] !== false
 
 // -1 is unlimited, otherwise at least 1
 const validCollaborators = (value: string) =>
@@ -76,6 +194,7 @@ function formFrom(user: any): Form {
     trackChanges: isOn(f, 'trackChanges'),
     versioning: isOn(f, 'versioning'),
     symbolPalette: isOn(f, 'symbolPalette'),
+    offlineMode: isOn(f, 'offlineMode'),
     gitBridge: isOn(f, 'gitBridge'),
     googleDrive: isOn(f, 'googleDrive'),
     githubSync: isOn(f, 'githubSync'),
@@ -96,6 +215,16 @@ function formFrom(user: any): Form {
     liveReferenceSearch: isOn(f, 'liveReferenceSearch'),
     ai: isOn(f, 'ai'),
     mcp: isOn(f, 'mcp'),
+    readingTools: isOn(f, 'readingTools'),
+    editingTools: isOn(f, 'editingTools'),
+    compileTools: isOn(f, 'compileTools'),
+    pdfTools: isOn(f, 'pdfTools'),
+    settingsTools: isOn(f, 'settingsTools'),
+    collaboratorTools: isOn(f, 'collaboratorTools'),
+    webTools: isOn(f, 'webTools'),
+    connectorTools: isOn(f, 'connectorTools'),
+    projectTools: isOn(f, 'projectTools'),
+    tagTools: isOn(f, 'tagTools'),
     collaborators: String(f.collaborators ?? ''),
     compileTimeout: String(f.compileTimeout ?? ''),
   }
@@ -134,6 +263,7 @@ export default function AdminUserFeaturesTab({
   pandocConversionsEnabled = false,
   bulkImportEnabled = false,
   pythonRunnerEnabled = false,
+  offlineEditingEnabled = false,
   gitBridgeEnabled = false,
   mcpEnabled = false,
   referencesEnabled = false,
@@ -154,6 +284,7 @@ export default function AdminUserFeaturesTab({
   pandocConversionsEnabled?: boolean
   bulkImportEnabled?: boolean
   pythonRunnerEnabled?: boolean
+  offlineEditingEnabled?: boolean
   gitBridgeEnabled?: boolean
   mcpEnabled?: boolean
   referencesEnabled?: boolean
@@ -166,12 +297,17 @@ export default function AdminUserFeaturesTab({
   const { t } = useTranslation()
   const features: Record<string, any> = user.features ?? {}
   const adminFeatures: Record<string, any> = user.adminFeatures ?? {}
+  // The server reports a tool group only where the AI chat or MCP can offer it
+  const toolGroups = TOOL_GROUPS.filter(key => features[key] !== undefined)
+  const hints = toolGroupHints(t)
   const [form, setForm] = useState<Form>(() => formFrom(user))
   const [saving, setSaving] = useState(false)
 
-  const validForm =
-    validCollaborators(form.collaborators) &&
+  // The site's own timeout can be out of range; only a value the admin types is checked
+  const timeoutValid =
+    form.compileTimeout === String(features.compileTimeout ?? '') ||
     validCompileTimeout(form.compileTimeout)
+  const validForm = validCollaborators(form.collaborators) && timeoutValid
   const body = changesFrom(form, features)
   const dirty = Object.keys(body).length > 0
 
@@ -187,12 +323,16 @@ export default function AdminUserFeaturesTab({
         features: res.features,
         adminFeatures: res.adminFeatures,
       }
-      // the keys sent now show the server's values; other edits stay
+      // Unsaved edits stay. Every other key shows the server's value: one
+      // switch can change what another one shows
+      const shown = formFrom(user)
       const fromServer = formFrom(updated)
       setForm(prev => {
         const next: Record<string, unknown> = { ...prev }
-        for (const key of Object.keys(body)) {
-          next[key] = fromServer[key as keyof Form]
+        for (const key of Object.keys(prev) as (keyof Form)[]) {
+          if (Object.hasOwn(body, key) || prev[key] === shown[key]) {
+            next[key] = fromServer[key]
+          }
         }
         return next as Form
       })
@@ -212,42 +352,7 @@ export default function AdminUserFeaturesTab({
   const setNumber = (key: NumberKey, value: string) =>
     setForm(prev => ({ ...prev, [key]: value }))
 
-  const labels: Record<SwitchKey | NumberKey, string> = {
-    trackChanges: t('track_changes', 'Track changes'),
-    versioning: t('full_project_history', 'Full project history'),
-    symbolPalette: t('symbol_palette', 'Symbol palette'),
-    gitBridge: t('git_integration', 'Git integration'),
-    googleDrive: t('google_drive', 'Google Drive'),
-    githubSync: t('github', 'GitHub'),
-    gitlabSync: t('gitlab', 'GitLab'),
-    giteaSync: t('gitea', 'Gitea'),
-    dropboxSync: t('dropbox', 'Dropbox'),
-    nextcloudSync: t('nextcloud', 'Nextcloud'),
-    pandocConversions: t('document_conversion', 'Document conversion'),
-    bulkImport: t('bulk_project_import', 'Bulk project import'),
-    pythonRunner: t('python_runner', 'Python runner'),
-    library: t('my_library', 'My Library'),
-    visualBibEditor: t('visual_bib_editor', 'Visual .bib editor'),
-    citeAutocomplete: t(
-      'cite_autocomplete_with_library',
-      'Citation suggestions from your library'
-    ),
-    referencePicker: t('reference_search', 'Advanced reference search'),
-    accountLinking: t('reference_manager_linking', 'Zotero and Mendeley linking'),
-    linkedBibFiles: t(
-      'linked_bib_files',
-      'Zotero and Mendeley .bib files in projects'
-    ),
-    librarySync: t('reference_sync', 'Reference manager sync'),
-    liveReferenceSearch: t(
-      'live_reference_search',
-      'Live search in reference managers'
-    ),
-    ai: t('ai_features', 'AI features'),
-    mcp: t('personal_access_token_scope_mcp', 'AI assistant (MCP)'),
-    collaborators: t('collaborators_per_project', 'Collaborators per project'),
-    compileTimeout: t('compile_timeout', 'Compile timeout'),
-  }
+  const labels = featureLabels(t)
 
   const row = (
     key: string,
@@ -282,7 +387,7 @@ export default function AdminUserFeaturesTab({
             </>
           ) : (
             <span className="small text-muted">
-              {t('default', 'Default')}
+              {t('admin_stats_default', 'Default')}
             </span>
           )}
         </div>
@@ -340,10 +445,21 @@ export default function AdminUserFeaturesTab({
       rows: [
         numberRow(
           'compileTimeout',
-          validCompileTimeout(form.compileTimeout),
+          timeoutValid,
           t('admin_features_compile_timeout_hint', 'Seconds, from 1 to 600')
         ),
         switchRow('symbolPalette'),
+        ...(offlineEditingEnabled
+          ? [
+              switchRow(
+                'offlineMode',
+                t(
+                  'offline_editing_hint',
+                  'Longer editing without a connection. When it is off, the editor pauses after 2 minutes offline.'
+                )
+              ),
+            ]
+          : []),
         ...(pythonRunnerEnabled
           ? [
               switchRow(
@@ -390,11 +506,14 @@ export default function AdminUserFeaturesTab({
           },
         ]
       : []),
-    ...(aiEnabled
+    ...(aiEnabled || toolGroups.length > 0
       ? [
           {
             title: t('ai_features', 'AI features'),
-            rows: [switchRow('ai')],
+            rows: [
+              ...(aiEnabled ? [switchRow('ai')] : []),
+              ...toolGroups.map(key => switchRow(key, hints[key])),
+            ],
           },
         ]
       : []),

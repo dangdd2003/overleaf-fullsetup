@@ -93,9 +93,7 @@ describe('requireBearerToken', function () {
       const next = sinon.stub()
 
       await middleware(req, res, next)
-      expect(client.get.calledOnceWith('olp_validtoken', '/projects')).to.be.true
-      // Validation needs one row, not a full project listing.
-      expect(client.get.firstCall.args[2]).to.deep.equal({ limit: 1 })
+      expect(client.get.calledOnceWith('olp_validtoken', '/profile')).to.be.true
       expect(next.calledOnce).to.be.true
 
       // Second request with same token should hit cache and NOT call client.get again
@@ -153,7 +151,7 @@ describe('requireBearerToken', function () {
       const next = sinon.stub()
 
       await middleware(req, res, next)
-      expect(client.get.calledOnceWith('olp_factory_token', '/projects')).to.be.true
+      expect(client.get.calledOnceWith('olp_factory_token', '/profile')).to.be.true
       expect(next.calledOnce).to.be.true
     })
 
@@ -167,7 +165,7 @@ describe('requireBearerToken', function () {
       const next = sinon.stub()
 
       await requireBearerToken(req, res, next)
-      expect(client.get.calledOnceWith('olp_app_locals_token', '/projects')).to.be.true
+      expect(client.get.calledOnceWith('olp_app_locals_token', '/profile')).to.be.true
       expect(next.calledOnce).to.be.true
 
       // Second request with same token should hit cache and NOT call client.get again
@@ -370,8 +368,8 @@ describe('requireBearerToken', function () {
       const input = [
         'localhost',
         '127.0.0.1',
-        '10.3.64.252:3050',
-        'overleaf-test-2.ddangw.me',
+        '192.0.2.10:3050',
+        'overleaf.example.org',
         'example.com:443',
         '[::1]:3050',
         '::1',
@@ -379,14 +377,14 @@ describe('requireBearerToken', function () {
       const expanded = expandHosts(input)
       expect(expanded).to.include('localhost')
       expect(expanded).to.include('127.0.0.1')
-      expect(expanded).to.include('10.3.64.252')
-      expect(expanded).to.include('overleaf-test-2.ddangw.me')
+      expect(expanded).to.include('192.0.2.10')
+      expect(expanded).to.include('overleaf.example.org')
       expect(expanded).to.include('example.com')
       expect(expanded).to.include('[::1]')
       // Redundant dead entries with ports should not be blindly appended for bare domains
-      expect(expanded).to.not.include('overleaf-test-2.ddangw.me:80')
-      expect(expanded).to.not.include('overleaf-test-2.ddangw.me:443')
-      expect(expanded).to.not.include('overleaf-test-2.ddangw.me:3050')
+      expect(expanded).to.not.include('overleaf.example.org:80')
+      expect(expanded).to.not.include('overleaf.example.org:443')
+      expect(expanded).to.not.include('overleaf.example.org:3050')
     })
   })
 
@@ -655,7 +653,6 @@ describe('protected resource metadata routes', function () {
     expect(Object.keys(byKey)).to.have.members([
       'projects',
       'files',
-      'comments',
       'compile',
       'latex',
       'history',
@@ -663,7 +660,7 @@ describe('protected resource metadata routes', function () {
       'account-search',
     ])
     const allTools = body.categories.flatMap(c => c.tools)
-    expect(allTools).to.have.length(45)
+    expect(allTools).to.have.length(42)
     for (const tool of allTools) {
       expect(tool.name).to.be.a('string').and.not.be.empty
       expect(tool.description).to.be.a('string').and.not.be.empty

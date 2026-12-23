@@ -252,6 +252,9 @@ export function emptyLedger() {
     pdf: { pages: [], notes: [] },
     web: [],
     connectors: [],
+    comments: [],
+    reviews: [],
+    history: [],
     slashCommands: [],
     rejected: [],
   }
@@ -392,9 +395,6 @@ function recordEdit(span, name, args, result, finished, turn) {
     return
   }
 
-  for (const change of result?.rejectedChanges ?? []) {
-    span.rejected.push(`edit_file ${path} change at line ${change.startLine} rejected`)
-  }
   const edit = { path, status }
   const startLine = numberOrUndefined(result?.startLine ?? args.startLine)
   const endLine = numberOrUndefined(result?.endLine ?? args.endLine)
@@ -413,6 +413,56 @@ function recordEdit(span, name, args, result, finished, turn) {
     span.rejected.push(rejectedLine(`edit_file ${path} rejected`, result))
   }
   span.edits.push(edit)
+}
+
+/** The ledger list a collaborator tool's calls go to. */
+const COLLABORATOR_LEDGER_LIST = {
+  list_comments: 'comments',
+  add_comment: 'comments',
+  reply_comment: 'comments',
+  resolve_comment: 'comments',
+  list_reviews: 'reviews',
+  add_review: 'reviews',
+  list_history: 'history',
+  get_history_diff: 'history',
+}
+
+/** A collaborator call on one line: what was written, or how much was read. */
+function collaboratorLine(name, args, result) {
+  const lines =
+    typeof result.startLine === 'number' && result.status
+      ? `:${result.startLine}${result.endLine && result.endLine !== result.startLine ? `-${result.endLine}` : ''}`
+      : ''
+  const at = result.path ? ` ${result.path}${lines}` : ''
+  switch (name) {
+    case 'add_comment':
+    case 'reply_comment':
+      return oneLine(`${name}${at} (threadId ${result.threadId}): ${result.comment}`, 300)
+    case 'resolve_comment':
+      return `${name}${at} (threadId ${result.threadId}): ${result.status}`
+    case 'add_review':
+      return oneLine(
+        `${name}${at}: ${JSON.stringify(result.oldText ?? '')} -> ${JSON.stringify(result.newText ?? '')}`,
+        300
+      )
+    case 'list_comments':
+    case 'list_reviews':
+      return `${name}${at}: ${result.total} open`
+    case 'list_history':
+      return oneLine(
+        `${name}${at} ${args.startDate ?? 'start'} to ${args.endDate ?? 'now'}: ${(result.sessions ?? result.files ?? [])
+          .slice(0, 5)
+          .map(row =>
+            result.sessions
+              ? `${row.start} to ${row.end} ${row.authors.join(', ')}`
+              : `${row.path} by ${row.authors.join(', ')}`
+          )
+          .join('; ') || 'no changes'}`,
+        400
+      )
+    default:
+      return `${name}${at}: versions ${result.fromVersion} to ${result.toVersion}`
+  }
 }
 
 function recordCall(span, state, call, turn) {
@@ -440,6 +490,12 @@ function recordCall(span, state, call, turn) {
     return
   }
   if (!result || typeof result !== 'object') return
+
+  const list = COLLABORATOR_LEDGER_LIST[name]
+  if (list) {
+    if (!result.error) span[list].push(collaboratorLine(name, args, result))
+    return
+  }
 
   switch (name) {
     case 'read_file': {
@@ -629,6 +685,9 @@ export function mergeLedgers(a, b) {
     tools.set(c.tool, (tools.get(c.tool) ?? 0) + c.count)
   }
   out.connectors = [...tools].map(([tool, count]) => ({ tool, count }))
+  for (const list of ['comments', 'reviews', 'history']) {
+    out[list] = capList(uniqueList([...left[list], ...right[list]]))
+  }
   out.slashCommands = capList(uniqueList([...left.slashCommands, ...right.slashCommands]))
   out.rejected = capList([...left.rejected, ...right.rejected])
   return out
@@ -767,6 +826,18 @@ export function renderLedger(ledger) {
     l.connectors.map(c => `- ${c.tool}: ${c.count} call(s)`)
   )
   section(
+    'Comments',
+    l.comments.map(line => `- ${line}`)
+  )
+  section(
+    'Tracked changes',
+    l.reviews.map(line => `- ${line}`)
+  )
+  section(
+    'Version history read',
+    l.history.map(line => `- ${line}`)
+  )
+  section(
     'Slash commands',
     l.slashCommands.map(c => `- /${c}`)
   )
@@ -838,6 +909,9 @@ function stubFor(call) {
   if (name === 'web_search') {
     const count = Array.isArray(r?.results) ? r.results.length : 0
     return `web_search "${oneLine(args.query ?? '', 120)}": ${count} results`
+  }
+  if (COLLABORATOR_LEDGER_LIST[name] && r && !r.error && r.status !== 'rejected') {
+    return collaboratorLine(name, args, r)
   }
   const status = r?.status ?? 'done'
   return `${name} ${status}: ${oneLine(renderSafe(name, r), 120)}`

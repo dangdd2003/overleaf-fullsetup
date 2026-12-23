@@ -54,9 +54,9 @@ async function upgradeLegacyPassword(userId, stored, appPassword) {
   }
 }
 
-async function hasAccess(userId) {
+async function hasAccess(userId, user) {
   if (!userId || !Settings.enableNextcloudSync) return false
-  return (await getAdminOverride(userId)).nextcloudSync !== false
+  return (await getAdminOverride(user ?? userId)).nextcloudSync !== false
 }
 
 async function requireAccess(userId) {

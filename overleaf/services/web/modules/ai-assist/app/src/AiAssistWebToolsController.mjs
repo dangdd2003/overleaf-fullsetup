@@ -1,11 +1,13 @@
 import logger from '@overleaf/logger'
 import './ModuleSettings.mjs'
+import { getAdminFeatureOverride } from '../../../../app/src/Features/Subscription/AdminFeatureOverride.mjs'
 import SessionManager from '../../../../app/src/Features/Authentication/SessionManager.mjs'
 import {
   AiAssistWebTools,
   PREFETCH_RESULTS,
   WEB_TOOL_NAMES,
 } from './AiAssistWebTools.mjs'
+import { TURNED_OFF_BY_ADMIN } from './AiAssistCapabilities.mjs'
 import { renderToolResult } from './AiAssistToolRender.mjs'
 import { resolveWebSearchSettings } from './AiAssistWebSettings.mjs'
 import globalProviderStore from './AiAssistGlobalProviderStore.mjs'
@@ -87,6 +89,11 @@ export class AiAssistWebToolsController {
       loggedIn && /^[0-9a-f]{24}$/i.test(String(loggedIn))
         ? String(loggedIn)
         : null
+    if ((await getAdminFeatureOverride(userId, 'webTools')) === false) {
+      if (availabilityOnly) res.json({ available: false })
+      else res.status(403).json({ error: TURNED_OFF_BY_ADMIN })
+      return null
+    }
     let settings
     try {
       settings = await resolveWebSearchSettings(req.body?.webSearchSettings, this.providerStore)

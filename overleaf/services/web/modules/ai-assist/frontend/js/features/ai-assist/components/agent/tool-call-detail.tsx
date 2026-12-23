@@ -25,6 +25,8 @@ import {
 import { PdfDiffDetail } from './pdf-diff-detail'
 import { PdfStyleDetail } from './pdf-style-detail'
 import { PdfBlockDetail, PdfHighlightDetail } from './pdf-locate-detail'
+import { CollaboratorDetail } from './collaborator-detail'
+import { COLLABORATOR_TOOLS } from '../../agent/tools/collaborator-tools'
 
 /** The file an edit touched, as Claude Code shows it above the diff. */
 function DiffFileHeader({
@@ -127,14 +129,6 @@ function DiffResultView({
         path={args.path}
         onLineClick={line => args.path && openFile(args.path, line)}
       />
-      {result?.rejectedChanges?.length > 0 && (
-        <div className="ai-assist-tool-detail-note">
-          {t('ai_assist_edit_partly_accepted', '__accepted__ of __total__ changes accepted', {
-            accepted: result.acceptedChanges.length,
-            total: result.acceptedChanges.length + result.rejectedChanges.length,
-          })}
-        </div>
-      )}
       {result?.note && (
         <div className={isRejected ? "ai-assist-tool-detail-note ai-assist-tool-detail-rejection" : "ai-assist-tool-detail-note"}>
           <strong>{t('ai_assist_user_reason', 'User note:')}</strong>{' '}
@@ -995,16 +989,10 @@ export const ToolCallDetailView: FC<{ call: ToolCallRecord }> = ({ call }) => {
     }
   }
 
-  // 2. edit_file
-  if (call.name === 'edit_file') {
-    // Accepted in part: show what was saved, not the whole proposal
-    const partial = result?.rejectedChanges?.length > 0
-    const oldText = partial
-      ? (result.oldText ?? '')
-      : (args.oldText ?? args.old_text ?? args.old_string ?? '')
-    const newText = partial
-      ? (result.newText ?? '')
-      : (args.newText ?? args.new_text ?? args.new_string ?? '')
+  // 2. edit_file, and add_review: the same change, saved as a tracked one
+  if (call.name === 'edit_file' || call.name === 'add_review') {
+    const oldText = args.oldText ?? args.old_text ?? args.old_string ?? ''
+    const newText = args.newText ?? args.new_text ?? args.new_string ?? ''
     const startLine =
       result?.startLine ?? args?.from ?? args?.startLine ?? 1
 
@@ -1360,47 +1348,6 @@ export const ToolCallDetailView: FC<{ call: ToolCallRecord }> = ({ call }) => {
     )
   }
 
-  if (call.name === 'list_comments' && Array.isArray(result?.comments)) {
-    if (result.comments.length === 0) {
-      return (
-        <div className="ai-assist-tool-detail-note">
-          {t('ai_assist_tool_no_comments', 'No open comments.')}
-        </div>
-      )
-    }
-    return (
-      <div className="ai-assist-tool-detail-search">
-        {result.comments.map((comment: any, idx: number) => (
-          <div key={idx} className="ai-assist-search-hit">
-            <FileLink
-              path={comment.path}
-              line={comment.startLine}
-              openFile={openFile}
-            />
-            <span className="ai-assist-search-text">
-              {comment.messages?.[0]?.content}
-            </span>
-          </div>
-        ))}
-      </div>
-    )
-  }
-
-  if (call.name === 'add_comment' && typeof result?.path === 'string') {
-    return (
-      <div className="ai-assist-tool-detail-search">
-        <div className="ai-assist-search-hit">
-          <FileLink
-            path={result.path}
-            line={result.startLine}
-            openFile={openFile}
-          />
-          <span className="ai-assist-search-text">{args.comment}</span>
-        </div>
-      </div>
-    )
-  }
-
   // 7. search_text
   if (call.name === 'search_text' || call.name === 'search_project') {
     const hits = Array.isArray(result?.hits) ? result.hits : []
@@ -1588,6 +1535,11 @@ export const ToolCallDetailView: FC<{ call: ToolCallRecord }> = ({ call }) => {
     if (settings) {
       return <GetProjectSettingsDetail settings={settings} openFile={openFile} />
     }
+  }
+
+  // 12b. comments, tracked changes and version history
+  if (COLLABORATOR_TOOLS.has(call.name) && result) {
+    return <CollaboratorDetail result={result} openFile={openFile} />
   }
 
   // 13. configure settings tools

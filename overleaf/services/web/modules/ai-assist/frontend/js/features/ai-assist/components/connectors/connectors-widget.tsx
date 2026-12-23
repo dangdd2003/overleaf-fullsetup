@@ -5,6 +5,8 @@ import OLButton from '@/shared/components/ol/ol-button'
 import OLSpinner from '@/shared/components/ol/ol-spinner'
 import LinkingStatus from '@/features/settings/components/linking/status'
 import Notification from '@/shared/components/notification'
+import getMeta from '@/utils/meta'
+import { toolGroupAllowed } from '../../agent/tool-switch'
 import { ConnectorCard } from './connector-card'
 import { ConnectorModal } from './connector-modal'
 import { ToolPermissionsModal } from './tool-permissions-modal'
@@ -24,6 +26,8 @@ const FOLDED_COUNT = 3
 export default function ConnectorsWidget() {
   const { t } = useTranslation()
   const enabled = isConnectorsEnabled()
+  const turnedOff =
+    getMeta('ol-aiTurnedOffByAdmin') || !toolGroupAllowed('connectorTools')
 
   const [connectors, setConnectors] = useState<ConnectorView[]>([])
   const [meta, setMeta] = useState<ConnectorsMeta | null>(null)
@@ -186,23 +190,35 @@ export default function ConnectorsWidget() {
       </div>
 
       <div className="connectors-widget-actions">
-        <OLButton
-          variant="secondary"
-          type="button"
-          onClick={() => setImporting(true)}
-        >
-          {t('import', 'Import')}
-        </OLButton>
-        <OLButton
-          variant="primary"
-          type="button"
-          onClick={() => setModalConnector({ open: true, connector: null })}
-        >
-          {t('add_custom_connector', 'Add custom connector')}
-        </OLButton>
+        {turnedOff ? null : (
+          <>
+            <OLButton
+              variant="secondary"
+              type="button"
+              onClick={() => setImporting(true)}
+            >
+              {t('import', 'Import')}
+            </OLButton>
+            <OLButton
+              variant="primary"
+              type="button"
+              onClick={() => setModalConnector({ open: true, connector: null })}
+            >
+              {t('add_custom_connector', 'Add custom connector')}
+            </OLButton>
+          </>
+        )}
       </div>
 
       <div className="connectors-widget-body">
+        {turnedOff ? (
+          <p className="small text-muted mb-2">
+            {t(
+              'ai_assist_connectors_unavailable_for_account',
+              'Connectors are not available for this account.'
+            )}
+          </p>
+        ) : null}
         {loading && connectors.length === 0 ? (
           <div className="connectors-loading" role="status">
             <OLSpinner size="sm" />
@@ -212,7 +228,7 @@ export default function ConnectorsWidget() {
           </div>
         ) : null}
 
-        {connectors.length === 0 && !loading && !error ? (
+        {connectors.length === 0 && !loading && !error && !turnedOff ? (
           <div className="connectors-empty" data-testid="connectors-empty">
             <p className="small mb-0">
               {t(

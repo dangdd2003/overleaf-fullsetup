@@ -3,6 +3,7 @@ import Settings from '@overleaf/settings'
 import logger from '@overleaf/logger'
 import GitHubOAuthRouter from './app/src/GitHubOAuthRouter.mjs'
 import GitHubSyncRouter from './app/src/GitHubSyncRouter.mjs'
+import { createChangeHooks } from '../file-sync/app/src/ProjectChanges.mjs'
 
 /**
  * @import { WebModule } from "../../types/web-module"
@@ -15,6 +16,15 @@ import GitHubSyncRouter from './app/src/GitHubSyncRouter.mjs'
 function isEnabled() {
   return Boolean(Settings.enableGithubSync)
 }
+
+const changeHooks = createChangeHooks({
+  source: 'github',
+  isEnabled,
+  async check(projectId, changes) {
+    const { default: GitHubSyncManager } = await import('./app/src/GitHubSyncManager.mjs')
+    return GitHubSyncManager.promises.checkProjectChanges(projectId, changes)
+  },
+})
 
 /** @type {WebModule} */
 const GithubSyncModule = {
@@ -62,6 +72,7 @@ const GithubSyncModule = {
       }
     },
     promises: {
+      ...changeHooks,
       // projectModified fires with a single object payload — QueueWorkers.mjs:114
       projectModified: async ({ projectId }) => {
         if (!isEnabled()) return

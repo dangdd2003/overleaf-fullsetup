@@ -751,76 +751,27 @@ describe('UserPagesController', function () {
       })
     })
 
-    describe('AI review tools', function () {
-      beforeEach(function (ctx) {
-        ctx.settings.enableCollaboration = true
+    it('should take the admin overrides from the loaded user', async function (ctx) {
+      ctx.user.aiFeatures = { enabled: true }
+      ctx.user.featuresOverrides = [
+        { note: 'other', features: { mcp: true } },
+        { note: 'admin-panel', features: { gitBridge: false, ai: false } },
+      ]
+      await new Promise((resolve, reject) => {
+        ctx.res.callback = resolve
+        ctx.UserPagesController.settingsPage(
+          ctx.req,
+          ctx.res,
+          ctx.rejectOnError(reject)
+        )
       })
-
-      afterEach(function (ctx) {
-        delete ctx.settings.enableCollaboration
-      })
-
-      it('should send aiReviewToolsAvailable and aiReviewTools as true', async function (ctx) {
-        ctx.user.aiFeatures = { reviewTools: true }
-        await new Promise((resolve, reject) => {
-          ctx.res.callback = () => {
-            ctx.res.renderedVariables.aiReviewToolsAvailable.should.equal(true)
-            ctx.res.renderedVariables.aiReviewTools.should.equal(true)
-            resolve()
-          }
-          ctx.UserPagesController.settingsPage(
-            ctx.req,
-            ctx.res,
-            ctx.rejectOnError(reject)
-          )
-        })
-      })
-
-      it('should send aiReviewTools as false when it is off', async function (ctx) {
-        ctx.user.aiFeatures = { enabled: true, reviewTools: false }
-        await new Promise((resolve, reject) => {
-          ctx.res.callback = () => {
-            ctx.res.renderedVariables.aiReviewToolsAvailable.should.equal(true)
-            ctx.res.renderedVariables.aiReviewTools.should.equal(false)
-            resolve()
-          }
-          ctx.UserPagesController.settingsPage(
-            ctx.req,
-            ctx.res,
-            ctx.rejectOnError(reject)
-          )
-        })
-      })
-
-      it('should send aiReviewTools as false by default', async function (ctx) {
-        await new Promise((resolve, reject) => {
-          ctx.res.callback = () => {
-            ctx.res.renderedVariables.aiReviewTools.should.equal(false)
-            resolve()
-          }
-          ctx.UserPagesController.settingsPage(
-            ctx.req,
-            ctx.res,
-            ctx.rejectOnError(reject)
-          )
-        })
-      })
-
-      it('should send aiReviewToolsAvailable as false when collaboration is disabled', async function (ctx) {
-        delete ctx.settings.enableCollaboration
-        ctx.user.aiFeatures = { reviewTools: true }
-        await new Promise((resolve, reject) => {
-          ctx.res.callback = () => {
-            ctx.res.renderedVariables.aiReviewToolsAvailable.should.equal(false)
-            resolve()
-          }
-          ctx.UserPagesController.settingsPage(
-            ctx.req,
-            ctx.res,
-            ctx.rejectOnError(reject)
-          )
-        })
-      })
+      const vars = ctx.res.renderedVariables
+      expect(vars.gitBridgeAccess).to.equal(false)
+      expect(vars.gitBridgeTurnedOffByAdmin).to.equal(true)
+      expect(vars.aiTurnedOffByAdmin).to.equal(true)
+      expect(vars.showAiFeatures).to.equal(false)
+      expect(vars.mcpServerAccess).to.equal(true)
+      expect(vars.mcpTurnedOffByAdmin).to.equal(false)
     })
 
     describe('when ldap.updateUserDetailsOnLogin is true', function () {

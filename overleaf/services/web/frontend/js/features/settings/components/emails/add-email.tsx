@@ -288,7 +288,7 @@ function AddEmailViaSSO({
         content={
           <Trans
             i18nKey="email_registered_under_verified_domain"
-            values={{ appName: 'Overleaf' }}
+            values={{ appName: getMeta('ol-ExposedSettings').appName }}
             shouldUnescape
             tOptions={{ interpolation: { escapeValue: true } }}
             components={[<strong key="strong" />]}

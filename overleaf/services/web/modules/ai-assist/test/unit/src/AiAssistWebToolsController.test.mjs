@@ -1,4 +1,11 @@
-import { describe, it, beforeEach, afterEach } from 'vitest'
+import { describe, it, beforeEach, afterEach, vi } from 'vitest'
+
+const adminSwitches = vi.hoisted(() => ({ value: {} }))
+vi.mock('../../../../../app/src/Features/Subscription/AdminFeatureOverride.mjs', async importOriginal => ({
+  ...await importOriginal(),
+  getAdminFeatureOverrides: async () => adminSwitches.value,
+  getAdminFeatureOverride: async (_userId, key) => adminSwitches.value[key],
+}))
 import { expect } from 'chai'
 import sinon from 'sinon'
 import Settings from '@overleaf/settings'
@@ -24,6 +31,7 @@ describe('AiAssistWebToolsController', function () {
   // ModuleSettings.mjs derives Settings.aiAssist from the environment on
   // import, so the test sets the instance switches after importing.
   beforeEach(function () {
+    adminSwitches.value = {}
     savedAiAssist = Settings.aiAssist
     Settings.aiAssist = {
       ...Settings.aiAssist,
@@ -117,6 +125,17 @@ describe('AiAssistWebToolsController', function () {
     ])
     expect(r.body.result).to.deep.equal({ query: 'q', results: [] })
     expect(r.body.text).to.be.a('string').and.not.be.empty
+  })
+
+  it('refuses every web tool an admin switched off', async function () {
+    adminSwitches.value = { webTools: false }
+    const r = res()
+    await controller.execute(req({ name: 'web_fetch' }, { webSearchSettings: { sourceMode: 'server' } }), r)
+    expect(r.statusCode).to.equal(403)
+    expect(tools.execute.called).to.equal(false)
+    const availability = res()
+    await controller.searchAvailability(req({}, {}), availability)
+    expect(availability.body).to.deep.equal({ available: false })
   })
 
   it('offers every web tool of the server configuration', async function () {

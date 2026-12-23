@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto'
 import logger from '@overleaf/logger'
 import { getCollectionInternal } from '../../../../app/src/infrastructure/mongodb.mjs'
 import AuthenticationController from '../../../../app/src/Features/Authentication/AuthenticationController.mjs'
+import DocstoreManager from '../../../../app/src/Features/Docstore/DocstoreManager.mjs'
+import Errors from '../../../../app/src/Features/Errors/Errors.js'
 import ProjectGetter from '../../../../app/src/Features/Project/ProjectGetter.mjs'
 import UserGetter from '../../../../app/src/Features/User/UserGetter.mjs'
 import { createProjectAdapter } from './ProjectAdapter.mjs'
@@ -31,13 +33,16 @@ export function createCloudProjects({ id, label, account, remote, reconnect }) {
     if (!project?.owner_ref || String(project.owner_ref) !== userId)
       throw failure('forbidden', 403)
     // Only owners can link. A transfer must never export the new owner's files.
-    const [hasAccess, identity, user] = await Promise.all([
-      account.hasAccess(userId),
+    const user = await UserGetter.promises.getUser(userId, {
+      suspended: 1,
+      featuresOverrides: 1,
+    })
+    const [hasAccess, identity] = await Promise.all([
+      account.hasAccess(userId, user),
       account.identity(userId),
-      UserGetter.promises.getUser(userId, { suspended: 1 }),
     ])
     // Background sync has no session to end when an account is suspended
-    return { allowed: hasAccess && !user?.suspended, identity }
+    return { allowed: hasAccess && !user?.suspended, identity, user }
   }
 
   async function sync(projectId, userId, signal, manual = false) {
@@ -55,11 +60,12 @@ export function createCloudProjects({ id, label, account, remote, reconnect }) {
     }
     const held = token => ({ ...key, token, expires: { $gt: new Date() } })
     let lease
+    let row
     const store = {
       async acquire() {
         signal.throwIfAborted()
         lease = randomUUID()
-        const result = await db.updateOne(
+        const result = await db.findOneAndUpdate(
           { ...key, $or: [{ token: null }, { expires: { $lte: new Date() } }] },
           {
             $set: {
@@ -67,9 +73,11 @@ export function createCloudProjects({ id, label, account, remote, reconnect }) {
               expires: expiry(),
               due: new Date(Date.now() + 300_000),
             },
-          }
+          },
+          { returnDocument: 'after' }
         )
-        return result.matchedCount ? lease : null
+        row = result?.value !== undefined ? result.value : result
+        return row ? lease : null
       },
       async renew(_, token) {
         return (
@@ -86,14 +94,13 @@ export function createCloudProjects({ id, label, account, remote, reconnect }) {
         signal.throwIfAborted()
         ctx.assertHeld()
       }
-      const row = await db.findOne(held(lease))
-      if (!row) throw failure('lock_lost', 409)
       const save = async patch => {
         assertHeld()
         if (!(await db.updateOne(held(lease), { $set: patch })).matchedCount)
           throw failure('lock_lost', 409)
       }
       try {
+        const syncedFrom = new Date()
         const local = await createProjectAdapter(projectId, userId, id, signal)
         const cloud = await remote(
           userId,
@@ -136,12 +143,7 @@ export function createCloudProjects({ id, label, account, remote, reconnect }) {
           path,
           copyPath: conflictPath,
         }))
-        await save({
-          warnings,
-          conflicts,
-          folders: Object.entries(report.folders),
-        })
-        if (
+        const incomplete =
           report.errors.length ||
           warnings.some(w =>
             [
@@ -151,13 +153,18 @@ export function createCloudProjects({ id, label, account, remote, reconnect }) {
               'changed_during_sync',
             ].includes(w.code)
           )
-        )
-          throw failure('sync_incomplete', 409)
         await save({
-          lastSyncedAt: new Date(),
-          lastError: null,
-          checkpoint: (await cloud.checkpoint?.()) ?? null,
+          warnings,
+          conflicts,
+          folders: Object.entries(report.folders),
+          ...(!incomplete && {
+            lastSyncedAt: new Date(),
+            syncedFrom,
+            lastError: null,
+            checkpoint: (await cloud.checkpoint?.()) ?? null,
+          }),
         })
+        if (incomplete) throw failure('sync_incomplete', 409)
       } catch (err) {
         const revoked = err.status === 401 || err.code === 'reconnect_required'
         if (revoked) await reconnect?.(userId)
@@ -185,8 +192,11 @@ export function createCloudProjects({ id, label, account, remote, reconnect }) {
       if (!/^[a-f0-9]{24}$/.test(projectId)) return res.sendStatus(400)
       try {
         const db = await collection()
-        const { allowed, identity } = await access(projectId, userId)
-        const row = await db.findOne({ _id: projectId })
+        const { allowed, identity, user } = await access(projectId, userId)
+        const row = await db.findOne(
+          { _id: projectId },
+          { projection: { files: 0, folders: 0, checkpoint: 0 } }
+        )
         const busy = row?.expires > new Date()
         if (action === 'status') {
           // Loaded here, so importing this module does not open Mongo
@@ -198,7 +208,7 @@ export function createCloudProjects({ id, label, account, remote, reconnect }) {
             folder: row?.folder,
             reconnectRequired: !identity || Boolean(changed),
             canSync: allowed && !!identity && !changed,
-            ...((await isTurnedOff(userId, `${id}Sync`)) && { turnedOff: true }),
+            ...((await isTurnedOff(user ?? userId, `${id}Sync`)) && { turnedOff: true }),
             ...(!changed &&
               row && {
                 warnings: row.warnings,
@@ -271,9 +281,53 @@ export function createCloudProjects({ id, label, account, remote, reconnect }) {
       polling = false
     }
   }
+  async function modified(projectId) {
+    await (
+      await collection()
+    ).updateOne({ _id: String(projectId) }, { $set: { due: new Date() } })
+  }
+
+  // Runs once edits have settled (see createChangeHooks). A document at the
+  // revision of the last sync was written or already sent by that sync.
+  async function checkChanges(projectId, { docIds, changedAt }) {
+    const db = await collection()
+    const row = await db.findOne(
+      { _id: projectId },
+      { projection: { files: 1, due: 1, expires: 1, syncedFrom: 1, lastError: 1 } }
+    )
+    if (!row) return 'unlinked'
+    const now = new Date()
+    if (row.expires > now) return 'busy'
+    // Already waiting for the poll, or the provider cannot be used yet
+    if (row.due <= now) return
+    if (row.lastError?.code === 'reconnect_required') return
+    if (new Date(row.lastError?.retryAt ?? 0) > now) return
+    let changed = Boolean(changedAt) && !(changedAt <= row.syncedFrom)
+    const versions = new Map(
+      (row.files || []).map(([, file]) => [file.localId, file.localVersion])
+    )
+    for (const docId of docIds) {
+      if (changed) break
+      changed = !versions.has(docId) || versions.get(docId) !== (await docVersion(projectId, docId))
+    }
+    if (changed) await modified(projectId)
+  }
+
+  async function docVersion(projectId, docId) {
+    try {
+      const { rev } = await DocstoreManager.promises.getDoc(projectId, docId)
+      return String(rev)
+    } catch (err) {
+      if (err instanceof Errors.NotFoundError) return null
+      throw err
+    }
+  }
+
   return {
     apply,
     pollUser,
+    modified,
+    checkChanges,
     async start() {
       if (timer) return
       const db = await collection()
@@ -281,11 +335,6 @@ export function createCloudProjects({ id, label, account, remote, reconnect }) {
       await db.createIndex({ userId: 1 })
       timer = setInterval(poll, 30_000)
       timer.unref()
-    },
-    async modified(projectId) {
-      await (
-        await collection()
-      ).updateOne({ _id: String(projectId) }, { $set: { due: new Date() } })
     },
     async removeUser(userId) {
       await (await collection()).deleteMany({ userId: String(userId) })

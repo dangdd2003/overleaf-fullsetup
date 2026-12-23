@@ -5,7 +5,7 @@ import OError from '@overleaf/o-error'
 import { db, ObjectId } from '../../../../app/src/infrastructure/mongodb.mjs'
 import GoogleDriveClient from './GoogleDriveClient.mjs'
 
-const CHANNEL_RENEW_THRESHOLD_MS = 24 * 60 * 60 * 1000 // 24 hours
+export const CHANNEL_RENEW_THRESHOLD_MS = 24 * 60 * 60 * 1000 // 24 hours
 
 function _toObjectId(id) {
   if (!id) return null

@@ -74,6 +74,12 @@ describe('SuggestFixButton', function () {
     expect(container.textContent).to.equal('')
   })
 
+  it('renders nothing when an admin switched file editing off', function () {
+    window.metaAttributesCache.set('ol-aiToolSwitches', { editingTools: false })
+    render(<SuggestFixButton logEntry={LOG_ENTRY as LogEntry} id="entry-1" />)
+    expect(screen.queryByRole('button')).to.not.exist
+  })
+
   it('renders nothing without a log entry key', function () {
     const { container } = render(<SuggestFixButton logEntry={{}} />)
     expect(container.textContent).to.equal('')

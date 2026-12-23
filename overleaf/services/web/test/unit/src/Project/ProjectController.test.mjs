@@ -506,6 +506,15 @@ describe('ProjectController', function () {
       })
     )
 
+    ctx.adminOverrides = {}
+    vi.doMock(
+      '../../../../app/src/Features/Subscription/AdminFeatureOverride.mjs',
+      async importOriginal => ({
+        ...(await importOriginal()),
+        getAdminFeatureOverrides: async () => ctx.adminOverrides,
+      })
+    )
+
     vi.doMock('../../../../app/src/Features/User/UserUpdater', () => ({
       default: {
         promises: {
@@ -994,6 +1003,24 @@ describe('ProjectController', function () {
       ctx.InactiveProjectManager.promises.reactivateProjectIfRequired.resolves()
       ctx.ProjectUpdateHandler.promises.markAsOpened.resolves()
     })
+
+    for (const [stored, adminSwitch, expected] of [
+      [true, undefined, true],
+      [true, false, false],
+      [false, true, true],
+    ]) {
+      it(`sets offline mode to ${expected} when ${stored} is stored and the admin switch is ${adminSwitch}`, async function (ctx) {
+        ctx.UserGetter.promises.getUserFeatures.resolves({
+          offlineMode: stored,
+        })
+        ctx.adminOverrides = { offlineMode: adminSwitch }
+        const opts = await new Promise((resolve, reject) => {
+          ctx.res.render = (_page, opts) => resolve(opts)
+          ctx.ProjectController.loadEditor(ctx.req, ctx.res, reject)
+        })
+        expect(opts.user.features.offlineMode).to.equal(expected)
+      })
+    }
 
     it('should render the project/ide-react page', async function (ctx) {
       await new Promise(resolve => {

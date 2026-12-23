@@ -25,14 +25,26 @@ export function extractMentions(content) {
   return [...new Set(matches)]
 }
 
+// Without the file tree, so that the read does not wait for the project lock
+async function getProjectMembers(projectId) {
+  return await ProjectGetter.promises.getProject(projectId, {
+    name: 1,
+    owner_ref: 1,
+    collaberator_refs: 1,
+    readOnly_refs: 1,
+    reviewer_refs: 1,
+  })
+}
+
 export async function resolveRecipients(
   projectId,
   threadId,
   authorId,
-  content
+  content,
+  loadedProject
 ) {
   const mentionedIds = extractMentions(content)
-  const project = await ProjectGetter.promises.getProject(projectId)
+  const project = loadedProject ?? (await getProjectMembers(projectId))
   if (!project) return []
 
   const projectMemberIds = new Set(
@@ -206,15 +218,18 @@ export async function handleCommentMessageSent({
   userId,
   content,
 }) {
-  const author = await UserGetter.promises.getUser(userId)
-  const project = await ProjectGetter.promises.getProject(projectId)
+  const [author, project] = await Promise.all([
+    UserGetter.promises.getUser(userId, { first_name: 1, last_name: 1 }),
+    getProjectMembers(projectId),
+  ])
   if (!author || !project) return
 
   const recipients = await resolveRecipients(
     projectId,
     threadId,
     userId,
-    content
+    content,
+    project
   )
 
   await promiseMapWithLimit(

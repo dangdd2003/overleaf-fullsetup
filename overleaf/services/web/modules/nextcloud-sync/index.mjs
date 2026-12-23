@@ -1,6 +1,7 @@
 import './app/src/ModuleSettings.mjs'
 import Settings from '@overleaf/settings'
 import { createCloudProjects } from '../file-sync/app/src/CloudProjects.mjs'
+import { createChangeHooks } from '../file-sync/app/src/ProjectChanges.mjs'
 import {
   NextcloudCredentials,
   ensureIndexes,
@@ -28,6 +29,12 @@ const projects = createCloudProjects({
   reconnect: NextcloudAccount.markReconnectRequired,
 })
 
+const changeHooks = createChangeHooks({
+  source: 'nextcloud',
+  isEnabled: () => Boolean(Settings.enableNextcloudSync),
+  check: projects.checkChanges,
+})
+
 export default {
   name: 'nextcloud-sync',
   router: {
@@ -39,11 +46,14 @@ export default {
   },
   async start() {
     if (!Settings.enableNextcloudSync) return
+    // The api process starts modules too, but one set of timers is enough.
+    if (!Settings.enabledServices?.includes('web')) return
     await ensureIndexes()
     await projects.start()
   },
   hooks: {
     promises: {
+      ...changeHooks,
       async projectModified({ projectId }) {
         if (Settings.enableNextcloudSync) await projects.modified(projectId)
       },

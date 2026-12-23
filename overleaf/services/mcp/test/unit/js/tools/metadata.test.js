@@ -6,8 +6,8 @@ import { registerFileTools } from '../../../../src/tools/files.js'
 import { registerCompileTools } from '../../../../src/tools/compile.js'
 import { registerLatexTools } from '../../../../src/tools/latex.js'
 import { registerHistoryTools } from '../../../../src/tools/history.js'
+import { registerReviewingTools } from '../../../../src/tools/reviewing.js'
 import { registerTagTools } from '../../../../src/tools/tags.js'
-import { registerCommentTools } from '../../../../src/tools/comments.js'
 
 const TOKEN = 'olp_0123456789abcdef'
 const CTX = { http: { authInfo: { token: TOKEN } } }
@@ -40,8 +40,9 @@ const READ_ONLY_TOOLS = [
   'diff_compiled_pdf',
   'list_history',
   'get_history_diff',
-  'list_tags',
   'list_comments',
+  'list_reviews',
+  'list_tags',
   // compile_project builds the project but never changes its content: the
   // only thing it writes is Overleaf's own output directory, which clearCache
   // discards. Annotating it read-only is what stops clients that gate on
@@ -72,8 +73,8 @@ function declaredTools() {
     registerCompileTools,
     registerLatexTools,
     registerHistoryTools,
+    registerReviewingTools,
     registerTagTools,
-    registerCommentTools,
   ]) {
     register(server, { client: {}, staticToken: TOKEN })
   }
@@ -94,6 +95,7 @@ describe('tool metadata', function () {
     registerAllTools(server, {
       client,
       staticToken: TOKEN,
+      collaboration: true,
     })
   })
 

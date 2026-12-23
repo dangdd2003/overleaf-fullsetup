@@ -51,8 +51,10 @@ describe('GoogleDriveSyncManager', function () {
       findOneAndUpdate: vi.fn(),
       insertOne: vi.fn(),
       updateOne: vi.fn(),
+      updateMany: vi.fn(),
       deleteOne: vi.fn(),
     },
+    projects: { find: vi.fn() },
   }
 
   const GoogleDriveClient = {
@@ -268,6 +270,8 @@ describe('GoogleDriveSyncManager', function () {
     hasGoogleDriveAccess.mockResolvedValue(true)
     ProjectGetter.promises.getProject.mockResolvedValue({ owner_ref: userId })
     db.googleDriveProjectStates.find.mockReturnValue({ toArray: vi.fn().mockResolvedValue([]) })
+    db.googleDriveProjectStates.updateMany.mockResolvedValue({ matchedCount: 1 })
+    db.projects.find.mockReturnValue({ toArray: vi.fn().mockResolvedValue([]) })
     Settings.googleDrive = { folderName: 'Overleaf' }
     // Users can write to projects, and locks/leases are free, unless a test says otherwise.
     AuthorizationManager.promises.canUserWriteProjectContent.mockResolvedValue(
@@ -1509,6 +1513,10 @@ describe('GoogleDriveSyncManager', function () {
       expect(
         DocumentUpdaterHandler.promises.flushProjectToMongo
       ).toHaveBeenCalledWith(projectId)
+
+      // One check before the lock, where the linked account is the caller, and
+      // one before the result is saved.
+      expect(hasGoogleDriveAccess).toHaveBeenCalledTimes(2)
 
       // The flush is only useful if it happens before the docs are read.
       const flushOrder =
@@ -3962,6 +3970,8 @@ describe('GoogleDriveSyncManager', function () {
         GoogleDriveClient.getFileMetadata.mockRejectedValue(notFound())
         await GoogleDriveSyncManager.syncProject(projectId, userId)
         expect(EditorController.promises.deleteEntityWithPath).not.toHaveBeenCalled()
+        // The path was deferred, so its pending edit stays queued
+        expect(db.googleDriveProjectStates.updateOne.mock.calls.some(([, u]) => u.$set?.pendingChanges)).toBe(false)
       })
 
       it('handleOutboundDelete keeps the Drive file when the project entity still exists', async function () {
@@ -4624,7 +4634,7 @@ describe('GoogleDriveSyncManager', function () {
         nextPageToken: null,
         newStartPageToken: 'token-busy-2',
       })
-      db.googleDriveProjectStates.find.mockReturnValue({
+      db.googleDriveProjectStates.find.mockImplementation(query => ({
         toArray: vi.fn().mockResolvedValue([
           {
             projectId: new MockObjectId(busyProjectId),
@@ -4640,8 +4650,8 @@ describe('GoogleDriveSyncManager', function () {
             folderName: 'Unlocked Project',
             fileMap: {},
           },
-        ]),
-      })
+        ].filter(st => !query.lockToken || String(st.projectId) !== busyProjectId)),
+      }))
       // Busy project fails lock acquisition; unlocked project succeeds.
       db.googleDriveProjectStates.findOneAndUpdate.mockImplementation(query => {
         if (String(query.projectId) === busyProjectId) {
@@ -4692,6 +4702,121 @@ describe('GoogleDriveSyncManager', function () {
           $set: expect.objectContaining({ startPageToken: 'token-busy-2' }),
         })
       )
+    })
+
+    describe('database reads', function () {
+      const otherId = '60d5ecb8b392d40015b6d5f8'
+      let states, owned, lockedElsewhere
+      const change = (id, parent) => ({
+        fileId: id, removed: false,
+        file: { id, name: `${id}.tex`, mimeType: 'text/plain', parents: [parent], trashed: false, md5Checksum: 'new' },
+      })
+      beforeEach(function () {
+        owned = [projectId, otherId]
+        lockedElsewhere = []
+        states = [[projectId, 'folder-1'], [otherId, 'folder-2']].map(([id, driveFolderId]) => ({
+          projectId: new MockObjectId(id), userId: new MockObjectId(userId), driveFolderId,
+          folderName: id, fileMap: {}, folderMap: {},
+        }))
+        db.googleDriveUserCredentials.findOne.mockResolvedValue({ user_id: new MockObjectId(userId), rootFolderId, startPageToken: 'token-1' })
+        db.projects.find.mockImplementation(query => ({
+          toArray: async () => query._id.$in.filter(id => owned.includes(String(id))).map(_id => ({ _id })),
+        }))
+        // Applies the filter and an inclusion projection as Mongo does.
+        db.googleDriveProjectStates.find.mockImplementation((query, options) => ({
+          toArray: async () => states
+            .filter(st => !query.lockToken || !lockedElsewhere.includes(String(st.projectId)))
+            .map(st => options?.projection
+              ? Object.fromEntries(Object.entries(st).filter(([key]) => options.projection[key]))
+              : { ...st }),
+        }))
+        db.googleDriveProjectStates.updateMany.mockResolvedValue({ matchedCount: 2 })
+        db.googleDriveProjectStates.findOneAndUpdate.mockImplementation(async query =>
+          lockedElsewhere.includes(String(query.projectId)) ? null : { projectId: query.projectId })
+        db.googleDriveProjectStates.findOne.mockResolvedValue({ projectId, isSyncing: true })
+        GoogleDriveClient.getChanges.mockResolvedValue({ changes: [change('a', 'folder-1'), change('b', 'folder-2')], newStartPageToken: 'token-2' })
+        GoogleDriveClient.downloadFileBuffer.mockResolvedValue(Buffer.from('text'))
+        ProjectEntityHandler.promises.getAllEntities.mockResolvedValue({ docs: [], files: [], folders: [] })
+        DocstoreManager.promises.getAllDocs.mockResolvedValue([])
+        EditorController.promises.upsertDocWithPath.mockResolvedValue({ doc: { _id: docId, rev: 1 } })
+      })
+      const written = () => EditorController.promises.upsertDocWithPath.mock.calls.map(call => call[1])
+      const savedToken = () => db.googleDriveUserCredentials.updateOne.mock.calls.map(([, u]) => u.$set?.startPageToken).find(Boolean)
+
+      it('checks owned projects together and locks them with one write', async function () {
+        await GoogleDriveSyncManager.pollUserChanges(userId)
+
+        expect(written()).toEqual(['/a.tex', '/b.tex'])
+        expect(savedToken()).toBe('token-2')
+        expect(db.projects.find).toHaveBeenCalledTimes(3)
+        expect(ProjectGetter.promises.getProject).not.toHaveBeenCalled()
+        expect(AuthorizationManager.promises.canUserWriteProjectContent).not.toHaveBeenCalled()
+        expect(db.googleDriveProjectStates.findOneAndUpdate).not.toHaveBeenCalled()
+        const [[, take], [releaseFilter]] = db.googleDriveProjectStates.updateMany.mock.calls
+        expect(db.googleDriveProjectStates.updateMany).toHaveBeenCalledTimes(2)
+        expect(new Set(releaseFilter.lockToken.$in)).toEqual(new Set([take.$set.lockToken]))
+      })
+
+      it('still checks a project the user does not own, and one that no longer exists', async function () {
+        owned = [projectId]
+        AuthorizationManager.promises.canUserWriteProjectContent.mockResolvedValue(false)
+        await GoogleDriveSyncManager.pollUserChanges(userId)
+        expect(written()).toEqual(['/a.tex'])
+
+        EditorController.promises.upsertDocWithPath.mockClear()
+        ProjectGetter.promises.getProject.mockResolvedValue(null)
+        AuthorizationManager.promises.canUserWriteProjectContent.mockResolvedValue(true)
+        await GoogleDriveSyncManager.pollUserChanges(userId)
+        expect(written()).toEqual(['/a.tex'])
+      })
+
+      it('does not advance the cursor when ownership ends during the poll without access', async function () {
+        EditorController.promises.upsertDocWithPath.mockImplementation(async () => {
+          owned = [projectId]
+          ProjectGetter.promises.getProject.mockResolvedValue({ owner_ref: 'blocked-owner' })
+          hasGoogleDriveAccess.mockImplementation(async id => String(id) !== 'blocked-owner')
+          return { doc: { _id: docId, rev: 1 } }
+        })
+        const result = await GoogleDriveSyncManager.pollUserChanges(userId)
+        expect(result.deferredChanges).toBe(true)
+        expect(savedToken()).toBeUndefined()
+      })
+
+      it('applies nothing to known files and folders of a blocked project', async function () {
+        owned = [projectId]
+        ProjectGetter.promises.getProject.mockResolvedValue({ owner_ref: 'blocked-owner' })
+        hasGoogleDriveAccess.mockImplementation(async id => String(id) !== 'blocked-owner')
+        states[1].fileMap = { 'moved.tex': { driveFileId: 'moved' } }
+        states[1].folderMap = { 'folder-2-sub': 'sub' }
+        GoogleDriveClient.getChanges.mockResolvedValue({
+          changes: [change('moved', 'folder-1'), change('nested', 'folder-2-sub'), change('top', 'folder-2'), change('a', 'folder-1')],
+          newStartPageToken: 'token-2',
+        })
+        await GoogleDriveSyncManager.pollUserChanges(userId)
+        expect(written()).toEqual(['/a.tex'])
+      })
+
+      it('defers the changes of a project locked elsewhere', async function () {
+        lockedElsewhere = [otherId]
+        db.googleDriveProjectStates.updateMany.mockResolvedValue({ matchedCount: 1 })
+        const result = await GoogleDriveSyncManager.pollUserChanges(userId)
+        expect(written()).toEqual(['/a.tex'])
+        expect(result.deferredChanges).toBe(true)
+        expect(savedToken()).toBeUndefined()
+        expect(db.googleDriveProjectStates.updateMany.mock.calls.at(-1)[0].projectId.$in.map(String)).toEqual([projectId])
+      })
+
+      it('defers the changes of a project unlinked while the locks were taken', async function () {
+        db.googleDriveProjectStates.updateMany.mockImplementationOnce(async () => ({ matchedCount: 2 }))
+        const find = db.googleDriveProjectStates.find.getMockImplementation()
+        db.googleDriveProjectStates.find.mockImplementation((query, options) => {
+          if (!options) states = [states[0]]
+          return find(query, options)
+        })
+        const result = await GoogleDriveSyncManager.pollUserChanges(userId)
+        expect(written()).toEqual(['/a.tex'])
+        expect(result.deferredChanges).toBe(true)
+      })
     })
   })
 

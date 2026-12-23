@@ -166,7 +166,6 @@ vi.mock('../../../../../app/src/models/User.mjs', () => ({
 vi.mock('../../../../../app/src/models/UserAuditLogEntry.mjs', () => ({
   UserAuditLogEntry: {
     find: vi.fn(),
-    countDocuments: vi.fn(),
     aggregate: vi.fn(),
   },
 }))
@@ -209,6 +208,12 @@ describe('AdminUserAuditTrail Controller', () => {
   })
 
   describe('getUserAuditLogs', () => {
+    function mockCounts(rows) {
+      UserAuditLogEntry.aggregate.mockReturnValue({
+        exec: vi.fn().mockResolvedValue(rows),
+      })
+    }
+
     it('returns 400 if userId is not a valid ObjectId', async () => {
       req.params.userId = 'invalid-id'
 
@@ -221,7 +226,6 @@ describe('AdminUserAuditTrail Controller', () => {
 
     it('applies search but not operation to action counts', async () => {
       UserAuditLogEntry.find.mockReturnValue({ sort: () => ({ skip: () => ({ limit: () => ({ lean: async () => [] }) }) }) })
-      UserAuditLogEntry.countDocuments.mockResolvedValue(0)
       req.query = { search: '127.0', operation: 'login' }
       await AdminUserManagementController.getUserAuditLogs(req, res)
       const match = UserAuditLogEntry.aggregate.mock.calls[0][0][0].$match
@@ -237,7 +241,6 @@ describe('AdminUserAuditTrail Controller', () => {
       const mockSkip = vi.fn().mockReturnValue({ limit: mockLimit })
       const mockSort = vi.fn().mockReturnValue({ skip: mockSkip })
       UserAuditLogEntry.find.mockReturnValue({ sort: mockSort })
-      UserAuditLogEntry.countDocuments.mockResolvedValue(0)
       UserAuditLogEntry.aggregate.mockReturnValue({
         exec: vi.fn().mockResolvedValue([
           { _id: 'admin-set-admin-status', count: 3 },
@@ -260,7 +263,7 @@ describe('AdminUserAuditTrail Controller', () => {
       ])
       expect(res.json).toHaveBeenCalledWith({
         auditLogs: [],
-        total: 0,
+        total: 1,
         page: 1,
         totalPages: 1,
         counts: {
@@ -280,7 +283,6 @@ describe('AdminUserAuditTrail Controller', () => {
       const mockSkip = vi.fn().mockReturnValue({ limit: mockLimit })
       const mockSort = vi.fn().mockReturnValue({ skip: mockSkip })
       UserAuditLogEntry.find.mockReturnValue({ sort: mockSort })
-      UserAuditLogEntry.countDocuments.mockResolvedValue(0)
 
       req.query = { search: ' Change features ' }
 
@@ -313,7 +315,7 @@ describe('AdminUserAuditTrail Controller', () => {
       const mockSkip = vi.fn().mockReturnValue({ limit: mockLimit })
       const mockSort = vi.fn().mockReturnValue({ skip: mockSkip })
       UserAuditLogEntry.find.mockReturnValue({ sort: mockSort })
-      UserAuditLogEntry.countDocuments.mockResolvedValue(1)
+      mockCounts([{ _id: 'login', count: 1 }])
       User.find.mockReturnValue({ lean: vi.fn().mockResolvedValue([]) })
       db.deletedUsers.find.mockReturnValueOnce({
         toArray: vi.fn().mockResolvedValue([
@@ -361,7 +363,7 @@ describe('AdminUserAuditTrail Controller', () => {
       const mockSkip = vi.fn().mockReturnValue({ limit: mockLimit })
       const mockSort = vi.fn().mockReturnValue({ skip: mockSkip })
       UserAuditLogEntry.find.mockReturnValue({ sort: mockSort })
-      UserAuditLogEntry.countDocuments.mockResolvedValue(1)
+      mockCounts([{ _id: 'login', count: 1 }])
       User.find.mockReturnValue({
         lean: vi.fn().mockResolvedValue([
           {
@@ -393,7 +395,7 @@ describe('AdminUserAuditTrail Controller', () => {
         total: 1,
         page: 1,
         totalPages: 1,
-        counts: { all: 0, operations: [] },
+        counts: { all: 1, operations: [{ operation: 'login', count: 1 }] },
       })
     })
 
@@ -416,7 +418,7 @@ describe('AdminUserAuditTrail Controller', () => {
       const mockSkip = vi.fn().mockReturnValue({ limit: mockLimit })
       const mockSort = vi.fn().mockReturnValue({ skip: mockSkip })
       UserAuditLogEntry.find.mockReturnValue({ sort: mockSort })
-      UserAuditLogEntry.countDocuments.mockResolvedValue(25)
+      mockCounts([{ _id: 'login', count: 25 }])
       User.find.mockReturnValue({ lean: vi.fn().mockResolvedValue([]) })
 
       req.query = { page: '3', limit: '10' }
@@ -431,7 +433,7 @@ describe('AdminUserAuditTrail Controller', () => {
         total: 25,
         page: 3,
         totalPages: 3,
-        counts: { all: 0, operations: [] },
+        counts: { all: 25, operations: [{ operation: 'login', count: 25 }] },
       })
     })
 
@@ -442,7 +444,6 @@ describe('AdminUserAuditTrail Controller', () => {
       const mockSkip = vi.fn().mockReturnValue({ limit: mockLimit })
       const mockSort = vi.fn().mockReturnValue({ skip: mockSkip })
       UserAuditLogEntry.find.mockReturnValue({ sort: mockSort })
-      UserAuditLogEntry.countDocuments.mockResolvedValue(0)
 
       await AdminUserManagementController.getUserAuditLogs(req, res)
 
@@ -465,7 +466,6 @@ describe('AdminUserAuditTrail Controller', () => {
           }),
         }),
       })
-      UserAuditLogEntry.countDocuments.mockResolvedValue(0)
 
       await AdminUserManagementController.getUserAuditLogs(req, res)
 
@@ -475,16 +475,16 @@ describe('AdminUserAuditTrail Controller', () => {
       })
     })
 
-    it('returns 500 when UserAuditLogEntry.countDocuments throws an error', async () => {
+    it('returns 500 when counting the entries throws an error', async () => {
       const mockLimit = vi.fn().mockReturnValue({
         lean: vi.fn().mockResolvedValue([]),
       })
       const mockSkip = vi.fn().mockReturnValue({ limit: mockLimit })
       const mockSort = vi.fn().mockReturnValue({ skip: mockSkip })
       UserAuditLogEntry.find.mockReturnValue({ sort: mockSort })
-      UserAuditLogEntry.countDocuments.mockRejectedValue(
-        new Error('Count query error')
-      )
+      UserAuditLogEntry.aggregate.mockReturnValue({
+        exec: vi.fn().mockRejectedValue(new Error('Count query error')),
+      })
 
       await AdminUserManagementController.getUserAuditLogs(req, res)
 

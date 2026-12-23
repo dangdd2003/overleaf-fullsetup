@@ -7,15 +7,18 @@ import store, {
   canReuseStoredWebProviderSecret,
 } from '../../../app/src/AiAssistUserSettingsStore.mjs'
 import { open } from '../../../app/src/connectors/ConnectorCrypto.mjs'
+import { encryptorOptions, legacySeal } from './helpers/aiSecrets.mjs'
 
 const USER_ID = '607f1f77bcf86cd799439099'
 
 describe('AiAssistUserSettingsStore', function () {
   const originalSecurity = Settings.security
+  const originalOptions = Settings.aiAssistEncryptorOptions
   let userSettingsDoc = null
 
   beforeEach(function () {
     Settings.security = { sessionSecret: 'test-session-secret-for-user-settings-12345' }
+    Settings.aiAssistEncryptorOptions = encryptorOptions('test-ai-secret-0123456789')
     userSettingsDoc = null
 
     vi.spyOn(AiAssistUserSettingsModel, 'findOne').mockImplementation((filter) => ({
@@ -68,6 +71,7 @@ describe('AiAssistUserSettingsStore', function () {
   afterEach(function () {
     vi.restoreAllMocks()
     Settings.security = originalSecurity
+    Settings.aiAssistEncryptorOptions = originalOptions
   })
 
   it('returns default empty settings when no document exists', async function () {
@@ -95,10 +99,10 @@ describe('AiAssistUserSettingsStore', function () {
       },
     })
 
-    // In Mongo doc, API keys are encrypted (v2:...)
-    expect(userSettingsDoc.provider.apiKey).to.match(/^v2:/)
+    // In Mongo doc, API keys are encrypted
+    expect(userSettingsDoc.provider.apiKey).to.match(/^2026\.12-v3:/)
     expect(userSettingsDoc.provider.apiKey).not.to.include('sk-secret-12345')
-    expect(userSettingsDoc.fastProvider.apiKey).to.match(/^v2:/)
+    expect(userSettingsDoc.fastProvider.apiKey).to.match(/^2026\.12-v3:/)
     expect(userSettingsDoc.fastProvider.apiKey).not.to.include('sk-ant-secret-999')
 
     // Read by frontend: masked
@@ -184,11 +188,11 @@ describe('AiAssistUserSettingsStore', function () {
 
     // In Mongo doc: encrypted
     const rawTavilyKey = userSettingsDoc.webSearch.providers.tavily.apiKeys[0]
-    expect(rawTavilyKey).to.match(/^v2:/)
+    expect(rawTavilyKey).to.match(/^2026\.12-v3:/)
     expect(rawTavilyKey).not.to.include('tvly-secret-1')
 
     const rawMcpToken = userSettingsDoc.webSearch.providers.mcp.bearerToken
-    expect(rawMcpToken).to.match(/^v2:/)
+    expect(rawMcpToken).to.match(/^2026\.12-v3:/)
     expect(rawMcpToken).not.to.include('bearer-secret-3')
 
     // Client view: masked
@@ -204,6 +208,34 @@ describe('AiAssistUserSettingsStore', function () {
     expect(internal.webSearch.providers.tavily.apiKeys).to.deep.equal(['tvly-secret-1'])
     expect(internal.webSearch.providers.firecrawl.apiKeys).to.deep.equal(['fc-secret-2'])
     expect(internal.webSearch.providers.mcp.bearerToken).to.equal('bearer-secret-3')
+  })
+
+  it('opens values saved with the session secret, rewrites them, and drops those it cannot open', async function () {
+    const old = (value, field) =>
+      legacySeal(value, `aiAssistUserSettings:${USER_ID}:${field}`, 'test-session-secret-for-user-settings-12345')
+    userSettingsDoc = {
+      user_id: USER_ID,
+      provider: { type: 'openai', apiKey: old('sk-old', 'provider:apiKey') },
+      fastProvider: { type: 'openai', apiKey: legacySeal('sk-lost', `aiAssistUserSettings:${USER_ID}:fastProvider:apiKey`, 'gone') },
+      webSearch: { providers: { tavily: { apiKeys: [old('tvly', 'webSearch:tavily:0')] }, mcp: { bearerToken: old('tok', 'webSearch:mcp:bearerToken') } } },
+    }
+    const updateOne = vi
+      .spyOn(AiAssistUserSettingsModel, 'updateOne')
+      .mockReturnValue({ exec: async () => {} })
+
+    const internal = await store.getInternalUserSettings(USER_ID)
+    expect(internal.provider.apiKey).to.equal('sk-old')
+    expect(internal.fastProvider.apiKey).to.equal('')
+    expect(internal.webSearch.providers.tavily.apiKeys).to.deep.equal(['tvly'])
+    expect(internal.webSearch.providers.mcp.bearerToken).to.equal('tok')
+
+    expect(updateOne.mock.calls.map(([filter]) => filter)).to.have.deep.members([
+      { user_id: USER_ID, 'provider.apiKey': userSettingsDoc.provider.apiKey },
+      { user_id: USER_ID, 'webSearch.providers.tavily.apiKeys.0': userSettingsDoc.webSearch.providers.tavily.apiKeys[0] },
+      { user_id: USER_ID, 'webSearch.providers.mcp.bearerToken': userSettingsDoc.webSearch.providers.mcp.bearerToken },
+    ])
+    const { 'provider.apiKey': rewritten } = updateOne.mock.calls[0][1].$set
+    expect(await open(rewritten, `aiAssistUserSettings:${USER_ID}:provider:apiKey`)).to.equal('sk-old')
   })
 
   it('normalizes provider baseUrl when sealing user settings', async function () {

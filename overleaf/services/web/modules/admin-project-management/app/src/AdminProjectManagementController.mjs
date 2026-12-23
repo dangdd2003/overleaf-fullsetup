@@ -255,7 +255,7 @@ export const AdminProjectManagementController = {
       }
       const match = operation ? { ...scope, operation } : scope
 
-      const [entries, total, rows] = await Promise.all([
+      const [entries, rows] = await Promise.all([
         ProjectAuditLogEntry.find(match, {
           operation: 1,
           initiatorId: 1,
@@ -268,7 +268,6 @@ export const AdminProjectManagementController = {
           .limit(limit)
           .lean()
           .exec(),
-        ProjectAuditLogEntry.countDocuments(match).exec(),
         // the filter counts every action, under the search
         ProjectAuditLogEntry.aggregate([
           { $match: scope },
@@ -276,6 +275,10 @@ export const AdminProjectManagementController = {
           { $sort: { count: -1, _id: 1 } },
         ]).exec(),
       ])
+      const all = rows.reduce((sum, row) => sum + row.count, 0)
+      const total = operation
+        ? (rows.find(row => row._id === operation)?.count ?? 0)
+        : all
       const initiators = await loadInitiators(entries.map(e => e.initiatorId))
 
       return res.json({
@@ -289,7 +292,7 @@ export const AdminProjectManagementController = {
         page,
         totalPages: Math.ceil(total / limit) || 1,
         counts: {
-          all: rows.reduce((sum, row) => sum + row.count, 0),
+          all,
           operations: rows.map(row => ({ operation: row._id, count: row.count })),
         },
       })

@@ -3,16 +3,28 @@ import Errors from '../../../../../app/src/Features/Errors/Errors.js'
 
 const canUserReadProject = vi.fn()
 const canUserWriteProjectContent = vi.fn()
+const canUserWriteProjectSettings = vi.fn()
+const isRestrictedUserForProject = vi.fn()
 const loggerError = vi.fn()
 vi.mock('@overleaf/logger', () => ({
   default: { error: (...a) => loggerError(...a), warn: vi.fn(), info: vi.fn() },
 }))
 vi.mock('../../../../../app/src/Features/Authorization/AuthorizationManager.mjs', () => ({
-  default: { promises: { canUserReadProject, canUserWriteProjectContent } },
+  default: {
+    promises: {
+      canUserReadProject,
+      canUserWriteProjectContent,
+      canUserWriteProjectSettings,
+      isRestrictedUserForProject,
+    },
+  },
 }))
-const { requireMcpProjectRead, requireMcpProjectWrite } = await import(
-  '../../../app/src/McpAuthorizationMiddleware.mjs'
-)
+const {
+  blockMcpRestrictedUser,
+  requireMcpProjectRead,
+  requireMcpProjectSettingsWrite,
+  requireMcpProjectWrite,
+} = await import('../../../app/src/McpAuthorizationMiddleware.mjs')
 
 function ctx(projectId = '507f1f77bcf86cd799439011') {
   const req = { mcpUserId: 'u1', params: { projectId } }
@@ -34,6 +46,8 @@ function ctx(projectId = '507f1f77bcf86cd799439011') {
 beforeEach(() => {
   canUserReadProject.mockReset()
   canUserWriteProjectContent.mockReset()
+  canUserWriteProjectSettings.mockReset()
+  isRestrictedUserForProject.mockReset()
   loggerError.mockReset()
 })
 
@@ -131,6 +145,59 @@ describe('requireMcpProjectWrite', () => {
     expect(res.statusCode).toBe(404)
     expect(res.body.code).toBe('not_found')
     expect(loggerError).not.toHaveBeenCalled()
+    expect(next).not.toHaveBeenCalled()
+  })
+})
+
+describe('requireMcpProjectSettingsWrite', () => {
+  it('calls next when the user can change the settings', async () => {
+    canUserWriteProjectSettings.mockResolvedValue(true)
+    const { req, res, next } = ctx()
+    await requireMcpProjectSettingsWrite(req, res, next)
+    expect(canUserWriteProjectSettings).toHaveBeenCalledWith(
+      'u1',
+      req.params.projectId,
+      null
+    )
+    expect(next).toHaveBeenCalled()
+  })
+  it('refuses a user who can write the content but not the settings', async () => {
+    canUserWriteProjectContent.mockResolvedValue(true)
+    canUserWriteProjectSettings.mockResolvedValue(false)
+    canUserReadProject.mockResolvedValue(true)
+    const { req, res, next } = ctx()
+    await requireMcpProjectSettingsWrite(req, res, next)
+    expect(res.statusCode).toBe(403)
+    expect(res.body.code).toBe('forbidden')
+    expect(next).not.toHaveBeenCalled()
+  })
+})
+
+describe('blockMcpRestrictedUser', () => {
+  it('calls next for a user who is not restricted', async () => {
+    isRestrictedUserForProject.mockResolvedValue(false)
+    const { req, res, next } = ctx()
+    await blockMcpRestrictedUser(req, res, next)
+    expect(isRestrictedUserForProject).toHaveBeenCalledWith(
+      'u1',
+      req.params.projectId,
+      null
+    )
+    expect(next).toHaveBeenCalled()
+  })
+  it('returns 403 forbidden for a view-only link user', async () => {
+    isRestrictedUserForProject.mockResolvedValue(true)
+    const { req, res, next } = ctx()
+    await blockMcpRestrictedUser(req, res, next)
+    expect(res.statusCode).toBe(403)
+    expect(res.body.code).toBe('forbidden')
+    expect(next).not.toHaveBeenCalled()
+  })
+  it('refuses when the check fails', async () => {
+    isRestrictedUserForProject.mockRejectedValue(new Error('boom'))
+    const { req, res, next } = ctx()
+    await blockMcpRestrictedUser(req, res, next)
+    expect(res.statusCode).toBe(502)
     expect(next).not.toHaveBeenCalled()
   })
 })

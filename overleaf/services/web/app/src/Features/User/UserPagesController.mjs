@@ -7,7 +7,10 @@ import Settings from '@overleaf/settings'
 import AuthenticationController from '../Authentication/AuthenticationController.mjs'
 import SessionManager from '../Authentication/SessionManager.mjs'
 import SubscriptionLocator from '../Subscription/SubscriptionLocator.mjs'
-import { getAdminFeatureOverrides } from '../Subscription/AdminFeatureOverride.mjs'
+import {
+  ADMIN_OVERRIDE_NOTE,
+  toolGroupSwitches,
+} from '../Subscription/AdminFeatureOverride.mjs'
 import _ from 'lodash'
 import { expressify } from '@overleaf/promise-utils'
 import Features from '../../infrastructure/Features.mjs'
@@ -148,10 +151,9 @@ async function settingsPage(req, res) {
   await SplitTestHandler.promises.getAssignment(req, res, 'email-notifications')
 
   // A site admin's per-user feature switches
-  const adminOverrides = await getAdminFeatureOverrides(userId).catch(err => {
-    logger.warn({ err, userId }, 'could not load admin feature overrides')
-    return {}
-  })
+  const adminOverrides =
+    user.featuresOverrides?.find(entry => entry.note === ADMIN_OVERRIDE_NOTE)
+      ?.features ?? {}
   res.render('user/settings', {
     gitBridgeAccess: adminOverrides.gitBridge !== false,
     mcpServerAccess: adminOverrides.mcp !== false,
@@ -185,8 +187,7 @@ async function settingsPage(req, res) {
     showAiFeatures:
       user.aiFeatures?.enabled === true && adminOverrides.ai !== false,
     aiTurnedOffByAdmin: adminOverrides.ai === false,
-    aiReviewToolsAvailable: Boolean(Settings.enableCollaboration),
-    aiReviewTools: user.aiFeatures?.reviewTools === true,
+    aiToolSwitches: toolGroupSwitches(adminOverrides),
     labsExperiments: user.labsExperiments ?? [],
     hasPassword: !!user.hashedPassword,
     shouldAllowEditingDetails,

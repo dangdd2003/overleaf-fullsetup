@@ -53,13 +53,16 @@ function validPath(value) {
 export function createProjectAdapter(projectId, userId, source, signal) {
   const checkAbort = () => signal?.throwIfAborted()
 
-  async function snapshot() {
+  // With isTarget only the matching doc is loaded; other docs have no version.
+  async function snapshot(isTarget) {
     checkAbort()
     await DocumentUpdaterHandler.promises.flushProjectToMongo(projectId)
     checkAbort()
     const entities =
       await ProjectEntityHandler.promises.getAllEntities(projectId)
-    const docs = await DocstoreManager.promises.getAllDocs(projectId)
+    const docs = isTarget
+      ? []
+      : await DocstoreManager.promises.getAllDocs(projectId)
     if (
       !entities ||
       !Array.isArray(entities.docs) ||
@@ -82,7 +85,19 @@ export function createProjectAdapter(projectId, userId, source, signal) {
         const key = validPath(row.path.slice(1))
         const entity = row[kind]
         if (!entity?._id || entries.has(key)) fail('local_changed')
-        const doc = kind === 'doc' ? contents.get(String(entity._id)) : null
+        const id = String(entity._id)
+        if (isTarget && kind === 'doc' && !isTarget(key, id)) {
+          entries.set(key, { id, kind, entity })
+          continue
+        }
+        const doc =
+          kind !== 'doc'
+            ? null
+            : isTarget
+              ? await DocstoreManager.promises
+                  .getDoc(projectId, id)
+                  .catch(handleConflict)
+              : contents.get(id)
         const version =
           kind === 'doc' ? doc?.rev : kind === 'file' ? entity.hash : 'folder'
         if (
@@ -92,7 +107,7 @@ export function createProjectAdapter(projectId, userId, source, signal) {
         )
           fail('local_changed')
         entries.set(key, {
-          id: String(entity._id),
+          id,
           version: String(version),
           kind,
           entity,
@@ -127,7 +142,10 @@ export function createProjectAdapter(projectId, userId, source, signal) {
     return entry ? publicEntry(entry) : null
   }
   async function readLocal(id) {
-    const found = byId(await snapshot(), id)
+    const found = byId(
+      await snapshot((key, docId) => docId === String(id)),
+      id
+    )
     if (!found || found[1].kind === 'folder') fail('local_changed')
     const entry = found[1]
     if (entry.kind === 'doc') return Buffer.from(entry.doc.lines.join('\n'))
@@ -149,7 +167,7 @@ export function createProjectAdapter(projectId, userId, source, signal) {
     { localId, expectedVersion } = {}
   ) {
     validPath(relPath)
-    const entries = await snapshot()
+    const entries = await snapshot(key => key === relPath)
     const current = entries.get(relPath)
     if (current) verify(current, localId, expectedVersion)
     else if (localId != null || expectedVersion != null) fail('local_changed')
@@ -207,7 +225,7 @@ export function createProjectAdapter(projectId, userId, source, signal) {
   }
   async function deleteLocal(id, relPath, { expectedVersion } = {}) {
     validPath(relPath)
-    const entries = await snapshot()
+    const entries = await snapshot(key => key === relPath)
     const entry = entries.get(relPath)
     verify(entry, id, expectedVersion)
     if (

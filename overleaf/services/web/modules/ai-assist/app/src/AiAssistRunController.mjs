@@ -20,6 +20,7 @@ import {
 } from './AiAssistRunLimits.mjs'
 import { resolveWebSearchSettings } from './AiAssistWebSettings.mjs'
 import { MODES } from './AiAssistModePolicy.mjs'
+import { TURNED_OFF_BY_ADMIN } from './AiAssistCapabilities.mjs'
 import { messageImagesProblem, suggestCaptureTitle } from './AiAssistImages.mjs'
 import {
   COMPACT_INSTRUCTIONS_MAX_CHARS,
@@ -27,7 +28,8 @@ import {
   isValidChatId,
 } from './AiAssistChatHistoryStore.mjs'
 import { normalizeCommandInvocation } from './AiAssistSlashCommands.mjs'
-import { sanitizeFixContext } from './AiAssistFixCheck.mjs'
+import { isTimeZone } from './AiAssistHistory.mjs'
+import { getAdminFeatureOverride } from '../../../../app/src/Features/Subscription/AdminFeatureOverride.mjs'
 import SessionManager from '../../../../app/src/Features/Authentication/SessionManager.mjs'
 import AuthorizationManager from '../../../../app/src/Features/Authorization/AuthorizationManager.mjs'
 import TokenAccessHandler from '../../../../app/src/Features/TokenAccess/TokenAccessHandler.mjs'
@@ -157,7 +159,7 @@ export class AiAssistRunController {
     const userId = run.userId
     const token = TokenAccessHandler.getRequestToken(req, run.projectId)
     const allowed = write
-      ? await this.authorization.canUserWriteProjectContent(
+      ? await this.authorization.canUserWriteOrReviewProjectContent(
           userId,
           run.projectId,
           token
@@ -191,9 +193,9 @@ export class AiAssistRunController {
     if (webSearchEnabled !== undefined && typeof webSearchEnabled !== 'boolean') {
       return res.status(400).json({ error: 'webSearchEnabled must be a boolean' })
     }
-    const fixContext = sanitizeFixContext(req.body?.fixContext)
-    if (fixContext === false) {
-      return res.status(400).json({ error: 'Invalid fix context' })
+    const timeZone = req.body?.timeZone
+    if (timeZone !== undefined && !isTimeZone(timeZone)) {
+      return res.status(400).json({ error: 'Invalid time zone' })
     }
     const requestedChatModel = req.body?.chatModel
     if (requestedChatModel !== undefined && requestedChatModel !== 'fast' && requestedChatModel !== 'advanced') {
@@ -204,6 +206,23 @@ export class AiAssistRunController {
       return res.status(400).json({ error: 'Invalid model override' })
     }
     const chatModel = modelOverride ?? (source === 'suggest-fix' ? undefined : requestedChatModel)
+    // The route also lets in Reviewers, whose runs change files only through
+    // tracked changes
+    const reviewOnly = !(await this.authorization.canUserWriteProjectContent(
+      userId,
+      projectId,
+      TokenAccessHandler.getRequestToken(req, projectId)
+    ))
+    // A fix run proposes an edit
+    if (source === 'suggest-fix' && reviewOnly) {
+      return res.status(403).json({ error: 'Run access forbidden' })
+    }
+    if (
+      source === 'suggest-fix' &&
+      (await getAdminFeatureOverride(userId, 'editingTools')) === false
+    ) {
+      return res.status(403).json({ error: TURNED_OFF_BY_ADMIN, code: 'toolTurnedOff' })
+    }
     let fast = chatModel === 'fast'
     let providerSettings = await this.providerStore.getInternal({ fast, strictFast: fast })
     let fallbackFrom = null
@@ -442,7 +461,8 @@ export class AiAssistRunController {
           connectorIds,
           kind,
           compaction,
-          ...(fixContext ? { fixContext } : {}),
+          ...(timeZone ? { timeZone } : {}),
+          ...(reviewOnly ? { reviewOnly } : {}),
         })
       } catch (err) {
         logger.error({ err, runId }, '[AiAssist] Run background failed')
@@ -865,7 +885,6 @@ export class AiAssistRunController {
       typeof decision.accepted !== 'boolean' ||
       (decision.always !== undefined && typeof decision.always !== 'boolean') ||
       (decision.revise !== undefined && typeof decision.revise !== 'boolean') ||
-      (decision.acceptedChanges !== undefined && (!decision.accepted || !Array.isArray(decision.acceptedChanges))) ||
       (decision.revise && (decision.accepted || typeof decision.note !== 'string' || !decision.note.trim()))
     ) {
       return res.status(409).json({ ok: false, error: 'Approval is no longer pending or its ID does not match.' })

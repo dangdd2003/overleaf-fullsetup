@@ -155,31 +155,6 @@ function ensureProjectLoaded(projectId: string): Map<string, StoredFix> {
   return projectMap
 }
 
-/** A long build log is cut down for storage; the outcome shown is kept. */
-function withFixCheck(
-  shrunk: TranscriptEntry,
-  entry: TranscriptEntry
-): TranscriptEntry {
-  if (shrunk.role !== 'assistant' || entry.role !== 'assistant') return shrunk
-  const checks = new Map(
-    entry.toolCalls.map(call => [call.id, (call.result as any)?.fixCheck])
-  )
-  return {
-    ...shrunk,
-    toolCalls: shrunk.toolCalls.map(call =>
-      checks.get(call.id)
-        ? {
-            ...call,
-            result: {
-              ...(call.result as object),
-              fixCheck: checks.get(call.id),
-            },
-          }
-        : call
-    ),
-  }
-}
-
 function commitFixesToStorage(projectId: string): void {
   const projectMap = inMemoryFixes.get(projectId)
   if (!projectMap) return
@@ -197,7 +172,7 @@ function commitFixesToStorage(projectId: string): void {
   const serializable = list.map(fix => ({
     ...fix,
     running: false,
-    transcript: fix.transcript.map(entry => withFixCheck(shrink(entry), entry)),
+    transcript: fix.transcript.map(shrink),
   }))
 
   try {

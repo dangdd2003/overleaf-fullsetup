@@ -1,6 +1,6 @@
 import * as z from 'zod/v4'
 import { okResult, runTool, tokenFrom } from '../context.js'
-import { envelope, looseObject, projectId, READ_ONLY, WRITES } from '../schemas.js'
+import { envelope, looseObject, projectId, READ_ONLY } from '../schemas.js'
 import { requireFilePath } from '../parsers/paths.js'
 
 const docPath = z
@@ -100,10 +100,7 @@ function renderDiff(changes) {
 }
 
 /**
- * Register the version-history tools: list, diff and restore.
- *
- * Together they give the model an undo path for its own edits, which none of
- * the file tools offer on their own.
+ * Register the version-history tools: list and diff.
  *
  * @param {object} server an McpServer
  * @param {{ client: object, staticToken: string }} deps
@@ -204,41 +201,6 @@ export function registerHistoryTools(server, { client, staticToken }) {
         warnings: data.truncated
           ? ['Only part of the changes is listed; diff a narrower version range for the rest.']
           : undefined,
-      })
-    })
-  )
-
-  server.registerTool(
-    'restore_file',
-    {
-      title: 'Restore a file from history',
-      description:
-        'Put one file back to its content at a history version, undoing edits or bringing back a deleted file. The restore is itself recorded in history.',
-      annotations: { ...WRITES, destructiveHint: true, idempotentHint: true },
-      inputSchema: z.object({
-        projectId,
-        path: docPath.describe('File to restore, e.g. /main.tex'),
-        version: version.describe('Version to restore, from list_history'),
-      }),
-      outputSchema: envelope(
-        looseObject({
-          path: z.string().describe('The restored path'),
-          version: z.number().int().describe('The version restored from'),
-          type: z.string().describe('doc for a text document, file for a binary file'),
-          id: z.string().describe('Id of the restored entity'),
-        })
-      ),
-    },
-    runTool(async ({ projectId: id, path, version: v }, ctx) => {
-      const data = await client.post(
-        tokenFrom(ctx, staticToken),
-        `/projects/${id}/history/restore`,
-        { path: requireFilePath(path), version: v }
-      )
-      return okResult({
-        summary: `Restored ${data.path} to v${v}`,
-        text: '',
-        data,
       })
     })
   )

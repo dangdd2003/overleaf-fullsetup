@@ -1,4 +1,8 @@
 import { describe, it, beforeEach, afterEach, vi } from 'vitest'
+const overrideForTest = vi.hoisted(() => vi.fn().mockResolvedValue(undefined))
+vi.mock('../../../../../app/src/Features/Subscription/AdminFeatureOverride.mjs', async importOriginal => ({
+  ...await importOriginal(), getAdminFeatureOverride: overrideForTest,
+}))
 import { expect } from 'chai'
 import sinon from 'sinon'
 import Settings from '@overleaf/settings'
@@ -49,6 +53,7 @@ describe('AiAssistRunController', function () {
     mockAuthorization = {
       canUserReadProject: sinon.stub().resolves(true),
       canUserWriteProjectContent: sinon.stub().resolves(true),
+      canUserWriteOrReviewProjectContent: sinon.stub().resolves(true),
     }
 
     controller = new AiAssistRunController({
@@ -72,22 +77,50 @@ describe('AiAssistRunController', function () {
     expect(res.status.calledWith(400)).to.be.true
   })
 
-  it('passes the fix context on, reduced to the fields it reads, and refuses a malformed one', async function () {
-    const entry = { file: 'main.tex', line: 3, message: 'Undefined control sequence', extra: 'x' }
-    const req = { params: { Project_id: 'proj-1' }, session: { user: { _id: USER_ID } },
-      body: { source: 'suggest-fix', transcript: [{ role: 'user', content: 'fix' }], fixContext: {
-        target: { ...entry, level: 'error' }, before: { errors: [entry], warnings: [] },
-      } } }
-    const res = { json: sinon.stub(), status: sinon.stub().returnsThis() }
-    await controller.createRun(req, res)
-    const { extra, ...clean } = entry
-    expect(mockManager.startRun.firstCall.args[0].fixContext).to.deep.equal({
-      target: { ...clean, level: 'error' }, before: { errors: [clean], warnings: [] },
+  describe('comments, tracked changes and history', function () {
+    const start = async (body = {}) => {
+      const res = { json: sinon.stub(), status: sinon.stub().returnsThis() }
+      await controller.createRun({
+        params: { Project_id: 'proj-1' },
+        session: { user: { _id: USER_ID } },
+        body: { transcript: [{ role: 'user', content: 'hi' }], ...body },
+      }, res)
+      return res
+    }
+
+    afterEach(function () {
+      overrideForTest.mockResolvedValue(undefined)
     })
-    req.body.fixContext = { before: 'none' }
-    await controller.createRun(req, res)
-    expect(res.status.calledWith(400)).to.be.true
-    expect(mockManager.startRun.callCount).to.equal(1)
+
+    it('passes the time zone of the user on, and refuses one that does not exist', async function () {
+      await start({ timeZone: 'Asia/Ho_Chi_Minh' })
+      expect(mockManager.startRun.firstCall.args[0].timeZone).to.equal('Asia/Ho_Chi_Minh')
+      const res = await start({ timeZone: 'Mars/Base' })
+      expect(res.status.calledWith(400)).to.be.true
+      expect(mockManager.startRun.calledOnce).to.be.true
+    })
+
+    it('marks the run of a Reviewer, who cannot start a fix run', async function () {
+      await start()
+      expect(mockManager.startRun.firstCall.args[0]).not.to.have.property('reviewOnly')
+      mockAuthorization.canUserWriteProjectContent.resolves(false)
+      await start()
+      expect(mockManager.startRun.secondCall.args[0].reviewOnly).to.equal(true)
+      const res = await start({ source: 'suggest-fix' })
+      expect(res.status.calledWith(403)).to.be.true
+      expect(mockManager.startRun.calledTwice).to.be.true
+    })
+
+    it('refuses a fix run when a site admin turned file editing off', async function () {
+      await start({ source: 'suggest-fix' })
+      expect(mockManager.startRun.calledOnce).to.be.true
+      overrideForTest.mockResolvedValue(false)
+      const res = await start({ source: 'suggest-fix' })
+      expect(overrideForTest.mock.lastCall).to.deep.equal([USER_ID, 'editingTools'])
+      expect(res.status.calledWith(403)).to.be.true
+      expect(res.json.firstCall.args[0].code).to.equal('toolTurnedOff')
+      expect(mockManager.startRun.calledOnce).to.be.true
+    })
   })
 
   it('creates run and responds with runId', async function () {
@@ -533,9 +566,26 @@ describe('AiAssistRunController', function () {
     expect(res.json.calledWith({ ok: true })).to.be.true
   })
 
-  it('refuses a legacy stop from someone who cannot write the run project', async function () {
-    mockStore.getRun.resolves({ projectId: 'p1', userId: 'a'.repeat(24) })
+  it('lets a Reviewer stop and approve their own run on the legacy routes', async function () {
+    mockStore.getRun.resolves({ projectId: 'p1', userId: USER_ID })
     mockAuthorization.canUserWriteProjectContent.resolves(false)
+    const req = {
+      params: { runId: 'run-1' },
+      session: { user: { _id: USER_ID } },
+      body: { id: 'call-1', accepted: true },
+    }
+    const res = { json: sinon.stub(), status: sinon.stub().returnsThis() }
+
+    await controller.stopRun(req, res)
+    await controller.approve(req, res)
+    expect(res.status.called).to.be.false
+    expect(mockManager.stopRun.calledWith('run-1')).to.be.true
+    expect(mockManager.approveEdit.calledOnce).to.be.true
+  })
+
+  it('refuses a legacy stop from someone who cannot write or review the run project', async function () {
+    mockStore.getRun.resolves({ projectId: 'p1', userId: 'a'.repeat(24) })
+    mockAuthorization.canUserWriteOrReviewProjectContent.resolves(false)
     const req = {
       params: { runId: 'run-1' },
       session: { user: { _id: 'a'.repeat(24) } },
@@ -545,7 +595,7 @@ describe('AiAssistRunController', function () {
     await controller.stopRun(req, res)
     expect(mockManager.stopRun.called).to.be.false
     expect(res.status.calledWith(403)).to.be.true
-    expect(mockAuthorization.canUserWriteProjectContent.calledWith(
+    expect(mockAuthorization.canUserWriteOrReviewProjectContent.calledWith(
       'a'.repeat(24), 'p1'
     )).to.be.true
   })
@@ -1217,11 +1267,17 @@ describe('AiAssistRunController streamRun after headers are sent', function () {
 })
 
 describe('AiAssistRunController global provider isolation', function () {
+  const authorization = {
+    canUserReadProject: sinon.stub().resolves(true),
+    canUserWriteProjectContent: sinon.stub().resolves(true),
+  }
+
   it('ignores client and per-user provider settings', async function () {
     const manager = { startRun: sinon.stub().resolves() }
     const provider = { type: 'openai', baseUrl: 'https://api.openai.com/v1', apiKey: 'server-key', model: 'server-model' }
     const controller = new AiAssistRunController({
       manager,
+      authorization,
       providerStore: { getInternalWebSearch: sinon.stub().resolves(null), getInternal: sinon.stub().resolves(provider) },
       userSettingsStore: { getInternalUserSettings: sinon.stub().resolves({ provider: { type: 'ollama', apiKey: 'user-key' } }) },
       store: { getActiveRuns: sinon.stub().resolves([]), getActiveRunsForUser: sinon.stub().resolves([]) },
@@ -1237,6 +1293,7 @@ describe('AiAssistRunController global provider isolation', function () {
     const provider = { type: 'anthropic', baseUrl: 'https://api.anthropic.com', apiKey: 'server-key', model: 'claude-sonnet-4-6' }
     const controller = new AiAssistRunController({
       manager,
+      authorization,
       providerStore: { getInternalWebSearch: sinon.stub().resolves(null), getInternal: sinon.stub().resolves(provider) },
       store: { getActiveRuns: sinon.stub().resolves([]), getActiveRunsForUser: sinon.stub().resolves([]) },
     })
@@ -1269,6 +1326,7 @@ describe('AiAssistRunController global provider isolation', function () {
     const provider = { type: 'google', baseUrl: 'https://generativelanguage.googleapis.com/v1beta', apiKey: 'server-key', model: 'gemini-2.5-pro' }
     const controller = new AiAssistRunController({
       manager,
+      authorization,
       providerStore: { getInternalWebSearch: sinon.stub().resolves(null), getInternal: sinon.stub().resolves(provider) },
       store: { getActiveRuns: sinon.stub().resolves([]), getActiveRunsForUser: sinon.stub().resolves([]) },
     })
@@ -1305,6 +1363,7 @@ describe('AiAssistRunController global provider isolation', function () {
     getInternal.withArgs({ fast: false }).resolves(primary)
     const controller = new AiAssistRunController({
       manager,
+      authorization,
       providerStore: { getInternalWebSearch: sinon.stub().resolves(null), getInternal },
       store: { getActiveRuns: sinon.stub().resolves([]), getActiveRunsForUser: sinon.stub().resolves([]) },
     })

@@ -19,9 +19,12 @@ vi.mock('../../../../../app/src/infrastructure/RateLimiter.mjs', () => ({
   RateLimiter: class {},
 }))
 
-const turnedOff = vi.hoisted(() => ({ value: false }))
+const turnedOff = vi.hoisted(() => ({ value: false, asked: 0 }))
 vi.mock('../../../../admin-user-management/app/src/AdminUserFeatures.mjs', () => ({
-  isTurnedOff: async (userId, key) => key === 'forgeSync' && turnedOff.value,
+  isTurnedOff: async (userId, key) => {
+    turnedOff.asked++
+    return key === 'forgeSync' && turnedOff.value
+  },
 }))
 
 const { createGitSyncRouter, createGitAccountRouter } = await import(
@@ -79,6 +82,24 @@ describe('git sync routers', function () {
     expect(res.json).toHaveBeenLastCalledWith({
       linked: false, username: null, turnedOff: true,
     })
+  })
+
+  it('asks for the admin switch only for an account without access', async function () {
+    turnedOff.asked = 0
+    const routes = routesOf(
+      createGitAccountRouter(
+        {
+          ...provider,
+          usernameOf: () => 'octo',
+          credentials: { getCredentials: async () => ({}), hasAccess: async () => true },
+        },
+        { promises: {} }
+      )
+    )
+    const res = { json: vi.fn() }
+    await routes['/auth/forge/status']({ user: { _id: 'u1' } }, res, vi.fn())
+    expect(res.json).toHaveBeenLastCalledWith({ linked: true, username: 'octo' })
+    expect(turnedOff.asked).toBe(0)
   })
 
   it('passes a failing project status to next instead of hanging', async function () {

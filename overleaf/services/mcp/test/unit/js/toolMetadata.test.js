@@ -9,7 +9,6 @@ describe('listToolMetadata', function () {
     expect(Object.keys(byKey)).to.have.members([
       'projects',
       'files',
-      'comments',
       'compile',
       'latex',
       'history',
@@ -18,11 +17,7 @@ describe('listToolMetadata', function () {
     ])
 
     const allTools = groups.flatMap(g => g.tools)
-    expect(allTools).to.have.length(45)
-    expect(byKey.comments.tools.map(t => t.name)).to.have.members([
-      'list_comments',
-      'add_comment',
-    ])
+    expect(allTools).to.have.length(42)
     expect(byKey.compile.tools.map(t => t.name)).to.include(
       'view_compiled_pdf_page'
     )
@@ -40,7 +35,6 @@ describe('listToolMetadata', function () {
     expect(byKey.history.tools.map(t => t.name)).to.have.members([
       'list_history',
       'get_history_diff',
-      'restore_file',
     ])
 
     expect(byKey.tags.tools.map(t => t.name)).to.have.members([
@@ -65,6 +59,20 @@ describe('listToolMetadata', function () {
         .and.not.be.empty
       expect(tool.params, `${tool.name} params`).to.be.an('array')
     }
+  })
+
+  it('adds the comment and review tools when collaboration is on', function () {
+    const groups = listToolMetadata({ collaboration: true })
+    expect(groups.flatMap(g => g.tools)).to.have.length(48)
+    const reviewing = groups.find(g => g.key === 'reviewing')
+    expect(reviewing.tools.map(t => t.name)).to.deep.equal([
+      'list_comments',
+      'add_comment',
+      'reply_comment',
+      'resolve_comment',
+      'list_reviews',
+      'add_review',
+    ])
   })
 
   it('describes each param with its name, type, required flag and description', function () {

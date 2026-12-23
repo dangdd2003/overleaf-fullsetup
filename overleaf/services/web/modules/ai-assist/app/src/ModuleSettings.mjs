@@ -302,4 +302,18 @@ Settings.aiAssist = {
   webCachePath: Settings.aiAssist?.webCachePath ?? WEB_CACHE_PATH,
 };
 
+// Encrypts saved provider keys, web search keys and connector credentials.
+// Generated and persisted by server-ce/init_scripts/100_generate_ai_assist_secret.sh
+if (
+  Settings.aiAssistEncryptorOptions === undefined &&
+  process.env.AI_ASSIST_TOKEN_ENCRYPTION_SECRET
+) {
+  Settings.aiAssistEncryptorOptions = {
+    cipherLabel: "2026.12-v3",
+    cipherPasswords: {
+      "2026.12-v3": process.env.AI_ASSIST_TOKEN_ENCRYPTION_SECRET,
+    },
+  };
+}
+
 export default Settings.aiAssist;

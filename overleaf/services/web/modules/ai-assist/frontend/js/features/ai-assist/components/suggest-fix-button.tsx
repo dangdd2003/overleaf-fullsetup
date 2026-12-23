@@ -7,6 +7,7 @@ import OLButton from '@/shared/components/ol/ol-button'
 import useEventListener from '@/shared/hooks/use-event-listener'
 import { AiAssistant } from '../assistant'
 import { isFixableLevel } from '../log-entry-levels'
+import { toolGroupAllowed } from '../agent/tool-switch'
 import { markPendingSuggestFix } from '../agent/suggest-fix-pending'
 import '../../../../stylesheets/ai-assist.scss'
 
@@ -29,7 +30,9 @@ export default function SuggestFixButton({
 }) {
   const enabled =
     Boolean(getMeta('ol-aiAssistEnabled')) &&
-    getMeta('ol-showAiFeatures') === true
+    getMeta('ol-showAiFeatures') === true &&
+    // a fix is an edit, which the server refuses when an admin turned it off
+    toolGroupAllowed('editingTools')
 
   // A LogEntry identifies itself with `key`, not `id` (pdf-preview/util/types.ts).
   // The pane passes that same value as the `id` prop, so either source works;

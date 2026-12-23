@@ -4,7 +4,6 @@ import { ProviderSettings, WebSearchSettings } from '../../providers/types'
 import { prepareTranscriptForRun } from '../conversation-store'
 import { AgentMode } from '../agent-mode'
 import { SlashCommandInvocation } from '../slash-commands/types'
-import type { FixContext } from '../fix-context'
 import customLocalStorage from '@/infrastructure/local-storage'
 import { getCsrfHeaders } from '../../utils/csrf'
 import { debugConsole } from '@/utils/debugging'
@@ -126,7 +125,6 @@ export async function startBackgroundRun({
   trigger,
   chatModel,
   modelOverride,
-  fixContext,
 }: {
   projectId: string
   transcript: TranscriptEntry[]
@@ -142,8 +140,6 @@ export async function startBackgroundRun({
   /** `compact` runs a summary of the chat instead of a reply (see `/compact`). */
   kind?: 'compact'
   source?: 'suggest-fix'
-  /** What the build after a fix is compared with. */
-  fixContext?: FixContext
   /** The words after `/compact`, appended to the summary request. */
   instructions?: string
   trigger?: RunTrigger
@@ -168,11 +164,12 @@ export async function startBackgroundRun({
       webSearchEnabled,
       ...(chatModel ? { chatModel } : {}),
       ...(modelOverride ? { modelOverride } : {}),
-      ...(fixContext ? { fixContext } : {}),
       mode,
       ...(chatId ? { chatId } : {}),
       ...(webSearchSettings ? { webSearchSettings } : {}),
       ...(connectorIds ? { connectorIds } : {}),
+      // Dates in the history tools are the user's local ones
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       ...(kind
         ? {
             kind,

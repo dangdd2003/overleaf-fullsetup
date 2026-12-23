@@ -290,9 +290,9 @@ async function _refresh(userId) {
   }
 }
 
-async function getAccessToken(userId) {
+async function getAccessToken(userId, existingCredentials) {
   await requireAccess(userId)
-  let doc = await getCredentials(userId)
+  let doc = existingCredentials || (await getCredentials(userId))
   // Unlinking removes the credentials only; the project links wait for a relink
   if (!doc || !doc.encryptedAccessToken) throw _reconnectError()
   if (doc.reconnectRequired) throw _reconnectError()

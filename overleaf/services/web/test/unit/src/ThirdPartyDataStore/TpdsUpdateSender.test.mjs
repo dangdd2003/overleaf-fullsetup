@@ -122,6 +122,24 @@ describe('TpdsUpdateSender', function () {
     })
   })
 
+  it('reads no members or users when there is no data store', async function (ctx) {
+    delete ctx.settings.apis.thirdPartyDataStore
+    vi.resetModules()
+    const { promises } = (await import(modulePath)).default
+    const params = { projectId, projectName, path: '/main.tex' }
+    await promises.addDoc({ ...params, docId: 'doc' })
+    await promises.addFile({ ...params, fileId: 'file', historyId: 1, hash: 'a' })
+    await promises.deleteEntity({ ...params, entityId: 'doc' })
+    await promises.moveEntity({
+      ...params,
+      startPath: '/a.tex',
+      endPath: '/b.tex',
+    })
+    expect(ctx.CollaboratorsGetter.promises.getInvitedMemberIds).to.not.have
+      .been.called
+    expect(ctx.UserGetter.promises.getUsers).to.not.have.been.called
+  })
+
   describe('sending updates', function () {
     it('queues a post the file with user and file id and hash', async function (ctx) {
       const fileId = '4545345'

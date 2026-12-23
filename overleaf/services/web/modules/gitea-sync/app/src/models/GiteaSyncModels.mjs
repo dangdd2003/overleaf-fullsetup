@@ -48,6 +48,8 @@ export const GiteaSyncProjectStatesSchema = new Schema(
       expiresAt: { type: Date },
     },
     outgoing: { type: Boolean, default: false },
+    // Project content at the last sync: { readAt, docs: { docId: content hash } }
+    localBase: { type: Object, select: false },
     status: {
       incomingCommits: { type: Number },
       checkedAt: { type: Date },

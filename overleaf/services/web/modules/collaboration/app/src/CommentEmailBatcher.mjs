@@ -149,8 +149,12 @@ async function flushQueue(userId, projectId) {
   let complete = false
   try {
     const [recipient, project] = await Promise.all([
-      UserGetter.promises.getUser(userId),
-      ProjectGetter.promises.getProject(projectId),
+      UserGetter.promises.getUser(userId, {
+        email: 1,
+        first_name: 1,
+        suspended: 1,
+      }),
+      ProjectGetter.promises.getProject(projectId, { name: 1 }),
     ])
     if (recipient?.email && !recipient.suspended && project) {
       const comments = []

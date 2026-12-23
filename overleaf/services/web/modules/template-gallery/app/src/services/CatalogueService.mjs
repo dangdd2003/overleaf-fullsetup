@@ -4,7 +4,7 @@ import { isValidToken, itemHref } from '../util/GalleryUrls.mjs'
 import { logWarn } from '../observability/Log.mjs'
 import SyncRun from '../jobs/SyncRun.mjs'
 
-const { ObjectId } = mongodb
+const { MinKey, ObjectId } = mongodb
 
 // Admin view of the upstream mirror: what is mirrored, how far each item got
 // (details, source) and when the next attempt is due. Nothing here writes.
@@ -290,7 +290,10 @@ export async function listAdmin({ q, sync, page, pageSize } = {}) {
         .skip((currentPage - 1) * size)
         .limit(size)
         .toArray(),
-      col.countDocuments(filter),
+      // The count of everything is in the collection's metadata
+      clauses.length === 0
+        ? col.estimatedDocumentCount()
+        : col.countDocuments(filter),
     ])
     return { rows, total }
   }
@@ -364,26 +367,56 @@ export async function getItemBySlug(slug) {
 }
 
 /**
- * Counts for the Sync tab: each item is in exactly one state.
+ * Counts for the Sync tab: each item is in exactly one state, the same one as
+ * in syncFilters.
  *
+ * @param {Set<string>} [syncing] - tokens the sync pool is fetching right now
  * @returns {Promise<{ counts: { total: number, synced: number, syncing: number, queued: number, failed: number, removed: number } }>}
  */
-export async function getSummaryCounts() {
+export async function getSummaryCounts(syncing) {
+  syncing ??= await SyncRun.syncingTokens()
+  const isSet = path => ({ $ne: [{ $ifNull: [path, null] }, null] })
+  const state = {
+    $switch: {
+      branches: [
+        // Tombstoned duplicates (dedup) are not part of the mirror's counts; they are reported apart
+        { case: isSet('$duplicateOf'), then: 'duplicates' },
+        {
+          case: {
+            $or: [
+              isSet('$mirror.removedAt'),
+              {
+                $and: [
+                  { $eq: ['$state', 'unpublished'] },
+                  { $eq: ['$mirror.unpublishedByCrawler', true] },
+                ],
+              },
+            ],
+          },
+          then: 'removed',
+        },
+        { case: { $in: ['$token', [...syncing]] }, then: 'syncing' },
+        { case: { $gt: ['$mirror.attempts', 0] }, then: 'failed' },
+        { case: isSet('$mirror.detailAt'), then: 'synced' },
+      ],
+      default: 'queued',
+    },
+  }
   const col = await itemsCol()
-  const filters = syncFilters(await SyncRun.syncingTokens())
-  // Tombstoned duplicates (dedup) are not part of the mirror's counts; they are reported apart
-  const live = filter => ({ ...filter, duplicateOf: null })
-  const count = (filter) => col.countDocuments(live(filter))
-  const [total, synced, syncing, queued, failed, removed, duplicates] = await Promise.all([
-    col.countDocuments({ duplicateOf: null }),
-    count(filters.ok),
-    count(filters.syncing),
-    count(filters.queued),
-    count(filters.failed),
-    count(filters.removed),
-    col.countDocuments({ duplicateOf: { $ne: null } }),
-  ])
-  return { counts: { total, synced, syncing, queued, failed, removed, duplicates } }
+  const rows = await col
+    .aggregate([
+      // Matches every item, so that admin_summary_counts alone answers this
+      { $match: { duplicateOf: { $gte: new MinKey() } } },
+      { $group: { _id: state, n: { $sum: 1 } } },
+    ])
+    .toArray()
+  const n = Object.fromEntries(rows.map(row => [row._id, row.n]))
+  const { synced = 0, syncing: running = 0, queued = 0 } = n
+  const { failed = 0, removed = 0, duplicates = 0 } = n
+  const total = synced + running + queued + failed + removed
+  return {
+    counts: { total, synced, syncing: running, queued, failed, removed, duplicates },
+  }
 }
 
 export default {

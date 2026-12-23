@@ -1,7 +1,12 @@
 import crypto from 'node:crypto'
 import Settings from '@overleaf/settings'
 import { connectorFetch, originOf } from './ConnectorFetch.mjs'
-import { seal, open } from './ConnectorCrypto.mjs'
+import {
+  seal,
+  open,
+  upgradeStored,
+  ConnectorSecretUnavailableError,
+} from './ConnectorCrypto.mjs'
 import {
   ConnectorModel,
   OAuthClientModel,
@@ -290,6 +295,32 @@ function sharedClientContext(issuer) {
   return `aiAssistOAuthClients:${issuer}:${redirectUri()}:clientSecret`
 }
 
+async function openSharedClientSecret(issuer, doc) {
+  const context = sharedClientContext(issuer)
+  const secret = await open(doc.clientSecret, context)
+  await upgradeStored(
+    OAuthClientModel,
+    { issuer, redirectUri: redirectUri() },
+    'clientSecret',
+    doc.clientSecret,
+    context
+  )
+  return secret
+}
+
+/** The shared client to sign in with; null when its secret no longer opens. */
+async function reusableDcrClient(issuer) {
+  const doc = await sharedDcrClient(issuer)
+  if (!doc) return null
+  try {
+    await openSharedClientSecret(issuer, doc)
+    return doc
+  } catch (err) {
+    if (err instanceof ConnectorSecretUnavailableError) return null
+    throw err
+  }
+}
+
 /**
  * A secret-carrying POST (registration, token) is never followed to another
  * place: a redirect would resend the body and any credentials to it. A 3xx is
@@ -331,7 +362,7 @@ async function registerDcrClient(as, fetch) {
     registrationEndpoint: as.registration_endpoint,
     clientId: json.client_id,
     clientSecret: json.client_secret
-      ? seal(json.client_secret, sharedClientContext(as.issuer))
+      ? await seal(json.client_secret, sharedClientContext(as.issuer))
       : null,
     tokenEndpointAuthMethod: json.token_endpoint_auth_method || 'none',
     secretExpiresAt: json.client_secret_expires_at
@@ -370,7 +401,7 @@ export async function resolveClient({ connector, as, fetch = connectorFetch }) {
       )
     }
     const client =
-      (await sharedDcrClient(as.issuer)) || (await registerDcrClient(as, fetch))
+      (await reusableDcrClient(as.issuer)) || (await registerDcrClient(as, fetch))
     return { clientId: client.clientId, registration: 'dcr' }
   }
 
@@ -384,7 +415,7 @@ async function clientSecretFor(connector, credentials) {
   if (registration === 'dcr' && connector.oauth?.issuer) {
     const doc = await sharedDcrClient(connector.oauth.issuer)
     if (doc?.clientSecret) {
-      return open(doc.clientSecret, sharedClientContext(connector.oauth.issuer))
+      return openSharedClientSecret(connector.oauth.issuer, doc)
     }
   }
   return null
@@ -513,7 +544,7 @@ export async function startAuthorization({
     connector_id: connector._id,
     user_id: connector.user_id,
     connectorOrigin: originOf(connector.url) || '',
-    verifier: seal(verifier, `aiAssistOAuthStates:${stateHash}:verifier`),
+    verifier: await seal(verifier, `aiAssistOAuthStates:${stateHash}:verifier`),
     redirectUri: redirectUri(),
     clientId,
     scope,
@@ -669,7 +700,7 @@ export async function handleCallback({
     throw new Error('Connector URL changed during sign-in; start sign-in again')
   }
 
-  const verifier = open(
+  const verifier = await open(
     pending.verifier,
     `aiAssistOAuthStates:${stateHash}:verifier`
   )

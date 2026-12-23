@@ -283,6 +283,9 @@ export async function publishModeFor({ project, userId, isAdmin }) {
 // ---------------------------------------------------------------------------
 // views
 
+// Neither view below shows the main file's text, which can be large
+const VIEW_PROJECTION = Object.freeze({ mainText: 0, 'draft.mainText': 0 })
+
 function licenseOf(doc) {
   return Object.hasOwn(LICENSES, doc?.license) ? doc.license : 'other'
 }
@@ -332,7 +335,10 @@ export async function getForProject({ projectId, userId, isAdmin }) {
   const isOwner = sameId(project.owner_ref, userId)
   if (!mode && !isOwner) throw codedError('forbidden', 'not allowed', 403)
   const col = await uploadsCol()
-  const doc = await col.findOne({ sourceProjectId: project._id })
+  const doc = await col.findOne(
+    { sourceProjectId: project._id },
+    { projection: VIEW_PROJECTION }
+  )
   return { mode, template: ownerView(doc) }
 }
 
@@ -706,7 +712,7 @@ export async function listForAdmin({ filter = 'review', ownerId, page = 1, pageS
   const col = await uploadsCol()
   const total = await col.countDocuments(query)
   const docs = await col
-    .find(query)
+    .find(query, { projection: VIEW_PROJECTION })
     .sort({ updatedAt: -1, _id: -1 })
     .skip((page - 1) * pageSize)
     .limit(pageSize)

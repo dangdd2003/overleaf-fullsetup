@@ -25,7 +25,10 @@ const ProjectDeleter = {
 const ProjectDetailsHandler = {
   promises: { validateProjectName: vi.fn(), generateUniqueName: vi.fn() },
 }
-const ProjectEntityHandler = { promises: { getAllEntities: vi.fn() } }
+const ProjectEntityHandler = {
+  promises: { getAllEntities: vi.fn() },
+  getAllEntitiesFromProject: vi.fn(),
+}
 const ProjectAuditLogHandler = { addEntryIfManagedInBackground: vi.fn() }
 const EditorController = {
   promises: {
@@ -38,7 +41,9 @@ const EditorController = {
   },
 }
 const AuthorizationManager = {
+  isRestrictedUser: vi.fn(),
   promises: {
+    isRestrictedUserForProject: vi.fn(),
     getPrivilegeLevelForProject: vi.fn(),
     canUserWriteProjectSettings: vi.fn(),
     canUserAdminProject: vi.fn(),
@@ -130,6 +135,14 @@ beforeEach(() => {
   Settings.allowedImageNames = undefined
   Settings.imageRoot = ''
   UserGetter.promises.getUsers.mockResolvedValue([])
+  // The rule of the real AuthorizationManager for a signed-in user
+  AuthorizationManager.isRestrictedUser.mockImplementation(
+    (userId, level, isTokenMember, isInvitedMember) =>
+      level === 'readOnly' && isTokenMember && !isInvitedMember
+  )
+  AuthorizationManager.promises.isRestrictedUserForProject.mockResolvedValue(
+    false
+  )
   AuthorizationManager.promises.canUserRenameProject.mockResolvedValue(true)
   AuthorizationManager.promises.canUserAdminProject.mockResolvedValue(true)
   ProjectDetailsHandler.promises.validateProjectName.mockResolvedValue(undefined)
@@ -191,6 +204,23 @@ describe('McpProjectsController.listProjects', () => {
       owner: { id: 'u2', name: 'Ada Lovelace' },
     })
     expect(r.body).toMatchObject({ total: 2, returned: 2, truncated: false })
+  })
+
+  it('hides who the owner is from a view-only link user only', async () => {
+    const shared = id => ({ _id: id, name: id, owner_ref: 'u2' })
+    ProjectGetter.promises.findAllUsersProjects.mockResolvedValue({
+      readOnly: [shared('invited')],
+      tokenReadAndWrite: [shared('editLink')],
+      tokenReadOnly: [shared('viewLink')],
+    })
+    const r = res()
+    await McpProjectsController.listProjects({ mcpUserId: 'u1', query: {} }, r)
+    const owners = Object.fromEntries(r.body.projects.map(p => [p.id, p.owner]))
+    expect(owners).toEqual({
+      invited: { id: 'u2', name: 'Ada Lovelace' },
+      editLink: { id: 'u2', name: 'Ada Lovelace' },
+      viewLink: { id: 'u2' },
+    })
   })
 
   it('filters by name query, case-insensitively', async () => {
@@ -653,7 +683,7 @@ describe('McpProjectsController.getProject', () => {
 
   it('returns settings with bare values, allowed values, and file counts', async () => {
     ProjectGetter.promises.getProject.mockResolvedValue(project)
-    ProjectEntityHandler.promises.getAllEntities.mockResolvedValue(
+    ProjectEntityHandler.getAllEntitiesFromProject.mockReturnValue(
       tree({
         docs: [['d1', 'main.tex'], ['d2', 'appendix.tex'], ['d3', 'refs.bib']],
         files: [['f1', 'fig.png']],
@@ -664,6 +694,7 @@ describe('McpProjectsController.getProject', () => {
       { mcpUserId: 'u1', params: { projectId: 'p1' } },
       r
     )
+    expect(ProjectGetter.promises.getProject).toHaveBeenCalledTimes(1)
     expect(r.body.project).toMatchObject({
       id: 'p1',
       accessLevel: 'readAndWrite',
@@ -694,12 +725,27 @@ describe('McpProjectsController.getProject', () => {
     })
   })
 
+  it('hides who the owner is from a view-only link user', async () => {
+    AuthorizationManager.promises.isRestrictedUserForProject.mockResolvedValue(
+      true
+    )
+    ProjectGetter.promises.getProject.mockResolvedValue(project)
+    ProjectEntityHandler.getAllEntitiesFromProject.mockReturnValue(tree())
+    const r = res()
+    await McpProjectsController.getProject(
+      { mcpUserId: 'u1', params: { projectId: 'p1' } },
+      r
+    )
+    expect(r.body.project.owner).toEqual({ id: 'u2' })
+    expect(UserGetter.promises.getUsers).not.toHaveBeenCalled()
+  })
+
   it('reports a null root document when none is set', async () => {
     ProjectGetter.promises.getProject.mockResolvedValue({
       ...project,
       rootDoc_id: undefined,
     })
-    ProjectEntityHandler.promises.getAllEntities.mockResolvedValue(tree())
+    ProjectEntityHandler.getAllEntitiesFromProject.mockReturnValue(tree())
     const r = res()
     await McpProjectsController.getProject(
       { mcpUserId: 'u1', params: { projectId: 'p1' } },

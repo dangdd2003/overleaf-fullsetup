@@ -28,6 +28,7 @@ import {
   isTransientError,
   TRANSIENT_ERROR_CODES,
 } from '../../../app/src/transport/RateGate.mjs'
+import SyncSettings from '../../../app/src/jobs/SyncSettings.mjs'
 import { encryptCookie } from '../../../app/src/crypto/SessionCredentialStore.mjs'
 import { acquireViaCloudSession } from '../../../app/src/services/tiers/Tier1SessionAcquisition.mjs'
 import TemplateSourceAcquisitionService from '../../../app/src/services/TemplateSourceAcquisitionService.mjs'
@@ -36,6 +37,7 @@ import { errorFor } from '../../../app/src/controllers/OpenController.mjs'
 
 describe('S-P6 Transient Transport Errors', () => {
   beforeEach(() => {
+    SyncSettings.resetForTests()
     vi.clearAllMocks()
     setCollectionOverrideForTests(null)
   })

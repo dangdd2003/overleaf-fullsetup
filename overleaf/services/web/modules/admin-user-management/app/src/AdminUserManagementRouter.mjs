@@ -10,6 +10,7 @@ import AdminUserAccountRoutes from './AdminUserAccountRoutes.mjs'
 import AdminUserCredentialsRoutes from './AdminUserCredentialsRoutes.mjs'
 import AdminUserIntegrationsRoutes from './AdminUserIntegrationsRoutes.mjs'
 import AdminUserProjectsRoutes from './AdminUserProjectsRoutes.mjs'
+import AdminStatsRoutes from './AdminStatsRoutes.mjs'
 import { isObjectIdString } from './AdminUserGuards.mjs'
 
 // Self-service secondary email code flow (per user, hard-coded)
@@ -86,11 +87,6 @@ export default {
       '/admin/users/overview',
       AuthorizationMiddleware.ensureUserIsSiteAdmin,
       AdminUserManagementController.renderOverviewPage
-    )
-    webRouter.get(
-      '/admin/users/api/overview',
-      AuthorizationMiddleware.ensureUserIsSiteAdmin,
-      AdminUserManagementController.getOverview
     )
 
     // API endpoints
@@ -252,6 +248,7 @@ export default {
     AdminUserCredentialsRoutes.apply(webRouter, { rateLimit })
     AdminUserIntegrationsRoutes.apply(webRouter, { rateLimit })
     AdminUserProjectsRoutes.apply(webRouter, { rateLimit })
+    AdminStatsRoutes.apply(webRouter, { rateLimit })
 
     // User Detail View (must be after /admin/users/api/* routes)
     webRouter.get(

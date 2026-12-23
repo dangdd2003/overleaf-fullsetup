@@ -1,4 +1,11 @@
-import { describe, it, beforeEach, afterEach } from 'vitest'
+import { describe, it, beforeEach, afterEach, vi } from 'vitest'
+
+const adminSwitches = vi.hoisted(() => ({ value: {} }))
+vi.mock('../../../../../app/src/Features/Subscription/AdminFeatureOverride.mjs', async importOriginal => ({
+  ...await importOriginal(),
+  getAdminFeatureOverrides: async () => adminSwitches.value,
+  getAdminFeatureOverride: async (_userId, key) => adminSwitches.value[key],
+}))
 import { expect } from 'chai'
 import sinon from 'sinon'
 import Settings from '@overleaf/settings'
@@ -46,6 +53,42 @@ describe('AiAssistRunRouter', function () {
     expect(postRoutes).to.include(
       '/ai-assist/projects/:Project_id/runs/:runId/compile',
     )
+  }, 20000)
+
+  it('refuses connector changes to an account an admin switched them off for', async function () {
+    await import('../../../app/src/ModuleSettings.mjs')
+    Settings.aiAssist.enabled = true
+    await routerModule.apply(webRouter)
+    const gateOf = (method, path) =>
+      webRouter[method].args.find(call => call[0] === path).slice(2)
+    const gate = gateOf('post', '/ai-assist/connectors/probe')[0]
+    for (const [method, path] of [
+      ['get', '/ai-assist/connectors'],
+      ['delete', '/ai-assist/connectors/:id'],
+      ['post', '/ai-assist/connectors/:id/disconnect'],
+    ]) {
+      expect(gateOf(method, path), path).not.to.include(gate)
+    }
+    for (const [method, path] of [
+      ['post', '/ai-assist/connectors'],
+      ['post', '/ai-assist/connectors/import'],
+      ['patch', '/ai-assist/connectors/:id'],
+      ['post', '/ai-assist/connectors/:id/authorize'],
+      ['post', '/ai-assist/connectors/:id/refresh'],
+      ['get', '/ai-assist/connectors/:connectorId/icon'],
+    ]) {
+      expect(gateOf(method, path), path).to.include(gate)
+    }
+    const req = { user: { _id: '607f1f77bcf86cd799439099' } }
+    const res = { status: sinon.stub().returnsThis(), json: sinon.stub() }
+    const next = sinon.spy()
+    await gate(req, res, next)
+    expect(next.calledOnce).to.be.true
+    adminSwitches.value = { connectorTools: false }
+    await gate(req, res, next)
+    adminSwitches.value = {}
+    expect(next.calledOnce).to.be.true
+    expect(res.status.calledWith(403)).to.be.true
   }, 20000)
 
   it('registers the fix run web tool routes only with web tools on', async function () {
@@ -228,6 +271,22 @@ describe('AiAssistRunRouter', function () {
     ]) {
       const route = webRouter.post.args.find((call) => call[0] === path)
       expect(route).to.include(requireAiEnabled)
+    }
+  })
+
+  it('lets Reviewers into chat runs, and leaves rewind to editors', async function () {
+    const { default: AuthorizationMiddleware } = await import('../../../../../app/src/Features/Authorization/AuthorizationMiddleware.mjs')
+    await routerModule.apply(webRouter)
+    const posts = webRouter.post.args.filter(([path]) => path.startsWith('/ai-assist/projects/:Project_id/'))
+    const runs = posts.filter(([path]) => path.includes('/runs'))
+    expect(runs).not.to.be.empty
+    for (const route of runs) {
+      expect(route, route[0]).to.include(AuthorizationMiddleware.ensureUserCanWriteOrReviewProjectContent)
+    }
+    const rewind = posts.filter(([path]) => path.includes('rewind'))
+    expect(rewind).not.to.be.empty
+    for (const route of rewind) {
+      expect(route, route[0]).to.include(AuthorizationMiddleware.ensureUserCanWriteProjectContent)
     }
   })
 

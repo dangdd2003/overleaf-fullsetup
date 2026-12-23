@@ -120,8 +120,6 @@ const OPENAPI_SPEC = {
       },
       post: {
         summary: 'Create or replace a text document',
-        description:
-          'suggest: true saves the change to an existing document as tracked changes instead of a direct edit. It needs AI comments and suggestions to be on in the user\'s Account settings; otherwise 403 forbidden.',
         operationId: 'writeDoc',
         responses: { '200': { description: 'Write result' } },
       },
@@ -320,22 +318,6 @@ const OPENAPI_SPEC = {
         responses: { '200': { description: 'SyncTeX positions' } },
       },
     },
-    '/projects/{projectId}/comments': {
-      get: {
-        summary: 'List open comments, optionally for one document (path)',
-        description:
-          'Needs AI comments and suggestions to be on in the user\'s Account settings; otherwise 403 forbidden.',
-        operationId: 'listComments',
-        responses: { '200': { description: 'Open comment threads' } },
-      },
-      post: {
-        summary: 'Comment on lines of a text document',
-        description:
-          'Needs AI comments and suggestions to be on in the user\'s Account settings; otherwise 403 forbidden.',
-        operationId: 'addComment',
-        responses: { '200': { description: 'Created comment thread' } },
-      },
-    },
     '/projects/{projectId}/history': {
       get: {
         summary: 'List recent project history versions, optionally for one path',
@@ -350,11 +332,43 @@ const OPENAPI_SPEC = {
         responses: { '200': { description: 'Line-anchored changes' } },
       },
     },
-    '/projects/{projectId}/history/restore': {
+    '/projects/{projectId}/comments': {
+      get: {
+        summary: 'List the open comment threads, optionally for one path',
+        operationId: 'listComments',
+        responses: { '200': { description: 'Threads with their lines, quoted text and messages' } },
+      },
       post: {
-        summary: 'Restore one file to its content at a history version',
-        operationId: 'restoreFile',
-        responses: { '200': { description: 'Restored entity' } },
+        summary: 'Start a comment thread on text of a document',
+        operationId: 'addComment',
+        responses: { '200': { description: 'The thread id and the commented lines' } },
+      },
+    },
+    '/projects/{projectId}/comments/{threadId}/reply': {
+      post: {
+        summary: 'Reply in an open comment thread',
+        operationId: 'replyComment',
+        responses: { '200': { description: 'The thread that was replied to' } },
+      },
+    },
+    '/projects/{projectId}/comments/{threadId}/resolve': {
+      post: {
+        summary: 'Resolve a comment thread, or reopen it with reopen true',
+        operationId: 'resolveComment',
+        responses: { '200': { description: 'The thread and whether it is resolved' } },
+      },
+    },
+    '/projects/{projectId}/reviews': {
+      get: {
+        summary: 'List the tracked changes waiting, optionally for one path',
+        operationId: 'listReviews',
+        responses: { '200': { description: 'Tracked changes with lines, text, author and time' } },
+      },
+      post: {
+        summary: 'Save new text of a document as tracked changes',
+        operationId: 'addReview',
+        description: 'expectedHash is the SHA-256 of the text the change was made from; a document that changed since gets 409 conflict.',
+        responses: { '200': { description: 'The document that was changed' } },
       },
     },
     '/tags': {

@@ -649,7 +649,7 @@ describe('GoogleDriveController', () => {
       expect(GoogleDriveSyncManager.syncProject).not.toHaveBeenCalled()
     })
 
-    it('clears the pending queue after a successful full sync', async () => {
+    it('leaves the pending queue to syncProject, which keeps deferred changes', async () => {
       req.params.Project_id = 'proj-456'
       GoogleDriveSyncManager.enforceManualSyncCooldown.mockResolvedValue({
         allowed: true,
@@ -658,13 +658,8 @@ describe('GoogleDriveController', () => {
 
       await GoogleDriveController.syncProjectNow(req, res)
 
-      expect(db.googleDriveProjectStates.updateOne).toHaveBeenCalledWith(
-        expect.objectContaining({ projectId: expect.anything() }),
-        expect.objectContaining({
-          $set: { pendingChanges: {} },
-          $unset: { outboundDirtyAt: '' },
-        })
-      )
+      expect(res.json).toHaveBeenCalledWith({ success: true, result: { success: true } })
+      expect(db.googleDriveProjectStates.updateOne).not.toHaveBeenCalled()
     })
 
     it('leaves the pending queue alone when the sync fails', async () => {
@@ -677,31 +672,6 @@ describe('GoogleDriveController', () => {
       await GoogleDriveController.syncProjectNow(req, res)
 
       expect(db.googleDriveProjectStates.updateOne).not.toHaveBeenCalled()
-    })
-
-    it('guards pending queue clear against edits made after syncProject started', async () => {
-      req.params.Project_id = 'proj-456'
-      GoogleDriveSyncManager.enforceManualSyncCooldown.mockResolvedValue({
-        allowed: true,
-      })
-      let duringSyncTime
-      GoogleDriveSyncManager.syncProject.mockImplementation(async () => {
-        await new Promise(resolve => setTimeout(resolve, 10))
-        duringSyncTime = new Date()
-        return { success: true }
-      })
-
-      await GoogleDriveController.syncProjectNow(req, res)
-
-      const [filter] = db.googleDriveProjectStates.updateOne.mock.calls[0]
-      expect(filter.$or).toEqual([
-        { outboundDirtyAt: { $lte: expect.any(Date) } },
-        { outboundDirtyAt: null },
-        { outboundDirtyAt: { $exists: false } },
-      ])
-      expect(filter.$or[0].outboundDirtyAt.$lte.getTime()).toBeLessThanOrEqual(
-        duringSyncTime.getTime()
-      )
     })
   })
 

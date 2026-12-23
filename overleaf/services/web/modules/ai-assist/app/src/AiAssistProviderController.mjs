@@ -1,5 +1,7 @@
 import globalProviderStore from './AiAssistGlobalProviderStore.mjs'
 import registry from './AiAssistRequestRegistry.mjs'
+import { getAdminFeatureOverrides } from '../../../../app/src/Features/Subscription/AdminFeatureOverride.mjs'
+import { runPermitsTool } from './AiAssistCapabilities.mjs'
 import { MAX_OUTPUT_TOKENS } from '../../shared/model-limits.mjs'
 import { createRequestClientFactory } from './AiAssistRequestClient.mjs'
 import logger from '@overleaf/logger'
@@ -12,6 +14,7 @@ import {
   validateSafeProviderBaseUrl,
 } from './AiAssistProviders.mjs'
 import { ProviderError } from './AiAssistErrors.mjs'
+import { adminErrorMessage } from './connectors/ConnectorCrypto.mjs'
 import defaultUserSettingsStore, {
   MASKED_SECRET,
   canReuseStoredProviderSecret,
@@ -46,6 +49,10 @@ function errorPayload(err) {
   }
 }
 
+function settingsErrorPayload(req, err) {
+  return { ...errorPayload(err), message: adminErrorMessage(req, err) }
+}
+
 function sendMissingProviderSettings(res) {
   return res.status(400).json({
     error: errorPayload(
@@ -66,7 +73,11 @@ function httpStatusFor(err) {
     err?.code === 'invalidProviderUrl' ||
     err?.code === 'restrictedProviderUrl' ||
     err?.code === 'invalidWebSearchSettings' ||
-    err?.code === 'providerKeyMismatch'
+    err?.code === 'providerKeyMismatch' ||
+    // Not a 5xx: a proxy such as Cloudflare replaces the body of a 502, and
+    // the admin has to read that the key must be entered again
+    err?.code === 'SECRET_UNAVAILABLE' ||
+    err?.code === 'SECRET_NOT_CONFIGURED'
   ) {
     return 400
   }
@@ -223,7 +234,7 @@ export class AiAssistProviderController {
         })
       }
     } catch (err) {
-      return res.status(400).json({ error: errorPayload(err) })
+      return res.status(400).json({ error: settingsErrorPayload(req, err) })
     }
     const { controller, signal } = abortOnDisconnect(req, res)
     try {
@@ -243,7 +254,9 @@ export class AiAssistProviderController {
     try {
       providerSettings = await this._resolveProviderSettings(req)
     } catch (err) {
-      return res.status(httpStatusFor(err)).json({ error: errorPayload(err) })
+      return res
+        .status(httpStatusFor(err))
+        .json({ error: settingsErrorPayload(req, err) })
     }
     if (!providerSettings) return sendMissingProviderSettings(res)
     const { controller, signal } = abortOnDisconnect(req, res)
@@ -269,7 +282,9 @@ export class AiAssistProviderController {
         forceSlot: slot,
       })
     } catch (err) {
-      return res.status(httpStatusFor(err)).json({ error: errorPayload(err) })
+      return res
+        .status(httpStatusFor(err))
+        .json({ error: settingsErrorPayload(req, err) })
     }
     if (!providerSettings) return sendMissingProviderSettings(res)
     if (
@@ -488,6 +503,10 @@ export class AiAssistProviderController {
         },
       })
     }
+    // The page offers tools; the site admin's switches decide which ones the
+    // model sees
+    const switches = tools.length > 0 ? await getAdminFeatureOverrides(userId) : {}
+    const permittedTools = tools.filter(tool => runPermitsTool(tool?.name, { switches }))
 
     const releaseStream = editor
       ? acquireStream(editorStreamsByUser, EDITOR_MAX_CONCURRENT, userId)
@@ -547,7 +566,7 @@ export class AiAssistProviderController {
             messages: request.messages,
             maxTokens,
             contextWindow,
-            tools: toolsAllowed ? tools : [],
+            tools: toolsAllowed ? permittedTools : [],
             cacheHints: request.cacheHints,
             signal,
           })) {

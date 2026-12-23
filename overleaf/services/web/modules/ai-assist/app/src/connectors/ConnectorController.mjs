@@ -1,4 +1,5 @@
 import ConnectorService from './ConnectorService.mjs'
+import { connectorRefusal } from './ConnectorAccess.mjs'
 import { clientMetadataUrl, redirectUri, siteUrl } from './McpOAuth.mjs'
 import { createConnectorIconHandler } from './ConnectorIcons.mjs'
 
@@ -97,6 +98,14 @@ export const ConnectorController = {
     }
 
     try {
+      if (await connectorRefusal(req.user?._id)) {
+        throw new Error(
+          t(
+            'ai_assist_connectors_unavailable_for_account',
+            'Connectors are not available for this account.'
+          )
+        )
+      }
       const result = await ConnectorService.handleCallback({
         code,
         state,

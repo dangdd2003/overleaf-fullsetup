@@ -6,7 +6,6 @@ import {
   EquationCardProps,
   EquationVersion,
 } from '../../../../frontend/js/features/ai-assist/components/equation/equation-card'
-import { GeneratorImage } from '../../../../frontend/js/features/ai-assist/generator/image'
 
 const WRAPPED = '\\begin{equation}\n  E = mc^2\n  \\label{eq:e}\n\\end{equation}'
 const ORIGINAL = 'Energy is where m is mass.'
@@ -26,15 +25,6 @@ const VERSION: EquationVersion = {
   warnings: [],
   raw: '',
   messages: [],
-}
-
-const IMAGE: GeneratorImage = {
-  mediaType: 'image/png',
-  data: 'iVBORw0KGgo=',
-  name: 'energy.png',
-  size: 2048,
-  width: 800,
-  height: 200,
 }
 
 function props(overrides: Partial<EquationCardProps> = {}): EquationCardProps {
@@ -170,51 +160,5 @@ describe('equation: card', function () {
     fireEvent.click(screen.getByRole('button', { name: 'Previous version' }))
     expect(onIndex.calledWith(0)).to.equal(true)
     expect(screen.getByText('Also add \\usepackage{mathtools} to the preamble')).to.exist
-  })
-
-  it('shows the image beside the preview, on every version', function () {
-    const versions = [VERSION, { ...VERSION, body: 'E = m' }]
-    const { rerender } = render(
-      <EquationCard {...props({ imageAttached: true, image: IMAGE, versions, index: 1 })} />
-    )
-    const image = screen.getByAltText('The equation image')
-    expect(image.getAttribute('src')).to.equal('data:image/png;base64,iVBORw0KGgo=')
-    expect(image.parentElement!.querySelector('.ai-equation-preview')).to.exist
-    rerender(<EquationCard {...props({ imageAttached: true, image: IMAGE, versions, index: 0 })} />)
-    expect(screen.getByAltText('The equation image')).to.exist
-  })
-
-  it('shows the image beside the streamed equation', function () {
-    render(
-      <EquationCard
-        {...props({
-          imageAttached: true,
-          image: IMAGE,
-          phase: {
-            name: 'streaming',
-            repairing: false,
-            reply: {
-              kind: 'equation',
-              form: 'equation',
-              label: null,
-              body: 'E = m',
-              bodyComplete: false,
-              passage: null,
-              packages: [],
-              notes: null,
-              complete: false,
-            },
-          },
-          versions: [],
-        })}
-      />
-    )
-    expect(screen.getByAltText('The equation image').parentElement!.querySelector('.ai-equation-latex')).to.exist
-  })
-
-  it('shows no image when there was none', function () {
-    render(<EquationCard {...props()} />)
-    expect(screen.queryByAltText('The equation image')).to.equal(null)
-    expect(document.querySelector('.ai-equation-compare')).to.equal(null)
   })
 })

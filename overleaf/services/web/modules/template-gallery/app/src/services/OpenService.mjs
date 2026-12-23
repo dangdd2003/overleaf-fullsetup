@@ -6,7 +6,11 @@ import ProjectRootDocManager from '../../../../../app/src/Features/Project/Proje
 import ProjectDetailsHandler from '../../../../../app/src/Features/Project/ProjectDetailsHandler.mjs'
 import { InvalidZipFileError } from '../../../../../app/src/Features/Uploads/ArchiveErrors.mjs'
 import { DEFAULTS } from '../TemplateGalleryDefaults.mjs'
-import { itemsCol, uploadsCol } from '../persistence/Collections.mjs'
+import {
+  itemStatsCol,
+  itemsCol,
+  uploadsCol,
+} from '../persistence/Collections.mjs'
 import TemplateFiles from '../publish/TemplateFiles.mjs'
 import BlobStore from '../storage/BlobStore.mjs'
 import { cachedSourceKey } from '../storage/BlobRefs.mjs'
@@ -21,6 +25,15 @@ import { logInfo, logWarn } from '../observability/Log.mjs'
 // the way CE's TemplatesManager.createProjectFromV1Template does for v1
 // templates (unique name from the template title, compiler from latexEngine,
 // image from texImage, root doc from mainFile, never a brandVariationId).
+
+// The source of a project can be rebuilt from mainText, so opening reads it
+const OPEN_PROJECTION = Object.freeze({ thumbDataUri: 0, draft: 0 })
+// The page before that only shows the title
+const LOADER_PROJECTION = Object.freeze({
+  ...OPEN_PROJECTION,
+  mainText: 0,
+  abstractHtml: 0,
+})
 
 function codedError(code, message) {
   const err = new Error(message)
@@ -39,21 +52,28 @@ function codedError(code, message) {
  */
 export async function findOpenableItem(
   token,
-  { allowUnpublished = false, viewerId = null } = {}
+  {
+    allowUnpublished = false,
+    viewerId = null,
+    projection = LOADER_PROJECTION,
+  } = {}
 ) {
   if (!token || typeof token !== 'string') return null
-  const item = await findItemDoc(token, { allowUnpublished })
+  const item = await findItemDoc(token, { allowUnpublished, projection })
   if (!item && isValidToken(token)) {
-    return findUploadDoc(token, { allowUnpublished, viewerId })
+    return findUploadDoc(token, { allowUnpublished, viewerId, projection })
   }
   if (!item?.duplicateOf) return withOpenAction(item)
   // A tombstoned duplicate opens its canonical item (one hop)
   const col = await itemsCol()
-  const canonical = await col.findOne({
-    token: item.duplicateOf,
-    duplicateOf: null,
-    ...(allowUnpublished ? {} : { state: 'published' }),
-  })
+  const canonical = await col.findOne(
+    {
+      token: item.duplicateOf,
+      duplicateOf: null,
+      ...(allowUnpublished ? {} : { state: 'published' }),
+    },
+    { projection }
+  )
   return withOpenAction(canonical)
 }
 
@@ -64,17 +84,17 @@ function withOpenAction(item) {
   return item
 }
 
-async function findItemDoc(token, { allowUnpublished }) {
+async function findItemDoc(token, { allowUnpublished, projection }) {
   const col = await itemsCol()
   if (isValidToken(token)) {
     const filter = allowUnpublished ? { token } : { token, state: 'published' }
-    return col.findOne(filter)
+    return col.findOne(filter, { projection })
   }
   const baseFilter = { $or: [{ token }, { slug: token }, { objectID: token }] }
   const filter = allowUnpublished
     ? baseFilter
     : { $and: [baseFilter, { state: 'published' }] }
-  return col.findOne(filter)
+  return col.findOne(filter, { projection })
 }
 
 /**
@@ -87,9 +107,12 @@ export async function isLocalTemplate(token) {
   return Boolean(await col.findOne({ token }, { projection: { _id: 1 } }))
 }
 
-async function findUploadDoc(token, { allowUnpublished, viewerId }) {
+async function findUploadDoc(
+  token,
+  { allowUnpublished, viewerId, projection }
+) {
   const col = await uploadsCol()
-  const doc = await col.findOne({ token })
+  const doc = await col.findOne({ token }, { projection })
   if (!doc) return null
   if (
     doc.state === 'published' ||
@@ -125,7 +148,8 @@ async function setMainFile(projectId, mainFile) {
 
 async function recordOpen(item) {
   try {
-    const col = item.origin === 'local' ? await uploadsCol() : await itemsCol()
+    const col =
+      item.origin === 'local' ? await uploadsCol() : await itemStatsCol()
     await col.updateOne(
       { _id: item._id },
       { $inc: { 'stats.opens': 1 }, $set: { 'stats.lastOpenedAt': new Date() } }
@@ -147,6 +171,7 @@ export async function openTemplate(token, userId, opts = {}) {
   const item = await findOpenableItem(token, {
     allowUnpublished: opts.allowUnpublished,
     viewerId: userId,
+    projection: OPEN_PROJECTION,
   })
   if (!item) throw codedError('item_not_found', `no openable item ${token}`)
   if (item.origin === 'local') return openLocalTemplate(item, userId)

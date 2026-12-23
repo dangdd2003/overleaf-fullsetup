@@ -20,6 +20,32 @@ export function normalizeMode(value) {
 
 export const FILE_EDIT_TOOLS = new Set(['edit_file', 'create_file'])
 
+/** Writes to a comment thread. The document's text does not change. */
+export const COMMENT_TOOLS = new Set([
+  'add_comment',
+  'reply_comment',
+  'resolve_comment',
+])
+
+/** Saves a tracked change, which people accept or reject in the review panel. */
+export const REVIEW_TOOL = 'add_review'
+
+/** Comments and tracked changes: only where the server has collaboration on. */
+export const REVIEWING_TOOLS = new Set([
+  'list_comments',
+  ...COMMENT_TOOLS,
+  'list_reviews',
+  REVIEW_TOOL,
+])
+
+/** Who changed what, and when. */
+export const HISTORY_TOOLS = new Set(['list_history', 'get_history_diff'])
+
+export const COLLABORATOR_TOOLS = new Set([
+  ...REVIEWING_TOOLS,
+  ...HISTORY_TOOLS,
+])
+
 /**
  * Connector tools that are not themselves connector calls: loading a deferred
  * tool's schema, and paging through a long connector result. Both only read
@@ -50,16 +76,12 @@ export const READ_ONLY_TOOLS = new Set([
   'get_project_settings',
   'list_available_settings',
   'list_comments',
+  'list_reviews',
+  ...HISTORY_TOOLS,
   'web_search',
   CONNECTOR_SEARCH_TOOL,
   READ_CONNECTOR_RESULT_TOOL,
 ])
-
-/**
- * Tools that write margin comments. A comment leaves the text as it is and the
- * user can delete it, so an editing mode does not ask first.
- */
-export const COMMENT_TOOLS = new Set(['add_comment'])
 
 /**
  * Settings that belong to this project and nothing else: the compiler engine,
@@ -99,8 +121,59 @@ export const FIX_TOOLS = new Set([
   'web_fetch',
 ])
 
-// Need the user's own switch (reviewToolsRefusal)
-export const REVIEW_TOOLS = new Set(['list_comments', 'add_comment'])
+/** Tools that act on the PDF of the last compile. */
+export const PDF_TOOLS = new Set([
+  'view_compiled_pdf_page',
+  'view_compiled_pdf_overview',
+  'search_compiled_pdf',
+  'resolve_pdf_block',
+  'diff_compiled_pdf',
+  'inspect_compiled_style',
+  'highlight_in_pdf',
+])
+
+/** Same names as WEB_TOOL_NAMES in AiAssistWebTools.mjs, which imports this file */
+export const WEB_TOOLS = new Set(['web_search', 'web_fetch'])
+
+/**
+ * The tools behind each per-user admin switch. Every name execute() accepts is
+ * here, the older names of a tool included. Connector tools are matched by
+ * name in toolGroupOf; present_plan has no switch, as it changes nothing.
+ */
+const TOOL_GROUPS = {
+  readingTools: new Set([
+    'get_outline',
+    'get_packages',
+    'get_references',
+    'list_files',
+    'project_map',
+    'read_file',
+    'search_text',
+    'search_project',
+  ]),
+  editingTools: FILE_EDIT_TOOLS,
+  compileTools: new Set([
+    'compile_project',
+    'get_compile_result',
+    'get_compile_log',
+  ]),
+  pdfTools: PDF_TOOLS,
+  settingsTools: new Set([
+    'get_project_settings',
+    'list_available_settings',
+    ...SETTINGS_TOOLS,
+  ]),
+  collaboratorTools: COLLABORATOR_TOOLS,
+  webTools: WEB_TOOLS,
+}
+
+/** The admin switch that covers a tool (see TOOL_GROUP_KEYS), or null. */
+export function toolGroupOf(name) {
+  if (isConnectorCallName(name)) return 'connectorTools'
+  return (
+    Object.keys(TOOL_GROUPS).find(group => TOOL_GROUPS[group].has(name)) ?? null
+  )
+}
 
 export function isInstructionPath(filePath) {
   if (typeof filePath !== 'string') return false
@@ -209,10 +282,6 @@ export function decide(mode, toolName, options = {}, context = {}) {
     return 'allow'
   }
 
-  if (COMMENT_TOOLS.has(toolName)) {
-    return normMode === 'plan' ? 'deny' : 'allow'
-  }
-
   if (FILE_EDIT_TOOLS.has(toolName) || PROJECT_SETTINGS_TOOLS.has(toolName)) {
     if (normMode === 'plan') return 'deny'
     const path = options?.path ?? context?.args?.path
@@ -220,6 +289,14 @@ export function decide(mode, toolName, options = {}, context = {}) {
     if (normMode === 'acceptEdits') return 'allow'
     return 'ask' // manual
   }
+
+  if (COMMENT_TOOLS.has(toolName)) {
+    if (normMode === 'plan') return 'deny'
+    return normMode === 'acceptEdits' ? 'allow' : 'ask'
+  }
+
+  // Never asks: a tracked change is itself a proposal for people to decide on
+  if (toolName === REVIEW_TOOL) return normMode === 'plan' ? 'deny' : 'allow'
 
   if (ACCOUNT_SETTINGS_TOOLS.has(toolName)) {
     if (normMode === 'plan') return 'deny'

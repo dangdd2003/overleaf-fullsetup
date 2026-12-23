@@ -31,6 +31,7 @@ vi.mock(
   })
 )
 
+import SyncSettings from '../../../app/src/jobs/SyncSettings.mjs'
 import { DEFAULTS } from '../../../app/src/TemplateGalleryDefaults.mjs'
 import { mergePlain } from './support/mergePlain.mjs'
 import { setCollectionOverrideForTests } from '../../../app/src/persistence/Collections.mjs'
@@ -127,6 +128,7 @@ describe('S-P5 source acquisition backoff', () => {
   }
 
   beforeEach(async () => {
+    SyncSettings.resetForTests()
     tmpDir = await fsp.mkdtemp(Path.join(os.tmpdir(), 'tg-p5-backoff-'))
     cfg = mergePlain(DEFAULTS, { storageDir: tmpDir })
     resetRateGateForTests()
@@ -137,6 +139,7 @@ describe('S-P5 source acquisition backoff', () => {
   })
 
   afterEach(async () => {
+    SyncSettings.resetForTests()
     vi.useRealTimers()
     vi.restoreAllMocks()
     setCollectionOverrideForTests(null)

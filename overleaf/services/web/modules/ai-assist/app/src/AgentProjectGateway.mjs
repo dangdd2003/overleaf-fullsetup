@@ -8,6 +8,8 @@
 // scope fails closed.
 import { AsyncLocalStorage } from 'node:async_hooks'
 import logger from '@overleaf/logger'
+import Settings from '@overleaf/settings'
+import { fetchJson } from '@overleaf/fetch-utils'
 import AuthorizationManager from '../../../../app/src/Features/Authorization/AuthorizationManager.mjs'
 import DocumentUpdaterHandler from '../../../../app/src/Features/DocumentUpdater/DocumentUpdaterHandler.mjs'
 import ProjectEntityHandler from '../../../../app/src/Features/Project/ProjectEntityHandler.mjs'
@@ -16,12 +18,11 @@ import ProjectOptionsHandler from '../../../../app/src/Features/Project/ProjectO
 import EditorController from '../../../../app/src/Features/Editor/EditorController.mjs'
 import CompileManager from '../../../../app/src/Features/Compile/CompileManager.mjs'
 import ClsiManager from '../../../../app/src/Features/Compile/ClsiManager.mjs'
+import HistoryManager from '../../../../app/src/Features/History/HistoryManager.mjs'
 import { User } from '../../../../app/src/models/User.mjs'
-import {
-  addComment,
-  listComments,
-  ReviewError,
-} from '../../../collaboration/app/src/ReviewService.mjs'
+import { CollaboratorError } from '../../../collaboration/app/src/CollaboratorTools.mjs'
+import CommentService from '../../../collaboration/app/src/CommentService.mjs'
+import ReviewService from '../../../collaboration/app/src/ReviewService.mjs'
 import {
   inspectPdfPage,
   overviewPdfPages,
@@ -309,6 +310,85 @@ const userModel = {
   },
 }
 
+// Comments and tracked changes. The collaboration module's services check what
+// the user may do, as its routes do, so a Reviewer can use them. The project
+// and the user always come from the scope.
+function collaboratorRead(fn) {
+  return async args => {
+    const { projectId, userId } = currentScope()
+    await checkRead(projectId)
+    return fn({ ...args, projectId, userId })
+  }
+}
+
+function collaboratorWrite(op, fn) {
+  return async args => {
+    const scope = currentScope()
+    await checkRead(scope.projectId)
+    logMutation(scope, op, args.path ?? args.threadId)
+    return fn({ ...args, projectId: scope.projectId, userId: scope.userId })
+  }
+}
+
+const collaborator = {
+  listComments: collaboratorRead(CommentService.listComments),
+  previewComment: (action, args) =>
+    collaboratorRead(scoped => CommentService.previewComment(action, scoped))(
+      args
+    ),
+  addComment: collaboratorWrite('addComment', CommentService.addComment),
+  replyToComment: collaboratorWrite(
+    'replyToComment',
+    CommentService.replyToComment
+  ),
+  resolveComment: collaboratorWrite(
+    'resolveComment',
+    CommentService.resolveComment
+  ),
+  listReviews: collaboratorRead(ReviewService.listReviews),
+  addReview: collaboratorWrite('addReview', args =>
+    ReviewService.addReview({ ...args, source: 'ai-assist' })
+  ),
+}
+
+// Version history. Like the editor's history view, it is closed to people who
+// opened the project through a read-only link.
+async function fetchHistory(path, query, signal) {
+  const { projectId, userId } = currentScope()
+  await checkRead(projectId)
+  if (
+    await AuthorizationManager.promises.isRestrictedUserForProject(
+      userId,
+      projectId,
+      null
+    )
+  ) {
+    throw new Error(
+      'This user opened the project through a view-only link, which does not give access to its history. Tell the user.'
+    )
+  }
+  const url = new URL(
+    `${Settings.apis.project_history.url}/project/${projectId}/${path}`
+  )
+  for (const [name, value] of Object.entries(query)) {
+    if (value !== undefined) url.searchParams.set(name, String(value))
+  }
+  const body = await fetchJson(url, {
+    headers: { 'X-User-Id': userId },
+    signal,
+  })
+  return HistoryManager.promises.injectUserDetails(body)
+}
+
+const history = {
+  /** One page of updates, newest first: `{ updates, nextBeforeTimestamp? }`. */
+  getUpdates: ({ before, minCount, signal }) =>
+    fetchHistory('updates', { min_count: minCount, before }, signal),
+  /** One document's chunks between two versions: `{ diff }`. */
+  getDiff: ({ path, from, to, signal }) =>
+    fetchHistory('diff', { pathname: path, from, to }, signal),
+}
+
 // PDF builds: a read of compile output for one project. The inspectors take
 // the project in their options object.
 function pdfRead(fn) {
@@ -334,24 +414,6 @@ const pdfVisualDiff = {
   remember: pdfRead(options => rememberBuildPages(options)),
 }
 
-// Comments are made as the user in the scope. ReviewService checks that they
-// may comment, which a reviewer without write access also may.
-const reviewService = {
-  listComments: read((projectId, path) =>
-    listComments({ projectId, userId: currentScope().userId, path })
-  ),
-  addComment: read(async (projectId, comment) => {
-    const scope = currentScope()
-    const added = await addComment({
-      ...comment,
-      projectId,
-      userId: scope.userId,
-    })
-    logMutation(scope, 'addComment', added.path)
-    return added
-  }),
-}
-
 /**
  * The core handlers the tools use, in the shape AiAssistTools takes them.
  * Pass an object with the same keys to AiAssistTools to test without core.
@@ -368,13 +430,14 @@ export const projectGateway = {
   pdfPageInspector,
   pdfStyleInspector,
   pdfVisualDiff,
-  reviewService,
+  collaborator,
+  history,
 }
 
 // Pure helpers and error classes from core. They touch no project data, so
 // they are re-exported here rather than imported by the tools.
 export {
-  ReviewError,
+  CollaboratorError,
   PdfPageError,
   PDF_PAGE_ERRORS,
   REGIONS,
