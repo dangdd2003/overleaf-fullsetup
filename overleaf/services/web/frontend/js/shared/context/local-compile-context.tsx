@@ -1,3 +1,4 @@
+import { hasShortCompileTimeout as isShortCompileTimeout } from '@/features/pdf-preview/util/short-compile-timeout'
 import {
   FC,
   createContext,
@@ -470,11 +471,11 @@ export const LocalCompileProvider: FC<React.PropsWithChildren> = ({
     compiler,
   ])
 
+  // compile limits follow the project owner, not the editing user
   useEffect(() => {
-    setHasShortCompileTimeout(
-      features?.compileTimeout !== undefined && features.compileTimeout <= 60
-    )
-  }, [features])
+    const { compileTimeout } = getMeta('ol-compileSettings') ?? {}
+    setHasShortCompileTimeout(isShortCompileTimeout(compileTimeout))
+  }, [])
 
   useEffect(() => {
     if (hasShortCompileTimeout && compiling && isProjectOwner) {

@@ -1,3 +1,4 @@
+import { hasShortCompileTimeout as isShortCompileTimeout } from '@/features/pdf-preview/util/short-compile-timeout'
 import { useTranslation } from 'react-i18next'
 import { memo, useCallback, useMemo, useState } from 'react'
 import { usePdfPreviewContext } from '@/features/pdf-preview/components/pdf-preview-provider'
@@ -90,7 +91,7 @@ function ErrorLogs({
             />
           )}
 
-          {compileTimeout < 60 && error === 'timedout' ? (
+          {isShortCompileTimeout(compileTimeout) && error === 'timedout' ? (
             <TimeoutUpgradePromptNew />
           ) : (
             <>{error && <PdfPreviewError error={error} />}</>
