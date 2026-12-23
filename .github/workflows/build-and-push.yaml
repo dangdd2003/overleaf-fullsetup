@@ -128,7 +128,7 @@ jobs:
           fi
 
           full=false slim=false browser=false git_bridge=false pandoc=false texlive=false base=false
-          if [[ $GITHUB_EVENT_NAME == workflow_dispatch || -z $previous || $workflow_changed == true ]]; then
+          if [[ $GITHUB_EVENT_NAME == workflow_dispatch || -z $previous ]]; then
             full=true slim=true browser=true git_bridge=true pandoc=true
             if [[ $INPUT_YEARS == all || $GITHUB_EVENT_NAME != workflow_dispatch ]]; then
               years=$TEXLIVE_YEARS
@@ -158,6 +158,10 @@ jobs:
                 overleaf/server-ce/Dockerfile.texlive-full overleaf/server-ce/Dockerfile.texlive-full.dockerignore \
                 overleaf/server-ce/texlive; then
               texlive=true
+            fi
+            # A workflow edit rebuilds the app images, not TeX Live
+            if [[ $workflow_changed == true ]]; then
+              full=true slim=true browser=true git_bridge=true pandoc=true
             fi
             if [[ $texlive == true ]]; then
               years=$TEXLIVE_YEARS
@@ -363,10 +367,10 @@ jobs:
             type=registry,ref=${{ needs.prepare.outputs.ghcr }}/${{ env.IMAGE }}:buildcache-${{ env.ARCH }}
             type=registry,ref=${{ needs.prepare.outputs.ghcr }}/${{ env.IMAGE }}:latest
           cache-to: &cache-to type=registry,ref=${{ needs.prepare.outputs.ghcr }}/${{ env.IMAGE }}:buildcache-${{ env.ARCH }},mode=max,compression=zstd
-          labels: &labels |
+          # No commit here: it would give an unchanged base a new digest and rebuild every image on top of it without cache
+          labels: &base-labels |
             org.opencontainers.image.title=${{ env.IMAGE }}
             org.opencontainers.image.source=${{ env.SOURCE_URL }}
-            org.opencontainers.image.revision=${{ github.sha }}
           outputs: &push-by-digest type=image,name=${{ needs.prepare.outputs.ghcr }}/${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
       - name: Save pushed digest
         env:
@@ -472,6 +476,10 @@ jobs:
                 "id": "server-ce-webpack-cache"
               }
             }
+      - &build-time
+        id: time
+        if: steps.existing.outputs.digest == ''
+        run: echo "created=$(date -u +%FT%TZ)" >> "$GITHUB_OUTPUT"
       - id: build
         if: steps.existing.outputs.digest == ''
         uses: docker/build-push-action@v7.3.0
@@ -486,7 +494,14 @@ jobs:
           provenance: false
           cache-from: *cache-from
           cache-to: *cache-to
-          labels: *labels
+          labels: |
+            org.opencontainers.image.title=${{ env.IMAGE }}
+            org.opencontainers.image.description=Overleaf CE Extended, an online AI-powered LaTeX editor, with full TeX Live included
+            org.opencontainers.image.source=${{ env.SOURCE_URL }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.prepare.outputs.date }}
+            org.opencontainers.image.created=${{ steps.time.outputs.created }}
+            org.opencontainers.image.licenses=AGPL-3.0-only
           outputs: *push-by-digest
       - name: Save pushed digest
         env:
@@ -592,6 +607,7 @@ jobs:
                 "id": "server-ce-webpack-cache"
               }
             }
+      - *build-time
       - id: build
         if: steps.existing.outputs.digest == ''
         uses: docker/build-push-action@v7.3.0
@@ -605,7 +621,14 @@ jobs:
           provenance: false
           cache-from: *cache-from
           cache-to: *cache-to
-          labels: *labels
+          labels: |
+            org.opencontainers.image.title=${{ env.IMAGE }}
+            org.opencontainers.image.description=Overleaf CE Extended, an online AI-powered LaTeX editor, with sandboxed TeX Live compiles
+            org.opencontainers.image.source=${{ env.SOURCE_URL }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.prepare.outputs.date }}
+            org.opencontainers.image.created=${{ steps.time.outputs.created }}
+            org.opencontainers.image.licenses=AGPL-3.0-only
           outputs: *push-by-digest
       - name: Save pushed digest
         env:
@@ -680,6 +703,7 @@ jobs:
       - id: buildx
         if: steps.existing.outputs.digest == ''
         uses: docker/setup-buildx-action@v4.3.0
+      - *build-time
       # Build once with registry cache, load for smoke test, and push the exact
       # cached build by digest.
       - name: Build AI Browser
@@ -693,7 +717,13 @@ jobs:
           provenance: false
           cache-from: *cache-from
           cache-to: *cache-to
-          labels: *labels
+          labels: &browser-labels |
+            org.opencontainers.image.title=${{ env.IMAGE }}
+            org.opencontainers.image.description=Web browsing for the AI assistant of an online AI-powered LaTeX editor
+            org.opencontainers.image.source=${{ env.SOURCE_URL }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.prepare.outputs.date }}
+            org.opencontainers.image.created=${{ steps.time.outputs.created }}
           tags: ai-browser:smoke
           load: true
       - name: Smoke-test AI Browser
@@ -728,7 +758,7 @@ jobs:
           build-args: NODE_VERSION=${{ needs.prepare.outputs.node_version }}
           provenance: false
           cache-from: *cache-from
-          labels: *labels
+          labels: *browser-labels
           outputs: *push-by-digest
       - name: Save pushed digest
         env:
@@ -786,6 +816,7 @@ jobs:
       - id: buildx
         if: steps.existing.outputs.digest == ''
         uses: docker/setup-buildx-action@v4.3.0
+      - *build-time
       - id: build
         if: steps.existing.outputs.digest == ''
         uses: docker/build-push-action@v7.3.0
@@ -797,7 +828,14 @@ jobs:
           provenance: false
           cache-from: *cache-from
           cache-to: *cache-to
-          labels: *labels
+          labels: |
+            org.opencontainers.image.title=${{ env.IMAGE }}
+            org.opencontainers.image.description=Git integration for an online AI-powered LaTeX editor
+            org.opencontainers.image.source=${{ env.SOURCE_URL }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.prepare.outputs.date }}
+            org.opencontainers.image.created=${{ steps.time.outputs.created }}
+            org.opencontainers.image.licenses=MIT
           outputs: *push-by-digest
       - name: Save pushed digest
         env:
@@ -860,6 +898,7 @@ jobs:
       - id: buildx
         if: steps.existing.outputs.digest == ''
         uses: docker/setup-buildx-action@v4.3.0
+      - *build-time
       - name: Build Overleaf Pandoc
         if: steps.existing.outputs.digest == ''
         uses: docker/build-push-action@v7.3.0
@@ -871,7 +910,13 @@ jobs:
           provenance: false
           cache-from: *cache-from
           cache-to: *cache-to
-          labels: *labels
+          labels: &pandoc-labels |
+            org.opencontainers.image.title=${{ env.IMAGE }}
+            org.opencontainers.image.description=Word, Markdown and HTML conversions for an online AI-powered LaTeX editor
+            org.opencontainers.image.source=${{ env.SOURCE_URL }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.prepare.outputs.pandoc_version }}
+            org.opencontainers.image.created=${{ steps.time.outputs.created }}
           tags: pandoc:smoke
           load: true
       - name: Smoke-test Overleaf Pandoc
@@ -886,7 +931,7 @@ jobs:
           file: ./overleaf/server-ce/Dockerfile.pandoc
           provenance: false
           cache-from: *cache-from
-          labels: *labels
+          labels: *pandoc-labels
           outputs: *push-by-digest
       - name: Save pushed digest
         env:
@@ -974,7 +1019,7 @@ jobs:
             type=registry,ref=${{ needs.prepare.outputs.ghcr }}/${{ env.IMAGE }}:${{ matrix.ubuntu }}
           cache-to: type=registry,ref=${{ needs.prepare.outputs.ghcr }}/${{ env.IMAGE }}:buildcache-${{ matrix.ubuntu }}-${{ matrix.arch }},mode=max,compression=zstd
           provenance: false
-          labels: *labels
+          labels: *base-labels
           outputs: type=image,name=${{ needs.prepare.outputs.ghcr }}/${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
       - name: Save pushed digest
         env:
@@ -1092,6 +1137,7 @@ jobs:
             /overleaf/server-ce/texlive/
       - uses: docker/setup-buildx-action@v4.3.0
         if: steps.existing.outputs.digest == ''
+      - *build-time
       - id: build
         if: steps.existing.outputs.digest == ''
         uses: docker/build-push-action@v7.3.0
@@ -1110,7 +1156,13 @@ jobs:
             type=registry,ref=${{ needs.prepare.outputs.ghcr }}/${{ env.IMAGE }}:${{ matrix.year }}
           cache-to: type=registry,ref=${{ needs.prepare.outputs.ghcr }}/${{ env.IMAGE }}:buildcache-${{ matrix.year }}-${{ matrix.arch }},mode=max,compression=zstd
           provenance: false
-          labels: *labels
+          labels: |
+            org.opencontainers.image.title=${{ env.IMAGE }}
+            org.opencontainers.image.description=Full TeX Live ${{ matrix.year }} for an online AI-powered LaTeX editor
+            org.opencontainers.image.source=${{ env.SOURCE_URL }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ matrix.year }}
+            org.opencontainers.image.created=${{ steps.time.outputs.created }}
           outputs: type=image,name=${{ needs.prepare.outputs.ghcr }}/${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
       - name: Save pushed digest
         env:
