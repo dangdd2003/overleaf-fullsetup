@@ -89,6 +89,19 @@ export function describeGitSyncError(
     if (error.code === 'busy') {
       return t('git_sync_busy', 'A sync is already running. Try again in a moment.')
     }
+    const options = { provider: provider.label }
+    switch (error.code) {
+      case 'branch_not_found':
+        return t('git_sync_branch_not_found', 'The branch was not found in __provider__. It may have been renamed or deleted.', options)
+      case 'repo_not_found':
+        return t('git_sync_repo_not_found', 'The repository was not found in __provider__. It may have been renamed or deleted, or you no longer have access to it.', options)
+      case 'permission_denied':
+        return t('git_sync_permission_denied', 'You don’t have permission to change this repository in __provider__.', options)
+      case 'branch_protected':
+        return t('git_sync_branch_protected', 'The branch is protected in __provider__, so changes can’t be pushed to it.', options)
+      case 'push_rejected':
+        return t('git_sync_push_rejected', 'The branch changed in __provider__ during the sync. Try again.', options)
+    }
   }
   if (error instanceof Error && error.message) return error.message
   return t('generic_something_went_wrong', 'Sorry, something went wrong')

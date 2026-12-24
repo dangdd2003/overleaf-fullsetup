@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Settings from '@overleaf/settings'
 
-const projects = vi.hoisted(() => ({ checkChanges: vi.fn(async () => {}), modified: vi.fn() }))
+const projects = vi.hoisted(() => ({ checkChanges: vi.fn(async () => {}), modified: vi.fn(), removeProject: vi.fn() }))
 vi.mock('../../../app/src/NextcloudRouter.mjs', () => ({ default: {} }))
 vi.mock('../../../app/src/NextcloudAccount.mjs', () => ({ default: {} }))
 vi.mock('../../../app/src/NextcloudDav.mjs', () => ({}))
@@ -41,6 +41,14 @@ describe('nextcloud-sync project hooks', () => {
   it('does nothing while turned off', async () => {
     Settings.enableNextcloudSync = false
     await edit()
+    await module.hooks.promises.projectOwnershipTransferred('p', 'old', 'new')
     expect(projects.checkChanges).not.toHaveBeenCalled()
+    expect(projects.removeProject).not.toHaveBeenCalled()
+  })
+
+  it('unlinks a project that changed owner', async () => {
+    Settings.enableNextcloudSync = true
+    await module.hooks.promises.projectOwnershipTransferred('p', 'old', 'new')
+    expect(projects.removeProject).toHaveBeenCalledWith('p')
   })
 })

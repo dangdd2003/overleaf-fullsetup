@@ -21,9 +21,9 @@ type DropboxStatus = {
 }
 
 // The OAuth callback redirects back here with ?dropbox=<result>
-const RESULT_CODES = ['invalid_state', 'denied', 'error']
+const RESULT_CODES = ['invalid_state', 'denied', 'error', 'not_configured']
 
-export default function DropboxSettingsWidget() {
+export function DropboxSettingsWidget() {
   if (!getMeta('ol-dropboxSyncEnabled')) return null
   return <DropboxSettingsWidgetInner />
 }
@@ -96,10 +96,18 @@ function DropboxSettingsWidgetInner() {
   const resultNotice = linkResult ? (
     <Notification
       type="error"
-      content={t(
-        'dropbox_sync_link_failed',
-        'Dropbox could not be linked. Try again.'
-      )}
+      content={
+        linkResult === 'not_configured'
+          ? t(
+              'account_linking_not_configured',
+              'Linking __provider__ is not set up on this site. Please contact the administrator.',
+              { provider: 'Dropbox' }
+            )
+          : t(
+              'dropbox_sync_link_failed',
+              'Dropbox could not be linked. Try again.'
+            )
+      }
     />
   ) : null
 

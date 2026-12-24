@@ -30,7 +30,8 @@
   @include light-table;
 
   @include theme('default') {
-    .project-ds-nav-page {
+    .project-ds-nav-page,
+    .git-import-modal.modal-themed {
       .table,
       .table-container {
         @include dark-table;

@@ -231,6 +231,94 @@ describe('GitSyncPanel', function () {
     expect(screen.queryByRole('button', { name: 'Pull changes from GitHub' })).to.equal(null)
   })
 
+  it('lists the files a pull left out', async function () {
+    mockStatus(linkedStatus)
+    fetchMock.post(`${PROJECT}/pull`, {
+      code: 'ok',
+      warnings: [
+        { path: 'link.tex', code: 'github_symlink_error' },
+        { path: 'main.tex', code: 'edited_during_sync' },
+      ],
+    })
+    renderPanel()
+    await openModal()
+    fireEvent.click(await screen.findByRole('button', { name: 'Pull changes from GitHub' }))
+    const skipped = await screen.findByText('We are unable to sync the following files:')
+    expect(skipped.textContent).to.contain('link.tex')
+    expect(skipped.textContent).not.to.contain('main.tex')
+    const edited = screen.getByText(/^These files were edited during the sync/)
+    expect(edited.textContent).to.contain('main.tex')
+    expect(screen.getByText('Changes pulled into the project.')).to.exist
+  })
+
+  it('says when the project has changes that were not pushed', async function () {
+    mockStatus({ ...linkedStatus, outgoing: true })
+    renderPanel()
+    await openModal()
+    expect(
+      await screen.findByText('This project has changes that are not in GitHub yet.')
+    ).to.exist
+  })
+
+  it('shows why the last sync failed', async function () {
+    mockStatus({
+      ...linkedStatus,
+      syncState: 'error',
+      lastError: { code: 'error', message: 'remote rejected the push' },
+    })
+    renderPanel()
+    await openModal()
+    expect(
+      await screen.findByText('The last sync failed: remote rejected the push')
+    ).to.exist
+  })
+
+  it('says when the remote history was rewritten', async function () {
+    mockStatus(linkedStatus)
+    fetchMock.post(`${PROJECT}/pull`, { code: 'ok', warnings: [], historyRewritten: true })
+    renderPanel()
+    await openModal()
+    fireEvent.click(await screen.findByRole('button', { name: 'Pull changes from GitHub' }))
+    expect(
+      await screen.findByText('The history of main was rewritten in GitHub. Your changes were merged onto the new version.')
+    ).to.exist
+  })
+
+  describe('continuing after a conflict', function () {
+    async function continueMerge(result: object) {
+      mockStatus({ ...linkedStatus, syncState: 'conflict', conflictBranch: 'overleaf-sync-1' })
+      fetchMock.post(`${PROJECT}/continue-merge`, result)
+      renderPanel()
+      await openModal()
+      fireEvent.click(
+        await screen.findByRole('button', { name: 'I have manually merged. Continue' })
+      )
+    }
+
+    it('asks for the merge when the branch is not merged yet', async function () {
+      await continueMerge({ code: 'notMerged', branchName: 'overleaf-sync-1' })
+      expect(
+        await screen.findByText('overleaf-sync-1 is not merged into main yet. Merge it in GitHub, then continue.')
+      ).to.exist
+      expect(screen.queryByText('Merge continued.')).to.equal(null)
+    })
+
+    it('names the branch that still holds the earlier changes', async function () {
+      await continueMerge({ code: 'ok', warnings: [], keptBranch: 'overleaf-sync-1' })
+      expect(
+        await screen.findByText('Merge continued. Your earlier changes are still on overleaf-sync-1.')
+      ).to.exist
+    })
+
+    it('reports a new conflict', async function () {
+      await continueMerge({ code: 'conflict', branchName: 'overleaf-sync-2' })
+      expect(
+        await screen.findByText('Changes conflict. They were pushed to overleaf-sync-2 for a manual merge.')
+      ).to.exist
+      expect(screen.queryByText('Merge continued.')).to.equal(null)
+    })
+  })
+
   it('pushes with the commit message', async function () {
     mockStatus(linkedStatus)
     fetchMock.post(`${PROJECT}/push`, { ok: true })

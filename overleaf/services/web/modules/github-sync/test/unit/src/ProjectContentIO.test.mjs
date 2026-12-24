@@ -153,7 +153,7 @@ describe('ProjectContentIO', function () {
     )
     expect(manifest.sort()).to.deep.equal(['img/logo.png', 'main.tex'])
     expect(await fs.readFile(path.join(workDir, 'main.tex'), 'utf8')).to.equal(
-      'hello\nworld\n'
+      'hello\nworld'
     )
     expect(await fs.readFile(path.join(workDir, 'img/logo.png'))).to.deep.equal(
       Buffer.from('PNGDATA')
@@ -196,7 +196,7 @@ describe('ProjectContentIO', function () {
         )
       }
       expect(await fs.readFile(path.join(workDir, 'main.tex'), 'utf8')).to.equal(
-        'hello\nworld\n'
+        'hello\nworld'
       )
       expect(await fs.readFile(path.join(workDir, 'img/logo.png'), 'utf8')).to.equal('PNGDATA')
     }
@@ -229,6 +229,12 @@ describe('ProjectContentIO', function () {
     expect(link).to.exist
     expect(link.symlinkTarget).to.equal('target.txt')
     expect(link.sizeBytes).to.equal(0)
+  })
+
+  it('lists a submodule, an empty directory in the checkout', async function () {
+    await fs.mkdir(path.join(workDir, 'libs/vendor'), { recursive: true })
+    const tree = await ProjectContentIO.promises.readProjectTree(workDir)
+    expect(tree).to.deep.equal([{ relPath: 'libs/vendor', sizeBytes: 0, symlinkTarget: null }])
   })
 
   it('classifies Git symlinks checked out as regular files', async function () {
@@ -394,7 +400,7 @@ describe('ProjectContentIO', function () {
       workDir
     )
     expect(manifest.sort()).to.deep.equal(['empty.tex', 'missing.tex'])
-    expect(await fs.readFile(path.join(workDir, 'empty.tex'), 'utf8')).to.equal('\n')
-    expect(await fs.readFile(path.join(workDir, 'missing.tex'), 'utf8')).to.equal('\n')
+    expect(await fs.readFile(path.join(workDir, 'empty.tex'), 'utf8')).to.equal('')
+    expect(await fs.readFile(path.join(workDir, 'missing.tex'), 'utf8')).to.equal('')
   })
 })

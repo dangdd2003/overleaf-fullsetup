@@ -60,6 +60,17 @@ describe('GitSettingsWidget', function () {
     expect(link.disabled).to.equal(true)
   })
 
+  it('says when linking is not set up on the site', async function () {
+    fetchMock.get('/auth/github/status', { linked: false })
+    window.history.replaceState(null, '', '?github=not_configured')
+    try {
+      render(<GitSettingsWidget provider={github} />)
+      screen.getByText(/Linking GitHub is not set up on this site/)
+    } finally {
+      window.history.replaceState(null, '', window.location.pathname)
+    }
+  })
+
   it('enables linking once the status is known', async function () {
     fetchMock.get('/auth/github/status', { linked: false })
     render(<GitSettingsWidget provider={github} />)
@@ -121,6 +132,21 @@ describe('GitSettingsWidget', function () {
         serverUrl: 'https://git.example.org',
         accessToken: 'secret-token',
       })
+    })
+
+    it('says that linking failed when the server refuses the token', async function () {
+      fetchMock.get('/auth/gitea/status', { linked: false, planRequired: false })
+      fetchMock.post('/auth/gitea/link', {
+        status: 401,
+        body: { code: 'reconnect_required', message: 'refused' },
+      })
+      render(<GitSettingsWidget provider={gitea} />)
+      const server = (await screen.findByLabelText('Server address')) as HTMLInputElement
+      await waitFor(() => expect(server.disabled).to.equal(false))
+      fireEvent.change(server, { target: { value: 'https://git.example.org' } })
+      fireEvent.change(screen.getByLabelText('Access token'), { target: { value: 'wrong' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Save connection' }))
+      expect(await screen.findByText('Gitea could not be linked. Try again.')).to.exist
     })
 
     it('shows the saved server address for a linked account, not the token', async function () {

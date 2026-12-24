@@ -3,6 +3,7 @@ import Settings from '@overleaf/settings'
 import logger from '@overleaf/logger'
 import { User } from '../../../../app/src/models/User.mjs'
 import UserAuditLogHandler from '../../../../app/src/Features/User/UserAuditLogHandler.mjs'
+import Errors from '../../../../app/src/Features/Errors/Errors.js'
 import GitHubApiManager from './GitHubApiManager.mjs'
 import GitHubCredentialsManager from './GitHubCredentialsManager.mjs'
 
@@ -18,6 +19,15 @@ const OAuth2Strategy = OAuth2Module?.Strategy || OAuth2Module
 export async function handleOAuthVerify(req, accessToken, refreshToken, profile, params = {}) {
   const userId = req.user._id
   await GitHubCredentialsManager.promises.requireAccess(userId)
+  // A GitHub account belongs to one user. Check before saving anything, so that
+  // a refused link leaves no credentials behind.
+  const linkedElsewhere = await User.exists({
+    _id: { $ne: userId },
+    thirdPartyIdentifiers: {
+      $elemMatch: { providerId: PROVIDER, externalUserId: String(profile.id) },
+    },
+  })
+  if (linkedElsewhere) throw new Errors.ThirdPartyIdentityExistsError()
   const email = await GitHubApiManager.promises.getPrimaryEmail(accessToken)
   const now = Date.now()
   await GitHubCredentialsManager.promises.storeCredentials(userId, {

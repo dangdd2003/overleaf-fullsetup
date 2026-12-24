@@ -6,6 +6,7 @@ import GitlabSyncSettings from './ModuleSettings.mjs'
 export const GITLAB_OAUTH_SCOPE = 'api'
 const AUTHORIZE_URL = 'https://gitlab.com/oauth/authorize'
 const TOKEN_URL = 'https://gitlab.com/oauth/token'
+const REVOKE_URL = 'https://gitlab.com/oauth/revoke'
 const REQUEST_TIMEOUT_MS = 20 * 1000
 
 function _base64url(buffer) {
@@ -125,6 +126,20 @@ export async function refreshTokens(refreshToken) {
   return tokens
 }
 
+export async function revokeToken(token) {
+  const res = await fetch(REVOKE_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      client_id: GitlabSyncSettings.clientId,
+      client_secret: GitlabSyncSettings.clientSecret,
+      token,
+    }).toString(),
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  })
+  if (!res.ok) throw new Error(`GitLab token revocation responded ${res.status}`)
+}
+
 export default {
   verifyState,
   createPkcePair,
@@ -132,4 +147,5 @@ export default {
   buildAuthorizeUrl,
   exchangeCode,
   refreshTokens,
+  revokeToken,
 }

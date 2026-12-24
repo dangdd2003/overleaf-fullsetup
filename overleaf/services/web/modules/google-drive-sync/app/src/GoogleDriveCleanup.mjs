@@ -42,17 +42,18 @@ async function onUserDeleted(userId) {
 }
 
 /**
- * Fired when a deleted project is purged for good.
+ * Fired when a deleted project is purged for good, or when a project changes
+ * owner. The files already in Drive stay there.
  *
  * @param {string|ObjectId} projectId
  * @returns {Promise<void>}
  */
-async function onProjectExpired(projectId) {
+async function removeProjectLink(projectId) {
   await db.googleDriveProjectStates.deleteOne({
     projectId: _toObjectId(projectId),
   })
 }
 
-const GoogleDriveCleanup = { onUserDeleted, onProjectExpired }
+const GoogleDriveCleanup = { onUserDeleted, removeProjectLink }
 
 export default GoogleDriveCleanup

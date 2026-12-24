@@ -50,7 +50,7 @@ function applySet(doc, set) {
 
 vi.mock('../../../app/src/models/GithubSyncModels.mjs', () => ({
   GithubSyncUserCredentials: {
-    findOne: async () => state.row,
+    findOne: async () => state.row && { ...state.row },
     findOneAndUpdate: async (filter, update) => {
       if (!state.row) return null
       if (filter.$or && !matches(state.row, filter)) return null
@@ -115,6 +115,52 @@ describe('GitHub credentials: refresh and reconnect', function () {
     expect(await Manager.promises.getAccessToken(USER, read)).to.equal('old-access')
     state.override = false
     await expect(Manager.promises.getAccessToken(USER, read)).to.be.rejected
+  })
+
+  describe('revoking', function () {
+    const revoked = () =>
+      fetchMock.mock.calls
+        .filter(([, options]) => options.method === 'DELETE')
+        .map(([url, { headers, body }]) => ({ url, auth: headers.Authorization, body: JSON.parse(body) }))
+    const call = accessToken => ({
+      url: 'https://api.example.invalid/applications/id/token',
+      auth: `Basic ${Buffer.from('id:secret').toString('base64')}`,
+      body: { access_token: accessToken },
+    })
+    const link = accessToken =>
+      Manager.promises.storeCredentials(USER, { githubUserId: 1, githubUsername: 'octo', accessToken })
+
+    beforeEach(function () {
+      state.settings.githubSync.apiBase = 'https://api.example.invalid'
+      state.row.accessTokenExpiresAt = null
+      fetchMock.mockResolvedValue({ ok: true, status: 204 })
+    })
+
+    it('cancels the token at GitHub on unlink', async function () {
+      await Manager.promises.deleteCredentials(USER)
+      expect(state.row).to.equal(null)
+      expect(revoked()).to.deep.equal([call('old-access')])
+    })
+
+    it('refreshes an expired token first, as GitHub needs a valid one', async function () {
+      state.row.accessTokenExpiresAt = new Date(0)
+      fetchMock.mockResolvedValueOnce(jsonRes({ access_token: 'fresh-access' }))
+      await Manager.promises.deleteCredentials(USER)
+      expect(revoked()).to.deep.equal([call('fresh-access')])
+    })
+
+    it('unlinks also when GitHub cannot be reached', async function () {
+      fetchMock.mockRejectedValue(new Error('network'))
+      await Manager.promises.deleteCredentials(USER)
+      expect(state.row).to.equal(null)
+    })
+
+    it('cancels the old token when the account is linked again, never the new one', async function () {
+      await link('new-access')
+      expect(revoked()).to.deep.equal([call('old-access')])
+      await link('new-access')
+      expect(revoked()).to.have.length(1)
+    })
   })
 
   it('tokens without an expiry are used as they are, with no refresh call', async function () {

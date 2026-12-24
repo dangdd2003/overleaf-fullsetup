@@ -5,6 +5,7 @@ import logger from '@overleaf/logger'
 import DropboxRouter from './app/src/DropboxRouter.mjs'
 import { projects } from './app/src/DropboxProjects.mjs'
 import { createChangeHooks } from '../file-sync/app/src/ProjectChanges.mjs'
+import { createOwnerChangeHook } from '../file-sync/app/src/OwnerChange.mjs'
 import dropboxPollScheduler from './app/src/DropboxPollScheduler.mjs'
 
 /**
@@ -21,6 +22,12 @@ const changeHooks = createChangeHooks({
   source: 'dropbox',
   isEnabled,
   check: projects.checkChanges,
+})
+
+const ownerChangeHook = createOwnerChangeHook({
+  source: 'dropbox',
+  isEnabled,
+  unlink: projects.removeProject,
 })
 
 /** @type {WebModule} */
@@ -63,6 +70,7 @@ const DropboxSyncModule = {
     return {
       promises: {
         ...changeHooks,
+        ...ownerChangeHook,
         projectModified: async ({ projectId }) => {
           if (isEnabled()) await projects.modified(projectId)
         },

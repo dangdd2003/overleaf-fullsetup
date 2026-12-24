@@ -1,7 +1,7 @@
 import { expect } from 'chai'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import fetchMock from 'fetch-mock'
-import DropboxSettingsWidget from '../../../../frontend/js/features/dropbox-sync/components/dropbox-settings-widget'
+import { DropboxSettingsWidget } from '../../../../frontend/js/features/dropbox-sync/components/dropbox-settings-widget'
 import DropboxSyncPanel from '../../../../frontend/js/features/dropbox-sync/components/dropbox-sync-panel'
 import { EditorContext } from '@/shared/context/editor-context'
 import { SplitTestProvider } from '@/shared/context/split-test-context'
@@ -54,6 +54,17 @@ describe('Dropbox settings widget', function () {
     const { container } = render(<DropboxSettingsWidget />)
     expect(container.firstChild).to.equal(null)
     expect(fetchMock.callHistory.called('/auth/dropbox/status')).to.equal(false)
+  })
+
+  it('says when linking is not set up on the site', async function () {
+    fetchMock.get('/auth/dropbox/status', { linked: false })
+    window.history.replaceState(null, '', '?dropbox=not_configured')
+    try {
+      render(<DropboxSettingsWidget />)
+      await screen.findByText(/Linking Dropbox is not set up on this site/)
+    } finally {
+      window.history.replaceState(null, '', window.location.pathname)
+    }
   })
 
   it('offers a link button that starts the OAuth flow when linkable', async function () {

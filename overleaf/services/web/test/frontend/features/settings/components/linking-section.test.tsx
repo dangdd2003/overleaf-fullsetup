@@ -5,6 +5,11 @@ import LinkingSection from '@/features/settings/components/linking-section'
 import { UserProvider } from '@/shared/context/user-context'
 import { SSOProvider } from '@/features/settings/context/sso-context'
 import { SplitTestProvider } from '@/shared/context/split-test-context'
+import * as githubWidget from '@modules/github-sync/frontend/js/features/github-sync/components/github-settings-widget'
+import * as gitlabWidget from '@modules/gitlab-sync/frontend/js/features/gitlab-sync/components/gitlab-settings-widget'
+import * as giteaWidget from '@modules/gitea-sync/frontend/js/features/gitea-sync/components/gitea-settings-widget'
+import * as dropboxWidget from '@modules/dropbox-sync/frontend/js/features/dropbox-sync/components/dropbox-settings-widget'
+import * as nextcloudWidget from '@modules/nextcloud-sync/frontend/js/features/nextcloud-sync/components/nextcloud-settings-widget'
 
 function renderSectionWithProviders() {
   render(<LinkingSection />, {
@@ -90,6 +95,7 @@ describe('<LinkingSection />', function () {
 
   it('renders Project Synchronisation section with Google Drive widget when googleDriveSyncEnabled is true', async function () {
     window.metaAttributesCache.set('ol-googleDriveSyncEnabled', true)
+    window.metaAttributesCache.set('ol-paidIntegrationAccess', true)
     renderSectionWithProviders()
 
     expect(screen.getByText(/Project synchronisation/i)).to.exist
@@ -110,5 +116,18 @@ describe('<LinkingSection />', function () {
 
     expect(screen.queryByText(/Project synchronisation/i)).to.not.exist
     expect(screen.queryByText('Google Drive')).to.not.exist
+  })
+
+  it('gives each integration linking widget a unique key', function () {
+    // linking-section.tsx keys each widget by the first export name
+    const keys = [
+      githubWidget,
+      gitlabWidget,
+      giteaWidget,
+      dropboxWidget,
+      nextcloudWidget,
+    ].map(widgetModule => Object.keys(widgetModule)[0])
+
+    expect(new Set(keys).size).to.equal(keys.length)
   })
 })

@@ -4,7 +4,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import logger from '@overleaf/logger'
-import { classifyGitError } from './GitErrors.mjs'
+import { classifyGitError, gitError } from './GitErrors.mjs'
 
 export const GIT_OP_TIMEOUT_MS = 5 * 60 * 1000
 export const RESCUE_BRANCH_PREFIX = 'overleaf-sync-'
@@ -145,11 +145,8 @@ async function runGit(repoDir, args, opts = {}) {
         if (error) {
           const message = (stderr || stdout || error.message || '').trim()
           logger.warn({ args: args[0], repoDir, stderr: message }, 'git command failed')
-          const err = new Error(message || `git ${args[0]} failed`)
-          err.stdout = stdout
-          err.stderr = stderr
-          err.exitCode = typeof error.code === 'number' ? error.code : null
-          reject(err)
+          const exitCode = typeof error.code === 'number' ? error.code : null
+          reject(gitError({ stdout, stderr, output: message, exitCode }))
           return
         }
         resolve({ stdout, stderr })
@@ -361,6 +358,25 @@ async function sameTree(repoDir, ref) {
   }
 }
 
+// The sync service signs the commits it makes itself
+const SYNC_IDENTITY = [
+  '-c',
+  'user.name=Overleaf Git Sync',
+  '-c',
+  'user.email=sync@overleaf.invalid',
+  '-c',
+  'commit.gpgsign=false',
+]
+
+function _isMergeConflict(err) {
+  const text = `${String(err.message || '')} ${String(err.stdout || '')} ${String(err.stderr || '')}`
+  return (
+    text.includes('CONFLICT') ||
+    text.includes('Automatic merge failed') ||
+    text.includes('fix conflicts')
+  )
+}
+
 async function mergeOrigin(repoDir, branch) {
   // Identical content: adopt origin rather than record a merge commit with no change
   if (await sameTree(repoDir, `origin/${branch}`)) {
@@ -368,30 +384,59 @@ async function mergeOrigin(repoDir, branch) {
     return { merged: true, conflict: false }
   }
   try {
-    // A merge commit needs an identity; the sync service signs its own merges
     await runGit(repoDir, [
-      '-c',
-      'user.name=Overleaf Git Sync',
-      '-c',
-      'user.email=sync@overleaf.invalid',
-      '-c',
-      'commit.gpgsign=false',
+      ...SYNC_IDENTITY,
       'merge',
       '--no-edit',
       `origin/${branch}`,
     ])
     return { merged: true, conflict: false }
   } catch (err) {
-    const text = `${String(err.message || '')} ${String(err.stdout || '')} ${String(err.stderr || '')}`
-    if (
-      text.includes('CONFLICT') ||
-      text.includes('Automatic merge failed') ||
-      text.includes('fix conflicts')
-    ) {
-      await runGit(repoDir, ['merge', '--abort']).catch(() => {})
-      return { merged: false, conflict: true }
-    }
-    throw err
+    if (!_isMergeConflict(err)) throw err
+    await runGit(repoDir, ['merge', '--abort']).catch(() => {})
+    return { merged: false, conflict: true }
+  }
+}
+
+/**
+ * Moves the commits made since `base` onto the origin branch, for a base that
+ * is not part of that branch: its history was rewritten, or a conflict was
+ * resolved there with a squash merge. A commit whose changes origin already has
+ * is dropped. On a conflict the clone is left on the local commit, as after
+ * mergeOrigin.
+ */
+async function replayOnOrigin(repoDir, branch, base) {
+  try {
+    await runGit(repoDir, [...SYNC_IDENTITY, 'rebase', '--onto', `origin/${branch}`, base])
+    return { merged: true, conflict: false }
+  } catch (err) {
+    if (!_isMergeConflict(err)) throw err
+    await runGit(repoDir, ['rebase', '--abort'])
+    return { merged: false, conflict: true }
+  }
+}
+
+/**
+ * The commit id of a sha or branch name, from the clone or else from the
+ * remote, which can still have a commit no branch contains. Null when neither
+ * has it. Needs the auth set by setRepoAuth.
+ */
+async function findCommit(repoDir, ref) {
+  const resolve = async name =>
+    (
+      await runGit(repoDir, ['rev-parse', '--verify', '--quiet', `${name}^{commit}`])
+    ).stdout.trim()
+  try {
+    return await resolve(ref)
+  } catch (err) {
+    if (err.code === 'project_too_large') throw err
+  }
+  try {
+    await runGit(repoDir, ['fetch', 'origin', ref])
+    return await resolve('FETCH_HEAD')
+  } catch (err) {
+    if (err.code === 'project_too_large') throw err
+    return null
   }
 }
 
@@ -463,6 +508,15 @@ async function deleteRepoDir(repoDir) {
   await fs.rm(repoDir, { recursive: true, force: true })
 }
 
+// Whether git stopped in the middle of a command: it refuses to run again while
+// the lock file is there. Only for the holder of the project's sync lock.
+async function isInterrupted(repoDir) {
+  return fs.access(path.join(repoDir, '.git', 'index.lock')).then(
+    () => true,
+    () => false
+  )
+}
+
 async function ensureRepoExists(repoDir) {
   try {
     await fs.stat(path.join(repoDir, '.git'))
@@ -508,12 +562,15 @@ const SyncEngine = {
     isAncestor,
     sameTree,
     mergeOrigin,
+    replayOnOrigin,
+    findCommit,
     pushRef,
     pushRescueBranch,
     getHeadSha,
     diffChangeSet,
     writeFileFromRepo,
     deleteRepoDir,
+    isInterrupted,
     ensureRepoExists,
     getSymlinkPaths,
     writeAskpassScript,

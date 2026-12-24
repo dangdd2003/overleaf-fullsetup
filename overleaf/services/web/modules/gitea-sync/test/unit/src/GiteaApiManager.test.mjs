@@ -33,6 +33,20 @@ describe('Gitea API manager', function () {
     expect(err429.status).toBe(429)
   })
 
+  it('says that a repository was not found', async function () {
+    // The real client rejects on an error status
+    const api = createGiteaApiManager({
+      request: async () => {
+        throw Object.assign(new Error('http_error'), { status: 404 })
+      },
+    })
+    const err = await api
+      .getRepo('https://x.org', 't', { owner: 'alice', name: 'gone' })
+      .catch(e => e)
+    expect(err.code).toBe('repo_not_found')
+    expect(err.status).toBe(404)
+  })
+
   it('reads total_commits for the incoming count', async function () {
     const client = fakeClient([{ status: 200, body: { total_commits: 4, commits: [] } }])
     const api = createGiteaApiManager(client)

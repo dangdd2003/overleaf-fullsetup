@@ -19,8 +19,7 @@ Scopes: `files.content.read`, `files.content.write`, `files.metadata.read`, `acc
 ## Access
 
 The site flag must be on, and a site admin can turn Dropbox off for one account
-(admin override `dropboxSync`). The linked user and the project owner must both
-have access.
+(admin override `dropboxSync`). Only the project owner can link a project.
 
 ## Routes
 

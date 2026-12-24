@@ -21,7 +21,7 @@ type NextcloudStatus = {
   reconnectRequired: boolean
 }
 
-export default function NextcloudSettingsWidget() {
+export function NextcloudSettingsWidget() {
   if (!getMeta('ol-nextcloudSyncEnabled')) return null
   return <NextcloudSettingsWidgetInner />
 }

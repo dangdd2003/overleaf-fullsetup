@@ -15,6 +15,7 @@ async function caught(promise) {
 const hoisted = vi.hoisted(() => ({
   override: {},
   refreshTokens: vi.fn(),
+  revokeToken: vi.fn(),
 }))
 
 vi.mock('@overleaf/access-token-encryptor', () => ({
@@ -38,6 +39,7 @@ vi.mock('../../../app/src/models/GitlabSyncModels.mjs', async () => {
 vi.mock('../../../app/src/GitLabOAuth.mjs', async importOriginal => ({
   ...(await importOriginal()),
   refreshTokens: (...args) => hoisted.refreshTokens(...args),
+  revokeToken: (...args) => hoisted.revokeToken(...args),
 }))
 
 const { default: CredentialsManager } = await import(
@@ -83,6 +85,7 @@ beforeEach(() => {
   Settings.gitlabSyncEncryptorOptions = ENCRYPTOR_OPTIONS
   hoisted.override = {}
   hoisted.refreshTokens.mockReset()
+  hoisted.revokeToken.mockReset()
   Model.__reset()
 })
 
@@ -236,6 +239,29 @@ describe('GitLab credentials: refresh', function () {
     expect(await M.getAccessToken(USER)).toBe('AT9')
     expect(hoisted.refreshTokens).toHaveBeenCalledTimes(1)
     expect(stored()).toEqual({ accessToken: 'AT9', refreshToken: 'RT9' })
+  })
+})
+
+describe('GitLab credentials: revoking', function () {
+  it('cancels the refresh token on unlink, which outlives the access token', async function () {
+    await seed(EXPIRING)
+    await M.deleteCredentials(USER)
+    expect(Model.__store.size).toBe(0)
+    expect(hoisted.revokeToken.mock.calls).toEqual([['RT1']])
+  })
+
+  it('unlinks also when GitLab cannot be reached', async function () {
+    await seed(FRESH)
+    hoisted.revokeToken.mockRejectedValue(new Error('network'))
+    await M.deleteCredentials(USER)
+    expect(Model.__store.size).toBe(0)
+  })
+
+  it('cancels the old tokens when the account is linked again', async function () {
+    await seed(FRESH)
+    await seed(FRESH, 'AT2', 'RT2')
+    expect(hoisted.revokeToken.mock.calls).toEqual([['RT1']])
+    expect(stored().refreshToken).toBe('RT2')
   })
 })
 

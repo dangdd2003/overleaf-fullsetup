@@ -110,7 +110,7 @@ describe('NewProjectGitModalWrapper', function () {
   it('lists repositories from the server search', async function () {
     fetchMock.get('/auth/gitlab/repos?search=&page=1', { repos: [repo('paper')], hasMore: false })
     wrap(<NewProjectGitModalWrapper provider={provider} onHide={() => {}} />)
-    expect(await screen.findByRole('button', { name: 'octo/paper' })).to.exist
+    expect(await screen.findByRole('button', { name: 'Import octo/paper' })).to.exist
   })
 
   it('continues from the page after the server scan', async function () {
@@ -118,7 +118,7 @@ describe('NewProjectGitModalWrapper', function () {
     fetchMock.get('/auth/gitlab/repos?search=&page=11', { repos: [repo('paper')], hasMore: false })
     wrap(<NewProjectGitModalWrapper provider={provider} onHide={() => {}} />)
     fireEvent.click(await screen.findByRole('button', { name: 'Load more' }))
-    expect(await screen.findByRole('button', { name: 'octo/paper' })).to.exist
+    expect(await screen.findByRole('button', { name: 'Import octo/paper' })).to.exist
   })
 
   it('distinguishes a failed load from an empty result', async function () {
@@ -147,10 +147,10 @@ describe('NewProjectGitModalWrapper', function () {
     fetchMock.get('/auth/gitlab/branches?owner=octo&name=paper&page=1', { branches: ['dev', 'main'], hasMore: false })
     fetchMock.post('/auth/gitlab/import', { projectId: 'new1' })
     wrap(<NewProjectGitModalWrapper provider={provider} onHide={() => {}} />)
-    fireEvent.click(await screen.findByRole('button', { name: 'octo/paper' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Import octo/paper' }))
     const branch = (await screen.findByLabelText('Branch')) as HTMLSelectElement
     expect(branch.value).to.equal('main')
-    const importButton = screen.getByRole('button', { name: 'Import' }) as HTMLButtonElement
+    const importButton = (await screen.findByRole('button', { name: 'Import' })) as HTMLButtonElement
     await waitFor(() => expect(importButton.disabled).to.equal(false))
     fireEvent.click(importButton)
     await waitFor(() => expect(fetchMock.callHistory.called('/auth/gitlab/import')).to.equal(true))
@@ -163,6 +163,44 @@ describe('NewProjectGitModalWrapper', function () {
     })
   })
 
+  it('marks a repository without branches as empty and does not import it', async function () {
+    fetchMock.get('/auth/gitlab/repos?search=&page=1', { repos: [repo('blank')], hasMore: false })
+    fetchMock.get('/auth/gitlab/branches?owner=octo&name=blank&page=1', { branches: [], hasMore: false })
+    wrap(<NewProjectGitModalWrapper provider={provider} onHide={() => {}} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Import octo/blank' }))
+    expect(await screen.findByText(/\(empty\)/)).to.exist
+    const importButton = (await screen.findByRole('button', { name: 'Import' })) as HTMLButtonElement
+    expect(importButton.disabled).to.equal(true)
+  })
+
+  it('goes back from a repository to the list', async function () {
+    fetchMock.get('/auth/gitlab/repos?search=&page=1', { repos: [repo('paper'), repo('thesis')], hasMore: false })
+    fetchMock.get('/auth/gitlab/branches?owner=octo&name=paper&page=1', { branches: ['main'], hasMore: false })
+    wrap(<NewProjectGitModalWrapper provider={provider} onHide={() => {}} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Import octo/paper' }))
+    expect(await screen.findByLabelText('Branch')).to.exist
+    expect(screen.queryByRole('button', { name: 'Import octo/thesis' })).to.equal(null)
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    expect(screen.getByRole('button', { name: 'Import octo/thesis' })).to.exist
+    expect(screen.queryByLabelText('Branch')).to.equal(null)
+  })
+
+  it('lists the files an import left out before opening the project', async function () {
+    fetchMock.get('/auth/gitlab/repos?search=&page=1', { repos: [repo('paper')], hasMore: false })
+    fetchMock.get('/auth/gitlab/branches?owner=octo&name=paper&page=1', { branches: ['main'], hasMore: false })
+    fetchMock.post('/auth/gitlab/import', {
+      projectId: 'new1',
+      warnings: [{ path: 'huge.zip', code: 'gitlab_large_files_error' }],
+    })
+    wrap(<NewProjectGitModalWrapper provider={provider} onHide={() => {}} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Import octo/paper' }))
+    const importButton = (await screen.findByRole('button', { name: 'Import' })) as HTMLButtonElement
+    await waitFor(() => expect(importButton.disabled).to.equal(false))
+    fireEvent.click(importButton)
+    expect(await screen.findByText('huge.zip')).to.exist
+    expect(screen.getByRole('button', { name: 'Open Project' })).to.exist
+  })
+
   it('asks the user to link the account when the search needs reconnecting', async function () {
     fetchMock.get('/auth/gitlab/repos?search=&page=1', {
       status: 401,
@@ -170,7 +208,7 @@ describe('NewProjectGitModalWrapper', function () {
     })
     wrap(<NewProjectGitModalWrapper provider={provider} onHide={() => {}} />)
     expect(await screen.findByText('Link your GitLab account to choose a repository.')).to.exist
-    expect((screen.getByRole('button', { name: 'Import' }) as HTMLButtonElement).disabled).to.equal(true)
+    expect(screen.queryByRole('button', { name: /^Import/ })).to.equal(null)
   })
 
   it('explains a rate limit with the local retry time', async function () {
@@ -182,8 +220,8 @@ describe('NewProjectGitModalWrapper', function () {
       body: { code: 'rate_limited', message: 'slow', retryAt },
     })
     wrap(<NewProjectGitModalWrapper provider={provider} onHide={() => {}} />)
-    fireEvent.click(await screen.findByRole('button', { name: 'octo/paper' }))
-    const importButton = screen.getByRole('button', { name: 'Import' }) as HTMLButtonElement
+    fireEvent.click(await screen.findByRole('button', { name: 'Import octo/paper' }))
+    const importButton = (await screen.findByRole('button', { name: 'Import' })) as HTMLButtonElement
     await waitFor(() => expect(importButton.disabled).to.equal(false))
     fireEvent.click(importButton)
     const time = formatRetryTime(retryAt)

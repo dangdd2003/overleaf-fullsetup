@@ -45,6 +45,9 @@ export function createGiteaApiManager(client) {
         rate.retryAt = new Date(Date.now() + (err.retryAfterMs ?? 60000)).toISOString()
         throw rate
       }
+      if (method === 'GET' && apiPath.startsWith('/repos/') && err.status === 404) {
+        throw _error('repo_not_found', 404, 'the repository was not found')
+      }
       if (method === 'POST' && err.status === 409) {
         throw _error('repo_exists', 409, 'Gitea repository already exists or could not be created')
       }

@@ -51,7 +51,7 @@ describe('google-drive-sync module', () => {
     ensureJobIndexes = vi.fn().mockResolvedValue(undefined)
     ensureProjectStateIndexes = vi.fn().mockResolvedValue(undefined)
     addCleanupHandler = vi.fn()
-    driveCleanup = { onUserDeleted: vi.fn().mockResolvedValue(), onProjectExpired: vi.fn().mockResolvedValue() }
+    driveCleanup = { onUserDeleted: vi.fn().mockResolvedValue(), removeProjectLink: vi.fn().mockResolvedValue() }
 
     vi.resetModules()
     vi.doMock('@overleaf/settings', () => ({
@@ -152,6 +152,12 @@ describe('google-drive-sync module', () => {
         failure = err
       }
       expect(failure?.message).toEqual('database unavailable')
+    })
+
+    it('unlinks a project that changed owner even while disabled', async () => {
+      const { default: module } = await import(INDEX)
+      await module.hooks.promises.projectOwnershipTransferred('project-1', 'old', 'new')
+      expect(driveCleanup.removeProjectLink).toHaveBeenCalledWith('project-1')
     })
 
     it('creates no job indexes and registers no shutdown cleanup', async () => {

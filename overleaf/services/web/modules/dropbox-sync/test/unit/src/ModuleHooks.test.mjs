@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Settings from '@overleaf/settings'
 
-const projects = vi.hoisted(() => ({ checkChanges: vi.fn(async () => {}), modified: vi.fn() }))
+const projects = vi.hoisted(() => ({ checkChanges: vi.fn(async () => {}), modified: vi.fn(), removeProject: vi.fn() }))
 vi.mock('../../../app/src/DropboxRouter.mjs', () => ({ default: {} }))
 vi.mock('../../../app/src/DropboxPollScheduler.mjs', () => ({ default: {} }))
 vi.mock('../../../app/src/DropboxProjects.mjs', () => ({ projects }))
@@ -39,6 +39,14 @@ describe('dropbox-sync project hooks', () => {
   it('does nothing while turned off', async () => {
     Settings.enableDropboxSync = false
     await edit()
+    await module.hooks.promises.projectOwnershipTransferred('p', 'old', 'new')
     expect(projects.checkChanges).not.toHaveBeenCalled()
+    expect(projects.removeProject).not.toHaveBeenCalled()
+  })
+
+  it('unlinks a project that changed owner', async () => {
+    Settings.enableDropboxSync = true
+    await module.hooks.promises.projectOwnershipTransferred('p', 'old', 'new')
+    expect(projects.removeProject).toHaveBeenCalledWith('p')
   })
 })

@@ -114,6 +114,11 @@ const apiMock = () => ({
 
 const userMock = () => ({
   User: {
+    exists: async query => {
+      const { externalUserId } = query.thirdPartyIdentifiers.$elemMatch
+      const owner = db.githubOwners?.[externalUserId]
+      return owner && owner !== query._id.$ne ? { _id: owner } : null
+    },
     updateOne: async (query, update) => {
       db.lastUserUpdate = { query, update }
       return { modifiedCount: 1 }
@@ -201,7 +206,7 @@ const syncManagerMock = () => ({
       onProjectInactive: async projectId => {
         db.inactiveProjects.push(String(projectId))
       },
-      onProjectExpired: async projectId => {
+      removeProjectLink: async projectId => {
         db.expiredProjects.push(String(projectId))
       },
     },
@@ -267,6 +272,7 @@ describe('GitHub OAuth verify callback', function () {
     db.users.clear()
     db.audit = []
     db.lastUserUpdate = null
+    db.githubOwners = {}
     mockAll()
     const mod = await import('../../../app/src/GitHubPassportStrategy.mjs')
     handleOAuthVerify = mod.handleOAuthVerify
@@ -292,6 +298,26 @@ describe('GitHub OAuth verify callback', function () {
     })
     expect(db.audit[0][1]).to.equal('link-github')
     expect(req.session.projectSyncSuccessMessage).to.equal('GitHub account linked')
+  })
+
+  it('saves nothing when the GitHub account is linked to another user', async function () {
+    db.githubOwners = { 42: 'user2' }
+    const req = { user: { _id: 'user1' }, ip: '1.2.3.4', session: {} }
+    const error = await handleOAuthVerify(req, 'access-token-123', null, {
+      id: 42,
+      login: 'octocat',
+    }).catch(err => err)
+    expect(error.name).to.equal('ThirdPartyIdentityExistsError')
+    expect(db.users.has('user1')).to.equal(false)
+    expect(db.lastUserUpdate).to.equal(null)
+    expect(db.audit).to.deep.equal([])
+  })
+
+  it('lets a user link the same GitHub account again', async function () {
+    db.githubOwners = { 42: 'user1' }
+    const req = { user: { _id: 'user1' }, ip: '1.2.3.4', session: {} }
+    await handleOAuthVerify(req, 'access-token-456', null, { id: 42, login: 'octocat' })
+    expect(db.users.get('user1').accessToken).to.equal('access-token-456')
   })
 })
 
@@ -403,6 +429,24 @@ describe('GitHubOAuthRouter routes', function () {
     expect(paths).to.include('GET /user/github/link')
     expect(paths).to.include('GET /user/github/status')
     expect(paths).to.include('GET /user/github/callback')
+  })
+
+  it('sends the user back to the settings when no OAuth client is configured', async function () {
+    vi.resetModules()
+    mockAll(() => ({ default: { githubSync: { clientId: '' } } }))
+    const { default: unconfigured } = await import(
+      '../../../app/src/GitHubOAuthRouter.mjs'
+    )
+    const routes = {}
+    unconfigured.apply({
+      get: (path, auth, handler) => { routes[path] = handler },
+      post: () => {},
+    })
+    const res = { redirect: vi.fn() }
+    await routes['/auth/github/oauth']({ user: { _id: 'user-1' } }, res)
+    expect(res.redirect.mock.calls[0][0]).to.equal(
+      '/user/settings?github=not_configured#project-sync'
+    )
   })
 
   it('repos returns repo list', async function () {
@@ -551,7 +595,7 @@ describe('GitHubOAuthRouter routes', function () {
     }
   })
 
-  it('callback handles auth failure by setting error flag in session', async function () {
+  it('callback sends an auth failure back to the settings, which show it', async function () {
     const routes = {}
     const webRouter = {
       get: (path, auth, handler) => { routes[path] = handler },
@@ -563,8 +607,7 @@ describe('GitHubOAuthRouter routes', function () {
     const res = { redirect: url => { redirectedTo = url } }
 
     routes['/user/github/callback'](req, res, () => {})
-    expect(req.session.githubSyncError).to.equal(true)
-    expect(redirectedTo).to.equal('/user/settings')
+    expect(redirectedTo).to.equal('/user/settings?github=error#project-sync')
   })
 })
 

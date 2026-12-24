@@ -111,6 +111,16 @@ describe('Cloud project routes', () => {
     expect((await call('sync')).statusCode).toBe(403)
     expect(cloud.ensureFolder).not.toHaveBeenCalled()
   })
+  it('drops a link left by a previous owner, so the new owner can link their own', async () => {
+    row = { _id: projectId, userId: 'bob', identity: 'two', folder: 'bobs-folder', conflicts: [{ path: 'a' }] }
+    const { body } = await call('status')
+    expect(row).toBeNull()
+    expect(body).toMatchObject({ canSync: true, reconnectRequired: false })
+    expect(body.folder).toBeUndefined()
+    expect(body.conflicts).toBeUndefined()
+    expect((await call('sync')).statusCode).toBe(200)
+    expect(row.userId).toBe('alice')
+  })
   it('does not reuse a link with different credentials', async () => {
     await call('sync')
     account.identity = async () => 'two'

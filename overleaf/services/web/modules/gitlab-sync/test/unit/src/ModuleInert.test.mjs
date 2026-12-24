@@ -14,11 +14,12 @@ async function caught(promise) {
 
 const providerLoads = vi.hoisted(() => ({ count: 0 }))
 const checkProjectChanges = vi.hoisted(() => vi.fn(async () => {}))
+const removeProjectLink = vi.hoisted(() => vi.fn(async () => {}))
 
 vi.mock('../../../app/src/GitLabRouter.mjs', () => ({ default: { apply() {}, applyNonCsrfRouter() {} } }))
 vi.mock('../../../app/src/GitLabSyncProvider.mjs', () => {
   providerLoads.count++
-  return { default: { manager: { promises: { checkProjectChanges } } } }
+  return { default: { manager: { promises: { checkProjectChanges, removeProjectLink } } } }
 })
 
 const { default: GitlabSyncModule } = await import('../../../index.mjs')
@@ -43,6 +44,7 @@ describe('gitlab-sync with the flag off', function () {
     await hooks.expireDeletedUser('u')
     await hooks.deactivateProject('p')
     await hooks.projectExpired('p')
+    await hooks.projectOwnershipTransferred('p', 'old', 'new')
     expect(providerLoads.count).toBe(0)
   })
 
@@ -71,5 +73,10 @@ describe('gitlab-sync with the flag on', function () {
     expect(checkProjectChanges.mock.calls).toEqual([
       ['p', { docIds: ['d'], changedAt: expect.any(Date) }],
     ])
+  })
+
+  it('unlinks a project that changed owner', async function () {
+    await GitlabSyncModule.hooks.promises.projectOwnershipTransferred('p', 'old', 'new')
+    expect(removeProjectLink).toHaveBeenCalledWith('p')
   })
 })

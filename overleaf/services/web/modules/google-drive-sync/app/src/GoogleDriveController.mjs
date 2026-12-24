@@ -1,6 +1,7 @@
 import { hasGoogleDriveAccess } from './GoogleDriveAccess.mjs'
 import crypto from 'node:crypto'
 import logger from '@overleaf/logger'
+import Settings from '@overleaf/settings'
 import SessionManager from '../../../../app/src/Features/Authentication/SessionManager.mjs'
 import GoogleDriveOAuthManager from './GoogleDriveOAuthManager.mjs'
 import GoogleDriveSyncManager from './GoogleDriveSyncManager.mjs'
@@ -347,7 +348,10 @@ const GoogleDriveController = {
       req.session.googleDriveOAuthPopup = req.query?.popup === 'true'
     }
 
+    const { clientId, clientSecret } = Settings.googleDrive ?? {}
+    const configured = Boolean(clientId && clientSecret)
     try {
+      if (!configured) throw new Error('Google Drive sync is not configured')
       const authResult =
         await GoogleDriveOAuthManager.getAuthorizationUrl(userId)
       const url = typeof authResult === 'string' ? authResult : authResult?.url
@@ -359,9 +363,13 @@ const GoogleDriveController = {
       return res.redirect(url)
     } catch (err) {
       logger.error({ err, userId }, 'error starting google drive oauth flow')
-      return res.redirect(
-        '/user/settings?error=google_drive_oauth_failed#project-sync'
-      )
+      const error = configured
+        ? 'google_drive_oauth_failed'
+        : 'google_drive_not_configured'
+      if (req.query?.popup === 'true') {
+        return _renderOAuthCallbackResponse(req, res, { success: false, error })
+      }
+      return res.redirect(`/user/settings?error=${error}#project-sync`)
     }
   },
 

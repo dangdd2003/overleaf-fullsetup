@@ -24,7 +24,42 @@ export function classifyGitError(err) {
   if (/\[rejected\]|non-fast-forward|fetch first/i.test(text)) {
     return { code: 'push_rejected', status: 409 }
   }
+  if (/couldn't find remote ref|Remote branch .+ not found/i.test(text)) {
+    return { code: 'branch_not_found', status: 404 }
+  }
+  // A renamed or moved repository answers with a redirect, which is not followed
+  if (
+    /repository not found|repository '.+' not found|project you were looking for could not be found|returned error: (404|30[1278])/i.test(
+      text
+    )
+  ) {
+    return { code: 'repo_not_found', status: 404 }
+  }
   return null
 }
 
-export default { classifyGitError }
+const MESSAGES = {
+  reconnect_required: 'the git server refused the access token',
+  branch_protected: 'the branch is protected',
+  permission_denied: 'no permission to change the repository',
+  rate_limited: 'the git server limits the number of requests',
+  push_rejected: 'the branch changed during the sync',
+  branch_not_found: 'the branch was not found in the repository',
+  repo_not_found: 'the repository was not found',
+}
+
+/**
+ * The error of a failed git command. Its message goes to the client, so it never
+ * holds git output, which names paths on this server. The output is in stderr.
+ */
+export function gitError({ stdout, stderr, output, exitCode }) {
+  const mapped = classifyGitError({ message: output })
+  return Object.assign(new Error(MESSAGES[mapped?.code] || 'the git operation failed'), {
+    stdout,
+    stderr,
+    exitCode,
+    ...mapped,
+  })
+}
+
+export default { classifyGitError, gitError }

@@ -3,6 +3,7 @@ import Settings from '@overleaf/settings'
 import logger from '@overleaf/logger'
 import Router from './app/src/GitLabRouter.mjs'
 import { createChangeHooks } from '../file-sync/app/src/ProjectChanges.mjs'
+import { createOwnerChangeHook } from '../file-sync/app/src/OwnerChange.mjs'
 
 /**
  * @import { WebModule } from "../../types/web-module"
@@ -23,6 +24,14 @@ const changeHooks = createChangeHooks({
   isEnabled,
   async check(projectId, changes) {
     return (await _provider()).manager.promises.checkProjectChanges(projectId, changes)
+  },
+})
+
+const ownerChangeHook = createOwnerChangeHook({
+  source: 'gitlab',
+  isEnabled,
+  async unlink(projectId) {
+    await (await _provider()).manager.promises.removeProjectLink(projectId)
   },
 })
 
@@ -57,6 +66,7 @@ const GitlabSyncModule = {
     },
     promises: {
       ...changeHooks,
+      ...ownerChangeHook,
       projectModified: async ({ projectId }) => {
         if (!isEnabled()) return
         await (await _provider()).manager.promises.markProjectModified(projectId)
@@ -79,7 +89,7 @@ const GitlabSyncModule = {
       },
       projectExpired: async projectId => {
         if (!isEnabled()) return
-        await (await _provider()).manager.promises.onProjectExpired(projectId)
+        await (await _provider()).manager.promises.removeProjectLink(projectId)
       },
     },
   },

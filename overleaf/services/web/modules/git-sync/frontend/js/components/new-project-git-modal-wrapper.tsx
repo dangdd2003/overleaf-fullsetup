@@ -8,10 +8,22 @@ import {
   OLModalTitle,
 } from '@/shared/components/ol/ol-modal'
 import OLButton from '@/shared/components/ol/ol-button'
+import OLFormControl from '@/shared/components/ol/ol-form-control'
+import OLFormGroup from '@/shared/components/ol/ol-form-group'
+import OLFormLabel from '@/shared/components/ol/ol-form-label'
+import OLFormSelect from '@/shared/components/ol/ol-form-select'
+import OLSpinner from '@/shared/components/ol/ol-spinner'
+import OLTable from '@/shared/components/ol/ol-table'
+import MaterialIcon from '@/shared/components/material-icon'
 import Notification from '@/shared/components/notification'
 import { useLocation } from '@/shared/hooks/use-location'
 import { useFeatureFlag } from '@/shared/context/split-test-context'
-import type { GitProviderUi, GitRepo } from '../types/git-sync-types'
+import type {
+  GitProviderUi,
+  GitRepo,
+  GitSyncWarning,
+} from '../types/git-sync-types'
+import GitSyncWarnings from './git-sync-warnings'
 import {
   describeGitSyncError,
   gitSyncRequest,
@@ -19,6 +31,8 @@ import {
 } from '../utils/git-sync-request'
 
 type Props = { provider: GitProviderUi; onHide: () => void }
+
+type ImportResult = { projectId: string; warnings?: GitSyncWarning[] }
 
 const SEARCH_DEBOUNCE_MS = 300
 
@@ -50,6 +64,8 @@ function NewProjectGitModalWrapperInner({ provider, onHide }: Props) {
 
   const [projectName, setProjectName] = useState('')
   const [working, setWorking] = useState(false)
+  // Set when the import left files out, to list them before the project opens
+  const [imported, setImported] = useState<ImportResult | null>(null)
   const [error, setError] = useState<unknown>(null)
   // Ignores responses from searches that were superseded by a newer one.
   const requestId = useRef(0)
@@ -95,6 +111,7 @@ function NewProjectGitModalWrapperInner({ provider, onHide }: Props) {
   const selectRepo = useCallback(
     (repo: GitRepo) => {
       setSelected(repo)
+      setError(null)
       setProjectName('')
       setBranches([])
       setBranch(repo.default_branch)
@@ -109,6 +126,12 @@ function NewProjectGitModalWrapperInner({ provider, onHide }: Props) {
         `/auth/${provider.id}/branches?${params}`
       )
         .then(data => {
+          // Only an empty repository has no branches
+          if (data.branches.length === 0) {
+            const empty = { ...repo, empty: true }
+            setSelected(prev => (prev === repo ? empty : prev))
+            setRepos(prev => prev.map(r => (r === repo ? empty : r)))
+          }
           setBranches(data.branches)
           setBranchesHasMore(data.hasMore)
           // Default branch is preselected; fall back to the first listed branch.
@@ -147,7 +170,7 @@ function NewProjectGitModalWrapperInner({ provider, onHide }: Props) {
     setWorking(true)
     setError(null)
     try {
-      const data = await gitSyncRequest<{ projectId: string }>(
+      const data = await gitSyncRequest<ImportResult>(
         `/auth/${provider.id}/import`,
         {
           method: 'POST',
@@ -159,7 +182,8 @@ function NewProjectGitModalWrapperInner({ provider, onHide }: Props) {
           },
         }
       )
-      location.assign(`/project/${data.projectId}`)
+      if (data.warnings?.length) setImported(data)
+      else location.assign(`/project/${data.projectId}`)
     } catch (err) {
       setError(err)
     } finally {
@@ -170,8 +194,36 @@ function NewProjectGitModalWrapperInner({ provider, onHide }: Props) {
   const errorText = error ? describeGitSyncError(error, t, provider) : null
   const needsReconnect = isReconnectError(error) || isReconnectError(reposError)
 
+  if (imported) {
+    return (
+      <OLModal themed={themed} className="project-list-modal" show onHide={onHide}>
+        <OLModalHeader>
+          <OLModalTitle>{projectName || selected?.name}</OLModalTitle>
+        </OLModalHeader>
+        <OLModalBody>
+          <GitSyncWarnings warnings={imported.warnings} />
+        </OLModalBody>
+        <OLModalFooter>
+          <OLButton
+            variant="primary"
+            onClick={() => location.assign(`/project/${imported.projectId}`)}
+          >
+            {t('open_project', 'Open Project')}
+          </OLButton>
+        </OLModalFooter>
+      </OLModal>
+    )
+  }
+
   return (
-    <OLModal themed={themed} show onHide={onHide}>
+    <OLModal
+      themed={themed}
+      className="project-list-modal git-import-modal"
+      size="lg"
+      scrollable
+      show
+      onHide={onHide}
+    >
       <OLModalHeader>
         <OLModalTitle>
           {t('git_sync_select_repository', 'Select a __provider__ repository', {
@@ -190,22 +242,19 @@ function NewProjectGitModalWrapperInner({ provider, onHide }: Props) {
             )}
           />
         ) : null}
-        {!needsReconnect ? (
+        {!needsReconnect && !selected ? (
           <>
-            <div className="form-group">
-              <label htmlFor={`${provider.id}-import-search`}>
-                {t('search', 'Search')}
-              </label>
-              <input
-                id={`${provider.id}-import-search`}
+            <OLFormGroup>
+              <OLFormControl
                 type="search"
-                className="form-control"
-                placeholder={t('git_sync_search_repositories', 'Search repositories')}
                 value={search}
                 onChange={e => setSearch(e.target.value)}
+                placeholder={t('git_sync_search_repositories', 'Search repositories')}
+                aria-label={t('git_sync_search_repositories', 'Search repositories')}
+                prepend={<MaterialIcon type="search" />}
               />
-            </div>
-            <div aria-live="polite" className="sr-only">
+            </OLFormGroup>
+            <div aria-live="polite" className="visually-hidden">
               {reposLoading
                 ? t('loading', 'Loading')
                 : t('git_sync_repository_count', '__count__ repositories', {
@@ -213,107 +262,154 @@ function NewProjectGitModalWrapperInner({ provider, onHide }: Props) {
                   })}
             </div>
             {reposError ? (
-              <div className="d-flex align-items-center gap-2">
-                <Notification
-                  type="error"
-                  content={t('git_sync_repositories_failed', 'Could not load repositories. Try again.')}
-                />
+              <Notification
+                type="error"
+                content={t('git_sync_repositories_failed', 'Could not load repositories. Try again.')}
+                action={
+                  <OLButton
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => loadRepos(1, debouncedSearch)}
+                  >
+                    {t('try_again', 'Try again')}
+                  </OLButton>
+                }
+              />
+            ) : repos.length === 0 && !reposLoading ? (
+              <p className="text-center">
+                {t('git_sync_no_repositories', 'No repositories found.')}
+              </p>
+            ) : repos.length > 0 ? (
+              <OLTable bordered striped hover aria-label={provider.label}>
+                <tbody>
+                  {repos.map(repo => {
+                    const fullName = `${repo.owner.login}/${repo.name}`
+                    return (
+                      <tr key={fullName}>
+                        <td className="align-middle">
+                          <span translate="no">{repo.name}</span>
+                          {repo.empty ? t('github_repo_empty', ' (empty)') : ''}
+                          <div className="small" translate="no">
+                            {fullName}
+                          </div>
+                        </td>
+                        <td className="text-end align-middle">
+                          <OLButton
+                            variant="primary"
+                            size="sm"
+                            disabled={repo.empty}
+                            aria-label={`${t('import', 'Import')} ${fullName}`}
+                            onClick={() => selectRepo(repo)}
+                          >
+                            {t('import', 'Import')}
+                          </OLButton>
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </OLTable>
+            ) : null}
+            {reposLoading ? (
+              <div className="text-center">
+                <OLSpinner size="sm" className="me-2" />
+                {t('loading', 'Loading')}
+              </div>
+            ) : reposHasMore && !reposError ? (
+              <div className="text-center">
                 <OLButton
                   size="sm"
                   variant="secondary"
-                  onClick={() => loadRepos(1, debouncedSearch)}
+                  onClick={() => loadRepos(nextReposPage, debouncedSearch)}
                 >
-                  {t('try_again', 'Try again')}
+                  {t('git_sync_load_more', 'Load more')}
                 </OLButton>
               </div>
-            ) : repos.length === 0 && !reposLoading ? (
-              <p>{t('git_sync_no_repositories', 'No repositories found.')}</p>
-            ) : (
-              <ul className="list-group" aria-label={provider.label}>
-                {repos.map(repo => (
-                  <li key={`${repo.owner.login}/${repo.name}`}>
-                    <button
-                      type="button"
-                      className={`list-group-item ${selected === repo ? 'active' : 'bg-transparent text-reset'}`}
-                      aria-pressed={selected === repo}
-                      onClick={() => selectRepo(repo)}
-                    >
-                      {repo.owner.login}/{repo.name}
-                      {repo.empty ? t('github_repo_empty', ' (empty)') : ''}
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-            {reposHasMore ? (
-              <OLButton
-                size="sm"
-                variant="secondary"
-                disabled={reposLoading}
-                onClick={() => loadRepos(nextReposPage, debouncedSearch)}
-              >
-                {t('git_sync_load_more', 'Load more')}
-              </OLButton>
             ) : null}
-            {selected ? (
-              <div className="form-group mt-3">
-                <label htmlFor={`${provider.id}-import-branch`}>
-                  {t('git_sync_branch', 'Branch')}
-                </label>
-                {branchesError ? (
-                  <Notification
-                    type="error"
-                    content={t('git_sync_branches_failed', 'Could not load branches. Try again.')}
-                  />
-                ) : (
-                  <select
-                    id={`${provider.id}-import-branch`}
-                    className="form-control"
-                    value={branch}
-                    onChange={e => setBranch(e.target.value)}
-                  >
-                    {branches.map(name => (
-                      <option key={name} value={name}>
-                        {name}
-                      </option>
-                    ))}
-                  </select>
-                )}
+          </>
+        ) : null}
+        {!needsReconnect && selected ? (
+          <>
+            <p>
+              <strong translate="no">
+                {selected.owner.login}/{selected.name}
+              </strong>
+              {selected.empty ? t('github_repo_empty', ' (empty)') : ''}
+            </p>
+            {branchesError ? (
+              <Notification
+                type="error"
+                content={t('git_sync_branches_failed', 'Could not load branches. Try again.')}
+              />
+            ) : (
+              <OLFormGroup controlId={`${provider.id}-import-branch`}>
+                <OLFormLabel>{t('git_sync_branch', 'Branch')}</OLFormLabel>
+                <OLFormSelect
+                  value={branch}
+                  disabled={branches.length === 0 || working}
+                  onChange={e => setBranch(e.target.value)}
+                >
+                  {branches.map(name => (
+                    <option key={name} value={name}>
+                      {name}
+                    </option>
+                  ))}
+                </OLFormSelect>
                 {branchesHasMore ? (
-                  <OLButton size="sm" variant="secondary" onClick={loadMoreBranches}>
+                  <OLButton
+                    size="sm"
+                    variant="secondary"
+                    className="mt-2"
+                    onClick={loadMoreBranches}
+                  >
                     {t('git_sync_load_more', 'Load more')}
                   </OLButton>
                 ) : null}
-              </div>
-            ) : null}
-            <div className="form-group">
-              <label htmlFor={`${provider.id}-import-project-name`}>
-                {t('project_name', 'Project name')}
-              </label>
-              <input
-                id={`${provider.id}-import-project-name`}
+              </OLFormGroup>
+            )}
+            <OLFormGroup controlId={`${provider.id}-import-project-name`}>
+              <OLFormLabel>{t('project_name', 'Project name')}</OLFormLabel>
+              <OLFormControl
                 type="text"
-                className="form-control"
                 value={projectName}
+                disabled={working}
                 onChange={e => setProjectName(e.target.value)}
-                placeholder={selected?.name ?? ''}
+                placeholder={selected.name}
               />
-            </div>
+            </OLFormGroup>
           </>
         ) : null}
         {errorText ? <Notification type="error" content={errorText} /> : null}
       </OLModalBody>
       <OLModalFooter>
-        <OLButton variant="secondary" onClick={onHide}>
+        {selected && !needsReconnect ? (
+          <div className="me-auto">
+            <OLButton
+              variant="secondary"
+              disabled={working}
+              onClick={() => {
+                setSelected(null)
+                setError(null)
+              }}
+            >
+              {t('back', 'Back')}
+            </OLButton>
+          </div>
+        ) : null}
+        <OLButton variant="secondary" disabled={working} onClick={onHide}>
           {t('cancel', 'Cancel')}
         </OLButton>
-        <OLButton
-          variant="primary"
-          disabled={!selected || selected.empty || !branch || working || needsReconnect}
-          onClick={handleImport}
-        >
-          {t('import', 'Import')}
-        </OLButton>
+        {selected && !needsReconnect ? (
+          <OLButton
+            variant="primary"
+            disabled={selected.empty || !branch || working}
+            isLoading={working}
+            loadingLabel={t('importing', 'Importing')}
+            onClick={handleImport}
+          >
+            {t('import', 'Import')}
+          </OLButton>
+        ) : null}
       </OLModalFooter>
     </OLModal>
   )

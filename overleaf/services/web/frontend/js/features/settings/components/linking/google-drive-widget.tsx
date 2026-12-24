@@ -5,6 +5,7 @@ import {
   type ImportJob,
 } from './google-drive-import-panel'
 import { useState, useEffect, useCallback } from 'react'
+import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import {
   OLModal,
@@ -42,6 +43,31 @@ function formatDate(dateInput?: string | Date): string {
   })
 }
 
+/** The sign-in reports an error code, not something readable */
+function describeOAuthError(code: string, t: TFunction): string {
+  const fallback = t(
+    'google_drive_oauth_failed',
+    'Failed to link Google Drive account'
+  )
+  const messages: Record<string, string> = {
+    google_drive_oauth_denied: t(
+      'google_drive_oauth_denied',
+      'Google Drive access was not granted'
+    ),
+    google_drive_oauth_invalid: t(
+      'google_drive_oauth_invalid',
+      'The Google Drive sign-in could not be verified. Please try again'
+    ),
+    google_drive_not_configured: t(
+      'account_linking_not_configured',
+      'Linking __provider__ is not set up on this site. Please contact the administrator.',
+      { provider: 'Google Drive' }
+    ),
+    google_drive_oauth_failed: fallback,
+  }
+  return messages[code] || fallback
+}
+
 export function GoogleDriveLinkingWidget({
   initialIsLinked,
   initialGoogleEmail,
@@ -71,7 +97,11 @@ export function GoogleDriveLinkingWidget({
   )
   const [showModal, setShowModal] = useState<boolean>(false)
   const [unlinkInflight, setUnlinkInflight] = useState<boolean>(false)
-  const [errorMessage, setErrorMessage] = useState<string>('')
+  const [errorMessage, setErrorMessage] = useState<string>(() => {
+    // Set when the sign-in ran in this tab because the popup was blocked
+    const code = new URLSearchParams(window.location.search).get('error')
+    return code?.startsWith('google_drive_') ? describeOAuthError(code, t) : ''
+  })
   const [reauthMessage, setReauthMessage] = useState<string>('')
   const [scanMessage, setScanMessage] = useState<string>('')
   // A site admin turned Google Drive off for this account
@@ -153,23 +183,7 @@ export function GoogleDriveLinkingWidget({
       if (event.data?.type === 'google-drive:oauth-success') {
         fetchStatus()
       } else if (event.data?.type === 'google-drive:oauth-error') {
-        // The popup sends back an error code, not something readable
-        const fallback = t(
-          'google_drive_oauth_failed',
-          'Failed to link Google Drive account'
-        )
-        const messages: Record<string, string> = {
-          google_drive_oauth_denied: t(
-            'google_drive_oauth_denied',
-            'Google Drive access was not granted'
-          ),
-          google_drive_oauth_invalid: t(
-            'google_drive_oauth_invalid',
-            'The Google Drive sign-in could not be verified. Please try again'
-          ),
-          google_drive_oauth_failed: fallback,
-        }
-        setErrorMessage(messages[event.data.error] || fallback)
+        setErrorMessage(describeOAuthError(event.data.error, t))
         fetchStatus()
       }
     }

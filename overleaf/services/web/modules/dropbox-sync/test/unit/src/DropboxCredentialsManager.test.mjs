@@ -260,5 +260,35 @@ describe('DropboxCredentialsManager', function () {
         code: 'reconnect_required',
       })
     })
+
+    it('revokes the grant on unlink, through a refreshed token once the stored one expired', async function () {
+      const fetch = vi.fn(async url =>
+        url.endsWith('/oauth2/token') ? jsonResponse(200, { access_token: 'renewed' }) : jsonResponse(200, {})
+      )
+      vi.stubGlobal('fetch', fetch)
+      const revokedWith = () =>
+        fetch.mock.calls.filter(([url]) => url.endsWith('/revoke')).map(([, { headers }]) => headers.Authorization)
+      const doc = await storedDoc({ encryptedAccessToken: await encryptToken('current') })
+      DropboxSyncUserCredentials.findOne.mockResolvedValue({ ...doc, accessTokenExpiresAt: new Date(Date.now() + 1000) })
+      await DropboxCredentialsManager.deleteCredentials(userId)
+      expect(revokedWith()).to.deep.equal(['Bearer current'])
+      DropboxSyncUserCredentials.findOne.mockResolvedValue({ ...doc, accessTokenExpiresAt: new Date(0) })
+      await DropboxCredentialsManager.deleteCredentials(userId)
+      expect(revokedWith()).to.deep.equal(['Bearer current', 'Bearer renewed'])
+      expect(DropboxSyncUserCredentials.deleteOne).toHaveBeenCalledTimes(2)
+    })
+
+    it('revokes the old grant when the account is linked again', async function () {
+      const fetch = vi.fn(async () => jsonResponse(200, {}))
+      vi.stubGlobal('fetch', fetch)
+      DropboxSyncUserCredentials.findOne.mockResolvedValue(
+        await storedDoc({
+          encryptedAccessToken: await encryptToken('previous'),
+          accessTokenExpiresAt: new Date(Date.now() + 1000),
+        })
+      )
+      await DropboxCredentialsManager.storeCredentials(userId, { accountId: 'a', accessToken: 'new', refreshToken: 'r' })
+      expect(fetch.mock.calls.map(([, { headers }]) => headers.Authorization)).to.deep.equal(['Bearer previous'])
+    })
   })
 })

@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest'
-import { retryAtFromHeaders } from '../../../app/src/GitLabApiManager.mjs'
+import { afterEach, describe, it, expect, vi } from 'vitest'
+import GitLabApiManager, { retryAtFromHeaders } from '../../../app/src/GitLabApiManager.mjs'
 
 describe('retryAtFromHeaders', function () {
   const now = Date.UTC(2026, 0, 1)
@@ -17,5 +17,20 @@ describe('retryAtFromHeaders', function () {
 
   it('falls back to one minute', function () {
     expect(retryAtFromHeaders(new Headers(), now)).toBe(new Date(now + 60000).toISOString())
+  })
+})
+
+describe('GitLab API manager', function () {
+  afterEach(function () {
+    vi.unstubAllGlobals()
+  })
+
+  it('says that a repository was not found', async function () {
+    vi.stubGlobal('fetch', async () => new Response('{}', { status: 404 }))
+    const err = await GitLabApiManager.promises
+      .getRepo('tok', { owner: 'alice', name: 'gone' })
+      .catch(e => e)
+    expect(err.code).toBe('repo_not_found')
+    expect(err.status).toBe(404)
   })
 })

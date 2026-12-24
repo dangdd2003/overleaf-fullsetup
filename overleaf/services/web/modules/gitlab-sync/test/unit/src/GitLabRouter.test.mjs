@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import Settings from '@overleaf/settings'
 
 const mocks = vi.hoisted(() => ({ access: vi.fn(), exchange: vi.fn(), store: vi.fn(), user: vi.fn(), audit: vi.fn() }))
 vi.mock('../../../app/src/GitLabCredentialsManager.mjs', () => ({ default: { promises: {
@@ -7,10 +8,11 @@ vi.mock('../../../app/src/GitLabCredentialsManager.mjs', () => ({ default: { pro
 vi.mock('../../../app/src/GitLabApiManager.mjs', () => ({ default: { promises: { getUser: mocks.user } } }))
 vi.mock('../../../app/src/GitLabOAuth.mjs', () => ({ default: {
   verifyState: (a, b) => a === b, exchangeCode: mocks.exchange,
+  createPkcePair: () => ({ verifier: 'v', challenge: 'c' }), createState: () => 's', buildAuthorizeUrl: () => 'https://gitlab.test/authorize',
 } }))
 vi.mock('../../../../../app/src/Features/User/UserAuditLogHandler.mjs', () => ({ default: { promises: { addEntry: mocks.audit } } }))
 
-const { callback } = await import('../../../app/src/GitLabRouter.mjs')
+const { start, callback } = await import('../../../app/src/GitLabRouter.mjs')
 
 function response() {
   return { statusCode: 200, status(n) { this.statusCode = n; return this }, json(body) { this.body = body; return this }, redirect(path) { this.location = path; return this } }
@@ -24,6 +26,20 @@ beforeEach(() => {
   mocks.access.mockResolvedValue()
   mocks.exchange.mockResolvedValue({ accessToken: 'access', refreshToken: 'refresh', expiresIn: 7200 })
   mocks.user.mockResolvedValue({ id: 1, username: 'alice', email: 'alice@example.org' })
+})
+
+describe('GitLab OAuth start', () => {
+  it('goes to GitLab only when an OAuth client is configured', async () => {
+    for (const [gitlabSync, location] of [
+      [{ clientId: 'id', clientSecret: 'secret' }, 'https://gitlab.test/authorize'],
+      [{ clientId: 'id', clientSecret: '' }, '/user/settings?gitlab=not_configured#project-sync'],
+    ]) {
+      Settings.gitlabSync = gitlabSync
+      const res = response()
+      await start(request(), res)
+      expect(res.location).toBe(location)
+    }
+  })
 })
 
 describe('GitLab OAuth callback', () => {

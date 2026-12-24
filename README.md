@@ -475,6 +475,8 @@ These extensions are disabled by default. An administrator can switch a provider
 
 For Dropbox and Nextcloud, link the account in settings, then use **Sync now** as the project owner to initialize an `Overleaf-<projectId>` folder. Polling reconciles subsequent edits. Remote folder deletion is intentionally not recursive. Test with disposable projects before rollout. Gitea and Nextcloud require public addresses, trusted TLS certificates and port 443 or 8443; redirects are not followed.
 
+A project syncs only with accounts of its owner. When a project changes owner, its links to Git providers and cloud storage are removed; the files already there stay, and the new owner links their own account. Unlinking an account also revokes its token at the provider, except for Gitea, where users delete the personal token themselves.
+
 
 ---
 
@@ -724,11 +726,7 @@ Module guide: [Legal Page](overleaf/services/web/modules/legal/README.md).
 
 #### Contact page
 
-Serves a contact form at `/contact` and adds "Contact us" to the Help menus. Messages go to `OVERLEAF_ADMIN_EMAIL`, so it also needs outbound email (SMTP). Off by default.
-
-| Environment Variable     | Default | Description                             |
-| :----------------------- | :------ | :-------------------------------------- |
-| `CONTACT_PAGE_ENABLED`\* | `false` | Turn on the contact page at `/contact`. |
+Serves a contact form at `/contact` and adds "Contact us" to the Help menus. Messages go to `OVERLEAF_ADMIN_EMAIL`, so sending also needs outbound email (SMTP). Always on.
 
 Module guide: [Contact Page](overleaf/services/web/modules/contact/README.md).
 

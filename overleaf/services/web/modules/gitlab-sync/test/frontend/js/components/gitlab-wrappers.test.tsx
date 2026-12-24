@@ -4,7 +4,7 @@ import fetchMock from 'fetch-mock'
 import { EditorContext } from '@/shared/context/editor-context'
 import { SplitTestProvider } from '@/shared/context/split-test-context'
 import GitLabSyncPanel from '../../../../frontend/js/features/gitlab-sync/components/gitlab-sync-panel'
-import GitLabSettingsWidget from '../../../../frontend/js/features/gitlab-sync/components/gitlab-settings-widget'
+import { GitLabSettingsWidget } from '../../../../frontend/js/features/gitlab-sync/components/gitlab-settings-widget'
 
 function setMeta(enabled: boolean) {
   window.metaAttributesCache?.clear()

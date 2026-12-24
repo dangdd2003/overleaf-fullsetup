@@ -98,7 +98,8 @@ async function storeCredentials(
   const encryptedRefreshToken = refreshToken
     ? await encryptAccessToken({ refreshToken })
     : null
-  return GithubSyncUserCredentials.findOneAndUpdate(
+  const previous = await getCredentials(userId)
+  const saved = await GithubSyncUserCredentials.findOneAndUpdate(
     { user_id: userId },
     {
       $set: {
@@ -117,6 +118,8 @@ async function storeCredentials(
     },
     { upsert: true, new: true }
   )
+  await _revokeToken(previous, accessToken)
+  return saved
 }
 
 async function getCredentials(userId) {
@@ -303,8 +306,43 @@ async function getAccessToken(userId, existingCredentials) {
   return accessToken
 }
 
+// Cancels a token that is no longer stored. Best effort: a failure at GitHub
+// must not keep the user from unlinking or linking again.
+async function _revokeToken(doc, replacedBy) {
+  if (!doc?.encryptedAccessToken) return
+  try {
+    let { accessToken } = await decryptAccessToken(doc.encryptedAccessToken)
+    if (accessToken === replacedBy) return
+    if (_needsRefresh(doc) && doc.encryptedRefreshToken) {
+      // GitHub finds a grant by a valid access token only
+      const { refreshToken } = await decryptAccessToken(doc.encryptedRefreshToken)
+      const { dead, body } = await _tokenRequest(refreshToken)
+      if (dead) return
+      accessToken = body.access_token
+    }
+    const { apiBase, clientId, clientSecret } = Settings.githubSync
+    const res = await fetch(`${apiBase}/applications/${clientId}/token`, {
+      method: 'DELETE',
+      headers: {
+        Accept: 'application/vnd.github+json',
+        Authorization: `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString('base64')}`,
+        'Content-Type': 'application/json',
+        'User-Agent': 'overleaf-github-sync',
+      },
+      body: JSON.stringify({ access_token: accessToken }),
+      signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS),
+    })
+    // GitHub answers 404 for a token that is already invalid
+    if (!res.ok && res.status !== 404) throw new Error(`GitHub responded ${res.status}`)
+  } catch (err) {
+    logger.warn({ err, userId: doc.user_id }, 'failed to revoke GitHub token')
+  }
+}
+
 async function deleteCredentials(userId) {
+  const doc = await getCredentials(userId)
   await GithubSyncUserCredentials.deleteOne({ user_id: userId })
+  await _revokeToken(doc)
 }
 
 async function touch(userId) {

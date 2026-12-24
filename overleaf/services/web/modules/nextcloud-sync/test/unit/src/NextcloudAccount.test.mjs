@@ -90,6 +90,15 @@ describe('Nextcloud account', () => {
     expect(NextcloudCredentials.updateOne).toHaveBeenCalledOnce()
   })
 
+  it('revokes the old password when the account is linked again', async () => {
+    NextcloudCredentials.findOne.mockResolvedValue({ serverUrl: 'https://old.example', loginName: 'alice', encryptedAppPassword: await encryptPassword('old') })
+    await Account.store('u', { serverUrl: 'https://cloud.example', loginName: 'bob', appPassword: 'new' })
+    expect(GuardedHttpClient.request).toHaveBeenCalledTimes(1)
+    const [url, options] = GuardedHttpClient.request.mock.calls[0]
+    expect(url).to.equal('https://old.example/ocs/v2.php/core/apppassword')
+    expect(options.headers.Authorization).to.equal(`Basic ${Buffer.from('alice:old').toString('base64')}`)
+  })
+
   it('revokes via the guarded client and deletes even if revocation fails', async () => {
     NextcloudCredentials.findOne.mockResolvedValue({ serverUrl: 'https://cloud.example/sub', loginName: 'alice', encryptedAppPassword: await encryptPassword('pw') })
     GuardedHttpClient.request.mockRejectedValue(new Error('offline'))

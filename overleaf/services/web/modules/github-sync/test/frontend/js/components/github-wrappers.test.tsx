@@ -4,7 +4,7 @@ import fetchMock from 'fetch-mock'
 import { EditorContext } from '@/shared/context/editor-context'
 import { SplitTestProvider } from '@/shared/context/split-test-context'
 import GithubSyncPanel from '../../../../frontend/js/features/github-sync/components/github-sync-panel'
-import GithubSettingsWidget from '../../../../frontend/js/features/github-sync/components/github-settings-widget'
+import { GithubSettingsWidget } from '../../../../frontend/js/features/github-sync/components/github-settings-widget'
 import NewProjectGithubMenu from '../../../../frontend/js/features/github-sync/components/new-project-github-menu'
 
 function setMeta(enabled: boolean) {

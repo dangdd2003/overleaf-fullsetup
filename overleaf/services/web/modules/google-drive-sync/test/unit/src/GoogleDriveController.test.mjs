@@ -94,6 +94,8 @@ describe('GoogleDriveController', () => {
     getGoogleDriveAdminOverride: async () => undefined,
   }))
 
+  const Settings = {}
+  vi.doMock('@overleaf/settings', () => ({ default: Settings }))
   vi.doMock('@overleaf/logger', () => ({ default: logger }))
   vi.doMock('../../../../../app/src/infrastructure/mongodb.mjs', () => ({
     db,
@@ -152,6 +154,7 @@ describe('GoogleDriveController', () => {
   beforeEach(async () => {
     vi.clearAllMocks()
     hasGoogleDriveAccess.mockResolvedValue(true)
+    Settings.googleDrive = { clientId: 'client-123', clientSecret: 'secret' }
 
     req = {
       session: { user: { _id: 'user-123' } },
@@ -242,6 +245,23 @@ describe('GoogleDriveController', () => {
       expect(res.redirect).toHaveBeenCalledWith(
         '/user/settings?error=google_drive_oauth_failed#project-sync'
       )
+    })
+
+    it('says so when Google Drive is not configured, and closes the popup', async () => {
+      Settings.googleDrive = { clientId: 'client-123', clientSecret: '' }
+
+      await GoogleDriveController.startOAuth(req, res)
+      expect(res.redirect).toHaveBeenCalledWith(
+        '/user/settings?error=google_drive_not_configured#project-sync'
+      )
+
+      res.redirect.mockClear()
+      req.query = { popup: 'true' }
+      await GoogleDriveController.startOAuth(req, res)
+      expect(res.redirect).not.toHaveBeenCalled()
+      const html = res.send.mock.calls[0][0]
+      expect(html).toContain('"error":"google_drive_not_configured"')
+      expect(html).toContain('window.close()')
     })
   })
 

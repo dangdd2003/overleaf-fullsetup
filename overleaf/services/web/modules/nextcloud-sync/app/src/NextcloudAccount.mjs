@@ -66,11 +66,13 @@ async function requireAccess(userId) {
 async function store(userId, { serverUrl, loginName, appPassword }) {
   await requireAccess(userId)
   const now = new Date()
+  const previous = await NextcloudCredentials.findOne({ user_id: userId })
   await NextcloudCredentials.findOneAndUpdate(
     { user_id: userId },
     { $set: { serverUrl, loginName, encryptedAppPassword: await encryptPassword(appPassword), reconnectRequired: false, updatedAt: now }, $setOnInsert: { linkedAt: now } },
     { upsert: true, new: true }
   )
+  await revokePassword(previous)
 }
 
 async function markReconnectRequired(userId) {
@@ -92,8 +94,7 @@ async function session(userId) {
   }
 }
 
-async function unlink(userId) {
-  const doc = await NextcloudCredentials.findOne({ user_id: userId })
+async function revokePassword(doc) {
   if (doc?.encryptedAppPassword) {
     try {
       const password = await decryptPassword(doc.encryptedAppPassword)
@@ -106,6 +107,10 @@ async function unlink(userId) {
       // Local credentials must be removed even when revocation fails.
     }
   }
+}
+
+async function unlink(userId) {
+  await revokePassword(await NextcloudCredentials.findOne({ user_id: userId }))
   await NextcloudCredentials.deleteOne({ user_id: userId })
 }
 

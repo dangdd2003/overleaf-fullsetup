@@ -72,6 +72,9 @@ export const GithubSyncProjectStatesSchema = new Schema(
       message: { type: String },
       at: { type: Date },
       retryAt: { type: Date },
+      // For a conflict: the commit pushed to its branch, and origin at that time
+      sha: { type: String },
+      remoteSha: { type: String },
     },
     createdAt: { type: Date, default: Date.now },
     updatedAt: { type: Date },

@@ -3,6 +3,7 @@ import Settings from '@overleaf/settings'
 import logger from '@overleaf/logger'
 import { addOptionalCleanupHandlerBeforeStoppingTraffic } from '../../app/src/infrastructure/GracefulShutdown.mjs'
 import GoogleDriveRouter from './app/src/GoogleDriveRouter.mjs'
+import { createOwnerChangeHook } from '../file-sync/app/src/OwnerChange.mjs'
 
 /**
  * @import { WebModule } from "../../types/web-module"
@@ -141,8 +142,18 @@ const GoogleDriveSyncModule = {
           const { default: GoogleDriveCleanup } = await import(
             './app/src/GoogleDriveCleanup.mjs'
           )
-          await GoogleDriveCleanup.onProjectExpired(projectId)
+          await GoogleDriveCleanup.removeProjectLink(projectId)
         },
+        ...createOwnerChangeHook({
+          source: 'google-drive',
+          isEnabled: () => true,
+          async unlink(projectId) {
+            const { default: GoogleDriveCleanup } = await import(
+              './app/src/GoogleDriveCleanup.mjs'
+            )
+            await GoogleDriveCleanup.removeProjectLink(projectId)
+          },
+        }),
       },
     }
   },

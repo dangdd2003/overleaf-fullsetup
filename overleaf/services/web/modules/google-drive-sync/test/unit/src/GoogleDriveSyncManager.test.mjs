@@ -271,7 +271,17 @@ describe('GoogleDriveSyncManager', function () {
     ProjectGetter.promises.getProject.mockResolvedValue({ owner_ref: userId })
     db.googleDriveProjectStates.find.mockReturnValue({ toArray: vi.fn().mockResolvedValue([]) })
     db.googleDriveProjectStates.updateMany.mockResolvedValue({ matchedCount: 1 })
-    db.projects.find.mockReturnValue({ toArray: vi.fn().mockResolvedValue([]) })
+    // The projects that getProject reports as owned by the user
+    db.projects.find.mockImplementation(query => ({
+      toArray: async () => {
+        const owned = []
+        for (const _id of query._id.$in) {
+          const project = await ProjectGetter.promises.getProject(_id)
+          if (String(project?.owner_ref) === String(query.owner_ref)) owned.push({ _id })
+        }
+        return owned
+      },
+    }))
     Settings.googleDrive = { folderName: 'Overleaf' }
     // Users can write to projects, and locks/leases are free, unless a test says otherwise.
     AuthorizationManager.promises.canUserWriteProjectContent.mockResolvedValue(
@@ -289,13 +299,13 @@ describe('GoogleDriveSyncManager', function () {
     GoogleDriveSyncManager = (await import(modulePath)).default
   })
 
-  it('requires access for both owner and linked account', async () => {
-    const owner = 'owner-id'
-    ProjectGetter.promises.getProject.mockResolvedValue({ owner_ref: owner })
-    hasGoogleDriveAccess.mockImplementation(async id => String(id) !== owner)
+  it('syncs only the Drive of the owner, also when a previous owner still has access', async () => {
+    ProjectGetter.promises.getProject.mockResolvedValue({ owner_ref: 'new-owner' })
     expect(await GoogleDriveSyncManager.hasProjectAccess(projectId, userId)).toBe(false)
     expect(ProjectGetter.promises.getProject).toHaveBeenCalledWith(projectId, { owner_ref: 1 })
-    hasGoogleDriveAccess.mockImplementation(async id => String(id) !== userId)
+    ProjectGetter.promises.getProject.mockResolvedValue({ owner_ref: userId })
+    expect(await GoogleDriveSyncManager.hasProjectAccess(projectId, userId)).toBe(true)
+    hasGoogleDriveAccess.mockResolvedValue(false)
     expect(await GoogleDriveSyncManager.hasProjectAccess(projectId, userId)).toBe(false)
   })
 
@@ -842,6 +852,23 @@ describe('GoogleDriveSyncManager', function () {
       expect(status).toMatchObject({ linked: true, turnedOff: true })
     })
 
+    it('shows nothing of a link left by a previous owner', async function () {
+      GoogleDriveOAuthManager.isLinked.mockResolvedValue({ isLinked: true })
+      db.googleDriveProjectStates.findOne.mockResolvedValue({
+        projectId: new MockObjectId(projectId),
+        userId: 'previous-owner',
+        driveFolderId: projectFolderId,
+        folderName: 'My Project',
+      })
+      expect(await GoogleDriveSyncManager.getProjectStatus(projectId, userId)).toEqual({
+        linked: true,
+        syncStatus: 'idle',
+        isSyncing: false,
+        fileCount: 0,
+        turnedOff: false,
+      })
+    })
+
     it('returns linked status with details when the account is linked and project state exists', async function () {
       GoogleDriveOAuthManager.isLinked.mockResolvedValue({ isLinked: true })
       const lastSynced = new Date()
@@ -1299,7 +1326,7 @@ describe('GoogleDriveSyncManager', function () {
   })
 
   describe('Inbound Synchronization: syncProject', function () {
-    it('refuses a collaborator who is neither the owner nor the linked account, and touches no Drive', async function () {
+    it('refuses a user who is not the owner, even one linked before the owner changed, and touches no Drive', async function () {
       AuthorizationManager.promises.canUserWriteProjectContent.mockResolvedValue(
         true
       )
@@ -1310,7 +1337,7 @@ describe('GoogleDriveSyncManager', function () {
       })
       db.googleDriveProjectStates.findOne.mockResolvedValue({
         projectId,
-        userId: 'some-other-linked-user',
+        userId,
       })
 
       let error
@@ -1326,6 +1353,18 @@ describe('GoogleDriveSyncManager', function () {
       expect(db.googleDriveProjectStates.findOneAndUpdate).not.toHaveBeenCalled()
       expect(db.googleDriveProjectStates.insertOne).not.toHaveBeenCalled()
       expect(db.googleDriveProjectStates.updateOne).not.toHaveBeenCalled()
+    })
+
+    it('removes a link left by a previous owner before it reads the project state', async function () {
+      ProjectGetter.promises.getProject.mockResolvedValue({ _id: projectId, name: 'Thesis', owner_ref: userId })
+      db.googleDriveProjectStates.findOne.mockResolvedValue({ reconciliationRequired: true })
+      await GoogleDriveSyncManager.syncProject(projectId, userId).catch(() => {})
+      const [filter] = db.googleDriveProjectStates.deleteOne.mock.calls[0]
+      expect(String(filter.projectId)).toBe(projectId)
+      expect(filter.userId.$exists).toBe(true)
+      expect(String(filter.userId.$ne)).toBe(userId)
+      expect(db.googleDriveProjectStates.deleteOne.mock.invocationCallOrder[0])
+        .toBeLessThan(db.googleDriveProjectStates.findOne.mock.invocationCallOrder[0])
     })
 
     it('does not re-link a project that was unlinked while a sync waited for its lock (bug 5)', async function () {
@@ -4571,6 +4610,7 @@ describe('GoogleDriveSyncManager', function () {
         { fileId: 'denied-file', file: { id: 'denied-file', name: 'denied.tex', mimeType: 'text/plain', parents: ['denied-folder'], md5Checksum: 'denied-hash' } },
       ], newStartPageToken: 'new-token' } : { changes: [], newStartPageToken: 'new-token' })
       hasGoogleDriveAccess.mockResolvedValue(true)
+      ProjectGetter.promises.getProject.mockResolvedValue({ owner_ref: userId })
       EditorController.promises.upsertDocWithPath.mockClear()
       const second = await GoogleDriveSyncManager.pollUserChanges(userId)
       expect(second.success).toBe(true)

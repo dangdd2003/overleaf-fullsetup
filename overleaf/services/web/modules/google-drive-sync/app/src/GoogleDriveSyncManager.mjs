@@ -637,8 +637,7 @@ async function _ownedProjectIds(userId, projectIds) {
 }
 
 /**
- * Whether the user can still write to the project. A Drive link outlives access:
- * a collaborator can be removed while their Drive stays linked.
+ * Whether the user can still write to the project.
  *
  * @param {string|ObjectId} userId
  * @param {string|ObjectId} projectId
@@ -662,9 +661,9 @@ async function _userCanWriteProject(userId, projectId) {
 }
 
 /**
- * Refuses a sync unless the user may write to the project and is either its
- * owner or the account already linked to it. Without this, any collaborator with
- * write access could re-point the owner's project at their own Drive.
+ * Refuses a sync unless the user owns the project and may write to it. Without
+ * this, any collaborator with write access could re-point the owner's project at
+ * their own Drive, and a previous owner could go on copying it there.
  *
  * @param {string|ObjectId} projectId
  * @param {object} project
@@ -681,24 +680,17 @@ async function _assertUserMaySyncProject(projectId, project, userId) {
   if (String(project?.owner_ref) === String(userId)) {
     return
   }
-  const state = await db.googleDriveProjectStates.findOne(
-    { projectId: _toObjectId(projectId) },
-    { projection: { userId: 1 } }
-  )
-  if (state && String(state.userId) === String(userId)) {
-    return
-  }
   throw _forbidden(
     'Only the project owner can link this project to Google Drive',
     { projectId, userId }
   )
 }
 
+/** Only the owner's own Drive is synced: a link left by a previous owner is not used. */
 async function hasProjectAccess(projectId, userId, project) {
   project ||= await ProjectGetter.promises.getProject(projectId, { owner_ref: 1 })
   if (!project?.owner_ref || !userId) return false
-  if (!(await hasGoogleDriveAccess(project.owner_ref))) return false
-  return String(project.owner_ref) === String(userId) ||
+  return String(project.owner_ref) === String(userId) &&
     await hasGoogleDriveAccess(userId)
 }
 
@@ -1903,6 +1895,11 @@ async function syncProject(projectId, userId, driveFolderId = null) {
   if (!project) {
     throw new OError('Project not found for sync', { projectId })
   }
+  // Left over from before the project changed owner
+  await db.googleDriveProjectStates.deleteOne({
+    projectId: projectObjectId,
+    userId: { $exists: true, $ne: _toObjectId(project.owner_ref) },
+  })
   // A project unlinked because its Drive folder was trashed must not be
   // re-linked by a sync, which would create a fresh Drive folder.
   const unlinkedState = await db.googleDriveProjectStates.findOne({
@@ -1923,9 +1920,6 @@ async function syncProject(projectId, userId, driveFolderId = null) {
 
   const syncUserId = userId || project.owner_ref
   await assertProjectAccess(projectId, syncUserId, project)
-  if (unlinkedState?.userId && String(unlinkedState.userId) !== String(syncUserId)) {
-    await assertProjectAccess(projectId, unlinkedState.userId, project)
-  }
 
   if (unlinkedState?.deferredPageToken) {
     const result = await pollUserChanges(unlinkedState.userId || userId || project.owner_ref)
@@ -2710,7 +2704,7 @@ async function _pollUserChangesLeased(userId, userObjectId, replay = null) {
   const deniedProjectIds = new Set()
   let ownedIds = await _ownedProjectIds(userId, linked.filter(state => !state.unlinked).map(state => state.projectId))
   for (const state of linked) {
-    if (!state.unlinked && !ownedIds.has(String(state.projectId)) && (!(await hasProjectAccess(state.projectId, userId)) || !(await _userCanWriteProject(userObjectId, state.projectId)))) {
+    if (!state.unlinked && !ownedIds.has(String(state.projectId))) {
       deniedProjectIds.add(String(state.projectId))
     }
   }
@@ -2832,14 +2826,14 @@ async function _pollUserChangesLeased(userId, userObjectId, replay = null) {
 
   const linkedStates = linked.filter(st => !st.unlinked)
 
-  // Only projects the user can still write to are applied to. The link can
-  // outlive the access, for example after a collaborator is removed.
+  // Only projects the user still owns are applied to: one may have changed owner
+  // since the check above.
   const projectStates = []
   const blockedStates = []
   const candidates = linkedStates.filter(st => (!replay || String(st.projectId) === replay.projectId) && !deniedProjectIds.has(String(st.projectId)))
   ownedIds = await _ownedProjectIds(userId, candidates.map(st => st.projectId))
   for (const st of linkedStates) {
-    if (candidates.includes(st) && (ownedIds.has(String(st.projectId)) || await _userCanWriteProject(userObjectId, st.projectId))) {
+    if (candidates.includes(st) && ownedIds.has(String(st.projectId))) {
       projectStates.push(st)
     } else {
       blockedStates.push(st)
@@ -3376,7 +3370,7 @@ async function _pollUserChangesLeased(userId, userObjectId, replay = null) {
     if (!(await hasGoogleDriveAccess(userId))) deferredChanges = true
     ownedIds = await _ownedProjectIds(userId, projectStates.map(state => state.projectId))
     for (const state of projectStates) {
-      if (!ownedIds.has(String(state.projectId)) && !(await hasProjectAccess(state.projectId, userId))) deferredChanges = true
+      if (!ownedIds.has(String(state.projectId))) deferredChanges = true
     }
     if (!replay && newStartPageToken && !deferredChanges) {
       await db.googleDriveUserCredentials.updateOne(
@@ -3436,7 +3430,7 @@ async function getProjectStatus(projectId, userId) {
   }
 
   const projectObjectId = _toObjectId(projectId)
-  const state = await db.googleDriveProjectStates.findOne({
+  let state = await db.googleDriveProjectStates.findOne({
     projectId: projectObjectId,
   })
 
@@ -3451,7 +3445,14 @@ async function getProjectStatus(projectId, userId) {
 
   // Background sync is skipped while Google Drive is turned off for the credential
   // holder or project owner; report it so the panel can say why.
-  const turnedOff = !(await hasProjectAccess(projectId, state?.userId || userId))
+  const project = await ProjectGetter.promises.getProject(projectId, { owner_ref: 1 })
+  const ownerId = String(project?.owner_ref)
+  // Left over from before the project changed owner
+  if (state?.userId && String(state.userId) !== ownerId) state = null
+  const linkedUserId = String(state?.userId || userId)
+  const turnedOff =
+    !(await hasGoogleDriveAccess(project?.owner_ref)) ||
+    (linkedUserId !== ownerId && !(await hasGoogleDriveAccess(linkedUserId)))
 
   if (!state) {
     // Account is linked, but this project has never been synced yet.

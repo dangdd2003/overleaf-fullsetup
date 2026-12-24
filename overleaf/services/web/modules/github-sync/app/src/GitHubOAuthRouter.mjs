@@ -1,5 +1,6 @@
 import passport from 'passport'
 import logger from '@overleaf/logger'
+import Settings from '@overleaf/settings'
 import AuthenticationController from '../../../../app/src/Features/Authentication/AuthenticationController.mjs'
 import {
   createGitAccountRouter,
@@ -20,6 +21,11 @@ async function link(req, res, next) {
     if (err.status === 403) return res.status(403).json({ code: err.code, message: err.message })
     return next(err)
   }
+  if (!Settings.githubSync?.clientId || !Settings.githubSync?.clientSecret) {
+    // The passport strategy is only registered with both set
+    logger.warn({}, 'github oauth client is not configured')
+    return res.redirect('/user/settings?github=not_configured#project-sync')
+  }
   passport.authenticate('github-sync')(req, res, next)
 }
 
@@ -27,7 +33,7 @@ function callback(req, res, next) {
   passport.authenticate('github-sync', { session: false }, (err, ok) => {
     if (err || !ok) {
       logger.warn({ err }, 'github oauth callback failed')
-      req.session.githubSyncError = true
+      return res.redirect('/user/settings?github=error#project-sync')
     }
     return res.redirect('/user/settings')
   })(req, res, next)

@@ -1,7 +1,7 @@
 import { expect } from 'chai'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import fetchMock from 'fetch-mock'
-import NextcloudSettingsWidget from '../../../../frontend/js/features/nextcloud-sync/components/nextcloud-settings-widget'
+import { NextcloudSettingsWidget } from '../../../../frontend/js/features/nextcloud-sync/components/nextcloud-settings-widget'
 import NextcloudSyncPanel from '../../../../frontend/js/features/nextcloud-sync/components/nextcloud-sync-panel'
 import { EditorContext } from '@/shared/context/editor-context'
 import { SplitTestProvider } from '@/shared/context/split-test-context'

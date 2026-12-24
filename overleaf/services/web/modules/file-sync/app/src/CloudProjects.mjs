@@ -193,16 +193,20 @@ export function createCloudProjects({ id, label, account, remote, reconnect }) {
       try {
         const db = await collection()
         const { allowed, identity, user } = await access(projectId, userId)
-        const row = await db.findOne(
+        let row = await db.findOne(
           { _id: projectId },
           { projection: { files: 0, folders: 0, checkpoint: 0 } }
         )
+        // Left over from before the project changed owner
+        if (row && row.userId !== userId) {
+          await db.deleteOne({ _id: projectId, userId: row.userId })
+          row = null
+        }
         const busy = row?.expires > new Date()
         if (action === 'status') {
           // Loaded here, so importing this module does not open Mongo
           const { isTurnedOff } = await import('../../../admin-user-management/app/src/AdminUserFeatures.mjs')
-          const changed =
-            row && (row.userId !== userId || row.identity !== identity)
+          const changed = row && row.identity !== identity
           return res.json({
             linked: Boolean(identity || row),
             folder: row?.folder,

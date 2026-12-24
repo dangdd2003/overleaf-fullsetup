@@ -11,9 +11,16 @@ Upstream Overleaf CE does not include built-in GitHub repository synchronization
 1. Link a GitHub account from **Account Settings → Project Synchronization**. The OAuth app requests `repo` and `user:email` access so it can list and update repositories, including private repositories the user can access.
 2. Choose **New Project → GitHub**, select a repository and branch, and import it as a linked Overleaf project.
 3. From the project's Integrations panel, choose **Pull** to merge the repository's default branch into Overleaf, or **Push** to publish Overleaf changes with a commit message.
-4. If a pull conflicts, resolve the conflict in the repository working tree and continue the merge. Unlinking removes the project association.
+4. If a pull or push conflicts, the project's side is pushed to an `overleaf-sync-*` branch. Merge that branch on GitHub, then continue in the panel. Unlinking removes the project association.
 
-Pull and push are manual. Only the user who linked a project can sync it, and they must still have project write access. A pull can create a conflict branch; the panel displays its name and offers **Continue merge** after the conflict is resolved.
+Pull and push are manual. Only the project owner can link and sync a project. When it changes owner, the link is removed. The panel lists files a sync left out, says when the project has changes that are not on GitHub, and shows why the last sync failed.
+
+Sync never drops one side silently:
+
+- **Continue** keeps edits made after the conflict was found. It does nothing until the branch has changed on GitHub, and it names the conflict branch when that branch was squashed or not merged. A later edit to the same lines is a new conflict.
+- After a force push, the project's changes are replayed on the new history. If the last synced commit is gone from both the clone and GitHub, any difference is reported as a conflict.
+- Text files are read in their own encoding and written back in it when it can hold the text. A text file over the document size limit is stored as an uploaded file. A push leaves files whose text did not change as they are, line endings and final newline included.
+- If the server stops during a sync, the project can sync again once the lock of that sync expires (10 minutes). That sync starts from a new clone.
 
 ## Setup
 

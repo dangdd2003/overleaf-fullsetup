@@ -1,8 +1,9 @@
 import AccessTokenEncryptor from '@overleaf/access-token-encryptor'
 import Settings from '@overleaf/settings'
+import logger from '@overleaf/logger'
 import { getAdminOverride } from '../../../admin-user-management/app/src/AdminUserFeatures.mjs'
 import { GitlabSyncUserCredentials } from './models/GitlabSyncModels.mjs'
-import { refreshTokens } from './GitLabOAuth.mjs'
+import { refreshTokens, revokeToken } from './GitLabOAuth.mjs'
 
 // Refresh when the access token has less than this left
 export const REFRESH_EARLY_MS = 5 * 60 * 1000
@@ -53,7 +54,8 @@ async function storeCredentials(
 ) {
   await requireAccess(userId)
   const encryptedTokens = await _encrypt({ accessToken, refreshToken })
-  return GitlabSyncUserCredentials.findOneAndUpdate(
+  const previous = await getCredentials(userId)
+  const saved = await GitlabSyncUserCredentials.findOneAndUpdate(
     { user_id: userId },
     {
       $set: {
@@ -71,6 +73,8 @@ async function storeCredentials(
     },
     { upsert: true, new: true }
   )
+  await _revokeTokens(previous, refreshToken)
+  return saved
 }
 
 async function getCredentials(userId) {
@@ -184,8 +188,23 @@ async function markReconnectRequired(userId) {
   await GitlabSyncUserCredentials.updateOne({ user_id: userId }, { $set: { reconnectRequired: true } })
 }
 
+// Cancels tokens that are no longer stored. Best effort: a failure at GitLab
+// must not keep the user from unlinking or linking again. The refresh token is
+// sent because the access token may have expired.
+async function _revokeTokens(doc, replacedBy) {
+  if (!doc?.encryptedTokens) return
+  try {
+    const { refreshToken } = await _decrypt(doc.encryptedTokens)
+    if (refreshToken !== replacedBy) await revokeToken(refreshToken)
+  } catch (err) {
+    logger.warn({ err, userId: doc.user_id }, 'failed to revoke GitLab tokens')
+  }
+}
+
 async function deleteCredentials(userId) {
+  const doc = await getCredentials(userId)
   await GitlabSyncUserCredentials.deleteOne({ user_id: userId })
+  await _revokeTokens(doc)
 }
 
 async function touch(userId) {

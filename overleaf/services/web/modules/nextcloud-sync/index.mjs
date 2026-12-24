@@ -2,6 +2,7 @@ import './app/src/ModuleSettings.mjs'
 import Settings from '@overleaf/settings'
 import { createCloudProjects } from '../file-sync/app/src/CloudProjects.mjs'
 import { createChangeHooks } from '../file-sync/app/src/ProjectChanges.mjs'
+import { createOwnerChangeHook } from '../file-sync/app/src/OwnerChange.mjs'
 import {
   NextcloudCredentials,
   ensureIndexes,
@@ -35,6 +36,12 @@ const changeHooks = createChangeHooks({
   check: projects.checkChanges,
 })
 
+const ownerChangeHook = createOwnerChangeHook({
+  source: 'nextcloud',
+  isEnabled: () => Boolean(Settings.enableNextcloudSync),
+  unlink: projects.removeProject,
+})
+
 export default {
   name: 'nextcloud-sync',
   router: {
@@ -54,6 +61,7 @@ export default {
   hooks: {
     promises: {
       ...changeHooks,
+      ...ownerChangeHook,
       async projectModified({ projectId }) {
         if (Settings.enableNextcloudSync) await projects.modified(projectId)
       },

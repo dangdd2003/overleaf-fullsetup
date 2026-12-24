@@ -154,7 +154,7 @@ describe('GitHubApiManager', function () {
       owner: { login: 'octocat' },
       private: false,
       default_branch: 'main',
-      empty: true,
+      empty: false,
     })
     expect(result.hasMore).to.equal(true)
     expect(result.nextPage).to.equal(2)
@@ -264,6 +264,23 @@ describe('GitHubApiManager', function () {
     fetchStub.mockResolvedValueOnce(jsonResponse({}, 403))
     const denied = await manager.promises.createRepo('tok', { name: 'paper', orgLogin: 'org' }).catch(e => e)
     expect(denied.code).to.equal('permission_denied')
+  })
+
+  it('takes a repository for empty only when it has no branches', async function () {
+    fetchStub.mockResolvedValueOnce(jsonResponse({ name: 'new', size: 0 }))
+    fetchStub.mockResolvedValueOnce(jsonResponse([{ name: 'main' }]))
+    expect((await manager.promises.getRepo('tok', 'octocat', 'new')).size).to.equal(1)
+
+    fetchStub.mockResolvedValueOnce(jsonResponse({ name: 'blank', size: 0 }))
+    fetchStub.mockResolvedValueOnce(jsonResponse([]))
+    expect((await manager.promises.getRepo('tok', 'octocat', 'blank')).size).to.equal(0)
+  })
+
+  it('says that a repository was not found', async function () {
+    fetchStub.mockResolvedValueOnce(jsonResponse({}, 404))
+    const err = await manager.promises.getRepo('tok', 'octocat', 'gone').catch(e => e)
+    expect(err.code).to.equal('repo_not_found')
+    expect(err.status).to.equal(404)
   })
 
   it('compares commits and returns ahead/behind counts', async function () {

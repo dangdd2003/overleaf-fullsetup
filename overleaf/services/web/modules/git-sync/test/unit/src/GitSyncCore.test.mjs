@@ -1,7 +1,7 @@
 // Runs the shared git sync core through a second, non-GitHub provider: one with
 // a server per user, its own source tag and its own codes. Remotes are real bare
 // repositories in a temp dir; Overleaf is an in-memory project.
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
@@ -33,6 +33,14 @@ const state = vi.hoisted(() => ({
   maxCloneBytes: 1024 * 1024 * 1024,
 }))
 
+// Overleaf refuses a path whose folder is '.', as in a bare 'main.tex'
+const upsertPath = vi.hoisted(() => elementPath => {
+  if (!elementPath.startsWith('/')) {
+    throw new Error(`invalid element path ${elementPath}`)
+  }
+  return elementPath.slice(1)
+})
+
 vi.mock('@overleaf/logger', () => ({
   default: { info() {}, warn() {}, error() {}, err() {}, debug() {} },
 }))
@@ -61,6 +69,7 @@ vi.mock('../../../../../app/src/Features/Project/ProjectEntityHandler.mjs', () =
           path: `/${p}`,
           file: { hash: blobId(buf) },
         })),
+        folders: [],
       }),
     },
   },
@@ -95,7 +104,8 @@ vi.mock('../../../../../app/src/Features/History/HistoryManager.mjs', () => ({
 vi.mock('../../../../../app/src/Features/Editor/EditorController.mjs', () => ({
   default: {
     promises: {
-      upsertDocWithPath: async (projectId, relPath, lines, source) => {
+      upsertDocWithPath: async (projectId, elementPath, lines, source) => {
+        const relPath = upsertPath(elementPath)
         state.sources.push(source)
         if (state.rejectNames.has(relPath)) {
           throw new Errors.InvalidNameError('invalid element name')
@@ -108,7 +118,8 @@ vi.mock('../../../../../app/src/Features/Editor/EditorController.mjs', () => ({
         state.docs.set(relPath, lines)
         return { doc: { _id: relPath } }
       },
-      upsertFileWithPath: async (projectId, relPath, fsPath, _x, source) => {
+      upsertFileWithPath: async (projectId, elementPath, fsPath, _x, source) => {
+        const relPath = upsertPath(elementPath)
         state.sources.push(source)
         state.files.set(relPath, await fs.readFile(fsPath))
       },
@@ -410,6 +421,7 @@ function reposDirFor(projectId) {
   return path.join(state.reposDir, projectId)
 }
 
+let base
 beforeEach(async function () {
   state.docs = new Map()
   state.files = new Map()
@@ -430,10 +442,14 @@ beforeEach(async function () {
   state.docCalls = 0
   state.docCallHooks = new Map()
   state.maxCloneBytes = 1024 * 1024 * 1024
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'gitsync-core-'))
+  base = await fs.mkdtemp(path.join(os.tmpdir(), 'gitsync-core-'))
   state.reposDir = path.join(base, 'repos')
   state.remotesDir = path.join(base, 'remotes')
   await fs.mkdir(state.remotesDir, { recursive: true })
+})
+
+afterEach(async function () {
+  await fs.rm(base, { recursive: true, force: true })
 })
 
 function managerFor(overrides) {
@@ -448,7 +464,7 @@ describe('shared git sync core, second provider', function () {
     await remoteChange(bare, { 'extra.tex': 'new\n' })
     const result = await manager.promises.pull(PROJECT)
     expect(result.code).to.equal('ok')
-    expect(state.docs.get('extra.tex')).to.deep.equal(['new'])
+    expect(state.docs.get('extra.tex')).to.deep.equal(['new', ''])
     expect(new Set(state.sources)).to.deep.equal(new Set(['forgejo']))
     expect(state.states[0].lastSyncedCommitSha).to.equal(await git(['rev-parse', 'main'], bare))
   })
@@ -471,7 +487,8 @@ describe('shared git sync core, second provider', function () {
     state.docs.set('main.tex', ['edit one'])
     await manager.promises.markProjectModified('p1')
     await manager.promises.push('p1', 'a')
-    // Second project, its own Overleaf content
+    // Second project, its own owner and Overleaf content
+    state.ownerId = 'user2'
     state.docs = new Map()
     await linkProject({
       userId: 'user2',
@@ -668,12 +685,7 @@ describe('shared git sync core, second provider', function () {
       expiresAt: new Date(Date.now() - 60 * 1000),
       outgoingBefore: true,
     }
-    await SyncEngine.promises.runGit(reposDirFor(PROJECT), [
-      'remote',
-      'set-url',
-      'origin',
-      '/nonexistent/repo.git',
-    ])
+    await fs.rm(state.remotesDir, { recursive: true })
     const err = await manager.promises.pull(PROJECT).catch(e => e)
     expect(err).to.be.instanceOf(Error)
     expect(state.states[0].outgoing).to.equal(true)
@@ -702,7 +714,7 @@ describe('shared git sync core, second provider', function () {
     state.conflictOn.add('old.tex')
     const result = await manager.promises.pull(PROJECT)
     expect(result.code).to.equal('ok')
-    expect(state.docs.get('a.tex')).to.deep.equal(['a'])
+    expect(state.docs.get('a.tex')).to.deep.equal(['a', ''])
     expect(state.docs.has('b.tex')).to.equal(false)
     expect(state.docs.get('old.tex')).to.deep.equal(['old'])
     expect(result.warnings).to.deep.include({ path: 'b.tex', code: 'edited_during_sync' })
@@ -732,33 +744,47 @@ describe('shared git sync core, second provider', function () {
     expect(await pathExists(reposDirFor(PROJECT))).to.equal(true)
   })
 
-  it('onProjectExpired removes an idle clone and the link', async function () {
+  it('removeProjectLink removes an idle clone and the link', async function () {
     const manager = managerFor()
     await linkProject()
     await manager.promises.pull(PROJECT)
-    await manager.promises.onProjectExpired(PROJECT)
+    await manager.promises.removeProjectLink(PROJECT)
     expect(await pathExists(reposDirFor(PROJECT))).to.equal(false)
     expect(state.states).to.have.length(0)
   })
 
-  it('onProjectExpired during a running sync stops the sync and removes its clone', async function () {
+  it('removeProjectLink during a running sync stops the sync and removes its clone', async function () {
     const manager = managerFor()
     await linkProject()
     // The project expires while the sync is between its first two steps
-    state.docCallHooks.set(1, () => manager.promises.onProjectExpired(PROJECT))
+    state.docCallHooks.set(1, () => manager.promises.removeProjectLink(PROJECT))
     const err = await manager.promises.pull(PROJECT).catch(e => e)
     expect(err.code).to.equal('lock_lost')
     expect(await pathExists(reposDirFor(PROJECT))).to.equal(false)
     expect(state.states).to.have.length(0)
   })
 
-  it('the access check covers the project owner as well as the linking user', async function () {
+  it('drops a link left by a previous owner, so the new owner can link their own', async function () {
     const manager = managerFor()
-    await linkProject({ userId: 'user2' })
-    state.ownerId = 'user1'
-    state.denied = new Set(['user1'])
-    const status = await manager.promises.getStatus(PROJECT)
-    expect(status.canSync).to.equal(false)
+    await linkProject()
+    await manager.promises.pull(PROJECT)
+    state.ownerId = 'user2'
+    expect(await manager.promises.getStatus(PROJECT)).to.deep.equal({ linked: false })
+    expect(await pathExists(reposDirFor(PROJECT))).to.equal(false)
+    expect(state.states).to.have.length(0)
+  })
+
+  it('never pushes the work of a new owner to the previous owner', async function () {
+    const manager = managerFor()
+    const { repo, serverUrl } = await linkProject()
+    state.ownerId = 'user2'
+    state.docs.set('main.tex', ['private to the new owner'])
+    state.tokenRequests = []
+    const err = await manager.promises.push(PROJECT, 'x').catch(e => e)
+    expect(err.status).to.equal(403)
+    expect(state.tokenRequests).to.deep.equal([])
+    expect(state.states).to.have.length(0)
+    expect(await remoteFile(remotePath(serverUrl, repo.owner, repo.name), 'main.tex')).to.equal('hello')
   })
 
   it('a remote file whose name Overleaf rejects neither wedges pulls nor gets deleted by a push', async function () {
@@ -813,7 +839,7 @@ describe('shared git sync core, second provider', function () {
     await remoteChange(bare, { 'odd.tex': 'accepted\n' })
     await manager.promises.pull(PROJECT)
     expect(state.states[0].refusedPaths).to.deep.equal([])
-    expect(state.docs.get('odd.tex')).to.deep.equal(['accepted'])
+    expect(state.docs.get('odd.tex')).to.deep.equal(['accepted', ''])
   })
 
   it('clears a refused path deleted remotely', async function () {

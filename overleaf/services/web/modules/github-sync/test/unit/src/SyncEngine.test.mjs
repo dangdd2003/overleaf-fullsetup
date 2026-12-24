@@ -168,7 +168,8 @@ describe('SyncEngine', function () {
       await SyncEngine.promises.runGit(upstreamDir, ['rev-parse', 'no-such-ref'])
       expect.fail('should have thrown')
     } catch (err) {
-      expect(err.message).to.contain('no-such-ref')
+      expect(err.stderr).to.contain('no-such-ref')
+      expect(err.message).to.equal('the git operation failed')
     }
   })
 

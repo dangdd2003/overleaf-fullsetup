@@ -66,6 +66,9 @@ async function _request(accessToken, method, apiPath, body) {
       throw _error('repo_exists', 409, 'GitLab repository already exists')
     }
   }
+  if (method === 'GET' && apiPath.startsWith('/projects/') && res.status === 404) {
+    throw _error('repo_not_found', 404, 'the repository was not found')
+  }
   if (!res.ok) {
     throw _error('gitlab_api_error', res.status >= 500 ? 502 : 400, `GitLab API responded ${res.status}`)
   }

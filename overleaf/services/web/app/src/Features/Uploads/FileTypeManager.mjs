@@ -81,7 +81,7 @@ async function getType(name, fsPath, existingFileType) {
   }
 
   const bytes = await fs.readFile(fsPath)
-  const encoding = _detectEncoding(bytes)
+  const encoding = detectEncoding(bytes)
   const text = bytes.toString(encoding)
 
   if (isEditable(text)) {
@@ -114,7 +114,7 @@ function _isTextFilename(filename) {
 /**
  * @param {Buffer<ArrayBufferLike>} bytes
  */
-function _detectEncoding(bytes) {
+function detectEncoding(bytes) {
   if (isUtf8(bytes)) {
     return 'utf-8'
   }
@@ -128,6 +128,7 @@ function _detectEncoding(bytes) {
 export default {
   shouldIgnore,
   isEditable,
+  detectEncoding,
   getType: callbackify(getType),
   isDirectory: callbackify(isDirectory),
   promises: {

@@ -25,6 +25,7 @@ import Settings from '@overleaf/settings'
 import {
   exchangeCode,
   refreshTokens,
+  revokeToken,
   verifyState,
 } from '../../../app/src/GitLabOAuth.mjs'
 import GitlabSyncSettings from '../../../app/src/ModuleSettings.mjs'
@@ -54,6 +55,17 @@ describe('GitLab token exchange', function () {
   })
   afterEach(() => {
     vi.unstubAllGlobals()
+  })
+
+  it('revokes a token with the client credentials in the body', async function () {
+    fetchMock.mockResolvedValue({ ok: true, status: 200 })
+    await revokeToken('RT')
+    const [url, options] = fetchMock.mock.calls[0]
+    expect(url).toBe('https://gitlab.com/oauth/revoke')
+    expect(options.method).toBe('POST')
+    expect(options.body).toBe('client_id=cid&client_secret=csec&token=RT')
+    fetchMock.mockResolvedValue({ ok: false, status: 503 })
+    expect((await caught(revokeToken('RT'))).message).toContain('503')
   })
 
   it('accepts only the exact state', function () {

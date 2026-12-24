@@ -15,6 +15,7 @@ import type { GitAccountStatus, GitProviderUi } from '../types/git-sync-types'
 import {
   describeGitSyncError,
   gitSyncRequest,
+  isReconnectError,
 } from '../utils/git-sync-request'
 
 type Props = { provider: GitProviderUi }
@@ -31,14 +32,22 @@ function GitSettingsWidgetInner({ provider }: Props) {
   const [status, setStatus] = useState<GitAccountStatus | null>(null)
   const [showUnlinkModal, setShowUnlinkModal] = useState(false)
   const [working, setWorking] = useState(false)
-  const [error, setError] = useState<string | null>(() =>
+  const [error, setError] = useState<string | null>(() => {
+    const result = new URLSearchParams(window.location.search).get(provider.id)
+    if (result === 'not_configured') {
+      return t(
+        'account_linking_not_configured',
+        'Linking __provider__ is not set up on this site. Please contact the administrator.',
+        { provider: provider.label }
+      )
+    }
     // Set by the OAuth callback when linking failed or was cancelled
-    new URLSearchParams(window.location.search).get(provider.id) === 'error'
+    return result === 'error'
       ? t('git_sync_link_failed', '__provider__ could not be linked. Try again.', {
           provider: provider.label,
         })
       : null
-  )
+  })
 
   useEffect(() => {
     gitSyncRequest<GitAccountStatus>(`/auth/${provider.id}/status`)
@@ -210,7 +219,13 @@ function GiteaLinkForm({
           location.reload()
         } catch (err) {
           setAccessToken('')
-          setError(describeGitSyncError(err, t, provider))
+          setError(
+            isReconnectError(err)
+              ? t('git_sync_link_failed', '__provider__ could not be linked. Try again.', {
+                  provider: provider.label,
+                })
+              : describeGitSyncError(err, t, provider)
+          )
         } finally {
           setWorking(false)
         }

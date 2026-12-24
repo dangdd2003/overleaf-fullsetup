@@ -23,6 +23,19 @@ export function sendSyncError(res, err) {
   return res.status(status).json(body)
 }
 
+// The app's own limits answer in the same shape as a provider's rate limit
+function _rateLimit(name, limit) {
+  return RateLimiterMiddleware.rateLimit(new RateLimiter(name, limit), {
+    onLimited: (res, { msBeforeNext }) =>
+      sendSyncError(res, {
+        code: 'rate_limited',
+        message: 'Rate limit reached, please try again later',
+        status: 429,
+        retryAt: new Date(Date.now() + msBeforeNext).toISOString(),
+      }),
+  })
+}
+
 // Query values are clamped: the search is short text, the page a small number
 function _query(req) {
   const search = typeof req.query?.search === 'string' ? req.query.search.slice(0, 100) : ''
@@ -152,12 +165,8 @@ export function createGitSyncRouter(provider, manager) {
     apply(webRouter) {
       const requireLogin = AuthenticationController.requireLogin()
       // Created here, not at import, so nothing is set up unless the router is applied
-      const syncRateLimit = RateLimiterMiddleware.rateLimit(
-        new RateLimiter(`${provider.rateLimitPrefix}-sync`, SYNC_RATE_LIMIT)
-      )
-      const createRepoRateLimit = RateLimiterMiddleware.rateLimit(
-        new RateLimiter(`${provider.rateLimitPrefix}-create-repo`, CREATE_REPO_RATE_LIMIT)
-      )
+      const syncRateLimit = _rateLimit(`${provider.rateLimitPrefix}-sync`, SYNC_RATE_LIMIT)
+      const createRepoRateLimit = _rateLimit(`${provider.rateLimitPrefix}-create-repo`, CREATE_REPO_RATE_LIMIT)
       const base = provider.routeBase
       webRouter.get(`${base}/status`, requireLogin, expressify(status))
       webRouter.post(`${base}/pull`, requireLogin, syncRateLimit, expressify(pull))
@@ -194,12 +203,22 @@ export function createGitAccountRouter(provider, manager) {
     })
   }
 
+  // A refused token is remembered, so that the status asks for a new link
+  async function _sendAccountError(req, res, err) {
+    if (err.code === 'reconnect_required') {
+      await provider.credentials
+        .markReconnectRequired(req.user._id)
+        .catch(markErr => logger.warn({ err: markErr }, 'failed to mark reconnect'))
+    }
+    sendSyncError(res, err)
+  }
+
   async function repos(req, res) {
     try {
       const session = await _accountSession(req.user._id)
       res.json(await provider.api.listRepos(session, _query(req)))
     } catch (err) {
-      sendSyncError(res, err)
+      await _sendAccountError(req, res, err)
     }
   }
 
@@ -215,7 +234,7 @@ export function createGitAccountRouter(provider, manager) {
       const { page } = _query(req)
       res.json(await provider.api.listBranches(session, { owner, name }, page))
     } catch (err) {
-      sendSyncError(res, err)
+      await _sendAccountError(req, res, err)
     }
   }
 
@@ -226,7 +245,7 @@ export function createGitAccountRouter(provider, manager) {
       const list = await provider.api.listOrgs(session)
       res.json({ orgs: list, username: provider.usernameOf(session.creds) })
     } catch (err) {
-      sendSyncError(res, err)
+      await _sendAccountError(req, res, err)
     }
   }
 
@@ -261,7 +280,7 @@ export function createGitAccountRouter(provider, manager) {
       })
       res.json(result)
     } catch (err) {
-      sendSyncError(res, err)
+      await _sendAccountError(req, res, err)
     }
   }
 
@@ -282,9 +301,7 @@ export function createGitAccountRouter(provider, manager) {
     apply(webRouter) {
       const requireLogin = AuthenticationController.requireLogin()
       // Created here, not at import, so nothing is set up unless the router is applied
-      const importRateLimit = RateLimiterMiddleware.rateLimit(
-        new RateLimiter(`${provider.rateLimitPrefix}-import`, IMPORT_RATE_LIMIT)
-      )
+      const importRateLimit = _rateLimit(`${provider.rateLimitPrefix}-import`, IMPORT_RATE_LIMIT)
       const paths = prefix => ({
         status: `${prefix}/status`,
         repos: `${prefix}/repos`,

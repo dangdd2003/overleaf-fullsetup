@@ -140,6 +140,7 @@ function resetEngine() {
     isAncestor: async () => true,
     resetToCommit: async () => {},
     ensureRepoExists: async () => true,
+    isInterrupted: vi.fn().mockResolvedValue(false),
     fetchOrigin: async () => {},
     setConfig: async () => {},
     commitAll: async () => 'aaaa',
@@ -192,18 +193,14 @@ describe('GitHubSyncManager', function () {
     manager = (await import('../../../app/src/GitHubSyncManager.mjs')).default
   })
 
-  for (const denied of ['user1', 'linked-user']) {
-    it(`rejects sync when ${denied} has no access without changing state`, async function () {
-      state.doc.user_id = 'linked-user'
-      state.creds.requireAccess = async userId => {
-        if (userId === denied) throw Object.assign(new Error('access denied'), { status: 403 })
-      }
-      await expect(manager.promises.pull('proj1')).to.be.rejectedWith('access denied')
-      expect(state.doc.syncState).to.equal('idle')
-      expect(state.doc.syncLock).to.equal(undefined)
-    })
-  }
-
+  it('rejects sync when the owner has no access without changing state', async function () {
+    state.creds.requireAccess = async () => {
+      throw Object.assign(new Error('access denied'), { status: 403 })
+    }
+    await expect(manager.promises.pull('proj1')).to.be.rejectedWith('access denied')
+    expect(state.doc.syncState).to.equal('idle')
+    expect(state.doc.syncLock).to.equal(undefined)
+  })
 
   it('pull merges, applies the change set and stores the new sha', async function () {
     state.engine.runGit = async () => ({ stdout: 'sha-merged\n', stderr: '' })
@@ -322,65 +319,32 @@ describe('GitHubSyncManager', function () {
     expect(result.sha).to.equal('sha-merged')
   })
 
-  it('continueAfterManualMerge resets to origin branch and applies remote tree when pull still conflicts (e.g. squash merge)', async function () {
+  it('continueAfterManualMerge replays later edits on the origin branch after a squash merge', async function () {
     state.doc.syncState = 'conflict'
-    state.engine.mergeOrigin = async () => ({ merged: false, conflict: true })
-    let fetched = 0
-    state.engine.fetchOrigin = async () => {
-      fetched += 1
+    state.doc.lastError = {
+      code: 'conflict',
+      message: 'overleaf-sync-1',
+      sha: 'sha-conflict',
+      remoteSha: 'sha-before-merge',
     }
-    const gitCalls = []
-    state.engine.runGit = async (_dir, args) => {
-      gitCalls.push(args)
-      return { stdout: '', stderr: '' }
+    state.engine.findCommit = async (_dir, ref) => ref
+    state.engine.isAncestor = async () => false
+    const replays = []
+    state.engine.replayOnOrigin = async (_dir, branch, base) => {
+      replays.push([branch, base])
+      return { conflict: false }
     }
-    // The local commit must reach GitHub before the reset drops it
-    let rescuedBeforeReset = false
-    state.engine.pushRescueBranch = async () => {
-      rescuedBeforeReset = !gitCalls.some(args => args[0] === 'reset')
-      return 'overleaf-sync-rescue'
-    }
-    let headCall = 0
-    state.engine.getHeadSha = async () => {
-      headCall += 1
-      // sync's own head read, then the reset's before-reset head, then the remote head
-      return headCall <= 2 ? 'sha-local' : 'sha-remote-squash'
-    }
-    state.engine.diffChangeSet = async () => [
-      { type: 'D', path: 'removed-on-github.tex' },
-      { type: 'M', path: 'main.tex' },
-    ]
-    const original = new Map([['removed-on-github.tex', 'old'], ['main.tex', 'old']])
-    state.contentIO.materializeProject = async (_, __, { snapshot }) => {
-      for (const [path, hash] of original) snapshot.set(path, { id: path, hash })
-    }
-    state.contentIO.snapshotProject = async () =>
-      new Map([...original].map(([path, hash]) => [path, { id: path, hash }]))
-    const appliedChangeSets = []
-    state.fileOps.applyChangeSet = async (_pid, _uid, _dir, changes) => {
-      appliedChangeSets.push(changes)
-      return [{ path: 'skip.bin', code: 'github_large_files_error' }]
-    }
-    state.fileOps.applyImportTree = async () => {
-      throw new Error('A full reimport would overwrite concurrent edits')
+    state.engine.mergeOrigin = async () => {
+      throw new Error('there is no common commit to merge from')
     }
 
     const result = await manager.promises.continueAfterManualMerge('proj1')
 
     expect(result.code).to.equal('ok')
-    expect(result.sha).to.equal('sha-remote-squash')
-    expect(result.warnings).to.deep.equal([
-      { path: 'skip.bin', code: 'github_large_files_error' },
-    ])
-    expect(fetched).to.be.greaterThanOrEqual(2)
-    expect(rescuedBeforeReset).to.equal(true)
-    expect(gitCalls).to.deep.include(['reset', '--hard', 'origin/main'])
-    expect(appliedChangeSets).to.deep.equal([
-      [{ type: 'D', path: 'removed-on-github.tex' }, { type: 'M', path: 'main.tex' }],
-    ])
+    expect(result.keptBranch).to.equal('overleaf-sync-1')
+    expect(replays).to.deep.equal([['main', 'sha-conflict']])
     expect(state.doc.syncState).to.equal('idle')
-    expect(state.doc.lastSyncedCommitSha).to.equal('sha-remote-squash')
-    expect(state.doc.outgoing).to.equal(false)
+    expect(state.doc.lastSyncedCommitSha).to.equal('sha-merged')
   })
 
   it('importProject creates project, clones repo, imports tree and stores state', async function () {

@@ -3,10 +3,12 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import EditorController from '../../../../app/src/Features/Editor/EditorController.mjs'
 import FileTypeManager from '../../../../app/src/Features/Uploads/FileTypeManager.mjs'
+import ProjectEntityHandler from '../../../../app/src/Features/Project/ProjectEntityHandler.mjs'
 import Errors from '../../../../app/src/Features/Errors/Errors.js'
 import SyncEngine from './SyncEngine.mjs'
 import ProjectContentIO, { docHash } from './ProjectContentIO.mjs'
 import { classifyText, classifySyncEntry, overleafRejects } from './Exclusions.mjs'
+import { readText, splitLines } from './TextFile.mjs'
 
 // ctx: { source, codePrefix }. source tags the editor changes; codePrefix names
 // the warning codes ('github' gives 'github_symlink_error'). Both come from the
@@ -26,16 +28,20 @@ function _deepestFirst(paths) {
   )
 }
 
-// Text that Overleaf stores as a doc has to be written as one: a doc is never
-// replaced by a binary file.
-async function _textType(relPath, fsPath, target) {
-  if (classifyText(relPath)) return { text: true, encoding: 'utf8' }
+function _isDoc(target) {
+  return Boolean(target.hash?.startsWith('doc:'))
+}
+
+// The text to store as a doc, or null when the path has to be a binary file.
+// What Overleaf stores as a doc stays one for as long as a doc can hold it.
+async function _docContent(relPath, fsPath, target) {
+  if (classifyText(relPath) || _isDoc(target)) return readText(fsPath)
   const { binary, encoding } = await FileTypeManager.promises.getType(
     relPath,
     fsPath,
-    target.hash?.startsWith('doc:') ? 'doc' : null
+    null
   )
-  return { text: !binary, encoding }
+  return binary ? null : fs.readFile(fsPath, encoding)
 }
 
 async function _upsertFromRepo(projectId, userId, repoDir, relPath, warnings, symlinkPaths, ctx) {
@@ -101,14 +107,12 @@ async function _upsertFromRepo(projectId, userId, repoDir, relPath, warnings, sy
       return
     }
     const target = expectedTarget(ctx, relPath)
-    const { text, encoding } = await _textType(relPath, fsPath, target)
-    if (text) {
-      const content = await fs.readFile(fsPath, encoding)
-      const lines = content.split(/\r\n|\n|\r/)
-      if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop()
+    const content = await _docContent(relPath, fsPath, target)
+    if (content !== null) {
+      const lines = splitLines(content)
       const result = await EditorController.promises.upsertDocWithPath(
         projectId,
-        relPath,
+        `/${relPath}`,
         lines,
         ctx.source,
         userId,
@@ -116,14 +120,24 @@ async function _upsertFromRepo(projectId, userId, repoDir, relPath, warnings, sy
       )
       if (result?.doc) ctx.written?.set(String(result.doc._id), docHash(lines))
     } else {
+      // A doc is only ever replaced by a file in two guarded steps
+      if (_isDoc(target)) {
+        await EditorController.promises.deleteEntityWithPath(
+          projectId,
+          relPath,
+          ctx.source,
+          userId,
+          target
+        )
+      }
       await EditorController.promises.upsertFileWithPath(
         projectId,
-        relPath,
+        `/${relPath}`,
         fsPath,
         null,
         ctx.source,
         userId,
-        target
+        _isDoc(target) ? 'new' : target
       )
     }
   } finally {
@@ -149,7 +163,32 @@ async function _upsertOrWarn(projectId, userId, repoDir, relPath, warnings, syml
 // The editor changed or removed the path after the snapshot. Its version wins:
 // the path is skipped like planRemoteApply's skips and the next push sends it.
 function _isEditConflict(err) {
-  return err instanceof Errors.UploadConflictError || err instanceof Errors.NotFoundError
+  return (
+    err instanceof Errors.UploadConflictError ||
+    err instanceof Errors.NotFoundError ||
+    // Its name is taken by something added to the project meanwhile
+    err instanceof Errors.DuplicateNameError
+  )
+}
+
+// Git has no empty folders. One that the deletions emptied goes when a new file
+// takes its name; a folder that still holds something is kept.
+async function _removeReplacedFolders(projectId, userId, newPaths, ctx) {
+  const { folders } = await ProjectEntityHandler.promises.getAllEntities(projectId)
+  const replaced = folders
+    .map(({ path: folderPath, folder }) => ({ relPath: folderPath.replace(/^\/+/, ''), folder }))
+    .filter(({ relPath }) => newPaths.some(p => relPath === p || relPath.startsWith(`${p}/`)))
+  const byPath = new Map(replaced.map(({ relPath, folder }) => [relPath, folder]))
+  for (const relPath of _deepestFirst([...byPath.keys()])) {
+    try {
+      await EditorController.promises.deleteEntityWithPath(projectId, relPath, ctx.source, userId, {
+        id: String(byPath.get(relPath)._id),
+        hash: 'folder',
+      })
+    } catch (err) {
+      if (!_isEditConflict(err)) throw err
+    }
+  }
 }
 
 async function applyChangeSet(projectId, userId, repoDir, changes, ctx) {
@@ -175,6 +214,9 @@ async function applyChangeSet(projectId, userId, repoDir, changes, ctx) {
   // Only upserts read the index, so a delete-only change set skips the git call
   const symlinkPaths =
     upserts.length > 0 ? await SyncEngine.promises.getSymlinkPaths(repoDir) : new Set()
+  if (upserts.length > 0 && deletions.length + renameSources.length > 0) {
+    await _removeReplacedFolders(projectId, userId, upserts.map(c => c.path), ctx)
+  }
   for (const change of upserts) {
     await _upsertOrWarn(projectId, userId, repoDir, change.path, warnings, symlinkPaths, ctx)
   }

@@ -31,6 +31,14 @@ const state = vi.hoisted(() => ({
   creds: { githubUsername: 'octo', email: 'octo@example.com' },
 }))
 
+// Overleaf refuses a path whose folder is '.', as in a bare 'main.tex'
+const upsertPath = vi.hoisted(() => elementPath => {
+  if (!elementPath.startsWith('/')) {
+    throw new Error(`invalid element path ${elementPath}`)
+  }
+  return elementPath.slice(1)
+})
+
 vi.mock('@overleaf/settings', () => ({ default: state.settings }))
 vi.mock('@overleaf/logger', () => ({
   default: { info() {}, warn() {}, error() {}, err() {}, debug() {} },
@@ -153,6 +161,7 @@ vi.mock('../../../../../app/src/Features/Project/ProjectEntityHandler.mjs', () =
           path: `/${p}`,
           file: { hash: blobId(buf) },
         })),
+        folders: [],
       }),
     },
   },
@@ -184,15 +193,16 @@ vi.mock('../../../../../app/src/Features/History/HistoryManager.mjs', () => ({
 vi.mock('../../../../../app/src/Features/Editor/EditorController.mjs', () => ({
   default: {
     promises: {
-      upsertDocWithPath: async (projectId, relPath, lines) => {
+      upsertDocWithPath: async (projectId, elementPath, lines) => {
+        const relPath = upsertPath(elementPath)
         if (state.failApplyOnce.has(relPath)) {
           state.failApplyOnce.delete(relPath)
           throw new Error('disk full while applying remote change')
         }
         state.docs.set(relPath, lines)
       },
-      upsertFileWithPath: async (projectId, relPath, fsPath) => {
-        state.files.set(relPath, await fs.readFile(fsPath))
+      upsertFileWithPath: async (projectId, elementPath, fsPath) => {
+        state.files.set(upsertPath(elementPath), await fs.readFile(fsPath))
       },
       deleteEntityWithPath: async (projectId, relPath) => {
         if (state.files.has(relPath)) {
@@ -277,8 +287,8 @@ describe('GitHub sync algorithm (real git, in-memory project)', function () {
   }
 
   function docText(rel) {
-    const lines = state.docs.get(rel)
-    return lines ? lines.join('\n') + '\n' : undefined
+    const text = state.docs.get(rel)?.join('\n')
+    return text === undefined || text.endsWith('\n') ? text : `${text}\n`
   }
 
   function linkState(overrides = {}) {
@@ -546,14 +556,14 @@ describe('GitHub sync algorithm (real git, in-memory project)', function () {
     expect(doc().lastSyncedCommitSha).to.equal(baseSha)
   })
 
-  it('protects an edit made during manual conflict reset', async function () {
+  it('protects an edit made while continuing after a conflict', async function () {
     await remoteCommit({ 'main.tex': 'remote\n' })
     state.docs.set('main.tex', ['local'])
     await GitHubSyncManager.promises.push(PROJECT_ID)
     await remoteCommit({ 'main.tex': 'resolved\n' })
     state.docCalls = 0
     state.docCallHooks.clear()
-    state.docCallHooks.set(3, () => state.docs.set('main.tex', ['editor']))
+    state.docCallHooks.set(2, () => state.docs.set('main.tex', ['editor']))
     const result = await GitHubSyncManager.promises.continueAfterManualMerge(PROJECT_ID)
     expect(result.warnings).to.deep.include({ path: 'main.tex', code: 'edited_during_sync' })
     expect(docText('main.tex')).to.equal('editor\n')
@@ -575,22 +585,218 @@ describe('GitHub sync algorithm (real git, in-memory project)', function () {
     expect(doc().outgoing).to.equal(false)
   })
 
-  it('fails with remote_history_rewritten when the stored base is gone after a force push', async function () {
-    const work = path.join(tmp, 'rewrite')
-    await git(['clone', '-q', '-c', 'protocol.file.allow=always', remoteDir, work])
-    await git(['checkout', '-q', '--orphan', 'fresh'], work)
-    await git(['rm', '-q', '-rf', '.'], work).catch(() => {})
-    await fs.writeFile(path.join(work, 'fresh.tex'), 'fresh\n')
+  // Replaces the remote branch by one new commit without a parent
+  async function forcePush(files) {
+    const work = path.join(tmp, `rewrite-${Math.random().toString(36).slice(2)}`)
+    await git(['init', '-q', '-b', 'fresh', work])
+    for (const [rel, content] of Object.entries(files)) {
+      await fs.writeFile(path.join(work, rel), content)
+    }
     await git(['add', '-A'], work)
     await git([...GIT_ID, 'commit', '-q', '-m', 'rewrite'], work)
-    await git(['push', '-q', '-f', 'origin', 'fresh:main'], work)
+    await git(['push', '-q', '-f', remoteDir, 'fresh:main'], work)
+    return remoteSha()
+  }
 
-    const err = await GitHubSyncManager.promises.push(PROJECT_ID).catch(e => e)
+  // Merges the conflict branch on the remote, taking `resolved` as the result
+  async function mergeConflictBranch(branchName, resolved, { squash = false } = {}) {
+    const work = path.join(tmp, `merge-${Math.random().toString(36).slice(2)}`)
+    await git(['clone', '-q', '-c', 'protocol.file.allow=always', remoteDir, work])
+    await git(
+      [...GIT_ID, 'merge', '--no-commit', ...(squash ? ['--squash'] : []), `origin/${branchName}`],
+      work
+    ).catch(() => {})
+    for (const [rel, content] of Object.entries(resolved)) {
+      await fs.writeFile(path.join(work, rel), content)
+    }
+    await git(['add', '-A'], work)
+    await git([...GIT_ID, 'commit', '-q', '-m', 'merge'], work)
+    await git(['push', '-q', 'origin', 'HEAD:main'], work)
+  }
 
-    expect(err.code).to.equal('remote_history_rewritten')
-    expect(err.status).to.equal(409)
-    expect(doc().syncState).to.equal('error')
-    expect(doc().lastError.code).to.equal('remote_history_rewritten')
+  async function makeConflict() {
+    await remoteCommit({ 'main.tex': 'remote\n' })
+    state.docs.set('main.tex', ['local'])
+    const { code, branchName } = await GitHubSyncManager.promises.push(PROJECT_ID)
+    expect(code).to.equal('conflict')
+    return branchName
+  }
+
+  it('replays local edits on a force-pushed branch while the base is still known', async function () {
+    await GitHubSyncManager.promises.push(PROJECT_ID) // leaves a clone with the base in it
+    await forcePush({ 'main.tex': 'a\n', 'fresh.tex': 'fresh\n' })
+    state.docs.set('local.tex', ['mine', ''])
+
+    const result = await GitHubSyncManager.promises.push(PROJECT_ID)
+
+    expect(result.code).to.equal('ok')
+    expect(result.historyRewritten).to.equal(true)
+    expect(docText('fresh.tex')).to.equal('fresh\n')
+    expect(await remoteFile('local.tex')).to.equal('mine\n')
+    expect(await remoteFile('fresh.tex')).to.equal('fresh\n')
+    expect(doc().lastSyncedCommitSha).to.equal(await remoteSha())
+    expect((await GitHubSyncManager.promises.push(PROJECT_ID)).code).to.equal('upToDate')
+  })
+
+  it('reports a conflict when a force push and a local edit change the same line', async function () {
+    await GitHubSyncManager.promises.push(PROJECT_ID)
+    const rewritten = await forcePush({ 'main.tex': 'rewritten\n' })
+    state.docs.set('main.tex', ['local'])
+
+    const result = await GitHubSyncManager.promises.push(PROJECT_ID)
+
+    expect(result.code).to.equal('conflict')
+    expect(await remoteSha()).to.equal(rewritten)
+    expect(docText('main.tex')).to.equal('local\n')
+  })
+
+  it('treats any difference as a conflict when the base is gone from everywhere', async function () {
+    linkState({ lastSyncedCommitSha: 'd'.repeat(40) })
+    await forcePush({ 'fresh.tex': 'fresh\n' })
+
+    const result = await GitHubSyncManager.promises.push(PROJECT_ID)
+
+    expect(result.code).to.equal('conflict')
+    expect(docText('main.tex')).to.equal('a\n')
+    expect(state.docs.has('fresh.tex')).to.equal(false)
+    expect(await git(['show', `${result.branchName}:main.tex`], remoteDir)).to.equal('a')
+  })
+
+  it('recovers without a conflict when the base is gone but both sides are equal', async function () {
+    linkState({ lastSyncedCommitSha: 'd'.repeat(40) })
+    const result = await GitHubSyncManager.promises.push(PROJECT_ID)
+    expect(result.code).to.equal('upToDate')
+    expect(doc().lastSyncedCommitSha).to.equal(await remoteSha())
+  })
+
+  it('continue before anything was merged changes nothing and stays in conflict', async function () {
+    const branchName = await makeConflict()
+
+    const result = await GitHubSyncManager.promises.continueAfterManualMerge(PROJECT_ID)
+
+    expect(result).to.deep.equal({ code: 'notMerged', branchName })
+    expect(docText('main.tex')).to.equal('local\n')
+    expect(doc().syncState).to.equal('conflict')
+    expect(doc().lastError.message).to.equal(branchName)
+  })
+
+  it('continue keeps edits made after the conflict was found', async function () {
+    const branchName = await makeConflict()
+    await mergeConflictBranch(branchName, { 'main.tex': 'resolved\n' })
+    state.docs.set('later.tex', ['later', ''])
+
+    const result = await GitHubSyncManager.promises.continueAfterManualMerge(PROJECT_ID)
+
+    expect(result.code).to.equal('ok')
+    expect(result.keptBranch).to.equal(undefined)
+    expect(docText('main.tex')).to.equal('resolved\n')
+    expect(docText('later.tex')).to.equal('later\n')
+    expect(await remoteFile('later.tex')).to.equal('later\n')
+  })
+
+  it('continue after a squash merge says where the original commit is kept', async function () {
+    const branchName = await makeConflict()
+    await mergeConflictBranch(branchName, { 'main.tex': 'resolved\n' }, { squash: true })
+    state.docs.set('later.tex', ['later', ''])
+
+    const result = await GitHubSyncManager.promises.continueAfterManualMerge(PROJECT_ID)
+
+    expect(result.code).to.equal('ok')
+    expect(result.keptBranch).to.equal(branchName)
+    expect(docText('main.tex')).to.equal('resolved\n')
+    expect(await remoteFile('later.tex')).to.equal('later\n')
+  })
+
+  it('continue reports a new conflict instead of dropping a later edit to the same line', async function () {
+    const branchName = await makeConflict()
+    await mergeConflictBranch(branchName, { 'main.tex': 'resolved\n' })
+    state.docs.set('main.tex', ['edited after the conflict'])
+
+    const result = await GitHubSyncManager.promises.continueAfterManualMerge(PROJECT_ID)
+
+    expect(result.code).to.equal('conflict')
+    expect(docText('main.tex')).to.equal('edited after the conflict\n')
+    expect(await remoteFile('main.tex')).to.equal('resolved\n')
+    expect(
+      await git(['show', `${result.branchName}:main.tex`], remoteDir)
+    ).to.equal('edited after the conflict')
+  })
+
+  it('reads a Latin-1 file correctly and writes it back in its encoding', async function () {
+    await remoteCommit({ 'old.tex': Buffer.from('caf\xe9 cr\xe8me br\xfbl\xe9e\n', 'latin1') })
+    await GitHubSyncManager.promises.pull(PROJECT_ID)
+    expect(state.docs.get('old.tex')[0]).to.equal('café crème brûlée')
+
+    // Unchanged text gives no commit
+    expect((await GitHubSyncManager.promises.push(PROJECT_ID)).code).to.equal('upToDate')
+
+    state.docs.set('old.tex', ['déjà vu, café crème'])
+    await GitHubSyncManager.promises.push(PROJECT_ID)
+    const { stdout } = await execFileP('git', ['show', 'main:old.tex'], {
+      cwd: remoteDir,
+      encoding: 'buffer',
+    })
+    expect(stdout.toString('latin1')).to.equal('déjà vu, café crème\n')
+  })
+
+  it('leaves files alone that have the same text, whatever their line endings', async function () {
+    const untouched = { 'crlf.tex': 'a\r\nb\r\n', 'open.tex': 'a\nb', 'empty.tex': '', 'mixed.tex': 'a\r\nb\n' }
+    await remoteCommit({ ...untouched, 'edited.tex': 'a\r\nb\r\n' })
+    await GitHubSyncManager.promises.pull(PROJECT_ID)
+    expect((await GitHubSyncManager.promises.push(PROJECT_ID)).code).to.equal('upToDate')
+
+    state.docs.set('edited.tex', ['a', 'c'])
+    await GitHubSyncManager.promises.push(PROJECT_ID)
+
+    expect(await remoteFile('edited.tex')).to.equal('a\r\nc\r\n')
+    for (const [name, text] of Object.entries(untouched)) {
+      expect(await remoteFile(name)).to.equal(text)
+    }
+  })
+
+  it('keeps the final newline of a document exactly as it is', async function () {
+    await remoteCommit({ 'one.tex': 'a\n', 'two.tex': 'a\n\n' })
+    await GitHubSyncManager.promises.pull(PROJECT_ID)
+    expect(state.docs.get('one.tex')).to.deep.equal(['a', ''])
+    state.docs.set('one.tex', ['b', ''])
+    state.docs.set('two.tex', ['b', '', ''])
+    state.docs.set('typed.tex', ['x', ''])
+    state.docs.set('open.tex', ['x'])
+    // Linked by an earlier version, which dropped the final newline
+    state.docs.set('main.tex', ['edited'])
+
+    await GitHubSyncManager.promises.push(PROJECT_ID)
+
+    expect(await remoteFile('one.tex')).to.equal('b\n')
+    expect(await remoteFile('two.tex')).to.equal('b\n\n')
+    expect(await remoteFile('typed.tex')).to.equal('x\n')
+    expect(await remoteFile('open.tex')).to.equal('x')
+    expect(await remoteFile('main.tex')).to.equal('edited\n')
+  })
+
+  it('names a missing branch or repository without git output', async function () {
+    await git(['update-ref', '-d', 'refs/heads/main'], remoteDir)
+    let err = await GitHubSyncManager.promises.push(PROJECT_ID).catch(e => e)
+    expect([err.code, err.status]).to.deep.equal(['branch_not_found', 404])
+    expect(doc().lastError.message).to.equal('the branch was not found in the repository')
+
+    await fs.rm(path.join(tmp, 'repos'), { recursive: true, force: true })
+    err = await GitHubSyncManager.promises.pull(PROJECT_ID).catch(e => e)
+    expect(err.code).to.equal('branch_not_found')
+    expect(err.message).not.to.contain(tmp)
+  })
+
+  it('imports a text file over the document limit as a file, with the rest of the sync', async function () {
+    const big = 'x'.repeat(state.settings.max_doc_length + 1)
+    await remoteCommit({ 'big.tex': big, 'other.tex': 'b\n' })
+
+    const result = await GitHubSyncManager.promises.pull(PROJECT_ID)
+
+    expect(result.code).to.equal('ok')
+    expect(result.warnings).to.deep.equal([])
+    expect(state.docs.has('big.tex')).to.equal(false)
+    expect(state.files.get('big.tex').length).to.equal(big.length)
+    expect(docText('other.tex')).to.equal('b\n')
   })
 
   it('stops before pushing when the sync lock was taken over', async function () {
@@ -615,6 +821,23 @@ describe('GitHub sync algorithm (real git, in-memory project)', function () {
     linkState({ syncLock: { token: 'old', expiresAt: new Date(Date.now() - 1000) } })
     const result = await GitHubSyncManager.promises.push(PROJECT_ID)
     expect(result.code).to.equal('upToDate')
+  })
+
+  it('starts from a new clone after a sync that died in the middle', async function () {
+    await GitHubSyncManager.promises.push(PROJECT_ID)
+    const clone = path.join(tmp, 'repos', PROJECT_ID, '.git')
+    // Its lock expired, and the clone is damaged
+    linkState({ syncLock: { token: 'old', expiresAt: new Date(Date.now() - 1000) } })
+    await fs.rm(path.join(clone, 'objects'), { recursive: true })
+    state.docs.set('main.tex', ['b', ''])
+    expect((await GitHubSyncManager.promises.push(PROJECT_ID)).code).to.equal('ok')
+    expect(await remoteFile('main.tex')).to.equal('b\n')
+
+    // A later sync already released the lock, but git's own is still there
+    await fs.writeFile(path.join(clone, 'index.lock'), '')
+    state.docs.set('main.tex', ['c', ''])
+    expect((await GitHubSyncManager.promises.push(PROJECT_ID)).code).to.equal('ok')
+    expect(await remoteFile('main.tex')).to.equal('c\n')
   })
 
   it('renews only the lock held by the given token', async function () {
@@ -846,6 +1069,14 @@ describe('GitHub sync algorithm (real git, in-memory project)', function () {
       code: 'push_rejected',
       status: 409,
     })
+    for (const text of [
+      'remote: Repository not found.',
+      "fatal: repository 'https://example.com/a/b.git/' not found",
+      'The requested URL returned error: 301',
+      'remote: The project you were looking for could not be found or you don’t have permission to view it.',
+    ]) {
+      expect(classifyGitError({ stderr: text }).code).to.equal('repo_not_found')
+    }
     expect(classifyGitError({ message: 'something else' })).to.equal(null)
   })
 })

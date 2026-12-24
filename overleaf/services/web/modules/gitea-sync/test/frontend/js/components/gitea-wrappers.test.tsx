@@ -4,7 +4,7 @@ import fetchMock from 'fetch-mock'
 import { EditorContext } from '@/shared/context/editor-context'
 import { SplitTestProvider } from '@/shared/context/split-test-context'
 import GiteaSyncPanel from '../../../../frontend/js/features/gitea-sync/components/gitea-sync-panel'
-import GiteaSettingsWidget from '../../../../frontend/js/features/gitea-sync/components/gitea-settings-widget'
+import { GiteaSettingsWidget } from '../../../../frontend/js/features/gitea-sync/components/gitea-settings-widget'
 
 function setMeta(enabled: boolean) {
   window.metaAttributesCache?.clear()

@@ -21,7 +21,7 @@ function _retryAt(res) {
 
 // Lets the route tell an expired or revoked grant (reconnect), a rate limit
 // (wait until retryAt) and a missing permission (the user lacks access) apart.
-function _apiError(res) {
+function _apiError(res, apiPath) {
   if (res.status === 401) {
     const err = new Error('GitHub authorization failed')
     err.code = 'reconnect_required'
@@ -45,6 +45,12 @@ function _apiError(res) {
     err.status = 403
     return err
   }
+  if (res.status === 404 && apiPath.startsWith('/repos/')) {
+    const err = new Error('the repository was not found')
+    err.code = 'repo_not_found'
+    err.status = 404
+    return err
+  }
   const err = new Error(`GitHub API responded ${res.status}`)
   err.status = res.status
   return err
@@ -64,7 +70,7 @@ async function _request(token, method, apiPath, body) {
     body: body != null ? JSON.stringify(body) : undefined,
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   })
-  if (!res.ok) throw _apiError(res)
+  if (!res.ok) throw _apiError(res, apiPath)
   if (res.status === 204) return null
   return res.json()
 }
@@ -91,7 +97,9 @@ function _repoSummary(r) {
     owner: { login: r.owner.login },
     private: r.private,
     default_branch: r.default_branch,
-    empty: r.size === 0,
+    // GitHub updates size with a delay, so 0 does not mean that it has no content.
+    // The branch list tells once a repository is selected.
+    empty: false,
   }
 }
 
@@ -133,12 +141,17 @@ async function listOrgs(token) {
   return orgs.map(o => ({ login: o.login }))
 }
 
+// size is 0 only for a repository without branches: GitHub updates its own size
+// with a delay, and reports 0 for one that was just pushed to.
 async function getRepo(token, owner, name) {
-  return _request(
+  const repo = await _request(
     token,
     'GET',
     `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`
   )
+  if (repo.size !== 0) return repo
+  const { branches } = await listBranches(token, { owner, name })
+  return branches.length > 0 ? { ...repo, size: 1 } : repo
 }
 
 async function createRepo(token, { name, isPrivate, orgLogin }) {

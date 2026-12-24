@@ -5,6 +5,7 @@ import os from 'node:os'
 
 const calls = { upsertDoc: [], upsertFile: [], delete: [] }
 let symlinkPaths = new Set()
+let folders = []
 
 const editorControllerMock = () => ({
   default: {
@@ -46,6 +47,9 @@ const projectContentIOMock = () => ({
   },
 })
 
+vi.doMock('../../../../../app/src/Features/Project/ProjectEntityHandler.mjs', () => ({
+  default: { promises: { getAllEntities: async () => ({ docs: [], files: [], folders }) } },
+}))
 vi.doMock('../../../../../app/src/Features/Editor/EditorController.mjs', editorControllerMock)
 vi.doMock('../../../../git-sync/app/src/SyncEngine.mjs', syncEngineMock)
 vi.doMock('../../../../git-sync/app/src/ProjectContentIO.mjs', projectContentIOMock)
@@ -79,8 +83,8 @@ describe('SyncFileOps', function () {
     expect(warnings).to.deep.equal([])
     expect(calls.upsertDoc).to.have.length(1)
     const [, elPath, lines, source] = calls.upsertDoc[0]
-    expect(elPath).to.equal('new.tex')
-    expect(lines).to.deep.equal(['line one', 'line two'])
+    expect(elPath).to.equal('/new.tex')
+    expect(lines).to.deep.equal(['line one', 'line two', ''])
     expect(source).to.equal('github')
     expect(calls.upsertFile).to.have.length(1)
     expect(calls.upsertFile[0][3]).to.equal(null) // linkedFileData
@@ -97,8 +101,8 @@ describe('SyncFileOps', function () {
       changes.push({ type: 'M', path: name })
     }
     await SyncFileOps.promises.applyChangeSet('proj1', 'user1', repoDir, changes, { ...CTX, expected })
-    expect(calls.upsertDoc.map(c => c[1])).to.deep.equal(['init.lua', 'notes.xyz', 'new.py'])
-    expect(calls.upsertFile.map(c => c[1])).to.deep.equal(['data.xyz'])
+    expect(calls.upsertDoc.map(c => c[1])).to.deep.equal(['/init.lua', '/notes.xyz', '/new.py'])
+    expect(calls.upsertFile.map(c => c[1])).to.deep.equal(['/data.xyz'])
   })
 
   it('skips a submodule, which is checked out as an empty directory', async function () {
@@ -106,7 +110,7 @@ describe('SyncFileOps', function () {
     const changes = [{ type: 'A', path: 'vendor' }, { type: 'A', path: 'new.tex' }]
     const warnings = await SyncFileOps.promises.applyChangeSet('proj1', 'user1', repoDir, changes, CTX)
     expect(warnings).to.deep.equal([{ path: 'vendor', code: 'github_submodule_error' }])
-    expect(calls.upsertDoc.map(c => c[1])).to.deep.equal(['new.tex'])
+    expect(calls.upsertDoc.map(c => c[1])).to.deep.equal(['/new.tex'])
   })
 
   it('deletes deepest paths first', async function () {
@@ -123,12 +127,32 @@ describe('SyncFileOps', function () {
     ])
   })
 
+  it('removes the emptied folder that a new file replaces, deepest first', async function () {
+    folders = [
+      { path: '/', folder: { _id: 'root' } },
+      { path: '/new.tex', folder: { _id: 'f1' } },
+      { path: '/new.tex/deep', folder: { _id: 'f2' } },
+      { path: '/new', folder: { _id: 'f3' } },
+    ]
+    const changes = [
+      { type: 'D', path: 'new.tex/deep/old.tex' },
+      { type: 'A', path: 'new.tex' },
+    ]
+    await SyncFileOps.promises.applyChangeSet('proj1', 'user1', repoDir, changes, CTX)
+    folders = []
+    expect(calls.delete.slice(1).map(c => [c[1], c[4]])).to.deep.equal([
+      ['new.tex/deep', { id: 'f2', hash: 'folder' }],
+      ['new.tex', { id: 'f1', hash: 'folder' }],
+    ])
+    expect(calls.upsertDoc.map(c => c[1])).to.deep.equal(['/new.tex'])
+  })
+
   it('treats renames as delete old path + add new path', async function () {
     await fs.rename(path.join(repoDir, 'new.tex'), path.join(repoDir, 'renamed.tex'))
     const changes = [{ type: 'R', oldPath: 'new.tex', path: 'renamed.tex' }]
     await SyncFileOps.promises.applyChangeSet('proj1', 'user1', repoDir, changes, CTX)
     expect(calls.delete.map(c => c[1])).to.deep.equal(['new.tex'])
-    expect(calls.upsertDoc.map(c => c[1])).to.deep.equal(['renamed.tex'])
+    expect(calls.upsertDoc.map(c => c[1])).to.deep.equal(['/renamed.tex'])
   })
 
   it('collects warnings for excluded entries during import', async function () {

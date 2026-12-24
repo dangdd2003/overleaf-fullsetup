@@ -140,6 +140,16 @@ describe('<GoogleDriveLinkingWidget />', function () {
       })
     })
 
+    it('says when Google Drive is not set up on the site', function () {
+      window.history.replaceState(null, '', '?error=google_drive_not_configured')
+      try {
+        render(<GoogleDriveLinkingWidget initialIsLinked={false} />)
+        screen.getByText(/Linking Google Drive is not set up on this site/)
+      } finally {
+        window.history.replaceState(null, '', window.location.pathname)
+      }
+    })
+
     it('displays a generic error message for an unrecognised error code', async function () {
       render(<GoogleDriveLinkingWidget initialIsLinked={false} />)
 

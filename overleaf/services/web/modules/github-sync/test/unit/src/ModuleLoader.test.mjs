@@ -33,7 +33,7 @@ describe('github-sync module', function () {
         onUserRemoved: vi.fn().mockResolvedValue(undefined),
         unlinkAccount: vi.fn().mockResolvedValue(undefined),
         onProjectInactive: vi.fn().mockResolvedValue(undefined),
-        onProjectExpired: vi.fn().mockResolvedValue(undefined),
+        removeProjectLink: vi.fn().mockResolvedValue(undefined),
       },
     }
     createStrategy = vi.fn()
@@ -120,10 +120,11 @@ describe('github-sync module', function () {
       await hooks.expireDeletedUser('user-1')
       await hooks.deactivateProject('project-1')
       await hooks.projectExpired('project-1')
+      await hooks.projectOwnershipTransferred('project-1', 'old', 'new')
 
       expect(syncManager.promises.onUserRemoved).not.toHaveBeenCalled()
       expect(syncManager.promises.onProjectInactive).not.toHaveBeenCalled()
-      expect(syncManager.promises.onProjectExpired).not.toHaveBeenCalled()
+      expect(syncManager.promises.removeProjectLink).not.toHaveBeenCalled()
     })
   })
 
@@ -193,8 +194,12 @@ describe('github-sync module', function () {
       expect(syncManager.promises.onProjectInactive).toHaveBeenCalledWith(
         'project-1'
       )
-      expect(syncManager.promises.onProjectExpired).toHaveBeenCalledWith(
+      expect(syncManager.promises.removeProjectLink).toHaveBeenCalledWith(
         'project-2'
+      )
+      await hooks.projectOwnershipTransferred('project-3', 'old', 'new')
+      expect(syncManager.promises.removeProjectLink).toHaveBeenLastCalledWith(
+        'project-3'
       )
     })
   })

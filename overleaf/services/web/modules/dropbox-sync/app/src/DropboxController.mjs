@@ -50,6 +50,10 @@ async function startOAuth(req, res) {
   } catch (err) {
     return sendError(res, err)
   }
+  if (!Settings.dropboxSync?.clientId || !Settings.dropboxSync?.clientSecret) {
+    logger.warn({}, 'dropbox-sync: OAuth client is not configured')
+    return finishWithResult(res, 'not_configured')
+  }
   const pkce = createPkcePair()
   const state = crypto.randomBytes(24).toString('base64url')
   // The verifier and state live in the session, so only this browser can finish the flow

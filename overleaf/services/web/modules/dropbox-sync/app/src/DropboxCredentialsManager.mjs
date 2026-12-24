@@ -109,7 +109,8 @@ export async function storeCredentials(
 ) {
   await requireAccess(userId)
   const now = new Date()
-  return DropboxSyncUserCredentials.findOneAndUpdate(
+  const previous = await getCredentials(userId)
+  const saved = await DropboxSyncUserCredentials.findOneAndUpdate(
     { user_id: userId },
     {
       $set: {
@@ -131,6 +132,8 @@ export async function storeCredentials(
     },
     { upsert: true, new: true }
   )
+  await revokeGrant(previous)
+  return saved
 }
 
 async function markReconnectRequired(userId) {
@@ -237,16 +240,27 @@ export async function touch(userId) {
   )
 }
 
+/**
+ * Best effort. Dropbox revokes the whole grant, but only through a valid access
+ * token, so an expired one is refreshed first.
+ */
+async function revokeGrant(doc) {
+  if (!doc?.encryptedAccessToken) return
+  try {
+    const expired = !(doc.accessTokenExpiresAt?.getTime() > Date.now())
+    const accessToken =
+      expired && doc.encryptedRefreshToken
+        ? (await OAuth.refreshAccessToken(await decryptToken(doc.encryptedRefreshToken))).access_token
+        : await decryptToken(doc.encryptedAccessToken)
+    await OAuth.revokeAccessToken(accessToken)
+  } catch {
+    // The local copy is removed or replaced regardless
+  }
+}
+
 /** Revokes the grant (best effort), then removes the stored tokens. */
 export async function deleteCredentials(userId) {
-  const doc = await getCredentials(userId)
-  if (doc?.encryptedAccessToken) {
-    try {
-      await OAuth.revokeAccessToken(await decryptToken(doc.encryptedAccessToken))
-    } catch {
-      // The local copy is removed regardless
-    }
-  }
+  await revokeGrant(await getCredentials(userId))
   await DropboxSyncUserCredentials.deleteOne({ user_id: userId })
 }
 

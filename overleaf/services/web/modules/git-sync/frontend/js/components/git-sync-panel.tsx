@@ -13,12 +13,15 @@ import type {
   GitAccountStatus,
   GitProjectStatus,
   GitProviderUi,
+  GitSyncResult,
 } from '../types/git-sync-types'
 import {
   describeGitSyncError,
+  GitSyncRequestError,
   gitSyncRequest,
   isReconnectError,
 } from '../utils/git-sync-request'
+import GitSyncWarnings from './git-sync-warnings'
 
 type Props = { provider: GitProviderUi }
 
@@ -42,6 +45,7 @@ function GitSyncPanelInner({ provider }: Props) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<unknown>(null)
   const [notice, setNotice] = useState('')
+  const [lastResult, setLastResult] = useState<GitSyncResult | null>(null)
   const [actionError, setActionError] = useActionNotice()
   const [commitMessage, setCommitMessage] = useState('')
   const [confirmUnlink, setConfirmUnlink] = useState(false)
@@ -93,6 +97,7 @@ function GitSyncPanelInner({ provider }: Props) {
       setBusy(true)
       setError(null)
       setNotice('')
+      setLastResult(null)
       setActionError(null)
       try {
         return await gitSyncRequest<any>(`${base}/${path}`, {
@@ -120,6 +125,7 @@ function GitSyncPanelInner({ provider }: Props) {
     setShow(false)
     setConfirmUnlink(false)
     setNotice('')
+    setLastResult(null)
     setActionError(null)
   }, [setActionError])
 
@@ -130,23 +136,77 @@ function GitSyncPanelInner({ provider }: Props) {
     account?.reconnectRequired ||
     isReconnectError(error)
 
-  const showConflict = (branch: string) =>
-    setActionError(
-      t(
-        'git_sync_conflict_pushed',
-        'Changes conflict. They were pushed to __branch__ for a manual merge.',
-        { branch }
+  const showResult = (result: GitSyncResult, done: string) => {
+    if (result.code === 'conflict') {
+      setActionError(
+        t(
+          'git_sync_conflict_pushed',
+          'Changes conflict. They were pushed to __branch__ for a manual merge.',
+          { branch: result.branchName }
+        )
       )
-    )
+    } else if (result.code === 'notMerged') {
+      setActionError(
+        t(
+          'git_sync_not_merged',
+          '__branch__ is not merged into __target__ yet. Merge it in __provider__, then continue.',
+          {
+            branch: result.branchName,
+            target: status.branch,
+            provider: provider.label,
+          }
+        )
+      )
+    } else {
+      setNotice(done)
+      setLastResult(result)
+    }
+  }
 
   const reconnectButton = reconnect ? (
     <ReconnectButton provider={provider} />
   ) : null
 
+  // Stays until a sync succeeds, also when it failed in another session
+  const lastError =
+    status.syncState === 'error' && status.lastError && !actionError
+      ? describeGitSyncError(
+          new GitSyncRequestError(
+            status.lastError.message,
+            status.lastError.code,
+            0,
+            status.lastError.retryAt
+          ),
+          t,
+          provider
+        )
+      : null
+
   const messages = (
     <>
       {actionError && <Notification type="error" content={actionError} />}
+      {lastError ? (
+        <Notification
+          type="error"
+          content={t(
+            'git_sync_last_error',
+            'The last sync failed: __message__',
+            { message: lastError }
+          )}
+        />
+      ) : null}
       {notice ? <Notification type="success" content={notice} /> : null}
+      {lastResult?.historyRewritten ? (
+        <Notification
+          type="info"
+          content={t(
+            'git_sync_history_rewritten',
+            'The history of __branch__ was rewritten in __provider__. Your changes were merged onto the new version.',
+            { branch: status.branch, provider: provider.label }
+          )}
+        />
+      ) : null}
+      <GitSyncWarnings warnings={lastResult?.warnings} />
     </>
   )
 
@@ -332,6 +392,56 @@ function GitSyncPanelInner({ provider }: Props) {
           <p className="integration-modal-description" aria-live="polite">
             {description}
           </p>
+          {status.outgoing && !inConflict ? (
+            <p className="integration-modal-description">
+              {t(
+                'git_sync_outgoing_changes',
+                'This project has changes that are not in __provider__ yet.',
+                { provider: provider.label }
+              )}
+            </p>
+          ) : null}
+          <div className="integration-modal-actions">
+            {inConflict ? (
+              <OLButton
+                variant="secondary"
+                disabled={busy || syncLocked}
+                onClick={async () => {
+                  const result = await run('continue-merge')
+                  if (!result) return
+                  showResult(
+                    result,
+                    result.keptBranch
+                      ? t(
+                          'git_sync_branch_kept',
+                          'Merge continued. Your earlier changes are still on __branch__.',
+                          { branch: result.keptBranch }
+                        )
+                      : t('git_sync_merge_continued', 'Merge continued.')
+                  )
+                }}
+              >
+                {t('git_sync_continue_merge', 'I have manually merged. Continue')}
+              </OLButton>
+            ) : (
+              <OLButton
+                variant="secondary"
+                disabled={busy || syncLocked}
+                onClick={async () => {
+                  const result = await run('pull')
+                  if (!result) return
+                  showResult(
+                    result,
+                    t('git_sync_pulled', 'Changes pulled into the project.')
+                  )
+                }}
+              >
+                {t('git_sync_pull', 'Pull changes from __provider__', {
+                  provider: provider.label,
+                })}
+              </OLButton>
+            )}
+          </div>
         </div>
         {reconnectButton}
         {status.serverChanged ? (
@@ -353,8 +463,7 @@ function GitSyncPanelInner({ provider }: Props) {
             const result = await run('push', { message: commitMessage })
             if (!result) return
             setCommitMessage('')
-            if (result.code === 'conflict') showConflict(result.branchName)
-            else setNotice(t('git_sync_pushed', 'Changes pushed.'))
+            showResult(result, t('git_sync_pushed', 'Changes pushed.'))
           }}
         >
           <label
@@ -385,38 +494,6 @@ function GitSyncPanelInner({ provider }: Props) {
     ) : null
     actions = (
       <>
-        {inConflict ? (
-          <OLButton
-            variant="secondary"
-            disabled={busy || syncLocked}
-            onClick={async () => {
-              if (await run('continue-merge')) {
-                setNotice(t('git_sync_merge_continued', 'Merge continued.'))
-              }
-            }}
-          >
-            {t('git_sync_continue_merge', 'I have manually merged. Continue')}
-          </OLButton>
-        ) : (
-          <OLButton
-            variant="secondary"
-            disabled={busy || syncLocked}
-            onClick={async () => {
-              const result = await run('pull')
-              if (result?.code === 'conflict') {
-                showConflict(result.branchName)
-              } else if (result) {
-                setNotice(
-                  t('git_sync_pulled', 'Changes pulled into the project.')
-                )
-              }
-            }}
-          >
-            {t('git_sync_pull', 'Pull changes from __provider__', {
-              provider: provider.label,
-            })}
-          </OLButton>
-        )}
         <OLButton
           type="submit"
           form={pushFormId}

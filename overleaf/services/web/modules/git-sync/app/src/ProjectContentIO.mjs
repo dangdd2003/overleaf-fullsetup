@@ -10,6 +10,7 @@ import Errors from '../../../../app/src/Features/Errors/Errors.js'
 import HistoryManager from '../../../../app/src/Features/History/HistoryManager.mjs'
 import { classifySyncEntry, isExcludedSyncPath } from './Exclusions.mjs'
 import SyncEngine from './SyncEngine.mjs'
+import { encodeLike } from './TextFile.mjs'
 
 // Caps on how much of a project or repo one sync may hold and copy. Fixed in
 // code: exceeding either fails the sync with a 413 `project_too_large` error.
@@ -93,10 +94,6 @@ async function _isRegularFile(absPath) {
   return Boolean(stat && stat.isFile())
 }
 
-function _docText(lines) {
-  return lines.join('\n') + '\n'
-}
-
 export function docHash(lines) {
   return `doc:${crypto.createHash('sha1').update(lines.join('\n')).digest('hex')}`
 }
@@ -176,11 +173,11 @@ async function materializeProject(projectId, destDir, { snapshot, keep } = {}) {
     snapshot?.set(relPath, docTarget(doc, lines))
     const absPath = await resolveSafeWritePath(destDir, relPath, symlinkPaths)
     if (!absPath) continue
-    const text = _docText(lines)
-    totalBytes += Buffer.byteLength(text)
-    _checkBytes(totalBytes, limits.maxBytes)
     await fs.mkdir(path.dirname(absPath), { recursive: true })
-    await fs.writeFile(absPath, text)
+    const bytes = await encodeLike(absPath, lines)
+    totalBytes += bytes.length
+    _checkBytes(totalBytes, limits.maxBytes)
+    await fs.writeFile(absPath, bytes)
     manifest.push(relPath)
   }
 
@@ -242,6 +239,10 @@ async function readProjectTree(repoDir, symlinkPaths) {
   let totalBytes = 0
   async function walk(dir, prefix) {
     const dirents = await fs.readdir(dir, { withFileTypes: true })
+    // Git has no empty folders: this is a submodule, listed so that it is reported
+    if (dirents.length === 0 && prefix) {
+      entries.push({ relPath: prefix, sizeBytes: 0, symlinkTarget: null })
+    }
     for (const dirent of dirents) {
       const relPath = prefix ? `${prefix}/${dirent.name}` : dirent.name
       if (relPath === '.git' || relPath.startsWith('.git/')) continue

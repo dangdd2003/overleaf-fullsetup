@@ -1,4 +1,5 @@
 import logger from '@overleaf/logger'
+import Settings from '@overleaf/settings'
 import AuthenticationController from '../../../../app/src/Features/Authentication/AuthenticationController.mjs'
 import UserAuditLogHandler from '../../../../app/src/Features/User/UserAuditLogHandler.mjs'
 import { createGitAccountRouter, createGitSyncRouter, sendSyncError } from '../../../git-sync/app/src/GitSyncRouter.mjs'
@@ -14,6 +15,10 @@ const syncRouter = createGitSyncRouter(provider, manager)
 async function start(req, res) {
   try {
     await Credentials.promises.requireAccess(req.user._id)
+    if (!Settings.gitlabSync?.clientId || !Settings.gitlabSync?.clientSecret) {
+      logger.warn({}, '[GitLabSync] OAuth client is not configured')
+      return res.redirect('/user/settings?gitlab=not_configured#project-sync')
+    }
     const { verifier, challenge } = OAuth.createPkcePair()
     const state = OAuth.createState()
     req.session.gitlabSyncOAuth = { state, verifier, userId: String(req.user._id), createdAt: Date.now() }

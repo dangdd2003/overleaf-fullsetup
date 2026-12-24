@@ -133,6 +133,8 @@ describe('GitHubSyncRouter', function () {
         const res = fakeRes()
         await runChain(chains[route], fakeReq({ body: { name: 'repo' } }), res)
         expect(res.statusCode).to.equal(429)
+        expect(res.body.code).to.equal('rate_limited')
+        expect(new Date(res.body.retryAt).getTime()).to.be.greaterThan(Date.now())
         expect(syncManager.promises.getState).not.toHaveBeenCalled()
         expect(syncManager.promises.pull).not.toHaveBeenCalled()
         expect(syncManager.promises.push).not.toHaveBeenCalled()
