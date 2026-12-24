@@ -1,0 +1,124 @@
+extends ../../../../app/views/layout-website-redesign
+
+include ../../../../app/views/_mixins/eyebrow
+include ../../../../app/views/_mixins/material_symbol
+
+block vars
+	- isWebsiteRedesign = true
+
+mixin contactDetail(icon)
+	.d-flex.gap-2.mb-3
+		div
+			+material-symbol(icon)
+		div.text-break
+			block
+
+block content
+	main#main-content.content.cms-page.content-page.contact-page
+		.content-container
+			section
+				.row.section-row.row-max-900.row-gap-spacing-16
+					.col-12.col-lg-6
+						.no-card
+							.font-size-h2.heading-font-size-h2
+								h1
+									+eyebrow(translate('contact_us').toLowerCase())
+									| #{translate('get_in_touch')}
+							p #{translate('contact_form_intro')}
+							form(
+								name='contactForm'
+								data-ol-async-form
+								data-ol-contact-form
+								role='form'
+								aria-label=translate('contact_us')
+								action='/support'
+								method='POST'
+							)
+								input(name='_csrf' type='hidden' value=csrfToken)
+								div(data-ol-not-sent)
+									.modal-form-messages
+										+formMessagesNewStyle
+									label.form-label(for='contact-us-email') #{translate('email')}
+									.mb-3
+										input#contact-us-email.form-control(
+											name='email'
+											required
+											type='email'
+											autocomplete='email'
+											spellcheck='false'
+											maxlength='255'
+											value=userEmail
+											data-ol-contact-form-email-input
+										)
+									.form-group
+										label.form-label(for='contact-us-subject') #{translate('subject')}
+										.mb-3
+											input#contact-us-subject.form-control(
+												name='subject'
+												required
+												autocomplete='off'
+												maxlength='255'
+											)
+									label.form-label(for='contact-us-sub-subject') #{translate('what_do_you_need_help_with')}
+									.mb-3
+										select#contact-us-sub-subject.form-select(
+											name='subSubject'
+											required
+											autocomplete='off'
+										)
+											option(value='' selected disabled) #{translate('please_select')}…
+											each topic in topics
+												option(value=topic) #{translate(topic, { appName: settings.appName })}
+									label.form-label(for='contact-us-project-url') #{translate('project_url')} (#{translate('optional')})
+									.mb-3
+										input#contact-us-project-url.form-control(
+											name='projectUrl'
+											maxlength='2000'
+										)
+									label.form-label(for='contact-us-message') #{translate('let_us_know_how_we_can_help')}
+									.mb-3
+										textarea#contact-us-message.form-control.contact-us-modal-textarea(
+											name='message'
+											required
+											maxlength='10000'
+										)
+									.mb-3.d-none
+										label.visually-hidden(for='important-message') #{translate('important_message')}
+										input#important-message.form-control(
+											name='important_message'
+											tabindex='-1'
+											autocomplete='off'
+										)
+								div(data-ol-not-sent)
+									button.btn.btn-primary.w-100(type='submit' data-ol-disabled-inflight)
+										span(data-ol-inflight='idle') #{translate('send_message')}
+										span(hidden data-ol-inflight='pending') #{translate('sending')}…
+								.mt-2.mb-4(data-ol-sent hidden)
+									h5.message-received #{translate('message_received')}
+									p #{translate('thanks_for_getting_in_touch')}
+									p
+										| #{translate('email')}:&nbsp;
+										span(data-ol-contact-form-thank-you-email)
+					.col-12.col-lg-6
+						.card
+							.card-body
+								div
+									h2.h5.mb-3= translate('contact_our_details')
+									+contactDetail('language')
+										strong #{settings.appName}
+										br
+										a(href=settings.siteUrl) #{settings.siteUrl}
+									if contactEmail
+										+contactDetail('mail')
+											a(href='mailto:' + contactEmail) #{contactEmail}
+									if statusPageUrl
+										+contactDetail('monitor_heart')
+											strong #{translate('website_status')}
+											br
+											a(href=statusPageUrl) #{statusPageUrl}
+									if supportTitle || supportText
+										+contactDetail('info')
+											if supportTitle
+												strong.d-block #{supportTitle}
+											if supportText
+												span #{supportText}

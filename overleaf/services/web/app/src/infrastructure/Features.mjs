@@ -13,6 +13,7 @@ const trackChangesModuleAvailable =
 /**
  * @typedef {Object} Settings
  * @property {Object | undefined}  apis
+ * @property {boolean | undefined} enableContactPage
  * @property {boolean | undefined} enableGithubSync
  * @property {boolean | undefined} enableGitBridge
  * @property {boolean | undefined} enableHomepage
@@ -124,7 +125,7 @@ const Features = {
         // UrlAgent downloads the URL from this server.
         return Boolean(Settings.enabledLinkedFileTypes.includes('url'))
       case 'support':
-        return supportModuleAvailable
+        return supportModuleAvailable || Boolean(Settings.enableContactPage)
       case 'symbol-palette':
         return symbolPaletteModuleAvailable
       case 'track-changes':

@@ -722,6 +722,16 @@ Serves a Privacy & Terms page at `/legal` and adds a "Privacy & Terms" link to t
 
 Module guide: [Legal Page](overleaf/services/web/modules/legal/README.md).
 
+#### Contact page
+
+Serves a contact form at `/contact` and adds "Contact us" to the Help menus. Messages go to `OVERLEAF_ADMIN_EMAIL`, so it also needs outbound email (SMTP). Off by default.
+
+| Environment Variable     | Default | Description                             |
+| :----------------------- | :------ | :-------------------------------------- |
+| `CONTACT_PAGE_ENABLED`\* | `false` | Turn on the contact page at `/contact`. |
+
+Module guide: [Contact Page](overleaf/services/web/modules/contact/README.md).
+
 ---
 
 ### 10. Template Gallery

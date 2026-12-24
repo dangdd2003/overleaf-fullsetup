@@ -36,10 +36,6 @@ mixin legalPane(id, heading, active)
 						p= translate('legal_last_modified', { lastModified })
 						block
 
-mixin limitedUse()
-	p
-		strong!= translate('legal_limited_use', { appName }, [{ name: 'a', attrs: { href: 'https://developers.google.com/terms/api-services-user-data-policy' } }])
-
 block content
 	- var contactName = contactEmail && !contactPageEnabled ? contactEmail : translate('legal_instance_administrator')
 	- var contactHref = contactPageEnabled ? '/contact' : contactEmail && 'mailto:' + contactEmail
@@ -54,11 +50,6 @@ block content
 								h2= translate('legal_privacy_and_terms_overview')
 								p= translate('legal_last_modified', { lastModified })
 								p= translate('legal_thank_you_for_using', { appName })
-								p!= translate('legal_is_an_independently_operated_instance_of_the', { appName }, [{ name: 'a', attrs: { href: 'https://github.com/overleaf/overleaf' } }, { name: 'a', attrs: { href: 'https://www.gnu.org/licenses/agpl-3.0.html' } }])
-								p= translate('legal_is_an_online_latex_editor_you_write', { appName })
-								p= translate('legal_we_collect_the_information_needed_to_run')
-								p!= translate('legal_why_asks_for_google_data_connecting_google', { appName, driveFolderName }, ['strong', { name: 'a', attrs: { href: '#Privacy', 'data-ol-legal-tab-link': true } }])
-								+limitedUse()
 								p!= translate('legal_below_you_will_find_the_full_terms', { appName, contact: contactName }, [contactLink])
 
 			section
@@ -183,7 +174,8 @@ block content
 										li= translate('legal_use_google_user_data_to_determine_credit')
 										li= translate('legal_use_or_transfer_google_user_data_including')
 										li= translate('legal_allow_humans_to_read_google_user_data')
-									+limitedUse()
+									p
+										strong!= translate('legal_limited_use', { appName }, [{ name: 'a', attrs: { href: 'https://developers.google.com/terms/api-services-user-data-policy' } }])
 									p
 										strong= translate('legal_does_not_use_data_obtained_through_google', { appName })
 

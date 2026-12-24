@@ -7,6 +7,30 @@
   z-index: 1060;
 }
 
+// CE's typed text input rule misses email and inputs without a type.
+.contact-page,
+.contact-modal {
+  .form-control {
+    &,
+    &:focus {
+      color: var(--input-field-color);
+      background-color: var(--input-field-bg);
+      border-color: var(--input-field-border-color);
+    }
+
+    &:focus {
+      border-color: var(--input-border-hover);
+    }
+  }
+}
+
+@include theme('default') {
+  .contact-modal .form-label {
+    color: var(--content-secondary-themed);
+    font-weight: 700;
+  }
+}
+
 .contact-us-modal-textarea {
   height: 120px;
 }

@@ -62,6 +62,13 @@ describe('legal page', function () {
     expect(positions).toEqual([...positions].sort((a, b) => a - b))
   })
 
+  it('keeps the overview to the date, a thank you and where to ask', function () {
+    const overview = renderPage().split('</section>')[0]
+    expect(overview.match(/<p>/g)).toHaveLength(3)
+    expect(overview).toContain('Thank you for using Acme!')
+    expect(overview).toContain('mailto:admin@acme.test')
+  })
+
   it('states the Google API commitments', function () {
     const html = renderPage()
     expect(html).toContain('including the Limited Use requirements')

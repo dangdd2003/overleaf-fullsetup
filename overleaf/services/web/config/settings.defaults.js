@@ -476,6 +476,7 @@ module.exports = {
   enableSubscriptions: false,
   enableLiveSocketMonitor: false,
   enablePublicRegistration: process.env.PUBLIC_REGISTRATION_ENABLED === 'true',
+  enableContactPage: process.env.CONTACT_PAGE_ENABLED === 'true',
   restrictedCountries: [],
   enableOnboardingEmails: process.env.ENABLE_ONBOARDING_EMAILS === 'true',
 
@@ -1077,7 +1078,12 @@ module.exports = {
         '../modules/references/frontend/js/entry/file-view.tsx'
       ),
     ],
-    contactUsModal: [],
+    contactUsModal: [
+      Path.resolve(
+        __dirname,
+        '../modules/contact/frontend/js/components/contact-us-modal.tsx'
+      ),
+    ],
     sourceEditorExtensions: [
       ...(hasSymbolPalette
         ? [
@@ -1482,6 +1488,7 @@ module.exports = {
     'ai-assist',
     'api-docs',
     'legal',
+    'contact',
     'open-in-overleaf',
     'bulk-import',
     'pandoc-conversions',

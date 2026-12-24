@@ -114,6 +114,16 @@ nav.navbar.navbar-default.navbar-main.navbar-expand-lg(
 										each child in item.dropdown
 											if child.divider
 												+dropdown-menu-divider
+											else if child.isContactUs && settings.enableContactPage
+												+dropdown-menu-link-item(
+													href='/contact'
+													event-tracking='menu-click'
+													event-tracking-mb='true'
+													event-tracking-trigger='click'
+													event-segmentation={item: 'contact', location: 'top-menu'}
+												)
+													span
+														| #{translate("contact_us")}
 											else if child.isContactUs
 												+dropdown-menu-link-item(
 													data-ol-open-contact-form-modal='contact-us'

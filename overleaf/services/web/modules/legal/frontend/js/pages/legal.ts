@@ -9,7 +9,7 @@ function scrollTabsToTop(behavior: ScrollBehavior) {
   window.scrollTo({ top, behavior })
 }
 
-function findTab(hash: string | null) {
+function findTab(hash: string) {
   return Array.from(
     document.querySelectorAll<HTMLElement>('[data-ol-bookmarkable-tab]')
   ).find(tab => tab.getAttribute('href') === hash)
@@ -19,18 +19,6 @@ document
   .querySelectorAll<HTMLElement>('[data-ol-bookmarkable-tab]')
   .forEach(tab =>
     tab.addEventListener('click', () => scrollTabsToTop('smooth'))
-  )
-
-// In-text links to a tab, e.g. the Privacy Notice link in the overview
-document
-  .querySelectorAll<HTMLElement>('[data-ol-legal-tab-link]')
-  .forEach(link =>
-    link.addEventListener('click', event => {
-      const tab = findTab(link.getAttribute('href'))
-      if (!tab) return
-      event.preventDefault()
-      tab.click()
-    })
   )
 
 if (findTab(window.location.hash)) {
