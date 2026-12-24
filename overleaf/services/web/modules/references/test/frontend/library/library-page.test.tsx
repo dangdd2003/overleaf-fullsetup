@@ -124,6 +124,46 @@ describe('My Library page', function () {
     })
   })
 
+  describe('sync badge for a reference manager', function () {
+    const syncWith = (linked: boolean) => {
+      window.metaAttributesCache.get('ol-ExposedSettings').references = {
+        ...window.metaAttributesCache.get('ol-ExposedSettings').references,
+        librarySync: true,
+        providers: { zotero: true, mendeley: false },
+        linked: { zotero: linked, mendeley: false },
+      }
+      fetchMock.removeRoutes()
+      fetchMock.catch({})
+      fetchMock.get(LIST, {
+        entries: [],
+        usedBytes: 0,
+        limitBytes: 10 * 1024 * 1024,
+      })
+      fetchMock.post('/library/sync', { queued: false })
+      fetchMock.get('/library/sync', {
+        running: false,
+        providers: { zotero: { libraries: [] } },
+      })
+    }
+
+    it('says no collection is selected when linked with none ticked', async function () {
+      syncWith(true)
+      render(<LibraryRoot trashed={false} />)
+      expect(
+        (await screen.findAllByText('No collection selected')).length
+      ).to.be.above(0)
+    })
+
+    it('says disconnected when not linked', async function () {
+      syncWith(false)
+      render(<LibraryRoot trashed={false} />)
+      expect((await screen.findAllByText('Disconnected')).length).to.be.above(
+        0
+      )
+      expect(screen.queryByText('No collection selected')).to.not.exist
+    })
+  })
+
   it('says that the Library is full without a sync', async function () {
     fetchMock.removeRoutes()
     fetchMock.catch({})

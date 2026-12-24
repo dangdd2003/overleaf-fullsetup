@@ -14,14 +14,24 @@ import {
 import type { ReferencesProvider, SyncOverview } from '../../../types'
 import { PROVIDER_LOGOS, PROVIDER_NAMES, PROVIDERS } from './providers'
 
-type SyncStatus = 'connected' | 'syncing' | 'issue' | 'disconnected'
+type SyncStatus =
+  | 'connected'
+  | 'syncing'
+  | 'issue'
+  | 'disconnected'
+  | 'unselected'
 
 const STATUS_ICONS: Record<SyncStatus, string> = {
   connected: 'check',
   syncing: 'sync',
   issue: 'warning',
   disconnected: 'cloud_off',
+  unselected: 'cloud_off',
 }
+
+// A provider with nothing ticked is not syncing, so it is not offered a sync
+const isOn = (status: SyncStatus) =>
+  status !== 'disconnected' && status !== 'unselected'
 
 /** The reference managers this site offers sync for, if any. */
 export function useSyncProviders() {
@@ -39,7 +49,8 @@ function statusOf(
   if (!references?.librarySync || !references.linked[provider]) {
     return 'disconnected'
   }
-  if (libraries.length === 0) return 'disconnected'
+  // Before the sync is read, or when reading it failed, nothing is known yet
+  if (libraries.length === 0) return sync ? 'unselected' : 'disconnected'
   if (sync?.running) return 'syncing'
   if (libraries.some(({ error }) => error)) return 'issue'
   return 'connected'
@@ -85,6 +96,10 @@ export function SyncStatusBadges({
     syncing: t('syncing'),
     issue: t('issue_detected'),
     disconnected: t('disconnected'),
+    unselected: t(
+      'library_sync_no_collection_selected',
+      'No collection selected'
+    ),
   }
   return (
     <>
@@ -126,7 +141,7 @@ export function SyncButton({
 }) {
   const { t } = useTranslation()
   const syncing = useSyncProviders().filter(
-    provider => statusOf(provider, sync) !== 'disconnected'
+    provider => isOn(statusOf(provider, sync))
   )
   if (syncing.length === 0) return null
   const running = Boolean(sync?.running)
@@ -190,7 +205,7 @@ export function SyncSettingsMenu({
                 disabled={status === 'syncing'}
               >
                 {status === 'syncing' ? t('syncing') : t(`${provider}_sync`)}{' '}
-                {status !== 'disconnected' && (
+                {isOn(status) && (
                   <StatusBadge
                     status="connected"
                     icon="check"

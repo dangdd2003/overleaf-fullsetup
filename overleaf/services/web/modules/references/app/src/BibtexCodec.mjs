@@ -6,7 +6,8 @@ import { parseBibtexItems } from '../../../../shared/bibtex/parser/bibtex-stream
  */
 
 // Predefined in every BibTeX style, so they must stay undelimited
-const MONTH = /^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)$/i
+const MONTHS = 'jan feb mar apr may jun jul aug sep oct nov dec'.split(' ')
+const MONTH = new RegExp(`^(${MONTHS.join('|')})$`, 'i')
 
 /** Splits a value on top-level '#' signs, keeping braced parts whole. */
 function splitConcatenation(text) {
@@ -107,4 +108,45 @@ export function toBibtex({ type, key, fields }) {
     })
   const body = lines.length ? `,\n${lines.join(',\n')}\n` : ',\n'
   return `@${type}{${key}${body}}\n`
+}
+
+// BibLaTeX field names that BibTeX styles do not know. BibLaTeX reads the
+// BibTeX name of each one too.
+const BIBTEX_NAMES = { journaltitle: 'journal', location: 'address' }
+const THESIS_TYPES = { phdthesis: 'phdthesis', mathesis: 'mastersthesis' }
+
+/**
+ * An entry with BibLaTeX fields, such as Zotero's, in the names that both
+ * BibTeX and BibLaTeX read. Each value is in one field only, as BibLaTeX warns
+ * about a year next to a date.
+ * @param {{type: string, key: string, fields: {name: string, value: string}[]}} entry
+ */
+export function toSharedFields({ type, key, fields }) {
+  const valueOf = name => fields.find(field => field.name === name)?.value
+  const has = name => Boolean(valueOf(name))
+  const thesis =
+    type === 'thesis' ? THESIS_TYPES[valueOf('type') ?? 'phdthesis'] : undefined
+  const names = {
+    ...BIBTEX_NAMES,
+    ...(thesis && { institution: 'school' }),
+    ...(type === 'inproceedings' && { eventtitle: 'booktitle' }),
+  }
+  return {
+    type: thesis ?? (type === 'report' ? 'techreport' : type),
+    key,
+    fields: fields.flatMap(({ name, value }) => {
+      if (name === 'date' && !has('year')) {
+        const [, year, month] = /^(\d{4})(?:-(\d{2}))?/.exec(value) ?? []
+        if (!year) return [{ name, value }]
+        const macro = MONTHS[Number(month) - 1]
+        return [
+          { name: 'year', value: year },
+          ...(macro && !has('month') ? [{ name: 'month', value: macro }] : []),
+        ]
+      }
+      if (thesis && name === 'type') return []
+      const shared = names[name]
+      return [{ name: shared && !has(shared) ? shared : name, value }]
+    }),
+  }
 }

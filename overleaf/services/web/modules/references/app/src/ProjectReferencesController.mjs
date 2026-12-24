@@ -7,11 +7,11 @@ import DocumentUpdaterHandler from '../../../../app/src/Features/DocumentUpdater
 import EditorController from '../../../../app/src/Features/Editor/EditorController.mjs'
 import Errors from '../../../../app/src/Features/Errors/Errors.js'
 import { z, parseReq } from '../../../../app/src/infrastructure/Validation.mjs'
-import { LibraryError } from './LibraryManager.mjs'
+import { LibraryError, cleanKey } from './LibraryManager.mjs'
 import { getReference } from './PickedReference.mjs'
 import { ProviderError } from './ProviderError.mjs'
 import { PROVIDERS, getAccess } from './ReferencesAccess.mjs'
-import { parseBibtex, toBibtex } from './BibtexCodec.mjs'
+import { parseBibtex, toBibtex, toSharedFields } from './BibtexCodec.mjs'
 import { latexToUnicode } from '../../../../shared/bibtex/latex-to-unicode.mts'
 import { pickAvailableKey } from '../../shared/generated-key.mts'
 
@@ -203,7 +203,7 @@ const addSchema = z.object({
   body: z.object({
     source: z.enum(['library', ...PROVIDERS]),
     id: z.string().max(200),
-    // The key the list showed, which is the one that was cited
+    // The key the list showed, for an entry that has none of its own
     key: z.string().max(200),
   }),
 })
@@ -227,7 +227,9 @@ const ProjectReferencesController = {
       const result = await addReferenceToProject({
         projectId: params.Project_id,
         userId,
-        bibtex: toBibtex({ ...entry, key }),
+        bibtex: toBibtex(
+          toSharedFields({ ...entry, key: cleanKey(entry.key) || key })
+        ),
       })
       res.json(result)
     } catch (err) {

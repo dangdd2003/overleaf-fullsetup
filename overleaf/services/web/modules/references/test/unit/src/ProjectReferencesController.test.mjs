@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
+const fake = vi.hoisted(() => ({ entry: null, created: [] }))
+
 const rejection = promise =>
   promise.then(
     () => {
@@ -10,11 +12,15 @@ const rejection = promise =>
 
 vi.mock(
   '../../../../../app/src/Features/Project/ProjectGetter.mjs',
-  () => ({ default: { promises: {} } })
+  () => ({ default: { promises: { getProject: async () => ({}) } } })
 )
 vi.mock(
   '../../../../../app/src/Features/Project/ProjectEntityHandler.mjs',
-  () => ({ default: { promises: {} } })
+  () => ({
+    default: {
+      promises: { getAllDocs: async () => ({}), getAllFiles: async () => ({}) },
+    },
+  })
 )
 vi.mock(
   '../../../../../app/src/Features/DocumentUpdater/DocumentUpdaterHandler.mjs',
@@ -22,27 +28,45 @@ vi.mock(
 )
 vi.mock(
   '../../../../../app/src/Features/Editor/EditorController.mjs',
-  () => ({ default: { promises: {} } })
+  () => ({
+    default: {
+      promises: {
+        upsertDocWithPath: async (_projectId, _path, lines) => {
+          fake.created.push(lines.join('\n'))
+          return { doc: { _id: 'new' } }
+        },
+        setMainBibliographyDoc: async () => {},
+      },
+    },
+  })
 )
 vi.mock(
   '../../../../../app/src/Features/Authentication/SessionManager.mjs',
-  () => ({ default: {} })
+  () => ({ default: { getLoggedInUserId: () => 'u1' } })
 )
 vi.mock('../../../app/src/ReferencesAccess.mjs', () => ({
   PROVIDERS: ['zotero', 'mendeley'],
-  getAccess: async () => ({}),
+  getAccess: async () => ({
+    liveReferenceSearch: true,
+    providers: { zotero: true, mendeley: true },
+  }),
 }))
 vi.mock('../../../app/src/PickedReference.mjs', () => ({
-  getReference: async () => null,
+  getReference: async () => fake.entry,
 }))
 vi.mock('../../../app/src/LibraryManager.mjs', () => ({
   LibraryError: class extends Error {},
+  cleanKey: key => String(key ?? '').replace(/[\s"#%'(),={}]/g, ''),
 }))
 
 const { default: Errors } = await import(
   '../../../../../app/src/Features/Errors/Errors.js'
 )
-const { addReferenceToProject, ReferenceAddError } = await import(
+const {
+  addReferenceToProject,
+  ReferenceAddError,
+  default: ProjectReferencesController,
+} = await import(
   '../../../app/src/ProjectReferencesController.mjs'
 )
 
@@ -258,5 +282,43 @@ describe('addReferenceToProject', () => {
     expect(calls.append).toEqual([
       expect.objectContaining({ docId: 'b9' }),
     ])
+  })
+})
+
+describe('addReference', () => {
+  const add = body =>
+    new Promise((resolve, reject) => {
+      ProjectReferencesController.addReference(
+        { params: { Project_id: 'p1' }, body, session: {} },
+        { json: resolve },
+        reject
+      )
+    })
+
+  it("keeps the provider's own key, in fields BibTeX can read", async () => {
+    fake.created = []
+    fake.entry = {
+      type: 'inproceedings',
+      key: 'carion_end--end_2020',
+      fields: [
+        { name: 'title', value: 'End-to-End' },
+        { name: 'date', value: '2020' },
+      ],
+    }
+    const result = await add({
+      source: 'zotero',
+      id: 'user/1/ABCD1234',
+      key: 'Carion2020',
+    })
+    expect(result).toMatchObject({ key: 'carion_end--end_2020', added: true })
+    expect(fake.created).toEqual([
+      '@inproceedings{carion_end--end_2020,\n  title = {End-to-End},\n  year = 2020\n}\n',
+    ])
+  })
+
+  it('uses the key of the list for an entry without one', async () => {
+    fake.entry = { type: 'misc', key: '', fields: [] }
+    const result = await add({ source: 'mendeley', id: 'd1', key: 'Doe1999' })
+    expect(result.key).toBe('Doe1999')
   })
 })

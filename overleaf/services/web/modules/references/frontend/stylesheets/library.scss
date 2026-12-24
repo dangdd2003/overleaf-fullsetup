@@ -60,6 +60,7 @@
 }
 
 .library-heading-row {
+  flex-wrap: wrap;
   gap: var(--spacing-05);
 
   // Same height as the dashboard's header row
@@ -200,7 +201,8 @@
     --library-sync-status-color: var(--yellow-60);
   }
 
-  &.library-sync-status-badge-disconnected {
+  &.library-sync-status-badge-disconnected,
+  &.library-sync-status-badge-unselected {
     --library-sync-status-bg: var(--neutral-20);
     --library-sync-status-border: var(--neutral-30);
     --library-sync-status-color: var(--neutral-70);
