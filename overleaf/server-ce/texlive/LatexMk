@@ -210,6 +210,14 @@ sub do_rmarkdown {
     return run_r('out <- commandArgs(TRUE)[2]; rmarkdown::render(commandArgs(TRUE)[1], output_format=rmarkdown::latex_document(pandoc_args="--wrap=preserve"), output_file=basename(out), output_dir=dirname(out));');
 }
 
+# latexmk does not try a failed file again until it changes. The cause may be in
+# another file, as data or child documents, and the log needs the error again
+if (open(my $fdb, "<", 'output.fdb_latexmk')) {
+    my $failed = grep { /^\["cusdep (Rtex|Rnw|Rmd) tex .* [1-9]\d*$/ } <$fdb>;
+    close($fdb);
+    unlink 'output.fdb_latexmk' if $failed;
+}
+
 # knitr does not run a cached chunk again, also when the figures it made are gone.
 # Rscript of R 3 takes only one line, so each statement needs its semicolon
 $drop_incomplete_cache = <<'END_R' =~ s/\n\s*/ /gr;
