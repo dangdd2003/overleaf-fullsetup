@@ -36,6 +36,7 @@ function describeThread(doc, op, thread, lineAt = lineLookup(doc.text)) {
     startLine: lineAt(op.p),
     endLine: lineAt(op.p + op.c.length),
     text: op.c,
+    ...(thread.resolved ? { resolved: true } : {}),
     messages: thread.messages.map(message => ({
       author: authorName(message.user),
       content: message.content,
@@ -45,14 +46,20 @@ function describeThread(doc, op, thread, lineAt = lineLookup(doc.text)) {
 }
 
 /**
- * The project's open comment threads, in document order. `path` narrows the
- * list to one document.
+ * The project's comment threads, in document order. `path` narrows the list to
+ * one document. Resolved threads are listed only with `includeResolved`, and
+ * then carry `resolved: true`.
  *
  * @returns {Promise<Array<{ threadId: string, path: string, startLine: number,
- *   endLine: number, text: string,
+ *   endLine: number, text: string, resolved?: true,
  *   messages: Array<{ author: string, content: string, time: string }> }>>}
  */
-export async function listComments({ projectId, userId, path }) {
+export async function listComments({
+  projectId,
+  userId,
+  path,
+  includeResolved = false,
+}) {
   await assertAccess(userId, projectId, 'readComments')
   const [docs, threads] = await Promise.all([
     getDocsWithRanges(projectId, path),
@@ -63,7 +70,9 @@ export async function listComments({ projectId, userId, path }) {
   return docs.flatMap(doc => {
     const lineAt = lineLookup(doc.text)
     return doc.comments
-      .filter(({ op }) => !threads[op.t]?.resolved)
+      .filter(
+        ({ op }) => includeResolved === true || !threads[op.t]?.resolved
+      )
       .sort((a, b) => a.op.p - b.op.p)
       .map(({ op }) => describeThread(doc, op, threads[op.t], lineAt))
       .filter(Boolean)

@@ -98,8 +98,19 @@ describe('McpReviewingController comments', () => {
     expect(CommentService.listComments).toHaveBeenCalledWith({
       ...scope,
       path: '/main.tex',
+      includeResolved: false,
     })
     expect(res.body).toEqual({ comments })
+  })
+
+  it('lists resolved threads when asked to', async () => {
+    CommentService.listComments.mockResolvedValue([])
+    await call('listComments', { query: { includeResolved: 'true' } })
+    expect(CommentService.listComments).toHaveBeenCalledWith({
+      ...scope,
+      path: undefined,
+      includeResolved: true,
+    })
   })
 
   it('refuses a path that is not one string', async () => {

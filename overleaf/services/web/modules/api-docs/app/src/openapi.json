@@ -3562,8 +3562,8 @@
     "/api/v0/mcp/projects/{projectId}/comments": {
       "get": {
         "operationId": "listMcpComments",
-        "summary": "List open comments",
-        "description": "Lists the open comment threads in document order, with their lines, quoted text and messages. Resolved threads are left out. Requires read access; not available through a view-only link.",
+        "summary": "List comments",
+        "description": "Lists the open comment threads in document order, with their lines, quoted text and messages. Resolved threads are left out unless includeResolved is true. Requires read access; not available through a view-only link.",
         "tags": [
           "MCP Reviewing"
         ],
@@ -3593,11 +3593,22 @@
               "type": "string"
             },
             "example": "/main.tex"
+          },
+          {
+            "name": "includeResolved",
+            "in": "query",
+            "required": false,
+            "description": "Also list the resolved threads, marked with resolved: true.",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            },
+            "example": true
           }
         ],
         "responses": {
           "200": {
-            "description": "Open comment threads.",
+            "description": "Comment threads.",
             "content": {
               "application/json": {
                 "schema": {
@@ -12210,6 +12221,11 @@
             "type": "string",
             "description": "The commented text.",
             "example": "a novel method"
+          },
+          "resolved": {
+            "type": "boolean",
+            "description": "Present and true when the thread is resolved.",
+            "example": true
           },
           "messages": {
             "type": "array",

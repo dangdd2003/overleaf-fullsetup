@@ -50,6 +50,7 @@ async function listComments(req, res) {
   const comments = await CommentService.listComments({
     ...scopeOf(req),
     path: req.query.path,
+    includeResolved: req.query.includeResolved === 'true',
   })
   res.json({ comments })
 }

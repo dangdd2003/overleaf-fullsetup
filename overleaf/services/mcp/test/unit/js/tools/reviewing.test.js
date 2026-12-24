@@ -72,9 +72,25 @@ describe('reviewing tools', function () {
   it('the lists say so when nothing is there', async function () {
     client.get.resolves({ comments: [], reviews: [] })
     const comments = await callValid('list_comments', {})
-    expect(comments.structuredContent.summary).to.equal('No open comments')
+    expect(comments.structuredContent.summary).to.equal(
+      'No open comments. Resolved threads were not included: use includeResolved to list them.'
+    )
     const reviews = await callValid('list_reviews', { path: '/a.tex' })
     expect(reviews.structuredContent.summary).to.equal('No tracked changes waiting in /a.tex')
+  })
+
+  it('list_comments with includeResolved also lists resolved threads, marked', async function () {
+    const resolved = { ...PLACE, resolved: true, messages: [] }
+    client.get.resolves({ comments: [resolved] })
+    const result = await callValid('list_comments', { includeResolved: true })
+    expect(client.get.firstCall.args.slice(1)).to.deep.equal([
+      '/projects/p1/comments',
+      { path: undefined, includeResolved: 'true' },
+    ])
+    expect(result.content[0].text).to.equal('1 comment(s)\nt1  /main.tex:3-4  "Alpha beta"  (resolved)')
+    client.get.resolves({ comments: [] })
+    const none = await callValid('list_comments', { includeResolved: true })
+    expect(none.content[0].text).to.equal('No comments.')
   })
 
   it('add_comment sends the quoted text and names the new thread', async function () {

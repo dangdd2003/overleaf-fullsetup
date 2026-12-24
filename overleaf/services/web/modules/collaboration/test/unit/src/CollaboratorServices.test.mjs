@@ -230,6 +230,12 @@ describe('CommentService', () => {
     ).toMatchObject({ code: 'notFound' })
   })
 
+  it('lists resolved threads too, marked as resolved, with includeResolved', async () => {
+    const all = await CommentService.listComments({ ...scope, includeResolved: true })
+    expect(all.find(thread => thread.threadId === 't2')).toMatchObject({ resolved: true })
+    expect(all.find(thread => thread.threadId === 't1')).not.toHaveProperty('resolved')
+  })
+
   const comment = {
     ...scope,
     path: 'main.tex',

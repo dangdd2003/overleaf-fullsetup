@@ -86,7 +86,7 @@ function renderThread(thread) {
       `  ${message.author}, ${shortTime(message.time)}: ${String(message.content ?? '').replace(/\n/g, '\n  ')}`
   )
   return lines(
-    `${thread.threadId}  ${ref(thread.path, thread.startLine, thread.endLine)}  "${quote(thread.text)}"`,
+    `${thread.threadId}  ${ref(thread.path, thread.startLine, thread.endLine)}  "${quote(thread.text)}"${thread.resolved ? '  (resolved)' : ''}`,
     messages
   )
 }
@@ -142,30 +142,38 @@ export function registerReviewingTools(server, { client, staticToken }) {
     {
       title: 'List comments',
       description:
-        'List the open comment threads of a project, or of one document: thread id, lines, the text they are on, and the messages. Resolved threads are left out.',
+        'List the open comment threads of a project, or of one document: thread id, lines, the text they are on, and the messages. Resolved threads are left out unless includeResolved is true, and then each is marked as resolved.',
       annotations: READ_ONLY,
       inputSchema: z.object({
         projectId,
         path: docPath
           .optional()
           .describe('Only comments in this document, e.g. /main.tex'),
+        includeResolved: z
+          .boolean()
+          .optional()
+          .describe('Also list the resolved threads, marked as resolved'),
       }),
       outputSchema: envelope(
         looseObject({
-          comments: z.array(commentThread).describe('Open comment threads'),
+          comments: z.array(commentThread).describe('Comment threads'),
         })
       ),
     },
-    runTool(async ({ projectId: id, path }, ctx) => {
+    runTool(async ({ projectId: id, path, includeResolved }, ctx) => {
       const target = path === undefined ? undefined : requireFilePath(path)
       const data = await client.get(tokenFrom(ctx, staticToken), `/projects/${id}/comments`, {
         path: target,
+        ...(includeResolved === true ? { includeResolved: 'true' } : {}),
       })
       const comments = data.comments ?? []
+      const empty = includeResolved
+        ? `No comments${target ? ` in ${target}` : ''}.`
+        : `No open comments${target ? ` in ${target}` : ''}. Resolved threads were not included: use includeResolved to list them.`
       return okResult({
         summary: comments.length
-          ? `${comments.length} open comment(s)`
-          : `No open comments${target ? ` in ${target}` : ''}`,
+          ? `${comments.length} ${includeResolved ? '' : 'open '}comment(s)`
+          : empty,
         text: comments.map(renderThread).join('\n'),
         data: { comments },
       })

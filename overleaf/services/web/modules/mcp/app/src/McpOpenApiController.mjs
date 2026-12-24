@@ -334,7 +334,7 @@ const OPENAPI_SPEC = {
     },
     '/projects/{projectId}/comments': {
       get: {
-        summary: 'List the open comment threads, optionally for one path',
+        summary: 'List the open comment threads, optionally for one path; includeResolved=true adds the resolved ones',
         operationId: 'listComments',
         responses: { '200': { description: 'Threads with their lines, quoted text and messages' } },
       },
