@@ -67,6 +67,10 @@ describe('ProjectRootDocManager', function () {
       default: ctx.globby,
     }))
 
+    vi.doMock('@overleaf/settings', () => ({
+      default: { validRootDocExtensions: ['tex', 'Rtex', 'Rnw', 'Rmd'] },
+    }))
+
     vi.doMock('fs', () => ({
       default: ctx.fs,
     }))
@@ -317,6 +321,51 @@ describe('ProjectRootDocManager', function () {
           )
         expect(path).to.equal('main.tex')
         expect(content).to.equal('foo')
+      })
+    })
+
+    describe('when there are R Markdown files', function () {
+      beforeEach(function (ctx) {
+        ctx.fs.promises.readFile.withArgs('/foo/child.Rmd').resolves('# Child')
+        ctx.fs.promises.readFile
+          .withArgs('/foo/report.Rmd')
+          .resolves('---\r\ntitle: Report\r\n---\r\n')
+      })
+
+      it('looks for all valid root doc extensions', async function (ctx) {
+        await ctx.ProjectRootDocManager.promises.findRootDocFileFromDirectory(
+          '/foo'
+        )
+        expect(ctx.globby).to.be.calledWith(['**/*.{tex,Rtex,Rnw,Rmd}'])
+      })
+
+      it('returns the one with a YAML header', async function (ctx) {
+        ctx.globbyFiles.splice(
+          0,
+          ctx.globbyFiles.length,
+          'child.Rmd',
+          'report.Rmd'
+        )
+        const { path } =
+          await ctx.ProjectRootDocManager.promises.findRootDocFileFromDirectory(
+            '/foo'
+          )
+        expect(path).to.equal('report.Rmd')
+      })
+
+      it('prefers a .tex file', async function (ctx) {
+        ctx.globbyFiles.splice(
+          0,
+          ctx.globbyFiles.length,
+          'report.Rmd',
+          'z.tex'
+        )
+        ctx.fs.promises.readFile.withArgs('/foo/z.tex').resolves('foo')
+        const { path } =
+          await ctx.ProjectRootDocManager.promises.findRootDocFileFromDirectory(
+            '/foo'
+          )
+        expect(path).to.equal('z.tex')
       })
     })
 

@@ -14,6 +14,7 @@ import Path from 'node:path'
 import fs from 'node:fs'
 import pLimit from 'p-limit'
 import globby from 'globby'
+import Settings from '@overleaf/settings'
 import { callbackify, callbackifyMultiResult } from '@overleaf/promise-utils'
 import logger from '@overleaf/logger'
 import { BackgroundTaskTracker } from '../../infrastructure/GracefulShutdown.mjs'
@@ -51,7 +52,8 @@ async function setRootDocAutomatically(projectId) {
 }
 
 async function findRootDocFileFromDirectory(directoryPath) {
-  const unsortedFiles = await globby(['**/*.{tex,Rtex,Rnw}'], {
+  const extensions = Settings.validRootDocExtensions.join(',')
+  const unsortedFiles = await globby([`**/*.{${extensions}}`], {
     cwd: directoryPath,
     followSymlinkedDirectories: false,
     onlyFiles: true,
@@ -65,6 +67,7 @@ async function findRootDocFileFromDirectory(directoryPath) {
 
   const files = await _sortFileList(unsortedFiles, directoryPath)
   let firstFileInRootFolder
+  let rMarkdownFile
   let doc = null
 
   while (files.length > 0 && doc == null) {
@@ -74,6 +77,14 @@ async function findRootDocFileFromDirectory(directoryPath) {
       'utf8'
     )
     const normalizedContent = (content || '').replace(/\r/g, '')
+    if (/\.rmd$/i.test(file)) {
+      // R Markdown has no \documentclass. The main file starts with a YAML
+      // header, the files that it includes have none
+      if (!rMarkdownFile && !file.includes('/') && /^---\n/.test(normalizedContent)) {
+        rMarkdownFile = { path: file, content: normalizedContent }
+      }
+      continue
+    }
     if (DocumentHelper.contentHasDocumentclass(normalizedContent)) {
       doc = { path: file, content: normalizedContent }
     }
@@ -84,8 +95,8 @@ async function findRootDocFileFromDirectory(directoryPath) {
   }
 
   // if no doc was found, use the first file in the root folder as the main doc
-  if (!doc && firstFileInRootFolder) {
-    doc = firstFileInRootFolder
+  if (!doc) {
+    doc = firstFileInRootFolder || rMarkdownFile
   }
 
   return { path: doc?.path, content: doc?.content }
