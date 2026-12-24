@@ -351,188 +351,19 @@ const DockerRunner = {
       callback(err, output)
     }
 
-    const defaultImage =
-      Settings.clsi?.docker?.image || 'sharelatex/texlive-full:latest'
-    let selectedImage = image || defaultImage
-
-    // the png2pdf helper is clsi's own configured image, never listed in
-    // allowedImages; only that exact image is exempt
-    const isPng2pdfRun =
-      compileGroup === 'png2pdf' && selectedImage === Settings.png2pdfImage
-    // same for the pandoc image, which only runs document conversions
-    const isPandocRun =
-      compileGroup === 'conversions' && selectedImage === Settings.pandocImage
-    if (
-      !isPng2pdfRun &&
-      !isPandocRun &&
-      Array.isArray(Settings.clsi?.docker?.allowedImages) &&
-      Settings.clsi.docker.allowedImages.length > 0
-    ) {
-      if (!Settings.clsi.docker.allowedImages.includes(selectedImage)) {
-        return done(new Errors.InvalidParameter('image not allowed'))
-      }
-    }
-
-    // allowedImages lists the canonical names, so the registry override is
-    // applied after validation (as in Server Pro). It is for TeX Live images
-    // only: the png2pdf and pandoc images keep their configured names.
-    if (!isPng2pdfRun && !isPandocRun) {
-      selectedImage = AutoPullManager.resolveImageName(selectedImage)
+    const selectedImage = this.selectImage(image, compileGroup)
+    if (!selectedImage) {
+      return done(new Errors.InvalidParameter('image not allowed'))
     }
 
     getDetectedMounts(async (mountsErr, mounts) => {
-      // Not fatal by itself: explicit SANDBOXED_COMPILES_HOST_DIR_* mappings
-      // still work, and the refusal below covers directories that stay
-      // untranslated inside a container.
-      if (mountsErr) {
-        logger.warn(
-          { err: mountsErr },
-          'could not inspect own container, relying on explicit host dirs'
-        )
-      }
-      const mountTable = mountsErr ? {} : mounts
-      const detectedCompiles =
-        resolveHostPath('/var/lib/overleaf/data/compiles', mountTable) ||
-        resolveHostPath(Settings.path?.compilesDir, mountTable) ||
-        resolveHostPath('/var/lib/sharelatex/data/compiles', mountTable)
-      const detectedOutput =
-        resolveHostPath('/var/lib/overleaf/data/output', mountTable) ||
-        resolveHostPath(Settings.path?.outputDir, mountTable) ||
-        resolveHostPath('/var/lib/sharelatex/data/output', mountTable)
-
-      // Build volume mapping and translate host directory
-      const hostCompilesDir =
-        Settings.path?.sandboxedCompilesHostDirCompiles ||
-        detectedCompiles ||
-        Settings.path?.compilesDir ||
-        '/var/lib/overleaf/data/compiles'
-      const hostOutputDir =
-        Settings.path?.sandboxedCompilesHostDirOutput ||
-        detectedOutput ||
-        Settings.path?.outputDir ||
-        '/var/lib/overleaf/data/output'
-
-      let hostDirectory = directory
-      let isReadOnly = false
-
-      if (compileGroup === 'synctex-output') {
-        isReadOnly = true
-        if (directory.startsWith('/var/lib/overleaf/data/output')) {
-          hostDirectory = replacePrefix(
-            directory,
-            '/var/lib/overleaf/data/output',
-            hostOutputDir
-          )
-        } else if (directory.startsWith('/local/compile/directory')) {
-          hostDirectory = replacePrefix(
-            directory,
-            '/local/compile/directory',
-            hostOutputDir + '/directory'
-          )
-        }
-      } else if (compileGroup === 'synctex' || compileGroup === 'wordcount') {
-        isReadOnly = true
-        if (directory.startsWith('/var/lib/overleaf/data/compile')) {
-          hostDirectory = replacePrefix(
-            directory,
-            /^\/var\/lib\/overleaf\/data\/compiles?/,
-            hostCompilesDir
-          )
-        } else if (directory.startsWith('/local/compile/directory')) {
-          hostDirectory = replacePrefix(
-            directory,
-            '/local/compile/directory',
-            hostCompilesDir + '/directory'
-          )
-        }
-      } else if (compileGroup === 'conversions') {
-        isReadOnly = false
-        if (directory.startsWith('/var/lib/overleaf/data/compile')) {
-          hostDirectory = replacePrefix(
-            directory,
-            /^\/var\/lib\/overleaf\/data\/compiles?/,
-            hostCompilesDir
-          )
-        } else if (directory.startsWith('/local/compile/directory')) {
-          hostDirectory = replacePrefix(
-            directory,
-            '/local/compile/directory',
-            hostCompilesDir + '/directory'
-          )
-        }
-      } else {
-        if (directory.startsWith('/var/lib/overleaf/data/compiles')) {
-          hostDirectory = replacePrefix(
-            directory,
-            '/var/lib/overleaf/data/compiles',
-            hostCompilesDir
-          )
-        } else if (directory.startsWith('/local/compile/directory')) {
-          hostDirectory = replacePrefix(
-            directory,
-            '/local/compile/directory',
-            hostCompilesDir + '/directory'
-          )
-        }
-      }
-
-      const cacheDir = Settings.path?.clsiCacheDir
-      if (
-        Settings.path?.sandboxedCompilesHostDirCache &&
-        cacheDir &&
-        directory.startsWith(cacheDir + '/')
-      ) {
-        hostDirectory = replacePrefix(
-          directory,
-          cacheDir,
-          Settings.path.sandboxedCompilesHostDirCache
-        )
-      }
-
-      // Without an explicit host dir, the mount of this container gives the
-      // host path. An explicit SANDBOXED_COMPILES_HOST_DIR_* always wins.
-      // Decided per directory: an explicit mapping only counts when the
-      // directory's own prefix was mapped by a setting.
-      const directResolved = resolveHostPath(directory, mountTable)
-      const explicitMapped = Boolean(
-        (Settings.path?.sandboxedCompilesHostDirCache &&
-          cacheDir &&
-          directory.startsWith(cacheDir + '/')) ||
-        (Settings.path?.sandboxedCompilesHostDirOutput &&
-          directory.startsWith('/var/lib/overleaf/data/output')) ||
-        (Settings.path?.sandboxedCompilesHostDirCompiles &&
-          (directory.startsWith('/var/lib/overleaf/data/compile') ||
-            directory.startsWith('/local/compile/directory')))
+      const { hostDirectory, isReadOnly, error } = this._toHostDirectory(
+        directory,
+        compileGroup,
+        mountsErr,
+        mounts
       )
-      if (!explicitMapped && directResolved) {
-        hostDirectory = directResolved
-      }
-
-      // Inside a container, an untranslated path does not exist on the host:
-      // docker would bind a fresh empty dir and the compile would fail with no
-      // output. Refuse instead, with the setting that fixes it. When the own
-      // container could not be inspected, the translation falls back to the
-      // container-side compiles/output dirs, which is still untranslated.
-      const untranslated =
-        hostDirectory === directory ||
-        (mountsErr && isContainerOnlyPath(hostDirectory))
-      if (
-        untranslated &&
-        !directResolved &&
-        !explicitMapped &&
-        isInsideContainer()
-      ) {
-        return done(
-          new OError(
-            'could not map compile directory to a host path, set SANDBOXED_COMPILES_HOST_DIR_COMPILES (and _OUTPUT / _CACHE) to the host path of the volume',
-            {
-              directory,
-              hostname: os.hostname(),
-              inspectError: mountsErr ? mountsErr.message : undefined,
-            }
-          )
-        )
-      }
+      if (error) return done(error)
 
       if (!isReadOnly && directory && compileGroup !== 'png2pdf') {
         try {
@@ -622,6 +453,193 @@ const DockerRunner = {
       )
     })
     return projectId
+  },
+
+  /** The full name of the image, or null when it is not allowed. */
+  selectImage(image, compileGroup) {
+    const defaultImage =
+      Settings.clsi?.docker?.image || 'sharelatex/texlive-full:latest'
+    const selectedImage = image || defaultImage
+
+    // the png2pdf helper is clsi's own configured image, never listed in
+    // allowedImages; only that exact image is exempt
+    const isPng2pdfRun =
+      compileGroup === 'png2pdf' && selectedImage === Settings.png2pdfImage
+    // same for the pandoc image, which only runs document conversions
+    const isPandocRun =
+      compileGroup === 'conversions' && selectedImage === Settings.pandocImage
+    if (isPng2pdfRun || isPandocRun) return selectedImage
+
+    const allowedImages = Settings.clsi?.docker?.allowedImages
+    if (
+      Array.isArray(allowedImages) &&
+      allowedImages.length > 0 &&
+      !allowedImages.includes(selectedImage)
+    ) {
+      return null
+    }
+
+    // allowedImages lists the canonical names, so the registry override is
+    // applied after validation (as in Server Pro). It is for TeX Live images
+    // only: the png2pdf and pandoc images keep their configured names.
+    return AutoPullManager.resolveImageName(selectedImage)
+  },
+
+  _toHostDirectory(directory, compileGroup, mountsErr, mounts) {
+    // Not fatal by itself: explicit SANDBOXED_COMPILES_HOST_DIR_* mappings
+    // still work, and the refusal below covers directories that stay
+    // untranslated inside a container.
+    if (mountsErr) {
+      logger.warn(
+        { err: mountsErr },
+        'could not inspect own container, relying on explicit host dirs'
+      )
+    }
+    const mountTable = mountsErr ? {} : mounts
+    const detectedCompiles =
+      resolveHostPath('/var/lib/overleaf/data/compiles', mountTable) ||
+      resolveHostPath(Settings.path?.compilesDir, mountTable) ||
+      resolveHostPath('/var/lib/sharelatex/data/compiles', mountTable)
+    const detectedOutput =
+      resolveHostPath('/var/lib/overleaf/data/output', mountTable) ||
+      resolveHostPath(Settings.path?.outputDir, mountTable) ||
+      resolveHostPath('/var/lib/sharelatex/data/output', mountTable)
+
+    // Build volume mapping and translate host directory
+    const hostCompilesDir =
+      Settings.path?.sandboxedCompilesHostDirCompiles ||
+      detectedCompiles ||
+      Settings.path?.compilesDir ||
+      '/var/lib/overleaf/data/compiles'
+    const hostOutputDir =
+      Settings.path?.sandboxedCompilesHostDirOutput ||
+      detectedOutput ||
+      Settings.path?.outputDir ||
+      '/var/lib/overleaf/data/output'
+
+    let hostDirectory = directory
+    let isReadOnly = false
+
+    if (compileGroup === 'synctex-output') {
+      isReadOnly = true
+      if (directory.startsWith('/var/lib/overleaf/data/output')) {
+        hostDirectory = replacePrefix(
+          directory,
+          '/var/lib/overleaf/data/output',
+          hostOutputDir
+        )
+      } else if (directory.startsWith('/local/compile/directory')) {
+        hostDirectory = replacePrefix(
+          directory,
+          '/local/compile/directory',
+          hostOutputDir + '/directory'
+        )
+      }
+    } else if (compileGroup === 'synctex' || compileGroup === 'wordcount') {
+      isReadOnly = true
+      if (directory.startsWith('/var/lib/overleaf/data/compile')) {
+        hostDirectory = replacePrefix(
+          directory,
+          /^\/var\/lib\/overleaf\/data\/compiles?/,
+          hostCompilesDir
+        )
+      } else if (directory.startsWith('/local/compile/directory')) {
+        hostDirectory = replacePrefix(
+          directory,
+          '/local/compile/directory',
+          hostCompilesDir + '/directory'
+        )
+      }
+    } else if (compileGroup === 'conversions') {
+      isReadOnly = false
+      if (directory.startsWith('/var/lib/overleaf/data/compile')) {
+        hostDirectory = replacePrefix(
+          directory,
+          /^\/var\/lib\/overleaf\/data\/compiles?/,
+          hostCompilesDir
+        )
+      } else if (directory.startsWith('/local/compile/directory')) {
+        hostDirectory = replacePrefix(
+          directory,
+          '/local/compile/directory',
+          hostCompilesDir + '/directory'
+        )
+      }
+    } else {
+      if (directory.startsWith('/var/lib/overleaf/data/compiles')) {
+        hostDirectory = replacePrefix(
+          directory,
+          '/var/lib/overleaf/data/compiles',
+          hostCompilesDir
+        )
+      } else if (directory.startsWith('/local/compile/directory')) {
+        hostDirectory = replacePrefix(
+          directory,
+          '/local/compile/directory',
+          hostCompilesDir + '/directory'
+        )
+      }
+    }
+
+    const cacheDir = Settings.path?.clsiCacheDir
+    if (
+      Settings.path?.sandboxedCompilesHostDirCache &&
+      cacheDir &&
+      directory.startsWith(cacheDir + '/')
+    ) {
+      hostDirectory = replacePrefix(
+        directory,
+        cacheDir,
+        Settings.path.sandboxedCompilesHostDirCache
+      )
+    }
+
+    // Without an explicit host dir, the mount of this container gives the
+    // host path. An explicit SANDBOXED_COMPILES_HOST_DIR_* always wins.
+    // Decided per directory: an explicit mapping only counts when the
+    // directory's own prefix was mapped by a setting.
+    const directResolved = resolveHostPath(directory, mountTable)
+    const explicitMapped = Boolean(
+      (Settings.path?.sandboxedCompilesHostDirCache &&
+        cacheDir &&
+        directory.startsWith(cacheDir + '/')) ||
+      (Settings.path?.sandboxedCompilesHostDirOutput &&
+        directory.startsWith('/var/lib/overleaf/data/output')) ||
+      (Settings.path?.sandboxedCompilesHostDirCompiles &&
+        (directory.startsWith('/var/lib/overleaf/data/compile') ||
+          directory.startsWith('/local/compile/directory')))
+    )
+    if (!explicitMapped && directResolved) {
+      hostDirectory = directResolved
+    }
+
+    // Inside a container, an untranslated path does not exist on the host:
+    // docker would bind a fresh empty dir and the compile would fail with no
+    // output. Refuse instead, with the setting that fixes it. When the own
+    // container could not be inspected, the translation falls back to the
+    // container-side compiles/output dirs, which is still untranslated.
+    const untranslated =
+      hostDirectory === directory ||
+      (mountsErr && isContainerOnlyPath(hostDirectory))
+    if (
+      untranslated &&
+      !directResolved &&
+      !explicitMapped &&
+      isInsideContainer()
+    ) {
+      return {
+        error: new OError(
+          'could not map compile directory to a host path, set SANDBOXED_COMPILES_HOST_DIR_COMPILES (and _OUTPUT / _CACHE) to the host path of the volume',
+          {
+            directory,
+            hostname: os.hostname(),
+            inspectError: mountsErr ? mountsErr.message : undefined,
+          }
+        ),
+      }
+    }
+
+    return { hostDirectory, isReadOnly }
   },
 
   _getContainerOptions(
@@ -1073,6 +1091,12 @@ const DockerRunner = {
         const toDestroy = containers.filter(c => {
           const rawName = c.Names?.[0] || c.Name || ''
           const name = rawName.replace(/^\//, '')
+          const ageInSeconds = nowInSeconds - (c.Created || 0)
+          // Left by a clsi that ended before it started the container. Docker
+          // removes those that have run, and one that runs may be in use.
+          if (/^fast-compile-.+-[a-f0-9]{16}$/.test(name)) {
+            return c.State === 'created' && ageInSeconds > maxAgeInSeconds
+          }
           if (
             !name.startsWith('sandbox-compiler-') &&
             !name.startsWith('project-')
@@ -1091,7 +1115,6 @@ const DockerRunner = {
             return false
           }
 
-          const ageInSeconds = nowInSeconds - (c.Created || 0)
           return ageInSeconds > maxAgeInSeconds
         })
 
@@ -1228,6 +1251,21 @@ DockerRunner.promises = {
   destroyOldContainers: util.promisify(
     DockerRunner.destroyOldContainers.bind(DockerRunner)
   ),
+  makeWritable,
+  toHostDirectory(directory) {
+    return new Promise((resolve, reject) => {
+      getDetectedMounts((mountsErr, mounts) => {
+        const { hostDirectory, error } = DockerRunner._toHostDirectory(
+          directory,
+          undefined,
+          mountsErr,
+          mounts
+        )
+        if (error) reject(error)
+        else resolve(hostDirectory)
+      })
+    })
+  },
 }
 
 export default DockerRunner

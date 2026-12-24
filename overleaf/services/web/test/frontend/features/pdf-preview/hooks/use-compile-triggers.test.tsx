@@ -41,4 +41,41 @@ describe('useCompileTriggers', function () {
   it('records changes to Python scripts that may be embedded in the PDF', function () {
     expect(changeDoc({ id: 'py' })).to.have.been.calledOnce
   })
+
+  describe('Ctrl+Shift+Enter', function () {
+    const press = (startCompile: () => Promise<void>, init = {}) => {
+      const { unmount } = renderHook(
+        () => useCompileTriggers(startCompile, () => {}, false),
+        { wrapper: DetachProvider }
+      )
+      document.body.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Enter',
+          ctrlKey: true,
+          shiftKey: true,
+          ...init,
+        })
+      )
+      unmount()
+    }
+
+    it('compiles the whole document for users with Current page mode', function () {
+      window.metaAttributesCache.set('ol-canUseFastCompile', true)
+      const startCompile = sinon.stub().resolves()
+      press(startCompile)
+      press(startCompile, { ctrlKey: false, metaKey: true })
+      expect(startCompile.args).to.deep.equal([
+        [{ wholeDocument: true }],
+        [{ wholeDocument: true }],
+      ])
+    })
+
+    it('does nothing without it, as before', function () {
+      const startCompile = sinon.stub().resolves()
+      press(startCompile)
+      window.metaAttributesCache.set('ol-canUseFastCompile', false)
+      press(startCompile)
+      sinon.assert.notCalled(startCompile)
+    })
+  })
 })

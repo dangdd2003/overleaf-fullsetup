@@ -1,4 +1,4 @@
-import { vi, describe, beforeEach, it } from 'vitest'
+import { vi, expect, describe, beforeEach, it } from 'vitest'
 import sinon from 'sinon'
 import Errors from '../../../app/js/Errors.js'
 import path from 'node:path'
@@ -50,7 +50,8 @@ describe('CompileController', () => {
 
     vi.doMock('../../../app/js/CLSICacheHandler', () => ({
       default: {
-        notifyCLSICacheAboutBuild: sinon.stub(),
+        notifyCLSICacheAboutBuild: (ctx.notifyCLSICacheAboutBuild =
+          sinon.stub()),
         downloadLatestCompileCache: sinon.stub().resolves(),
         downloadOutputDotSynctexFromCompileCache: sinon.stub().resolves(),
       },
@@ -158,6 +159,79 @@ describe('CompileController', () => {
             },
           })
           .should.equal(true)
+      })
+    })
+
+    describe('fast compile', () => {
+      beforeEach(ctx => {
+        ctx.request.editorId = 'editor-id'
+        ctx.request.populateClsiCache = true
+        ctx.answer = result => {
+          ctx.CompileManager.doCompileWithLock = sinon
+            .stub()
+            .callsArgWith(3, null, result)
+          ctx.CompileController.compile(ctx.req, ctx.res)
+          sinon.assert.calledWith(ctx.res.status, 200)
+          return ctx.res.send.lastCall.args[0].compile
+        }
+      })
+
+      it('should return the pages without the side effects of a full compile', ctx => {
+        const file = {
+          path: 'page-0123456789abcdef.pdf',
+          type: 'pdf',
+          build: '1234-5678',
+          size: 42,
+        }
+        const compile = ctx.answer({
+          currentPages: [3],
+          outputFiles: [file],
+          buildId: '1234-5678',
+        })
+        expect(compile.status).to.equal('success')
+        expect(compile.currentPages).to.deep.equal([3])
+        expect(compile.buildId).to.equal('1234-5678')
+        expect(compile.outputFiles).to.deep.equal([
+          {
+            url: `http://localhost:3013/project/${ctx.project_id}/build/1234-5678/output/${file.path}`,
+            ...file,
+          },
+        ])
+        sinon.assert.notCalled(ctx.notifyCLSICacheAboutBuild)
+        expect(
+          ctx.CompileController.timeSinceLastSuccessfulCompile()
+        ).to.be.closeTo(Date.now(), 1000)
+      })
+
+      it('should pass on page-unavailable with its reason', ctx => {
+        const compile = ctx.answer({
+          status: 'page-unavailable',
+          fastCompileReason: 'compiler',
+        })
+        expect(compile.status).to.equal('page-unavailable')
+        expect(compile.fastCompileReason).to.equal('compiler')
+        expect(compile.outputFiles).to.deep.equal([])
+        expect(compile).to.not.have.property('currentPages')
+      })
+
+      it('should pass on page-superseded', ctx => {
+        const compile = ctx.answer({ status: 'page-superseded' })
+        expect(compile.status).to.equal('page-superseded')
+        expect(compile).to.not.have.property('fastCompileReason')
+      })
+
+      it('should treat a full compile with a reason as a normal one', ctx => {
+        const compile = ctx.answer({
+          outputFiles: ctx.output_files,
+          buildId: ctx.buildId,
+          fastCompileReason: 'texlive-version',
+        })
+        expect(compile.status).to.equal('success')
+        expect(compile.fastCompileReason).to.equal('texlive-version')
+        sinon.assert.calledOnce(ctx.notifyCLSICacheAboutBuild)
+        expect(
+          ctx.CompileController.timeSinceLastSuccessfulCompile()
+        ).to.be.below(1000)
       })
     })
 

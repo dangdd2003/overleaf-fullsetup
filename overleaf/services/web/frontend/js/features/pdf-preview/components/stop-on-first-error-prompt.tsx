@@ -14,7 +14,7 @@ export default function StopOnFirstErrorPrompt() {
 
   const handleDisableButtonClick = useCallback(() => {
     disableStopOnFirstError()
-    startCompile({ stopOnFirstError: false })
+    startCompile({ stopOnFirstError: false, wholeDocument: true })
     setAnimateCompileDropdownArrow(true)
   }, [disableStopOnFirstError, startCompile, setAnimateCompileDropdownArrow])
 

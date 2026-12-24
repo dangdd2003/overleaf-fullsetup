@@ -15,6 +15,7 @@ libraries/*/test
 services/*/test
 # clsi imports its smoke test at startup (services/clsi/app.js)
 !services/clsi/test/smoke
+services/clsi/fast-compile/harness
 services/web/modules/*/test
 services/web/cypress
 services/web/modules/*/stories

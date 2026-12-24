@@ -1,0 +1,463 @@
+image	document	engine	seed	mode	rc	problems	normal	pages	edits	finished	page_checks	pages_checked	identical	rendered	stock_identical	reruns	done_early	stock_ms	wrapped_ms	page_ms	page_worst	near_ms	near_worst	finish_ms	pss_full	pss_max
+dangdoan2003/texlive-full:2026	paper	pdflatex	415947451		0	0	1	9	20	19	33	194	20	0	19	10	0	750	731	325	463	121	284	149	41431	68117
+    steps (count, median, worst ms) {'next': [7, '126', '145'], 'next2': [6, '119', '136'], 'forward': [4, '125', '195'], 'back': [7, '88', '112'], 'last': [2, '138', '165'], 'edit after': [3, '118', '123']}
+    normal 12 preamble: changed: main.tex
+dangdoan2003/texlive-full:2026	thesis	pdflatex	110417157		0	0	0	176	14	14	24	2662	15	0	13	7	0	1658	1682	990	1594	121	149	651	59557	70808
+    steps (count, median, worst ms) {'next': [5, '123', '132'], 'next2': [5, '122', '134'], 'forward': [5, '257', '690'], 'back': [5, '98', '105'], 'last': [5, '273', '1176'], 'edit after': [2, '115', '127']}
+dangdoan2003/texlive-full:2026	beamer	pdflatex	567197478		0	0	0	113	10	10	18	1243	11	0	10	0	0	4689	4683	2598	4263	103	243	1996	65860	76883
+    steps (count, median, worst ms) {'next': [4, '129', '174'], 'next2': [4, '126', '149'], 'forward': [4, '1807', '3109'], 'back': [4, '113', '119'], 'last': [4, '758', '2572'], 'edit after': [2, '137', '139']}
+dangdoan2003/texlive-full:2026	book	pdflatex	632055727		0	0	0	567	6	6	10	3969	7	0	6	1	0	6594	6689	342	760	152	170	4766	78906	81008
+    steps (count, median, worst ms) {'next': [2, '173', '185'], 'next2': [2, '173', '181'], 'forward': [2, '1340', '1916'], 'back': [2, '139', '149'], 'last': [2, '1337', '1352'], 'edit after': [1, '157', '157']}
+dangdoan2003/texlive-full:2026	listing	pdflatex	882146434		0	0	1	16	12	11	18	200	12	0	11	2	0	1614	1634	477	1257	252	314	313	44865	78290
+    steps (count, median, worst ms) {'next': [4, '202', '267'], 'next2': [3, '198', '207'], 'forward': [3, '196', '408'], 'back': [4, '90', '101'], 'last': [2, '319', '384'], 'edit after': [2, '193', '210']}
+    normal 12 preamble: changed: main.tex
+dangdoan2003/texlive-full:2026	errors	pdflatex	299872936		0	0	0	64	6	6	10	448	7	0	6	3	0	3582	3494	1207	2945	238	300	782	50735	87127
+    steps (count, median, worst ms) {'next': [2, '180', '190'], 'next2': [2, '139', '159'], 'forward': [2, '441', '650'], 'back': [2, '102', '113'], 'last': [2, '554', '701'], 'edit after': [1, '221', '221']}
+dangdoan2003/texlive-full:2026	packages	pdflatex	794387068		0	0	0	63	10	10	18	693	11	0	10	5	0	3784	3743	1945	2928	338	391	909	52019	89174
+    steps (count, median, worst ms) {'next': [4, '174', '286'], 'next2': [4, '147', '296'], 'forward': [4, '670', '751'], 'back': [4, '105', '114'], 'last': [3, '565', '1185'], 'edit after': [2, '253', '353']}
+acadmicid/latex_doc_preview:0.3.0	listing	pdflatex	606951395		0	0	0	15	8	8	14	135	9	0	8	2	0	1524	1520	274	885	107	196	626	47783	76434
+    steps (count, median, worst ms) {'next': [3, '96', '201'], 'next2': [3, '106', '164'], 'forward': [3, '451', '731'], 'back': [2, '117', '136'], 'last': [3, '201', '899'], 'edit after': [1, '83', '83']}
+acadmicid/latex_doc_preview:0.3.0	paper	pdflatex	855576511		0	0	1	9	12	11	18	108	12	0	10	4	0	698	697	340	456	122	275	107	41178	65797
+    steps (count, median, worst ms) {'next': [3, '148', '154'], 'next2': [3, '117', '122'], 'forward': [2, '149', '157'], 'back': [4, '90', '92'], 'last': [0, '-', '-'], 'edit after': [1, '110', '110']}
+    normal 11 image: changed, but not read by TeX itself: img2.png
+acadmicid/latex_doc_preview:0.3.0	packages	pdflatex	608181023		0	0	0	63	8	8	14	567	9	0	8	5	0	3646	3592	1051	2109	169	273	1298	52576	89143
+    steps (count, median, worst ms) {'next': [3, '192', '282'], 'next2': [3, '101', '122'], 'forward': [3, '855', '1216'], 'back': [3, '93', '97'], 'last': [3, '336', '378'], 'edit after': [1, '138', '138']}
+dangdoan2003/texlive-slim:2026	paper	pdflatex	265509364		0	0	1	10	12	11	19	120	12	0	11	4	1	377	376	127	237	84	93	93	24375	35972
+    steps (count, median, worst ms) {'next': [4, '81', '94'], 'next2': [4, '87', '92'], 'forward': [4, '87', '110'], 'back': [4, '67', '68'], 'last': [2, '116', '123'], 'edit after': [2, '99', '128']}
+    normal 12 sty: changed: mystyle.sty
+acadmicid/latex_doc_preview:0.3.0	thesis	pdflatex	170568412		0	0	0	176	6	6	11	1234	7	0	6	1	0	1547	1563	787	1418	114	149	467	61758	72046
+    steps (count, median, worst ms) {'next': [2, '117', '119'], 'next2': [2, '273', '421'], 'forward': [2, '625', '794'], 'back': [2, '95', '97'], 'last': [2, '305', '443'], 'edit after': [1, '119', '119']}
+texlive-slim:2022	paper	pdflatex	941731720		0	0	1	9	12	11	19	108	12	0	11	4	0	368	359	126	219	79	102	88	34469	44865
+    steps (count, median, worst ms) {'next': [4, '73', '76'], 'next2': [4, '76', '85'], 'forward': [4, '99', '113'], 'back': [3, '61', '64'], 'last': [3, '104', '128'], 'edit after': [2, '68', '69']}
+    normal 12 preamble: changed: main.tex
+dangdoan2003/texlive-slim:2026	thesis	pdflatex	894585671		0	0	0	177	6	6	11	1239	7	0	6	3	0	1091	1115	691	1061	94	107	326	33626	42661
+    steps (count, median, worst ms) {'next': [2, '96', '99'], 'next2': [2, '98', '110'], 'forward': [2, '186', '271'], 'back': [2, '70', '73'], 'last': [2, '212', '236'], 'edit after': [1, '124', '124']}
+texlive-slim:2022	thesis	pdflatex	880343616		0	0	0	178	6	6	11	1246	7	0	6	3	0	1022	1027	470	652	90	92	548	39080	47739
+    steps (count, median, worst ms) {'next': [2, '80', '82'], 'next2': [2, '74', '75'], 'forward': [2, '557', '628'], 'back': [2, '80', '81'], 'last': [2, '271', '346'], 'edit after': [1, '85', '85']}
+texlive-slim:2023	paper	pdflatex	943447886		0	0	1	10	12	11	20	128	12	0	11	8	1	436	422	129	219	84	132	98	33745	44696
+    steps (count, median, worst ms) {'next': [4, '91', '121'], 'next2': [4, '78', '83'], 'forward': [3, '86', '94'], 'back': [4, '59', '75'], 'last': [2, '76', '77'], 'edit after': [2, '93', '98']}
+    normal 12 sty: changed: mystyle.sty
+texlive-slim:2024	paper	pdflatex	315926548		0	0	1	10	12	11	20	120	12	0	11	5	1	369	357	172	221	86	95	80	21676	34329
+    steps (count, median, worst ms) {'next': [4, '78', '96'], 'next2': [3, '86', '88'], 'forward': [2, '87', '97'], 'back': [4, '65', '89'], 'last': [1, '95', '95'], 'edit after': [2, '86', '95']}
+    normal 12 preamble: changed: main.tex
+texlive-slim:2023	thesis	pdflatex	504896967		0	0	0	183	6	6	11	1285	7	0	6	4	0	1081	1095	542	783	87	100	353	40754	49189
+    steps (count, median, worst ms) {'next': [2, '101', '103'], 'next2': [2, '100', '100'], 'forward': [2, '111', '111'], 'back': [2, '71', '71'], 'last': [2, '153', '195'], 'edit after': [1, '104', '104']}
+texlive-slim:2024	thesis	pdflatex	244973082		0	0	0	177	6	6	10	1239	7	0	6	2	0	1047	1050	644	835	89	96	507	28552	39215
+    steps (count, median, worst ms) {'next': [2, '91', '100'], 'next2': [2, '88', '92'], 'forward': [2, '425', '427'], 'back': [2, '74', '76'], 'last': [2, '469', '673'], 'edit after': [0, '-', '-']}
+texlive-slim:2025	paper	pdflatex	850853540		0	0	1	9	12	11	20	108	12	0	11	3	0	361	358	160	208	86	130	87	24048	35705
+    steps (count, median, worst ms) {'next': [3, '90', '174'], 'next2': [3, '87', '87'], 'forward': [2, '81', '83'], 'back': [4, '57', '57'], 'last': [1, '81', '81'], 'edit after': [2, '90', '95']}
+    normal 12 sty: changed: mystyle.sty
+texlive-slim:2026	paper	pdflatex	194743647		0	0	1	9	12	11	19	110	12	0	11	5	1	389	374	173	244	88	98	77	25288	35342
+    steps (count, median, worst ms) {'next': [4, '83', '88'], 'next2': [4, '84', '95'], 'forward': [3, '112', '127'], 'back': [4, '63', '69'], 'last': [2, '97', '103'], 'edit after': [2, '99', '108']}
+    normal 12 bib: changed, but not read by TeX itself: refs.bib
+texlive-slim:2025	thesis	pdflatex	812600708		0	0	0	175	6	6	10	1225	7	0	6	1	0	1082	1072	909	1144	99	99	162	29196	39870
+    steps (count, median, worst ms) {'next': [2, '83', '94'], 'next2': [2, '92', '96'], 'forward': [2, '217', '285'], 'back': [2, '72', '77'], 'last': [2, '573', '604'], 'edit after': [1, '98', '98']}
+texlive-slim:2026	thesis	pdflatex	831767931		0	0	0	180	6	6	10	1260	7	0	6	3	0	1128	1169	406	687	90	95	520	29271	39394
+    steps (count, median, worst ms) {'next': [2, '89', '95'], 'next2': [2, '87', '91'], 'forward': [2, '471', '741'], 'back': [2, '75', '85'], 'last': [2, '131', '149'], 'edit after': [1, '108', '108']}
+dangdoan2003/texlive-full:2026	paper	xelatex	290324565		0	0	1	9	20	19	33	180	1	19	19	2	0	1018	1017	427	636	352	394	356	180311	195411
+    steps (count, median, worst ms) {'next': [7, '355', '388'], 'next2': [7, '339', '402'], 'forward': [6, '359', '382'], 'back': [7, '323', '372'], 'last': [2, '361', '388'], 'edit after': [3, '347', '363']}
+    normal 12 sty: changed: mystyle.sty
+dangdoan2003/texlive-full:2026	thesis	xelatex	336834733		0	0	0	178	10	10	17	1966	1	10	10	4	0	1890	1885	991	2341	423	500	590	187860	201057
+    steps (count, median, worst ms) {'next': [4, '411', '526'], 'next2': [4, '400', '676'], 'forward': [4, '724', '1170'], 'back': [4, '455', '629'], 'last': [4, '681', '826'], 'edit after': [1, '512', '512']}
+dangdoan2003/texlive-full:2026	listing	xelatex	373192059		0	0	0	16	8	8	13	144	1	8	8	2	0	1784	1773	417	891	379	440	1024	186408	204387
+    steps (count, median, worst ms) {'next': [3, '349', '460'], 'next2': [3, '450', '452'], 'forward': [3, '538', '936'], 'back': [3, '352', '357'], 'last': [2, '746', '974'], 'edit after': [1, '445', '445']}
+dangdoan2003/texlive-full:2026	beamer	xelatex	311544059		0	0	0	113	7	7	12	904	1	7	7	0	0	5346	5324	987	3249	385	454	2112	193692	203370
+    steps (count, median, worst ms) {'next': [3, '446', '469'], 'next2': [3, '469', '486'], 'forward': [3, '1393', '2063'], 'back': [3, '422', '455'], 'last': [2, '2399', '4026'], 'edit after': [1, '469', '469']}
+dangdoan2003/texlive-full:2026	localfont	xelatex	244808627		0	0	0	9	8	8	13	83	1	8	8	3	0	998	1008	380	494	373	492	349	184522	195866
+    steps (count, median, worst ms) {'next': [3, '344', '366'], 'next2': [3, '338', '354'], 'forward': [3, '382', '384'], 'back': [3, '336', '347'], 'last': [2, '354', '366'], 'edit after': [1, '370', '370']}
+dangdoan2003/texlive-full:2026	packages	xelatex	573960725		0	0	0	64	7	7	12	512	1	7	7	2	0	3810	3937	1220	2094	417	444	1867	192790	221063
+    steps (count, median, worst ms) {'next': [3, '383', '474'], 'next2': [3, '377', '422'], 'forward': [3, '1454', '1817'], 'back': [3, '390', '451'], 'last': [3, '816', '1111'], 'edit after': [1, '391', '391']}
+dangdoan2003/texlive-full:2026	book	xelatex	603504668		0	0	0	573	3	3	5	2292	1	3	3	1	0	6220	6335	2093	4757	580	582	3550	203712	207291
+    steps (count, median, worst ms) {'next': [1, '400', '400'], 'next2': [1, '400', '400'], 'forward': [1, '1895', '1895'], 'back': [1, '540', '540'], 'last': [1, '4561', '4561'], 'edit after': [0, '-', '-']}
+dangdoan2003/texlive-slim:2026	paper	xelatex	995086490		0	0	0	10	10	10	17	110	1	10	10	6	1	506	498	206	271	107	115	121	161763	177223
+    steps (count, median, worst ms) {'next': [4, '98', '102'], 'next2': [4, '106', '114'], 'forward': [3, '103', '111'], 'back': [4, '75', '80'], 'last': [2, '144', '157'], 'edit after': [2, '97', '97']}
+texlive-slim:2022	paper	xelatex	114043290		0	0	0	9	10	10	18	99	1	10	10	3	1	506	493	156	248	106	109	92	181445	193280
+    steps (count, median, worst ms) {'next': [4, '101', '111'], 'next2': [4, '102', '109'], 'forward': [4, '117', '147'], 'back': [4, '77', '80'], 'last': [4, '121', '127'], 'edit after': [2, '108', '126']}
+texlive-slim:2023	paper	xelatex	160892906		0	0	0	9	10	10	18	107	1	10	10	5	0	515	507	180	218	103	117	109	182307	195394
+    steps (count, median, worst ms) {'next': [4, '99', '107'], 'next2': [3, '102', '109'], 'forward': [3, '120', '122'], 'back': [4, '81', '82'], 'last': [3, '123', '132'], 'edit after': [2, '87', '93']}
+texlive-slim:2024	paper	xelatex	458903514		0	0	0	10	10	10	18	111	1	10	10	6	1	466	462	195	263	108	149	101	172085	184918
+    steps (count, median, worst ms) {'next': [4, '98', '123'], 'next2': [4, '104', '107'], 'forward': [3, '145', '166'], 'back': [4, '84', '105'], 'last': [2, '121', '123'], 'edit after': [2, '103', '105']}
+texlive-slim:2025	paper	xelatex	851602562		0	0	0	10	10	10	18	116	1	10	10	3	0	626	589	253	425	111	133	150	160229	176242
+    steps (count, median, worst ms) {'next': [3, '109', '111'], 'next2': [1, '113', '113'], 'forward': [1, '174', '174'], 'back': [4, '85', '111'], 'last': [0, '-', '-'], 'edit after': [2, '115', '127']}
+acadmicid/latex_doc_preview:0.3.0	paper	xelatex	278410610		0	0	0	9	10	10	17	99	1	10	10	3	0	7941	8029	463	856	413	433	514	203573	233664
+    steps (count, median, worst ms) {'next': [4, '374', '387'], 'next2': [4, '371', '413'], 'forward': [4, '436', '472'], 'back': [4, '319', '347'], 'last': [4, '409', '431'], 'edit after': [2, '390', '392']}
+texlive-slim:2026	paper	xelatex	572260386		0	0	0	9	10	10	18	99	1	10	10	5	1	478	465	219	252	101	116	109	163795	176818
+    steps (count, median, worst ms) {'next': [4, '115', '143'], 'next2': [3, '106', '107'], 'forward': [1, '106', '106'], 'back': [4, '73', '79'], 'last': [1, '144', '144'], 'edit after': [2, '103', '113']}
+dangdoan2003/texlive-slim:2026	thesis	xelatex	827512980		0	0	0	177	5	5	9	1062	1	5	5	1	0	1314	1334	379	871	143	198	491	171002	180693
+    steps (count, median, worst ms) {'next': [2, '152', '192'], 'next2': [2, '157', '206'], 'forward': [2, '531', '555'], 'back': [2, '139', '146'], 'last': [1, '574', '574'], 'edit after': [1, '192', '192']}
+dangdoan2003/texlive-full:2026	paper	lualatex	738908996		0	0	1	9	20	19	32	193	20	0	19	9	0	1577	1598	625	962	410	440	455	111548	186549
+    steps (count, median, worst ms) {'next': [7, '428', '473'], 'next2': [7, '440', '496'], 'forward': [7, '499', '651'], 'back': [6, '386', '489'], 'last': [4, '618', '663'], 'edit after': [3, '411', '583']}
+    normal 12 preamble: changed: main.tex
+dangdoan2003/texlive-full:2026	thesis	lualatex	664939159		0	0	0	178	10	10	17	1950	11	0	10	3	0	3918	3892	1308	5930	356	504	2656	186516	206154
+    steps (count, median, worst ms) {'next': [4, '393', '3208'], 'next2': [3, '390', '399'], 'forward': [3, '676', '1262'], 'back': [4, '705', '1003'], 'last': [3, '2802', '2917'], 'edit after': [2, '363', '387']}
+dangdoan2003/texlive-full:2026	beamer	lualatex	394049520		0	0	0	113	7	7	11	904	8	0	7	0	0	6040	6208	2684	6555	366	373	1096	169072	187871
+    steps (count, median, worst ms) {'next': [3, '474', '508'], 'next2': [3, '471', '483'], 'forward': [3, '918', '2959'], 'back': [3, '293', '333'], 'last': [2, '1928', '3246'], 'edit after': [1, '233', '233']}
+dangdoan2003/texlive-full:2026	listing	lualatex	864406744		0	0	0	15	8	8	14	135	9	0	8	2	0	2529	2586	767	1184	425	513	1077	117671	177220
+    steps (count, median, worst ms) {'next': [3, '330', '412'], 'next2': [3, '434', '446'], 'forward': [3, '1224', '1228'], 'back': [3, '336', '750'], 'last': [3, '1277', '1306'], 'edit after': [1, '192', '192']}
+dangdoan2003/texlive-full:2026	localfont	lualatex	749994088		0	0	0	9	8	8	14	81	9	0	8	2	0	1498	1492	515	836	296	329	461	114031	208681
+    steps (count, median, worst ms) {'next': [3, '334', '354'], 'next2': [3, '363', '400'], 'forward': [2, '493', '516'], 'back': [3, '224', '471'], 'last': [2, '549', '551'], 'edit after': [1, '239', '239']}
+dangdoan2003/texlive-full:2026	packages	lualatex	385517988		0	0	0	62	7	7	12	496	8	0	7	3	0	5131	5150	2210	3877	613	674	1706	148322	231191
+    steps (count, median, worst ms) {'next': [3, '499', '728'], 'next2': [3, '644', '733'], 'forward': [3, '1459', '2403'], 'back': [3, '411', '574'], 'last': [3, '976', '2721'], 'edit after': [1, '645', '645']}
+acadmicid/latex_doc_preview:0.3.0	paper	lualatex	356995303		0	0	0	9	10	10	18	105	11	0	10	7	0	1623	1624	818	985	368	382	417	120641	173504
+    steps (count, median, worst ms) {'next': [4, '380', '422'], 'next2': [3, '424', '430'], 'forward': [2, '451', '454'], 'back': [4, '301', '333'], 'last': [2, '499', '504'], 'edit after': [2, '362', '363']}
+dangdoan2003/texlive-full:2026	book	lualatex	757605385		0	0	0	563	3	3	5	2252	4	0	3	2	0	11781	11645	8039	11244	480	502	8308	273994	273994
+    steps (count, median, worst ms) {'next': [1, '536', '536'], 'next2': [1, '512', '512'], 'forward': [1, '5984', '5984'], 'back': [1, '3359', '3359'], 'last': [1, '7045', '7045'], 'edit after': [0, '-', '-']}
+dangdoan2003/texlive-slim:2026	paper	lualatex	452508413		0	0	1	9	10	9	17	91	10	0	9	2	0	1158	1148	422	709	343	367	525	113425	147052
+    steps (count, median, worst ms) {'next': [3, '371', '404'], 'next2': [3, '421', '493'], 'forward': [3, '451', '529'], 'back': [3, '284', '466'], 'last': [3, '514', '588'], 'edit after': [2, '290', '337']}
+    normal 1 image: changed, but not read by TeX itself: img1.png
+texlive-slim:2022	paper	lualatex	917783395		0	0	0	9	10	10	17	103	11	0	10	4	0	1237	1220	506	865	371	422	526	112946	146170
+    steps (count, median, worst ms) {'next': [4, '407', '460'], 'next2': [4, '433', '448'], 'forward': [4, '455', '478'], 'back': [4, '327', '328'], 'last': [3, '564', '609'], 'edit after': [2, '379', '415']}
+texlive-slim:2023	paper	lualatex	929305436		0	0	0	8	10	10	18	95	11	0	10	5	0	1148	1164	511	687	346	409	459	115284	144869
+    steps (count, median, worst ms) {'next': [4, '391', '421'], 'next2': [3, '347', '407'], 'forward': [3, '513', '527'], 'back': [3, '409', '482'], 'last': [2, '547', '632'], 'edit after': [2, '340', '364']}
+texlive-slim:2024	paper	lualatex	861151756		0	0	0	10	10	10	17	110	11	0	10	5	0	1215	1188	571	1063	347	447	516	103576	147553
+    steps (count, median, worst ms) {'next': [3, '395', '436'], 'next2': [3, '591', '615'], 'forward': [3, '492', '549'], 'back': [4, '305', '327'], 'last': [2, '660', '682'], 'edit after': [2, '386', '408']}
+texlive-slim:2025	paper	lualatex	333518171		0	0	0	10	10	10	18	110	11	0	10	2	0	1168	1153	543	616	359	537	505	99549	135901
+    steps (count, median, worst ms) {'next': [4, '377', '418'], 'next2': [4, '422', '443'], 'forward': [3, '482', '575'], 'back': [4, '361', '569'], 'last': [3, '593', '800'], 'edit after': [2, '339', '370']}
+texlive-slim:2026	paper	lualatex	568116598		0	0	0	9	10	10	18	99	11	0	10	5	0	1199	1243	505	629	376	418	524	95752	135530
+    steps (count, median, worst ms) {'next': [4, '372', '385'], 'next2': [4, '407', '435'], 'forward': [3, '452', '485'], 'back': [4, '317', '325'], 'last': [2, '446', '524'], 'edit after': [2, '399', '409']}
+dangdoan2003/texlive-full:2026	paper	pdflatex	517490147	race	0	0	1	9	15	14	25	135	15	0	14	8	0	678	675	327	393	351	423	158	43919	69002
+    steps (count, median, worst ms) {'next': [4, '112', '150'], 'next2': [4, '115', '122'], 'forward': [4, '140', '218'], 'back': [5, '91', '93'], 'last': [2, '136', '143'], 'edit after': [2, '347', '386']}
+    normal 12 sty: none left
+dangdoan2003/texlive-slim:2026	thesis	lualatex	652316530		0	0	0	172	5	5	9	1032	6	0	5	3	0	3692	3786	1662	3044	351	383	2149	154156	166292
+    steps (count, median, worst ms) {'next': [2, '339', '353'], 'next2': [2, '361', '363'], 'forward': [2, '1688', '2860'], 'back': [2, '990', '1672'], 'last': [2, '2152', '2863'], 'edit after': [1, '354', '354']}
+dangdoan2003/texlive-slim:2026	paper	pdflatex	677971343	race	0	0	1	10	10	9	16	100	10	0	9	3	0	349	360	127	187	153	225	108	24522	35974
+    steps (count, median, worst ms) {'next': [4, '79', '89'], 'next2': [4, '77', '90'], 'forward': [3, '115', '128'], 'back': [4, '66', '77'], 'last': [1, '108', '108'], 'edit after': [2, '127', '133']}
+    normal 9 image: changed, but not read by TeX itself: img0.png
+dangdoan2003/texlive-slim:2026	paper	xelatex	746889682	race	0	0	0	10	10	10	18	110	1	10	10	6	0	466	454	152	215	172	253	112	163827	176951
+    steps (count, median, worst ms) {'next': [3, '92', '94'], 'next2': [2, '97', '109'], 'forward': [2, '121', '132'], 'back': [4, '82', '86'], 'last': [1, '126', '126'], 'edit after': [2, '248', '267']}
+dangdoan2003/texlive-full:2026	paper	xelatex	183811712	race	0	0	1	9	15	14	24	141	1	14	14	4	0	1026	1025	424	474	492	530	388	184659	198298
+    steps (count, median, worst ms) {'next': [5, '381', '491'], 'next2': [4, '357', '467'], 'forward': [4, '414', '432'], 'back': [5, '342', '363'], 'last': [1, '356', '356'], 'edit after': [2, '595', '626']}
+    normal 12 sty: none left
+dangdoan2003/texlive-slim:2026	paper	lualatex	454507769	race	0	0	0	9	10	10	18	101	11	0	10	7	0	1232	1228	461	630	542	777	480	103384	141458
+    steps (count, median, worst ms) {'next': [4, '312', '320'], 'next2': [4, '300', '315'], 'forward': [4, '359', '394'], 'back': [4, '284', '288'], 'last': [3, '444', '455'], 'edit after': [2, '524', '548']}
+dangdoan2003/texlive-full:2026	fixture:fontawesome_xelatex	xelatex	493244265		0	0	0	1	3	3	3	4	1	3	3	0	0	741	722	332	342	-	-	305	180145	186463
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [0, '-', '-'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+dangdoan2003/texlive-full:2026	fixture:xelatex_compiler	xelatex	353142854		0	0	0	1	3	3	3	4	1	3	3	0	0	771	748	339	339	-	-	309	179246	185057
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [0, '-', '-'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+dangdoan2003/texlive-full:2026	paper	lualatex	137925957	race	0	0	1	9	15	14	24	135	15	0	14	2	0	1526	1516	663	789	819	923	494	131411	189561
+    steps (count, median, worst ms) {'next': [5, '406', '424'], 'next2': [5, '413', '460'], 'forward': [4, '448', '483'], 'back': [5, '339', '501'], 'last': [2, '496', '523'], 'edit after': [2, '805', '808']}
+    normal 12 sty: none left
+dangdoan2003/texlive-full:2026	fixture:lualatex_compiler	lualatex	968180017		0	0	0	1	3	3	3	4	4	0	3	0	0	699	694	204	217	-	-	94	114820	136758
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [0, '-', '-'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+dangdoan2003/texlive-full:2026	fixture:asymptote	pdflatex	735314683		0	0	0	1	3	3	3	4	4	0	3	0	0	357	366	200	215	-	-	48	39199	55972
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [0, '-', '-'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+dangdoan2003/texlive-full:2026	fixture:tikz_feynman	lualatex	936756317		0	0	0	4	3	3	3	19	4	0	3	1	0	2590	2520	1783	1794	-	-	243	114478	175528
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [1, '139', '139'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+dangdoan2003/texlive-full:2026	fixture:biber_bibliography	pdflatex	140442225		0	0	0	1	3	3	3	4	4	0	3	0	0	709	715	238	658	-	-	73	41414	63222
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [0, '-', '-'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+dangdoan2003/texlive-full:2026	fixture:draft_legacy	pdflatex	717030426		0	0	0	1	3	3	3	4	4	0	3	0	0	356	389	197	197	-	-	52	39029	56023
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [0, '-', '-'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+dangdoan2003/texlive-full:2026	fixture:draft_mode	pdflatex	370847210		0	0	0	1	3	3	3	4	4	0	3	0	0	534	552	212	357	-	-	47	42941	61906
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [0, '-', '-'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+dangdoan2003/texlive-full:2026	fixture:epstopdf	pdflatex	955276370		0	0	0	1																	0	
+    NOT ELIGIBLE runs an external program
+dangdoan2003/texlive-full:2026	fixture:feynmf	pdflatex	465610807		0	0	0	1																	0	
+    NOT ELIGIBLE runs an external program
+dangdoan2003/texlive-full:2026	fixture:fontawesome	pdflatex	759515421		0	0	0	1	3	3	3	4	4	0	3	0	0	359	354	189	196	-	-	43	41640	58352
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [0, '-', '-'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+dangdoan2003/texlive-full:2026	fixture:gnuplot	pdflatex	454675701		0	0	0	1																	0	
+    NOT ELIGIBLE runs an external program
+dangdoan2003/texlive-full:2026	fixture:glossaries	pdflatex	766225551		0	0	0	1	3	3	3	4	4	0	3	0	0	638	656	179	196	-	-	41	41928	59114
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [0, '-', '-'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+dangdoan2003/texlive-full:2026	fixture:knitr	pdflatex	448927272		0	0	0																			
+    N/A stock engine makes no PDF
+dangdoan2003/texlive-full:2026	fixture:hebrew	pdflatex	483110198		0	0	0	1	3	3	3	4	4	0	3	0	0	495	430	201	210	-	-	49	41150	58088
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [0, '-', '-'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+dangdoan2003/texlive-full:2026	fixture:knitr_utf8	pdflatex	832181902		0	0	0																			
+    N/A stock engine makes no PDF
+dangdoan2003/texlive-full:2026	fixture:makeindex	pdflatex	751837603		0	0	0	2	3	3	3	11	4	0	3	1	0	346	342	189	212	-	-	45	39568	58879
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [1, '55', '55'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+dangdoan2003/texlive-full:2026	fixture:makeindex-custom-style	pdflatex	742672428		0	0	0	2	3	3	3	11	4	0	3	1	0	360	362	186	203	-	-	45	40760	59268
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [1, '51', '51'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+dangdoan2003/texlive-full:2026	fixture:multibib_bibliography	pdflatex	289513867		0	0	0	4	3	3	3	16	4	0	3	0	0	315	324	68	209	-	-	49	40703	58210
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [1, '54', '54'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+dangdoan2003/texlive-full:2026	fixture:minted	pdflatex	637152290		0	0	0	1																	0	
+    NOT ELIGIBLE runs an external program
+dangdoan2003/texlive-full:2026	fixture:nomenclature	pdflatex	498679840		0	0	0	1	3	3	3	4	4	0	3	0	0	403	452	187	208	-	-	47	41742	57490
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [0, '-', '-'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+dangdoan2003/texlive-full:2026	fixture:references_in_include	pdflatex	396270902		0	0	0	2	3	3	3	11	4	0	3	1	0	340	324	182	332	-	-	53	40998	59705
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [1, '47', '47'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+dangdoan2003/texlive-full:2026	fixture:simple_bibliography	pdflatex	656433535		0	0	0	1	3	3	3	4	4	0	3	0	0	311	359	187	205	-	-	46	41028	57379
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [0, '-', '-'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+dangdoan2003/texlive-full:2026	fixture:subdirectories	pdflatex	951878354		0	0	0	1	3	3	3	4	4	0	3	0	0	357	366	194	230	-	-	48	41063	58739
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [0, '-', '-'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+acadmicid/latex_doc_preview:0.3.0	fixture:asymptote	pdflatex	127109377		0	0	0	1	3	3	3	4	4	0	3	0	0	331	360	195	199	-	-	44	40829	57454
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [0, '-', '-'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+acadmicid/latex_doc_preview:0.3.0	fixture:draft_legacy	pdflatex	266710999		0	0	0	1	3	3	3	4	4	0	3	0	0	324	338	198	210	-	-	48	40643	57227
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [0, '-', '-'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+acadmicid/latex_doc_preview:0.3.0	fixture:biber_bibliography	pdflatex	296002309		0	0	0	1	3	3	3	4	4	0	3	0	0	843	765	342	349	-	-	52	43506	65246
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [0, '-', '-'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+acadmicid/latex_doc_preview:0.3.0	fixture:draft_mode	pdflatex	640216542		0	0	0	1	3	3	3	4	4	0	3	0	0	621	534	237	428	-	-	54	42948	61210
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [0, '-', '-'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+acadmicid/latex_doc_preview:0.3.0	fixture:epstopdf	pdflatex	694576992		0	0	0	1																	0	
+    NOT ELIGIBLE runs an external program
+acadmicid/latex_doc_preview:0.3.0	fixture:feynmf	pdflatex	943911064		0	0	0	1																	0	
+    NOT ELIGIBLE runs an external program
+acadmicid/latex_doc_preview:0.3.0	fixture:fontawesome	pdflatex	327661846		0	0	0	1	3	3	3	4	4	0	3	0	0	352	348	185	191	-	-	40	40628	57726
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [0, '-', '-'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+acadmicid/latex_doc_preview:0.3.0	fixture:glossaries	pdflatex	918589050		0	0	0	1	3	3	3	4	4	0	3	0	0	574	585	172	184	-	-	37	42258	58698
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [0, '-', '-'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+acadmicid/latex_doc_preview:0.3.0	fixture:gnuplot	pdflatex	680461898		0	0	0	1	3	3	3	4	4	0	3	0	0	693	689	257	268	-	-	45	45700	65706
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [0, '-', '-'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+acadmicid/latex_doc_preview:0.3.0	fixture:knitr	pdflatex	411275025		0	0	0																			
+    N/A stock engine makes no PDF
+acadmicid/latex_doc_preview:0.3.0	fixture:hebrew	pdflatex	643057265		0	0	0	1	3	3	3	4	4	0	3	0	0	358	366	262	351	-	-	47	40788	58018
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [0, '-', '-'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+acadmicid/latex_doc_preview:0.3.0	fixture:knitr_utf8	pdflatex	412567482		0	0	0																			
+    N/A stock engine makes no PDF
+acadmicid/latex_doc_preview:0.3.0	fixture:makeindex	pdflatex	545565280		0	0	0	2	3	3	3	11	4	0	3	1	0	314	314	188	198	-	-	39	43208	61009
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [1, '48', '48'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+acadmicid/latex_doc_preview:0.3.0	fixture:makeindex-custom-style	pdflatex	739130653		0	0	0	2	3	3	3	11	4	0	3	1	0	327	322	173	178	-	-	40	40068	61023
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [1, '54', '54'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+acadmicid/latex_doc_preview:0.3.0	fixture:minted	pdflatex	434384061		0	0	0	1																	0	
+    NOT ELIGIBLE runs an external program
+acadmicid/latex_doc_preview:0.3.0	fixture:multibib_bibliography	pdflatex	111494423		0	0	0	4	3	3	3	16	4	0	3	0	0	347	345	198	213	-	-	52	40593	59122
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [1, '65', '65'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+acadmicid/latex_doc_preview:0.3.0	fixture:nomenclature	pdflatex	538921292		0	0	0	1	3	3	3	4	4	0	3	0	0	370	355	177	186	-	-	41	40912	56864
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [0, '-', '-'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+acadmicid/latex_doc_preview:0.3.0	fixture:references_in_include	pdflatex	875376652		0	0	0	2	3	3	3	11	4	0	3	1	0	326	312	191	194	-	-	48	40602	58761
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [1, '59', '59'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+acadmicid/latex_doc_preview:0.3.0	fixture:simple_bibliography	pdflatex	714594083		0	0	0	1	3	3	3	4	4	0	3	0	0	325	352	180	192	-	-	45	40276	56217
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [0, '-', '-'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+acadmicid/latex_doc_preview:0.3.0	fixture:subdirectories	pdflatex	286719682		0	0	0	1	3	3	3	4	4	0	3	0	0	357	360	196	220	-	-	37	42727	60094
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [0, '-', '-'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+dangdoan2003/texlive-slim:2026	fixture:asymptote	pdflatex	250135845		0	0	0																			
+    N/A stock engine makes no PDF
+dangdoan2003/texlive-slim:2026	fixture:biber_bibliography	pdflatex	275929782		0	0	0																			
+    N/A stock engine makes no PDF
+dangdoan2003/texlive-slim:2026	fixture:draft_legacy	pdflatex	617983608		0	0	0	1	2	2	2	3	3	0	2	0	0	117	111	60	66	-	-	23	24144	28434
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [0, '-', '-'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+dangdoan2003/texlive-slim:2026	fixture:draft_mode	pdflatex	300374202		0	0	0	1	2	2	2	3	3	0	2	0	0	333	300	76	77	-	-	24	26502	32746
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [0, '-', '-'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+dangdoan2003/texlive-slim:2026	fixture:epstopdf	pdflatex	130056738		0	0	0	1																	0	
+    NOT ELIGIBLE runs an external program
+dangdoan2003/texlive-slim:2026	fixture:feynmf	pdflatex	821587703		0	0	0																			
+    N/A stock engine makes no PDF
+dangdoan2003/texlive-slim:2026	fixture:fontawesome	pdflatex	911620625		0	0	0																			
+    N/A stock engine makes no PDF
+dangdoan2003/texlive-slim:2026	fixture:glossaries	pdflatex	893767423		0	0	0																			
+    N/A stock engine makes no PDF
+dangdoan2003/texlive-slim:2026	fixture:gnuplot	pdflatex	834979552		0	0	0																			
+    N/A stock engine makes no PDF
+dangdoan2003/texlive-slim:2026	fixture:hebrew	pdflatex	760841160		0	0	0																			
+    N/A stock engine makes no PDF
+dangdoan2003/texlive-slim:2026	fixture:knitr	pdflatex	741343075		0	0	0																			
+    N/A stock engine makes no PDF
+dangdoan2003/texlive-slim:2026	fixture:knitr_utf8	pdflatex	574227678		0	0	0																			
+    N/A stock engine makes no PDF
+dangdoan2003/texlive-slim:2026	fixture:makeindex	pdflatex	882484108		0	0	0	2	2	2	2	8	3	0	2	1	0	101	104	40	46	-	-	18	23579	28587
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [1, '20', '20'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+dangdoan2003/texlive-slim:2026	fixture:makeindex-custom-style	pdflatex	570221119		0	0	0	2	2	2	2	8	3	0	2	1	0	146	99	50	59	-	-	17	22950	29819
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [1, '30', '30'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+dangdoan2003/texlive-slim:2026	fixture:minted	pdflatex	979373543		0	0	0																			
+    N/A stock engine makes no PDF
+dangdoan2003/texlive-slim:2026	fixture:multibib_bibliography	pdflatex	852268823		0	0	0																			
+    N/A stock engine makes no PDF
+dangdoan2003/texlive-slim:2026	fixture:nomenclature	pdflatex	503365199		0	0	0																			
+    N/A stock engine makes no PDF
+dangdoan2003/texlive-slim:2026	fixture:references_in_include	pdflatex	825817903		0	0	0	2	2	2	2	8	3	0	2	1	0	96	103	161	264	-	-	14	24036	29948
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [1, '15', '15'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+dangdoan2003/texlive-slim:2026	fixture:simple_bibliography	pdflatex	541497078		0	0	0	1	2	2	2	3	3	0	2	0	0	225	102	57	73	-	-	19	24104	28402
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [0, '-', '-'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+dangdoan2003/texlive-slim:2026	fixture:subdirectories	pdflatex	387267265		0	0	0	1	2	2	2	3	3	0	2	0	0	123	120	55	60	-	-	20	23906	28720
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [0, '-', '-'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+texlive-slim:2022	fixture:asymptote	pdflatex	893262821		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2022	fixture:biber_bibliography	pdflatex	945034521		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2022	fixture:draft_legacy	pdflatex	352969645		0	0	0	1	2	2	2	3	3	0	2	0	0	170	168	55	59	-	-	23	35742	39939
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [0, '-', '-'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+texlive-slim:2022	fixture:draft_mode	pdflatex	772517289		0	0	0	1	2	2	2	3	3	0	2	0	0	471	315	75	78	-	-	20	36234	41775
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [0, '-', '-'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+texlive-slim:2022	fixture:epstopdf	pdflatex	929817292		0	0	0	1																	0	
+    NOT ELIGIBLE runs an external program
+texlive-slim:2022	fixture:feynmf	pdflatex	996575551		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2022	fixture:fontawesome	pdflatex	473348465		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2022	fixture:glossaries	pdflatex	682749083		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2022	fixture:gnuplot	pdflatex	623505058		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2022	fixture:hebrew	pdflatex	756016520		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2022	fixture:knitr	pdflatex	947518649		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2022	fixture:knitr_utf8	pdflatex	774690294		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2022	fixture:makeindex	pdflatex	876567364		0	0	0	2	2	2	2	8	3	0	2	1	0	140	157	67	95	-	-	12	35528	40512
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [1, '22', '22'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+texlive-slim:2022	fixture:makeindex-custom-style	pdflatex	679328777		0	0	0	2	2	2	2	8	3	0	2	1	0	151	149	50	61	-	-	16	35672	40606
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [1, '28', '28'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+texlive-slim:2022	fixture:minted	pdflatex	383486808		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2022	fixture:multibib_bibliography	pdflatex	998113934		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2022	fixture:nomenclature	pdflatex	935166747		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2022	fixture:references_in_include	pdflatex	564335144		0	0	0	2	2	2	2	8	3	0	2	1	0	136	194	55	60	-	-	15	33810	38858
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [1, '22', '22'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+texlive-slim:2022	fixture:simple_bibliography	pdflatex	743762968		0	0	0	1	2	2	2	3	3	0	2	0	0	146	163	48	56	-	-	26	35554	39376
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [0, '-', '-'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+texlive-slim:2022	fixture:subdirectories	pdflatex	843117647		0	0	0	1	2	2	2	3	3	0	2	0	0	170	171	68	79	-	-	55	33754	38087
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [0, '-', '-'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+texlive-slim:2023	fixture:asymptote	pdflatex	732178152		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2023	fixture:biber_bibliography	pdflatex	228656243		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2023	fixture:draft_legacy	pdflatex	648451088		0	0	0	1	2	2	2	3	3	0	2	0	0	252	219	57	57	-	-	23	33734	38128
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [0, '-', '-'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+texlive-slim:2023	fixture:draft_mode	pdflatex	401334799		0	0	0	1	2	2	2	3	3	0	2	0	0	411	427	89	90	-	-	36	35788	41524
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [0, '-', '-'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+texlive-slim:2023	fixture:epstopdf	pdflatex	739876063		0	0	0	1																	0	
+    NOT ELIGIBLE runs an external program
+texlive-slim:2023	fixture:feynmf	pdflatex	684332149		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2023	fixture:fontawesome	pdflatex	985763520		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2023	fixture:glossaries	pdflatex	508890196		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2023	fixture:gnuplot	pdflatex	162249534		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2023	fixture:hebrew	pdflatex	567199428		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2023	fixture:knitr	pdflatex	730416300		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2023	fixture:knitr_utf8	pdflatex	877061245		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2023	fixture:makeindex	pdflatex	960597111		0	0	0	2	2	2	2	8	3	0	2	1	0	147	162	146	243	-	-	50	33744	38805
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [1, '21', '21'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+texlive-slim:2023	fixture:makeindex-custom-style	pdflatex	302558016		0	0	0	2	2	2	2	8	3	0	2	1	0	141	150	40	42	-	-	18	33792	39185
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [1, '18', '18'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+texlive-slim:2023	fixture:minted	pdflatex	591050430		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2023	fixture:multibib_bibliography	pdflatex	925685828		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2023	fixture:nomenclature	pdflatex	842797811		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2023	fixture:references_in_include	pdflatex	633383692		0	0	0	2	2	2	2	8	3	0	2	1	0	216	167	47	50	-	-	45	33744	39242
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [1, '17', '17'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+texlive-slim:2023	fixture:simple_bibliography	pdflatex	554364051		0	0	0	1	2	2	2	3	3	0	2	0	0	154	178	67	88	-	-	20	35914	39967
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [0, '-', '-'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+texlive-slim:2023	fixture:subdirectories	pdflatex	671740105		0	0	0	1	2	2	2	3	3	0	2	0	0	192	175	56	56	-	-	16	33818	38298
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [0, '-', '-'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+texlive-slim:2024	fixture:asymptote	pdflatex	941754955		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2024	fixture:biber_bibliography	pdflatex	234755427		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2024	fixture:draft_legacy	pdflatex	934594526		0	0	0	1	2	2	2	3	3	0	2	0	0	189	152	113	163	-	-	19	21794	26244
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [0, '-', '-'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+texlive-slim:2024	fixture:draft_mode	pdflatex	668193653		0	0	0	1	2	2	2	3	3	0	2	0	0	428	336	72	72	-	-	33	25860	31675
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [0, '-', '-'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+texlive-slim:2024	fixture:epstopdf	pdflatex	640221636		0	0	0	1																	0	
+    NOT ELIGIBLE runs an external program
+texlive-slim:2024	fixture:feynmf	pdflatex	706139746		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2024	fixture:fontawesome	pdflatex	786209891		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2024	fixture:glossaries	pdflatex	820227719		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2024	fixture:gnuplot	pdflatex	560614778		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2024	fixture:hebrew	pdflatex	601370441		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2024	fixture:knitr	pdflatex	229567165		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2024	fixture:knitr_utf8	pdflatex	594478690		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2024	fixture:makeindex	pdflatex	538414215		0	0	0	2	2	2	2	8	3	0	2	1	0	86	78	51	54	-	-	20	21768	28574
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [1, '28', '28'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+texlive-slim:2024	fixture:makeindex-custom-style	pdflatex	497156506		0	0	0	2	2	2	2	8	3	0	2	1	0	108	94	48	56	-	-	68	21167	26999
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [1, '41', '41'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+texlive-slim:2024	fixture:minted	pdflatex	301154071		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2024	fixture:multibib_bibliography	pdflatex	222618379		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2024	fixture:nomenclature	pdflatex	712463745		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2024	fixture:references_in_include	pdflatex	833797722		0	0	0	2	2	2	2	8	3	0	2	1	0	89	92	48	49	-	-	17	21656	27180
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [1, '25', '25'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+texlive-slim:2024	fixture:simple_bibliography	pdflatex	474590939		0	0	0	1	2	2	2	3	3	0	2	0	0	87	106	47	49	-	-	61	23712	27734
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [0, '-', '-'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+texlive-slim:2024	fixture:subdirectories	pdflatex	886419217		0	0	0	1	2	2	2	3	3	0	2	0	0	116	118	59	63	-	-	17	21684	26234
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [0, '-', '-'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+texlive-slim:2025	fixture:asymptote	pdflatex	530590638		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2025	fixture:biber_bibliography	pdflatex	548337474		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2025	fixture:draft_legacy	pdflatex	317955148		0	0	0	1	2	2	2	3	3	0	2	0	0	138	184	134	180	-	-	95	24040	28720
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [0, '-', '-'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+texlive-slim:2025	fixture:draft_mode	pdflatex	796902898		0	0	0	1	2	2	2	3	3	0	2	0	0	439	319	75	79	-	-	20	24544	30714
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [0, '-', '-'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+texlive-slim:2025	fixture:epstopdf	pdflatex	864040414		0	0	0	1																	0	
+    NOT ELIGIBLE runs an external program
+texlive-slim:2025	fixture:feynmf	pdflatex	614108460		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2025	fixture:fontawesome	pdflatex	688383540		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2025	fixture:glossaries	pdflatex	891284363		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2025	fixture:gnuplot	pdflatex	168652983		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2025	fixture:hebrew	pdflatex	482106061		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2025	fixture:knitr	pdflatex	312950122		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2025	fixture:knitr_utf8	pdflatex	360856725		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2025	fixture:makeindex	pdflatex	812155287		0	0	0	2	2	2	2	8	3	0	2	1	0	96	109	61	75	-	-	21	22100	27850
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [1, '21', '21'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+texlive-slim:2025	fixture:makeindex-custom-style	pdflatex	878816627		0	0	0	2	2	2	2	8	3	0	2	1	0	98	94	50	52	-	-	16	24064	29796
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [1, '20', '20'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+texlive-slim:2025	fixture:minted	pdflatex	146387967		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2025	fixture:multibib_bibliography	pdflatex	608013204		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2025	fixture:nomenclature	pdflatex	665817440		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2025	fixture:references_in_include	pdflatex	940449179		0	0	0	2	2	2	2	8	3	0	2	1	0	106	219	53	55	-	-	63	23864	29667
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [1, '20', '20'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+texlive-slim:2025	fixture:simple_bibliography	pdflatex	489633555		0	0	0	1	2	2	2	3	3	0	2	0	0	96	146	52	54	-	-	17	23882	28066
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [0, '-', '-'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+texlive-slim:2025	fixture:subdirectories	pdflatex	696114610		0	0	0	1	2	2	2	3	3	0	2	0	0	124	127	76	92	-	-	22	24084	28855
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [0, '-', '-'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+texlive-slim:2026	fixture:asymptote	pdflatex	136034457		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2026	fixture:biber_bibliography	pdflatex	812275361		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2026	fixture:draft_legacy	pdflatex	280071237		0	0	0	1	2	2	2	3	3	0	2	0	0	127	142	57	60	-	-	19	23658	28287
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [0, '-', '-'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+texlive-slim:2026	fixture:draft_mode	pdflatex	158247178		0	0	0	1	2	2	2	3	3	0	2	0	0	442	276	73	77	-	-	24	24326	30560
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [0, '-', '-'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+texlive-slim:2026	fixture:epstopdf	pdflatex	273607420		0	0	0	1																	0	
+    NOT ELIGIBLE runs an external program
+texlive-slim:2026	fixture:feynmf	pdflatex	360561208		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2026	fixture:fontawesome	pdflatex	721454293		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2026	fixture:glossaries	pdflatex	524661631		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2026	fixture:gnuplot	pdflatex	779039817		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2026	fixture:hebrew	pdflatex	213635265		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2026	fixture:knitr	pdflatex	985074107		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2026	fixture:knitr_utf8	pdflatex	157159941		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2026	fixture:makeindex	pdflatex	833935977		0	0	0	2	2	2	2	8	3	0	2	1	0	93	92	49	55	-	-	15	23484	28995
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [1, '25', '25'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+texlive-slim:2026	fixture:makeindex-custom-style	pdflatex	915412970		0	0	0	2	2	2	2	8	3	0	2	1	0	100	96	51	53	-	-	90	23578	29944
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [1, '24', '24'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+texlive-slim:2026	fixture:minted	pdflatex	661994573		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2026	fixture:multibib_bibliography	pdflatex	716899820		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2026	fixture:nomenclature	pdflatex	688449694		0	0	0																			
+    N/A stock engine makes no PDF
+texlive-slim:2026	fixture:references_in_include	pdflatex	754915326		0	0	0	2	2	2	2	8	3	0	2	1	0	103	114	125	197	-	-	28	24046	29860
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [1, '75', '75'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+texlive-slim:2026	fixture:simple_bibliography	pdflatex	265016616		0	0	0	1	2	2	2	3	3	0	2	0	0	85	100	42	42	-	-	16	24010	28259
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [0, '-', '-'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}
+texlive-slim:2026	fixture:subdirectories	pdflatex	317231178		0	0	0	1	2	2	2	3	3	0	2	0	0	125	120	63	67	-	-	17	23634	28412
+    steps (count, median, worst ms) {'next': [0, '-', '-'], 'next2': [0, '-', '-'], 'forward': [0, '-', '-'], 'back': [0, '-', '-'], 'last': [0, '-', '-'], 'edit after': [0, '-', '-']}

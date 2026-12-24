@@ -48,7 +48,7 @@ function PreviewLogsPaneMaxEntriesContent({
 
   const handleEnableStopOnFirstErrorClick = useCallback(() => {
     enableStopOnFirstError()
-    startCompile({ stopOnFirstError: true })
+    startCompile({ stopOnFirstError: true, wholeDocument: true })
     setAnimateCompileDropdownArrow(true)
   }, [enableStopOnFirstError, startCompile, setAnimateCompileDropdownArrow])
 

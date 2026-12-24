@@ -172,6 +172,10 @@ async function sendRequest(project, projectId, userId, options) {
       ...options,
       syncType: 'full',
     })
+  } else if (result.status === 'unavailable' && options.currentPages) {
+    // Another server has no saved pages: keep this one, the editor then asks
+    // for the whole document.
+    result = { ...result, status: 'page-unavailable' }
   } else if (result.status === 'unavailable') {
     result = await sendRequestOnce(null, projectId, userId, {
       ...options,
@@ -206,6 +210,15 @@ async function sendRequestOnce(project, projectId, userId, options) {
 async function sendExternalRequest(submissionId, clsiRequest, options) {
   if (options == null) {
     options = {}
+  }
+  // fastCompile and currentPages are for the editor only
+  if (clsiRequest?.compile?.options) {
+    const { fastCompile, currentPages, ...externalOptions } =
+      clsiRequest.compile.options
+    clsiRequest = {
+      ...clsiRequest,
+      compile: { ...clsiRequest.compile, options: externalOptions },
+    }
   }
   // An external job specification must not select an unlimited compile.
   const defaultTimeout = Settings.defaultFeatures?.compileTimeout
@@ -356,6 +369,10 @@ async function _sendBuiltRequest(projectId, userId, req, options) {
     clsiCacheShard: compile.clsiCacheShard,
     baseHistoryVersion: compile.baseHistoryVersion,
     instanceType: compile.instanceType,
+    ...(compile.currentPages && { currentPages: compile.currentPages }),
+    ...(compile.fastCompileReason && {
+      fastCompileReason: compile.fastCompileReason,
+    }),
   }
 }
 
@@ -1250,6 +1267,11 @@ function _finaliseRequest(projectId, options, project, docs, files) {
           hasPremiumCompiles &&
           _imageHasCheckpointing(project.imageName),
         stopOnFirstError: Boolean(options.stopOnFirstError),
+        // only set by the editor's compile route, for users with access
+        ...(options.fastCompile && {
+          fastCompile: true,
+          ...(options.currentPages && { currentPages: options.currentPages }),
+        }),
         check: options.check,
         syncType: options.syncType,
         syncState: options.syncState,

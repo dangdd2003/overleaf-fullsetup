@@ -506,6 +506,15 @@ describe('ProjectController', function () {
       })
     )
 
+    vi.doMock(
+      '../../../../app/src/Features/Compile/FastCompileAccess.mjs',
+      () => ({
+        hasFastCompileAccess: (ctx.hasFastCompileAccess = sinon
+          .stub()
+          .resolves(false)),
+      })
+    )
+
     ctx.adminOverrides = {}
     vi.doMock(
       '../../../../app/src/Features/Subscription/AdminFeatureOverride.mjs',
@@ -1003,6 +1012,20 @@ describe('ProjectController', function () {
       ctx.InactiveProjectManager.promises.reactivateProjectIfRequired.resolves()
       ctx.ProjectUpdateHandler.promises.markAsOpened.resolves()
     })
+
+    for (const canUse of [false, true]) {
+      it(`tells the editor that fast compile is usable: ${canUse}`, async function (ctx) {
+        ctx.hasFastCompileAccess.resolves(canUse)
+        await new Promise(resolve => {
+          ctx.res.render = (pageName, opts) => {
+            expect(opts.canUseFastCompile).to.equal(canUse)
+            resolve()
+          }
+          ctx.ProjectController.loadEditor(ctx.req, ctx.res)
+        })
+        sinon.assert.calledWith(ctx.hasFastCompileAccess, ctx.user._id)
+      })
+    }
 
     for (const [stored, adminSwitch, expected] of [
       [true, undefined, true],

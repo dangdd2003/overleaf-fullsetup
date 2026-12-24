@@ -36,6 +36,7 @@ type SwitchKey =
   | 'pandocConversions'
   | 'bulkImport'
   | 'pythonRunner'
+  | 'fastCompile'
   | 'library'
   | 'visualBibEditor'
   | 'citeAutocomplete'
@@ -69,6 +70,7 @@ export function featureLabels(
     pandocConversions: t('document_conversion', 'Document conversion'),
     bulkImport: t('bulk_project_import', 'Bulk project import'),
     pythonRunner: t('python_runner', 'Python runner'),
+    fastCompile: t('fast_compile', 'Fast compile'),
     library: t('my_library', 'My Library'),
     visualBibEditor: t('visual_bib_editor', 'Visual .bib editor'),
     citeAutocomplete: t(
@@ -169,6 +171,7 @@ const SWITCHES: SwitchKey[] = [
   'pandocConversions',
   'bulkImport',
   'pythonRunner',
+  'fastCompile',
   'library',
   'visualBibEditor',
   'citeAutocomplete',
@@ -211,6 +214,7 @@ function formFrom(user: any): Form {
     pandocConversions: isOn(f, 'pandocConversions'),
     bulkImport: isOn(f, 'bulkImport'),
     pythonRunner: isOn(f, 'pythonRunner'),
+    fastCompile: isOn(f, 'fastCompile'),
     library: isOn(f, 'library'),
     visualBibEditor: isOn(f, 'visualBibEditor'),
     citeAutocomplete: isOn(f, 'citeAutocomplete'),
@@ -270,6 +274,7 @@ export default function AdminUserFeaturesTab({
   pandocConversionsEnabled = false,
   bulkImportEnabled = false,
   pythonRunnerEnabled = false,
+  fastCompileEnabled = false,
   offlineEditingEnabled = false,
   gitBridgeEnabled = false,
   mcpEnabled = false,
@@ -291,6 +296,7 @@ export default function AdminUserFeaturesTab({
   pandocConversionsEnabled?: boolean
   bulkImportEnabled?: boolean
   pythonRunnerEnabled?: boolean
+  fastCompileEnabled?: boolean
   offlineEditingEnabled?: boolean
   gitBridgeEnabled?: boolean
   mcpEnabled?: boolean
@@ -455,6 +461,7 @@ export default function AdminUserFeaturesTab({
           timeoutValid,
           t('admin_features_compile_timeout_hint', 'Seconds, from 1 to 600')
         ),
+        ...(fastCompileEnabled ? [switchRow('fastCompile')] : []),
         switchRow('symbolPalette'),
         ...(offlineEditingEnabled
           ? [

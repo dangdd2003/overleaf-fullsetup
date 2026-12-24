@@ -1531,6 +1531,11 @@ module.exports = {
     process.env.ENABLE_PANDOC_CONVERSIONS === 'true',
 
   enableGoogleDriveSync: process.env.GOOGLE_DRIVE_ENABLED === 'true',
+
+  // Current page mode of the Recompile menu (Docker runner only)
+  enableFastCompile:
+    process.env.FAST_COMPILE_ENABLED === 'true' &&
+    (process.env.DOCKER_RUNNER || process.env.SANDBOXED_COMPILES) === 'true',
 }
 
 // Modules may be omitted from a checkout or build.

@@ -10,6 +10,8 @@ import {
 import 'pdfjs-dist/web/pdf_viewer.css'
 import browser from '@/features/source-editor/extensions/browser'
 import { PDFFile } from '@ol-types/compile'
+import { debugConsole } from '@/utils/debugging'
+import type { PDFDocumentProxy } from 'pdfjs-dist/types/src/display/api'
 
 const DEFAULT_RANGE_CHUNK_SIZE = 128 * 1024 // 128K chunks
 
@@ -19,6 +21,12 @@ export default class PDFJSWrapper {
   private readonly linkService: PDFLinkService
   private readonly pdfCachingTransportFactory: any
   private url?: string
+  // pages swapped in by replacePages, each one from its own one-page document
+  private readonly pageDocuments = new Map<number, PDFDocumentProxy>()
+  private readonly latestSwaps = new Map<number, number>()
+  private swapCount = 0
+  private documentCount = 0
+  private documentSet?: Promise<void>
 
   // eslint-disable-next-line no-useless-constructor
   constructor(public container: HTMLDivElement) {
@@ -61,6 +69,11 @@ export default class PDFJSWrapper {
     handleFetchError: (error: any) => void
   }) {
     this.url = url
+    this.documentCount++
+    let markDocumentSet = () => {}
+    this.documentSet = new Promise(resolve => {
+      markDocumentSet = resolve
+    })
 
     const rangeTransport = this.pdfCachingTransportFactory({
       url,
@@ -83,6 +96,7 @@ export default class PDFJSWrapper {
 
       // check that this is still the current URL
       if (url !== this.url) {
+        markDocumentSet()
         return
       }
 
@@ -101,8 +115,16 @@ export default class PDFJSWrapper {
       }
 
       const setDocument = () => {
-        this.viewer.setDocument(doc)
-        this.linkService.setDocument(doc)
+        // setDocument cancels all rendering, so swapped pages can go after it
+        const swapped = [...this.pageDocuments.values()]
+        this.pageDocuments.clear()
+        try {
+          this.viewer.setDocument(doc)
+          this.linkService.setDocument(doc)
+        } finally {
+          swapped.forEach(destroyDocument)
+          markDocumentSet()
+        }
       }
 
       const container = this.container as typeof this.container & {
@@ -137,6 +159,7 @@ export default class PDFJSWrapper {
 
       return doc
     } catch (error: any) {
+      markDocumentSet()
       if (
         !error ||
         !(error instanceof PDFJS.ResponseException && error.missing === true)
@@ -148,6 +171,89 @@ export default class PDFJSWrapper {
 
       throw error
     }
+  }
+
+  // Swap single pages of the shown document, keeping scroll position and zoom.
+  // The old canvas stays on screen until the new page is drawn.
+  async replacePages(
+    pages: { page: number; url: string }[],
+    signal: AbortSignal
+  ) {
+    const documentCount = this.documentCount
+    const swap = ++this.swapCount
+    for (const { page } of pages) {
+      this.latestSwaps.set(page, swap)
+    }
+    // a document that is still loading is older than these pages
+    await this.documentSet
+    await this.viewer.firstPagePromise
+
+    const isCurrent = () =>
+      !signal.aborted && documentCount === this.documentCount
+    if (!isCurrent()) {
+      return
+    }
+
+    const wanted = pages.filter(
+      ({ page }) => page >= 1 && page <= this.viewer.pagesCount
+    )
+    const results = await Promise.allSettled(
+      wanted.map(({ url }) => loadPage(url, signal))
+    )
+
+    // keep the first page on screen where it is, if a page above changes size
+    const anchor = (this.viewer as any)._getVisiblePages().first?.view.div
+    const anchorTop = anchor?.offsetTop
+    const { scrollTop } = this.container
+    const unused: PDFDocumentProxy[] = []
+    let failure: unknown
+
+    results.forEach((result, index) => {
+      const { page } = wanted[index]
+      if (result.status === 'rejected') {
+        failure = result.reason
+        return
+      }
+      const { doc, pdfPage } = result.value
+      if (!isCurrent() || this.latestSwaps.get(page) !== swap) {
+        unused.push(doc)
+        return
+      }
+      const previous = this.pageDocuments.get(page)
+      if (previous) {
+        unused.push(previous)
+      }
+      this.pageDocuments.set(page, doc)
+      swapPage(this.viewer.getPageView(page - 1), pdfPage)
+    })
+
+    if (isCurrent()) {
+      if (anchor && anchor.offsetTop !== anchorTop) {
+        this.container.scrollTop = scrollTop + anchor.offsetTop - anchorTop
+      }
+      this.viewer.update()
+    }
+    unused.forEach(destroyDocument)
+
+    if (failure && isCurrent()) {
+      throw failure
+    }
+  }
+
+  // free the swapped pages when the viewer goes away
+  destroyPageDocuments() {
+    this.documentCount++
+    this.pageDocuments.forEach(destroyDocument)
+    this.pageDocuments.clear()
+  }
+
+  // the first and last page on screen, 1-based
+  get visiblePages() {
+    if (!this.isVisible() || !this.viewer.pagesCount) {
+      return null
+    }
+    const { first, last } = (this.viewer as any)._getVisiblePages()
+    return first ? { from: first.id as number, to: last.id as number } : null
   }
 
   async fetchAllData() {
@@ -269,4 +375,55 @@ export default class PDFJSWrapper {
   isVisible() {
     return this.viewer.container.offsetParent !== null
   }
+}
+
+// Read the whole file at once: the server removes old page files, and the page
+// is drawn again after zooming or scrolling.
+async function loadPage(url: string, signal: AbortSignal) {
+  const response = await fetch(url, { signal })
+  if (!response.ok) {
+    throw new Error(`Failed to load page: ${response.status}`)
+  }
+  const data = new Uint8Array(await response.arrayBuffer())
+  // passing the shared worker stops destroy() from shutting it down
+  const worker = PDFJS.PDFWorker.fromPort({
+    port: PDFJS.GlobalWorkerOptions.workerPort as any,
+  })
+  const loadingTask = loadPdfDocumentFromUrl(url, { data, worker })
+  try {
+    const doc = await loadingTask.promise
+    return { doc, pdfPage: await doc.getPage(1) }
+  } catch (error) {
+    await loadingTask.destroy()
+    throw error
+  }
+}
+
+function destroyDocument(doc: PDFDocumentProxy) {
+  doc.loadingTask.destroy().catch(error => debugConsole.warn(error))
+}
+
+// Like PDFPageView.setPdfPage, but keeps the canvas (and so the old page on
+// screen) until the next render has finished. Written for pdfjs-dist 5.1.91.
+function swapPage(pageView: any, pdfPage: any) {
+  const shown = pageView.div.querySelector(
+    '.canvasWrapper canvas:not([aria-hidden])'
+  )
+  // A replacement is being drawn off screen: cancelling it would also remove
+  // the canvas on screen, so drop the cancel handler first.
+  if (pageView.renderTask && shown && shown !== pageView.canvas) {
+    pageView.renderTask.onError = null
+    pageView.canvas.width = pageView.canvas.height = 0
+    pageView.canvas = shown
+  }
+
+  pageView.pdfPage = pdfPage
+  pageView.pdfPageRotate = pdfPage.rotate
+  pageView.viewport = pdfPage.getViewport({
+    scale: pageView.scale * PDFJS.PixelsPerInch.PDF_TO_CSS_UNITS,
+    rotation: (pageView.rotation + pdfPage.rotate) % 360,
+  })
+  PDFJS.setLayerDimensions(pageView.div, pageView.viewport, true, false)
+  pageView.outputScale = null
+  pageView.reset({ keepCanvasWrapper: true })
 }

@@ -356,6 +356,86 @@ describe('ClsiManager', function () {
       }
     })
 
+    describe('fast compile', function () {
+      const pages = { from: 2, to: 3 }
+      const base = { compileBackendClass: 'free', compileGroup: 'standard' }
+      async function send(ctx, options) {
+        const result = await ctx.ClsiManager.promises.sendRequest(
+          null,
+          ctx.project._id,
+          ctx.user_id,
+          { ...base, ...options }
+        )
+        const { json } = ctx.FetchUtils.fetchStringWithResponse.lastCall.args[1]
+        return { result, json }
+      }
+
+      it('adds nothing to the request without fastCompile', async function (ctx) {
+        const today = (await send(ctx, {})).json
+        const { json } = await send(ctx, {
+          fastCompile: false,
+          currentPages: pages,
+        })
+        expect(json).to.deep.equal(today)
+        expect(json.compile.options).to.not.have.any.keys(
+          'fastCompile',
+          'currentPages'
+        )
+      })
+
+      it('sends fastCompile and currentPages', async function (ctx) {
+        const whole = (await send(ctx, { fastCompile: true })).json
+        expect(whole.compile.options.fastCompile).to.equal(true)
+        expect(whole.compile.options).to.not.have.property('currentPages')
+        const page = (
+          await send(ctx, { fastCompile: true, currentPages: pages })
+        ).json
+        expect(page.compile.options.currentPages).to.deep.equal(pages)
+      })
+
+      it('returns the page answer with the page files', async function (ctx) {
+        const path = 'page-0123456789abcdef.pdf'
+        ctx.responseBody.compile.currentPages = [2]
+        ctx.responseBody.compile.fastCompileReason = 'compiler'
+        ctx.responseBody.compile.outputFiles = [
+          {
+            path,
+            url: `http://${CLSI_HOST}/project/p/build/b/output/${path}`,
+            type: 'pdf',
+            build: 'b',
+            size: 123,
+          },
+        ]
+        const { result } = await send(ctx, {
+          fastCompile: true,
+          currentPages: pages,
+        })
+        expect(result.currentPages).to.deep.equal([2])
+        expect(result.fastCompileReason).to.equal('compiler')
+        expect(result.outputFiles[0]).to.deep.equal({
+          path,
+          url: `/project/p/build/b/output/${path}`,
+          type: 'pdf',
+          build: 'b',
+        })
+      })
+
+      it('keeps the server and does not retry a page request when unavailable', async function (ctx) {
+        ctx.FetchUtils.fetchStringWithResponse.rejects(
+          new RequestFailedError('', {}, { status: 503 })
+        )
+        const result = await ctx.ClsiManager.promises.sendRequest(
+          null,
+          ctx.project._id,
+          ctx.user_id,
+          { ...base, fastCompile: true, currentPages: pages }
+        )
+        expect(result.status).to.equal('page-unavailable')
+        sinon.assert.calledOnce(ctx.FetchUtils.fetchStringWithResponse)
+        sinon.assert.notCalled(ctx.ClsiCookieManager.promises.clearServerId)
+      })
+    })
+
     describe('with a successful compile', function () {
       const buildId = '18fbe9e7564-30dcb2f71250c690'
 
@@ -1709,6 +1789,15 @@ describe('ClsiManager', function () {
       expect(options.json.compile.options.timeout).to.equal(60)
       expect(options.json.compile.options.compileGroup).to.equal('standard')
       expect(request.compile.options.timeout).to.equal(-1)
+    })
+
+    it('does not let an external request ask for a fast compile', async function (ctx) {
+      const request = { compile: { options: { fastCompile: true, currentPages: { from: 1, to: 2 } }, resources: [] } }
+      await ctx.ClsiManager.promises.sendExternalRequest(ctx.submissionId, request, {
+        compileBackendClass: 'free', compileGroup: 'standard',
+      })
+      const options = ctx.FetchUtils.fetchStringWithResponse.firstCall.args[1].json.compile.options
+      expect(options).to.not.have.any.keys('fastCompile', 'currentPages')
     })
 
     describe('with a successful compile', function () {

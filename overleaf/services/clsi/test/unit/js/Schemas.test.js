@@ -25,6 +25,27 @@ describe('schemas', function () {
     })
   })
 
+  describe('compileRequestBodySchema fast compile', function () {
+    const isValid = options =>
+      compileRequestBodySchema.safeParse({ compile: { options } }).success
+
+    it('accepts fastCompile and currentPages', function () {
+      expect(isValid({ fastCompile: true })).to.equal(true)
+      expect(
+        isValid({ fastCompile: true, currentPages: { from: 1, to: 5 } })
+      ).to.equal(true)
+    })
+
+    it('rejects other shapes', function () {
+      expect(isValid({ fastCompile: 'true' })).to.equal(false)
+      expect(isValid({ currentPages: { from: 1 } })).to.equal(false)
+      expect(isValid({ currentPages: { from: 1.5, to: 2 } })).to.equal(false)
+      expect(isValid({ currentPages: { from: 1, to: 2, x: 3 } })).to.equal(
+        false
+      )
+    })
+  })
+
   describe('compileRequestBodySchema globalBlobs', function () {
     it('accepts an array of valid blob hashes', function () {
       const result = compileRequestBodySchema.safeParse({

@@ -97,6 +97,7 @@ export interface Meta {
   'ol-brandVariation': Record<string, any>
   'ol-canUseAddSeatsFeature': boolean
   'ol-canUseClsiCache': boolean
+  'ol-canUseFastCompile': boolean
   'ol-canUseFlexibleLicensing': boolean
   'ol-canUsePng2Pdf': boolean
 

@@ -60,6 +60,24 @@ export function handleOutputFiles(
   return outputFile
 }
 
+// The one-page PDFs of a page answer, in the order of data.currentPages
+export function handlePageOutputFiles(data: CompileResponseData) {
+  const params = new URLSearchParams()
+  if (data.compileGroup) {
+    params.set('compileGroup', data.compileGroup)
+  }
+  if (data.clsiServerId) {
+    params.set('clsiserverid', data.clsiServerId)
+  }
+
+  return (data.currentPages ?? []).flatMap((page, index) => {
+    const file = data.outputFiles[index] as PDFFile | undefined
+    if (!file) return []
+    const url = `${buildURL(file, data.pdfDownloadDomain)}?${params}`
+    return [{ page, url }]
+  })
+}
+
 let nextEntryId = 1
 
 function generateEntryKey(): string {

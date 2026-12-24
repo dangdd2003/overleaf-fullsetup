@@ -42,12 +42,13 @@ export default {
     ].sort()
     // ignore the isAutoCompile options as it doesn't affect the
     // output, but include all other options e.g. draft
+    // currentPages does not change the files, only which pages are sent back
     const optionsList = (() => {
       const result = []
       const object = options || {}
       for (const key in object) {
         const value = object[key]
-        if (!['isAutoCompile', 'buildId'].includes(key)) {
+        if (!['isAutoCompile', 'buildId', 'currentPages'].includes(key)) {
           result.push(`option ${key}:${value}`)
         }
       }

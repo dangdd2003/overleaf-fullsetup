@@ -677,6 +677,16 @@ Sources offered by the editor's **Add files** and **Insert figure** menus beside
 
 The server downloads external URLs itself: public addresses only, 30 seconds and 50 MB at most.
 
+#### Current page compile
+
+Choose **Current page** in the Recompile menu to compile only the pages on screen. Works with pdfLaTeX, XeLaTeX and LuaLaTeX on TeX Live 2022 or later; other projects compile the whole document. Off by default.
+
+| Environment Variable        | Default | Description                |
+| :-------------------------- | :------ | :------------------------- |
+| `FAST_COMPILE_ENABLED`\*    | `false` | Turn on "Current page" mode in the Recompile menu for signed-in users. Needs `SANDBOXED_COMPILES=true`. |
+
+Pages stay in memory for 5 minutes after the last compile, 2 GB for the whole server at most.
+
 #### Python runner
 
 Open a `.py` file in the editor and press **Run**. The script runs in the user's browser, so it uses no server resources, and the figures and tables it writes are saved to the project. Off by default.

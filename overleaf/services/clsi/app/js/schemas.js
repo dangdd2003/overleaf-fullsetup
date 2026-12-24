@@ -67,6 +67,11 @@ const compileOptionsSchema = z.strictObject({
   enablePdfCaching: z.boolean().optional(),
   pdfCachingMinChunkSize: z.number().optional(),
   enableCheckpoint: z.boolean().optional(),
+  fastCompile: z.boolean().optional(),
+  // RequestParser checks the range
+  currentPages: z
+    .strictObject({ from: z.number().int(), to: z.number().int() })
+    .optional(),
   timeout: z.number().optional(),
   // Unlike compiler/buildId/editorId/historyId, imageName has no fixed
   // vocabulary: it is checked against settings.clsi.docker.allowedImages,

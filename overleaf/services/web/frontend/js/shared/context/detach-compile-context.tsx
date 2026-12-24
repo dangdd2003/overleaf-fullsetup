@@ -1,7 +1,17 @@
-import { createContext, FC, useContext, useMemo } from 'react'
+import {
+  createContext,
+  FC,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import { CompileContext, useLocalCompileContext } from './local-compile-context'
 import useDetachStateWatcher from '../hooks/use-detach-state-watcher'
 import useDetachAction from '../hooks/use-detach-action'
+import { useDetachContext } from './detach-context'
 import useCompileTriggers from '../../features/pdf-preview/hooks/use-compile-triggers'
 import { useLogEvents } from '@/features/pdf-preview/hooks/use-log-events'
 
@@ -76,6 +86,13 @@ export const DetachCompileProvider: FC<React.PropsWithChildren> = ({
     setDarkModePdf: _setDarkModePdf,
     activeOverallTheme: _activeOverallTheme,
     isNetworkStalled: _isNetworkStalled,
+    currentPageMode: _currentPageMode,
+    setCurrentPageMode: _setCurrentPageMode,
+    visiblePages: _visiblePages,
+    setVisiblePages: _setVisiblePages,
+    compiledPages: _compiledPages,
+    pagesFailed: _pagesFailed,
+    wholeDocumentReady: _wholeDocumentReady,
   } = localCompileContext
 
   const [animateCompileDropdownArrow] = useDetachStateWatcher(
@@ -411,6 +428,83 @@ export const DetachCompileProvider: FC<React.PropsWithChildren> = ({
     'detached'
   )
 
+  const [currentPageMode] = useDetachStateWatcher(
+    'currentPageMode',
+    _currentPageMode,
+    'detacher',
+    'detached'
+  )
+  const [visiblePages] = useDetachStateWatcher(
+    'visiblePages',
+    _visiblePages,
+    'detacher',
+    'detached'
+  )
+  const [compiledPages] = useDetachStateWatcher(
+    'compiledPages',
+    _compiledPages,
+    'detacher',
+    'detached'
+  )
+  const setCurrentPageMode = useDetachAction(
+    'setCurrentPageMode',
+    _setCurrentPageMode,
+    'detached',
+    'detacher'
+  )
+  const setVisiblePages = useDetachAction(
+    'setVisiblePages',
+    _setVisiblePages,
+    'detached',
+    'detacher'
+  )
+
+  const pagesFailed = useDetachAction(
+    'pagesFailed',
+    _pagesFailed,
+    'detached',
+    'detacher'
+  )
+
+  // The detached PDF tab cannot get a result back from a call into the editor
+  // tab: it sends a request, and the answer comes back as shared state
+  const { role } = useDetachContext()
+  const [readyReply, setReadyReply] = useState<{ id: string; url?: string }>()
+  const [reply] = useDetachStateWatcher(
+    'wholeDocumentReply',
+    readyReply,
+    'detacher',
+    'detached'
+  )
+  const waitingRef = useRef(new Map<string, (url?: string) => void>())
+  useEffect(() => {
+    if (reply) {
+      waitingRef.current.get(reply.id)?.(reply.url)
+      waitingRef.current.delete(reply.id)
+    }
+  }, [reply])
+  const answerWholeDocumentReady = useCallback(
+    async (id: string) => {
+      const url = await _wholeDocumentReady()
+      setReadyReply({ id, url })
+    },
+    [_wholeDocumentReady]
+  )
+  const requestWholeDocument = useDetachAction(
+    'wholeDocumentReady',
+    answerWholeDocumentReady,
+    'detached',
+    'detacher'
+  )
+  const wholeDocumentReady = useCallback(() => {
+    if (role !== 'detached') return _wholeDocumentReady()
+    return new Promise<string | undefined>(resolve => {
+      const id = Math.random().toString(36).slice(2)
+      waitingRef.current.set(id, resolve)
+      requestWholeDocument(id)
+    })
+  }, [role, _wholeDocumentReady, requestWholeDocument])
+
   useCompileTriggers(startCompile, setChangedAt, isNetworkStalled)
   useLogEvents(setShowLogs)
 
@@ -423,6 +517,13 @@ export const DetachCompileProvider: FC<React.PropsWithChildren> = ({
       clsiServerId,
       codeCheckFailed,
       compiling,
+      currentPageMode,
+      setCurrentPageMode,
+      visiblePages,
+      setVisiblePages,
+      compiledPages,
+      pagesFailed,
+      wholeDocumentReady,
       deliveryLatencies,
       draft,
       png2pdf,
@@ -483,6 +584,13 @@ export const DetachCompileProvider: FC<React.PropsWithChildren> = ({
       clsiServerId,
       codeCheckFailed,
       compiling,
+      currentPageMode,
+      setCurrentPageMode,
+      visiblePages,
+      setVisiblePages,
+      compiledPages,
+      pagesFailed,
+      wholeDocumentReady,
       deliveryLatencies,
       draft,
       png2pdf,

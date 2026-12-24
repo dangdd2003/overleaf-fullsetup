@@ -9,12 +9,17 @@ const modifierKey = /Mac/i.test(navigator.platform) ? 'Cmd' : 'Ctrl'
 
 function DetachCompileButton() {
   const { t } = useTranslation()
-  const { compiling, startCompile, hasChanges, isNetworkStalled } =
-    useDetachCompileContext()
+  const {
+    compiling,
+    currentPageMode,
+    startCompile,
+    hasChanges,
+    isNetworkStalled,
+  } = useDetachCompileContext()
 
   const tooltipElement = (
     <>
-      {t('recompile_pdf')}{' '}
+      {currentPageMode ? t('compile_page') : t('recompile_pdf')}{' '}
       <span className="keyboard-shortcut">({modifierKey} + Enter)</span>
     </>
   )
@@ -40,7 +45,7 @@ function DetachCompileButton() {
           isLoading={compiling}
           loadingLabel={t('compiling')}
         >
-          {t('recompile')}
+          {currentPageMode ? t('compile_page') : t('recompile')}
         </OLButton>
       </OLTooltip>
     </div>

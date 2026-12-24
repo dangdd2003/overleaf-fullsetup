@@ -7,6 +7,7 @@ import { useProjectContext } from '@/shared/context/project-context'
 import { useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useEditorAnalytics } from '@/shared/hooks/use-editor-analytics'
+import { downloadUrl } from '@/features/pdf-preview/util/download-url'
 
 export const DownloadProjectZip = () => {
   const { t } = useTranslation()
@@ -44,34 +45,54 @@ export const DownloadProjectZip = () => {
 
 export const DownloadProjectPDF = () => {
   const { t } = useTranslation()
-  const { pdfDownloadUrl, pdfUrl } = useCompileContext()
+  const { pdfDownloadUrl, pdfUrl, currentPageMode, wholeDocumentReady } =
+    useCompileContext()
   const { projectId } = useProjectContext()
   const { sendEvent } = useEditorAnalytics()
-  const sendDownloadEvent = useCallback(() => {
-    sendEvent('download-pdf-button-click', {
-      projectId,
-      location: 'project-name-dropdown',
-      isSmallDevice,
-    })
-  }, [projectId, sendEvent])
+  const sendDownloadEvent = useCallback(
+    (event: React.MouseEvent) => {
+      sendEvent('download-pdf-button-click', {
+        projectId,
+        location: 'project-name-dropdown',
+        isSmallDevice,
+      })
+      // Current page mode: finish the whole document first
+      if (currentPageMode) {
+        event.preventDefault()
+        wholeDocumentReady().then(downloadUrl)
+      }
+    },
+    [projectId, sendEvent, currentPageMode, wholeDocumentReady]
+  )
 
   useCommandProvider(
     () => [
       {
         id: 'download-pdf',
         disabled: !pdfUrl,
-        href: pdfDownloadUrl || pdfUrl,
+        href: currentPageMode ? undefined : pdfDownloadUrl || pdfUrl,
         handler: ({ location }) => {
           sendEvent('download-pdf-button-click', {
             projectId,
             location,
             isSmallDevice,
           })
+          if (currentPageMode) {
+            wholeDocumentReady().then(downloadUrl)
+          }
         },
         label: t('download_as_pdf'),
       },
     ],
-    [t, pdfUrl, projectId, pdfDownloadUrl, sendEvent]
+    [
+      t,
+      pdfUrl,
+      projectId,
+      pdfDownloadUrl,
+      sendEvent,
+      currentPageMode,
+      wholeDocumentReady,
+    ]
   )
 
   const button = (

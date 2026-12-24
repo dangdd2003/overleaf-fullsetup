@@ -18,6 +18,8 @@ let OutputCacheManager
 
 const OLDEST_BUILD_DIR = new Map()
 const PENDING_PROJECT_ACTIONS = new Map()
+// Output dir -> page files of the newest two page answers, newest first
+const PAGE_FILES = new Map()
 // Bounds one output dir operation (counted from when it starts), so a stuck
 // save or synctex run cannot wedge that project's later operations. A timed out
 // operation is not cancelled and may overlap with the next one.
@@ -117,6 +119,54 @@ async function queueDirOperation(dir, fn) {
   })
   PENDING_PROJECT_ACTIONS.set(dir, p)
   return p
+}
+
+/**
+ * Add single page PDFs to an existing build. The files of the newest two
+ * answers are kept, older ones are removed.
+ *
+ * @param {string} outputDir
+ * @param {string} buildId
+ * @param {Buffer[]} buffers
+ * @return {Promise<{path: string, type: string, build: string, size: number}[]>}
+ */
+async function savePageFiles(outputDir, buildId, buffers) {
+  if (!OutputCacheManager.BUILD_REGEX.test(buildId)) {
+    throw new Error('invalid build id')
+  }
+  const buildDir = Path.join(outputDir, OutputCacheManager.path(buildId, '.'))
+  return await queueDirOperation(outputDir, async () => {
+    const outputFiles = buffers.map(buffer => ({
+      path: `page-${crypto.randomBytes(8).toString('hex')}.pdf`,
+      type: 'pdf',
+      build: buildId,
+      size: buffer.length,
+    }))
+    const files = outputFiles.map(({ path }) => Path.join(buildDir, path))
+    try {
+      for (const [i, file] of files.entries()) {
+        // wx: never overwrite a file or follow a symlink
+        await fs.promises.writeFile(file, buffers[i], { flag: 'wx' })
+      }
+    } catch (err) {
+      await removePageFiles(files)
+      throw err
+    }
+    const [latest = [], previous = []] = PAGE_FILES.get(outputDir) || []
+    PAGE_FILES.set(outputDir, [files, latest])
+    await removePageFiles(previous)
+    return outputFiles
+  })
+}
+
+async function removePageFiles(files) {
+  for (const file of files) {
+    try {
+      await fs.promises.rm(file, { force: true })
+    } catch (err) {
+      logger.warn({ err, file }, 'removing page file failed')
+    }
+  }
 }
 
 export default OutputCacheManager = {
@@ -542,6 +592,7 @@ export default OutputCacheManager = {
         }
         // Drop reference after successful cleanup of the output dir.
         OLDEST_BUILD_DIR.delete(outputDir)
+        PAGE_FILES.delete(outputDir)
         cb(null)
       })
     }
@@ -703,5 +754,6 @@ OutputCacheManager.promises = {
     OutputCacheManager.saveOutputFilesInBuildDir
   ),
   queueDirOperation,
+  savePageFiles,
   generateBuildId: promisify(OutputCacheManager.generateBuildId),
 }

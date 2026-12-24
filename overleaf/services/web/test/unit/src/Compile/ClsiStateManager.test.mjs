@@ -205,5 +205,17 @@ describe('ClsiStateManager', function () {
         ).to.equal(ctx.hash0)
       })
     })
+
+    describe('when only some pages are requested', function () {
+      beforeEach(function (ctx) {
+        ctx.options.currentPages = { from: 1, to: 2 }
+      })
+
+      it('should return the same hash value', function (ctx) {
+        expect(
+          ctx.ClsiStateManager.computeHash(ctx.project, ctx.options)
+        ).to.equal(ctx.hash0)
+      })
+    })
   })
 })

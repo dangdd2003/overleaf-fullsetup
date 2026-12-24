@@ -1,6 +1,7 @@
 import { useCallback, useEffect } from 'react'
 import useEventListener from '../../../shared/hooks/use-event-listener'
 import useDetachAction from '../../../shared/hooks/use-detach-action'
+import getMeta from '@/utils/meta'
 
 export const startCompileKeypress = (
   event: KeyboardEvent | React.KeyboardEvent<Element>
@@ -32,6 +33,14 @@ export const startCompileKeypress = (
   }
 }
 
+// Ctrl+Shift+Enter / Cmd+Shift+Enter, for users who have Current page mode
+const wholeDocumentKeypress = (event: KeyboardEvent) =>
+  event.key === 'Enter' &&
+  event.shiftKey &&
+  !event.altKey &&
+  (event.ctrlKey || event.metaKey) &&
+  getMeta('ol-canUseFastCompile')
+
 export default function useCompileTriggers(
   startCompile: (...args: any[]) => Promise<void>,
   setChangedAt: (...args: any[]) => void,
@@ -43,6 +52,11 @@ export default function useCompileTriggers(
         event.preventDefault()
         if (!networkStalled) {
           startCompile()
+        }
+      } else if (wholeDocumentKeypress(event)) {
+        event.preventDefault()
+        if (!networkStalled) {
+          startCompile({ wholeDocument: true })
         }
       }
     },

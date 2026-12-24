@@ -8,6 +8,7 @@ import { TOOL_GROUP_KEYS } from '../../../../../app/src/Features/Subscription/Ad
 import { hasAccess as hasPandocAccess } from '../../../../pandoc-conversions/app/src/PandocAccess.mjs'
 import { hasAccess as hasBulkImportAccess } from '../../../../bulk-import/app/src/BulkImportAccess.mjs'
 import { hasAccess as hasPythonAccess } from '../../../../python-runner/app/src/PythonRunnerAccess.mjs'
+import { hasFastCompileAccess } from '../../../../../app/src/Features/Compile/FastCompileAccess.mjs'
 import { getAccess as getReferencesAccess } from '../../../../references/app/src/ReferencesAccess.mjs'
 
 const findUser = vi.hoisted(() => vi.fn())
@@ -36,6 +37,7 @@ const FLAGS = [
   'enablePandocConversions',
   'enableBulkImport',
   'enablePythonRunner',
+  'enableFastCompile',
   'enableReferences',
   'enableGitBridge',
   'enableMcp',
@@ -51,6 +53,7 @@ const KEYS = [
   'pandocConversions',
   'bulkImport',
   'pythonRunner',
+  'fastCompile',
   'gitBridge',
   'mcp',
   ...TOOL_GROUP_KEYS,
@@ -108,6 +111,7 @@ describe('effectiveFeatures', () => {
         pandocConversions: await hasPandocAccess(USER_ID),
         bulkImport: await hasBulkImportAccess(USER_ID),
         pythonRunner: await hasPythonAccess(USER_ID),
+        fastCompile: await hasFastCompileAccess(USER_ID),
         gitBridge: on,
         mcp: on,
         ...Object.fromEntries(TOOL_GROUP_KEYS.map(key => [key, on])),

@@ -18,6 +18,7 @@ import OLButton from '@/shared/components/ol/ol-button'
 import OLButtonGroup from '@/shared/components/ol/ol-button-group'
 import { useLayoutContext } from '@/shared/context/layout-context'
 import { useCommandProvider } from '@/features/ide-react/hooks/use-command-provider'
+import getMeta from '@/utils/meta'
 
 const modifierKey = /Mac/i.test(navigator.platform) ? 'Cmd' : 'Ctrl'
 
@@ -33,11 +34,52 @@ function sendEventAndSet<T extends boolean>(
   setter(value)
 }
 
+// "What to compile": the whole document, or only the pages on screen
+function WhatToCompileSection() {
+  const { t } = useTranslation()
+  const { currentPageMode, setCurrentPageMode } = useCompileContext()
+
+  const setMode = (currentPage: boolean) => {
+    eventTracking.sendMB('recompile-setting-changed', {
+      setting: 'what-to-compile',
+      settingVal: currentPage ? 'current-page' : 'whole-document',
+    })
+    setCurrentPageMode(currentPage)
+  }
+
+  return (
+    <>
+      <OLDropdownHeader>{t('what_to_compile')}</OLDropdownHeader>
+      <li role="none">
+        <OLDropdownItem
+          as="button"
+          onClick={() => setMode(false)}
+          trailingIcon={!currentPageMode ? 'check' : null}
+        >
+          {t('whole_document')}
+        </OLDropdownItem>
+      </li>
+      <li role="none">
+        <OLDropdownItem
+          as="button"
+          onClick={() => setMode(true)}
+          trailingIcon={currentPageMode ? 'check' : null}
+          description={t('current_page_mode_description')}
+        >
+          {t('current_page')}
+        </OLDropdownItem>
+      </li>
+      <OLDropdownDivider />
+    </>
+  )
+}
+
 function PdfCompileButton() {
   const {
     animateCompileDropdownArrow,
     autoCompile,
     compiling,
+    currentPageMode,
     draft,
     hasChanges,
     setAutoCompile,
@@ -78,7 +120,7 @@ function PdfCompileButton() {
 
   const tooltipElement = (
     <>
-      {t('recompile_pdf')}{' '}
+      {currentPageMode ? t('compile_page') : t('recompile_pdf')}{' '}
       <span className="keyboard-shortcut">({modifierKey} + Enter)</span>
     </>
   )
@@ -108,7 +150,7 @@ function PdfCompileButton() {
       {
         id: 'compile',
         handler: () => startCompile(),
-        label: t('recompile'),
+        label: currentPageMode ? t('compile_page') : t('recompile'),
         disabled: compiling || isNetworkStalled,
       },
       {
@@ -128,6 +170,7 @@ function PdfCompileButton() {
       startCompile,
       t,
       compiling,
+      currentPageMode,
       stopCompile,
       fromScratchWithEvent,
       isNetworkStalled,
@@ -153,7 +196,7 @@ function PdfCompileButton() {
           className={buttonClassName}
           loadingLabel={`${t('compiling')}…`}
         >
-          {t('recompile')}
+          {currentPageMode ? t('compile_page') : t('recompile')}
         </OLButton>
       </OLTooltip>
 
@@ -169,6 +212,7 @@ function PdfCompileButton() {
       />
 
       <OLDropdownMenu>
+        {getMeta('ol-canUseFastCompile') && <WhatToCompileSection />}
         <OLDropdownHeader>{t('auto_compile')}</OLDropdownHeader>
         <li role="none">
           <OLDropdownItem

@@ -29,24 +29,34 @@ function generateBuildId() {
 }
 
 async function compile(projectId, userId, options = {}) {
-  const recentlyCompiled = await CompileManager._checkIfRecentlyCompiled(
-    projectId,
-    userId
-  )
-  if (recentlyCompiled) {
-    return { status: 'too-recently-compiled', outputFiles: [] }
-  }
-
-  try {
-    const canCompile = await CompileManager._checkIfAutoCompileLimitHasBeenHit(
-      options.isAutoCompile,
-      'everyone'
+  // A compile of the pages on screen has its own limit instead of the checks
+  // for whole-document compiles.
+  const isPageRequest = Boolean(options.fastCompile && options.currentPages)
+  if (isPageRequest) {
+    if (!(await CompileManager._checkPageCompileLimit(userId))) {
+      return { status: 'page-unavailable', outputFiles: [] }
+    }
+    delete options.populateClsiCache
+  } else {
+    const recentlyCompiled = await CompileManager._checkIfRecentlyCompiled(
+      projectId,
+      userId
     )
-    if (!canCompile) {
+    if (recentlyCompiled) {
+      return { status: 'too-recently-compiled', outputFiles: [] }
+    }
+
+    try {
+      const canCompile = await CompileManager._checkIfAutoCompileLimitHasBeenHit(
+        options.isAutoCompile,
+        'everyone'
+      )
+      if (!canCompile) {
+        return { status: 'autocompile-backoff', outputFiles: [] }
+      }
+    } catch (error) {
       return { status: 'autocompile-backoff', outputFiles: [] }
     }
-  } catch (error) {
-    return { status: 'autocompile-backoff', outputFiles: [] }
   }
 
   if (!options.rootResourcePath) {
@@ -89,7 +99,7 @@ async function compile(projectId, userId, options = {}) {
 
   try {
     const canCompile = await CompileManager._checkCompileGroupAutoCompileLimit(
-      options.isAutoCompile,
+      options.isAutoCompile && !isPageRequest,
       limits.compileGroup
     )
     if (!canCompile) {
@@ -113,9 +123,14 @@ async function compile(projectId, userId, options = {}) {
     clsiCacheShard,
     baseHistoryVersion,
     instanceType,
-  } = await trackCompile(userId, options, () =>
-    ClsiManager.promises.sendRequest(project, projectId, compileAsUser, options)
-  )
+    currentPages,
+    fastCompileReason,
+  } = await (isPageRequest
+    ? // page compiles are not counted in the compile statistics
+      ClsiManager.promises.sendRequest(project, projectId, compileAsUser, options)
+    : trackCompile(userId, options, () =>
+        ClsiManager.promises.sendRequest(project, projectId, compileAsUser, options)
+      ))
 
   return {
     status,
@@ -130,6 +145,8 @@ async function compile(projectId, userId, options = {}) {
     clsiCacheShard,
     baseHistoryVersion,
     instanceType,
+    ...(currentPages && { currentPages }),
+    ...(fastCompileReason && { fastCompileReason }),
   }
 }
 
@@ -290,6 +307,16 @@ export default CompileManager = {
     return ok !== 'OK'
   },
 
+  async _checkPageCompileLimit(userId) {
+    try {
+      await pageCompileRateLimiter.consume(userId, 1, { method: 'userId' })
+      return true
+    } catch (e) {
+      // as for auto compiles, an error counts as the limit
+      return false
+    }
+  },
+
   async _checkCompileGroupAutoCompileLimit(isAutoCompile, compileGroup) {
     if (!isAutoCompile) {
       return true
@@ -326,6 +353,11 @@ export default CompileManager = {
   wordCount: callbackify(wordCount),
   syncTeX: callbackify(syncTeX),
 }
+
+const pageCompileRateLimiter = new RateLimiter('fast-compile-page', {
+  points: 60,
+  duration: 20,
+})
 
 const autoCompileRateLimiters = new Map()
 function getAutoCompileRateLimiter(compileGroup) {

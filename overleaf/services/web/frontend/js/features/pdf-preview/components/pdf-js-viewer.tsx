@@ -27,8 +27,17 @@ type PdfJsViewerProps = {
 function PdfJsViewer({ url, pdfFile }: PdfJsViewerProps) {
   const { projectId } = useProjectContext()
 
-  const { setError, firstRenderDone, highlights, position, setPosition } =
-    useCompileContext()
+  const {
+    setError,
+    firstRenderDone,
+    highlights,
+    position,
+    setPosition,
+    compiledPages,
+    pagesFailed,
+    currentPageMode,
+    setVisiblePages,
+  } = useCompileContext()
 
   const { setLoadingError } = usePdfPreviewContext()
 
@@ -207,6 +216,31 @@ function PdfJsViewer({ url, pdfFile }: PdfJsViewerProps) {
     }
   }, [pdfJsWrapper, url, pdfFile, setError, setStartFetch])
 
+  // aborted when the viewer goes away, not when newer pages arrive: an answer
+  // for other pages must not cancel this one
+  const pageSwapsRef = useRef(new AbortController())
+  useEffect(() => {
+    if (!pdfJsWrapper) return
+    const pageSwaps = new AbortController()
+    pageSwapsRef.current = pageSwaps
+    return () => {
+      pageSwaps.abort()
+      pdfJsWrapper.destroyPageDocuments()
+    }
+  }, [pdfJsWrapper])
+
+  // show newly compiled pages in place (Current page mode). Must stay below the
+  // effect that loads the document.
+  useEffect(() => {
+    if (!pdfJsWrapper || !compiledPages) return
+    pdfJsWrapper
+      .replacePages(compiledPages.pages, pageSwapsRef.current.signal)
+      .catch(error => {
+        debugConsole.error(error)
+        pagesFailed(compiledPages.id)
+      })
+  }, [pdfJsWrapper, compiledPages, pagesFailed])
+
   // publish the viewer for features that read or drive it (the AI assistant).
   // Off unless the assistant is enabled, so stock Overleaf does not hold it.
   const aiAssistEnabled =
@@ -329,6 +363,38 @@ function PdfJsViewer({ url, pdfFile }: PdfJsViewerProps) {
       }
     }
   }, [initialised, pdfJsWrapper, scaleRef, positionRef])
+
+  // report the pages on screen (Current page mode). Must stay below the effect
+  // that restores the scroll position.
+  const reportedPagesRef = useRef<{ from: number; to: number } | null>(null)
+  useEffect(() => {
+    if (!currentPageMode) return
+    return () => {
+      reportedPagesRef.current = null
+      setVisiblePages(null)
+    }
+  }, [currentPageMode, setVisiblePages])
+
+  useEffect(() => {
+    if (!currentPageMode || !initialised || !pdfJsWrapper) return
+
+    // fires on load, scroll, zoom and resize
+    const report = () => {
+      const pages = pdfJsWrapper.visiblePages
+      const reported = reportedPagesRef.current
+      if (
+        pages &&
+        (pages.from !== reported?.from || pages.to !== reported?.to)
+      ) {
+        reportedPagesRef.current = pages
+        setVisiblePages(pages)
+      }
+    }
+
+    report()
+    pdfJsWrapper.eventBus.on('updateviewarea', report)
+    return () => pdfJsWrapper.eventBus.off('updateviewarea', report)
+  }, [currentPageMode, initialised, pdfJsWrapper, setVisiblePages])
 
   // transmit scale value to the viewer when it changes
   useEffect(() => {

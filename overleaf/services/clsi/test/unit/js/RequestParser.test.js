@@ -46,6 +46,101 @@ describe('RequestParser', () => {
     tk.reset()
   })
 
+  describe('fast compile', () => {
+    beforeEach(ctx => {
+      ctx.settings.enableFastCompile = true
+      ctx.settings.clsi = {
+        dockerRunner: true,
+        docker: { allowedImages: ['basicImageName/here:2017-1'] },
+      }
+      ctx.options = ctx.validRequest.compile.options
+      ctx.parse = () => {
+        ctx.RequestParser.parse(ctx.validRequest, ctx.callback)
+        return ctx.callback.lastCall.args
+      }
+    })
+
+    it('adds nothing without the new options', ctx => {
+      const [err, enabled] = ctx.parse()
+      expect(err).to.equal(null)
+      expect(enabled).to.not.have.any.keys('fastCompile', 'currentPages')
+      ctx.settings.enableFastCompile = false
+      expect(ctx.parse()[1]).to.deep.equal(enabled)
+    })
+
+    it('parses fastCompile alone', ctx => {
+      ctx.options.fastCompile = true
+      const [, request] = ctx.parse()
+      expect(request.fastCompile).to.equal(true)
+      expect(request).to.not.have.property('currentPages')
+    })
+
+    it('parses currentPages', ctx => {
+      ctx.options.fastCompile = true
+      for (const currentPages of [
+        { from: 1, to: 1 },
+        { from: 3, to: 7 },
+        { from: 100000, to: 100000 },
+      ]) {
+        ctx.options.currentPages = currentPages
+        const [err, request] = ctx.parse()
+        expect(err).to.equal(null)
+        expect(request.currentPages).to.deep.equal(currentPages)
+      }
+    })
+
+    it('ignores the options with draft, without the setting or without Docker', ctx => {
+      const plain = ctx.parse()[1]
+      // also when they are not valid
+      ctx.options.fastCompile = 'yes'
+      ctx.options.currentPages = { from: 0, to: 99 }
+      ctx.settings.enableFastCompile = false
+      expect(ctx.parse()).to.deep.equal([null, plain])
+      ctx.settings.enableFastCompile = true
+      ctx.settings.clsi.dockerRunner = false
+      expect(ctx.parse()).to.deep.equal([null, plain])
+      ctx.settings.clsi.dockerRunner = true
+      ctx.options.draft = true
+      expect(ctx.parse()).to.deep.equal([null, { ...plain, draft: true }])
+    })
+
+    it('ignores currentPages without fastCompile', ctx => {
+      const plain = ctx.parse()[1]
+      ctx.options.currentPages = { from: 1, to: 2 }
+      expect(ctx.parse()).to.deep.equal([null, plain])
+      ctx.options.fastCompile = false
+      expect(ctx.parse()).to.deep.equal([null, plain])
+    })
+
+    it('rejects a fastCompile that is not a boolean', ctx => {
+      ctx.options.fastCompile = 'true'
+      expect(ctx.parse()[0].message).to.equal(
+        'fastCompile attribute should be a boolean'
+      )
+    })
+
+    it('rejects invalid currentPages', ctx => {
+      ctx.options.fastCompile = true
+      for (const currentPages of [
+        { from: 0, to: 1 },
+        { from: 2, to: 1 },
+        { from: 1, to: 6 },
+        { from: 100000, to: 100001 },
+        { from: 1.5, to: 2 },
+        { from: '1', to: '2' },
+        { from: 1 },
+        [1, 2],
+        '1-2',
+      ]) {
+        ctx.options.currentPages = currentPages
+        const [err] = ctx.parse()
+        expect(err, JSON.stringify(currentPages)).to.be.instanceOf(
+          ctx.Errors.InvalidParameter
+        )
+      }
+    })
+  })
+
   describe('without a top level object', () => {
     beforeEach(ctx => {
       ctx.RequestParser.parse([], ctx.callback)

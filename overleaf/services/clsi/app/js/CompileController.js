@@ -71,6 +71,10 @@ function compile(req, res, next) {
           timings,
           (error, result) => {
             let { buildId, outputFiles, baseHistoryVersion } = result || {}
+            const { currentPages, fastCompileReason } = result || {}
+            // Set for answers to a page request, which have no output.pdf
+            const pageStatus =
+              result?.status || (currentPages ? 'success' : undefined)
             let code, status
             if (outputFiles == null) {
               outputFiles = []
@@ -126,6 +130,8 @@ function compile(req, res, next) {
                 { err: error, projectId: request.project_id },
                 'error running compile'
               )
+            } else if (pageStatus) {
+              status = pageStatus
             } else {
               if (
                 outputFiles.some(
@@ -161,6 +167,7 @@ function compile(req, res, next) {
             let clsiCacheShard
             if (
               status === 'success' &&
+              !pageStatus &&
               request.editorId &&
               request.populateClsiCache
             ) {
@@ -197,6 +204,8 @@ function compile(req, res, next) {
                 timings,
                 buildId,
                 clsiCacheShard,
+                ...(currentPages && { currentPages }),
+                ...(fastCompileReason && { fastCompileReason }),
                 instanceType: Settings.apis.clsi.instanceType,
                 zone: Settings.apis.clsi.zone,
                 isSpotInstance: Settings.apis.clsi.isSpotInstance,

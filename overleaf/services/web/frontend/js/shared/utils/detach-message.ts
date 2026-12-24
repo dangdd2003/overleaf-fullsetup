@@ -18,11 +18,21 @@ export function isValidDetachMessage(
   if (event === 'state-pdfViewer') {
     return message.role === 'detacher' && ['native', 'pdfjs'].includes(value)
   }
-  if (event !== 'state-pdfFile') return true
+  // these states carry URLs that the other tab loads
+  const withUrls = [
+    'state-pdfFile',
+    'state-compiledPages',
+    'state-wholeDocumentReply',
+  ]
+  if (!withUrls.includes(event)) return true
   if (message.role !== 'detacher') return false
   if (value == null) return true // clearing the preview
 
-  function isProjectPdf(raw: unknown, download: boolean) {
+  function isProjectPdf(
+    raw: unknown,
+    download: boolean,
+    file = /^output\.pdf$/
+  ) {
     if (typeof raw !== 'string') return false
     try {
       const url = new URL(raw, origin)
@@ -34,12 +44,24 @@ export function isValidDetachMessage(
         return false
       }
       const match = download
-        ? /^\/download\/project\/([^/]+)\/build\/[\w-]+\/output\/(?:cached\/)?output\.pdf$/.exec(url.pathname)
-        : /^(?:\/zone\/[\w-]+)?\/project\/([^/]+)\/(?:user\/[\w-]+\/)?build\/[\w-]+\/output\/output\.pdf$/.exec(url.pathname)
-      return match !== null && match[1] === projectId
+        ? /^\/download\/project\/([^/]+)\/build\/[\w-]+\/output\/(?:cached\/)?([^/]+)$/.exec(url.pathname)
+        : /^(?:\/zone\/[\w-]+)?\/project\/([^/]+)\/(?:user\/[\w-]+\/)?build\/[\w-]+\/output\/([^/]+)$/.exec(url.pathname)
+      return match !== null && match[1] === projectId && file.test(match[2])
     } catch {
       return false
     }
+  }
+
+  if (event === 'state-compiledPages') {
+    return (
+      Array.isArray(value.pages) &&
+      value.pages.every((item: any) =>
+        isProjectPdf(item?.url, false, /^page-[0-9a-f]{16}\.pdf$/)
+      )
+    )
+  }
+  if (event === 'state-wholeDocumentReply') {
+    return value.url == null || isProjectPdf(value.url, true)
   }
 
   return (

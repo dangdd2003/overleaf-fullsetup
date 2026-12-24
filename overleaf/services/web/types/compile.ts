@@ -72,6 +72,9 @@ export type CompileResponseData = {
   stats?: Record<string, number>
   timings?: Record<string, number>
   outputFilesArchive?: CompileOutputFile
+  // Current page mode: the pages made, or why pages cannot be made
+  currentPages?: number[]
+  fastCompileReason?: 'compiler' | 'texlive-version'
 
   // assigned on response body by DocumentCompiler in frontend
   rootDocId?: string | null

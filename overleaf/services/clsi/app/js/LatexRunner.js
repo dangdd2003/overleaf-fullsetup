@@ -58,6 +58,7 @@ function runLatex(projectId, options, callback) {
       compiler,
       stopOnFirstError,
       flags,
+      extraOptions: options.warmContainer?.latexmkOptions(compiler),
     })
   } catch (err) {
     return callback(err)
@@ -66,7 +67,7 @@ function runLatex(projectId, options, callback) {
   const id = `${projectId}` // record running project under this id
 
   let finished = false
-  const runId = CommandRunner.run(
+  const runId = (options.warmContainer || CommandRunner).run(
     projectId,
     command,
     directory,
@@ -161,7 +162,9 @@ function killLatex(projectId, callback) {
     logger.warn({ id }, 'no such project to kill')
     callback(null)
   } else {
-    CommandRunner.kill(ProcessTable[id], callback)
+    // the id is the runner itself for a warm container
+    const runner = ProcessTable[id].kill ? ProcessTable[id] : CommandRunner
+    runner.kill(ProcessTable[id], callback)
   }
 }
 
@@ -207,6 +210,10 @@ function _buildLatexCommand(mainFile, opts = {}) {
     command.push(compilerFlag)
   } else {
     throw new Error(`unknown compiler: ${opts.compiler}`)
+  }
+
+  if (opts.extraOptions) {
+    command.push(...opts.extraOptions)
   }
 
   // We want to run latexmk on the tex file which we will automatically

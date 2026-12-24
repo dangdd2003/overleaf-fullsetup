@@ -162,6 +162,55 @@ describe('CompileManager', function () {
       })
     })
 
+    describe('a page request', function () {
+      beforeEach(async function (ctx) {
+        ctx.CompileManager._checkIfAutoCompileLimitHasBeenHit = sinon
+          .stub()
+          .resolves(false)
+        ctx.options = {
+          isAutoCompile: true,
+          fastCompile: true,
+          currentPages: { from: 1, to: 2 },
+          populateClsiCache: true,
+        }
+        ctx.compilePages = () =>
+          ctx.CompileManager.promises.compile(
+            ctx.project_id,
+            ctx.user_id,
+            ctx.options
+          )
+      })
+
+      it('skips the whole-document limits, statistics and clsi-cache', async function (ctx) {
+        ctx.ClsiManager.promises.sendRequest.resolves({
+          status: 'success',
+          currentPages: [1, 2],
+          fastCompileReason: 'compiler',
+        })
+        const result = await ctx.compilePages()
+        sinon.assert.notCalled(ctx.CompileManager._checkIfRecentlyCompiled)
+        sinon.assert.notCalled(
+          ctx.CompileManager._checkIfAutoCompileLimitHasBeenHit
+        )
+        sinon.assert.notCalled(ctx.trackCompile)
+        sinon.assert.calledWith(ctx.rateLimiter.consume, ctx.user_id, 1)
+        expect(
+          ctx.ClsiManager.promises.sendRequest.firstCall.args[3]
+        ).to.not.have.property('populateClsiCache')
+        expect(result.currentPages).to.deep.equal([1, 2])
+        expect(result.fastCompileReason).to.equal('compiler')
+      })
+
+      it("answers page-unavailable over the user's limit", async function (ctx) {
+        ctx.rateLimiter.consume.rejects(new Error('limit'))
+        expect(await ctx.compilePages()).to.deep.equal({
+          status: 'page-unavailable',
+          outputFiles: [],
+        })
+        sinon.assert.notCalled(ctx.ClsiManager.promises.sendRequest)
+      })
+    })
+
     describe('successfully', function () {
       let result
       beforeEach(async function (ctx) {

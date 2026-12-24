@@ -5,6 +5,8 @@ import Errors from './Errors.js'
 
 const VALID_COMPILERS = ['pdflatex', 'latex', 'xelatex', 'lualatex']
 const MAX_TIMEOUT = 600
+const MAX_CURRENT_PAGES = 5
+const MAX_PAGE_NUMBER = 100000
 const EDITOR_ID_REGEX = /^[a-f0-9-]{36}$/ // UUID
 const HISTORY_ID_REGEX = /^([0-9a-f]{24}|[1-9][0-9]{0,9})$/ // mongo id or postgres id
 
@@ -92,6 +94,19 @@ function parse(body, callback) {
       default: false,
       type: 'boolean',
     })
+    if (
+      settings.enableFastCompile &&
+      settings.clsi?.dockerRunner === true &&
+      !response.draft &&
+      _parseAttribute('fastCompile', compile.options.fastCompile, {
+        type: 'boolean',
+      })
+    ) {
+      response.fastCompile = true
+      if (compile.options.currentPages != null) {
+        response.currentPages = _parseCurrentPages(compile.options.currentPages)
+      }
+    }
     response.png2pdf = _parseAttribute('png2pdf', compile.options.png2pdf, {
       default: false,
       type: 'boolean',
@@ -261,6 +276,22 @@ function _parseResource(resource) {
     fallbackURL: resource.fallbackURL,
     content: resource.content,
   }
+}
+
+function _parseCurrentPages({ from, to }) {
+  if (
+    !Number.isInteger(from) ||
+    !Number.isInteger(to) ||
+    from < 1 ||
+    to < from ||
+    to > MAX_PAGE_NUMBER ||
+    to - from >= MAX_CURRENT_PAGES
+  ) {
+    throw new Errors.InvalidParameter(
+      `currentPages attribute should be a range of at most ${MAX_CURRENT_PAGES} pages`
+    )
+  }
+  return { from, to }
 }
 
 function _parseAttribute(name, attribute, options) {

@@ -116,6 +116,10 @@ module.exports = {
   pdfCachingWorkerPoolBackLogLimit:
     parseInt(process.env.PDF_CACHING_WORKER_POOL_BACK_LOG_LIMIT, 10) || 40,
   compileConcurrencyLimit: isSpotInstance ? 32 : 64,
+  // Continue from pages that the last compile has kept in memory
+  enableFastCompile: process.env.FAST_COMPILE_ENABLED === 'true',
+  // Bytes of the saved pages of all projects together
+  fastCompileMemoryLimit: 2 * 1024 * 1024 * 1024,
   performanceLogSamplingPercentage:
     parseFloat(process.env.CLSI_PERFORMANCE_LOG_SAMPLING, 10) || 0,
 }

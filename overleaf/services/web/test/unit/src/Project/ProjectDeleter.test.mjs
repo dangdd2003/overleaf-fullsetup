@@ -169,6 +169,11 @@ describe('ProjectDeleter', function () {
       })
     )
 
+    ctx.stopCompile = sinon.stub().resolves()
+    vi.doMock('../../../../app/src/Features/Compile/CompileManager', () => ({
+      default: { promises: { stopCompile: ctx.stopCompile } },
+    }))
+
     vi.doMock('../../../../app/src/Features/Tags/TagsHandler', () => ({
       default: ctx.TagsHandler,
     }))
@@ -344,6 +349,30 @@ describe('ProjectDeleter', function () {
         .withArgs({ _id: ctx.project._id })
         .chain('exec')
         .resolves(ctx.project)
+    })
+
+    describe('containers of Current page mode', function () {
+      beforeEach(async function (ctx) {
+        ctx.ProjectMock.expects('deleteOne').chain('exec').resolves()
+        ctx.DeletedProjectMock.expects('updateOne').resolves()
+        ctx.memberIds =
+          await ctx.CollaboratorsGetter.promises.getMemberIds(ctx.project._id)
+      })
+
+      it('are closed for every member, and errors do not matter', async function (ctx) {
+        ctx.settings.enableFastCompile = true
+        ctx.stopCompile.rejects(new Error('clsi is down'))
+        await ctx.ProjectDeleter.promises.deleteProject(ctx.project._id)
+        expect(ctx.memberIds).to.not.be.empty
+        expect(ctx.stopCompile.args).to.deep.equal(
+          ctx.memberIds.map(id => [ctx.project._id, id])
+        )
+      })
+
+      it('are not looked for with the site switch off', async function (ctx) {
+        await ctx.ProjectDeleter.promises.deleteProject(ctx.project._id)
+        sinon.assert.notCalled(ctx.stopCompile)
+      })
     })
 
     it('should save a DeletedProject with additional deleterData', async function (ctx) {

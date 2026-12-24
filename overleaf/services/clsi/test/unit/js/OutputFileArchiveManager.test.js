@@ -168,6 +168,23 @@ describe('OutputFileArchiveManager', () => {
     })
   })
 
+  it('leaves out single page PDFs of page compiles only', async ctx => {
+    ctx.OutputFileFinder.promises.findOutputFiles.resolves({
+      outputFiles: [
+        { path: 'page-0123456789abcdef.pdf' },
+        { path: 'page-1.pdf' },
+      ],
+    })
+    await ctx.OutputFileArchiveManager.archiveFilesForBuild(
+      projectId,
+      userId,
+      buildId
+    )
+    expect(ctx.archive.append.args.map(([, { name }]) => name)).to.deep.equal([
+      'page-1.pdf',
+    ])
+  })
+
   describe('when one of the files is called output.pdf', () => {
     beforeEach(async ctx => {
       ctx.OutputFileFinder.promises.findOutputFiles.resolves({

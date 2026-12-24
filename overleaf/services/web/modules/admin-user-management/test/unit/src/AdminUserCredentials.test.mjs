@@ -272,6 +272,28 @@ describe('AdminUserCredentials', () => {
       }
     })
 
+    it('gates the fast compile override on the site flag and saves it', async () => {
+      req.body = { fastCompile: false }
+      settings.enableFastCompile = false
+      await AdminUserCredentialsController.setFeatures(req, res)
+      expect(sentStatus()).toBe(400)
+      expect(db.users.updateOne).not.toHaveBeenCalled()
+      res.status.mockClear()
+      res.json.mockClear()
+      settings.enableFastCompile = true
+      try {
+        userWith({ _id: USER_ID, features: {}, featuresOverrides: [{ note: 'admin-panel', features: { fastCompile: false } }] })
+        await AdminUserCredentialsController.setFeatures(req, res)
+        expect(sentStatus()).toBeUndefined()
+        expect(sentBody().features.fastCompile).toBe(false)
+        expect(db.users.updateOne.mock.calls[0][1].$set).toEqual({
+          'featuresOverrides.$.features.fastCompile': false,
+        })
+      } finally {
+        settings.enableFastCompile = false
+      }
+    })
+
     it.each([false, true])('answers with the offline editing switch %s, not the stored value', async offlineMode => {
       req.body = { offlineMode }
       userWith({

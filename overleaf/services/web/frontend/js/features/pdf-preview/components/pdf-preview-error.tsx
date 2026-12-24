@@ -35,7 +35,7 @@ function PdfPreviewError({
                     <OLButton
                       variant="primary"
                       size="sm"
-                      onClick={() => startCompile()}
+                      onClick={() => startCompile({ wholeDocument: true })}
                     />,
                   ]}
                 />
@@ -309,7 +309,7 @@ function TimedOutLogEntry() {
 
   const handleEnableStopOnFirstErrorClick = useCallback(() => {
     enableStopOnFirstError()
-    startCompile({ stopOnFirstError: true })
+    startCompile({ stopOnFirstError: true, wholeDocument: true })
     setAnimateCompileDropdownArrow(true)
   }, [enableStopOnFirstError, startCompile, setAnimateCompileDropdownArrow])
 

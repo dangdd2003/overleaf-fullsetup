@@ -1400,6 +1400,16 @@ describe('DockerRunner', () => {
             Id: 'some-random-id',
             Created: nowInSeconds - 2 * oneHourInSeconds,
           },
+          ...[
+            ['created', 2],
+            ['created', 0.5],
+            ['running', 2],
+          ].map(([State, hours]) => ({
+            Name: `/fast-compile-${ctx.recentlyAccessProjectId}-${'a'.repeat(16)}`,
+            Id: `fast-compile-${State}-${hours}`,
+            State,
+            Created: nowInSeconds - hours * oneHourInSeconds,
+          })),
         ]
         ctx.DockerRunner.MAX_CONTAINER_AGE = oneHourInMilliseconds
         ctx.listContainers.callsArgWith(1, null, ctx.containers)
@@ -1416,10 +1426,17 @@ describe('DockerRunner', () => {
     })
 
     it('should destroy old containers', ctx => {
-      ctx.DockerRunner._destroyContainer.callCount.should.equal(1)
+      ctx.DockerRunner._destroyContainer.callCount.should.equal(2)
       ctx.DockerRunner._destroyContainer
         .calledWith('old-container-id', false)
         .should.equal(true)
+    })
+
+    it('should only destroy fast compile containers that never started', ctx => {
+      const ids = ctx.DockerRunner._destroyContainer.args
+        .map(([id]) => id)
+        .filter(id => id.startsWith('fast-compile-'))
+      expect(ids).to.deep.equal(['fast-compile-created-2'])
     })
 
     it('should not destroy new containers', ctx => {
@@ -1719,6 +1736,52 @@ describe('DockerRunner', () => {
       } finally {
         vi.useRealTimers()
       }
+    })
+  })
+
+  describe('toHostDirectory for the files of fast compiles', () => {
+    const directory = '/var/lib/overleaf/data/compiles/.fcp/0123456789abcdef'
+    const inspect = (ctx, err, Mounts) => {
+      ctx.container.inspect = sinon.stub().yields(err, { Mounts })
+    }
+
+    it('uses the explicit host directory', async ctx => {
+      inspect(ctx, new Error('podman'))
+      expect(
+        await ctx.DockerRunner.promises.toHostDirectory(directory)
+      ).to.equal('/some/host/dir/compiles/.fcp/0123456789abcdef')
+    })
+
+    it('uses the mounts of the clsi container', async ctx => {
+      ctx.Settings.path = {}
+      ctx.fs.existsSync.returns(true)
+      inspect(ctx, null, [
+        { Destination: '/var/lib/overleaf', Source: '/volumes/data' },
+      ])
+      expect(
+        await ctx.DockerRunner.promises.toHostDirectory(directory)
+      ).to.equal('/volumes/data/data/compiles/.fcp/0123456789abcdef')
+    })
+
+    it('keeps the path when clsi runs on the host', async ctx => {
+      ctx.Settings.path = { compilesDir: '/srv/compiles' }
+      inspect(ctx, { statusCode: 404 })
+      expect(
+        await ctx.DockerRunner.promises.toHostDirectory('/srv/compiles/.fcp/x')
+      ).to.equal('/srv/compiles/.fcp/x')
+    })
+
+    it('fails when a container path has no host path', async ctx => {
+      ctx.Settings.path = {}
+      ctx.fs.existsSync.returns(true)
+      inspect(ctx, null, [])
+      let error
+      try {
+        await ctx.DockerRunner.promises.toHostDirectory(directory)
+      } catch (err) {
+        error = err
+      }
+      expect(error?.message).to.contain('could not map compile directory')
     })
   })
 })

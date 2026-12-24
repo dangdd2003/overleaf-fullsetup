@@ -197,6 +197,26 @@ describe('admin user features tab', function () {
     await waitFor(() => expect(body).to.deep.equal({ pythonRunner: false }))
   })
 
+  it('switches fast compile when it is enabled', async function () {
+    const user = makeUser({
+      features: { ...makeUser().features, fastCompile: true },
+    })
+    let body: unknown
+    fetchMock.post(endpoint, ({ options }) => {
+      body = JSON.parse(options.body as string)
+      return { features: user.features, adminFeatures: {} }
+    })
+    const { unmount } = renderTab({ user })
+    expect(input('fastCompile')).to.not.exist
+    unmount()
+
+    renderTab({ user, fastCompileEnabled: true })
+    expect(input('fastCompile').checked).to.be.true
+    fireEvent.click(input('fastCompile'))
+    fireEvent.click(saveButton())
+    await waitFor(() => expect(body).to.deep.equal({ fastCompile: false }))
+  })
+
   it('switches offline editing when it is enabled, and shows an unset one as off', async function () {
     const user = makeUser({
       features: { ...makeUser().features, offlineMode: true },

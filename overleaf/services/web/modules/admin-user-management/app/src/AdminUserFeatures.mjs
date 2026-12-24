@@ -31,7 +31,7 @@ export const REFERENCES_KEYS = [
   'visualBibEditor',
 ]
 
-// Integration, import/export, Python runner, References and AI overrides are read by their own gates, not written to user.features
+// Integration, import/export, Python runner, Fast compile, References and AI overrides are read by their own gates, not written to user.features
 export const FEATURE_KEYS = [
   ...CORE_FEATURE_KEYS,
   'googleDrive',
@@ -43,6 +43,7 @@ export const FEATURE_KEYS = [
   'pandocConversions',
   'bulkImport',
   'pythonRunner',
+  'fastCompile',
   ...REFERENCES_KEYS,
   'ai',
   'autoVersionLabels',
@@ -143,6 +144,7 @@ export async function effectiveFeatures(userId, overrides) {
     ['pandocConversions', Settings.enablePandocConversions],
     ['bulkImport', Settings.enableBulkImport],
     ['pythonRunner', Settings.enablePythonRunner],
+    ['fastCompile', Settings.enableFastCompile],
     ['symbolPalette', true],
     // the user still opts in on their settings page
     ['ai', true],

@@ -199,6 +199,7 @@ export const AdminUserCredentialsController = {
         (Object.hasOwn(req.body, 'bulkImport') && !Settings.enableBulkImport) ||
         (Object.hasOwn(req.body, 'pythonRunner') &&
           !Settings.enablePythonRunner) ||
+        (Object.hasOwn(req.body, 'fastCompile') && !Settings.enableFastCompile) ||
         (Object.hasOwn(req.body, 'mcp') && !Settings.enableMcp) ||
         (!Settings.enableReferences &&
           REFERENCES_KEYS.some(key => Object.hasOwn(req.body, key)))

@@ -26,6 +26,7 @@ import { callbackifyMultiResult } from '@overleaf/promise-utils'
 import * as HistoryResourceWriter from './HistoryResourceWriter.js'
 import Png2Pdf from './Png2Pdf.js'
 import RequestParser from './RequestParser.js'
+import FastCompileManager from './FastCompileManager.js'
 
 const { downloadLatestCompileCache, downloadOutputDotSynctexFromCompileCache } =
   CLSICacheHandler
@@ -78,9 +79,14 @@ function compileCancelled() {
 }
 
 async function doCompileWithLock(request, stats, timings) {
+  if (request.currentPages) {
+    return await doPageCompileWithLock(request, stats, timings)
+  }
   const compileDir = getCompileDir(request.project_id, request.user_id)
   // A refused request must not create the directory: its creation triggers cache restore.
-  const lock = LockManager.acquire(compileDir)
+  const lock = Settings.enableFastCompile
+    ? await takeOverLock(request)
+    : LockManager.acquire(compileDir)
   try {
     request.isInitialCompile =
       (await fsPromises.mkdir(compileDir, { recursive: true })) !== undefined
@@ -133,6 +139,93 @@ async function doCompileWithLock(request, stats, timings) {
   }
 }
 
+// A page request replaces a running page or finish run, and a full request a
+// page run. Nothing replaces latexmk, which would leave no saved pages.
+async function takeOverLock(request) {
+  const compileName = getCompileName(request.project_id, request.user_id)
+  const compileDir = getCompileDir(request.project_id, request.user_id)
+  for (;;) {
+    const current = LockManager.getExistingLock(compileDir)
+    const canReplace =
+      current &&
+      !current.isExpired() &&
+      (current.isPageCompile ||
+        (request.currentPages && FastCompileManager.isFinishing(compileName)))
+    if (!canReplace) {
+      const lock = LockManager.acquire(compileDir)
+      lock.isPageCompile = Boolean(request.currentPages)
+      return lock
+    }
+    current.superseded = true
+    FastCompileManager.supersede(compileName)
+    await current.waitForRelease()
+  }
+}
+
+async function doPageCompileWithLock(request, stats, timings) {
+  const compileName = getCompileName(request.project_id, request.user_id)
+  let lock
+  try {
+    lock = await takeOverLock(request)
+    return await doPageCompile(request, stats, timings, lock)
+  } catch (error) {
+    if (error.superseded) return { status: 'page-superseded' }
+    if (lock?.stopRequested) throw compileCancelled()
+    // the client has to send all files again
+    if (error instanceof Errors.FilesOutOfSyncError || error.terminated) {
+      throw error
+    }
+    FastCompileManager.log(compileName, error.message)
+    return {
+      status: 'page-unavailable',
+      ...(error.fastCompileReason && {
+        fastCompileReason: error.fastCompileReason,
+      }),
+    }
+  } finally {
+    lock?.release()
+  }
+}
+
+async function doPageCompile(request, stats, timings, lock) {
+  const compileName = getCompileName(request.project_id, request.user_id)
+  const compileDir = getCompileDir(request.project_id, request.user_id)
+  const start = Date.now()
+  const refusal = FastCompileManager.getRefusal(request)
+  if (refusal) {
+    throw Object.assign(new Error(refusal.reason), {
+      fastCompileReason: refusal.code,
+    })
+  }
+  if (!(await FastCompileManager.promises.prepareSync(compileName))) {
+    throw new Error('no saved pages')
+  }
+  await _syncResources(request, compileDir, stats, timings)
+  if (lock.stopRequested) throw compileCancelled()
+  const env = _getEnvironment(request)
+  const { pages, buildId } = await FastCompileManager.promises.makePages(
+    compileName,
+    request,
+    env,
+    compileDir,
+    () => lock.superseded
+  )
+  // the last full build stays as it is, only page files are added
+  const outputFiles = await OutputCacheManager.promises.savePageFiles(
+    getOutputDir(request.project_id, request.user_id),
+    buildId,
+    pages
+  )
+  timings.compileE2E = Date.now() - start
+  const { from } = request.currentPages
+  return {
+    status: 'success',
+    currentPages: pages.map((page, i) => from + i),
+    outputFiles,
+    buildId,
+  }
+}
+
 async function doCompile(request, stats, timings, lock) {
   const { project_id: projectId, user_id: userId } = request
   const compileDir = getCompileDir(request.project_id, request.user_id)
@@ -159,109 +252,34 @@ async function doCompile(request, stats, timings, lock) {
     request.metricsOpts.compile = 'recompile'
   }
 
-  const syncStart = Date.now()
-  logger.debug(
-    { projectId: request.project_id, userId: request.user_id },
-    'syncing resources to disk'
+  const compileName = getCompileName(request.project_id, request.user_id)
+  let useFastCompile = false
+  if (request.isInitialCompile || !request.fastCompile) {
+    // Only Current page mode keeps a container. With a new directory, it would
+    // still have the old one.
+    await FastCompileManager.promises.destroy(compileName, 'not used any more')
+  }
+  if (request.fastCompile) {
+    const refusal = FastCompileManager.getRefusal(request)
+    if (refusal) {
+      FastCompileManager.log(compileName, refusal.reason)
+      await FastCompileManager.promises.destroy(compileName, refusal.reason)
+    } else {
+      useFastCompile = true
+      await FastCompileManager.promises.prepareSync(compileName)
+    }
+  }
+
+  const { resourceList, baseHistoryVersion } = await _syncResources(
+    request,
+    compileDir,
+    stats,
+    timings
   )
 
-  let resourceList, baseHistoryVersion
-  try {
-    if (request.isCompileFromHistory) {
-      ;({ resourceList, baseHistoryVersion } =
-        await HistoryResourceWriter.syncResourcesToDisk(
-          projectId,
-          userId,
-          request,
-          compileDir,
-          timings,
-          stats
-        ))
-    } else {
-      // NOTE: resourceList is insecure, it should only be used to exclude files from the output list
-      resourceList = await ResourceWriter.promises.syncResourcesToDisk(
-        request,
-        compileDir
-      )
-
-      // apply a series of file modifications/creations for draft mode and tikz
-      if (request.draft) {
-        await DraftModeManager.promises.injectDraftMode(
-          Path.join(compileDir, request.rootResourcePath)
-        )
-      }
-
-      const needsMainFile = await TikzManager.promises.checkMainFile(
-        compileDir,
-        request.rootResourcePath,
-        resourceList
-      )
-      if (needsMainFile) {
-        await TikzManager.promises.injectOutputFile(
-          compileDir,
-          request.rootResourcePath
-        )
-      }
-    }
-  } catch (error) {
-    if (error instanceof Errors.FilesOutOfSyncError) {
-      OError.tag(error, 'files out of sync, please retry', {
-        projectId: request.project_id,
-        userId: request.user_id,
-      })
-    } else {
-      OError.tag(error, 'error writing resources to disk', {
-        projectId: request.project_id,
-        userId: request.user_id,
-      })
-    }
-    throw error
-  }
-
-  timings.sync = Date.now() - syncStart
-  logger.debug(
-    {
-      projectId: request.project_id,
-      userId: request.user_id,
-      timeTaken: timings.sync,
-    },
-    'written files to disk'
-  )
-
-  // set up environment variables for chktex
-  let env = {
-    OVERLEAF_PROJECT_ID: request.project_id,
-  }
-  if (Settings.texliveOpenoutAny && Settings.texliveOpenoutAny !== '') {
-    // override default texlive openout_any environment variable
-    env.openout_any = Settings.texliveOpenoutAny
-  }
-  if (Settings.texliveMaxPrintLine && Settings.texliveMaxPrintLine !== '') {
-    // override default texlive max_print_line environment variable
-    env.max_print_line = Settings.texliveMaxPrintLine
-  }
-  // only run chktex on LaTeX files (not knitr .Rtex files or any others)
-  const isLaTeXFile = request.rootResourcePath?.match(/\.tex$/i)
-  if (request.check != null && isLaTeXFile) {
-    env.CHKTEX_OPTIONS = '-nall -e9 -e10 -w15 -w16'
-    env.CHKTEX_ULIMIT_OPTIONS = '-t 5 -v 64000'
-    if (request.check === 'error') {
-      env.CHKTEX_EXIT_ON_ERROR = 1
-    }
-    if (request.check === 'validate') {
-      env.CHKTEX_VALIDATE = 1
-    }
-  }
-
-  // the requested compile options may need a variant of the requested image,
-  // which brings its own environment
-  const imageVariantSettings = _getImageVariantSettings(request)
-  request.imageName = imageVariantSettings.imageName
-  env = { ...env, ...imageVariantSettings.env }
+  const env = _getEnvironment(request)
 
   const compileStart = Date.now()
-
-  const compileName = getCompileName(request.project_id, request.user_id)
 
   // Record latexmk -time stats for a subset of users
   const recordPerformanceMetrics = StatsManager.sampleRequest(
@@ -284,7 +302,7 @@ async function doCompile(request, stats, timings, lock) {
       throw error
     }
     request.onLatexStart?.()
-    await LatexRunner.promises.runLatex(compileName, {
+    const latexOptions = {
       directory: compileDir,
       mainFile: request.rootResourcePath,
       compiler: request.compiler,
@@ -296,7 +314,19 @@ async function doCompile(request, stats, timings, lock) {
       stopOnFirstError: request.stopOnFirstError,
       stats,
       timings,
-    })
+    }
+    if (useFastCompile) {
+      await _runFastLatex(
+        compileName,
+        compileDir,
+        request,
+        env,
+        lock,
+        latexOptions
+      )
+    } else {
+      await LatexRunner.promises.runLatex(compileName, latexOptions)
+    }
 
     // We use errors to return the validation state. It would be nice to use a
     // more appropriate mechanism.
@@ -306,6 +336,8 @@ async function doCompile(request, stats, timings, lock) {
       throw validationError
     }
   } catch (originalError) {
+    // a page request has stopped this run, there is nothing to save
+    if (originalError.superseded) return { status: 'page-superseded' }
     let error = originalError
     // request was for validation only
     if (request.check === 'validate' && !error.validate) {
@@ -329,7 +361,7 @@ async function doCompile(request, stats, timings, lock) {
     error.outputFiles = outputFiles // return output files so user can check logs
     error.buildId = buildId
     // Clear project if this compile was abruptly terminated
-    if (error.terminated || error.timedout) {
+    if ((error.terminated || error.timedout) && !error.keepProject) {
       await clearProjectWithListing(
         request.project_id,
         request.user_id,
@@ -389,6 +421,7 @@ async function doCompile(request, stats, timings, lock) {
     stats,
     timings,
   })
+  FastCompileManager.setBuild(compileName, buildId)
   timings.compileE2E = Date.now() - e2eCompileStart
 
   const status = stats['latexmk-errors'] ? 'error' : 'success'
@@ -434,7 +467,158 @@ async function doCompile(request, stats, timings, lock) {
       'sampled performance log'
     )
   }
-  return { outputFiles, buildId, baseHistoryVersion }
+  const fastCompileReason =
+    request.fastCompile && FastCompileManager.getRefusal(request)?.code
+  return {
+    outputFiles,
+    buildId,
+    baseHistoryVersion,
+    ...(fastCompileReason && { fastCompileReason }),
+  }
+}
+
+async function _syncResources(request, compileDir, stats, timings) {
+  const syncStart = Date.now()
+  logger.debug(
+    { projectId: request.project_id, userId: request.user_id },
+    'syncing resources to disk'
+  )
+
+  let resourceList, baseHistoryVersion
+  try {
+    if (request.isCompileFromHistory) {
+      ;({ resourceList, baseHistoryVersion } =
+        await HistoryResourceWriter.syncResourcesToDisk(
+          request.project_id,
+          request.user_id,
+          request,
+          compileDir,
+          timings,
+          stats
+        ))
+    } else {
+      // NOTE: resourceList is insecure, it should only be used to exclude files from the output list
+      resourceList = await ResourceWriter.promises.syncResourcesToDisk(
+        request,
+        compileDir
+      )
+
+      // apply a series of file modifications/creations for draft mode and tikz
+      if (request.draft) {
+        await DraftModeManager.promises.injectDraftMode(
+          Path.join(compileDir, request.rootResourcePath)
+        )
+      }
+
+      const needsMainFile = await TikzManager.promises.checkMainFile(
+        compileDir,
+        request.rootResourcePath,
+        resourceList
+      )
+      if (needsMainFile) {
+        await TikzManager.promises.injectOutputFile(
+          compileDir,
+          request.rootResourcePath
+        )
+      }
+    }
+  } catch (error) {
+    if (error instanceof Errors.FilesOutOfSyncError) {
+      OError.tag(error, 'files out of sync, please retry', {
+        projectId: request.project_id,
+        userId: request.user_id,
+      })
+    } else {
+      OError.tag(error, 'error writing resources to disk', {
+        projectId: request.project_id,
+        userId: request.user_id,
+      })
+    }
+    throw error
+  }
+
+  timings.sync = Date.now() - syncStart
+  logger.debug(
+    {
+      projectId: request.project_id,
+      userId: request.user_id,
+      timeTaken: timings.sync,
+    },
+    'written files to disk'
+  )
+  return { resourceList, baseHistoryVersion }
+}
+
+function _getEnvironment(request) {
+  // set up environment variables for chktex
+  const env = {
+    OVERLEAF_PROJECT_ID: request.project_id,
+  }
+  if (Settings.texliveOpenoutAny && Settings.texliveOpenoutAny !== '') {
+    // override default texlive openout_any environment variable
+    env.openout_any = Settings.texliveOpenoutAny
+  }
+  if (Settings.texliveMaxPrintLine && Settings.texliveMaxPrintLine !== '') {
+    // override default texlive max_print_line environment variable
+    env.max_print_line = Settings.texliveMaxPrintLine
+  }
+  // only run chktex on LaTeX files (not knitr .Rtex files or any others)
+  const isLaTeXFile = request.rootResourcePath?.match(/\.tex$/i)
+  if (request.check != null && isLaTeXFile) {
+    env.CHKTEX_OPTIONS = '-nall -e9 -e10 -w15 -w16'
+    env.CHKTEX_ULIMIT_OPTIONS = '-t 5 -v 64000'
+    if (request.check === 'error') {
+      env.CHKTEX_EXIT_ON_ERROR = 1
+    }
+    if (request.check === 'validate') {
+      env.CHKTEX_VALIDATE = 1
+    }
+  }
+
+  // the requested compile options may need a variant of the requested image,
+  // which brings its own environment
+  const imageVariantSettings = _getImageVariantSettings(request)
+  request.imageName = imageVariantSettings.imageName
+  return { ...env, ...imageVariantSettings.env }
+}
+
+// Returns to a normal compile when anything in the warm container fails
+async function _runFastLatex(
+  compileName,
+  compileDir,
+  request,
+  env,
+  lock,
+  options
+) {
+  const warmContainer = await FastCompileManager.promises.getContainer(
+    compileName,
+    request,
+    env,
+    compileDir
+  )
+  // Stop may arrive while there is no process to kill
+  const checkCancelled = async () => {
+    if (lock.stopRequested || request.compileDeadlineExceeded) {
+      await FastCompileManager.promises.destroy(compileName, 'cancelled')
+      throw compileCancelled()
+    }
+  }
+  await checkCancelled()
+  if (warmContainer) {
+    try {
+      return await LatexRunner.promises.runLatex(compileName, {
+        ...options,
+        warmContainer,
+      })
+    } catch (error) {
+      if (error.superseded || error.terminated || error.timedout) throw error
+      FastCompileManager.log(compileName, error.message)
+    }
+    await checkCancelled()
+  }
+  request.onLatexStart?.()
+  return await LatexRunner.promises.runLatex(compileName, options)
 }
 
 async function _saveOutputFiles({
@@ -487,7 +671,11 @@ async function stopCompile(projectId, userId) {
   if (lock) {
     lock.stopRequested = true
     lockReleased = lock.waitForRelease()
-  } else {
+  }
+  await FastCompileManager.promises.destroy(compileName, 'stopped', {
+    terminated: true,
+  })
+  if (!lock) {
     if (!LatexRunner.isRunning(compileName)) return
     logger.warn({ projectId, userId }, 'found running compile without lock')
     lockReleased = Promise.resolve()
@@ -515,6 +703,10 @@ async function clearProject(projectId, userId) {
   // and keeps a new compile from starting mid-removal
   const lock = LockManager.acquire(compileDir)
   try {
+    await FastCompileManager.promises.destroy(
+      getCompileName(projectId, userId),
+      'project cleared'
+    )
     await fsPromises.rm(compileDir, { force: true, recursive: true })
   } finally {
     lock.release()
@@ -529,6 +721,10 @@ async function clearProjectWithListing(projectId, userId, allEntries) {
     // skip removal if no directory present
     return
   }
+  await FastCompileManager.promises.destroy(
+    getCompileName(projectId, userId),
+    'project cleared'
+  )
 
   for (const pathInProject of allEntries) {
     const path = Path.join(compileDir, pathInProject)
@@ -544,7 +740,9 @@ async function clearProjectWithListing(projectId, userId, allEntries) {
 async function _findAllDirs() {
   const root = Settings.path.compilesDir
   const files = await fsPromises.readdir(root)
-  const allDirs = files.map(file => Path.join(root, file))
+  const allDirs = files
+    .filter(file => file !== FastCompileManager.FILES_DIR)
+    .map(file => Path.join(root, file))
   return allDirs
 }
 
@@ -571,6 +769,10 @@ async function clearExpiredProjects(maxCacheAgeMs) {
         continue
       }
       try {
+        await FastCompileManager.promises.destroy(
+          Path.basename(dir),
+          'project expired'
+        )
         await fsPromises.rm(dir, { force: true, recursive: true })
       } finally {
         lock.release()

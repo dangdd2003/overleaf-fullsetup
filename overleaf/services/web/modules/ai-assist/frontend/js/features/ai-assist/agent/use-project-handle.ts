@@ -1398,7 +1398,7 @@ export function useProjectHandle({
       // Not awaited: the response is observed through the waits below, and
       // awaiting would only delay that observation. DocumentCompiler never
       // rejects — it records its own failures as the editor error.
-      startCompile()
+      startCompile({ wholeDocument: true })
 
       // Three wake conditions because no single one covers every path:
       //

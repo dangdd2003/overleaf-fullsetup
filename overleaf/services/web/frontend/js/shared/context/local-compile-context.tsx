@@ -13,7 +13,9 @@ import {
 } from 'react'
 import usePersistedState from '../hooks/use-persisted-state'
 import useAbortController from '../hooks/use-abort-controller'
-import DocumentCompiler from '../../features/pdf-preview/util/compiler'
+import DocumentCompiler, {
+  WholeRun,
+} from '../../features/pdf-preview/util/compiler'
 import {
   send,
   sendMB,
@@ -26,7 +28,12 @@ import {
   buildRuleDeltas,
   handleLogFiles,
   handleOutputFiles,
+  handlePageOutputFiles,
 } from '@/features/pdf-preview/util/output-files'
+import PageState, { PageRange } from '@/features/pdf-preview/util/page-state'
+import { debounce } from 'lodash'
+import { useTranslation } from 'react-i18next'
+import { debugConsole } from '@/utils/debugging'
 import { useProjectContext } from './project-context'
 import { useEditorContext } from './editor-context'
 import { buildFileList } from '../../features/pdf-preview/util/file-list'
@@ -52,6 +59,7 @@ import {
   LogEntry,
   PdfFileDataList,
 } from '@/features/pdf-preview/util/types'
+import { PDFFile } from '@ol-types/compile'
 import { captureException } from '@/infrastructure/error-reporter'
 import OError from '@overleaf/o-error'
 import getMeta from '@/utils/meta'
@@ -64,6 +72,19 @@ import {
 import useIsNetworkStalled from '@/features/ide-react/hooks/use-is-network-stalled'
 
 type PdfFile = Record<string, any>
+
+export type CompiledPages = {
+  id: number
+  pages: { page: number; url: string }[]
+}
+
+// Current page mode: auto compile sooner, and compile the whole document a
+// while after the last edit
+const PAGE_DEBOUNCE = 500
+const PAGE_DEBOUNCE_MAX_WAIT = 5000
+const WHOLE_DOCUMENT_DELAY = 10000
+// runs replaced by page requests that a download waits for
+const MAX_SUPERSEDED = 3
 
 export type CompileContext = {
   autoCompile: boolean
@@ -134,6 +155,15 @@ export type CompileContext = {
   setDarkModePdf: (value: boolean) => void
   activeOverallTheme: ActiveOverallTheme
   isNetworkStalled: boolean
+  currentPageMode: boolean
+  setCurrentPageMode: (value: boolean) => void
+  // the pages on screen, 1-based, set by the viewer
+  visiblePages: PageRange | null
+  setVisiblePages: (value: PageRange | null) => void
+  compiledPages: CompiledPages | undefined
+  // the viewer could not load the files of the answer with this id
+  pagesFailed: (id: number) => void
+  wholeDocumentReady: () => Promise<string | undefined>
 }
 
 export const LocalCompileContext = createContext<CompileContext | undefined>(
@@ -272,9 +302,73 @@ export const LocalCompileProvider: FC<React.PropsWithChildren> = ({
   )
 
   // whether the compile should run in draft mode
-  const [draft, setDraft] = usePersistedState(`draft:${projectId}`, false, {
-    listen: true,
-  })
+  const [draft, setDraftSetting] = usePersistedState(
+    `draft:${projectId}`,
+    false,
+    { listen: true }
+  )
+
+  // whether only the pages on screen are compiled. Off without access.
+  const [currentPageSetting, setCurrentPageSetting] = usePersistedState(
+    `current_page_mode:${projectId}`,
+    false,
+    { listen: true }
+  )
+  const canUseFastCompile = Boolean(getMeta('ol-canUseFastCompile'))
+  const currentPageMode = Boolean(
+    canUseFastCompile && currentPageSetting && !draft
+  )
+
+  // Current page and Fast [draft] cannot be combined
+  const setDraft = useCallback(
+    (value: boolean) => {
+      if (value) setCurrentPageSetting(false)
+      setDraftSetting(value)
+    },
+    [setDraftSetting, setCurrentPageSetting]
+  )
+  const setCurrentPageMode = useCallback(
+    (value: boolean) => {
+      if (value) setDraftSetting(false)
+      setCurrentPageSetting(value)
+    },
+    [setDraftSetting, setCurrentPageSetting]
+  )
+
+  const [visiblePages, setVisiblePagesState] = useState<PageRange | null>(null)
+  const setVisiblePages = useCallback(
+    (value: PageRange | null) => {
+      if (!canUseFastCompile) return
+      setVisiblePagesState(previous =>
+        previous?.from === value?.from && previous?.to === value?.to
+          ? previous
+          : value
+      )
+    },
+    [canUseFastCompile]
+  )
+
+  // the newest page answer
+  const [compiledPages, setCompiledPages] = useState<CompiledPages>()
+  // whether the user waits for a page compile (not set for automatic ones)
+  const [compilingPage, setCompilingPage] = useState(false)
+  const [pageState] = useState(() => new PageState())
+  const pageAbortRef = useRef(new AbortController())
+  const wholeRunTimerRef = useRef<number>()
+  const currentPageModeRef = useRef(currentPageMode)
+  currentPageModeRef.current = currentPageMode
+  const visiblePagesRef = useRef(visiblePages)
+  visiblePagesRef.current = visiblePages
+  const pdfViewerRef = useRef(pdfViewer)
+  pdfViewerRef.current = pdfViewer
+  const pdfFileRef = useRef(pdfFile)
+  pdfFileRef.current = pdfFile
+  const compileCurrentPagesRef = useRef<(auto: boolean) => Promise<unknown>>(
+    async () => {}
+  )
+  const armWholeRunRef = useRef(() => {})
+  // set while a download waits for a whole run that page requests replaced
+  const holdPagesRef = useRef(false)
 
   // ol-canUsePng2Pdf is the single source of truth from the backend: it already
   // accounts for both the split-test rollout and the premium entitlement.
@@ -308,7 +402,14 @@ export const LocalCompileProvider: FC<React.PropsWithChildren> = ({
   const [hasLintingError, setHasLintingError] = useState(false)
 
   // the timestamp that a doc was last changed
-  const [changedAt, setChangedAt] = useState(0)
+  const [changedAt, setChangedAtState] = useState(0)
+  const setChangedAt = useCallback(
+    (value: number) => {
+      if (value) pageState.edited()
+      setChangedAtState(value)
+    },
+    [pageState]
+  )
 
   const { signal } = useAbortController()
 
@@ -336,11 +437,48 @@ export const LocalCompileProvider: FC<React.PropsWithChildren> = ({
     buildLogEntryAnnotationsRef.current = _buildLogEntryAnnotations
   }, [_buildLogEntryAnnotations])
 
+  const resetPages = useCallback(() => {
+    pageAbortRef.current.abort()
+    pageAbortRef.current = new AbortController()
+    window.clearTimeout(wholeRunTimerRef.current)
+    pageState.reset()
+    setCompiledPages(undefined)
+    setCompilingPage(false)
+  }, [pageState])
+
+  const handleWholeRun = useCallback(
+    ({ revision, data, pageMode }: WholeRun) => {
+      if (data?.status === 'page-superseded') {
+        // a newer edit has its own timer
+        if (revision === pageState.revision) armWholeRunRef.current()
+        return
+      }
+      const success =
+        data?.status === 'success' &&
+        Boolean(data.outputFiles?.some(file => file.path === 'output.pdf'))
+      const newer = pageState.wholeRunFinished({
+        revision,
+        success,
+        root: data?.options.rootResourcePath,
+        unsupported: Boolean(data?.fastCompileReason),
+        pageMode: pageMode && currentPageModeRef.current,
+      })
+      if (success) {
+        setCompiledPages(undefined)
+        // this older PDF replaces newer pages: make them again
+        if (newer && currentPageModeRef.current) {
+          compileCurrentPagesRef.current(true)
+        }
+      }
+    },
+    [pageState]
+  )
+
   // the document compiler
   const [compiler] = useState(() => {
     return new DocumentCompiler({
       projectId,
-      setChangedAt,
+      setChangedAt: setChangedAtState,
       setCompiling,
       setData,
       setFirstRenderDone,
@@ -351,6 +489,9 @@ export const LocalCompileProvider: FC<React.PropsWithChildren> = ({
       signal,
       openDocs,
       getRootDocInfo,
+      getRevision: () => pageState.revision,
+      onWholeRun: handleWholeRun,
+      isCurrentPageMode: () => currentPageModeRef.current,
     })
   })
 
@@ -695,41 +836,274 @@ export const LocalCompileProvider: FC<React.PropsWithChildren> = ({
   // show that the project has pending changes
   const hasChanges = Boolean(canAutoCompile && uncompiled && compiledOnce)
 
+  // the pages on screen, when they can be asked for by themselves
+  const requestablePages = useCallback(() => {
+    const range = visiblePagesRef.current
+    return range &&
+      pdfViewerRef.current !== 'native' &&
+      pageState.canRequest(range, compiler.getRootDocInfo().rootResourcePath)
+      ? range
+      : null
+  }, [compiler, pageState])
+
+  // compile the pages on screen, or the whole document when that is not possible
+  const compileCurrentPages = useCallback(
+    async (auto: boolean) => {
+      if (auto && holdPagesRef.current) return
+      const options = auto ? { isAutoCompileOnChange: true } : {}
+      const range = requestablePages()
+      if (!range) {
+        return compiler.compile(options)
+      }
+      const compileWhole = () => {
+        // not counted while a whole run of ours is the reason
+        if (!compiler.running) pageState.refused()
+        return compiler.compile(options)
+      }
+
+      const { signal } = pageAbortRef.current
+      let seq = 0
+      if (!auto) setCompilingPage(true)
+      try {
+        const data = await compiler.compilePages(range, options, signal, () => {
+          seq = pageState.send(range)
+        })
+        if (signal.aborted) return
+        if (data.status === 'success' && data.currentPages) {
+          pageState.served()
+          if (pageState.accept(seq, data.currentPages)) {
+            setCompiledPages({ id: seq, pages: handlePageOutputFiles(data) })
+          }
+        } else if (
+          data.status !== 'page-superseded' &&
+          pageState.isLatest(seq)
+        ) {
+          // page-unavailable, or anything unexpected
+          await compileWhole()
+        }
+      } catch (error) {
+        if (signal.aborted) return
+        debugConsole.warn(error)
+        if (!seq || pageState.isLatest(seq)) {
+          await compileWhole()
+        }
+      } finally {
+        pageState.finish(seq)
+        if (!auto) setCompilingPage(false)
+      }
+    },
+    [compiler, pageState, requestablePages]
+  )
+  compileCurrentPagesRef.current = compileCurrentPages
+
+  // a page file that cannot be loaded leaves an old page on screen: compile the
+  // whole document, once
+  const pagesFailed = useCallback(
+    async (id: number) => {
+      const revision = pageState.failed(id)
+      if (revision === undefined) return
+      debugConsole.warn(
+        'Current page mode: a page file could not be loaded, compiling the whole document'
+      )
+      setCompiledPages(undefined)
+      const { signal } = pageAbortRef.current
+      // a compile already running may not include these pages' edits
+      while (compiler.running) {
+        const run = await compiler.running
+        if (run.data?.status === 'success' && run.revision >= revision) return
+      }
+      if (signal.aborted) return
+      // the ref follows the state one render later
+      compilingRef.current = false
+      compiler.compile()
+    },
+    [compiler, pageState]
+  )
+
+  const debouncedPageCompile = useMemo(
+    () =>
+      debounce(() => compileCurrentPagesRef.current(true), PAGE_DEBOUNCE, {
+        maxWait: PAGE_DEBOUNCE_MAX_WAIT,
+      }),
+    []
+  )
+
   // call the debounced autocompile function if the project is available for auto-compiling and it has changed
   useEffect(() => {
     if (canAutoCompile) {
       if (changedAt > 0) {
-        compiler.debouncedAutoCompile()
+        // the shorter debounce is only for page requests
+        if (currentPageMode && requestablePages()) {
+          compiler.debouncedAutoCompile.cancel()
+          debouncedPageCompile()
+        } else {
+          debouncedPageCompile.cancel()
+          compiler.debouncedAutoCompile()
+        }
       }
     } else {
       compiler.debouncedAutoCompile.cancel()
+      debouncedPageCompile.cancel()
     }
-  }, [compiler, canAutoCompile, changedAt])
+  }, [
+    compiler,
+    canAutoCompile,
+    changedAt,
+    currentPageMode,
+    debouncedPageCompile,
+    requestablePages,
+  ])
+
+  // Current page mode: the whole document, a while after the last edit
+  const canRunWholeRef = useRef(false)
+  canRunWholeRef.current = Boolean(
+    currentPageMode && pdfPreviewOpen && !codeCheckFailed
+  )
+  const armWholeRun = useCallback(() => {
+    const run = () => {
+      if (!canRunWholeRef.current || !pageState.needsWholeRun) return
+      if (compiler.running) {
+        wholeRunTimerRef.current = window.setTimeout(run, PAGE_DEBOUNCE)
+      } else {
+        compiler.compile({ isAutoCompileOnChange: true })
+      }
+    }
+    window.clearTimeout(wholeRunTimerRef.current)
+    wholeRunTimerRef.current = window.setTimeout(run, WHOLE_DOCUMENT_DELAY)
+  }, [compiler, pageState])
+  armWholeRunRef.current = armWholeRun
+  useEffect(() => {
+    if (currentPageMode && changedAt) armWholeRun()
+  }, [armWholeRun, currentPageMode, changedAt])
+
+  // Current page mode: scrolling to a page that is older than the last edit
+  const canAutoCompileRef = useRef(canAutoCompile)
+  canAutoCompileRef.current = canAutoCompile
+  useEffect(() => {
+    if (!currentPageMode || !visiblePages) return
+    const { revision } = pageState
+    const timer = window.setTimeout(() => {
+      // auto compile takes care of an edit made since the scroll, and a
+      // running compile of the same edits covers every page
+      const autoCompiles =
+        canAutoCompileRef.current && pageState.revision !== revision
+      if (
+        !autoCompiles &&
+        !compiler.running &&
+        pageState.isStale(visiblePages)
+      ) {
+        compileCurrentPagesRef.current(true)
+      }
+    }, PAGE_DEBOUNCE)
+    return () => window.clearTimeout(timer)
+  }, [compiler, pageState, currentPageMode, visiblePages])
+
+  // leaving the mode: cancel what is pending and close the server's container.
+  // Then, if pages on screen are newer than the PDF, compile the whole document
+  const wasCurrentPageModeRef = useRef(currentPageMode)
+  useEffect(() => {
+    if (wasCurrentPageModeRef.current && !currentPageMode) {
+      window.clearTimeout(wholeRunTimerRef.current)
+      debouncedPageCompile.cancel()
+      pageAbortRef.current.abort()
+      pageAbortRef.current = new AbortController()
+      pageState.leaveMode()
+      const stillOff = () => !currentPageModeRef.current
+      compiler.closeContainer(stillOff).then(() => {
+        if (stillOff() && pageState.hasNewPages && !compiler.running) {
+          // the ref follows the state one render later
+          compilingRef.current = false
+          compiler.compile()
+        }
+      })
+    }
+    wasCurrentPageModeRef.current = currentPageMode
+  }, [compiler, pageState, currentPageMode, debouncedPageCompile])
+
+  useEffect(() => {
+    resetPages()
+  }, [rootDocId, resetPages])
 
   // cancel debounced recompile on unmount
   useEffect(() => {
     return () => {
       compiler.debouncedAutoCompile.cancel()
+      debouncedPageCompile.cancel()
+      window.clearTimeout(wholeRunTimerRef.current)
     }
-  }, [compiler])
+  }, [compiler, debouncedPageCompile])
 
   // start a compile manually
   const startCompile = useCallback(
-    (options: any) => {
+    async (options: any) => {
       setCompiledOnce(true)
-      return compiler.compile(options)
+      // wholeDocument only picks the kind of compile: it is not sent on
+      const { wholeDocument, ...compileOptions } = options ?? {}
+      pageState.resume()
+      if (currentPageModeRef.current && !wholeDocument) {
+        await compileCurrentPages(false)
+      } else {
+        await compiler.compile(compileOptions)
+      }
     },
-    [compiler, setCompiledOnce]
+    [compiler, pageState, compileCurrentPages, setCompiledOnce]
   )
+
+  // the download URL of the whole document as it is now, compiling it first
+  // when needed. Undefined when that compile fails.
+  const wholeDocumentReady = useCallback(async () => {
+    if (!pageState.isAhead) {
+      return pdfFileRef.current?.pdfDownloadUrl
+    }
+    const target = pageState.revision
+    // a run already going may not include the last edit: then run once more.
+    // A run that a page request replaced does not count, up to a limit
+    let superseded = 0
+    try {
+      for (let attempt = 0; attempt < 2; ) {
+        let running = compiler.running
+        if (!running) {
+          // the ref follows the state one render later
+          compilingRef.current = false
+          setCompiledOnce(true)
+          pageState.resume()
+          compiler.compile()
+          running = compiler.running
+        }
+        if (!running) return
+        const { revision, data } = await running
+        if (data?.status === 'page-superseded') {
+          // still replaced: give the last whole document there is
+          if (++superseded > MAX_SUPERSEDED) {
+            return pdfFileRef.current?.pdfDownloadUrl
+          }
+          holdPagesRef.current = true
+          continue
+        }
+        attempt++
+        if (revision < target) continue
+        if (data?.status !== 'success') return
+        const outputFiles = new Map(
+          data.outputFiles.map(file => [file.path, { ...file } as PDFFile])
+        )
+        return handleOutputFiles(outputFiles, projectId, data)?.pdfDownloadUrl
+      }
+    } finally {
+      holdPagesRef.current = false
+    }
+  }, [compiler, pageState, projectId])
 
   // stop a compile manually
   const stopCompile = useCallback(() => {
+    debouncedPageCompile.cancel()
+    resetPages()
     return compiler.stopCompile()
-  }, [compiler])
+  }, [compiler, resetPages, debouncedPageCompile])
 
   // clear the compile cache
   const clearCache = useCallback(() => {
     setClearingCache(true)
+    resetPages()
 
     return compiler
       .clearCache()
@@ -740,7 +1114,7 @@ export const LocalCompileProvider: FC<React.PropsWithChildren> = ({
       .finally(() => {
         setClearingCache(false)
       })
-  }, [compiler])
+  }, [compiler, resetPages])
 
   const syncToEntry = useCallback(
     (entry: any, keepCurrentView = false) => {
@@ -768,6 +1142,25 @@ export const LocalCompileProvider: FC<React.PropsWithChildren> = ({
   // used for that compile.
   const lastCompileOptions = useMemo(() => data?.options || {}, [data])
 
+  // Current page mode: say in the logs why the whole document was compiled
+  const { t } = useTranslation()
+  const fastCompileReason = currentPageMode
+    ? data?.fastCompileReason
+    : undefined
+  const shownLogEntries = useMemo(() => {
+    if (!fastCompileReason || !logEntries) return logEntries
+    const entry: LogEntry = {
+      key: 'current-page-mode-unsupported',
+      level: 'info',
+      raw: '',
+      message:
+        fastCompileReason === 'compiler'
+          ? t('current_page_mode_unsupported_compiler')
+          : t('current_page_mode_unsupported_tex_live'),
+    }
+    return { ...logEntries, all: [entry, ...logEntries.all] }
+  }, [fastCompileReason, logEntries, t])
+
   const value = useMemo(
     () => ({
       animateCompileDropdownArrow,
@@ -776,7 +1169,14 @@ export const LocalCompileProvider: FC<React.PropsWithChildren> = ({
       clearingCache,
       clsiServerId,
       codeCheckFailed,
-      compiling,
+      compiling: compiling || compilingPage,
+      currentPageMode,
+      setCurrentPageMode,
+      visiblePages,
+      setVisiblePages,
+      compiledPages,
+      pagesFailed,
+      wholeDocumentReady,
       deliveryLatencies,
       draft,
       png2pdf,
@@ -789,7 +1189,7 @@ export const LocalCompileProvider: FC<React.PropsWithChildren> = ({
       isProjectOwner,
       lastCompileOptions,
       logEntryAnnotations,
-      logEntries,
+      logEntries: shownLogEntries,
       pdfDownloadUrl: pdfFile?.pdfDownloadUrl,
       pdfFile,
       pdfUrl: pdfFile?.pdfUrl,
@@ -837,6 +1237,15 @@ export const LocalCompileProvider: FC<React.PropsWithChildren> = ({
       clsiServerId,
       codeCheckFailed,
       compiling,
+      compilingPage,
+      currentPageMode,
+      setCurrentPageMode,
+      visiblePages,
+      setVisiblePages,
+      compiledPages,
+      pagesFailed,
+      wholeDocumentReady,
+      setChangedAt,
       deliveryLatencies,
       draft,
       png2pdf,
@@ -848,7 +1257,7 @@ export const LocalCompileProvider: FC<React.PropsWithChildren> = ({
       highlights,
       isProjectOwner,
       lastCompileOptions,
-      logEntries,
+      shownLogEntries,
       logEntryAnnotations,
       position,
       pdfFile,

@@ -21,13 +21,14 @@ import Features from '../../infrastructure/Features.mjs'
 import ClsiCacheController from './ClsiCacheController.mjs'
 import { prepareZipAttachment } from '../../infrastructure/Response.mjs'
 import ClsiCacheHandler from './ClsiCacheHandler.mjs'
+import { hasFastCompileAccess } from './FastCompileAccess.mjs'
 import {
   getFilePath,
   getOutputFileURL,
   getOutputZipURL,
 } from './ClsiURLHelpers.mjs'
 
-const { z, zz, parseReq } = Validation
+const { z, zz, parseReq, getRawReqInput } = Validation
 
 const COMPILE_TIMEOUT_MS = 12 * 60 * 1000
 
@@ -174,6 +175,15 @@ const compileSchema = z.object({
     // match the existing .includes() check below
     check: z.string().optional(),
     incrementalCompilesEnabled: z.boolean().optional(),
+    currentPageMode: z.boolean().optional(),
+    // the pages on screen, to compile only these in Current page mode
+    currentPages: z
+      .strictObject({
+        from: z.number().int().min(1),
+        to: z.number().int().min(1),
+      })
+      .refine(({ from, to }) => from <= to)
+      .optional(),
   }),
 })
 
@@ -410,6 +420,52 @@ const proxySyncCodeSchema = z.object({
   }),
 })
 
+// The schema above only logs, so check again. A longer range than 5 pages
+// compiles the whole document.
+function _getPageRange(currentPages) {
+  const { from, to } = currentPages || {}
+  const valid =
+    Number.isInteger(from) &&
+    Number.isInteger(to) &&
+    from >= 1 &&
+    to >= from &&
+    to <= 100000 &&
+    to - from < 5
+  return valid ? { from, to } : undefined
+}
+
+// Page files of Current page mode are downloaded on every page compile, which
+// has its own limit: do not count them against the output download limit.
+function exceptPageFiles(rateLimit) {
+  return (req, res, next) => {
+    // rate limiting runs before validation, as in RateLimiterMiddleware
+    const { file } = getRawReqInput(req).params
+    if (Settings.enableFastCompile && /^page-[0-9a-f]{16}\.pdf$/.test(file)) {
+      return next()
+    }
+    return rateLimit(req, res, next)
+  }
+}
+
+// Page compiles have their own limit in CompileManager. Only requests that
+// compile() will treat as one skip the limit for whole-document compiles.
+function exceptPageCompiles(rateLimit) {
+  return async (req, res, next) => {
+    if (Settings.enableFastCompile) {
+      const { body } = getRawReqInput(req)
+      if (
+        body?.currentPageMode === true &&
+        !body.draft &&
+        _getPageRange(body.currentPages)
+      ) {
+        const userId = SessionManager.getLoggedInUserId(req.session)
+        if (await hasFastCompileAccess(userId)) return next()
+      }
+    }
+    return rateLimit(req, res, next)
+  }
+}
+
 const _CompileController = {
   async compile(req, res) {
     res.setTimeout(COMPILE_TIMEOUT_MS)
@@ -469,6 +525,19 @@ const _CompileController = {
     if (body.incrementalCompilesEnabled) {
       options.incrementalCompilesEnabled = true
     }
+    // Only this route may ask CLSI for a fast compile, and only in Current page
+    // mode: a compile in Whole document mode keeps no container.
+    if (
+      Settings.enableFastCompile &&
+      body.currentPageMode === true &&
+      !body.draft
+    ) {
+      if (await hasFastCompileAccess(userId)) {
+        options.fastCompile = true
+        const currentPages = _getPageRange(body.currentPages)
+        if (currentPages) options.currentPages = currentPages
+      }
+    }
 
     let {
       enablePdfCaching,
@@ -520,6 +589,8 @@ const _CompileController = {
       buildId,
       clsiCacheShard,
       instanceType,
+      currentPages,
+      fastCompileReason,
     } = compileResult
 
     Metrics.inc('compile-status', 1, { status })
@@ -529,6 +600,7 @@ const _CompileController = {
 
     if (
       limits &&
+      !options.currentPages &&
       SplitTestHandler.getPercentile(
         AnalyticsManager.getIdsFromSession(req.session).analyticsId,
         'compile-result-backend',
@@ -621,6 +693,8 @@ const _CompileController = {
       outputUrlPrefix,
       pdfDownloadDomain,
       pdfCachingMinChunkSize,
+      ...(currentPages && { currentPages }),
+      ...(fastCompileReason && { fastCompileReason }),
     }
     if (res.headersSent) res.end(JSON.stringify(result))
     else res.json(result)
@@ -1150,6 +1224,8 @@ function canTryClsiCacheFallback(req, res, editorId, file, action, err) {
 
 const CompileController = {
   COMPILE_TIMEOUT_MS,
+  exceptPageFiles,
+  exceptPageCompiles,
   compile: expressify(_CompileController.compile),
   stopCompile: expressify(_CompileController.stopCompile),
   compileSubmission: expressify(_CompileController.compileSubmission),

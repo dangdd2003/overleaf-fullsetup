@@ -21,6 +21,7 @@ import DocstoreManager from '../Docstore/DocstoreManager.mjs'
 import EditorRealTimeController from '../Editor/EditorRealTimeController.mjs'
 import HistoryManager from '../History/HistoryManager.mjs'
 import ChatApiHandler from '../Chat/ChatApiHandler.mjs'
+import CompileManager from '../Compile/CompileManager.mjs'
 import { promiseMapWithLimit } from '@overleaf/promise-utils'
 import { DeletedProjectReasons } from './DeletedProjectReasons.mjs'
 
@@ -242,6 +243,20 @@ async function deleteProject(projectId, options = {}) {
             'failed to remove project from tags'
           )
         })
+    }
+
+    if (Settings.enableFastCompile) {
+      // close the containers that Current page mode keeps for this project
+      const compileUserIds = Settings.disablePerUserCompiles
+        ? [null]
+        : memberIds
+      await promiseMapWithLimit(10, compileUserIds, async userId => {
+        try {
+          await CompileManager.promises.stopCompile(projectId, userId)
+        } catch (err) {
+          logger.warn({ err, projectId, userId }, 'failed to stop compile')
+        }
+      })
     }
 
     const deleterData = {

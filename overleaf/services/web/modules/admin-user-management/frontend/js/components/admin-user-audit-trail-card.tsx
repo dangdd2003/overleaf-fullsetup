@@ -472,6 +472,7 @@ const INFO_LABELS: Record<string, (t: TFunction) => string> = {
   pandocConversions: (t) => t("document_conversion", "Document conversion"),
   bulkImport: (t) => t("bulk_project_import", "Bulk project import"),
   pythonRunner: (t) => t("python_runner", "Python runner"),
+  fastCompile: (t) => t("fast_compile", "Fast compile"),
   library: (t) => t("my_library", "My Library"),
   visualBibEditor: (t) => t("visual_bib_editor", "Visual .bib editor"),
   citeAutocomplete: (t) => t("cite_autocomplete_with_library", "Citation suggestions from your library"),

@@ -6,9 +6,11 @@ import OLTooltip from '@/shared/components/ol/ol-tooltip'
 import OLButton from '@/shared/components/ol/ol-button'
 import MaterialIcon from '@/shared/components/material-icon'
 import { useEditorAnalytics } from '@/shared/hooks/use-editor-analytics'
+import { downloadUrl } from '@/features/pdf-preview/util/download-url'
 
 function PdfHybridDownloadButton() {
-  const { pdfDownloadUrl, showLogs } = useCompileContext()
+  const { pdfDownloadUrl, showLogs, currentPageMode, wholeDocumentReady } =
+    useCompileContext()
   const { sendEvent } = useEditorAnalytics()
   const { projectId } = useProjectContext()
   const { t } = useTranslation()
@@ -32,6 +34,12 @@ function PdfHybridDownloadButton() {
       location: 'pdf-preview',
       isSmallDevice,
     })
+
+    // Current page mode: finish the whole document first
+    if (currentPageMode) {
+      event.preventDefault()
+      wholeDocumentReady().then(downloadUrl)
+    }
   }
 
   return (

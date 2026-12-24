@@ -128,6 +128,7 @@ export default function AdminUserDetailPage() {
   )
   const bulkImportEnabled = hasMeta('ol-admin-bulk-import-enabled')
   const pythonRunnerEnabled = hasMeta('ol-admin-python-runner-enabled')
+  const fastCompileEnabled = hasMeta('ol-admin-fast-compile-enabled')
   const offlineEditingEnabled = hasMeta('ol-admin-offline-editing-enabled')
   const gitBridgeEnabled = hasMeta('ol-admin-git-bridge-enabled')
   const mcpEnabled = hasMeta('ol-admin-mcp-enabled')
@@ -769,6 +770,7 @@ export default function AdminUserDetailPage() {
         pandocConversionsEnabled={pandocConversionsEnabled}
         bulkImportEnabled={bulkImportEnabled}
         pythonRunnerEnabled={pythonRunnerEnabled}
+        fastCompileEnabled={fastCompileEnabled}
         offlineEditingEnabled={offlineEditingEnabled}
         gitBridgeEnabled={gitBridgeEnabled}
         mcpEnabled={mcpEnabled}

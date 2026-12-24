@@ -657,9 +657,11 @@ async function initialize(webRouter, privateApiRouter, publicApiRouter) {
 
   webRouter.post(
     '/project/:Project_id/compile',
-    RateLimiterMiddleware.rateLimit(rateLimiters.compileProjectHttp, {
-      params: ['Project_id'],
-    }),
+    CompileController.exceptPageCompiles(
+      RateLimiterMiddleware.rateLimit(rateLimiters.compileProjectHttp, {
+        params: ['Project_id'],
+      })
+    ),
     AsyncLocalStorage.middleware,
     AuthorizationMiddleware.ensureUserCanReadProject,
     CompileController.compile
@@ -696,6 +698,9 @@ async function initialize(webRouter, privateApiRouter, publicApiRouter) {
     rateLimiters.miscOutputDownload,
     { params: ['Project_id'] }
   )
+  const rateLimiterMiddlewareBuildFiles = CompileController.exceptPageFiles(
+    rateLimiterMiddlewareOutputFiles
+  )
 
   // Download all the output files of a specific build
   webRouter.get(
@@ -714,7 +719,7 @@ async function initialize(webRouter, privateApiRouter, publicApiRouter) {
   // direct url access to output files for a specific build
   webRouter.get(
     '/project/:Project_id/build/:build_id/output/:file(.+)',
-    rateLimiterMiddlewareOutputFiles,
+    rateLimiterMiddlewareBuildFiles,
     AuthorizationMiddleware.ensureUserCanReadProject,
     CompileController.getFileFromClsi
   )
@@ -722,7 +727,7 @@ async function initialize(webRouter, privateApiRouter, publicApiRouter) {
   // direct url access to output files for a specific user and build
   webRouter.get(
     '/project/:Project_id/user/:user_id/build/:build_id/output/:file(.+)',
-    rateLimiterMiddlewareOutputFiles,
+    rateLimiterMiddlewareBuildFiles,
     AuthorizationMiddleware.ensureUserCanReadProject,
     CompileController.getFileFromClsi
   )

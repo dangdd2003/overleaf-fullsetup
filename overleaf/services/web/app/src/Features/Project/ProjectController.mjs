@@ -1,4 +1,5 @@
 import { getAdminFeatureOverrides, toolGroupSwitches } from '../Subscription/AdminFeatureOverride.mjs'
+import { hasFastCompileAccess } from '../Compile/FastCompileAccess.mjs'
 import _ from 'lodash'
 import OError from '@overleaf/o-error'
 import crypto from 'node:crypto'
@@ -766,6 +767,8 @@ const _ProjectController = {
         affiliations,
       } = userValues
 
+      const canUseFastCompile = await hasFastCompileAccess(userId)
+
       let inEnterpriseCommons = false
       for (const affiliation of affiliations || []) {
         inEnterpriseCommons =
@@ -1197,6 +1200,7 @@ const _ProjectController = {
         showTemplatesServerPro,
         debugPdfDetach,
         showSymbolPalette,
+        canUseFastCompile,
         symbolPaletteAvailable:
           Features.hasFeature('symbol-palette') &&
           userValues.adminOverrides.symbolPalette !== false,

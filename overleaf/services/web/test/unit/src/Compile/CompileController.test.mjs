@@ -178,6 +178,15 @@ describe('CompileController', function () {
       })
     )
 
+    vi.doMock(
+      '../../../../app/src/Features/Compile/FastCompileAccess.mjs',
+      () => ({
+        hasFastCompileAccess: (ctx.hasFastCompileAccess = sinon
+          .stub()
+          .resolves(true)),
+      })
+    )
+
     ctx.CompileController = (await import(modulePath)).default
     ctx.projectId = 'abc123def456abc123def456'
     ctx.build_id = '18fbe9e7564-30dcb2f71250c690'
@@ -188,6 +197,92 @@ describe('CompileController', function () {
     ctx.req = new MockRequest(vi)
     ctx.res = new MockResponse(vi)
     ctx.res = new MockResponse(vi)
+  })
+
+  describe('exceptPageFiles', function () {
+    function request(ctx, file) {
+      const rateLimit = sinon.stub()
+      const next = sinon.stub()
+      ctx.req.params = { Project_id: ctx.projectId, file }
+      ctx.CompileController.exceptPageFiles(rateLimit)(ctx.req, ctx.res, next)
+      return { limited: rateLimit.called, passed: next.called }
+    }
+    const page = 'page-0123456789abcdef.pdf'
+
+    it('does not limit page files with the site switch on', function (ctx) {
+      ctx.settings.enableFastCompile = true
+      expect(request(ctx, page)).to.deep.equal({ limited: false, passed: true })
+    })
+
+    it('limits them with the site switch off', function (ctx) {
+      expect(request(ctx, page)).to.deep.equal({ limited: true, passed: false })
+    })
+
+    it('still limits every other file', function (ctx) {
+      ctx.settings.enableFastCompile = true
+      for (const file of [
+        'output.pdf',
+        'page-1.pdf',
+        'page-0123456789abcdef.log',
+        `dir/${page}`,
+        `${page}.log`,
+      ]) {
+        expect(request(ctx, file).limited).to.equal(true)
+      }
+    })
+  })
+
+  describe('exceptPageCompiles', function () {
+    async function request(ctx, body) {
+      const rateLimit = sinon.stub()
+      const next = sinon.stub()
+      ctx.req.session = {}
+      ctx.req.body = body
+      await ctx.CompileController.exceptPageCompiles(rateLimit)(
+        ctx.req,
+        ctx.res,
+        next
+      )
+      return { limited: rateLimit.called, passed: next.called }
+    }
+    const limited = { limited: true, passed: false }
+    const currentPages = { from: 2, to: 3 }
+
+    beforeEach(function (ctx) {
+      ctx.settings.enableFastCompile = true
+      ctx.hasFastCompileAccess.resolves(true)
+    })
+
+    it('does not limit page compiles of a user with access', async function (ctx) {
+      expect(await request(ctx, { currentPageMode: true, currentPages })).to.deep.equal({
+        limited: false,
+        passed: true,
+      })
+    })
+
+    it('limits them with the site switch off', async function (ctx) {
+      ctx.settings.enableFastCompile = false
+      expect(await request(ctx, { currentPageMode: true, currentPages })).to.deep.equal(limited)
+    })
+
+    it('limits them for a user without access', async function (ctx) {
+      ctx.hasFastCompileAccess.resolves(false)
+      expect(await request(ctx, { currentPageMode: true, currentPages })).to.deep.equal(limited)
+    })
+
+    it('limits every request that compiles the whole document', async function (ctx) {
+      for (const body of [
+        {},
+        { currentPages },
+        { currentPageMode: true },
+        { currentPageMode: true, currentPages, draft: true },
+        { currentPageMode: true, currentPages: { from: 3, to: 2 } },
+        { currentPageMode: true, currentPages: { from: 1, to: 100 } },
+        { currentPageMode: true, currentPages: 'all' },
+      ]) {
+        expect(await request(ctx, body)).to.deep.equal(limited)
+      }
+    })
   })
 
   describe('compile', function () {
@@ -506,6 +601,105 @@ describe('CompileController', function () {
             rootResourcePath: 'foo.tex',
           }
         )
+      })
+    })
+
+    describe('fast compile', function () {
+      async function compileOptions(ctx, body) {
+        ctx.req.body = body
+        await ctx.CompileController.compile(ctx.req, ctx.res, ctx.next)
+        const options = ctx.CompileManager.promises.compile.lastCall.args[2]
+        delete options.onCompileLimits
+        return options
+      }
+      const currentPages = { from: 2, to: 3 }
+
+      it('changes nothing and checks nothing when the site switch is off', async function (ctx) {
+        const today = await compileOptions(ctx, {})
+        const options = await compileOptions(ctx, { currentPageMode: true, currentPages })
+        expect(options).to.deep.equal(today)
+        expect(options).to.not.have.any.keys('fastCompile', 'currentPages')
+        sinon.assert.notCalled(ctx.hasFastCompileAccess)
+      })
+
+      describe('with the site switch on', function () {
+        beforeEach(function (ctx) {
+          ctx.settings.enableFastCompile = true
+        })
+
+        it('checks the requesting user on every compile', async function (ctx) {
+          await compileOptions(ctx, { currentPageMode: true })
+          await compileOptions(ctx, { currentPageMode: true })
+          sinon.assert.calledTwice(ctx.hasFastCompileAccess)
+          sinon.assert.alwaysCalledWith(ctx.hasFastCompileAccess, ctx.user_id)
+        })
+
+        it('changes nothing without access, even with currentPages', async function (ctx) {
+          ctx.settings.enableFastCompile = false
+          const today = await compileOptions(ctx, {})
+          ctx.settings.enableFastCompile = true
+          ctx.hasFastCompileAccess.resolves(false)
+          expect(await compileOptions(ctx, { currentPageMode: true, currentPages })).to.deep.equal(today)
+        })
+
+        it('changes nothing in Whole document mode', async function (ctx) {
+          ctx.settings.enableFastCompile = false
+          const today = await compileOptions(ctx, {})
+          ctx.settings.enableFastCompile = true
+          for (const body of [{}, { currentPages }, { currentPageMode: false }]) {
+            expect(await compileOptions(ctx, body)).to.deep.equal(today)
+          }
+          sinon.assert.notCalled(ctx.hasFastCompileAccess)
+        })
+
+        it('sends fastCompile alone for the whole document of Current page mode', async function (ctx) {
+          const options = await compileOptions(ctx, { currentPageMode: true })
+          expect(options.fastCompile).to.equal(true)
+          expect(options).to.not.have.property('currentPages')
+        })
+
+        it('passes the pages on screen', async function (ctx) {
+          const options = await compileOptions(ctx, { currentPageMode: true, currentPages })
+          expect(options.currentPages).to.deep.equal(currentPages)
+        })
+
+        it('compiles the whole document for a range over 5 pages or a bad one', async function (ctx) {
+          for (const range of [
+            { from: 1, to: 6 },
+            { from: 3, to: 2 },
+            { from: 0, to: 1 },
+            { from: 1.5, to: 2 },
+            { from: '1', to: '2' },
+            { from: 100001, to: 100001 },
+            'all',
+          ]) {
+            const options = await compileOptions(ctx, { currentPageMode: true, currentPages: range })
+            expect(options.fastCompile).to.equal(true)
+            expect(options).to.not.have.property('currentPages')
+          }
+          const five = await compileOptions(ctx, { currentPageMode: true, currentPages: { from: 1, to: 5 } })
+          expect(five.currentPages).to.deep.equal({ from: 1, to: 5 })
+        })
+
+        it('ignores it for a draft compile', async function (ctx) {
+          const options = await compileOptions(ctx, { currentPageMode: true, draft: true, currentPages })
+          expect(options).to.not.have.any.keys('fastCompile', 'currentPages')
+          sinon.assert.notCalled(ctx.hasFastCompileAccess)
+        })
+
+        it('passes the page answer on to the editor', async function (ctx) {
+          ctx.CompileManager.promises.compile.resolves({
+            status: 'page-unavailable',
+            outputFiles: [],
+            currentPages: [2, 3],
+            fastCompileReason: 'compiler',
+          })
+          await ctx.CompileController.compile(ctx.req, ctx.res, ctx.next)
+          const body = JSON.parse(ctx.res.body)
+          expect(body.status).to.equal('page-unavailable')
+          expect(body.currentPages).to.deep.equal([2, 3])
+          expect(body.fastCompileReason).to.equal('compiler')
+        })
       })
     })
 
