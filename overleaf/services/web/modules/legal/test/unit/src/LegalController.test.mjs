@@ -3,17 +3,14 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import Settings from '@overleaf/settings'
 
 const SETTINGS_KEYS = [
-  'adminEmail',
   'appName',
   'nav',
   'legalPage',
   'cookieName',
   'googleDrive',
   'siteUrl',
-  'enableContactPage',
 ]
 
-const PLACEHOLDER_EMAIL = 'placeholder@example.com'
 const SOURCE_URL = 'https://github.com/dangdd2003/overleaf-fullsetup'
 
 describe('LegalController', function () {
@@ -52,11 +49,9 @@ describe('LegalController', function () {
 
   it('renders the legal view with the expected locals', function () {
     Settings.appName = 'Acme Overleaf'
-    Settings.adminEmail = 'admin@acme.test'
     Settings.cookieName = 'acme.sid'
     Settings.googleDrive = { folderName: 'Acme Drive' }
     Settings.siteUrl = 'https://acme.test'
-    Settings.enableContactPage = false
     const res = { render: vi.fn() }
 
     LegalController.renderPage({}, res)
@@ -68,8 +63,6 @@ describe('LegalController', function () {
       title: 'privacy_and_terms',
       lastModified: '2026-12-23',
       appName: 'Acme Overleaf',
-      contactEmail: 'admin@acme.test',
-      contactPageEnabled: false,
       sourceUrl: SOURCE_URL,
       cookieName: 'acme.sid',
       driveFolderName: 'Acme Drive',
@@ -80,23 +73,6 @@ describe('LegalController', function () {
   it('does not claim HTTPS for an HTTP site', function () {
     Settings.siteUrl = 'http://localhost'
     expect(renderLocals().usesHttps).to.equal(false)
-  })
-
-  describe('contactEmail', function () {
-    it('uses Settings.adminEmail', function () {
-      Settings.adminEmail = 'admin@acme.test'
-      expect(renderLocals().contactEmail).to.equal('admin@acme.test')
-    })
-
-    it('ignores the placeholder adminEmail', function () {
-      Settings.adminEmail = PLACEHOLDER_EMAIL
-      expect(renderLocals().contactEmail).to.equal('')
-    })
-
-    it('returns an empty contactEmail when adminEmail is unset', function () {
-      delete Settings.adminEmail
-      expect(renderLocals().contactEmail).to.equal('')
-    })
   })
 
   describe('appName', function () {

@@ -21,7 +21,7 @@ const { default: ContactModule, installHelpMenu } =
   await import('../../../index.mjs')
 
 describe('contact module', function () {
-  const { enableContactPage, nav } = Settings
+  const { nav } = Settings
   let webRouter
 
   beforeEach(function () {
@@ -30,25 +30,10 @@ describe('contact module', function () {
   })
 
   afterEach(function () {
-    Settings.enableContactPage = enableContactPage
     Settings.nav = nav
   })
 
-  it('is off by default', function () {
-    expect(enableContactPage).to.equal(false)
-  })
-
-  it('adds no routes, menu entry or support feature when off', function () {
-    Settings.enableContactPage = false
-    ContactModule.router.apply(webRouter)
-    expect(webRouter.get).not.toHaveBeenCalled()
-    expect(webRouter.post).not.toHaveBeenCalled()
-    expect(Settings.nav).to.deep.equal({})
-    expect(Features.hasFeature('support')).to.equal(false)
-  })
-
-  it('serves the page and the form when on', function () {
-    Settings.enableContactPage = true
+  it('serves the page and the form without any setting', function () {
     ContactModule.router.apply(webRouter)
     expect(webRouter.get.mock.calls[0][0]).to.equal('/contact')
     expect(webRouter.post.mock.calls[0][0]).to.equal('/support')

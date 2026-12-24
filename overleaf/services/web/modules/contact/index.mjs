@@ -51,7 +51,6 @@ const ContactModule = {
   name: 'contact',
   router: {
     apply(webRouter) {
-      if (!Settings.enableContactPage) return
       installHelpMenu()
       ContactPageRouter.apply(webRouter)
     },

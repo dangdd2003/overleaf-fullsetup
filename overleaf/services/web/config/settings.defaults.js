@@ -476,7 +476,6 @@ module.exports = {
   enableSubscriptions: false,
   enableLiveSocketMonitor: false,
   enablePublicRegistration: process.env.PUBLIC_REGISTRATION_ENABLED === 'true',
-  enableContactPage: process.env.CONTACT_PAGE_ENABLED === 'true',
   restrictedCountries: [],
   enableOnboardingEmails: process.env.ENABLE_ONBOARDING_EMAILS === 'true',
 

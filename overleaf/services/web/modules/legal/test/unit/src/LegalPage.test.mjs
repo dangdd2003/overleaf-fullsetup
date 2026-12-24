@@ -37,7 +37,6 @@ function renderPage(locals = {}, language = 'en') {
     translate: translator(language),
     lastModified: '2026-12-23',
     appName: 'Acme',
-    contactEmail: 'admin@acme.test',
     sourceUrl: 'https://example.test/src',
     cookieName: 'acme.sid',
     driveFolderName: 'Acme Drive',
@@ -66,7 +65,7 @@ describe('legal page', function () {
     const overview = renderPage().split('</section>')[0]
     expect(overview.match(/<p>/g)).toHaveLength(3)
     expect(overview).toContain('Thank you for using Acme!')
-    expect(overview).toContain('mailto:admin@acme.test')
+    expect(overview).toContain('<a href="/contact">')
   })
 
   it('states the Google API commitments', function () {
@@ -87,18 +86,6 @@ describe('legal page', function () {
     const claim = 'The Service is served over HTTPS.'
     expect(renderPage()).toContain(claim)
     expect(renderPage({ usesHttps: false })).not.toContain(claim)
-  })
-
-  it('links to the contact page when it is on, otherwise to the admin email', function () {
-    expect(renderPage()).toContain(
-      '<a href="mailto:admin@acme.test">admin@acme.test</a>'
-    )
-    const withPage = renderPage({ contactPageEnabled: true })
-    expect(withPage).toContain('<a href="/contact">')
-    expect(withPage).not.toContain('admin@acme.test')
-    expect(renderPage({ contactEmail: '' })).toContain(
-      '<span>the administrator of this instance</span>'
-    )
   })
 
   it.each(Object.keys(locales))(

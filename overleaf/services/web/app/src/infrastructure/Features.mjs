@@ -1,9 +1,6 @@
 import _ from 'lodash'
 import Settings from '@overleaf/settings'
 
-const supportModuleAvailable =
-  Settings.moduleImportSequence?.includes('support')
-
 const symbolPaletteModuleAvailable =
   Settings.moduleImportSequence?.includes('symbol-palette')
 
@@ -13,7 +10,6 @@ const trackChangesModuleAvailable =
 /**
  * @typedef {Object} Settings
  * @property {Object | undefined}  apis
- * @property {boolean | undefined} enableContactPage
  * @property {boolean | undefined} enableGithubSync
  * @property {boolean | undefined} enableGitBridge
  * @property {boolean | undefined} enableHomepage
@@ -125,7 +121,8 @@ const Features = {
         // UrlAgent downloads the URL from this server.
         return Boolean(Settings.enabledLinkedFileTypes.includes('url'))
       case 'support':
-        return supportModuleAvailable || Boolean(Settings.enableContactPage)
+        // Handled by modules/contact
+        return true
       case 'symbol-palette':
         return symbolPaletteModuleAvailable
       case 'track-changes':

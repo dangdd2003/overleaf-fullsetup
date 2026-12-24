@@ -37,9 +37,8 @@ mixin legalPane(id, heading, active)
 						block
 
 block content
-	- var contactName = contactEmail && !contactPageEnabled ? contactEmail : translate('legal_instance_administrator')
-	- var contactHref = contactPageEnabled ? '/contact' : contactEmail && 'mailto:' + contactEmail
-	- var contactLink = contactHref ? { name: 'a', attrs: { href: contactHref } } : 'span'
+	- var contactName = translate('legal_instance_administrator')
+	- var contactLink = { name: 'a', attrs: { href: '/contact' } }
 	main.content.cms-page.content-page#main-content
 		.content-container
 			section
