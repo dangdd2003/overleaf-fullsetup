@@ -1,3 +1,4 @@
+import logger from '@overleaf/logger'
 import { searchResponseScope } from './search-response.mjs'
 import * as creditLedger from '../AiAssistCredits.mjs'
 import { settleWithRetry } from '../AiAssistMeteredProvider.mjs'
@@ -34,7 +35,11 @@ export function createSearchBilling(ledger) {
         return result
       } finally {
         // A transient database error must not hold the credit until the daily recovery
-        await ledgerCall(() => settleWithRetry(userId, reservation, attempt.ok ? 1 : 0, undefined, ledger.settleReservation))
+        try {
+          await settleWithRetry(userId, reservation, attempt.ok ? 1 : 0, undefined, ledger.settleReservation)
+        } catch (err) {
+          logger.error({ err, userId }, '[AiAssist] search credit settlement failed')
+        }
       }
     },
   }

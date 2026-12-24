@@ -86,6 +86,16 @@ describe('personal AI credits', () => {
     expect(settled).toEqual([['r1', 1]])
   })
 
+  it('keeps the search result or its own error when the settlement fails', async () => {
+    const billing = createSearchBilling({
+      reserveCredits: async () => ({ reservation: 'r1' }),
+      markReservationDispatched: async () => {},
+      settleReservation: async () => { throw new Error('settlement failed') },
+    })
+    expect(await billing.fresh(uid, async () => ({ results: ['a'] }))).toEqual({ results: ['a'] })
+    await assert.rejects(billing.fresh(uid, async () => { throw new Error('HTTP 429') }), /HTTP 429/)
+  })
+
   it('counts a model-backed search once under its parent, not on a cache hit', async () => {
     const ledger = service()
     const billing = createSearchBilling(ledger)
