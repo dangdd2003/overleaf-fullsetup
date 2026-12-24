@@ -241,8 +241,9 @@ END_R
 sub run_r {
     my ($code, @args) = @_;
     my ($source, $dest) = ($$Psource, $$Pdest);
-    # When R fails, a .tex file that was there before is still that of the project
-    my $own_file = -e $dest && !$r_sources{$dest};
+    # A .tex file that was there before is that of the project. Older versions of
+    # latexmk would replace it
+    return 0 if -e $dest && !$r_sources{$dest};
     my $stderr_file = "${aux_dir1}output.Rstderr";
     my $return = system("sh", "-c", 'log=$1; shift; exec Rscript -e "$@" 2>"$log"', "sh",
         $stderr_file, "$drop_incomplete_cache$code", $source, $dest, @args);
@@ -254,12 +255,10 @@ sub run_r {
         unlink $stderr_file;
     }
     print STDERR $stderr;
+    # For overleaf_post_process
+    $r_sources{$dest} = $source;
     delete $r_errors{$source};
-    if (!$return || !$own_file) {
-        # For overleaf_post_process
-        $r_sources{$dest} = $source;
-        $r_errors{$source} = $stderr if $return;
-    }
+    $r_errors{$source} = $stderr if $return;
     return $return;
 }
 
