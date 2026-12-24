@@ -1,24 +1,18 @@
 # syntax=docker/dockerfile:1
 # -----------------------------------------------------------
-# Overleaf TeX Live Base: the system packages and fonts that
-# Dockerfile.texlive-full installs TeX Live on. One image per Ubuntu LTS,
-# on amd64 and arm64. Build from overleaf/, e.g. for Ubuntu 20.04:
+# Overleaf TeX Live Base: the system packages, fonts and R that
+# Dockerfile.texlive-full installs every year of TeX Live on, on amd64
+# and arm64. Build from overleaf/:
 #   docker build -f server-ce/Dockerfile.texlive-base \
-#     --build-arg UBUNTU=20.04 -t ghcr.io/dangdd2003/texlive-base:20.04 .
+#     -t ghcr.io/dangdd2003/texlive-base:26.04 .
 # -----------------------------------------------------------
 
-ARG UBUNTU=26.04
-
-FROM phusion/baseimage:bionic-1.0.0 AS ubuntu-18.04
-FROM phusion/baseimage:focal-1.2.0 AS ubuntu-20.04
-FROM phusion/baseimage:jammy-1.0.4 AS ubuntu-22.04
-FROM phusion/baseimage:noble-1.0.3 AS ubuntu-24.04
-FROM phusion/baseimage:resolute-1.0.30 AS ubuntu-26.04
+FROM phusion/baseimage:resolute-1.0.30 AS ubuntu
 
 # Google Fonts. XeTeX cannot use variable fonts (09-texlive.conf hides them),
 # so the variable ones that cover Vietnamese also get static Regular, Bold,
 # Italic and Bold Italic copies. Made once, with the newest fontTools
-FROM ubuntu-26.04 AS google-fonts
+FROM ubuntu AS google-fonts
 COPY server-ce/texlive/make-static-fonts.py /tmp/make-static-fonts.py
 RUN apt-get update && \
     apt-get install -y --no-install-recommends ca-certificates curl python3-fonttools && \
@@ -29,84 +23,15 @@ RUN apt-get update && \
     find /tmp/google-fonts -name '*.ttf' -exec install -m644 -t /google-fonts {} + && \
     python3 /tmp/make-static-fonts.py /google-fonts
 
-FROM ubuntu-${UBUNTU}
+FROM ubuntu
 
 ENV DEBIAN_FRONTEND=noninteractive
 
 # 1. Install system dependencies, utilities, fonts (Microsoft core fonts:
 # Arial, Times New Roman, ...), and R with knitr (.Rtex)
-# Packages missing from older releases: python-is-python3 and fonts-noto-core
-# (18.04), r-cran-rmarkdown (18.04), r-cran-kableextra (before 24.04).
-# install-r-packages.R adds those R packages and others from CRAN; on 18.04 they
-# need libraries that Ubuntu's own R packages install on later releases.
-# Each later case adds the R packages that first ship in 20.04, 22.04, 24.04
-# and 26.04; those in every release are in the main list.
-# TeX Live's asymptote needs GLUT and OpenGL, on 18.04 arm64 also GLEW, and
-# its xindy needs ncurses 5 (2020 amd64) or 6 (2024 to 2026 arm64)
-RUN . /etc/os-release && \
-    case "$VERSION_CODENAME" in \
-      bionic) release_packages="fonts-noto-hinted freeglut3 libglew2.0 libapparmor1 libgdal20 libgeos-c1v5 libglpk40 libproj12 libssh2-1 libudunits2-0 libv8-3.14.5" ;; \
-      focal) release_packages="python-is-python3 fonts-noto-core r-cran-rmarkdown freeglut3 libncurses5" ;; \
-      jammy) release_packages="python-is-python3 fonts-noto-core r-cran-rmarkdown freeglut3" ;; \
-      *) release_packages="python-is-python3 fonts-noto-core r-cran-rmarkdown r-cran-kableextra libglut3.12 libncurses6" ;; \
-    esac && \
-    case "$VERSION_CODENAME" in \
-      bionic) ;; \
-      *) release_packages="$release_packages \
-        r-bioc-biocversion r-bioc-pcamethods r-cran-askpass r-cran-bayesplot r-cran-bayestestr \
-        r-cran-bdsmatrix r-cran-bh r-cran-bibtex r-cran-biocmanager r-cran-callr r-cran-classint \
-        r-cran-clipr r-cran-commonmark r-cran-corrplot r-cran-cowplot r-cran-dendextend r-cran-deoptim \
-        r-cran-diffobj r-cran-earth r-cran-effectsize r-cran-ellipsis r-cran-emmeans r-cran-farver \
-        r-cran-fastmap r-cran-fdrtool r-cran-flexmix r-cran-fnn r-cran-forecast r-cran-fracdiff r-cran-fs \
-        r-cran-furrr r-cran-future.apply r-cran-generics r-cran-geometry r-cran-ggeffects r-cran-ggrepel \
-        r-cran-ggridges r-cran-ggsci r-cran-glasso r-cran-gparotation r-cran-gridgraphics r-cran-insight \
-        r-cran-interp r-cran-itertools r-cran-jomo r-cran-jpeg r-cran-ks r-cran-later r-cran-libcoin \
-        r-cran-lifecycle r-cran-linprog r-cran-loo r-cran-lwgeom r-cran-magic r-cran-magick r-cran-mets \
-        r-cran-mice r-cran-mitml r-cran-mitools r-cran-modeldata r-cran-modelr r-cran-multcompview \
-        r-cran-multicool r-cran-openmx r-cran-openxlsx r-cran-ordinal r-cran-pan r-cran-parameters \
-        r-cran-party r-cran-pcapp r-cran-performance r-cran-pixmap r-cran-pkgbuild r-cran-pkgload r-cran-plm \
-        r-cran-plotmo r-cran-pls r-cran-polycor r-cran-pracma r-cran-proc r-cran-processx r-cran-promises \
-        r-cran-ps r-cran-ranger r-cran-rappdirs r-cran-rcppparallel r-cran-rcppprogress r-cran-rdpack \
-        r-cran-reprex r-cran-rex r-cran-rio r-cran-rpf r-cran-rrcov r-cran-rsample r-cran-rstan \
-        r-cran-rstantools r-cran-rvest r-cran-selectr r-cran-sessioninfo r-cran-setrng r-cran-sf \
-        r-cran-sjlabelled r-cran-sjmisc r-cran-sjplot r-cran-sjstats r-cran-snakecase r-cran-spatialreg \
-        r-cran-spdata r-cran-splines2 r-cran-squarem r-cran-stanheaders r-cran-stars r-cran-stringdist \
-        r-cran-svglite r-cran-sys r-cran-systemfit r-cran-systemfonts r-cran-tidyverse r-cran-timereg \
-        r-cran-tinytex r-cran-ucminf r-cran-units r-cran-v8 r-cran-vctrs r-cran-waveslim r-cran-wavethresh \
-        r-cran-xfun r-cran-zeallot r-cran-zip" ;; \
-    esac && \
-    case "$VERSION_CODENAME" in \
-      bionic|focal) ;; \
-      *) release_packages="$release_packages \
-        r-cran-brio r-cran-cachem r-cran-circular r-cran-collapse r-cran-cpp11 r-cran-datawizard \
-        r-cran-dfoptim r-cran-distributional r-cran-dtplyr r-cran-exactranktests r-cran-factoextra \
-        r-cran-gamm4 r-cran-gargle r-cran-ggpubr r-cran-ggsignif r-cran-ggtext r-cran-gmp r-cran-googledrive \
-        r-cran-googlesheets4 r-cran-gridsvg r-cran-gridtext r-cran-grimport2 r-cran-gsubfn r-cran-ids \
-        r-cran-isoband r-cran-jquerylib r-cran-kmsurv r-cran-ksamples r-cran-locfit r-cran-logger \
-        r-cran-mathjaxr r-cran-maxstat r-cran-metafor r-cran-nanotime r-cran-network r-cran-optimx \
-        r-cran-parallelly r-cran-patchwork r-cran-pec r-cran-plot3d r-cran-polynom r-cran-posterior \
-        r-cran-progressr r-cran-proxy r-cran-publish r-cran-ragg r-cran-rbibutils r-cran-rcppcctz \
-        r-cran-rcppdate r-cran-rematch2 r-cran-riskregression r-cran-rlinsolve r-cran-rmpfr r-cran-rstatix \
-        r-cran-s2 r-cran-sass r-cran-slider r-cran-spatstat.geom r-cran-spatstat.linnet \
-        r-cran-spatstat.random r-cran-spatstat.sparse r-cran-sqldf r-cran-statnet.common r-cran-suppdists \
-        r-cran-survminer r-cran-tensora r-cran-terra r-cran-textshaping r-cran-tmvnsim r-cran-tzdb \
-        r-cran-vroom r-cran-waldo r-cran-warp r-cran-wk" ;; \
-    esac && \
-    case "$VERSION_CODENAME" in \
-      bionic|focal|jammy) ;; \
-      *) release_packages="$release_packages \
-        r-cran-admisc r-cran-bslib r-cran-clock r-cran-conflicted r-cran-cvar r-cran-diagram r-cran-dials \
-        r-cran-dicedesign r-cran-estimatr r-cran-fontawesome r-cran-gbutils r-cran-hardhat r-cran-labelled \
-        r-cran-marginaleffects r-cran-metadat r-cran-quickjsr r-cran-spatstat.explore r-cran-spatstat.model \
-        r-cran-timechange r-cran-writexl" ;; \
-    esac && \
-    case "$VERSION_CODENAME" in \
-      bionic|focal|jammy|noble) ;; \
-      *) release_packages="$release_packages \
-        r-cran-calculus r-cran-cards r-cran-deriv r-cran-doby r-cran-fftwtools r-cran-microbenchmark \
-        r-cran-multitaper r-cran-reformulas r-cran-s7 r-cran-sparsevctrs r-cran-spatstat.univar" ;; \
-    esac && \
-    echo "ttf-mscorefonts-installer msttcorefonts/accepted-mscorefonts-eula select true" | debconf-set-selections && \
+# install-r-packages.R adds more R packages from CRAN.
+# TeX Live's asymptote needs GLUT and OpenGL, its xindy ncurses 6
+RUN echo "ttf-mscorefonts-installer msttcorefonts/accepted-mscorefonts-eula select true" | debconf-set-selections && \
     apt-get update && apt-get upgrade -y && \
     apt-get install -y --no-install-recommends \
       build-essential \
@@ -214,6 +139,46 @@ RUN . /etc/os-release && \
       r-cran-truncnorm r-cran-tseries r-cran-ttr r-cran-urca r-cran-urltools r-cran-utf8 r-cran-uuid \
       r-cran-vcd r-cran-vcdextra r-cran-vegan r-cran-vgam r-cran-viridis r-cran-viridislite r-cran-withr \
       r-cran-xml r-cran-xml2 r-cran-xts r-cran-yaml r-cran-zoo \
+      r-bioc-biocversion r-bioc-pcamethods r-cran-admisc r-cran-askpass r-cran-bayesplot \
+      r-cran-bayestestr r-cran-bdsmatrix r-cran-bh r-cran-bibtex r-cran-biocmanager r-cran-brio \
+      r-cran-bslib r-cran-cachem r-cran-calculus r-cran-callr r-cran-cards r-cran-circular \
+      r-cran-classint r-cran-clipr r-cran-clock r-cran-collapse r-cran-commonmark r-cran-conflicted \
+      r-cran-corrplot r-cran-cowplot r-cran-cpp11 r-cran-cvar r-cran-datawizard r-cran-dendextend \
+      r-cran-deoptim r-cran-deriv r-cran-dfoptim r-cran-diagram r-cran-dials r-cran-dicedesign \
+      r-cran-diffobj r-cran-distributional r-cran-doby r-cran-dtplyr r-cran-earth r-cran-effectsize \
+      r-cran-ellipsis r-cran-emmeans r-cran-estimatr r-cran-exactranktests r-cran-factoextra \
+      r-cran-farver r-cran-fastmap r-cran-fdrtool r-cran-fftwtools r-cran-flexmix r-cran-fnn \
+      r-cran-fontawesome r-cran-forecast r-cran-fracdiff r-cran-fs r-cran-furrr r-cran-future.apply \
+      r-cran-gamm4 r-cran-gargle r-cran-gbutils r-cran-generics r-cran-geometry r-cran-ggeffects \
+      r-cran-ggpubr r-cran-ggrepel r-cran-ggridges r-cran-ggsci r-cran-ggsignif r-cran-ggtext \
+      r-cran-glasso r-cran-gmp r-cran-googledrive r-cran-googlesheets4 r-cran-gparotation \
+      r-cran-gridgraphics r-cran-gridsvg r-cran-gridtext r-cran-grimport2 r-cran-gsubfn r-cran-hardhat \
+      r-cran-ids r-cran-insight r-cran-interp r-cran-isoband r-cran-itertools r-cran-jomo r-cran-jpeg \
+      r-cran-jquerylib r-cran-kableextra r-cran-kmsurv r-cran-ks r-cran-ksamples r-cran-labelled \
+      r-cran-later r-cran-libcoin r-cran-lifecycle r-cran-linprog r-cran-locfit r-cran-logger r-cran-loo \
+      r-cran-lwgeom r-cran-magic r-cran-magick r-cran-marginaleffects r-cran-mathjaxr r-cran-maxstat \
+      r-cran-metadat r-cran-metafor r-cran-mets r-cran-mice r-cran-microbenchmark r-cran-mitml \
+      r-cran-mitools r-cran-modeldata r-cran-modelr r-cran-multcompview r-cran-multicool \
+      r-cran-multitaper r-cran-nanotime r-cran-network r-cran-openmx r-cran-openxlsx r-cran-optimx \
+      r-cran-ordinal r-cran-pan r-cran-parallelly r-cran-parameters r-cran-party r-cran-patchwork \
+      r-cran-pcapp r-cran-pec r-cran-performance r-cran-pixmap r-cran-pkgbuild r-cran-pkgload r-cran-plm \
+      r-cran-plot3d r-cran-plotmo r-cran-pls r-cran-polycor r-cran-polynom r-cran-posterior \
+      r-cran-pracma r-cran-proc r-cran-processx r-cran-progressr r-cran-promises r-cran-proxy r-cran-ps \
+      r-cran-publish r-cran-quickjsr r-cran-ragg r-cran-ranger r-cran-rappdirs r-cran-rbibutils \
+      r-cran-rcppcctz r-cran-rcppdate r-cran-rcppparallel r-cran-rcppprogress r-cran-rdpack \
+      r-cran-reformulas r-cran-rematch2 r-cran-reprex r-cran-rex r-cran-rio r-cran-riskregression \
+      r-cran-rlinsolve r-cran-rmarkdown r-cran-rmpfr r-cran-rpf r-cran-rrcov r-cran-rsample r-cran-rstan \
+      r-cran-rstantools r-cran-rstatix r-cran-rvest r-cran-s2 r-cran-s7 r-cran-sass r-cran-selectr \
+      r-cran-sessioninfo r-cran-setrng r-cran-sf r-cran-sjlabelled r-cran-sjmisc r-cran-sjplot \
+      r-cran-sjstats r-cran-slider r-cran-snakecase r-cran-sparsevctrs r-cran-spatialreg \
+      r-cran-spatstat.explore r-cran-spatstat.geom r-cran-spatstat.linnet r-cran-spatstat.model \
+      r-cran-spatstat.random r-cran-spatstat.sparse r-cran-spatstat.univar r-cran-spdata r-cran-splines2 \
+      r-cran-sqldf r-cran-squarem r-cran-stanheaders r-cran-stars r-cran-statnet.common \
+      r-cran-stringdist r-cran-suppdists r-cran-survminer r-cran-svglite r-cran-sys r-cran-systemfit \
+      r-cran-systemfonts r-cran-tensora r-cran-terra r-cran-textshaping r-cran-tidyverse \
+      r-cran-timechange r-cran-timereg r-cran-tinytex r-cran-tmvnsim r-cran-tzdb r-cran-ucminf \
+      r-cran-units r-cran-v8 r-cran-vctrs r-cran-vroom r-cran-waldo r-cran-warp r-cran-waveslim \
+      r-cran-wavethresh r-cran-wk r-cran-writexl r-cran-xfun r-cran-zeallot r-cran-zip \
       fonts-liberation \
       fonts-linuxlibertine \
       fonts-freefont-ttf \
@@ -226,16 +191,10 @@ RUN . /etc/os-release && \
       culmus \
       t1-cyrillic \
       ttf-mscorefonts-installer \
-      $release_packages && \
-    # 24.04/26.04 name GLUT's library libglut.so.3.12, and asymptote loads libglut.so.3.
-    if [ -e "/usr/lib/$(uname -m)-linux-gnu/libglut.so.3.12" ] && [ ! -e "/usr/lib/$(uname -m)-linux-gnu/libglut.so.3" ]; then \
-      ln -s libglut.so.3.12 "/usr/lib/$(uname -m)-linux-gnu/libglut.so.3"; \
-    fi && \
-    # The plantuml package of TeX Live 2024 needs a newer PlantUML than Ubuntu's
-    if [ "$VERSION_CODENAME" = noble ]; then \
-      curl -fsSL --retry 5 --retry-all-errors https://github.com/plantuml/plantuml/releases/download/v1.2024.8/plantuml-1.2024.8.jar -o /usr/share/plantuml/plantuml.jar && \
-      echo "b88519d2f37c089a470ee7044ec011a72d130e70a61f7fcaa424179f1c1f4641  /usr/share/plantuml/plantuml.jar" | sha256sum -c -; \
-    fi && \
+      python-is-python3 \
+      fonts-noto-core \
+      libglut3.12 \
+      libncurses6 && \
     for policy in /etc/ImageMagick-*/policy.xml; do \
       sed -i 's/<policy domain="coder" rights="none" pattern="PDF" \/>/<policy domain="coder" rights="read|write" pattern="PDF" \/>/' "$policy"; \
     done && \

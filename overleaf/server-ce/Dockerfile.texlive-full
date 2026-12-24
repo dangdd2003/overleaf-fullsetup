@@ -1,7 +1,7 @@
 # -----------------------------------------------------------
 # Overleaf TeX Live Full Sibling Compiler Image
-# Supports multi-year versions (2019 to 2026) on amd64 and arm64, each on
-# its TeX Live base (Dockerfile.texlive-base). Build from overleaf/, e.g.
+# Supports multi-year versions (2019 to 2026) on amd64 and arm64, all on
+# the TeX Live base (Dockerfile.texlive-base). Build from overleaf/, e.g.
 # for TeX Live 2021:
 #   docker build -f server-ce/Dockerfile.texlive-full \
 #     --build-arg TEXLIVE_YEAR=2021 -t dangdoan2003/texlive-full:2021 .
@@ -12,22 +12,11 @@
 
 ARG TEXLIVE_YEAR=2026
 ARG TEXLIVE_BASE=ghcr.io/dangdd2003/texlive-base
-# CI builds on the bases of the same run: -sha-<commit>
+# CI builds on the base of the same run: -sha-<commit>
 ARG TEXLIVE_BASE_SUFFIX=
 
-# Each year runs on the newest Ubuntu LTS released in or before it, so its
-# tools (Inkscape, Ghostscript, Python, R) are the ones its packages expect.
-# A new TeX Live year needs a line here.
-FROM ${TEXLIVE_BASE}:18.04${TEXLIVE_BASE_SUFFIX} AS base-2019
-FROM ${TEXLIVE_BASE}:20.04${TEXLIVE_BASE_SUFFIX} AS base-2020
-FROM base-2020 AS base-2021
-FROM ${TEXLIVE_BASE}:22.04${TEXLIVE_BASE_SUFFIX} AS base-2022
-FROM base-2022 AS base-2023
-FROM ${TEXLIVE_BASE}:24.04${TEXLIVE_BASE_SUFFIX} AS base-2024
-FROM base-2024 AS base-2025
-FROM ${TEXLIVE_BASE}:26.04${TEXLIVE_BASE_SUFFIX} AS base-2026
-
-FROM base-${TEXLIVE_YEAR}
+# Every year runs on the same base, so the images differ only in TeX Live
+FROM ${TEXLIVE_BASE}:26.04${TEXLIVE_BASE_SUFFIX}
 
 ENV TEXMFVAR=/tmp/texmf-var
 ENV HOME=/tmp

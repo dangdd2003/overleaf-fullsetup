@@ -19,14 +19,8 @@ historic=${historic%/}
 scheme=$4
 shift 4
 
-# Retries any failure. curl's --retry-all-errors would do, but Ubuntu 18.04 and
-# 20.04 have a curl without it
 fetch() {
-  for delay in 1 2 4 8 16; do
-    curl -fsSL "$@" && return
-    sleep "$delay"
-  done
-  curl -fsSL "$@"
+  curl -fsSL --retry 5 --retry-all-errors "$@"
 }
 
 tlpdb=$(mktemp)
@@ -94,17 +88,45 @@ if [ "$#" -gt 0 ]; then
   "$tlmgr" install --repository "$mirror" "$@"
 fi
 
+root="/usr/local/texlive/$year"
+# unpack <year> <package> <sha256> <directory>
+unpack() {
+  fetch -o package.tar.xz \
+    "$historic/$1/tlnet-final/archive/$2.tar.xz"
+  echo "$3  package.tar.xz" | sha256sum -c -
+  tar -xJ -C "$4" --exclude=tlpkg -f package.tar.xz
+}
+
+# The amd64 xindy of 2019 and 2020 needs ncurses 5, which Ubuntu lacks. That of
+# 2021 is the same version without it
+case "$year $arch" in
+  "2019 x86_64-linux"|"2020 x86_64-linux")
+    if [ -e "$root/bin/$arch/xindy.run" ]; then
+      unpack 2021 xindy.x86_64-linux b2ac9f8f0faf26ce470cb3f8874c07c473e2d0f999d6b69884fc9b9ef6f583ec "$root"
+    fi ;;
+esac
+
+# The latexminted of 2024 and 2025 fails on Python 3.14, which passes its parser
+# more arguments. Fixed as in latexminted 0.7
+case "$year" in
+  2024|2025)
+    python3 - "$root"/texmf-dist/scripts/minted/latexminted-*.whl <<'PYTHON'
+import sys, zipfile
+path = sys.argv[1]
+with zipfile.ZipFile(path) as wheel:
+    files = [(info, wheel.read(info)) for info in wheel.infolist()]
+with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as wheel:
+    for info, data in files:
+        if info.filename == 'latexminted/cmdline.py':
+            data = data.replace(b'*, prog: str):', b'*, prog: str, **kwargs):')
+        wheel.writestr(info, data)
+PYTHON
+    ;;
+esac
+
 # What TeX Live's own arm64 packages lack: biber before 2023 and asymptote in
 # 2026. Taken from the archive of a year that has it, or built from source
 if [ "$arch" = aarch64-linux ]; then
-  root="/usr/local/texlive/$year"
-  # unpack <year> <package> <sha256> <directory>
-  unpack() {
-    fetch -o package.tar.xz \
-      "$historic/$1/tlnet-final/archive/$2.tar.xz"
-    echo "$3  package.tar.xz" | sha256sum -c -
-    tar -xJ -C "$4" --exclude=tlpkg -f package.tar.xz
-  }
   biber_source=
   case "$year" in
     2019) biber_source=ed1b9acf213711dfdb698ed57c31f0574a19abe7571d9842de7b05af7cb71019 ;;
@@ -132,15 +154,21 @@ if [ "$arch" = aarch64-linux ]; then
   PAR_GLOBAL_TMPDIR="$work" biber --version
 
   if [ "$scheme" = scheme-full ]; then
-    if [ "$year" = 2026 ]; then
-      # A program and its modules must match, so both are of 2025
-      rm -r "$root/texmf-dist/asymptote"
-      unpack 2025 asymptote bd5f0eb58c63108c18e70f51d873f9573f2ffb0e47fe0cff8bd9f5b92ef3dff9 "$root"
-      unpack 2025 asymptote.aarch64-linux e44f0773b19c34aceaa1cd112e7a41422ebaa309487bb125647d15814704a925 "$root"
-    fi
-    # Those of 2020 to 2022 were built with readline 7, which their Ubuntu lacks
+    # A program and its modules must match, so both are of the same year
     case "$year" in
-      2020|2021|2022)
+      # That of 2019 needs GLEW 2.0, which Ubuntu lacks
+      2019)
+        rm -r "$root/texmf-dist/asymptote"
+        unpack 2020 asymptote 7f5fb1a8da90287378515083411e78b08b99202c3969398c8b8bdd4442db3349 "$root"
+        unpack 2020 asymptote.aarch64-linux 5b8f26491e04c7e0e192342ad2e04060d2462a14373841a7349a7a01e927295b "$root" ;;
+      2026)
+        rm -r "$root/texmf-dist/asymptote"
+        unpack 2025 asymptote bd5f0eb58c63108c18e70f51d873f9573f2ffb0e47fe0cff8bd9f5b92ef3dff9 "$root"
+        unpack 2025 asymptote.aarch64-linux e44f0773b19c34aceaa1cd112e7a41422ebaa309487bb125647d15814704a925 "$root" ;;
+    esac
+    # Those of 2020 to 2022 were built with readline 7, which Ubuntu lacks
+    case "$year" in
+      2019|2020|2021|2022)
         ln -s libreadline.so.8 "/lib/aarch64-linux-gnu/libreadline.so.7" ;;
     esac
     "$root/bin/$arch/asy" --version

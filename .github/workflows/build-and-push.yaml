@@ -182,23 +182,16 @@ jobs:
             echo "texlive_years must be a JSON array of supported years (2019-2026): $years_json" >&2
             exit 1
           }
-          ubuntus_json=$(jq -c '[.[] | tostring | {
-            "2019": "18.04",
-            "2020": "20.04",
-            "2021": "20.04",
-            "2022": "22.04",
-            "2023": "22.04",
-            "2024": "24.04",
-            "2025": "24.04",
-            "2026": "26.04"
-          }[.] // empty] | unique' <<< "$years_json")
+          # Every year runs on the same base (Dockerfile.texlive-full)
+          ubuntus_json=$(jq -c 'if . == [] then [] else ["26.04"] end' <<< "$years_json")
 
           if [[ $ubuntus_json == '[]' ]]; then
             force_texlive_base=false
           elif [[ $REBUILD_BASE == true || $NO_CACHE == true || -z $previous ]] ||
               changed overleaf/server-ce/Dockerfile.texlive-base \
                 overleaf/server-ce/Dockerfile.texlive-base.dockerignore \
-                overleaf/server-ce/texlive/make-static-fonts.py; then
+                overleaf/server-ce/texlive/make-static-fonts.py \
+                overleaf/server-ce/texlive/install-r-packages.R; then
             force_texlive_base=true
           else
             force_texlive_base=false
@@ -950,8 +943,8 @@ jobs:
           retention-days: 1
           overwrite: true
 
-  # One TeX Live base per needed Ubuntu LTS (Dockerfile.texlive-full maps each year
-  # to one); publish-texlive-base joins both arches under :UBUNTU and :UBUNTU-sha-<sha>.
+  # The one TeX Live base of every year (Dockerfile.texlive-full);
+  # publish-texlive-base joins both arches under :UBUNTU and :UBUNTU-sha-<sha>.
   build-texlive-base:
     name: Build TeX Live base ${{ matrix.ubuntu }} (${{ matrix.arch }})
     needs: prepare
@@ -1006,6 +999,7 @@ jobs:
             /overleaf/server-ce/Dockerfile.texlive-base
             /overleaf/server-ce/Dockerfile.texlive-base.dockerignore
             /overleaf/server-ce/texlive/make-static-fonts.py
+            /overleaf/server-ce/texlive/install-r-packages.R
       - uses: docker/setup-buildx-action@v4.3.0
         if: steps.existing.outputs.digest == ''
       - id: build
@@ -1016,7 +1010,6 @@ jobs:
           file: ./overleaf/server-ce/Dockerfile.texlive-base
           pull: true
           no-cache: ${{ inputs.no_cache || github.event_name == 'schedule' || inputs.rebuild_base || false }}
-          build-args: UBUNTU=${{ matrix.ubuntu }}
           cache-from: |
             type=registry,ref=${{ needs.prepare.outputs.ghcr }}/${{ env.IMAGE }}:buildcache-${{ matrix.ubuntu }}-${{ matrix.arch }}
             type=registry,ref=${{ needs.prepare.outputs.ghcr }}/${{ env.IMAGE }}:${{ matrix.ubuntu }}

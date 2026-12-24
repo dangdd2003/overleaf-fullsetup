@@ -1,8 +1,8 @@
 #!/usr/bin/env Rscript
 
-# Adds the R packages that Dockerfile.texlive-base does not install from Ubuntu,
-# from the CRAN of the release's time, so that they fit its version of R and its
-# packages. Those that CRAN did not have that day are left out
+# Adds the R packages that Dockerfile and Dockerfile.texlive-base do not install
+# from Ubuntu, from the CRAN of Ubuntu 26.04's time, so that they fit its version
+# of R and its packages. Those that CRAN did not have that day are left out
 
 wanted <- scan(what="", quiet=TRUE, text="
     actuar ADGofTest admisc agricolae agridat alabama AlgDesign alr4 AmesHousing anytime
@@ -73,13 +73,8 @@ wanted <- scan(what="", quiet=TRUE, text="
     xgboost xlsx xlsxjars yardstick yuima yyjsonr zeallot zip ztable
 ")
 
-snapshots <- c(bionic="2018-10-01", focal="2020-07-24", jammy="2022-06-17",
-               noble="2024-03-16", resolute="2026-06-25")
-release <- sub("^VERSION_CODENAME=", "",
-               grep("^VERSION_CODENAME=", readLines("/etc/os-release"), value=TRUE))
-# Built packages for this release where the server has them, else their source
-options(repos=c(CRAN=sprintf("https://packagemanager.posit.co/cran/__linux__/%s/%s",
-                             release, snapshots[[release]])),
+# Built packages of a fixed day, else their source
+options(repos=c(CRAN="https://packagemanager.posit.co/cran/__linux__/resolute/2026-06-25"),
         HTTPUserAgent=sprintf("R/%s R (%s)", getRversion(),
                               paste(getRversion(), R.version$platform, R.version$arch,
                                     R.version$os)),

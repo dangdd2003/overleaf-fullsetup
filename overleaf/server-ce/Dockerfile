@@ -21,7 +21,7 @@ RUN echo "ttf-mscorefonts-installer msttcorefonts/accepted-mscorefonts-eula sele
       python3-pygments python3-numpy python3-scipy python3-matplotlib python3-fonttools \
       python3-pandas python3-seaborn python3-sympy python3-pil python3-jinja2 python3-openpyxl python3-tabulate \
       libyaml-tiny-perl libfile-homedir-perl libunicode-linebreak-perl liblog-log4perl-perl liblog-dispatch-perl libpdf-api2-perl \
-      r-base-core r-recommended r-cran-knitr r-cran-stringr r-cran-ggplot2 r-cran-dplyr r-cran-tidyr \
+      r-base-core r-base-dev r-recommended r-cran-knitr r-cran-stringr r-cran-ggplot2 r-cran-dplyr r-cran-tidyr \
       r-cran-xtable r-cran-rmarkdown r-cran-kableextra \
       r-bioc-biobase r-bioc-biocgenerics r-bioc-biocversion r-bioc-pcamethods r-cran-abind r-cran-acepack \
       r-cran-admisc r-cran-aer r-cran-afex r-cran-animation r-cran-askpass r-cran-assertthat \
@@ -143,6 +143,10 @@ RUN echo "ttf-mscorefonts-installer msttcorefonts/accepted-mscorefonts-eula sele
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
 RUN Rscript -e 'install.packages("V8", repos = "https://cloud.r-project.org"); library(V8); stopifnot(v8()$eval("1+1") == "2")'
+
+# R packages from CRAN as in the TeX Live images
+COPY server-ce/texlive/install-r-packages.R /tmp/install-r-packages.R
+RUN Rscript /tmp/install-r-packages.R && rm /tmp/install-r-packages.R
 
 # Google Fonts as in the TeX Live images. XeTeX cannot use variable fonts
 # (09-texlive.conf hides them), so the variable ones that cover Vietnamese
