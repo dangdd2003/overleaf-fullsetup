@@ -243,9 +243,17 @@ export default ResourceWriter = {
     if (
       path.match(/^output\./) ||
       path.match(/\.aux$/) ||
-      path.match(/^cache\//)
+      path.match(/(^|\/)(cache|[^/]+_cache\/latex)\//)
     ) {
       // knitr cache
+      shouldDelete = false
+    }
+    if (
+      path.match(
+        /(^|\/)(figure|[^/]+_files\/figure-latex)\/[^/]+-\d+\.[a-z]+$/
+      )
+    ) {
+      // knitr figures, which cached chunks do not make again
       shouldDelete = false
     }
     if (path.match(/^output-.*/)) {

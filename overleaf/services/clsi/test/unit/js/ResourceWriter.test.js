@@ -215,6 +215,26 @@ describe('ResourceWriter', () => {
           path: 'cache/_chunk1',
         },
         {
+          path: 'chapters/cache/chunk1.rdb',
+          type: 'rdb',
+        },
+        {
+          path: 'main_cache/latex/chunk1.rdb',
+          type: 'rdb',
+        },
+        {
+          path: 'chapters/figure/plot-1.png',
+          type: 'png',
+        },
+        {
+          path: 'main_files/figure-latex/plot-1.png',
+          type: 'png',
+        },
+        {
+          path: 'figure/logo.png',
+          type: 'png',
+        },
+        {
           path: 'figures/image-eps-converted-to.pdf',
           type: 'pdf',
         },
@@ -331,6 +351,23 @@ describe('ResourceWriter', () => {
       return ctx.ResourceWriter._deleteFileIfNotDirectory
         .calledWith(path.join(ctx.basePath, 'cache/_chunk1'))
         .should.equal(false)
+    })
+
+    it.for([
+      'chapters/cache/chunk1.rdb',
+      'main_cache/latex/chunk1.rdb',
+      'chapters/figure/plot-1.png',
+      'main_files/figure-latex/plot-1.png',
+    ])('should not delete the knitr file %s', (file, ctx) => {
+      ctx.ResourceWriter._deleteFileIfNotDirectory
+        .calledWith(path.join(ctx.basePath, file))
+        .should.equal(false)
+    })
+
+    it('should delete other files in the knitr figure folder', ctx => {
+      ctx.ResourceWriter._deleteFileIfNotDirectory
+        .calledWith(path.join(ctx.basePath, 'figure/logo.png'))
+        .should.equal(true)
     })
 
     it('should not delete the epstopdf converted files', ctx => {

@@ -1,3 +1,5 @@
+use File::Find;
+
 # Settings
 $xdvipdfmx = "xdvipdfmx -z 6 -i dvipdfmx-unsafe.cfg -o %D %O %S";
 
@@ -34,15 +36,14 @@ sub overleaf_pre_process {
 sub overleaf_post_process {
     my $source_file = $_[0];
     my $output_file = $_[1];
-    my $source_without_ext = $source_file =~ s/\.tex$//r;
     my $output_without_ext = $output_file =~ s/\.pdf$//r;
 
-    # Look for a knitr concordance file
-    my $concordance_file = "${source_without_ext}-concordance.tex";
-    if (-e $concordance_file) {
+    # .tex files that knitr or rmarkdown made
+    if (%r_sources) {
         print "Patching synctex file for knitr...\n";
-        system("patchSynctex.R", $source_without_ext, $output_without_ext);
+        system("patchSynctex.R", $output_without_ext, %r_sources);
     }
+    log_r_errors("$output_without_ext.log") if %r_errors;
 
     # Return early if pdf file doesn't exist or wasn't updated
     my $NEW_PDF_AGE = -M $output_file;
@@ -173,21 +174,113 @@ sub nlo2nls {
 add_cus_dep( 'Rtex', 'tex', 0, 'do_knitr');
 add_cus_dep( 'Rnw', 'tex', 0, 'do_knitr');
 sub do_knitr {
-    # Paths are passed as argv, not spliced into the R code, so quotes in
-    # filenames cannot break out of the expression
-    system("Rscript", "-e",
-        'library("knitr"); opts_knit$set(concordance=T); knitr::knit(commandArgs(TRUE)[1], output=commandArgs(TRUE)[2]);',
-        $$Psource, $$Pdest);
+    my $setup = '';
+    if ($knitr_chapters) {
+        # Older versions of knitr take no argument
+        $setup = 'render_latex(); header <- knitr:::make_header_latex; writeLines(if (length(formals(header))) header("") else header(), commandArgs(TRUE)[3]);';
+    }
+    # The latex compiler reads no PDF figures
+    my $figures = $pdf_mode == 3 ? 'opts_hooks$set(dev=function(options) { if (identical(options$dev, "pdf")) options$dev <- "postscript"; options }); ' : '';
+    return run_r('library("knitr"); opts_knit$set(concordance=T); ' . $figures . 'knitr::knit(commandArgs(TRUE)[1], output=commandArgs(TRUE)[2]);' . $setup,
+        "${aux_dir1}output.knitr");
+}
+
+# knitr defines the commands that its chunks use in main files only. When other
+# files have chunks, they are loaded at the start of the document, unless it has
+# them
+find({ no_chdir => 1, wanted => sub {
+    return if $knitr_chapters || !/\.(Rtex|Rnw)$/ || !-f;
+    open(my $fh, "<", $_) or return;
+    local $/;
+    my $text = <$fh> // '';
+    $knitr_chapters = 1 if $text !~ /^\s*\\documentclass/m && $text =~ /^\s*(<<.*>>=|%+\s*begin\.rcode)/m;
+} }, '.');
+if ($knitr_chapters) {
+    my $load = '\ifdefined\knitrout\else\InputIfFileExists{output.knitr}{}{}\fi';
+    $pre_tex_code = "\\ifdefined\\AddToHook\\AddToHook{begindocument/before}{$load}\\else\\AtBeginDocument{$load}\\fi";
+    alt_tex_cmds();
 }
 
 #############
 # rmarkdown #
 #############
+# With the line breaks of the source, so that SyncTeX finds its lines
 add_cus_dep( 'Rmd', 'tex', 0, 'do_rmarkdown');
 sub do_rmarkdown {
-    system("Rscript", "-e",
-        'out <- commandArgs(TRUE)[2]; rmarkdown::render(commandArgs(TRUE)[1], output_format=rmarkdown::latex_document(), output_file=basename(out), output_dir=dirname(out));',
-        $$Psource, $$Pdest);
+    return run_r('out <- commandArgs(TRUE)[2]; rmarkdown::render(commandArgs(TRUE)[1], output_format=rmarkdown::latex_document(pandoc_args="--wrap=preserve"), output_file=basename(out), output_dir=dirname(out));');
+}
+
+# knitr does not run a cached chunk again, also when the figures it made are gone.
+# Rscript of R 3 takes only one line, so each statement needs its semicolon
+$drop_incomplete_cache = <<'END_R' =~ s/\n\s*/ /gr;
+for (file in Sys.glob(c("cache/*.RData", "*_cache/latex/*.RData"))) try({
+    cached <- new.env();
+    load(file, cached);
+    output <- unlist(Filter(is.character, as.list(cached, all.names=TRUE)));
+    figures <- unlist(regmatches(output, gregexpr("(?<=[{(])[^{}()]+-[0-9]+([.][a-z]+)?(?=[})])", output, perl=TRUE)));
+    found <- vapply(figures, function(f) file.exists(f) || length(Sys.glob(paste0(f, ".*"))) > 0, NA);
+    if (!all(found)) unlink(sub("RData$", "*", file));
+}, silent=TRUE);
+END_R
+
+# Paths are passed as argv, not spliced into the R code, so quotes in
+# filenames cannot break out of the expression
+sub run_r {
+    my ($code, @args) = @_;
+    my ($source, $dest) = ($$Psource, $$Pdest);
+    # When R fails, a .tex file that was there before is still that of the project
+    my $own_file = -e $dest && !$r_sources{$dest};
+    my $stderr_file = "${aux_dir1}output.Rstderr";
+    my $return = system("sh", "-c", 'log=$1; shift; exec Rscript -e "$@" 2>"$log"', "sh",
+        $stderr_file, "$drop_incomplete_cache$code", $source, $dest, @args);
+    my $stderr = '';
+    if (open(my $fh, "<", $stderr_file)) {
+        local $/;
+        $stderr = <$fh> // '';
+        close($fh);
+        unlink $stderr_file;
+    }
+    print STDERR $stderr;
+    delete $r_errors{$source};
+    if (!$return || !$own_file) {
+        # For overleaf_post_process
+        $r_sources{$dest} = $source;
+        $r_errors{$source} = $stderr if $return;
+    }
+    return $return;
+}
+
+# R errors go before the errors of LaTeX, which are mostly caused by them, in the
+# file:line: format that the log viewer reads up to the l.<line> line. They follow
+# the first line of the log, which it skips
+sub log_r_errors {
+    my ($log_file) = @_;
+    my $log = '';
+    if (open(my $fh, "<", $log_file)) {
+        local $/;
+        $log = <$fh> // '';
+        close($fh);
+    }
+    my $errors = '';
+    foreach my $source (sort keys %r_errors) {
+        my $stderr = $r_errors{$source};
+        my ($file, $line) = ($source, 1);
+        # knitr 1.42 and earlier, and 1.50 and earlier, have the file at the end
+        if ($stderr =~ /^Quitting from lines (\d+)-\d+ (?:\[.*?\] )?\((.+)\)/m) {
+            ($file, $line) = ($2, $1);
+        } elsif ($stderr =~ /^Quitting from (?:lines )?(.+?):(\d+)-\d+/m) {
+            ($file, $line) = ($1, $2);
+        }
+        my @messages = $stderr =~ /^Error(?: in .*?)?\s*:\s+(?:! )?(\S.*)$/mg;
+        my $message = $messages[-1] // 'the R code failed';
+        $file =~ s{^\./}{};
+        $file = cwd() . "/$file" if $file !~ m{^/};
+        $errors .= "$file:$line: R error: $message\n$stderr\nl.$line\n\n\n";
+    }
+    my ($first_line, $rest) = split(/\n/, $log, 2);
+    open(my $fh, ">", $log_file) or return;
+    print $fh $first_line // '', "\n", $errors, $rest // '';
+    close($fh);
 }
 
 ##########
