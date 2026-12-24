@@ -27,6 +27,10 @@ test("Pandoc conversions are off by default", () => {
     assert.equal(settings.enablePandocConversions, false);
     assert.deepEqual(settings.splitTestOverrides, {
       "themed-modals": "enabled",
+      "revert-file": "enabled",
+      "revert-project": "enabled",
+      "history-ranges-support": "enabled",
+      "word-count-client": "enabled",
       "intermittent-connection-improvements": "enabled",
     });
   }

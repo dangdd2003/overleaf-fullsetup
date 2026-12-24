@@ -77,7 +77,7 @@ function SectionTabs({ sections }: { sections: typeof SECTIONS }) {
   )
   const [open, component] = sections[current]
 
-  // There are more tabs than fit in the row, which scrolls
+  // The tabs wrap onto more lines; this only matters if the row still overflows
   useEffect(() => {
     document
       .getElementById(tabId(open))
@@ -117,7 +117,7 @@ function SectionTabs({ sections }: { sections: typeof SECTIONS }) {
     <div className="ol-tabs">
       <div className="nav-tabs-container">
         <ul
-          className="nav nav-tabs align-left"
+          className="nav nav-tabs align-left admin-stats-tabs"
           role="tablist"
           aria-label={t('overview', 'Overview')}
           onKeyDown={handleTabKeyDown}

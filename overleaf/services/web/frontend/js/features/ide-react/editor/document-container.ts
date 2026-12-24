@@ -356,10 +356,13 @@ export class DocumentContainer extends EventEmitter {
   join(callback?: JoinCallback) {
     this.wantToBeJoined = true
     this.cancelLeave()
-    if (this.connected) {
-      this.joinDoc(callback)
-    } else if (callback) {
+    // Keep the callback until the doc is joined. The reply to joinDoc is lost
+    // when the connection drops, and then the rejoin in onReconnect calls it.
+    if (callback) {
       this.joinCallbacks.push(callback)
+    }
+    if (this.connected) {
+      this.joinDoc(error => this.callJoinCallbacks(error))
     }
   }
 
@@ -522,11 +525,12 @@ export class DocumentContainer extends EventEmitter {
     }
   }
 
-  private callJoinCallbacks() {
-    for (const callback of this.joinCallbacks) {
-      callback()
-    }
+  private callJoinCallbacks(error?: Error) {
+    const callbacks = this.joinCallbacks
     this.joinCallbacks = []
+    for (const callback of callbacks) {
+      callback(error)
+    }
   }
 
   private joinDoc(callback?: JoinCallback) {
@@ -966,6 +970,8 @@ export class DocumentContainer extends EventEmitter {
     // the disconnect event, which means we try to leaveDoc when the connection comes back.
     // This could interfere with the new connection of a new instance of this document.
     this.cleanUp()
+    // The rejoin failed while the doc was still opening
+    this.callJoinCallbacks(error)
   }
 
   private applyOpsToRanges(ops: AnyOperation[], msg?: Message) {

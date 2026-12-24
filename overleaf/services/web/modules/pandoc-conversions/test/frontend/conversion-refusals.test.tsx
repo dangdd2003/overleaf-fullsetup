@@ -59,6 +59,25 @@ describe("refused document conversions", function () {
     await screen.findByText("pandoc: oops");
   });
 
+  it("downloads the export without leaving the page", async function () {
+    const clicked: HTMLAnchorElement[] = [];
+    const onClick = (event: MouseEvent) => {
+      event.preventDefault();
+      clicked.push(event.target as HTMLAnchorElement);
+    };
+    document.addEventListener("click", onClick);
+    try {
+      await exportWith(200, { downloadUrl: "/project/p1/export.docx" });
+    } finally {
+      document.removeEventListener("click", onClick);
+    }
+    expect(clicked).to.have.length(1);
+    expect(clicked[0].hasAttribute("download")).to.be.true;
+    expect(new URL(clicked[0].href).pathname).to.equal(
+      "/project/p1/export.docx",
+    );
+  });
+
   it("explains a refused import", async function () {
     // not in sinon's types
     const xhr = (sinon as any).useFakeXMLHttpRequest();

@@ -42,7 +42,7 @@ export default function ViewOnlyAccessModalContent({
         {!setByAdmin && (
           <OLButton
             variant="secondary"
-            href="/blog/changes-to-project-sharing"
+            href="https://www.overleaf.com/blog/changes-to-project-sharing"
             target="_blank"
             rel="noreferrer"
             onClick={() => {

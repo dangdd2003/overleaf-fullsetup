@@ -1,5 +1,4 @@
 import { FetchError, getJSON } from '@/infrastructure/fetch-json'
-import { useLocation } from '@/shared/hooks/use-location'
 import { debugConsole } from '@/utils/debugging'
 import { useProjectContext } from '@/shared/context/project-context'
 import { useCallback } from 'react'
@@ -11,6 +10,7 @@ import {
 } from '../components/toolbar/export-document-toasts'
 import { RootDocInfo } from '@/shared/hooks/use-root-doc'
 import { OpenDocuments } from '../editor/open-documents'
+import { downloadUrl as startDownload } from '@/features/pdf-preview/util/download-url'
 
 const SLOW_CONVERSION_THRESHOLD = 2000
 
@@ -20,7 +20,6 @@ export default function useConvertProject(
   getRootDocInfo: () => RootDocInfo
 ) {
   const { projectId } = useProjectContext()
-  const location = useLocation()
   return useCallback(async () => {
     let handle: string | undefined
     const toastTimer = setTimeout(() => {
@@ -43,7 +42,8 @@ export default function useConvertProject(
       const { downloadUrl } = response
       if (downloadUrl) {
         const url = new URL(downloadUrl, window.location.origin)
-        location.assign(url.toString())
+        // A page navigation would fire beforeunload, which closes the socket
+        startDownload(url.toString())
       } else {
         showExportDocumentError()
       }
@@ -76,5 +76,5 @@ export default function useConvertProject(
       showExportDocumentError(errorMessage)
       debugConsole.error(error)
     }
-  }, [projectId, type, getRootDocInfo, openDocs, location])
+  }, [projectId, type, getRootDocInfo, openDocs])
 }

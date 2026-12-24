@@ -1,3 +1,9 @@
+// The overview's section tabs wrap onto more lines instead of scrolling
+.ol-tabs .nav-tabs-container .nav-tabs.admin-stats-tabs {
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
 .red-nav-bar-for-admins {
   .navbar-default {
     background: linear-gradient(

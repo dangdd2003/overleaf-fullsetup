@@ -1045,6 +1045,23 @@ describe('ProjectController', function () {
       })
     }
 
+    for (const [rangesSupportEnabled, variant] of [
+      [true, 'enabled'],
+      [undefined, 'default'],
+    ]) {
+      it(`sets revert-file to ${variant} when ranges support is ${rangesSupportEnabled}`, async function (ctx) {
+        ctx.project.overleaf = { history: { rangesSupportEnabled } }
+        ctx.res.locals.splitTestVariants = { 'revert-file': 'enabled' }
+        await new Promise((resolve, reject) => {
+          ctx.res.render = () => resolve()
+          ctx.ProjectController.loadEditor(ctx.req, ctx.res, reject)
+        })
+        expect(ctx.res.locals.splitTestVariants['revert-file']).to.equal(
+          variant
+        )
+      })
+    }
+
     it('should render the project/ide-react page', async function (ctx) {
       await new Promise(resolve => {
         ctx.res.render = (pageName, opts) => {

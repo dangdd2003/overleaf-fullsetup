@@ -105,6 +105,14 @@ const settings = {
     'themed-modals': 'enabled',
     // Enhanced offline editing (time limit: see defaultFeatures.offlineMode)
     'intermittent-connection-improvements': 'enabled',
+    // Restore an older version of a file, or of the whole project, from the
+    // History page
+    'revert-file': 'enabled',
+    'revert-project': 'enabled',
+    // Set on new projects, and needed for that restore
+    'history-ranges-support': 'enabled',
+    // Count words in the browser, without a compile
+    'word-count-client': 'enabled',
     ...(pandocConversionsEnabled && {
       'import-docx': 'enabled',
       'import-markdown': 'enabled',

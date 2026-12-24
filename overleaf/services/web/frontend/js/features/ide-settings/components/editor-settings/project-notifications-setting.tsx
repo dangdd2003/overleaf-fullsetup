@@ -43,34 +43,15 @@ export default function ProjectNotificationsSetting() {
     <>
       {notificationLevel === 'global-off' ? (
         <div className="ide-setting-description">
-          {t('project_notifications_muted_description')}{' '}
-          <a
-            href="/user/notification-preferences"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            {t('change_settings')}
-          </a>
+          {t('project_notifications_muted_description')}
         </div>
       ) : (
-        <>
-          <RadioButtonSetting
-            id="projectNotifications"
-            options={options}
-            value={notificationLevel}
-            onChange={setNotificationLevel}
-          />
-
-          <div className="global-notifications-link">
-            <a
-              href="/user/notification-preferences"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              {t('manage_overleaf_email_preferences')}
-            </a>
-          </div>
-        </>
+        <RadioButtonSetting
+          id="projectNotifications"
+          options={options}
+          value={notificationLevel}
+          onChange={setNotificationLevel}
+        />
       )}
     </>
   )

@@ -310,15 +310,15 @@ export default async function (webRouter, privateApiRouter, publicApiRouter) {
   webRouter.use(function (req, res, next) {
     res.locals.overallThemes = [
       {
-        name: 'Dark',
+        name: req.i18n.translate('admin_stats_theme_dark'),
         val: '',
       },
       {
-        name: 'Light',
+        name: req.i18n.translate('admin_stats_theme_light'),
         val: 'light-',
       },
       {
-        name: 'System',
+        name: req.i18n.translate('system_theme'),
         val: 'system',
       },
     ]

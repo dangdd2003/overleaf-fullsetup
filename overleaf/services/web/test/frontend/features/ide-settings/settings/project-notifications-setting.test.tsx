@@ -234,8 +234,8 @@ describe('<ProjectNotificationsSetting />', function () {
         ).to.exist
     )
     expect(
-      screen.getByRole('link', { name: 'Change settings' }).getAttribute('href')
-    ).to.equal('/user/notification-preferences')
+      document.querySelector('a[href="/user/notification-preferences"]')
+    ).to.not.exist
     expect(screen.queryByLabelText('All project activity', { exact: false })).to
       .not.exist
     expect(

@@ -799,6 +799,11 @@ const _ProjectController = {
         'pdf-caching-mode',
         Settings.pdfCachingMode ? 'enabled' : 'disabled'
       )
+      // Restoring an older version of a file or the project fails without ranges
+      // support in its history, so offer only the restore of deleted files
+      if (!project.overleaf?.history?.rangesSupportEnabled) {
+        LocalsHelper.setSplitTestVariant(res.locals, 'revert-file', 'default')
+      }
 
       const brandVariation = project?.brandVariationId
         ? await BrandVariationsHandler.promises.getBrandVariationById(
