@@ -5,12 +5,15 @@ import java.io.IOException;
 import java.util.Collection;
 import java.util.Iterator;
 import java.util.Optional;
+import org.eclipse.jgit.lib.ObjectId;
+import org.eclipse.jgit.lib.Ref;
 import org.eclipse.jgit.lib.Repository;
 import org.eclipse.jgit.transport.PreReceiveHook;
 import org.eclipse.jgit.transport.ReceiveCommand;
 import org.eclipse.jgit.transport.ReceiveCommand.Result;
 import org.eclipse.jgit.transport.ReceivePack;
 import uk.ac.ic.wlgitbridge.bridge.Bridge;
+import uk.ac.ic.wlgitbridge.bridge.lock.LockGuard;
 import uk.ac.ic.wlgitbridge.bridge.repo.RepoStore;
 import uk.ac.ic.wlgitbridge.data.CannotAcquireLockException;
 import uk.ac.ic.wlgitbridge.data.filestore.RawDirectory;
@@ -62,7 +65,7 @@ public class WriteLatexPutHook implements PreReceiveHook {
         receivePack.getRepository().getDirectory().getAbsolutePath());
     for (ReceiveCommand receiveCommand : receiveCommands) {
       try {
-        handleReceiveCommand(oauth2, receivePack.getRepository(), receiveCommand);
+        handleReceiveCommand(oauth2, receivePack, receiveCommand);
       } catch (IOException e) {
         Log.error("IOException on pre receive", e);
         receivePack.sendError(e.getMessage());
@@ -109,17 +112,38 @@ public class WriteLatexPutHook implements PreReceiveHook {
     receiveCommand.setResult(Result.REJECTED_OTHER_REASON, message);
   }
 
+  /*
+   * The project lock is held from the check that the branch has not moved until
+   * the branch itself moves. Otherwise a second push, waiting for the first one,
+   * would be sent to Overleaf on top of it and only then fail to update the
+   * branch, leaving the project and the repository with different contents.
+   */
   private void handleReceiveCommand(
-      Optional<Credential> oauth2, Repository repository, ReceiveCommand receiveCommand)
+      Optional<Credential> oauth2, ReceivePack receivePack, ReceiveCommand receiveCommand)
       throws IOException, GitUserException, CannotAcquireLockException {
+    Repository repository = receivePack.getRepository();
     checkBranch(receiveCommand, repository);
     checkForcedPush(receiveCommand);
-    bridge.push(
-        oauth2,
-        repository.getWorkTree().getName(),
-        getPushedDirectoryContents(repository, receiveCommand),
-        getOldDirectoryContents(repository),
-        hostname);
+    String projectName = repository.getWorkTree().getName();
+    try (LockGuard __ = bridge.lockProject(projectName)) {
+      checkBranchHasNotMoved(receiveCommand, repository);
+      bridge.push(
+          oauth2,
+          projectName,
+          getPushedDirectoryContents(repository, receiveCommand),
+          getOldDirectoryContents(repository),
+          hostname);
+      receiveCommand.execute(receivePack);
+    }
+  }
+
+  private void checkBranchHasNotMoved(ReceiveCommand receiveCommand, Repository repository)
+      throws IOException, OutOfDateException {
+    Ref branch = repository.exactRef(receiveCommand.getRefName());
+    ObjectId current = branch == null ? ObjectId.zeroId() : branch.getObjectId();
+    if (!receiveCommand.getOldId().equals(current)) {
+      throw new OutOfDateException();
+    }
   }
 
   private void checkBranch(ReceiveCommand receiveCommand, Repository repository)
@@ -136,7 +160,8 @@ public class WriteLatexPutHook implements PreReceiveHook {
   }
 
   private void checkForcedPush(ReceiveCommand receiveCommand) throws ForcedPushException {
-    if (receiveCommand.getType() == ReceiveCommand.Type.UPDATE_NONFASTFORWARD) {
+    if (receiveCommand.getType() == ReceiveCommand.Type.UPDATE_NONFASTFORWARD
+        || receiveCommand.getType() == ReceiveCommand.Type.DELETE) {
       throw new ForcedPushException();
     }
   }

@@ -5,6 +5,13 @@ import DocstoreManager from '../../../../app/src/Features/Docstore/DocstoreManag
 import DocumentUpdaterHandler from '../../../../app/src/Features/DocumentUpdater/DocumentUpdaterHandler.mjs'
 import EditorController from '../../../../app/src/Features/Editor/EditorController.mjs'
 import HistoryManager from '../../../../app/src/Features/History/HistoryManager.mjs'
+import Errors from '../../../../app/src/Features/Errors/Errors.js'
+import SafePath from '../../../../app/src/Features/Project/SafePath.mjs'
+import ProjectContentIO, {
+  docHash,
+} from '../../../git-sync/app/src/ProjectContentIO.mjs'
+import { overleafRejects } from '../../../git-sync/app/src/Exclusions.mjs'
+import { readText } from '../../../git-sync/app/src/TextFile.mjs'
 import GitBridgeFileTokenManager from './GitBridgeFileTokenManager.mjs'
 import Settings from '@overleaf/settings'
 import logger from '@overleaf/logger'
@@ -199,7 +206,95 @@ async function _getSnapshotFromHistory(projectId, versionId, baseUrl, project, u
   return { srcs, atts }
 }
 
+function _isTextPath(filePath) {
+  const ext = path.extname(filePath).slice(1).toLowerCase()
+  const textExtensions = Settings.textExtensions || [
+    'tex',
+    'latex',
+    'sty',
+    'cls',
+    'bst',
+    'bib',
+    'bibtex',
+    'txt',
+    'tikz',
+    'mtx',
+    'rtex',
+    'md',
+    'asy',
+    'dtx',
+    'ins',
+    'csv',
+  ]
+  const baseName = path.basename(filePath).toLowerCase()
+  const isKnownTextFile = [
+    'makefile',
+    'dockerfile',
+    'licence',
+    'license',
+    'readme',
+    '.gitignore',
+    '.latexmkrc',
+    'latexmkrc',
+  ].includes(baseName)
+  return (
+    textExtensions.includes(ext) ||
+    isKnownTextFile ||
+    (!ext && !baseName.includes('.'))
+  )
+}
+
+/**
+ * Runs one guarded change. Returns false when the path was edited, moved or
+ * deleted in the editor since the push was checked; that version is kept.
+ */
+async function _unlessEdited(change) {
+  try {
+    await change()
+    return true
+  } catch (err) {
+    if (
+      err instanceof Errors.UploadConflictError ||
+      err instanceof Errors.NotFoundError
+    ) {
+      return false
+    }
+    throw err
+  }
+}
+
+/**
+ * Whether the project holds anything other than what was pushed.
+ *
+ * @param {Map} before the project before the push, by path
+ * @param {Map} after the project after it
+ * @param {Set<string>} pushed every path in the push
+ * @param {Map<string, string|null>} written the paths it changed, with the
+ *   content hash of each doc
+ */
+function _changedDuringPush(before, after, pushed, written) {
+  for (const relPath of after.keys()) {
+    if (!pushed.has(relPath)) return true
+  }
+  for (const relPath of pushed) {
+    const expected = written.has(relPath)
+      ? written.get(relPath)
+      : before.get(relPath)?.hash
+    if (!after.has(relPath)) return true
+    if (expected && after.get(relPath).hash !== expected) return true
+  }
+  return false
+}
+
 const GitBridgeSnapshotManager = {
+  /** Removes git-bridge's copy of a project that no longer exists. */
+  async deleteRepository(projectId) {
+    await fetchNothing(`${gitBridgeOrigin()}/api/projects/${projectId}`, {
+      method: 'DELETE',
+      signal: AbortSignal.timeout(30_000),
+    })
+  },
+
   /** The project with its latest version, or null if it does not exist. */
   async _getLatestVersion(projectId) {
     try {
@@ -220,6 +315,7 @@ const GitBridgeSnapshotManager = {
       _id: 1,
       version: 1,
       lastUpdatedAt: 1,
+      lastUpdatedBy: 1,
       owner_ref: 1,
     })
     if (!project) return null
@@ -287,14 +383,16 @@ const GitBridgeSnapshotManager = {
     let authorEmail = `git@${new URL(Settings.siteUrl).hostname}`
     let authorName = `${Settings.appName} User`
 
-    if (project.owner_ref) {
-      let user = project.owner_ref
+    // The commit is credited to whoever made the latest change
+    const authorRef = project.lastUpdatedBy || project.owner_ref
+    if (authorRef) {
+      let user = authorRef
       if (
         typeof user === 'string' ||
         (user && !user.email && !user.first_name)
       ) {
         try {
-          const fetchedUser = await _getUser(project.owner_ref, {
+          const fetchedUser = await _getUser(authorRef, {
             email: 1,
             first_name: 1,
             last_name: 1,
@@ -304,7 +402,7 @@ const GitBridgeSnapshotManager = {
             user = fetchedUser
           }
         } catch (err) {
-          logger.warn({ err, projectId }, 'failed to fetch project owner user')
+          logger.warn({ err, projectId }, 'failed to fetch the author of the latest change')
         }
       }
       if (user && user.email) {
@@ -600,13 +698,13 @@ const GitBridgeSnapshotManager = {
     return null
   },
 
-  async processPush(projectId, user, files, postbackUrl) {
+  async processPush(projectId, user, files, postbackUrl, latestVerId) {
     return _withPushLock(projectId, () =>
-      this._runProcessPush(projectId, user, files, postbackUrl)
+      this._runProcessPush(projectId, user, files, postbackUrl, latestVerId)
     )
   },
 
-  async _runProcessPush(projectId, user, files, postbackUrl) {
+  async _runProcessPush(projectId, user, files, postbackUrl, latestVerId) {
     const userId = typeof user === 'object' && user !== null ? user._id : user
     // The postback is sent only to git-bridge. Any other URL is dropped.
     const trustedPostbackUrl = isGitBridgeUrl(postbackUrl) ? postbackUrl : null
@@ -615,6 +713,10 @@ const GitBridgeSnapshotManager = {
         { projectId },
         'ignoring git-bridge push postback outside the git-bridge origin'
       )
+    }
+    const postback = async json => {
+      if (!trustedPostbackUrl) return
+      await fetchNothing(trustedPostbackUrl, { method: 'POST', json })
     }
     logger.info(
       { projectId, userId, fileCount: files?.length },
@@ -631,226 +733,186 @@ const GitBridgeSnapshotManager = {
         throw new Error(pushError)
       }
 
-      // Collect incoming file paths
-      const incomingFilePaths = new Set()
-      for (const file of files || []) {
-        const rawPath = file.name || file.path || ''
-        if (!rawPath) continue
-        const filePath = rawPath.startsWith('/') ? rawPath : `/${rawPath}`
-        incomingFilePaths.add(filePath)
+      const pushed = new Set()
+      const changed = []
+      for (const file of files) {
+        const relPath = (file.name || file.path).replace(/^\/+/, '')
+        pushed.add(relPath)
+        if (file.url) changed.push({ relPath, url: file.url })
       }
 
-      // 1. Process added or modified files (files with URL) — downloads occur first
-      for (const file of files || []) {
-        const rawPath = file.name || file.path || ''
-        if (!rawPath || !file.url) continue
-        const filePath = rawPath.startsWith('/') ? rawPath : `/${rawPath}`
-        const relativePath = filePath.replace(/^\/+/, '')
-
-        // Avoid flat temp file collisions by preserving relative paths in temp dir
-        const localTmpFile = path.join(tmpDir, relativePath)
-        const resolvedTmp = path.resolve(localTmpFile)
-        if (!resolvedTmp.startsWith(path.resolve(tmpDir) + path.sep)) {
-          logger.warn(
-            { projectId, relativePath },
-            'path traversal rejected in git push'
-          )
-          continue
-        }
-
-        // Download updated file content from git-bridge raw URL. The URL is not
-        // in the error: it carries a key.
+      // 1. Everything that can be refused is refused before the project changes
+      const badPaths = changed
+        .map(file => file.relPath)
+        .filter(relPath => overleafRejects(relPath))
+      if (badPaths.length > 0) {
+        logger.warn({ projectId, badPaths }, 'invalid file names in git push')
+        await postback({
+          code: 'invalidFiles',
+          errors: badPaths.map(relPath => {
+            const cleanFile = relPath
+              .split('/')
+              .map(segment => SafePath.clean(segment))
+              .join('/')
+            return overleafRejects(cleanFile)
+              ? { file: relPath, state: 'error' }
+              : { file: relPath, cleanFile }
+          }),
+        })
+        return
+      }
+      for (const file of changed) {
+        // Relative paths are kept in tmpDir, so equal names do not collide
+        file.fsPath = path.join(tmpDir, file.relPath)
+        // The URL is not in the error: it carries a key.
         const response = await fetch(file.url, {
           signal: AbortSignal.timeout(60_000),
         })
         if (!response.ok) {
-          throw new Error(`Failed to fetch ${filePath} from git-bridge`)
+          throw new Error(`Failed to fetch /${file.relPath} from git-bridge`)
         }
-        const buffer = await _readCapped(response, filePath)
-        await fsPromises.mkdir(path.dirname(localTmpFile), { recursive: true })
-        await fsPromises.writeFile(localTmpFile, buffer)
-
-        const ext = path.extname(filePath).slice(1).toLowerCase()
-        const textExtensions = Settings.textExtensions || [
-          'tex',
-          'latex',
-          'sty',
-          'cls',
-          'bst',
-          'bib',
-          'bibtex',
-          'txt',
-          'tikz',
-          'mtx',
-          'rtex',
-          'md',
-          'asy',
-          'dtx',
-          'ins',
-          'csv',
-        ]
-        const baseName = path.basename(filePath).toLowerCase()
-        const isKnownTextFile = [
-          'makefile',
-          'dockerfile',
-          'licence',
-          'license',
-          'readme',
-          '.gitignore',
-          '.latexmkrc',
-          'latexmkrc',
-        ].includes(baseName)
-        const isText =
-          textExtensions.includes(ext) ||
-          isKnownTextFile ||
-          (!ext && !baseName.includes('.'))
-
-        if (isText) {
-          const content = buffer.toString('utf8')
-          const lines = content.split(/\r\n|\n|\r/)
-          if (EditorController.promises?.upsertDocWithPath) {
-            await EditorController.promises.upsertDocWithPath(
-              projectId,
-              filePath,
-              lines,
-              source,
-              userId
-            )
-          } else if (typeof EditorController.upsertDocWithPath === 'function') {
-            await new Promise((resolve, reject) => {
-              EditorController.upsertDocWithPath(
-                projectId,
-                filePath,
-                lines,
-                source,
-                userId,
-                (err, res) => (err ? reject(err) : resolve(res))
-              )
-            })
-          }
-        } else {
-          if (EditorController.promises?.upsertFileWithPath) {
-            await EditorController.promises.upsertFileWithPath(
-              projectId,
-              filePath,
-              localTmpFile,
-              null,
-              source,
-              userId
-            )
-          } else if (
-            typeof EditorController.upsertFileWithPath === 'function'
-          ) {
-            await new Promise((resolve, reject) => {
-              EditorController.upsertFileWithPath(
-                projectId,
-                filePath,
-                localTmpFile,
-                null,
-                source,
-                userId,
-                (err, res) => (err ? reject(err) : resolve(res))
-              )
-            })
-          }
-        }
+        const buffer = await _readCapped(response, `/${file.relPath}`)
+        await fsPromises.mkdir(path.dirname(file.fsPath), { recursive: true })
+        await fsPromises.writeFile(file.fsPath, buffer)
       }
 
-      // 2. Fetch authoritative entity list from project document
-      const existingPaths = []
-      const entities =
+      // 2. The project may have been edited since the push was accepted. The
+      // content is read before the version is checked, so when the version
+      // still matches, this is the content the push was made on.
+      await DocumentUpdaterHandler.promises.flushProjectToMongo(projectId)
+      const { folders } =
         await ProjectEntityHandler.promises.getAllEntities(projectId)
-      for (const list of [entities.docs, entities.files, entities.folders]) {
-        for (const { path: entityPath } of list || []) {
-          const fp = entityPath.startsWith('/') ? entityPath : `/${entityPath}`
-          existingPaths.push(fp)
-        }
+      const before = await ProjectContentIO.promises.snapshotProject(projectId)
+      const validation = await this.validatePushVersion(projectId, latestVerId)
+      if (!validation.valid) {
+        await postback({ code: validation.code })
+        return
       }
 
-      // git-bridge sends files only, never folders. A folder that holds a pushed
-      // file must stay, or deleting it would also delete that file.
-      const keptFolderPaths = new Set(['/'])
-      for (const filePath of incomingFilePaths) {
+      // Apply. Each change is made only if its path is still as it was in that
+      // content; an edit made meanwhile is kept.
+      const written = new Map()
+      let edited = false
+
+      // 3. Delete what was removed in git, first, so that a file can take the
+      // name of a folder and the reverse. A file added meanwhile is not in
+      // `before`, so it stays.
+      for (const [relPath, target] of before) {
+        if (pushed.has(relPath)) continue
+        const applied = await _unlessEdited(() =>
+          EditorController.promises.deleteEntityWithPath(
+            projectId,
+            `/${relPath}`,
+            source,
+            userId,
+            target
+          )
+        )
+        if (!applied) edited = true
+      }
+
+      // git-bridge sends files only, never folders, so folders that hold no
+      // pushed file go too, deepest first. One that is not empty is kept.
+      const keptFolders = new Set(['.'])
+      for (const relPath of pushed) {
         for (
-          let dir = path.dirname(filePath);
-          !keptFolderPaths.has(dir);
+          let dir = path.dirname(relPath);
+          !keptFolders.has(dir);
           dir = path.dirname(dir)
         ) {
-          keptFolderPaths.add(dir)
+          keptFolders.add(dir)
         }
       }
+      const removedFolders = (folders || [])
+        .map(({ path: folderPath, folder }) => ({
+          relPath: folderPath.replace(/^\/+/, ''),
+          folder,
+        }))
+        .filter(({ relPath }) => relPath && !keptFolders.has(relPath))
+        .sort((a, b) => b.relPath.length - a.relPath.length)
+      for (const { relPath, folder } of removedFolders) {
+        await _unlessEdited(() =>
+          EditorController.promises.deleteEntityWithPath(
+            projectId,
+            `/${relPath}`,
+            source,
+            userId,
+            { id: String(folder._id), hash: 'folder' }
+          )
+        )
+      }
 
-      // 3. Delete files/folders removed from git (deeper paths first)
-      existingPaths.sort((a, b) => b.length - a.length)
-      for (const existingPath of existingPaths) {
-        if (
-          !incomingFilePaths.has(existingPath) &&
-          !keptFolderPaths.has(existingPath)
-        ) {
-          if (EditorController.promises?.deleteEntityWithPath) {
-            await EditorController.promises
-              .deleteEntityWithPath(projectId, existingPath, source, userId)
-              .catch(err => {
-                logger.warn(
-                  { err, projectId, existingPath },
-                  'failed to delete entity removed in git'
-                )
-              })
-          } else if (
-            typeof EditorController.deleteEntityWithPath === 'function'
-          ) {
-            await new Promise(resolve => {
-              EditorController.deleteEntityWithPath(
-                projectId,
-                existingPath,
-                source,
-                userId,
-                err => {
-                  if (err) {
-                    logger.warn(
-                      { err, projectId, existingPath },
-                      'failed to delete entity removed in git'
-                    )
-                  }
-                  resolve()
-                }
-              )
-            })
+      // 4. Add and update the changed files
+      for (const { relPath, fsPath } of changed) {
+        const target = before.get(relPath) ?? 'new'
+        const isDoc = Boolean(target.hash?.startsWith('doc:'))
+        const text =
+          isDoc || _isTextPath(relPath) ? await readText(fsPath) : null
+        const applied = await _unlessEdited(async () => {
+          if (text !== null) {
+            const lines = text.split(/\r\n|\n|\r/)
+            await EditorController.promises.upsertDocWithPath(
+              projectId,
+              `/${relPath}`,
+              lines,
+              source,
+              userId,
+              target
+            )
+            written.set(relPath, docHash(lines))
+            return
           }
-        }
+          // A doc is only ever replaced by a file in two guarded steps
+          if (isDoc) {
+            await EditorController.promises.deleteEntityWithPath(
+              projectId,
+              `/${relPath}`,
+              source,
+              userId,
+              target
+            )
+          }
+          await EditorController.promises.upsertFileWithPath(
+            projectId,
+            `/${relPath}`,
+            fsPath,
+            null,
+            source,
+            userId,
+            isDoc ? 'new' : target
+          )
+          written.set(relPath, null)
+        })
+        if (!applied) edited = true
+      }
+
+      if (edited) {
+        // Git tells the user to pull, which merges the edits that were kept
+        logger.info({ projectId }, 'project was edited during a git push')
+        await postback({ code: 'outOfDate' })
+        return
       }
 
       const docInfo = await this._getLatestVersion(projectId)
       const newVersion = docInfo?.latestVerId || 0
-
-      if (trustedPostbackUrl) {
-        // The URL is not logged: its path is a key.
-        logger.info({ projectId, newVersion }, 'sending postback to git-bridge')
-        await fetchNothing(trustedPostbackUrl, {
-          method: 'POST',
-          json: {
-            code: 'upToDate',
-            latestVerId: newVersion,
-          },
-        })
-      }
+      const after = await ProjectContentIO.promises.snapshotProject(projectId)
+      // git-bridge takes the reported version as equal to what was pushed. When
+      // the project holds other edits too, the version before is reported, so
+      // that the next fetch brings them.
+      const latest = _changedDuringPush(before, after, pushed, written)
+        ? Math.max(newVersion - 1, 0)
+        : newVersion
+      logger.info({ projectId, latest }, 'sending postback to git-bridge')
+      await postback({ code: 'upToDate', latestVerId: latest })
     } catch (err) {
       logger.error({ err, projectId }, 'error processing git push')
-      if (trustedPostbackUrl) {
-        try {
-          await fetchNothing(trustedPostbackUrl, {
-            method: 'POST',
-            json: {
-              code: 'error',
-              message: err.message,
-            },
-          })
-        } catch (postbackErr) {
-          logger.error(
-            { postbackErr },
-            'failed to send error postback to git-bridge'
-          )
-        }
+      try {
+        await postback({ code: 'error', message: err.message })
+      } catch (postbackErr) {
+        logger.error(
+          { postbackErr },
+          'failed to send error postback to git-bridge'
+        )
       }
       throw err
     } finally {

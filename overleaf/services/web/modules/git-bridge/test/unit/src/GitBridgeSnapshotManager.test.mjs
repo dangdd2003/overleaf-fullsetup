@@ -1,3 +1,5 @@
+import fs from 'node:fs/promises'
+import crypto from 'node:crypto'
 import { describe, it, beforeEach, afterEach, expect, vi } from 'vitest'
 import sinon from 'sinon'
 import nock from 'nock'
@@ -7,10 +9,12 @@ import UserGetter from '../../../../../app/src/Features/User/UserGetter.mjs'
 import DocstoreManager from '../../../../../app/src/Features/Docstore/DocstoreManager.mjs'
 import DocumentUpdaterHandler from '../../../../../app/src/Features/DocumentUpdater/DocumentUpdaterHandler.mjs'
 import EditorController from '../../../../../app/src/Features/Editor/EditorController.mjs'
+import Errors from '../../../../../app/src/Features/Errors/Errors.js'
 import Settings from '@overleaf/settings'
 import { fetchNothing } from '@overleaf/fetch-utils'
 import { db } from '../../../../../app/src/infrastructure/mongodb.mjs'
 import HistoryManager from '../../../../../app/src/Features/History/HistoryManager.mjs'
+import { docHash } from '../../../../git-sync/app/src/ProjectContentIO.mjs'
 import GitBridgeFileTokenManager from '../../../app/src/GitBridgeFileTokenManager.mjs'
 import { RequestFailedError } from '@overleaf/fetch-utils'
 
@@ -218,6 +222,27 @@ describe('GitBridgeSnapshotManager', function () {
       expect(meta.latestVerId).toBe(5)
       expect(meta.latestVerBy.email).toBe('owner@example.com')
       expect(meta.latestVerBy.name).toBe('John Smith')
+    })
+
+    it('names whoever made the latest change, not the owner', async function () {
+      setMockProject(async () => ({
+        _id: projectId,
+        version: 5,
+        owner_ref: '60f1b4a9e1b2c3d4e5f6a7b9',
+        lastUpdatedBy: '60f1b4a9e1b2c3d4e5f6a7ba',
+      }))
+      setMockUser(async id =>
+        String(id) === '60f1b4a9e1b2c3d4e5f6a7ba'
+          ? { _id: id, email: 'editor@example.com', first_name: 'Eve' }
+          : { _id: id, email: 'owner@example.com', first_name: 'John' }
+      )
+      DocstoreManager.promises.getAllDocVersions = async () => []
+
+      const meta = await GitBridgeSnapshotManager.getDoc(projectId)
+      expect(meta.latestVerBy).toEqual({
+        email: 'editor@example.com',
+        name: 'Eve',
+      })
     })
 
     it('returns default author if owner_ref is missing', async function () {
@@ -868,115 +893,265 @@ describe('GitBridgeSnapshotManager', function () {
   })
 
   describe('processPush', function () {
-    it('processes doc updates, file updates, and deletions and sends postback with updated latestVerId', async function () {
-      const files = [
-        { name: 'main.tex', url: 'http://git-bridge/raw/main.tex' },
-        { name: 'image.png', url: 'http://git-bridge/raw/image.png' },
-      ]
-      const postbackUrl = 'http://git-bridge/postback/test-key'
+    beforeEach(function () {
+      DocumentUpdaterHandler.promises.flushProjectToMongo = async () => {}
+      DocstoreManager.promises.getAllDocs = async () => []
+    })
 
-      let upsertDocCalled = false
-      let upsertFileCalled = false
-      let deleteEntityCalled = false
-      let postbackPayload = null
+    /**
+     * An in-memory project whose changes obey the `expected` guards as the real
+     * ones do. entries maps a path to its text, or to a Buffer for a file.
+     */
+    function fakeProject(entries, { folders = [] } = {}) {
+      const project = {
+        version: 10,
+        entries: new Map(),
+        folders: new Set(folders),
+        log: [],
+        nextId: 1,
+      }
+      const blob = buffer =>
+        crypto.createHash('sha1').update(buffer).digest('hex')
+      project.set = (relPath, content) => {
+        const id =
+          project.entries.get(relPath)?.id || `id-${project.nextId++}`
+        project.entries.set(
+          relPath,
+          Buffer.isBuffer(content)
+            ? { id, hash: `file:${blob(content)}`, content }
+            : { id, hash: docHash(content.split('\n')), content }
+        )
+        project.version++
+      }
+      project.text = relPath => project.entries.get(relPath)?.content
+      for (const [relPath, content] of Object.entries(entries)) {
+        project.set(relPath, content)
+      }
+      project.version = 10
 
+      const check = (relPath, expected) => {
+        const current = project.entries.get(relPath)
+        if (expected === 'new') {
+          if (current) throw new Errors.UploadConflictError('exists')
+        } else if (!current) {
+          throw new Errors.NotFoundError('gone')
+        } else if (current.id !== expected.id || current.hash !== expected.hash) {
+          throw new Errors.UploadConflictError('edited')
+        }
+      }
+      setMockProject(async () => {
+        const root = { _id: 'root', name: 'rootFolder', docs: [], fileRefs: [], folders: [] }
+        const folderAt = dir => {
+          let folder = root
+          for (const name of dir ? dir.split('/') : []) {
+            let next = folder.folders.find(f => f.name === name)
+            if (!next) {
+              next = { _id: `f-${name}`, name, docs: [], fileRefs: [], folders: [] }
+              folder.folders.push(next)
+            }
+            folder = next
+          }
+          return folder
+        }
+        for (const dir of project.folders) folderAt(dir)
+        for (const [relPath, entry] of project.entries) {
+          const name = relPath.split('/').pop()
+          const folder = folderAt(relPath.split('/').slice(0, -1).join('/'))
+          if (entry.hash.startsWith('doc:')) {
+            folder.docs.push({ _id: entry.id, name })
+          } else {
+            folder.fileRefs.push({ _id: entry.id, name, hash: entry.hash.slice(5) })
+          }
+        }
+        return { _id: projectId, version: project.version, rootFolder: [root] }
+      })
+      DocstoreManager.promises.getAllDocVersions = async () => []
+      DocstoreManager.promises.getAllDocs = async () =>
+        [...project.entries.values()]
+          .filter(entry => entry.hash.startsWith('doc:'))
+          .map(entry => ({ _id: entry.id, lines: entry.content.split('\n') }))
+      EditorController.promises.upsertDocWithPath = async (
+        _projectId, filePath, lines, source, uId, expected
+      ) => {
+        project.beforeChange?.(filePath)
+        check(filePath.slice(1), expected)
+        project.set(filePath.slice(1), lines.join('\n'))
+        project.log.push(['doc', filePath, source, uId])
+      }
+      EditorController.promises.upsertFileWithPath = async (
+        _projectId, filePath, fsPath, _linked, source, uId, expected
+      ) => {
+        project.beforeChange?.(filePath)
+        check(filePath.slice(1), expected)
+        project.set(filePath.slice(1), await fs.readFile(fsPath))
+        project.log.push(['file', filePath, source, uId])
+      }
+      EditorController.promises.deleteEntityWithPath = async (
+        _projectId, filePath, source, uId, expected
+      ) => {
+        project.beforeChange?.(filePath)
+        const relPath = filePath.slice(1)
+        if (expected?.hash === 'folder') {
+          if ([...project.entries.keys()].some(p => p.startsWith(`${relPath}/`))) {
+            throw new Errors.UploadConflictError('not empty')
+          }
+          project.folders.delete(relPath)
+        } else {
+          check(relPath, expected)
+          project.entries.delete(relPath)
+        }
+        project.version++
+        project.log.push(['delete', filePath, source, uId])
+      }
+      return project
+    }
+
+    /** Pushes the whole tree `files`; null marks a path as unchanged. */
+    async function push(files, { latestVerId = 10, onDownload } = {}) {
+      const postbacks = []
       nock('http://git-bridge')
         .post('/postback/test-key')
-        .reply(200, (uri, requestBody) => {
-          postbackPayload = requestBody
+        .reply(200, (_uri, body) => {
+          postbacks.push(body)
           return {}
         })
-
-      fetchNothing.impl = async (url, opts) => {
-        postbackPayload = opts?.json
-      }
-
       globalThis.fetch = async url => {
-        if (url === 'http://git-bridge/raw/main.tex') {
-          return new Response(
-            Buffer.from('\\documentclass{article}\n\\begin{document}Hello\\end{document}')
-          )
-        }
-        if (url === 'http://git-bridge/raw/image.png') {
-          return new Response(Buffer.from([0x89, 0x50, 0x4e, 0x47]))
-        }
-        throw new Error(`Unexpected fetch URL: ${url}`)
+        const content = files[decodeURIComponent(new URL(url).pathname.slice(5))]
+        onDownload?.()
+        return new Response(Buffer.from(content))
       }
-
-      EditorController.promises.upsertDocWithPath = async (
-        pId,
-        filePath,
-        lines,
-        source,
-        uId
-      ) => {
-        upsertDocCalled = true
-        expect(pId).toBe(projectId)
-        expect(filePath).toBe('/main.tex')
-        expect(lines).toEqual(['\\documentclass{article}', '\\begin{document}Hello\\end{document}'])
-        expect(source).toBe('git-bridge')
-        expect(uId).toBe(userId)
-      }
-
-      EditorController.promises.upsertFileWithPath = async (
-        pId,
-        filePath,
-        localPath,
-        folderId,
-        source,
-        uId
-      ) => {
-        upsertFileCalled = true
-        expect(pId).toBe(projectId)
-        expect(filePath).toBe('/image.png')
-        expect(source).toBe('git-bridge')
-        expect(uId).toBe(userId)
-      }
-
-      EditorController.promises.deleteEntityWithPath = async (
-        pId,
-        filePath,
-        source,
-        uId
-      ) => {
-        deleteEntityCalled = true
-        expect(pId).toBe(projectId)
-        expect(filePath).toBe('/deleted.tex')
-        expect(source).toBe('git-bridge')
-        expect(uId).toBe(userId)
-      }
-
-      setMockProject(async () => ({
-        _id: projectId,
-        version: 5,
-        rootFolder: [
-          {
-            _id: 'root-id',
-            name: 'rootFolder',
-            docs: [{ _id: 'doc-del', name: 'deleted.tex' }],
-            fileRefs: [],
-            folders: [],
-          },
-        ],
-      }))
-      DocstoreManager.promises.getAllDocVersions = async () => [
-        { _id: 'doc-1', version: 3 },
-      ]
-
       await GitBridgeSnapshotManager.processPush(
         projectId,
         userId,
-        files,
-        postbackUrl
+        Object.entries(files).map(([name, content]) => ({
+          name,
+          ...(content !== null && {
+            url: `http://git-bridge/raw/${encodeURIComponent(name)}`,
+          }),
+        })),
+        'http://git-bridge/postback/test-key',
+        latestVerId
+      )
+      expect(postbacks).toHaveLength(1)
+      return postbacks[0]
+    }
+
+    it('processes doc updates, file updates, and deletions and sends postback with updated latestVerId', async function () {
+      const project = fakeProject({ 'main.tex': 'old', 'deleted.tex': 'x' })
+
+      const postback = await push({
+        'main.tex': '\\documentclass{article}\nHello',
+        'image.png': Buffer.from([0x89, 0x50, 0x4e, 0x47, 0]),
+      })
+
+      expect(project.text('main.tex')).toBe('\\documentclass{article}\nHello')
+      expect(project.log).toEqual([
+        ['delete', '/deleted.tex', 'git-bridge', userId],
+        ['doc', '/main.tex', 'git-bridge', userId],
+        ['file', '/image.png', 'git-bridge', userId],
+      ])
+      expect(postback).toEqual({
+        code: 'upToDate',
+        latestVerId: project.version,
+      })
+    })
+
+    it('changes nothing when the project was edited after the push was accepted', async function () {
+      const project = fakeProject({ 'main.tex': 'old', 'gone.tex': 'x' })
+
+      const postback = await push(
+        { 'main.tex': 'pushed' },
+        { onDownload: () => project.set('main.tex', 'live edit') }
       )
 
-      expect(upsertDocCalled).toBe(true)
-      expect(upsertFileCalled).toBe(true)
-      expect(deleteEntityCalled).toBe(true)
-      expect(postbackPayload).toEqual({
+      expect(postback).toEqual({ code: 'outOfDate' })
+      expect(project.text('main.tex')).toBe('live edit')
+      expect(project.log).toEqual([])
+    })
+
+    it('keeps an edit made while the push is applied and asks for a pull', async function () {
+      const project = fakeProject({ 'a.tex': 'a', 'b.tex': 'b' })
+      project.beforeChange = filePath => {
+        if (filePath === '/b.tex') project.set('b.tex', 'live edit')
+      }
+
+      const postback = await push({ 'a.tex': 'pushed a', 'b.tex': 'pushed b' })
+
+      expect(postback).toEqual({ code: 'outOfDate' })
+      expect(project.text('a.tex')).toBe('pushed a')
+      expect(project.text('b.tex')).toBe('live edit')
+    })
+
+    it('keeps a removed file that was edited while the push is applied', async function () {
+      const project = fakeProject({ 'a.tex': 'a', 'b.tex': 'b' })
+      project.beforeChange = filePath => {
+        if (filePath === '/b.tex') project.set('b.tex', 'live edit')
+      }
+
+      const postback = await push({ 'a.tex': null })
+
+      expect(postback).toEqual({ code: 'outOfDate' })
+      expect(project.text('b.tex')).toBe('live edit')
+    })
+
+    it('keeps a file added while the push is applied and leaves it to the next fetch', async function () {
+      const project = fakeProject({ 'main.tex': 'old' })
+      project.beforeChange = () => {
+        project.beforeChange = null
+        project.set('added.tex', 'new in the editor')
+      }
+
+      const postback = await push({ 'main.tex': 'pushed' })
+
+      expect(project.text('added.tex')).toBe('new in the editor')
+      expect(postback).toEqual({
         code: 'upToDate',
-        latestVerId: 8, // 5 + 3
+        latestVerId: project.version - 1,
       })
+    })
+
+    it('replaces a folder by a file of the same name', async function () {
+      const project = fakeProject({ 'notes/a.tex': 'a' })
+
+      const postback = await push({ notes: 'now a file' })
+
+      expect(postback.code).toBe('upToDate')
+      expect([...project.entries.keys()]).toEqual(['notes'])
+    })
+
+    it('refuses the whole push when one name is not allowed, and suggests another', async function () {
+      const project = fakeProject({ 'main.tex': 'old' })
+      let downloads = 0
+
+      const postback = await push(
+        { 'main.tex': 'pushed', 'what*.tex': 'x' },
+        { onDownload: () => downloads++ }
+      )
+
+      expect(postback).toEqual({
+        code: 'invalidFiles',
+        errors: [{ file: 'what*.tex', cleanFile: 'what_.tex' }],
+      })
+      expect(downloads).toBe(0)
+      expect(project.log).toEqual([])
+    })
+
+    it('reads a pushed Latin-1 file in its own encoding', async function () {
+      const project = fakeProject({})
+      await push({ 'old.tex': Buffer.from('café crème brûlée', 'latin1') })
+      expect(project.text('old.tex')).toBe('café crème brûlée')
+    })
+
+    it('stores a pushed text file over the document limit as a file', async function () {
+      const project = fakeProject({ 'big.tex': 'small so far' })
+      const big = 'x'.repeat(Settings.max_doc_length + 1)
+
+      const postback = await push({ 'big.tex': big, 'main.tex': 'pushed' })
+
+      expect(postback.code).toBe('upToDate')
+      expect(project.entries.get('big.tex').hash).toMatch(/^file:/)
+      expect(project.text('big.tex').length).toBe(big.length)
+      expect(project.text('main.tex')).toBe('pushed')
     })
 
     it('downloads all files before deleting removed entities', async function () {

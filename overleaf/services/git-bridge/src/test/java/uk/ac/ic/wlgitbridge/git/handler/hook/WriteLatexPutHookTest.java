@@ -8,6 +8,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -16,12 +17,18 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import java.io.File;
+import java.io.IOException;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import org.eclipse.jgit.api.Git;
+import org.eclipse.jgit.lib.CommitBuilder;
 import org.eclipse.jgit.lib.ObjectId;
+import org.eclipse.jgit.lib.ObjectInserter;
+import org.eclipse.jgit.lib.PersonIdent;
+import org.eclipse.jgit.lib.RefUpdate;
 import org.eclipse.jgit.lib.Repository;
+import org.eclipse.jgit.revwalk.RevWalk;
 import org.eclipse.jgit.storage.file.FileRepositoryBuilder;
 import org.eclipse.jgit.transport.ReceiveCommand;
 import org.eclipse.jgit.transport.ReceiveCommand.Result;
@@ -34,6 +41,7 @@ import org.junit.rules.TemporaryFolder;
 import org.slf4j.LoggerFactory;
 import uk.ac.ic.wlgitbridge.application.GitBridgeApp;
 import uk.ac.ic.wlgitbridge.bridge.Bridge;
+import uk.ac.ic.wlgitbridge.bridge.lock.LockGuard;
 import uk.ac.ic.wlgitbridge.bridge.repo.ProjectRepo;
 import uk.ac.ic.wlgitbridge.bridge.repo.RepoStore;
 import uk.ac.ic.wlgitbridge.data.filestore.RawDirectory;
@@ -198,6 +206,85 @@ public class WriteLatexPutHookTest {
 
     assertEquals(Result.REJECTED_OTHER_REASON, cmd.getResult());
     assertEquals("wrong branch", cmd.getMessage());
+  }
+
+  @Test
+  public void branchMovesBeforeTheProjectLockIsReleased() throws Exception {
+    Repository repo = createRepoWithBranch("refs/heads/main");
+    ObjectId head = repo.resolve("HEAD");
+    ObjectId pushed = commitWithoutMovingBranch(repo, head);
+    ObjectId[] whenReleased = new ObjectId[1];
+    when(bridge.lockProject(anyString()))
+        .thenReturn(
+            () -> {
+              try {
+                whenReleased[0] = repo.resolve("refs/heads/main");
+              } catch (IOException e) {
+                throw new RuntimeException(e);
+              }
+            });
+    ReceiveCommand cmd =
+        new ReceiveCommand(head, pushed, "refs/heads/main", ReceiveCommand.Type.UPDATE);
+
+    hook.onPreReceive(new ReceivePack(repo), Collections.singletonList(cmd));
+
+    assertEquals(Result.OK, cmd.getResult());
+    assertEquals(pushed, whenReleased[0]);
+  }
+
+  @Test
+  public void pushIsNotSentWhenTheBranchMovedWhileWaitingForTheLock() throws Exception {
+    Repository repo = createRepoWithBranch("refs/heads/main");
+    ObjectId head = repo.resolve("HEAD");
+    ObjectId first = commitWithoutMovingBranch(repo, head);
+    ObjectId second = commitWithoutMovingBranch(repo, head);
+    when(bridge.lockProject(anyString()))
+        .thenAnswer(
+            invocation -> {
+              RefUpdate update = repo.updateRef("refs/heads/main");
+              update.setNewObjectId(first);
+              update.update();
+              return (LockGuard) () -> {};
+            });
+    ReceiveCommand cmd =
+        new ReceiveCommand(head, second, "refs/heads/main", ReceiveCommand.Type.UPDATE);
+
+    hook.onPreReceive(new ReceivePack(repo), Collections.singletonList(cmd));
+
+    assertEquals(Result.REJECTED_NONFASTFORWARD, cmd.getResult());
+    assertEquals(first, repo.resolve("refs/heads/main"));
+    verify(bridge, never()).push(any(), any(), any(), any(), any());
+  }
+
+  @Test
+  public void branchDeletionIsRejectedWithAnExplanation() throws Exception {
+    Repository repo = createRepoWithBranch("refs/heads/main");
+    ReceiveCommand cmd =
+        new ReceiveCommand(
+            repo.resolve("HEAD"),
+            ObjectId.zeroId(),
+            "refs/heads/main",
+            ReceiveCommand.Type.DELETE);
+
+    hook.onPreReceive(new ReceivePack(repo), Collections.singletonList(cmd));
+
+    assertEquals(Result.REJECTED_OTHER_REASON, cmd.getResult());
+    assertEquals("forced push prohibited", cmd.getMessage());
+  }
+
+  private ObjectId commitWithoutMovingBranch(Repository repo, ObjectId parent) throws Exception {
+    try (ObjectInserter inserter = repo.newObjectInserter();
+        RevWalk walk = new RevWalk(repo)) {
+      CommitBuilder commit = new CommitBuilder();
+      commit.setTreeId(walk.parseCommit(parent).getTree());
+      commit.setParentId(parent);
+      commit.setAuthor(new PersonIdent("Tester", "tester@example.com"));
+      commit.setCommitter(commit.getAuthor());
+      commit.setMessage("commit " + System.nanoTime());
+      ObjectId id = inserter.insert(commit);
+      inserter.flush();
+      return id;
+    }
   }
 
   @Test

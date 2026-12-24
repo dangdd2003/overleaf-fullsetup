@@ -3,7 +3,13 @@ location = /git {
 	return 301 /git/;
 }
 
+# git-bridge also serves unauthenticated internal endpoints (project deletion,
+# push results, metrics, diagnostics). Only what a Git client requests is public.
 location /git/ {
+	return 404;
+}
+
+location ~ ^/git/(?:project/)?[\w.-]+/(?:info/refs|git-upload-pack|git-receive-pack|info/lfs/objects/batch)$ {
 	rewrite ^/git/(.*)$ /$1 break;
 	proxy_pass http://${GIT_BRIDGE_HOST}:${GIT_BRIDGE_PORT};
 	proxy_http_version 1.1;

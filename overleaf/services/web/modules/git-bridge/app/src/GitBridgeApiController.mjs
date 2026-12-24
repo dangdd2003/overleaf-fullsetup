@@ -483,7 +483,8 @@ const GitBridgeApiController = {
         projectId,
         userId,
         files,
-        postbackUrl
+        postbackUrl,
+        latestVerId
       ).catch(err => {
         logger.error(
           { err, projectId },

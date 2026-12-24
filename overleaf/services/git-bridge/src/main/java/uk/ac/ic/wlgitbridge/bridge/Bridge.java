@@ -378,6 +378,14 @@ public class Bridge {
   }
 
   /*
+   * Takes the project lock, which is re-entrant, for work around
+   * {@link #push} that must not interleave with other users of the project.
+   */
+  public LockGuard lockProject(String projectName) throws CannotAcquireLockException {
+    return lock.lockGuard(projectName);
+  }
+
+  /*
    * The public call to push a project.
    *
    * It acquires the lock and calls {@link #pushCritical(

@@ -32,4 +32,12 @@ This module exposes `/api/v0/docs/:projectId/*` and `/oauth/token/info` from `we
 
 Request flow: the Git service validates credentials through `/oauth/token/info`, reads project snapshots and saved versions from the web API, then fetches binary files from short-lived project/file-scoped URLs. For pushes it posts the changed snapshot and base version; the web API rejects stale versions, accepts valid work with `202`, applies the update asynchronously, and posts the result back to the bridge.
 
+Before it changes the project, a push checks every file name, downloads every file, and checks the version again. Each change is then made only if its file is still as it was. An edit made in the editor meanwhile is kept, and the push is rejected as out of date, so the user pulls and merges. A push that stops halfway because a service failed is not rolled back; pull and push again.
+
+Pushes to one project run one at a time: when two arrive together, the second is rejected as not a fast-forward and changes nothing.
+
+Nginx passes only the Git requests of a project (`/git/<projectId>/...`) to Git Bridge. Its internal API, status and metrics paths answer 404 from outside.
+
+The latest commit names the user who last changed the project. When a deleted project is purged, its repository is deleted from the bridge too.
+
 Personal Access Tokens must include `git_bridge`; this scope authenticates the client but does not grant project membership. Snapshot reads require Overleaf project read access and pushes require project content write access. Signed file URLs expire after one hour and recheck the issuing user’s project access. Revoking a PAT alone does not invalidate its signed URLs. Session and OAuth callers also pass through the same project permission checks.
