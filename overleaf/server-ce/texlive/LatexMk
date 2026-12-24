@@ -39,11 +39,16 @@ sub overleaf_post_process {
     my $output_without_ext = $output_file =~ s/\.pdf$//r;
 
     # .tex files that knitr or rmarkdown made
+    my @chunk_errors;
     if (%r_sources) {
         print "Patching synctex file for knitr...\n";
-        system("patchSynctex.R", $output_without_ext, %r_sources);
+        if (open(my $fh, "-|", "patchSynctex.R", $output_without_ext, %r_sources)) {
+            local $/;
+            @chunk_errors = split(/^(?=Quitting from )/m, <$fh> // '');
+            close($fh);
+        }
     }
-    log_r_errors("$output_without_ext.log") if %r_errors;
+    log_r_errors("$output_without_ext.log", @chunk_errors) if %r_errors || @chunk_errors;
 
     # Return early if pdf file doesn't exist or wasn't updated
     my $NEW_PDF_AGE = -M $output_file;
@@ -262,7 +267,7 @@ sub run_r {
 # file:line: format that the log viewer reads up to the l.<line> line. They follow
 # the first line of the log, which it skips
 sub log_r_errors {
-    my ($log_file) = @_;
+    my ($log_file, @chunk_errors) = @_;
     my $log = '';
     if (open(my $fh, "<", $log_file)) {
         local $/;
@@ -270,8 +275,8 @@ sub log_r_errors {
         close($fh);
     }
     my $errors = '';
-    foreach my $source (sort keys %r_errors) {
-        my $stderr = $r_errors{$source};
+    foreach ((map { [$_, $r_errors{$_}] } sort keys %r_errors), (map { ['', $_] } @chunk_errors)) {
+        my ($source, $stderr) = @$_;
         my ($file, $line) = ($source, 1);
         # knitr 1.42 and earlier, and 1.50 and earlier, have the file at the end
         if ($stderr =~ /^Quitting from lines (\d+)-\d+ (?:\[.*?\] )?\((.+)\)/m) {
@@ -281,6 +286,9 @@ sub log_r_errors {
         }
         my @messages = $stderr =~ /^Error(?: in .*?)?\s*:\s+(?:! )?(\S.*)$/mg;
         my $message = $messages[-1] // 'the R code failed';
+        # The log viewer takes the last :<number>: for the line
+        $message =~ s/^<text>:\d+:\d+: //;
+        $message =~ s/:(\d+): /:$1 /g;
         $file =~ s{^\./}{};
         $file = cwd() . "/$file" if $file !~ m{^/};
         $errors .= "$file:$line: R error: $message\n$stderr\nl.$line\n\n\n";

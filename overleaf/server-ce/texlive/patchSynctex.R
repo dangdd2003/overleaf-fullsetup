@@ -3,6 +3,7 @@
 # Makes a SyncTeX file point to the .Rtex, .Rnw and .Rmd files that .tex files
 # were made from:
 #   patchSynctex.R <output file without extension> <.tex file> <R file> ...
+# and prints the errors that knitr put in the .tex files instead of stopping
 # Adapted from https://github.com/EmmanuelCharpentier/patchSynctex
 
 readText <- function(file) {
@@ -95,21 +96,47 @@ tidyPath <- function(path) {
     path
 }
 
-patchFile <- function(lines, tex, rFile) {
+# The row of the source for every .tex line
+sourceRows <- function(tex, source) {
+    concordance <- readConcordance(tex)
+    if (is.null(concordance) || length(unique(source$file)) > 1) {
+        alignLines(readText(tex), source)
+    } else {
+        pmin(pmax(concordance, 1), nrow(source))
+    }
+}
+
+# knitr prints an error in a chunk into the document and goes on. Such errors go
+# to the log too, unless the document asks for them with error=TRUE
+printErrors <- function(tex, source, rows) {
+    asked <- "\\berror\\s*[=:]\\s*(T|TRUE|true)\\b"
+    if (grepl(paste0("opts_chunk\\$set\\([^)]*", asked), paste(source$text, collapse=" "))) return()
+    text <- readText(tex)
+    for (i in grep("\\color{errorcolor}{", text, fixed=TRUE)) {
+        chunk <- grep("^\\s*(<<.*>>=|%+\\s*begin\\.rcode)", source$text[seq_len(rows[i])])
+        row <- if (length(chunk)) max(chunk) else rows[i]
+        options <- grep("^\\s*#\\|", source$text[seq(row, rows[i])], value=TRUE)
+        if (any(grepl(asked, c(source$text[row], options)))) next
+        message <- sub("^.*\\\\color\\{errorcolor\\}\\{(.*)\\}\\}.*$", "\\1", text[i])
+        message <- gsub("\\\\", "\n", message, fixed=TRUE)
+        message <- gsub("\\textbackslash{}", "\\", message, fixed=TRUE)
+        message <- gsub("\\textasciicircum{}", "^", message, fixed=TRUE)
+        message <- gsub("\\textasciitilde{}", "~", message, fixed=TRUE)
+        message <- gsub("\"{}", "\"", message, fixed=TRUE)
+        message <- gsub("\\\\([^[:alnum:]\n])", "\\1", message)
+        message <- gsub("(^|\n)## ?", "\\1", message)
+        cat("Quitting from ", source$file[row], ":", source$line[row], "-", source$line[rows[i]],
+            "\n", message, "\n", sep="")
+    }
+}
+
+patchFile <- function(lines, tex, rFile, source, rows) {
     inputs <- grep("^Input:[0-9]+:", lines, useBytes=TRUE)
     paths <- sub("^Input:[0-9]+:", "", lines[inputs], useBytes=TRUE)
     tags <- as.integer(sub("^Input:([0-9]+):.*", "\\1", lines[inputs], useBytes=TRUE))
     matching <- which(normalizePath(paths, mustWork=FALSE) ==
                       normalizePath(tex, mustWork=FALSE))
     if (length(matching) == 0) return(lines)
-
-    source <- readSource(rFile)
-    concordance <- readConcordance(tex)
-    if (is.null(concordance) || length(unique(source$file)) > 1) {
-        rows <- alignLines(readText(tex), source)
-    } else {
-        rows <- pmin(pmax(concordance, 1), nrow(source))
-    }
 
     nextTag <- max(tags) + 1
     newInputs <- character()
@@ -139,11 +166,15 @@ patchFile <- function(lines, tex, rFile) {
 
 args <- commandArgs(trailingOnly=TRUE)
 syncFile <- paste0(args[1], ".synctex.gz")
-if (file.exists(syncFile)) {
-    lines <- readLines(syncFile, warn=FALSE)
-    for (i in seq(2, length(args), 2)) {
-        lines <- patchFile(lines, args[i], args[i + 1])
-    }
+lines <- if (file.exists(syncFile)) readLines(syncFile, warn=FALSE)
+for (i in seq(2, length(args), 2)) {
+    if (!file.exists(args[i])) next
+    source <- readSource(args[i + 1])
+    rows <- sourceRows(args[i], source)
+    printErrors(args[i], source, rows)
+    if (!is.null(lines)) lines <- patchFile(lines, args[i], args[i + 1], source, rows)
+}
+if (!is.null(lines)) {
     out <- gzfile(syncFile, "wb")
     writeLines(lines, out, useBytes=TRUE)
     close(out)
