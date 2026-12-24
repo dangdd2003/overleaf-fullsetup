@@ -2,17 +2,40 @@ import fs from 'node:fs'
 import path from 'node:path'
 import pug from 'pug'
 import { describe, it, expect } from 'vitest'
+import SafeHTMLSubstitution from '../../../../../app/src/Features/Helpers/SafeHTMLSubstitution.mjs'
 
 const viewPath = path.resolve(
   import.meta.dirname,
   '../../../app/views/legal.pug'
 )
 
+const localesPath = path.resolve(import.meta.dirname, '../../../../../locales')
+const locales = Object.fromEntries(
+  fs
+    .readdirSync(localesPath)
+    .filter(file => file.endsWith('.json'))
+    .map(file => [
+      path.basename(file, '.json'),
+      JSON.parse(fs.readFileSync(path.join(localesPath, file), 'utf8')),
+    ])
+)
+
+function translator(language) {
+  return (key, vars = {}, components) => {
+    const text = locales[language][key].replace(
+      /__(\w+?)__/g,
+      (placeholder, name) => vars[name] ?? placeholder
+    )
+    return components ? SafeHTMLSubstitution.render(text, components) : text
+  }
+}
+
 // The page body without the site layout, which needs a running app
-function renderPage(locals = {}) {
+function renderPage(locals = {}, language = 'en') {
   const source = fs.readFileSync(viewPath, 'utf8').replace(/^extends .*$/m, '')
   return pug.render(source, {
-    lastModified: '23 December 2026',
+    translate: translator(language),
+    lastModified: '2026-12-23',
     appName: 'Acme',
     contactEmail: 'admin@acme.test',
     sourceUrl: 'https://example.test/src',
@@ -58,4 +81,32 @@ describe('legal page', function () {
     expect(renderPage()).toContain(claim)
     expect(renderPage({ usesHttps: false })).not.toContain(claim)
   })
+
+  it('links to the contact page when it is on, otherwise to the admin email', function () {
+    expect(renderPage()).toContain(
+      '<a href="mailto:admin@acme.test">admin@acme.test</a>'
+    )
+    const withPage = renderPage({ contactPageEnabled: true })
+    expect(withPage).toContain('<a href="/contact">')
+    expect(withPage).not.toContain('admin@acme.test')
+    expect(renderPage({ contactEmail: '' })).toContain(
+      '<span>the administrator of this instance</span>'
+    )
+  })
+
+  it.each(Object.keys(locales))(
+    'is fully translated in %s',
+    function (language) {
+      const source = fs.readFileSync(viewPath, 'utf8')
+      const keys = [...source.matchAll(/translate\('(\w+)'/g)].map(m => m[1])
+      const placeholders = text => text.match(/__\w+?__|<\/?\d+>/g)?.sort()
+      for (const key of keys) {
+        expect(locales[language], key).toHaveProperty(key)
+        expect(placeholders(locales[language][key]), key).toEqual(
+          placeholders(locales.en[key])
+        )
+      }
+      expect(renderPage({}, language)).not.toMatch(/__\w+?__|&lt;\/?\d+&gt;/)
+    }
+  )
 })

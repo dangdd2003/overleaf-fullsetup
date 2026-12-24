@@ -5,13 +5,14 @@ const PLACEHOLDER_EMAIL = 'placeholder@example.com'
 
 function getPageOptions() {
   return {
-    title: 'Privacy & Terms',
+    title: 'privacy_and_terms',
     lastModified: Settings.legalPage.lastModified,
     appName: Settings.appName || Settings.nav?.title || 'Overleaf',
     contactEmail:
       Settings.adminEmail && Settings.adminEmail !== PLACEHOLDER_EMAIL
         ? Settings.adminEmail
         : '',
+    contactPageEnabled: Boolean(Settings.enableContactPage),
     sourceUrl: Settings.legalPage.sourceUrl,
     cookieName: Settings.cookieName,
     driveFolderName: Settings.googleDrive?.folderName || 'Overleaf',

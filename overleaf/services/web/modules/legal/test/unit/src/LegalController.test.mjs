@@ -10,6 +10,7 @@ const SETTINGS_KEYS = [
   'cookieName',
   'googleDrive',
   'siteUrl',
+  'enableContactPage',
 ]
 
 const PLACEHOLDER_EMAIL = 'placeholder@example.com'
@@ -55,6 +56,7 @@ describe('LegalController', function () {
     Settings.cookieName = 'acme.sid'
     Settings.googleDrive = { folderName: 'Acme Drive' }
     Settings.siteUrl = 'https://acme.test'
+    Settings.enableContactPage = false
     const res = { render: vi.fn() }
 
     LegalController.renderPage({}, res)
@@ -63,10 +65,11 @@ describe('LegalController', function () {
     expect(Path.isAbsolute(view)).to.equal(true)
     expect(view).to.match(/[\\/]views[\\/]legal$/)
     expect(locals).to.deep.equal({
-      title: 'Privacy & Terms',
-      lastModified: '23 December 2026',
+      title: 'privacy_and_terms',
+      lastModified: '2026-12-23',
       appName: 'Acme Overleaf',
       contactEmail: 'admin@acme.test',
+      contactPageEnabled: false,
       sourceUrl: SOURCE_URL,
       cookieName: 'acme.sid',
       driveFolderName: 'Acme Drive',

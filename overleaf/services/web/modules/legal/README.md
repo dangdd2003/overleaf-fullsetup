@@ -14,7 +14,7 @@ Off by default. Set in `variable.env`:
 LEGAL_PAGE_ENABLED=true
 ```
 
-The administrator contact comes from the existing Overleaf admin email setting. In the Overleaf settings file, `legalPage.lastModified` and `legalPage.sourceUrl` control the displayed update date and source-code link. The page also shows the session cookie name (`COOKIE_NAME`), and says the site uses HTTPS only when `OVERLEAF_SITE_URL` does.
+The page is shown in the site language. The administrator contact comes from the existing Overleaf admin email setting; when the contact page is on (`CONTACT_PAGE_ENABLED`), the page links to it instead. In the Overleaf settings file, `legalPage.lastModified` and `legalPage.sourceUrl` control the displayed update date and source-code link. The page also shows the session cookie name (`COOKIE_NAME`), and says the site uses HTTPS only when `OVERLEAF_SITE_URL` does.
 
 Review the page's policy text for your deployment before making it public. It makes promises on your behalf, for example that Google user data is not used to train AI models. If you turn on AI Assist, choose a provider whose terms allow you to keep them.
 
@@ -24,4 +24,4 @@ The page is public while the rest of the site may require login. `/robots.txt` a
 
 When enabled, `LegalRouter` adds `/legal` to the login allowlist and renders `LegalController`'s Pug view. The controller combines `legalPage` settings with the existing app name and admin email. Its app middleware serves the restricted `robots.txt` response.
 
-There are no new MongoDB collections or feature-specific roles. Page text is static in the view; the date and source link are deployment settings. The route is public and does not read or write user or project records.
+There are no new MongoDB collections or feature-specific roles. The page text is in `services/web/locales` (keys starting with `legal_`); the date and source link are deployment settings. The route is public and does not read or write user or project records.
