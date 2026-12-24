@@ -125,7 +125,7 @@ function renderApprovalCard(
     return (
       <ApprovalSubmission key={pendingCall.id} onDecision={decide}>
         {submit => (
-          <SettingsApprovalCard toolName={pendingCall.name} args={args} onDecision={submit} />
+          <SettingsApprovalCard args={args} onDecision={submit} />
         )}
       </ApprovalSubmission>
     )

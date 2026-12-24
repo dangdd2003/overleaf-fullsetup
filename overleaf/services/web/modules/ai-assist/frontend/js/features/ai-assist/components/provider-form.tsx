@@ -7,6 +7,7 @@ import OLFormLabel from '@/shared/components/ol/ol-form-label'
 import OLFormSelect from '@/shared/components/ol/ol-form-select'
 import OLFormText from '@/shared/components/ol/ol-form-text'
 import Notification from '@/shared/components/notification'
+import { describeTestFailure } from '../providers/test-failure'
 import ProviderIcon from './provider-icon'
 import { AiAssistant } from '../assistant'
 import {
@@ -230,11 +231,12 @@ export default function ProviderForm({
         ),
       })
     } catch (error: any) {
-      const providerError = error as ProviderError
-      const message =
-        providerError?.message ||
-        t('ai_assist_provider_test_failed', 'The connection test failed.')
-      setLastFailure(message)
+      setLastFailure(
+        describeTestFailure(
+          error as ProviderError,
+          t('ai_assist_provider_test_failed', 'The connection test failed.')
+        )
+      )
       setProbe({ state: 'idle' })
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps

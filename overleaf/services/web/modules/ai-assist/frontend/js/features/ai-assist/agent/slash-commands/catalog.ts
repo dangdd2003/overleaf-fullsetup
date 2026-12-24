@@ -328,7 +328,7 @@ export const SLASH_COMMANDS: SlashCommandDefinition[] = [
     ],
     selection: 'preferred',
     scope: 'read',
-    gather: ['outline'],
+    gather: ['outline', 'mainFile'],
   },
   {
     id: 'review',

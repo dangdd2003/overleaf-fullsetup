@@ -621,6 +621,11 @@ $ai-card-shadow:
   overflow: visible;
 }
 
+// The panel can be narrower than the button's text
+.ai-assist-panel .ai-consent .notification-cta .btn {
+  white-space: normal;
+}
+
 .ai-assist-transcript-wrapper {
   position: relative;
   flex: 1;
@@ -2893,14 +2898,6 @@ $ai-card-shadow:
   font-size: var(--font-size-01);
   color: var(--content-primary-themed);
 
-  .ai-assist-settings-tool-name {
-    color: var(--content-secondary-themed);
-    font-size: var(--font-size-01);
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    margin-bottom: var(--spacing-02);
-  }
-
   .ai-assist-settings-row {
     display: flex;
     justify-content: space-between;
@@ -4609,6 +4606,9 @@ $ai-card-shadow:
   padding: 10px 14px !important;
   font-size: 0.8125rem !important;
   font-weight: 400 !important;
+  // The label wraps: on one line it widened the chat past the panel
+  white-space: normal;
+  overflow-wrap: anywhere;
 
   .button-content {
     align-items: center;
@@ -6845,7 +6845,7 @@ $ai-card-shadow:
   }
 
   // Claude Code-style diff: line number and sign, the whole row tinted, the
-  // code in the editor's own colours
+  // code in colours that suit the app theme
   &.is-diff {
     background-color: var(--bg-secondary-themed);
     color: var(--content-primary-themed);
@@ -6912,7 +6912,11 @@ $ai-card-shadow:
 
     // Only the number reacts to a hover, not the sign next to it
     .diff-gutter.diff-gutter-clickable:hover {
-      color: color-mix(in srgb, var(--editor-fg) 45%, transparent) !important;
+      color: color-mix(
+        in srgb,
+        var(--content-primary-themed) 45%,
+        transparent
+      ) !important;
       text-decoration: none;
 
       .diff-line-no {

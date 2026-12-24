@@ -27,6 +27,7 @@ import { PdfStyleDetail } from './pdf-style-detail'
 import { PdfBlockDetail, PdfHighlightDetail } from './pdf-locate-detail'
 import { CollaboratorDetail } from './collaborator-detail'
 import { COLLABORATOR_TOOLS } from '../../agent/tools/collaborator-tools'
+import { formatSettingValue, getSettingLabel } from './setting-labels'
 
 /** The file an edit touched, as Claude Code shows it above the diff. */
 function DiffFileHeader({
@@ -1817,59 +1818,6 @@ function ReferencesDetail({
   )
 }
 
-function getSettingLabel(key: string, t: TranslateFn): string {
-  switch (key) {
-    case 'overallTheme':
-      return t('ai_assist_setting_overall_theme', 'Overall Theme')
-    case 'editorTheme':
-      return t('ai_assist_setting_editor_theme', 'Editor Theme')
-    case 'editorLightTheme':
-      return t('ai_assist_setting_editor_light_theme', 'Editor Light Theme')
-    case 'editorDarkTheme':
-      return t('ai_assist_setting_editor_dark_theme', 'Editor Dark Theme')
-    case 'darkModePdf':
-      return t('ai_assist_setting_dark_mode_pdf', 'Dark Mode PDF')
-    case 'fontSize':
-      return t('ai_assist_setting_font_size', 'Font Size')
-    case 'fontFamily':
-      return t('ai_assist_setting_font_family', 'Font Family')
-    case 'lineHeight':
-      return t('ai_assist_setting_line_spacing', 'Line Spacing')
-    case 'compiler':
-      return t('ai_assist_setting_compiler_engine', 'Compiler Engine')
-    case 'imageName':
-      return t('ai_assist_setting_tex_live_version', 'TeX Live Version')
-    case 'rootDocPath':
-      return t('ai_assist_setting_root_document', 'Root Document')
-    case 'rootDocId':
-      return t('ai_assist_setting_root_doc_id', 'Root Doc ID')
-    case 'draft':
-      return t('ai_assist_setting_draft_mode', 'Draft Mode')
-    case 'stopOnFirstError':
-      return t('ai_assist_setting_stop_on_error', 'Stop on Error')
-    case 'mode':
-      return t('ai_assist_setting_keybinding_mode', 'Keybinding Mode')
-    case 'autoComplete':
-      return t('ai_assist_setting_auto_complete', 'Auto-complete')
-    case 'autoPairDelimiters':
-      return t('ai_assist_setting_auto_close_brackets', 'Auto-close Brackets')
-    case 'syntaxValidation':
-      return t('ai_assist_setting_syntax_validation', 'Syntax Validation')
-    case 'pdfViewer':
-      return t('ai_assist_setting_pdf_viewer', 'PDF Viewer')
-    case 'mathPreview':
-      return t('ai_assist_setting_math_preview', 'Math Preview')
-    case 'breadcrumbs':
-      return t('ai_assist_setting_breadcrumbs_bar', 'Breadcrumbs Bar')
-    case 'editorTabs':
-      return t('ai_assist_setting_editor_tabs', 'Editor Tabs')
-    case 'spellCheckLanguage':
-      return t('ai_assist_setting_spell_check_language', 'Spell-check Language')
-    default:
-      return key
-  }
-}
-
 function list<T = any>(val: unknown): T[] {
   return Array.isArray(val) ? (val as T[]) : []
 }
@@ -1901,7 +1849,7 @@ function ListAvailableSettingsDetail({ options }: { options: any }) {
           <div className="ai-assist-settings-chips">
             {compilers.map(c => (
               <span key={c} className="ai-assist-settings-chip">
-                {c}
+                {formatSettingValue('compiler', c, t)}
               </span>
             ))}
           </div>
@@ -1917,7 +1865,8 @@ function ListAvailableSettingsDetail({ options }: { options: any }) {
             {imageNames.map((img: any) => (
               <HoverHint key={img.imageName || img} description={img.imageDesc}>
                   <span className="ai-assist-settings-chip">
-                    {img.imageDesc || img.imageName || img}
+                    {img.imageDesc ||
+                      formatSettingValue('imageName', img.imageName || img, t)}
                   </span>
               </HoverHint>
             ))}
@@ -1933,7 +1882,7 @@ function ListAvailableSettingsDetail({ options }: { options: any }) {
           <div className="ai-assist-settings-chips">
             {editorThemes.map(theme => (
               <span key={theme} className="ai-assist-settings-chip">
-                {theme}
+                {formatSettingValue('editorTheme', theme, t)}
               </span>
             ))}
           </div>
@@ -1946,9 +1895,9 @@ function ListAvailableSettingsDetail({ options }: { options: any }) {
             {t('ai_assist_settings_overall_themes', 'Overall Themes')}
           </span>
           <div className="ai-assist-settings-chips">
-            {overallThemes.map(t => (
-              <span key={t} className="ai-assist-settings-chip">
-                {t}
+            {overallThemes.map(theme => (
+              <span key={theme} className="ai-assist-settings-chip">
+                {formatSettingValue('overallTheme', theme, t)}
               </span>
             ))}
           </div>
@@ -1963,7 +1912,7 @@ function ListAvailableSettingsDetail({ options }: { options: any }) {
           <div className="ai-assist-settings-chips">
             {editorModes.map(m => (
               <span key={m} className="ai-assist-settings-chip">
-                {m}
+                {formatSettingValue('mode', m, t)}
               </span>
             ))}
           </div>
@@ -1979,7 +1928,7 @@ function ListAvailableSettingsDetail({ options }: { options: any }) {
             {fontFamilies.map((f: any) => (
               <HoverHint key={f.name || f} description={f.label}>
                   <span className="ai-assist-settings-chip">
-                    {f.label ? `${f.name} (${f.label})` : f.name || f}
+                    {f.label || formatSettingValue('fontFamily', f.name || f, t)}
                   </span>
               </HoverHint>
             ))}
@@ -1995,7 +1944,7 @@ function ListAvailableSettingsDetail({ options }: { options: any }) {
           <div className="ai-assist-settings-chips">
             {lineHeights.map(lh => (
               <span key={lh} className="ai-assist-settings-chip">
-                {lh}
+                {formatSettingValue('lineHeight', lh, t)}
               </span>
             ))}
           </div>
@@ -2037,7 +1986,7 @@ function ListAvailableSettingsDetail({ options }: { options: any }) {
           <div className="ai-assist-settings-chips">
             {pdfViewers.map(v => (
               <span key={v} className="ai-assist-settings-chip">
-                {v}
+                {formatSettingValue('pdfViewer', v, t)}
               </span>
             ))}
           </div>
@@ -2080,7 +2029,7 @@ function GetProjectSettingsDetail({
                 {t('ai_assist_settings_compiler_label', 'Compiler:')}
               </span>
               <span className="ai-assist-settings-val">
-                {compiler.compiler || 'pdflatex'}
+                {formatSettingValue('compiler', compiler.compiler || 'pdflatex', t)}
               </span>
             </div>
             <div className="ai-assist-settings-row">
@@ -2088,7 +2037,9 @@ function GetProjectSettingsDetail({
                 {t('ai_assist_settings_tex_live_label', 'TeX Live:')}
               </span>
               <span className="ai-assist-settings-val">
-                {compiler.imageName || 'default'}
+                {compiler.imageName
+                  ? formatSettingValue('imageName', compiler.imageName, t)
+                  : t('default', 'Default')}
               </span>
             </div>
             {compiler.rootDocPath && (
@@ -2144,7 +2095,11 @@ function GetProjectSettingsDetail({
                 {t('ai_assist_settings_overall_theme_label', 'Overall Theme:')}
               </span>
               <span className="ai-assist-settings-val">
-                {appearance.overallTheme || 'system'}
+                {formatSettingValue(
+                  'overallTheme',
+                  appearance.overallTheme || 'system',
+                  t
+                )}
               </span>
             </div>
             <div className="ai-assist-settings-row">
@@ -2152,7 +2107,11 @@ function GetProjectSettingsDetail({
                 {t('ai_assist_settings_editor_theme_label', 'Editor Theme:')}
               </span>
               <span className="ai-assist-settings-val">
-                {appearance.editorTheme || 'textmate'}
+                {formatSettingValue(
+                  'editorTheme',
+                  appearance.editorTheme || 'textmate',
+                  t
+                )}
               </span>
             </div>
             <div className="ai-assist-settings-row">
@@ -2169,7 +2128,7 @@ function GetProjectSettingsDetail({
                   {t('ai_assist_settings_font_family_label', 'Font Family:')}
                 </span>
                 <span className="ai-assist-settings-val">
-                  {appearance.fontFamily}
+                  {formatSettingValue('fontFamily', appearance.fontFamily, t)}
                 </span>
               </div>
             )}
@@ -2179,7 +2138,7 @@ function GetProjectSettingsDetail({
                   {t('ai_assist_settings_line_spacing_label', 'Line Spacing:')}
                 </span>
                 <span className="ai-assist-settings-val">
-                  {appearance.lineHeight}
+                  {formatSettingValue('lineHeight', appearance.lineHeight, t)}
                 </span>
               </div>
             )}
@@ -2208,7 +2167,7 @@ function GetProjectSettingsDetail({
                 {t('ai_assist_settings_keybindings_label', 'Keybindings:')}
               </span>
               <span className="ai-assist-settings-val">
-                {editor.mode || 'none'}
+                {formatSettingValue('mode', editor.mode || 'none', t)}
               </span>
             </div>
             <div className="ai-assist-settings-row">
@@ -2246,7 +2205,7 @@ function GetProjectSettingsDetail({
                 {t('ai_assist_settings_pdf_viewer_label', 'PDF Viewer:')}
               </span>
               <span className="ai-assist-settings-val">
-                {editor.pdfViewer || 'pdfjs'}
+                {formatSettingValue('pdfViewer', editor.pdfViewer || 'pdfjs', t)}
               </span>
             </div>
             <div className="ai-assist-settings-row">
@@ -2272,7 +2231,11 @@ function GetProjectSettingsDetail({
                 {t('ai_assist_settings_language_label', 'Language:')}
               </span>
               <span className="ai-assist-settings-val">
-                {spelling.spellCheckLanguage}
+                {formatSettingValue(
+                  'spellCheckLanguage',
+                  spelling.spellCheckLanguage,
+                  t
+                )}
               </span>
             </div>
           </div>
@@ -2293,18 +2256,16 @@ function ConfigureSettingsDetail({
   const args = (call.args ?? {}) as Record<string, any>
   const updated = (result?.updatedSettings ?? args) as Record<string, any>
   const keys = Object.keys(updated).filter(
-    k => k !== 'status' && k !== 'message'
+    k =>
+      k !== 'status' &&
+      k !== 'message' &&
+      !(k === 'rootDocId' && updated.rootDocPath)
   )
-  const message =
-    result?.message ||
-    t('ai_assist_settings_updated', 'Settings updated successfully.')
-
-  const formatValue = (key: string, val: any) => {
-    if (typeof val === 'boolean')
-      return val ? t('enabled', 'Enabled') : t('disabled', 'Disabled')
-    if (key === 'fontSize' && typeof val === 'number') return `${val}px`
-    return String(val ?? '')
-  }
+  // The result's own message is English, written for the model
+  const message = t(
+    'ai_assist_settings_updated',
+    'Settings updated successfully.'
+  )
 
   return (
     <div className="ai-assist-settings-detail">
@@ -2317,7 +2278,7 @@ function ConfigureSettingsDetail({
                 {getSettingLabel(key, t)}:
               </span>
               <span className="ai-assist-settings-val">
-                {formatValue(key, updated[key])}
+                {formatSettingValue(key, updated[key], t)}
               </span>
             </div>
           ))}

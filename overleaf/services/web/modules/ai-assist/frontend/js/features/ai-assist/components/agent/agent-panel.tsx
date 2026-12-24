@@ -20,7 +20,7 @@ import { TranscriptEntry, prepareTranscriptForRetry } from "../../agent/agent-me
 import { ChatImage } from "../../providers/types";
 import { canOfferTryWithFast } from "../../providers/model-fallback";
 import { RequestFailureActions } from "../retry-status";
-import { resolveChatModel } from "../../provider-store";
+import { hasConsented, resolveChatModel } from "../../provider-store";
 import { AgentMode, MODE_LABELS } from "../../agent/agent-mode";
 import { gatherSlashContext } from "../../agent/slash-commands/gather";
 import { renderCommandBlock } from "../../agent/slash-commands/render";
@@ -402,6 +402,11 @@ function AgentPanelInner({
   const [initialTranscript] = useState(() =>
     loadConversation(projectId, chatId),
   );
+  // The last entry of the chat as it was opened, to tell a message left
+  // without a reply by an earlier page from one that is only just being sent
+  const [openedAtId, setOpenedAtId] = useState(
+    () => initialTranscript.at(-1)?.id,
+  );
   const [chatTitle, setChatTitle] = useState<string>("");
   const initialMode = useMemo(
     () => getStoredChatMode(projectId, chatId) || "manual",
@@ -447,6 +452,19 @@ function AgentPanelInner({
   // All the panel holds for the chat, handed on with its run when it is left
   const stateRef = useRef(state);
   stateRef.current = state;
+  const lastEntry = state.transcript.at(-1);
+  const unanswered =
+    lastEntry?.role === "user" &&
+    !lastEntry.pending &&
+    lastEntry.id === openedAtId &&
+    !state.running &&
+    !state.stoppedByUser &&
+    !needsConsent;
+  const shownError: AgentState["error"] =
+    state.error ??
+    (unanswered && hasConsented()
+      ? { code: "interrupted", message: "The message was not answered." }
+      : null);
   const lastSavedRef = useRef({
     transcript: state.transcript,
     mode: state.mode,
@@ -1638,6 +1656,7 @@ function AgentPanelInner({
       },
     ) => {
       lastSavedRef.current = { transcript, mode };
+      setOpenedAtId(transcript.at(-1)?.id);
       setActiveChatId(projectId, id);
       setChatId(id);
       setWebSearchEnabledState(getStoredChatSearch(projectId, id));
@@ -2140,26 +2159,26 @@ function AgentPanelInner({
             </div>
           )}
 
-          {needsConsent && (
+          {(needsConsent || (unanswered && !hasConsented())) && (
             <AiConsentNotice variant="info" onConsent={onAllowConsent} />
           )}
 
           {state.error?.code === "aiCreditsExhausted" && (
             <AiCreditsExhaustedNotice />
           )}
-          {state.error && state.error.code !== "aiCreditsExhausted" && (
+          {shownError && shownError.code !== "aiCreditsExhausted" && (
             <div className="ai-assist-error" role="alert">
-              {state.error.code === "runStepCeiling" ? (
+              {shownError.code === "runStepCeiling" ? (
                 <div className="ai-assist-error-body">
                   <p className="ai-assist-error-message">
                     {t("ai_assist_run_step_ceiling_body", {
-                      steps: state.error.limit ?? "",
+                      steps: shownError.limit ?? "",
                       defaultValue:
                         "This run reached its safety limit of __steps__ model requests. Send a message to carry on from here.",
                     })}
                   </p>
                 </div>
-              ) : state.error.code === "contextExhausted" ? (
+              ) : shownError.code === "contextExhausted" ? (
                 <div>
                   <div className="ai-assist-error-body">
                     <p className="ai-assist-error-message">
@@ -2191,7 +2210,7 @@ function AgentPanelInner({
                     </OLButton>
                   </div>
                 </div>
-              ) : isCompactError(state.error.code) ? (
+              ) : isCompactError(shownError.code) ? (
                 <>
                   <div className="ai-assist-error-body">
                     <p className="ai-assist-error-message">
@@ -2214,13 +2233,13 @@ function AgentPanelInner({
                 </>
               ) : (() => {
                 const failedModelRole =
-                  state.error.modelRole ??
+                  shownError.modelRole ??
                   (resolveChatModel(chatModel) === "fast" ? "fast" : "advanced");
                 const isAdvancedFailure = failedModelRole === "advanced";
                 const showTryWithFast = canOfferTryWithFast({
                   modelRole: failedModelRole,
-                  errorCode: state.error.code,
-                  serverFastSupports: state.error.fastSupportsRequest,
+                  errorCode: shownError.code,
+                  serverFastSupports: shownError.fastSupportsRequest,
                   estimatedTokens: contextUsage?.usedTokens,
                   hasImage: state.transcript.some(
                     (e) => e.role === "user" && Boolean(e.images?.length),
@@ -2230,7 +2249,7 @@ function AgentPanelInner({
                   <>
                     <div className="ai-assist-error-body">
                       <p className="ai-assist-error-message">
-                        {state.error.code === "revisionNotProposed"
+                        {shownError.code === "revisionNotProposed"
                           ? t("ai_assist_revision_not_proposed")
                           : t(
                               "ai_assist_request_failed",

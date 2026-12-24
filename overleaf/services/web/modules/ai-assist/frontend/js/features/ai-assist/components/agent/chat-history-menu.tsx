@@ -161,7 +161,9 @@ export function ChatHistoryMenu({
       <OLTooltip
         id="ai-assist-history-tooltip"
         description={label}
-        overlayProps={{ placement: "bottom" }}
+        // No delay: a delayed show still pending when the menu opens would bring
+        // the tooltip back, stuck, once the menu closes
+        overlayProps={{ placement: "bottom", delay: 0 }}
         hidden={open}
       >
         <span>

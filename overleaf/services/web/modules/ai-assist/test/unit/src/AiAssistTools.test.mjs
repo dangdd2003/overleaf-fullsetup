@@ -96,7 +96,7 @@ describe('AiAssistTools', function () {
         name: 'My Paper',
         description: 'A study on AI integration',
         compiler: 'xelatex',
-        imageName: 'texlive-2024.1',
+        imageName: 'registry/texlive-2024.1',
         rootDoc_id: 'doc-1',
         mainBibliographyDoc_id: 'doc-bib',
         spellCheckLanguage: 'en_GB',
@@ -979,6 +979,7 @@ describe('AiAssistTools', function () {
     expect(res.status).to.equal('ok')
     expect(res.settings.compiler.compiler).to.equal('xelatex')
     expect(res.settings.compiler.imageName).to.equal('texlive-2024.1')
+    expect(res.settings.compiler.imageDesc).to.equal('TeX Live 2024')
     expect(res.settings.compiler.rootDocPath).to.equal('main.tex')
     expect(res.settings.appearance.overallTheme).to.equal('dark')
     expect(res.settings.appearance.fontSize).to.equal(14)
@@ -1033,7 +1034,7 @@ describe('AiAssistTools', function () {
         darkModePdf: true,
         fontSize: 16,
         fontFamily: 'consolas',
-        lineHeight: 'spacious',
+        lineHeight: 'wide',
       },
       { projectId: 'p1', userId: '012345678901234567890123' }
     )
@@ -1044,13 +1045,13 @@ describe('AiAssistTools', function () {
     expect(fakeUser.ace.darkModePdf).to.be.true
     expect(fakeUser.ace.fontSize).to.equal(16)
     expect(fakeUser.ace.fontFamily).to.equal('consolas')
-    expect(fakeUser.ace.lineHeight).to.equal('spacious')
+    expect(fakeUser.ace.lineHeight).to.equal('wide')
     expect(res.updatedSettings.overallTheme).to.equal('')
     expect(res.updatedSettings.editorTheme).to.equal('monokai')
     expect(res.updatedSettings.darkModePdf).to.be.true
     expect(res.updatedSettings.fontSize).to.equal(16)
     expect(res.updatedSettings.fontFamily).to.equal('consolas')
-    expect(res.updatedSettings.lineHeight).to.equal('spacious')
+    expect(res.updatedSettings.lineHeight).to.equal('wide')
     expect(saveStub.calledOnce).to.be.true
   })
 

@@ -2002,7 +2002,7 @@ export function useProjectHandle({
         overallThemes: ['system', 'light', 'dark'],
         editorThemes,
         fontFamilies,
-        lineHeights: ['compact', 'normal', 'spacious'],
+        lineHeights: ['compact', 'normal', 'wide'],
         fontSizes: [10, 11, 12, 13, 14, 16, 18, 20, 24],
         pdfViewers: ['pdfjs', 'native'],
       }

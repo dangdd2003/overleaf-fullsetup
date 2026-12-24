@@ -471,7 +471,9 @@ describe("Manage AI admin page", function () {
     ).to.exist;
 
     fireEvent.click(screen.getByRole("button", { name: /test fast model/i }));
-    expect(await screen.findByText("Fast model returned no text.")).to.exist;
+    expect(
+      await screen.findByText("The model answered without any text."),
+    ).to.exist;
     // Primary result remains visible independently
     expect(
       screen.getByText(

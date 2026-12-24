@@ -45,6 +45,8 @@ export type SlashCommandGatherer =
   | 'layoutWarnings'
   /** The root document's preamble. */
   | 'preamble'
+  /** The start of the root document's text. Skipped when there is a selection. */
+  | 'mainFile'
   /** The lines of the section around the selection or cursor. */
   | 'currentSection'
   /** A small numbered window around the selection or cursor. */

@@ -72,6 +72,8 @@ const SYSTEM_PROMPT_OPEN = [
   '- Do not narrate your plan or list the steps you took; the user can see them.',
   '- Reply in the language the user writes in. Keep LaTeX commands, keys,',
   '  labels and file paths unchanged.',
+  '- Never show internal names: tool names, comment thread ids, image names,',
+  '  setting keys or raw setting values. Say what they are in plain words.',
   '- After an edit, name the file, say what changed and why, and say whether you',
   '  compiled it and what you checked. If you changed nothing, say what you found.',
   '- Do the work instead of offering it. Ask only when the request is ambiguous.',
@@ -206,8 +208,7 @@ const SYSTEM_PROMPT_COMPILE = [
   'Edit, compile, check, report. Compile after an edit that can change the build,',
   'when this run can compile; skip it for prose or comment edits. Never claim a fix',
   'works without compiling: if this run cannot compile, or the build did not run,',
-  'say the result is unverified. A build with errors can still produce a PDF, so',
-  'its pages can still be checked.',
+  'say the result is unverified.',
   '',
 ]
 
@@ -217,7 +218,8 @@ const SYSTEM_PROMPT_PDF = [
   '',
   'A clean log does not mean the pages look right. After a successful build, look',
   'at the output when your edit changes what a page shows (tables, figures, TikZ,',
-  'equations, headings, floats, page breaks):',
+  'equations, headings, floats, page breaks). A build with errors can still',
+  'produce a PDF, so its pages can still be checked:',
   '',
   '- The layout across pages: breaks, floats, blank or overfull pages, and which',
   '  page to open next. Use it for the document as a whole.',
@@ -238,6 +240,18 @@ const SYSTEM_PROMPT_PDF = [
   'the typography the PDF produced with it.',
   '',
   'Report what you saw on the PDF and what you did not check.',
+  '',
+]
+
+/** In place of the PDF check when the run has no PDF tools. */
+const SYSTEM_PROMPT_NO_PDF = [
+  '# No PDF tools',
+  '',
+  'The tools that view, search and compare the compiled PDF are off in this run:',
+  'you cannot see the PDF. Never write as if you had seen a page. When the user',
+  'asks how the output looks, or your answer depends on it, say that you cannot',
+  'view the PDF here and are going by the source and the compile log.',
+  '<pdf-viewer> only tells which pages the user has open, not what is on them.',
   '',
 ]
 
@@ -288,7 +302,7 @@ function corePrompt({ pdfTools }) {
     ...SYSTEM_PROMPT_LATEX,
     ...SYSTEM_PROMPT_WRITING,
     ...SYSTEM_PROMPT_COMPILE,
-    ...(pdfTools ? SYSTEM_PROMPT_PDF : []),
+    ...(pdfTools ? SYSTEM_PROMPT_PDF : SYSTEM_PROMPT_NO_PDF),
     ...pdfTargetSection(pdfTools),
     ...SYSTEM_PROMPT_TAIL,
   ].join('\n')

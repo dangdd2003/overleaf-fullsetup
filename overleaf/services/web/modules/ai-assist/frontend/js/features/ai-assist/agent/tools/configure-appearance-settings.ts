@@ -44,7 +44,7 @@ export const configureAppearanceSettingsTool: AgentTool = {
         },
         lineHeight: {
           type: 'string',
-          enum: ['compact', 'normal', 'spacious'],
+          enum: ['compact', 'normal', 'wide'],
           description: 'Editor line spacing',
         },
       },

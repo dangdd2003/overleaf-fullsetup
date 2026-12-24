@@ -96,6 +96,29 @@ describe('collaborator tools', () => {
       expect(text).toContain('Why?')
     })
 
+    it('lists resolved threads only with includeResolved, marked as resolved', async () => {
+      collaborator.listComments.mockResolvedValue([{ ...PLACE, messages: [], resolved: true }])
+      const result = await run('list_comments', { includeResolved: true })
+      expect(collaborator.listComments).toHaveBeenLastCalledWith({ includeResolved: true })
+      expect(result).toMatchObject({ includeResolved: true, total: 1 })
+      expect(renderToolResult('list_comments', result)).toContain(
+        'threadId t1  main.tex:3 on "three" (resolved)'
+      )
+
+      await run('list_comments', {})
+      expect(collaborator.listComments).toHaveBeenLastCalledWith({ includeResolved: false })
+    })
+
+    it('says which threads were left out when none is open', async () => {
+      collaborator.listComments.mockResolvedValue([])
+      const open = await run('list_comments', {})
+      expect(renderToolResult('list_comments', open)).toContain(
+        'No open comments. Resolved threads were not included: use includeResolved to list them.'
+      )
+      const all = await run('list_comments', { includeResolved: true })
+      expect(renderToolResult('list_comments', all)).toContain('No comments.')
+    })
+
     it('adds a comment on quoted text, without its line numbers', async () => {
       const onCommit = vi.fn()
       const result = await run(

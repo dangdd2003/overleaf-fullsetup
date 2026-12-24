@@ -1,23 +1,26 @@
 import { useTranslation } from 'react-i18next'
 import type { ApprovalDecision } from '../../agent/agent-events'
 import { ProposalActions } from './proposal-actions'
+import { formatSettingValue, getSettingLabel } from './setting-labels'
 import OLBadge from '@/shared/components/ol/ol-badge'
 import MaterialIcon from '@/shared/components/material-icon'
 
 export function SettingsApprovalCard({
-  toolName,
   args = {},
   onDecision,
   decided,
 }: {
-  toolName: string
   args: Record<string, unknown>
   onDecision: (decision: ApprovalDecision) => void
   decided?: 'accepted' | 'rejected'
 }) {
   const { t } = useTranslation()
   const entries = Object.entries(args).filter(
-    ([_, v]) => v !== undefined && v !== null
+    ([key, v]) =>
+      v !== undefined &&
+      v !== null &&
+      // The path says which document it is; the id says nothing to a reader
+      !(key === 'rootDocId' && args.rootDocPath)
   )
 
   return (
@@ -48,7 +51,6 @@ export function SettingsApprovalCard({
       </div>
 
       <div className="ai-assist-settings-list">
-        <div className="ai-assist-settings-tool-name">{toolName}</div>
         {entries.length === 0 ? (
           <div className="ai-assist-settings-empty">
             {t('ai_assist_settings_no_parameters')}
@@ -56,8 +58,10 @@ export function SettingsApprovalCard({
         ) : (
           entries.map(([key, val]) => (
             <div key={key} className="ai-assist-settings-row">
-              <span className="ai-assist-settings-key">{key}:</span>
-              <span className="ai-assist-settings-value">{String(val)}</span>
+              <span className="ai-assist-settings-key">{getSettingLabel(key, t)}:</span>
+              <span className="ai-assist-settings-value">
+                {formatSettingValue(key, val, t)}
+              </span>
             </div>
           ))
         )}

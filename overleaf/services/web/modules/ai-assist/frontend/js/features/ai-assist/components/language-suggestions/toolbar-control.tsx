@@ -1,4 +1,4 @@
-import { MouseEvent, ReactNode } from 'react'
+import { MouseEvent, ReactNode, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import classNames from 'classnames'
 import { EditorView } from '@codemirror/view'
@@ -38,6 +38,50 @@ function openSettings() {
 
 /** Keeps the editor's selection when a toolbar button is pressed. */
 const keepSelection = (event: MouseEvent) => event.preventDefault()
+
+const OVERFLOW_BUTTON_WIDTH = 40
+
+/** What is left in the toolbar once its own groups are in the overflow menu. */
+function fixedToolbarWidth(toolbar: Element) {
+  return [
+    ...toolbar.querySelectorAll<HTMLElement>(
+      '.ol-toolbar-layout-left > :not([data-overflow]), .ol-toolbar-layout-right'
+    ),
+  ].reduce((total, item) => total + item.offsetWidth, OVERFLOW_BUTTON_WIDTH)
+}
+
+/** Leaves the toolbar when it would push the editor's own buttons out of it. */
+function ToolbarGroup({ children }: { children: ReactNode }) {
+  const groupRef = useRef<HTMLDivElement>(null)
+  const [fits, setFits] = useState(true)
+
+  useEffect(() => {
+    const group = groupRef.current
+    const toolbar = group?.closest('.ol-cm-toolbar')
+    if (!group || !toolbar || !('ResizeObserver' in window)) return
+    let fullWidth = 0
+    const observer = new ResizeObserver(() => {
+      const width = group.offsetWidth
+      // empty while it does not fit
+      if (width > 0) fullWidth = width
+      setFits(
+        fixedToolbarWidth(toolbar) - width + fullWidth <= toolbar.clientWidth
+      )
+    })
+    observer.observe(toolbar)
+    observer.observe(group)
+    return () => observer.disconnect()
+  }, [])
+
+  return (
+    <div
+      ref={groupRef}
+      className="ol-editor-toolbar-button-group ai-language-suggestions-toolbar"
+    >
+      {fits ? children : null}
+    </div>
+  )
+}
 
 function ToolbarControl() {
   const view = useCodeMirrorViewContext()
@@ -134,7 +178,7 @@ function ToolbarControl() {
     count > 0 && status.kind !== 'error' && status.kind !== 'stopped'
 
   return (
-    <div className="ol-editor-toolbar-button-group ai-language-suggestions-toolbar">
+    <ToolbarGroup>
       <OLTooltip
         id="toolbar-language-suggestions"
         description={label}
@@ -199,6 +243,6 @@ function ToolbarControl() {
         </button>
       </OLTooltip>
       {status.kind === 'stopped' && status.credits ? <RequestCreditsButton /> : null}
-    </div>
+    </ToolbarGroup>
   )
 }

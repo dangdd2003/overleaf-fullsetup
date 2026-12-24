@@ -13,6 +13,7 @@ import OLFormFeedback from '@/shared/components/ol/ol-form-feedback'
 import OLFormGroup from '@/shared/components/ol/ol-form-group'
 import OLFormLabel from '@/shared/components/ol/ol-form-label'
 import OLRow from '@/shared/components/ol/ol-row'
+import { describeTestFailure } from '../../providers/test-failure'
 import type { ProviderModel } from '../../providers/types'
 import AdminModelPicker from './admin-model-picker'
 import ConfirmActionModal from './confirm-action-modal'
@@ -313,8 +314,8 @@ export default function ProvidersTab({
       setPrimaryTestStatus({
         id: Date.now(),
         type: 'error',
-        text: extractApiError(
-          err,
+        text: describeTestFailure(
+          (err as any)?.data?.error,
           t(
             'ai_assist_admin_primary_test_failed',
             'Primary model connection test failed.'
@@ -392,8 +393,8 @@ export default function ProvidersTab({
       setFastTestStatus({
         id: Date.now(),
         type: 'error',
-        text: extractApiError(
-          err,
+        text: describeTestFailure(
+          (err as any)?.data?.error,
           t(
             'ai_assist_admin_fast_test_failed',
             'Fast model connection test failed.'

@@ -706,7 +706,8 @@ export default function SuggestFixPanel({
       ) : null}
 
       {/* Main card */}
-      {!needsConsent && !collapsed && (!error || assistantEntries.length > 0) ? (
+      {!needsConsent && !collapsed && (!error ||
+        assistantEntries.some(entry => blocksForEntry(entry).length > 0)) ? (
         <div className="ai-suggest-fix-card">
           <div className="ai-suggest-fix-header">
             <MaterialIcon

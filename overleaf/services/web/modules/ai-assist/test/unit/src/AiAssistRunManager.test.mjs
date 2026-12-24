@@ -208,6 +208,26 @@ describe('AiAssistRunManager', function () {
     expect(mockTools.execute.calledWith('edit_file')).to.be.false
   })
 
+  it('retries an empty fix once, then ends with an error', async function () {
+    const providerSettings = { type: 'openai', apiKey: 'k', model: 'gpt-4o' }
+    const transcript = [{ id: 'u0', role: 'user', text: 'fix' }]
+    let step = 0
+    mockClient.streamChat.callsFake(async function* () { step++ })
+    await startRunForTest(manager, { runId: 'fix-empty', projectId: 'p1', userId: 'u1', source: 'suggest-fix', transcript, providerSettings })
+    expect(step).to.equal(2)
+    expect(JSON.stringify(mockStore.appendEvent.args)).to.include('emptyReply')
+
+    mockStore.appendEvent.resetHistory()
+    step = 0
+    mockClient.streamChat.callsFake(async function* () {
+      if (++step === 2) yield { type: 'text', text: 'No safe fix can be proposed.' }
+    })
+    await startRunForTest(manager, { runId: 'fix-second-answer', projectId: 'p1', userId: 'u1', source: 'suggest-fix', transcript, providerSettings })
+    const events = JSON.stringify(mockStore.appendEvent.args)
+    expect(events).to.include('No safe fix can be proposed.')
+    expect(events).not.to.include('emptyReply')
+  })
+
   it('keeps suggest-fix revisions manual despite local and control mode changes', async function () {
     let step = 0
     mockStore.setMode = sinon.stub().resolves()

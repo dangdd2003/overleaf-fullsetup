@@ -2964,6 +2964,14 @@ export class AiAssistRunManager {
               message: `The reply was cut off at the ${maxTokens}-token output limit. Raise "Max output tokens" in the AI provider settings, or ask for a shorter answer.`,
             });
           }
+          // The nudges above got no answer either
+          if (source === "suggest-fix" && !fixProposed && !text.trim() && !truncated) {
+            await emitEvent({
+              type: "error",
+              code: "emptyReply",
+              message: "The model returned an empty answer.",
+            });
+          }
           closeQueue();
           await emitEvent({ type: "turnFinished", reason: "stop" });
           await this.store.updateStatus(runId, "done");

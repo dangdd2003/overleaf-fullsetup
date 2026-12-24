@@ -122,4 +122,24 @@ describe('ChatHistoryMenu floating', function () {
     )
     expect(screen.getByText('Original title')).to.exist
   })
+
+  it('does not bring the tooltip back once the menu closes', async function () {
+    render(
+      <ChatHistoryMenu
+        projectId={PROJECT}
+        activeChatId="other"
+        onOpen={() => {}}
+        onDelete={async () => {}}
+      />
+    )
+    const toggle = screen.getByRole('button', { name: 'Chat history' })
+    // The tooltip's delayed show is still pending when the menu opens
+    fireEvent.mouseOver(toggle)
+    fireEvent.click(toggle)
+    await screen.findByText('Original title')
+    await new Promise(resolve => setTimeout(resolve, 500))
+    fireEvent.mouseDown(document.body)
+    expect(screen.queryByText('Original title')).to.be.null
+    expect(screen.queryByRole('tooltip')).to.be.null
+  })
 })

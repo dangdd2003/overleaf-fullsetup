@@ -29,7 +29,7 @@ describe('configure_appearance_settings tool', function () {
         darkModePdf: true,
         fontSize: 16,
         fontFamily: 'consolas',
-        lineHeight: 'spacious',
+        lineHeight: 'wide',
       },
       handle
     )
@@ -40,7 +40,7 @@ describe('configure_appearance_settings tool', function () {
     expect(res.updatedSettings.darkModePdf).to.be.true
     expect(res.updatedSettings.fontSize).to.equal(16)
     expect(res.updatedSettings.fontFamily).to.equal('consolas')
-    expect(res.updatedSettings.lineHeight).to.equal('spacious')
+    expect(res.updatedSettings.lineHeight).to.equal('wide')
 
     const configCalls = calls.filter(c => c.name === 'configureAppearanceSettings')
     expect(configCalls).to.have.lengthOf(1)
@@ -50,7 +50,7 @@ describe('configure_appearance_settings tool', function () {
       darkModePdf: true,
       fontSize: 16,
       fontFamily: 'consolas',
-      lineHeight: 'spacious',
+      lineHeight: 'wide',
     })
 
     const updated = await handle.getProjectSettings()
@@ -59,7 +59,7 @@ describe('configure_appearance_settings tool', function () {
     expect(updated.appearance.darkModePdf).to.be.true
     expect(updated.appearance.fontSize).to.equal(16)
     expect(updated.appearance.fontFamily).to.equal('consolas')
-    expect(updated.appearance.lineHeight).to.equal('spacious')
+    expect(updated.appearance.lineHeight).to.equal('wide')
 
     const rendered = configureAppearanceSettingsTool.render?.(res)
     expect(rendered).to.include('Updated appearance settings')

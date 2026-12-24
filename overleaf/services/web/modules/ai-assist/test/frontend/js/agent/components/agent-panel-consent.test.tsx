@@ -6,7 +6,11 @@ import customLocalStorage from '@/infrastructure/local-storage'
 import { ProjectSnapshot } from '@/infrastructure/project-snapshot'
 import { AgentPanel } from '../../../../../frontend/js/features/ai-assist/components/agent/agent-panel'
 import * as providerStore from '../../../../../frontend/js/features/ai-assist/provider-store'
-import { clearConversation } from '../../../../../frontend/js/features/ai-assist/agent/conversation-store'
+import {
+  clearConversation,
+  saveConversation,
+} from '../../../../../frontend/js/features/ai-assist/agent/conversation-store'
+import { setActiveChatId } from '../../../../../frontend/js/features/ai-assist/agent/chat-history-client'
 import { LocalCompileContext } from '@/shared/context/local-compile-context'
 import {
   EditorProviders,
@@ -114,5 +118,51 @@ describe('AgentPanel first prompt before consent is given', function () {
     expect(screen.getAllByText(PROMPT)).to.have.length(1)
     const occurrences = JSON.stringify(sentBodies()[0]).split(PROMPT).length - 1
     expect(occurrences).to.equal(1)
+  })
+
+  function reopenUnanswered() {
+    setActiveChatId(PROJECT_ID, 'chat-1')
+    saveConversation(PROJECT_ID, 'chat-1', [
+      { id: 'u1', role: 'user', text: PROMPT },
+    ])
+    render(
+      <EditorProviders
+        mockCompileOnLoad
+        providers={{ LocalCompileProvider: MockLocalCompileProvider }}
+      >
+        <AgentPanel />
+      </EditorProviders>
+    )
+  }
+
+  it('asks for consent again after a reload, and never accepts it itself', async function () {
+    reopenUnanswered()
+
+    const allow = await screen.findByRole('button', {
+      name: /accept and continue/i,
+    })
+    expect(providerStore.hasConsented()).to.equal(false)
+    expect(sentBodies()).to.have.length(0)
+
+    fireEvent.click(allow)
+    await waitFor(() => {
+      expect(sentBodies()).to.have.length.greaterThan(0)
+    })
+    expect(screen.getAllByText(PROMPT)).to.have.length(1)
+  })
+
+  it('offers a retry after a reload when consent was already given', async function () {
+    providerStore.recordConsent()
+    reopenUnanswered()
+
+    const retry = await screen.findByRole('button', { name: /^retry/i })
+    expect(screen.queryByRole('button', { name: /accept and continue/i })).to.be
+      .null
+    expect(sentBodies()).to.have.length(0)
+
+    fireEvent.click(retry)
+    await waitFor(() => {
+      expect(sentBodies()).to.have.length.greaterThan(0)
+    })
   })
 })

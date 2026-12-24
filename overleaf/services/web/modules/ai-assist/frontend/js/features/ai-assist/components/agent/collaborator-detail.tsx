@@ -30,9 +30,13 @@ function PlaceRow({
 }
 
 function CommentThread({ thread, openFile }: { thread: any; openFile: OpenFile }) {
+  const { t } = useTranslation()
   return (
     <PlaceRow item={thread} openFile={openFile}>
       “{thread.text}”
+      {thread.resolved && (
+        <Note>{t('marked_as_resolved', 'Marked as resolved')}</Note>
+      )}
       {(thread.messages ?? []).map((message: any, idx: number) => (
         <div key={idx}>
           <strong>{message.author}</strong>{' '}

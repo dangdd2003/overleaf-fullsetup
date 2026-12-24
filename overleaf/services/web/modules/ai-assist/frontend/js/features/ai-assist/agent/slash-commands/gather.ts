@@ -39,6 +39,8 @@ const MAX_MACROS = 60
 const MAX_MACRO_FILES = 40
 /** Lines of the section around the cursor. Longer sections are cut and say so. */
 const MAX_SECTION_LINES = 120
+/** Lines of the main file. Its \input files are read by the model. */
+const MAX_MAIN_FILE_LINES = 200
 /** Names listed per group in the labels block before the rest are counted. */
 const MAX_LABEL_NAMES = 40
 /** Keys listed in the bib block; a bibliography can run to thousands. */
@@ -95,6 +97,7 @@ const GATHERERS: Record<SlashCommandGatherer, Gatherer> = {
   compileErrors,
   layoutWarnings,
   preamble,
+  mainFile,
   currentSection,
   cursorWindow,
   outline,
@@ -218,6 +221,29 @@ async function preamble(handle: ProjectHandle): Promise<string | null> {
     to: PREAMBLE_MAX_LINES,
   })
   return renderPreamble({ path: rootPath, lines }) || null
+}
+
+/** The main file from \begin{document} on, so a whole-paper command has text to start from. */
+async function mainFile(
+  handle: ProjectHandle,
+  selection: GatherSelection
+): Promise<string | null> {
+  const path = handle.rootDocPath()
+  if (selection || !path) return null
+  const { lines } = await handle.readFile(path)
+  const body = lines.findIndex(line => line.includes('\\begin{document}'))
+  const from = Math.max(body, 0) + 1
+  const shown = lines.slice(from - 1, from - 1 + MAX_MAIN_FILE_LINES)
+  if (shown.length === 0) return null
+  const to = from + shown.length - 1
+  return [
+    `<main-file path="${escapeAttribute(path)}" lines="${from}-${to}">`,
+    numbered(shown, from),
+    '</main-file>',
+    ...(to < lines.length
+      ? [`(the file continues past line ${to}; read_file for the rest)`]
+      : []),
+  ].join('\n')
 }
 
 /**

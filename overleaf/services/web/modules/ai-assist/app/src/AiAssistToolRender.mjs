@@ -685,11 +685,15 @@ const RENDERERS = {
   list_comments(result) {
     if (!Array.isArray(result.comments)) return JSON.stringify(result)
     const where = result.path ? ` in ${result.path}` : ''
-    if (result.comments.length === 0) return `No open comments${where}.`
+    if (result.comments.length === 0) {
+      return result.includeResolved
+        ? `No comments${where}.`
+        : `No open comments${where}. Resolved threads were not included: use includeResolved to list them.`
+    }
     return [
-      `${plural(result.total, 'open comment thread')}${where} (times in ${result.timeZone}):`,
+      `${plural(result.total, result.includeResolved ? 'comment thread' : 'open comment thread')}${where} (times in ${result.timeZone}):`,
       ...result.comments.flatMap(thread => [
-        `threadId ${thread.threadId}  ${thread.path}:${lineSpan(thread.startLine, thread.endLine)} on "${oneLine(thread.text)}"`,
+        `threadId ${thread.threadId}  ${thread.path}:${lineSpan(thread.startLine, thread.endLine)} on "${oneLine(thread.text)}"${thread.resolved ? ' (resolved)' : ''}`,
         ...thread.messages.flatMap(message => [
           `  ${message.author}, ${message.time}:`,
           ...indented(message.content),
@@ -1180,7 +1184,13 @@ const RENDERERS = {
     const lines = [
       'Available Settings & Options:',
       `Compilers: ${(o.compilers || []).join(', ')}`,
-      `TeX Live Versions: ${(o.imageNames || []).map(img => img.imageName || img).join(', ')}`,
+      `TeX Live Versions: ${(o.imageNames || [])
+        .map(img =>
+          img.imageDesc && img.imageDesc !== img.imageName
+            ? `${img.imageName} (${img.imageDesc})`
+            : img.imageName || img
+        )
+        .join(', ')}`,
       `Keybinding Modes: ${(o.editorModes || []).join(', ')}`,
       `Overall Themes: ${(o.overallThemes || []).join(', ')}`,
       themeNames.length > 0 ? `Editor Themes: ${themeNames.join(', ')}` : '',
@@ -1204,7 +1214,7 @@ const RENDERERS = {
       lines.push(`Project: ${name}${description ? ` - ${description}` : ''}`)
     if (compiler) {
       lines.push(
-        `Compiler: ${compiler.compiler || 'pdflatex'}, TeX Live: ${compiler.imageName || 'default'}, Root Doc: ${compiler.rootDocPath || compiler.rootDocId || '(none)'}${compiler.draft ? ', Draft: on' : ''}${compiler.stopOnFirstError ? ', Stop on Error: on' : ''}`
+        `Compiler: ${compiler.compiler || 'pdflatex'}, TeX Live: ${compiler.imageDesc || compiler.imageName || 'default'}, Root Doc: ${compiler.rootDocPath || compiler.rootDocId || '(none)'}${compiler.draft ? ', Draft: on' : ''}${compiler.stopOnFirstError ? ', Stop on Error: on' : ''}`
       )
     }
     if (appearance) {

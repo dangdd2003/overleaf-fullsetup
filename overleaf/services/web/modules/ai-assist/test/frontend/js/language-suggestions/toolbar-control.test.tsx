@@ -1,6 +1,6 @@
 import { expect } from 'chai'
 import { useState } from 'react'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { EditorState } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import fetchMock from 'fetch-mock'
@@ -31,7 +31,7 @@ function setMeta() {
   document.head.innerHTML = '<meta name="ol-aiAssistEnabled" data-type="boolean" content=""><meta name="ol-showAiFeatures" data-type="boolean" content="">'
 }
 
-function renderToolbar() {
+function renderToolbar({ className = '', innerClassName = '' } = {}) {
   const parent = document.createElement('div')
   document.body.appendChild(parent)
   let publish: (state: EditorState) => void = () => {}
@@ -49,7 +49,11 @@ function renderToolbar() {
     return (
       <CodeMirrorViewContext.Provider value={view}>
         <CodeMirrorStateContext.Provider value={state}>
-          <LanguageSuggestionsToolbarControl />
+          <div className={className}>
+            <div className={innerClassName}>
+              <LanguageSuggestionsToolbarControl />
+            </div>
+          </div>
         </CodeMirrorStateContext.Provider>
       </CodeMirrorViewContext.Provider>
     )
@@ -117,6 +121,50 @@ describe('language suggestions: toolbar control', function () {
     fireEvent.click(screen.getByRole('button', { name: 'Previous suggestion' }))
     expect(view.state.field(languageSuggestionsField).card?.edit).to.equal(0)
     view.destroy()
+  })
+
+  it('leaves a toolbar that is too narrow, and comes back', async function () {
+    const original = globalThis.ResizeObserver
+    let resized: () => void = () => {}
+    globalThis.ResizeObserver = class {
+      constructor(callback: () => void) {
+        resized = callback
+      }
+
+      observe() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver
+    const setWidth = (element: Element, name: string, get: () => number) =>
+      Object.defineProperty(element, name, { configurable: true, get })
+    const { container, view } = renderToolbar({
+      className: 'ol-cm-toolbar',
+      innerClassName: 'ol-toolbar-layout-right',
+    })
+    try {
+      await screen.findByRole('button', { name: '2 language suggestions' })
+      const toolbar = container.querySelector('.ol-cm-toolbar')!
+      const right = container.querySelector('.ol-toolbar-layout-right')!
+      const group = container.querySelector('.ai-language-suggestions-toolbar')!
+      let toolbarWidth = 300
+      const groupWidth = () => (group.childElementCount > 0 ? 80 : 0)
+      setWidth(toolbar, 'clientWidth', () => toolbarWidth)
+      setWidth(group, 'offsetWidth', groupWidth)
+      setWidth(right, 'offsetWidth', () => 150 + groupWidth())
+
+      act(() => resized())
+      expect(group.childElementCount).to.be.greaterThan(0)
+      toolbarWidth = 260
+      act(() => resized())
+      expect(group.childElementCount).to.equal(0)
+      act(() => resized())
+      expect(group.childElementCount).to.equal(0)
+      toolbarWidth = 270
+      act(() => resized())
+      expect(group.childElementCount).to.be.greaterThan(0)
+    } finally {
+      globalThis.ResizeObserver = original
+      view.destroy()
+    }
   })
 
   it('shows that a check is running', async function () {

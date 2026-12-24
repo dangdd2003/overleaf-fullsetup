@@ -41,7 +41,7 @@ describe('list_available_settings tool', function () {
           { name: 'monaco', label: 'Monaco / Menlo / Consolas' },
           { name: 'lucida', label: 'Lucida / Source Code Pro' },
         ],
-        lineHeights: ['compact', 'normal', 'spacious'],
+        lineHeights: ['compact', 'normal', 'wide'],
         fontSizes: [10, 11, 12, 13, 14, 16, 18, 20, 24],
         pdfViewers: ['pdfjs', 'native'],
       },

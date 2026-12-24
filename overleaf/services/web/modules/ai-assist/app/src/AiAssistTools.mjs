@@ -1,3 +1,4 @@
+import Path from 'node:path'
 import { normalizeProjectPath } from './AiAssistProjectPath.mjs'
 import {
   introducedLatexEscape,
@@ -3347,13 +3348,21 @@ export class AiAssistTools {
           } catch {}
         }
         const ace = user?.ace || {}
+        // Stored with the registry prefix, which the allowed images leave out
+        const imageName = project.imageName
+          ? Path.basename(project.imageName)
+          : null
 
         return {
           status: 'ok',
           settings: {
             compiler: {
               compiler: project.compiler || 'pdflatex',
-              imageName: project.imageName || null,
+              imageName,
+              imageDesc:
+                this.settings?.allowedImageNames?.find(
+                  img => img.imageName === imageName
+                )?.imageDesc || null,
               rootDocId: project.rootDoc_id ? String(project.rootDoc_id) : null,
               rootDocPath,
               draft: Boolean(project.draft),
@@ -3832,7 +3841,7 @@ export class AiAssistTools {
             overallThemes: ['system', 'light', 'dark'],
             editorThemes,
             fontFamilies,
-            lineHeights: ['compact', 'normal', 'spacious'],
+            lineHeights: ['compact', 'normal', 'wide'],
             fontSizes: [10, 11, 12, 13, 14, 16, 18, 20, 24],
             pdfViewers: ['pdfjs', 'native'],
           },
@@ -4222,7 +4231,7 @@ export class AiAssistTools {
             },
             lineHeight: {
               type: 'string',
-              enum: ['compact', 'normal', 'spacious'],
+              enum: ['compact', 'normal', 'wide'],
               description: 'Editor line spacing',
             },
           },

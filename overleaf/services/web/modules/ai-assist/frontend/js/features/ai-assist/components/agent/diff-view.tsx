@@ -6,9 +6,9 @@ import { useEditorThemeStyles } from '../../hooks/use-editor-theme-styles'
 import {
   canHighlightCode,
   CodeSegment,
-  EDITOR_CODE_CLASS,
   highlightCodeLines,
-  useEditorHighlightStyle,
+  SYSTEM_CODE_CLASS,
+  useSystemHighlightStyle,
 } from '../../hooks/use-editor-code-highlight'
 
 // Word-level diff, not a plain index-aligned character scan: a naive
@@ -123,8 +123,10 @@ export default function DiffView({
   onLineClick?: (line: number) => void
 }) {
   const { t } = useTranslation()
-  const { editorStyle, editorTheme, isDark } = useEditorThemeStyles()
-  useEditorHighlightStyle(editorTheme)
+  // The rows are tinted over the app theme's background, so the code takes its
+  // colours from that theme too: the editor's can be dark on dark
+  const { editorStyle, activeOverallTheme } = useEditorThemeStyles()
+  useSystemHighlightStyle()
   const safeOldText =
     typeof oldText === 'string' ? oldText : String(oldText ?? '')
   const safeNewText =
@@ -196,13 +198,15 @@ export default function DiffView({
   )
 
   const renderContainer = (children: React.ReactNode) => {
-    const { backgroundColor: _bg, ...diffStyle } = (editorStyle ||
+    const { color: _fg, ...diffStyle } = (editorStyle ||
       {}) as React.CSSProperties
     return (
       <div
         className={`cm-editor cm-editor-preview ${
-          isDark ? 'overall-theme-dark' : 'overall-theme-light'
-        } ai-suggest-code-diff is-diff${lang ? ` ${EDITOR_CODE_CLASS}` : ''}`}
+          activeOverallTheme === 'dark'
+            ? 'overall-theme-dark'
+            : 'overall-theme-light'
+        } ai-suggest-code-diff is-diff${lang ? ` ${SYSTEM_CODE_CLASS}` : ''}`}
         style={
           {
             ...diffStyle,

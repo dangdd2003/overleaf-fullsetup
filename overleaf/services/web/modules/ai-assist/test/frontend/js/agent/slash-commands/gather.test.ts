@@ -251,6 +251,23 @@ describe('gatherSlashContext', function () {
     expect(outline).to.include('main.tex:10-12 Results')
   })
 
+  it('gives /summarize the main file, unless there is a selection', async function () {
+    const { handle } = createFakeHandle({ docs: { 'main.tex': PREAMBLE_DOC } })
+    const summarize = command('summarize')
+    const blocks = await gatherSlashContext({ handle, command: summarize, selection: null })
+    expect(blocks).to.have.length(1)
+    expect(blocks[0]).to.match(/^<main-file path="main.tex" lines="3-5">/)
+    expect(blocks[0]).to.include('Body.')
+    expect(blocks[0]).to.not.include('graphicx')
+
+    const selected = await gatherSlashContext({
+      handle,
+      command: summarize,
+      selection: { path: 'main.tex', from: 4, to: 4, text: 'Body.' },
+    })
+    expect(selected).to.deep.equal([])
+  })
+
   it('lists macro definitions with their file and line', async function () {
     const { handle } = createFakeHandle({
       docs: {

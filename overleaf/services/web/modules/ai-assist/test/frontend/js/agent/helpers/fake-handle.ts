@@ -208,7 +208,7 @@ export function createFakeHandle(options: FakeHandleOptions = {}) {
             { name: 'lucida', label: 'Lucida / Source Code Pro' },
             { name: 'opendyslexicmono', label: 'OpenDyslexic Mono' },
           ],
-          lineHeights: ['compact', 'normal', 'spacious'],
+          lineHeights: ['compact', 'normal', 'wide'],
           fontSizes: [10, 11, 12, 13, 14, 16, 18, 20, 24],
           pdfViewers: ['pdfjs', 'native'],
         }

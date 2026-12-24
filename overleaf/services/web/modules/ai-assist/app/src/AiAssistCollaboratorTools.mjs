@@ -18,11 +18,15 @@ export const COLLABORATOR_TOOL_SPECS = [
   {
     name: 'list_comments',
     description:
-      'The open comment threads people left on the project: each with its threadId, file, lines, the text it is on, and its messages with their authors. Read it before add_comment, so you do not repeat a point, and for the threadId that reply_comment and resolve_comment take. Resolved threads are not listed.',
+      'The open comment threads people left on the project: each with its threadId, file, lines, the text it is on, and its messages with their authors. Read it before add_comment, so you do not repeat a point, and for the threadId that reply_comment and resolve_comment take. Resolved threads are listed only with includeResolved, and then each is marked as resolved.',
     parameters: {
       type: 'object',
       properties: {
         path: { type: 'string', description: 'Only the comments on this file' },
+        includeResolved: {
+          type: 'boolean',
+          description: 'Also list the resolved threads, marked as resolved',
+        },
       },
     },
   },
@@ -263,8 +267,11 @@ export async function runCollaboratorTool(name, args, context) {
     if (args.path && !path) return pathMissing(args.path)
     const scoped = { ...args, ...(path ? { path } : {}) }
     switch (name) {
-      case 'list_comments':
-        return listed('comments', await collaborator.listComments({ path }), path, timeZone)
+      case 'list_comments': {
+        const includeResolved = args.includeResolved === true
+        const comments = await collaborator.listComments({ path, includeResolved })
+        return { ...listed('comments', comments, path, timeZone), includeResolved }
+      }
       case 'list_reviews':
         return listed('reviews', await collaborator.listReviews({ path }), path, timeZone)
       case 'add_comment': {

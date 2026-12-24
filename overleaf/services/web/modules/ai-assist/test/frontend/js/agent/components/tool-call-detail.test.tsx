@@ -313,19 +313,19 @@ describe('ToolCallDetailView', function () {
           overallThemes: ['system', 'light', 'dark'],
           fontFamilies: [{ name: 'monaco', label: 'Monaco' }],
           editorModes: ['none', 'vim', 'emacs'],
-          lineHeights: ['compact', 'normal', 'spacious'],
+          lineHeights: ['compact', 'normal', 'wide'],
         },
       },
     }
     const { container } = render(<ToolCallDetailView call={call} />)
     expect(screen.getByText('LaTeX Compilers')).to.exist
-    expect(screen.getByText('pdflatex')).to.exist
-    expect(screen.getByText('xelatex')).to.exist
+    expect(screen.getByText('pdfLaTeX')).to.exist
+    expect(screen.getByText('XeLaTeX')).to.exist
     expect(screen.getByText('Editor Syntax Themes')).to.exist
     expect(screen.getByText('cobalt')).to.exist
     expect(screen.getByText('dracula')).to.exist
     expect(screen.getByText('Keybinding Modes')).to.exist
-    expect(screen.getByText('vim')).to.exist
+    expect(screen.getByText('Vim')).to.exist
     expect(container.querySelector('.ai-assist-settings-detail')).to.exist
     expect(container.textContent).not.to.equal('{}')
   })
@@ -359,11 +359,11 @@ describe('ToolCallDetailView', function () {
     }
     const { container } = render(<ToolCallDetailView call={call} />)
     expect(screen.getByText(/My Paper/)).to.exist
-    expect(screen.getByText('xelatex')).to.exist
+    expect(screen.getByText('XeLaTeX')).to.exist
     expect(screen.getByText('main.tex')).to.exist
     expect(screen.getByText('cobalt')).to.exist
     expect(screen.getByText('14px')).to.exist
-    expect(screen.getByText('vim')).to.exist
+    expect(screen.getByText('Vim')).to.exist
     expect(container.querySelector('.ai-assist-settings-detail')).to.exist
   })
 
@@ -379,7 +379,7 @@ describe('ToolCallDetailView', function () {
       },
     }
     const { container } = render(<ToolCallDetailView call={call} />)
-    expect(screen.getByText(/Appearance settings updated successfully/)).to.exist
+    expect(screen.getByText(/Settings updated successfully/)).to.exist
     expect(screen.getByText('Editor Theme:')).to.exist
     expect(screen.getByText('cobalt')).to.exist
     expect(screen.getByText('Font Size:')).to.exist
