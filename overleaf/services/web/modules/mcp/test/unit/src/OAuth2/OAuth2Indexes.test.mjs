@@ -31,9 +31,12 @@ describe('OAuth2 collection indexes', () => {
     })
   })
 
-  it('indexes oauthAccessTokens by refreshToken used at refresh time', () => {
-    expect(GRANT_INDEXES.map(({ key }) => key)).to.deep.include({
-      refreshToken: 1,
+  it('indexes oauthAccessTokens by refreshToken with the options of the upstream migration', () => {
+    expect(GRANT_INDEXES).to.deep.include({
+      key: { refreshToken: 1 },
+      name: 'refreshToken_1',
+      unique: true,
+      partialFilterExpression: { refreshToken: { $exists: true } },
     })
   })
 

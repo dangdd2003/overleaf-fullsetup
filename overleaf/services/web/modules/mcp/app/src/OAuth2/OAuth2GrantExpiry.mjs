@@ -2,9 +2,13 @@ import logger from '@overleaf/logger'
 import { db, waitForDb } from '../../../../../app/src/infrastructure/mongodb.mjs'
 
 // The refresh_token grant finds the grant by its refreshToken on every refresh.
+// Same options as the upstream oauth_refresh_tokens_index migration: any
+// difference conflicts with the index it already built and fails at every boot.
 const REFRESH_TOKEN_INDEX = {
   key: { refreshToken: 1 },
   name: 'refreshToken_1',
+  unique: true,
+  partialFilterExpression: { refreshToken: { $exists: true } },
 }
 
 // MCP grants live until 90 days past their last refresh (refreshTokenExpiresAt).
