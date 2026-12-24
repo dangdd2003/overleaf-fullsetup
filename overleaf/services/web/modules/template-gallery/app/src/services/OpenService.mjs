@@ -188,7 +188,7 @@ export async function openTemplate(token, userId, opts = {}) {
         ? 'upstream_busy'
         : 'source_acquisition_failed'
     const err = codedError(errCode, `no source for ${token}`)
-    err.reasons = source.reasons
+    err.reasons = source.reasons || [source.reason]
     throw err
   }
   const sourceItem = source.item || item

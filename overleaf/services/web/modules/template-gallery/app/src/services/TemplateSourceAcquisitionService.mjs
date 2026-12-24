@@ -7,6 +7,7 @@ import { ensureDetail } from './mirror/MirrorService.mjs'
 import { acquireViaCloudSession } from './tiers/Tier1SessionAcquisition.mjs'
 import {
   acquireViaSynthesis,
+  mainTextOf,
   sourceTextSha,
 } from './tiers/Tier3SynthesisAcquisition.mjs'
 import { resolveStorageDir } from './tiers/TierSupport.mjs'
@@ -339,6 +340,19 @@ async function acquireUncached(item, opts) {
 }
 
 /**
+ * Whether opening the item can work: its source is here, or automatic sync may
+ * fetch it. Manual mode opens from local data only (see acquireUncached).
+ *
+ * @param {object} item
+ * @returns {Promise<boolean>}
+ */
+export async function canOpen(item) {
+  if (cachedSourceKey(item)) return true
+  if (item.mirror?.hasOpenTemplate === false) return false
+  return Boolean(mainTextOf(item).trim()) || (await SyncSettings.isAutoSyncOn())
+}
+
+/**
  * True while an acquisition for this item is running in this process.
  *
  * @param {object} item
@@ -373,5 +387,6 @@ export function acquire(item, opts = {}) {
 
 export default {
   acquire,
+  canOpen,
   isAcquiring,
 }

@@ -489,6 +489,15 @@ export async function publishFromProject({
   return { mode, template: ownerView(doc) }
 }
 
+/** The template of a project that changed owner goes to the new owner. */
+export async function changeOwner(projectId, newOwnerId) {
+  const col = await uploadsCol()
+  await col.updateOne(
+    { sourceProjectId: toObjectId(projectId) },
+    { $set: { owner: toObjectId(newOwnerId) } }
+  )
+}
+
 /**
  * The project owner withdraws: a pending update is dropped, otherwise the
  * template is removed from the gallery and deleted.
@@ -762,6 +771,7 @@ export default {
   ownerView,
   getForProject,
   publishFromProject,
+  changeOwner,
   withdrawForProject,
   approve,
   reject,

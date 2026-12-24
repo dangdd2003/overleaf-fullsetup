@@ -1,4 +1,5 @@
 import Settings from '@overleaf/settings'
+import logger from '@overleaf/logger'
 import './app/src/ModuleSettings.mjs'
 import TemplateGalleryRouter from './app/src/TemplateGalleryRouter.mjs'
 import Lifecycle from './app/src/Lifecycle.mjs'
@@ -77,6 +78,20 @@ const TemplateGalleryModule = {
     if (!isEnabled()) return
     installShutdownHook()
     await Lifecycle.start()
+  },
+  hooks: {
+    promises: {
+      async projectOwnershipTransferred(projectId, previousOwnerId, newOwnerId) {
+        if (!isEnabled()) return
+        // An error would stop the hooks of the modules after this one
+        try {
+          const { changeOwner } = await import('./app/src/publish/PublishService.mjs')
+          await changeOwner(projectId, newOwnerId)
+        } catch (err) {
+          logger.error({ err, projectId }, 'failed to change the owner of a template')
+        }
+      },
+    },
   },
 }
 

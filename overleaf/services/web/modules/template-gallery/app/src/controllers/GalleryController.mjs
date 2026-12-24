@@ -7,7 +7,7 @@ import GalleryReadService from '../services/GalleryReadService.mjs'
 import BlobStore from '../storage/BlobStore.mjs'
 import TemplateFiles from '../publish/TemplateFiles.mjs'
 import { LICENSES } from '../publish/Licenses.mjs'
-import { cachedSourceKey } from '../storage/BlobRefs.mjs'
+import TemplateSourceAcquisitionService from '../services/TemplateSourceAcquisitionService.mjs'
 import {
   isValidToken,
   scopeBase,
@@ -79,6 +79,18 @@ async function findVisible(req, find) {
 
 function isLocal(item) {
   return item?.origin === 'local'
+}
+
+// Whether servePdf can return the PDF, judged from the item alone: a local
+// template always has its PDF, a mirrored one has a stored blob or is fetched
+// on demand (also in manual sync mode), unless the fetch is known to fail or
+// is backing off.
+function canServePdf(item) {
+  if (isLocal(item) || item.media?.pdfSha) return true
+  if (!item.objectID && !item.mirror?.pdfHref) return false
+  if (item.mirror?.removedAt || item.mirror?.pdfAt) return false
+  const nextAttemptAt = item.mirror?.pdfNextAttemptAt
+  return !(nextAttemptAt && new Date(nextAttemptAt) > new Date())
 }
 
 function localLicenseLabel(req, item) {
@@ -355,12 +367,10 @@ export async function renderDetail(req, res, next) {
             href: taggedHref('gallery', tag.name),
           })),
         openHref:
-          !local &&
-          item.mirror?.hasOpenTemplate === false &&
-          !cachedSourceKey(item)
-            ? null
-            : itemOpenHref(item),
-        pdfHref: itemPdfHref(item),
+          local || (await TemplateSourceAcquisitionService.canOpen(item))
+            ? itemOpenHref(item)
+            : null,
+        pdfHref: canServePdf(item) ? itemPdfHref(item) : null,
         previewUrl: previewHref(item),
       },
     })

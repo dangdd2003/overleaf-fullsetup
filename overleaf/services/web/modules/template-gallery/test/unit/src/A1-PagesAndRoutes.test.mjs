@@ -783,6 +783,28 @@ describe('A1 TemplateGalleryRouter & GalleryController', function () {
     expect(nextUpper).toHaveBeenCalled()
   })
 
+  it.each([
+    ['nothing local in manual mode', {}, false, false],
+    ['nothing local in automatic mode', {}, true, true],
+    ['the main file in manual mode', { mainText: 'x' }, false, true],
+    ['a cached zip in manual mode', { zip: { sha256: 'a' } }, false, true],
+  ])('offers the open action when it can work: %s', async function (_, fields, autoSync, open) {
+    const token = 'nscmycbqznzp'
+    vi.spyOn(SyncSettings, 'isAutoSyncOn').mockResolvedValue(autoSync)
+    vi.spyOn(GalleryReadService, 'getItemByToken').mockResolvedValue({
+      token,
+      family: 'template',
+      slug: 'cv',
+      state: 'published',
+      ...fields,
+    })
+    const res = makeRes()
+    await GalleryController.renderDetail({ params: { token } }, res, vi.fn())
+    expect(res.locals.item.openHref).toBe(
+      open ? `/latex/templates/cv/${token}/open` : null
+    )
+  })
+
   it('offers the PDF without an open action for PDF-only upstream entries', async function () {
     const token = 'nscmycbqznzp'
     vi.spyOn(GalleryReadService, 'getItemByToken').mockResolvedValue({
@@ -790,13 +812,73 @@ describe('A1 TemplateGalleryRouter & GalleryController', function () {
       family: 'template',
       slug: 'psi-proposal',
       state: 'published',
-      mirror: { hasOpenTemplate: false },
+      mirror: {
+        hasOpenTemplate: false,
+        pdfHref: 'https://www.overleaf.com/gallery/psi-proposal.pdf',
+      },
     })
     const res = makeRes()
     await GalleryController.renderDetail({ params: { token } }, res, vi.fn())
     expect(res.locals.item.openHref).toBeNull()
     expect(res.locals.item.pdfHref).toBe(
       `/latex/templates/psi-proposal/${token}.pdf`
+    )
+  })
+
+  it.each([
+    ['a stored PDF', { media: { pdfSha: 'sha-1' } }, true],
+    ['a PDF to fetch from the upstream listing', { objectID: 12 }, true],
+    [
+      'a PDF href from the upstream detail',
+      { mirror: { pdfHref: 'https://www.overleaf.com/x.pdf' } },
+      true,
+    ],
+    ['no PDF source', {}, false],
+    ['a failed PDF fetch', { objectID: 12, mirror: { pdfAt: new Date() } }, false],
+    [
+      'a PDF fetch in backoff',
+      {
+        objectID: 12,
+        mirror: { pdfNextAttemptAt: new Date(Date.now() + 60_000) },
+      },
+      false,
+    ],
+    [
+      'a removed upstream PDF',
+      { objectID: 12, mirror: { removedAt: new Date() } },
+      false,
+    ],
+  ])('offers the PDF button only when the PDF can be served: %s', async function (_, fields, available) {
+    const token = 'nscmycbqznzp'
+    vi.spyOn(SyncSettings, 'isAutoSyncOn').mockResolvedValue(false)
+    vi.spyOn(GalleryReadService, 'getItemByToken').mockResolvedValue({
+      token,
+      family: 'template',
+      slug: 'cv',
+      state: 'published',
+      ...fields,
+    })
+    const res = makeRes()
+    await GalleryController.renderDetail({ params: { token } }, res, vi.fn())
+    expect(res.locals.item.pdfHref).toBe(
+      available ? `/latex/templates/cv/${token}.pdf` : null
+    )
+  })
+
+  it('offers the PDF of a local template with its version', async function () {
+    const token = 'nscmycbqznzp'
+    vi.spyOn(GalleryReadService, 'getItemByToken').mockResolvedValue({
+      token,
+      family: 'template',
+      slug: 'cv',
+      state: 'published',
+      origin: 'local',
+      version: 3,
+    })
+    const res = makeRes()
+    await GalleryController.renderDetail({ params: { token } }, res, vi.fn())
+    expect(res.locals.item.pdfHref).toBe(
+      `/latex/templates/cv/${token}.pdf?v=3`
     )
   })
 

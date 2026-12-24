@@ -15,6 +15,7 @@ vi.mock('../../../../../app/src/infrastructure/RedisWrapper.mjs', () => ({
 }))
 
 import Settings from '@overleaf/settings'
+import { ObjectId } from '../../../../../app/src/infrastructure/mongodb.mjs'
 import { setCollectionOverrideForTests } from '../../../app/src/persistence/Collections.mjs'
 import PublishService from '../../../app/src/publish/PublishService.mjs'
 import PublishSettings from '../../../app/src/publish/PublishSettings.mjs'
@@ -135,6 +136,19 @@ describe('Publishing templates from projects', () => {
     )
     expect(PublishService.slugify('Thèse de Doctorat!')).toBe('these-de-doctorat')
     expect(PublishService.slugify('!!!')).toBe('template')
+  })
+
+  it('moves the template to the new owner when its project changes owner', async () => {
+    Settings.enableTemplateGallery = true
+    await publish({ isAdmin: true, userId: ADMIN })
+    const [doc] = uploads.docs
+    doc.state = 'unpublished'
+    doc.sourceProjectId = new ObjectId(PROJECT)
+    const seenBy = id => GalleryReadService.getItemByToken(doc.token, { viewerId: new ObjectId(id) })
+    const { default: module } = await import('../../../index.mjs')
+    await module.hooks.promises.projectOwnershipTransferred(PROJECT, OWNER, OTHER)
+    expect(await seenBy(OTHER)).not.toBeNull()
+    expect(await seenBy(OWNER)).toBeNull()
   })
 
   it('lets an admin publish directly, listed above the mirrored items', async () => {

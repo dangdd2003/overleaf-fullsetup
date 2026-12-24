@@ -53,16 +53,22 @@ function buildNotes(item, mainFile, missingFiles) {
 
 /**
  * @param {object} item
+ * @returns {string} the mirrored main .tex, or '' without one
+ */
+export function mainTextOf(item) {
+  if (typeof item.mainText === 'string' && item.mainText) return item.mainText
+  return typeof item.latexSourcePreview === 'string'
+    ? item.latexSourcePreview
+    : ''
+}
+
+/**
+ * @param {object} item
  * @param {object} [cfg] - limit overrides (defaults: TemplateGalleryDefaults)
  * @param {{ storageDir?: string }} [opts]
  */
 export async function acquireViaSynthesis(item, cfg = {}, opts = {}) {
-  const texSource =
-    typeof item.mainText === 'string' && item.mainText
-      ? item.mainText
-      : typeof item.latexSourcePreview === 'string'
-        ? item.latexSourcePreview
-        : ''
+  const texSource = mainTextOf(item)
   if (!texSource.trim()) {
     return { acquired: false, reason: 'missing_main_text' }
   }
@@ -105,6 +111,7 @@ export async function acquireViaSynthesis(item, cfg = {}, opts = {}) {
 
 export default {
   safeMainFileName,
+  mainTextOf,
   sourceTextSha,
   acquireViaSynthesis,
 }

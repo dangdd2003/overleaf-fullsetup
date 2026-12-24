@@ -97,7 +97,7 @@ describe('Parity Markup - Footer and CTA Action Buttons', () => {
         licenseLabel: null,
         abstractHtml: null,
         description: 'Description',
-        mainText: null,
+        mainText: '\\documentclass{article}',
         lastUpdatedAt: null,
         tags: [],
       })

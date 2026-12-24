@@ -353,7 +353,7 @@ describe('Work Package C: Open Flow, Controller & Tier 3', () => {
     it('errorFor correctly maps all domain error codes', () => {
       expect(errorFor('item_not_found')).toMatchObject({ status: 404, code: 'item_not_found' })
       expect(errorFor('template_not_found')).toMatchObject({ status: 404, code: 'template_not_found' })
-      expect(errorFor('source_acquisition_failed')).toMatchObject({ status: 502, code: 'source_acquisition_failed' })
+      expect(errorFor('source_acquisition_failed')).toMatchObject({ status: 503, code: 'source_acquisition_failed' })
       expect(errorFor('gallery_unavailable')).toMatchObject({ status: 503, code: 'gallery_unavailable' })
       expect(errorFor('bundle_unavailable')).toMatchObject({ status: 503, code: 'bundle_unavailable' })
       expect(errorFor('bundle_invalid')).toMatchObject({ status: 422, code: 'bundle_invalid' })
@@ -435,19 +435,19 @@ describe('Work Package C: Open Flow, Controller & Tier 3', () => {
       acqError.code = 'source_acquisition_failed'
       vi.spyOn(OpenService, 'openTemplate').mockRejectedValueOnce(acqError)
 
-      // JSON request receives status 502 with JSON body
+      // JSON request receives status 503 with JSON body
       const reqJson = mockRequest({ userId: 'user-1', token: 'abcdefghijkl', acceptJson: true })
       const resJson = mockResponse()
       await OpenController.openTemplate(reqJson, resJson)
-      expect(resJson.statusCode).toBe(502)
+      expect(resJson.statusCode).toBe(503)
       expect(resJson.jsonBody).toMatchObject({ error: 'source_acquisition_failed' })
 
-      // HTML request receives status 502 with rendered error view
+      // HTML request receives status 503 with rendered error view
       vi.spyOn(OpenService, 'openTemplate').mockRejectedValueOnce(acqError)
       const reqHtml = mockRequest({ userId: 'user-1', token: 'abcdefghijkl', acceptJson: false })
       const resHtml = mockResponse()
       await OpenController.openTemplate(reqHtml, resHtml)
-      expect(resHtml.statusCode).toBe(502)
+      expect(resHtml.statusCode).toBe(503)
       expect(resHtml.rendered.data.code).toBe('source_acquisition_failed')
       expect(resHtml.rendered.data.title).toBe('Template source unavailable')
       expect(resHtml.rendered.data.message).toBe(

@@ -48,7 +48,8 @@ block content
 									data-bs-toggle='modal'
 									data-bs-target='#modalViewSource'
 								)= translate('view_source')
-							a.btn.btn-secondary.cta-link(href=item.pdfHref target='_blank')= translate('view_pdf')
+							if item.pdfHref
+								a.btn.btn-secondary.cta-link(href=item.pdfHref target='_blank')= translate('view_pdf')
 					.template-details-container
 						if item.author
 							.template-detail

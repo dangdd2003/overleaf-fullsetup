@@ -70,7 +70,8 @@ const ERRORS = {
   item_not_found: NOT_FOUND,
   template_not_found: NOT_FOUND,
   source_acquisition_failed: {
-    status: 502,
+    // Not 502: a CDN in front of the site replaces that with its own error page
+    status: 503,
     titleKey: 'template_source_unavailable',
     title: 'Template source unavailable',
     messageKey: 'template_source_unavailable_message',
@@ -220,10 +221,10 @@ async function _openTemplate(req, res) {
   } catch (err) {
     const { code, status } = errorFor(err?.code, err)
     incMetric('open_total', { result: code })
-    if (status >= 500 && status !== 503 && status !== 502) {
+    if (status >= 500 && status !== 503) {
       logError('open_failed', err, { token, userId: String(userId), code, reasons: err?.reasons })
     } else {
-      logWarn('open_rejected', { token, userId: String(userId), code })
+      logWarn('open_rejected', { token, userId: String(userId), code, reasons: err?.reasons })
     }
     if (status === 503) {
       res.set('Retry-After', '30')
