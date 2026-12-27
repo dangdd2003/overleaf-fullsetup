@@ -49,6 +49,8 @@ block content
 											maxlength='255'
 											value=userEmail
 											data-ol-contact-form-email-input
+											data-ol-required-message=translate('this_field_is_required')
+											data-ol-invalid-message=translate('invalid_email_format')
 										)
 									.form-group
 										label.form-label(for='contact-us-subject') #{translate('subject')}
@@ -58,6 +60,7 @@ block content
 												required
 												autocomplete='off'
 												maxlength='255'
+												data-ol-required-message=translate('this_field_is_required')
 											)
 									label.form-label(for='contact-us-sub-subject') #{translate('what_do_you_need_help_with')}
 									.mb-3
@@ -65,6 +68,7 @@ block content
 											name='subSubject'
 											required
 											autocomplete='off'
+											data-ol-required-message=translate('this_field_is_required')
 										)
 											option(value='' selected disabled) #{translate('please_select')}…
 											each topic in topics
@@ -81,6 +85,7 @@ block content
 											name='message'
 											required
 											maxlength='10000'
+											data-ol-required-message=translate('this_field_is_required')
 										)
 									.mb-3.d-none
 										label.visually-hidden(for='important-message') #{translate('important_message')}

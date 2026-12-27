@@ -8,7 +8,8 @@ import { TOOL_GROUP_KEYS } from '../../../../../app/src/Features/Subscription/Ad
 import { hasAccess as hasPandocAccess } from '../../../../pandoc-conversions/app/src/PandocAccess.mjs'
 import { hasAccess as hasBulkImportAccess } from '../../../../bulk-import/app/src/BulkImportAccess.mjs'
 import { hasAccess as hasPythonAccess } from '../../../../python-runner/app/src/PythonRunnerAccess.mjs'
-import { hasFastCompileAccess } from '../../../../../app/src/Features/Compile/FastCompileAccess.mjs'
+import { hasCurrentPageCompileAccess } from '../../../../../app/src/Features/Compile/CurrentPageCompileAccess.mjs'
+import { hasPhitexAccess } from '../../../../../app/src/Features/Compile/PhitexAccess.mjs'
 import { getAccess as getReferencesAccess } from '../../../../references/app/src/ReferencesAccess.mjs'
 
 const findUser = vi.hoisted(() => vi.fn())
@@ -37,11 +38,12 @@ const FLAGS = [
   'enablePandocConversions',
   'enableBulkImport',
   'enablePythonRunner',
-  'enableFastCompile',
+  'enableCurrentPageCompile',
   'enableReferences',
   'enableGitBridge',
   'enableMcp',
   'enableCollaboration',
+  'enableTemplateGallery',
 ]
 const KEYS = [
   'githubSync',
@@ -53,19 +55,21 @@ const KEYS = [
   'pandocConversions',
   'bulkImport',
   'pythonRunner',
-  'fastCompile',
+  'currentPageCompile',
+  'phitex',
   'gitBridge',
   'mcp',
   ...TOOL_GROUP_KEYS,
   'symbolPalette',
   'ai',
+  'templatePublishing',
   'accountLinking',
   'library',
 ]
 
 describe('effectiveFeatures', () => {
   const original = Object.fromEntries(
-    [...FLAGS, 'references', 'aiAssist'].map(k => [k, Settings[k]])
+    [...FLAGS, 'references', 'aiAssist', 'safeCompilers'].map(k => [k, Settings[k]])
   )
   beforeEach(() => vi.clearAllMocks())
   afterEach(() => Object.assign(Settings, original))
@@ -73,6 +77,7 @@ describe('effectiveFeatures', () => {
   function setUp({ override, siteWide = true } = {}) {
     for (const flag of FLAGS) Settings[flag] = siteWide
     Settings.aiAssist = { enabled: siteWide, webToolsEnabled: siteWide }
+    Settings.safeCompilers = siteWide ? ['pdflatex', 'phitex'] : ['pdflatex']
     Settings.references = { zotero: { clientKey: 'k', clientSecret: 's' } }
     const user = {
       featuresOverrides:
@@ -111,17 +116,31 @@ describe('effectiveFeatures', () => {
         pandocConversions: await hasPandocAccess(USER_ID),
         bulkImport: await hasBulkImportAccess(USER_ID),
         pythonRunner: await hasPythonAccess(USER_ID),
-        fastCompile: await hasFastCompileAccess(USER_ID),
+        currentPageCompile: await hasCurrentPageCompileAccess(USER_ID),
+        phitex: await hasPhitexAccess(USER_ID),
         gitBridge: on,
         mcp: on,
         ...Object.fromEntries(TOOL_GROUP_KEYS.map(key => [key, on])),
         symbolPalette: on,
         ai: on,
+        templatePublishing: on,
         accountLinking,
         library,
       })
     }
   )
+
+  it('has no template storage limit unless an admin set one', async () => {
+    setUp()
+    expect((await effectiveFeatures(USER_ID, {})).templateStorage).toBe(undefined)
+    expect(
+      (await effectiveFeatures(USER_ID, { templateStorage: 50 })).templateStorage
+    ).toBe(50)
+    Settings.enableTemplateGallery = false
+    expect(
+      (await effectiveFeatures(USER_ID, { templateStorage: 50 })).templateStorage
+    ).toBe(undefined)
+  })
 
   it('reports only the tool groups the site offers', async () => {
     setUp()

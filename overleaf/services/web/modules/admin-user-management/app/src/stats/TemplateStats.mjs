@@ -2,7 +2,7 @@ import Settings from '@overleaf/settings'
 import { getCollectionInternal } from '../../../../../app/src/infrastructure/mongodb.mjs'
 import { knownCounts, runPipeline } from './StatsQueries.mjs'
 
-const STATES = ['pending', 'published', 'rejected', 'unpublished']
+const STATES = ['uploaded', 'pending', 'published', 'rejected', 'unpublished']
 
 async function uploads() {
   const collection = await getCollectionInternal('templateGalleryUploads')

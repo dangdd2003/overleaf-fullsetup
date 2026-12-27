@@ -4,7 +4,7 @@ import sinon from 'sinon'
 import { AiAssistRunControl } from '../../../app/src/AiAssistRunControl.mjs'
 import { AiAssistRunManager } from '../../../app/src/AiAssistRunManager.mjs'
 
-// These tests exercise cross-instance Redis control, not Mongo-backed billing.
+// These tests exercise cross-instance Redis control.
 vi.mock('../../../app/src/AiAssistMeteredProvider.mjs', async importOriginal => ({
   ...(await importOriginal()),
   meteredProvider: client => client,

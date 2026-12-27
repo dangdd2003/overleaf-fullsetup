@@ -1,3 +1,4 @@
+import { readSettings, resolveChatModel } from "../../provider-store";
 import HoverHint from '@/shared/components/hover-hint'
 import {
   ChangeEvent,
@@ -49,11 +50,10 @@ import useEventListener from "@/shared/hooks/use-event-listener";
 import { AttachmentRef } from "../../agent/context/types";
 import { parseAttachmentRef } from "../../agent/context/attachments";
 import { AgentMode, nextMode } from "../../agent/agent-mode";
+import { ChatModelPicker } from "./chat-model-picker";
 import { ContextUsageMeter } from "./context-usage-meter";
 import { ContextUsagePopover } from "./context-usage-popover";
-import { ChatModelPicker } from "./chat-model-picker";
 import useCreditBalance from "@/features/subscription/hooks/use-credit-balance";
-import { readSettings, resolveChatModel } from "../../provider-store";
 import type { ContextUsageSnapshot } from "../../agent/context/context-usage-types";
 import {
   LocalSlashCommand,
@@ -236,8 +236,6 @@ export function AgentComposer({
   projectId,
   webSearchEnabled = false,
   onWebSearchEnabledChange,
-  chatModel,
-  onChatModelChange,
   running,
   disabled = false,
   paths = [],
@@ -259,13 +257,15 @@ export function AgentComposer({
   onContextOpenChange,
   onLocalCommand,
   compacting = false,
+  chatModel,
+  onChatModelChange,
 }: {
   projectId?: string;
   webSearchEnabled?: boolean;
   onWebSearchEnabledChange?: (enabled: boolean) => void;
+  running: boolean;
   chatModel?: "fast" | "advanced";
   onChatModelChange?: (model: "fast" | "advanced") => void;
-  running: boolean;
   disabled?: boolean;
   paths?: string[];
   chatId?: string | null;
@@ -401,7 +401,9 @@ export function AgentComposer({
   );
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const contextMeterRef = useRef<HTMLButtonElement>(null);
+  const creditMeterRef = useRef<HTMLButtonElement>(null);
   const { balance: creditBalance } = useCreditBalance(running);
+  const [creditPopoverOpen, setCreditPopoverOpen] = useState(false);
   const [, refreshModels] = useState(0);
   useEffect(() => {
     const refresh = () => refreshModels(value => value + 1);
@@ -514,7 +516,8 @@ export function AgentComposer({
     },
   };
 
-  const currentModeConfig = modeConfig[mode || "manual"] || modeConfig.manual;
+  const effectiveMode = mode || "manual";
+  const currentModeConfig = modeConfig[effectiveMode] || modeConfig.manual;
 
   /**
    * Pick a mode by typing the number shown against it, like Claude Code.
@@ -1055,7 +1058,10 @@ export function AgentComposer({
     }
     if (event.key === "Tab" && event.shiftKey) {
       event.preventDefault();
-      if (!modeUpdating) onModeChange?.(nextMode(mode || "manual"));
+      if (!modeUpdating) {
+        const next = nextMode(effectiveMode);
+        onModeChange?.(next);
+      }
       return;
     }
     if (slashOpen && !event.shiftKey) {
@@ -1490,7 +1496,7 @@ export function AgentComposer({
               {localLabelFor(typedLocal.command)}
             </span>
             <span className="ai-assist-slash-hint-args">
-              {t("ai_assist_slash_compact_args", typedLocal.command.argumentHint)}
+              {typedLocal.command.argumentHint}
             </span>
           </div>
         )}
@@ -1704,11 +1710,9 @@ export function AgentComposer({
                       },
                     },
                     {
+                      // Slide left rather than past the panel's edge
                       name: "preventOverflow",
-                      options: {
-                        altAxis: false,
-                        mainAxis: false,
-                      },
+                      options: { padding: 8 },
                     },
                   ],
                 }}
@@ -1717,8 +1721,12 @@ export function AgentComposer({
                 {(["manual", "acceptEdits", "plan"] as AgentMode[]).map((m) => (
                   <OLDropdownItem
                     key={m}
-                    className={`ai-assist-mode-menu-row ${m === (mode || "manual") ? "is-selected" : ""}`}
-                    onClick={() => onModeChange?.(m)}
+                    as="button"
+                    type="button"
+                    className={`ai-assist-mode-menu-row ${m === effectiveMode ? "is-selected" : ""}`}
+                    onClick={() => {
+                      onModeChange?.(m);
+                    }}
                   >
                     <span className="ai-assist-mode-item-icon">
                       {modeConfig[m].icon}
@@ -1761,6 +1769,9 @@ export function AgentComposer({
               advancedConfigured={Boolean(readSettings()?.model)}
               onSelectModel={(model) => onChatModelChange?.(model)}
               creditBalance={creditBalance}
+              creditPopoverOpen={creditPopoverOpen}
+              onCreditPopoverOpenChange={setCreditPopoverOpen}
+              creditMeterRef={creditMeterRef}
             />
             <ChatSendButton
               running={running && !hasContent}

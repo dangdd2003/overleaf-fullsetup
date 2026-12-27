@@ -1,5 +1,5 @@
 import { expect } from 'chai'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import fetchMock from 'fetch-mock'
 import { ChatHistoryMenu } from '../../../../../frontend/js/features/ai-assist/components/agent/chat-history-menu'
 import { resetDocumentFocus } from '../../helpers/document-focus'
@@ -62,6 +62,58 @@ describe('ChatHistoryMenu rename', function () {
     await waitFor(() => {
       expect(screen.getByText('Original title')).to.exist
       expect(screen.queryByText('New title')).to.be.null
+    })
+  })
+})
+
+describe('ChatHistoryMenu delete', function () {
+  beforeEach(function () {
+    fetchMock.removeRoutes().clearHistory()
+    fetchMock.get(`/ai-assist/projects/${PROJECT}/chats`, {
+      chats: [
+        {
+          id: 'chat_a',
+          title: 'Original title',
+          createdAt: 1,
+          updatedAt: Date.now(),
+          messageCount: 1,
+        },
+      ],
+    })
+  })
+
+  afterEach(function () {
+    fetchMock.removeRoutes().clearHistory()
+    resetDocumentFocus()
+  })
+
+  it('deletes only once confirmed', async function () {
+    const deleted: string[] = []
+    render(
+      <ChatHistoryMenu
+        projectId={PROJECT}
+        activeChatId="other"
+        onOpen={() => {}}
+        onDelete={async id => {
+          deleted.push(id)
+        }}
+      />
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Chat history' }))
+    await screen.findByText('Original title')
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    let dialog = await screen.findByRole('dialog')
+    expect(deleted).to.deep.equal([])
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    expect(deleted).to.deep.equal([])
+    expect(screen.getByText('Original title')).to.exist
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }))
+    expect(deleted).to.deep.equal(['chat_a'])
+    await waitFor(() => {
+      expect(screen.queryByText('Original title')).to.be.null
     })
   })
 })

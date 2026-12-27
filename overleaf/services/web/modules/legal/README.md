@@ -18,7 +18,7 @@ The page is shown in the site language. It links to the contact page (`/contact`
 
 Review the page's policy text for your deployment before making it public. It makes promises on your behalf, for example that Google user data is not used to train AI models. If you turn on AI Assist, choose a provider whose terms allow you to keep them.
 
-The page is public while the rest of the site may require login. `/robots.txt` allows crawlers to access `/legal` and disallows other paths. No additional database or environment configuration is used.
+The page is public while the rest of the site may require login. `/robots.txt` allows crawlers to access the home page, `/legal` and the static assets they load, and disallows other paths. No additional database or environment configuration is used.
 
 ## Developer design
 

@@ -1,118 +1,81 @@
-import { describe, it, beforeEach, vi, expect } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 
-const modulePath =
-  '../../../app/src/GoogleDriveWebhookController.mjs'
+const db = { googleDriveUserCredentials: { findOne: vi.fn() } }
+const projects = { pollUser: vi.fn(async () => {}) }
 
-describe('GoogleDriveWebhookController', () => {
-  let GoogleDriveWebhookController
+vi.mock('@overleaf/logger', () => ({
+  default: { warn: vi.fn(), info: vi.fn(), error: vi.fn(), debug: vi.fn() },
+}))
+vi.mock('../../../../../app/src/infrastructure/mongodb.mjs', () => ({ db }))
+vi.mock('../../../app/src/GoogleDriveProjects.mjs', () => ({ projects }))
 
-  const userId = '60d5ecb8b392d40015b6d5a1'
+const userId = '60d5ecb8b392d40015b6d5a1'
+const token = 'channel-token-123'
 
-  const logger = {
-    debug: vi.fn(),
-    info: vi.fn(),
-    warn: vi.fn(),
-    error: vi.fn(),
-  }
+function response() {
+  return { sendStatus: vi.fn() }
+}
 
-  const db = {
-    googleDriveUserCredentials: {
-      findOne: vi.fn(),
-    },
-  }
+describe('GoogleDriveWebhookController', function () {
+  let controller
 
-  const GoogleDriveSyncManager = {
-    pollUserChanges: vi.fn(),
-  }
-
-  vi.doMock('@overleaf/logger', () => ({ default: logger }))
-  vi.doMock('../../../../../app/src/infrastructure/mongodb.mjs', () => ({
-    db,
-  }))
-  vi.doMock(
-    '../../../app/src/GoogleDriveSyncManager.mjs',
-    () => ({ default: GoogleDriveSyncManager, ...GoogleDriveSyncManager })
-  )
-
-  let req, res
-
-  beforeEach(async () => {
+  beforeEach(async function () {
+    vi.useFakeTimers()
     vi.clearAllMocks()
+    db.googleDriveUserCredentials.findOne.mockResolvedValue({
+      user_id: { toString: () => userId },
+      watchChannelToken: token,
+    })
+    controller = (await import('../../../app/src/GoogleDriveWebhookController.mjs')).default
+  })
+
+  afterEach(function () {
     vi.useRealTimers()
+  })
 
-    req = {
-      headers: {
-        'x-goog-channel-id': 'chan-123',
-        'x-goog-channel-token': 'valid-token-secret-123',
-        'x-goog-resource-state': 'change',
+  it('answers 200 and checks nothing without channel headers', async function () {
+    const res = response()
+    await controller.handleWebhook({ headers: {} }, res)
+    await vi.runAllTimersAsync()
+    expect(res.sendStatus).toHaveBeenCalledWith(200)
+    expect(projects.pollUser).not.toHaveBeenCalled()
+  })
+
+  it('checks nothing for a wrong channel token', async function () {
+    const res = response()
+    await controller.handleWebhook(
+      { headers: { 'x-goog-channel-id': 'c1', 'x-goog-channel-token': 'nope' } },
+      res
+    )
+    await vi.runAllTimersAsync()
+    expect(projects.pollUser).not.toHaveBeenCalled()
+  })
+
+  it('debounces a burst of notifications into one check', async function () {
+    const headers = {
+      'x-goog-channel-id': 'c1',
+      'x-goog-channel-token': token,
+      'x-goog-resource-state': 'change',
+    }
+    await controller.handleWebhook({ headers }, response())
+    await controller.handleWebhook({ headers }, response())
+    await vi.runAllTimersAsync()
+    expect(projects.pollUser).toHaveBeenCalledTimes(1)
+    expect(projects.pollUser).toHaveBeenCalledWith(userId)
+  })
+
+  it('does not check on the handshake ping', async function () {
+    await controller.handleWebhook(
+      {
+        headers: {
+          'x-goog-channel-id': 'c1',
+          'x-goog-channel-token': token,
+          'x-goog-resource-state': 'sync',
+        },
       },
-    }
-
-    res = {
-      sendStatus: vi.fn().mockReturnThis(),
-      status: vi.fn().mockReturnThis(),
-      send: vi.fn().mockReturnThis(),
-    }
-
-    const mod = await import(modulePath)
-    GoogleDriveWebhookController = mod.default
-  })
-
-  it('responds 200 and ignores if channel id is missing', async () => {
-    req.headers['x-goog-channel-id'] = undefined
-
-    await GoogleDriveWebhookController.handleWebhook(req, res)
-
-    expect(res.sendStatus).toHaveBeenCalledWith(200)
-    expect(GoogleDriveSyncManager.pollUserChanges).not.toHaveBeenCalled()
-  })
-
-  it('responds 200 and drops if credentials not found for channel id', async () => {
-    db.googleDriveUserCredentials.findOne.mockResolvedValue(null)
-
-    await GoogleDriveWebhookController.handleWebhook(req, res)
-
-    expect(res.sendStatus).toHaveBeenCalledWith(200)
-    expect(GoogleDriveSyncManager.pollUserChanges).not.toHaveBeenCalled()
-  })
-
-  it('responds 200 and drops if token signature mismatch', async () => {
-    db.googleDriveUserCredentials.findOne.mockResolvedValue({
-      user_id: userId,
-      watchChannelToken: 'different-token',
-    })
-
-    await GoogleDriveWebhookController.handleWebhook(req, res)
-
-    expect(res.sendStatus).toHaveBeenCalledWith(200)
-    expect(logger.warn).toHaveBeenCalled()
-    expect(GoogleDriveSyncManager.pollUserChanges).not.toHaveBeenCalled()
-  })
-
-  it('responds 200 immediately on sync handshake ping without polling', async () => {
-    req.headers['x-goog-resource-state'] = 'sync'
-    db.googleDriveUserCredentials.findOne.mockResolvedValue({
-      user_id: userId,
-      watchChannelToken: 'valid-token-secret-123',
-    })
-
-    await GoogleDriveWebhookController.handleWebhook(req, res)
-
-    expect(res.sendStatus).toHaveBeenCalledWith(200)
-    expect(GoogleDriveSyncManager.pollUserChanges).not.toHaveBeenCalled()
-  })
-
-  it('responds 200 immediately and schedules debounced poll on valid change event', async () => {
-    db.googleDriveUserCredentials.findOne.mockResolvedValue({
-      user_id: userId,
-      watchChannelToken: 'valid-token-secret-123',
-    })
-
-    await GoogleDriveWebhookController.handleWebhook(req, res)
-
-    expect(res.sendStatus).toHaveBeenCalledWith(200)
-    // Fast response before poll finishes
-    await new Promise(resolve => setTimeout(resolve, 50))
-    expect(GoogleDriveSyncManager.pollUserChanges).toHaveBeenCalledWith(userId)
+      response()
+    )
+    await vi.runAllTimersAsync()
+    expect(projects.pollUser).not.toHaveBeenCalled()
   })
 })

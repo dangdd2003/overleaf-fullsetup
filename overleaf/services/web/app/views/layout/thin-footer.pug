@@ -43,7 +43,7 @@ footer.site-footer
 				each item in nav.right_footer
 					li
 						if item.url
-							a(href=item.url class=item.class aria-label=item.label) !{item.text}
+							a(href=item.url class=item.class aria-label=item.label) !{translate(item.text)}
 						else
 							| !{item.text}
 		if settings.env === 'server-ce'

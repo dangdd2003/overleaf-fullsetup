@@ -1,4 +1,5 @@
 import { expressify } from '@overleaf/promise-utils'
+import { RequestFailedError } from '@overleaf/fetch-utils'
 import ChatApiHandler from '../../../../app/src/Features/Chat/ChatApiHandler.mjs'
 import EditorRealTimeController from '../../../../app/src/Features/Editor/EditorRealTimeController.mjs'
 import SessionManager from '../../../../app/src/Features/Authentication/SessionManager.mjs'
@@ -15,9 +16,14 @@ async function getThreads(req, res) {
 
 async function getThread(req, res) {
   const { project_id: projectId, thread_id: threadId } = req.params
-  const thread = await ChatApiHandler.promises.getThread(projectId, threadId)
-  if (!thread) {
-    return res.sendStatus(404)
+  let thread
+  try {
+    thread = await ChatApiHandler.promises.getThread(projectId, threadId)
+  } catch (err) {
+    if (err instanceof RequestFailedError && err.response.status === 404) {
+      return res.sendStatus(404)
+    }
+    throw err
   }
   await ChatManager.promises.injectUserInfoIntoThreads({ [threadId]: thread })
   res.json(thread)

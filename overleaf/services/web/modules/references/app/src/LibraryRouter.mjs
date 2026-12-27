@@ -3,6 +3,7 @@ import RateLimiterMiddleware from '../../../../app/src/Features/Security/RateLim
 import SessionManager from '../../../../app/src/Features/Authentication/SessionManager.mjs'
 import { RateLimiter } from '../../../../app/src/infrastructure/RateLimiter.mjs'
 import { expressify } from '@overleaf/promise-utils'
+import { libraryBody } from './LibraryBodyParser.mjs'
 import { getAccess } from './ReferencesAccess.mjs'
 import LibraryController from './LibraryController.mjs'
 
@@ -34,12 +35,20 @@ const LibraryRouter = {
     webRouter.get('/library/references/export', auth, requireLibrary, LibraryController.export)
     // With the ids in the body, for more of them than a URL can hold
     webRouter.post('/library/references/export', auth, requireLibrary, LibraryController.export)
-    webRouter.post('/library/references', auth, requireLibrary, write, LibraryController.add)
+    webRouter.post(
+      '/library/references',
+      auth,
+      requireLibrary,
+      write,
+      libraryBody,
+      LibraryController.add
+    )
     webRouter.post(
       '/library/references/parse',
       auth,
       requireLibrary,
       RateLimiterMiddleware.rateLimit(parseLimiter),
+      libraryBody,
       LibraryController.parse
     )
     webRouter.post(
@@ -47,6 +56,7 @@ const LibraryRouter = {
       auth,
       requireLibrary,
       RateLimiterMiddleware.rateLimit(matchLimiter),
+      libraryBody,
       LibraryController.match
     )
     webRouter.patch('/library/references/:id', auth, requireLibrary, write, LibraryController.update)

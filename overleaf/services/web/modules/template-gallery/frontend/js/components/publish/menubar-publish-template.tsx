@@ -10,7 +10,8 @@ import { getProjectTemplate, type ProjectTemplateResponse } from './publish-api'
 import PublishTemplateModal from './publish-template-modal'
 
 // File menu > "Manage template": publish the project to the template gallery
-// (admins), or submit it for review (owners, when the admin allows it).
+// (admins), or submit it for review (owners, when the admin allows it), and
+// unpublish it.
 function MenubarPublishTemplate() {
   const { t } = useTranslation()
   const enabled = getMeta('ol-ExposedSettings')?.templateGalleryEnabled === true
@@ -59,7 +60,7 @@ function MenubarPublishTemplate() {
       key={openCount}
       show={show}
       onHide={() => setShow(false)}
-      projectId={projectId}
+      source={{ projectId }}
       projectName={project?.name ?? ''}
       userName={userName}
       data={data}

@@ -1,9 +1,22 @@
 import AuthenticationController from '../../../../app/src/Features/Authentication/AuthenticationController.mjs'
 import LegalController from './LegalController.mjs'
 
-// Upstream public/robots.txt, with only the legal page opened to crawlers so
-// services such as Google's OAuth verification can read the privacy policy
-const ROBOTS_TXT = 'User-agent: *\nAllow: /legal\nDisallow: /\n'
+// Upstream public/robots.txt, with only the homepage, the legal page and the
+// static assets they load opened to crawlers, for link previews, search
+// results and Google's OAuth branding verification
+const ROBOTS_TXT = `User-agent: *
+Allow: /$
+Allow: /legal
+Allow: /img/
+Allow: /images/
+Allow: /js/
+Allow: /stylesheets/
+Allow: /fonts/
+Allow: /favicon
+Allow: /apple-touch-icon
+Allow: /app-icon
+Disallow: /
+`
 
 const LegalRouter = {
   // The app-level hook runs before the static middleware that serves

@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { AssistantBlock, ToolCallRecord } from '../../agent/agent-messages'
 import { ApprovalContext, ApprovalDecision, ConnectorApproval } from '../../agent/agent-events'
 import { EditRequest } from '../../agent/project-handle'
-import { ToolCallCard } from './tool-call-card'
+import { SETTINGS_WRITE_TOOLS, ToolCallCard } from './tool-call-card'
 import { ThinkingBlock } from './thinking-block'
 import { EditApprovalCard } from './edit-approval-card'
 import { SettingsApprovalCard } from './settings-approval-card'
@@ -208,7 +208,7 @@ const settledCalls = (calls: ToolCallRecord[]) =>
  * spelling out every kind at that point stops being readable.
  */
 export function summariseToolCallActions(
-  toolCalls: Array<{ name: string; result?: unknown }>
+  toolCalls: Array<{ name: string; result?: unknown; isError?: boolean }>
 ): string {
   if (!Array.isArray(toolCalls) || toolCalls.length === 0) return ''
 
@@ -219,6 +219,7 @@ export function summariseToolCallActions(
   }
   let feedbackSent = false
   let cancelledTools = 0
+  let failedFetches = 0
   let validCount = 0
   for (const call of toolCalls) {
     if (!call || !call.name) continue
@@ -250,6 +251,20 @@ export function summariseToolCallActions(
       (COMMENT_WRITE_TOOLS.has(call.name) || call.name === 'add_review') &&
       (isRejected || status === 'denied' || status === 'error')
     ) {
+      continue
+    }
+    if (
+      SETTINGS_WRITE_TOOLS.has(call.name) &&
+      isRecord(call.result) &&
+      call.result.error
+    ) {
+      continue
+    }
+    if (
+      call.name === 'web_fetch' &&
+      (call.isError || (isRecord(call.result) && call.result.error))
+    ) {
+      failedFetches++
       continue
     }
     counts[call.name] = (counts[call.name] ?? 0) + 1
@@ -289,6 +304,11 @@ export function summariseToolCallActions(
     parts.push(n === 1
       ? i18next.t('ai_assist_recap_fetch_one', 'fetched __n__ page', { n })
       : i18next.t('ai_assist_recap_fetch_many', 'fetched __n__ pages', { n }))
+  }
+  if (failedFetches > 0) {
+    parts.push(failedFetches === 1
+      ? i18next.t('ai_assist_recap_fetch_failed_one', 'couldn’t fetch __n__ page', { n: failedFetches })
+      : i18next.t('ai_assist_recap_fetch_failed_many', 'couldn’t fetch __n__ pages', { n: failedFetches }))
   }
   const compileCount =
     (counts['compile_project'] ?? 0) +

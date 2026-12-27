@@ -26,8 +26,24 @@ describe('<GitTokensWidget />', function () {
     window.metaAttributesCache.delete('ol-mcpServerAccess')
     window.metaAttributesCache.delete('ol-gitBridgeEnabled')
     window.metaAttributesCache.delete('ol-mcpEnabled')
+    window.metaAttributesCache.delete('ol-personalAccessTokens')
     fetchMock.removeRoutes().clearHistory()
     sinon.restore()
+  })
+
+  it('shows the tokens the page carries on the first render, with no request', function () {
+    window.metaAttributesCache.set('ol-personalAccessTokens', [
+      {
+        _id: 'token-1',
+        name: 'Git Token',
+        tokenPrefix: 'olp_1234',
+        createdAt: '2026-08-24T00:00:00.000Z',
+      },
+    ])
+    render(<GitTokensWidget />)
+    expect(screen.getByText('olp_1234************')).to.exist
+    expect(screen.queryByText(/Previously generated tokens/)).to.equal(null)
+    expect(fetchMock.callHistory.calls()).to.have.length(0)
   })
 
   it('disables the Git scope when a site admin turned Git off', async function () {
@@ -414,4 +430,49 @@ describe('<GitTokensWidget />', function () {
       expect(screen.queryByRole('alert')).to.be.null
     })
   })
+
+  it('never words an MCP-only token as a Git token, and shows the MCP setup', async function () {
+    window.metaAttributesCache.set('ol-mcpEnabled', true)
+    window.metaAttributesCache.set('ol-ExposedSettings', {
+      ...window.metaAttributesCache.get('ol-ExposedSettings'),
+      siteUrl: 'https://tex.example.com',
+    })
+    window.metaAttributesCache.set('ol-personalAccessTokens', [
+      {
+        _id: 'token-1',
+        tokenPrefix: 'olp_1234',
+        createdAt: '2026-08-24T00:00:00.000Z',
+        scopes: ['mcp'],
+      },
+    ])
+    render(<GitTokensWidget />)
+
+    expect(screen.queryByText('Your Git authentication tokens')).to.be.null
+    expect(screen.getByText('https://tex.example.com/mcp')).to.exist
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
+    expect(
+      await screen.findByText(
+        'Are you sure you want to delete this token? Anything configured with it will lose access.'
+      )
+    ).to.exist
+  })
+
+  it('titles the new-token dialog by the scopes of the token', async function () {
+    window.metaAttributesCache.set('ol-gitBridgeEnabled', false)
+    window.metaAttributesCache.set('ol-mcpEnabled', true)
+    fetchMock.get('/user/personal-access-tokens', [])
+    fetchMock.post('/user/personal-access-tokens', { token: 'olp_mcp' })
+    render(<GitTokensWidget />)
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Generate token' })
+    )
+
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByRole('heading').textContent).to.equal(
+      'Personal access token'
+    )
+    expect(dialog.textContent).not.to.match(/Git/)
+  })
+
 })

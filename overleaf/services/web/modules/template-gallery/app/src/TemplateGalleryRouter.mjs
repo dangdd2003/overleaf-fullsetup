@@ -2,16 +2,21 @@ import express from 'express'
 import AuthenticationController from '../../../../app/src/Features/Authentication/AuthenticationController.mjs'
 import AuthorizationMiddleware from '../../../../app/src/Features/Authorization/AuthorizationMiddleware.mjs'
 import RateLimiterMiddleware from '../../../../app/src/Features/Security/RateLimiterMiddleware.mjs'
+import ProjectUploadController from '../../../../app/src/Features/Uploads/ProjectUploadController.mjs'
+import SessionManager from '../../../../app/src/Features/Authentication/SessionManager.mjs'
+import { multerErrorHandler } from '../../../../app/src/infrastructure/Multer.mjs'
 import { RateLimiter } from '../../../../app/src/infrastructure/RateLimiter.mjs'
 import GalleryController from './controllers/GalleryController.mjs'
 import * as OpenController from './controllers/OpenController.mjs'
 import * as SearchController from './controllers/SearchController.mjs'
 import AdminController from './controllers/AdminController.mjs'
 import PublishController from './controllers/PublishController.mjs'
+import PublishSettings from './publish/PublishSettings.mjs'
 import * as StorageController from './controllers/StorageController.mjs'
 import { registerEgressRoutes } from './EgressRoutes.mjs'
 import GalleryReadService from './services/GalleryReadService.mjs'
 import requireSiteAdminJson from './middleware/requireSiteAdminJson.mjs'
+import { logError } from './observability/Log.mjs'
 import { SCOPES, scopeBase } from './util/GalleryUrls.mjs'
 
 // Item routes take a 12-letter token. Express matches routes
@@ -63,6 +68,24 @@ export function exposeTemplateLinks(req, res, next) {
           ? { ...link, name: translate(link.nameKey) }
           : link
       ),
+    }
+  }
+  next()
+}
+
+// Shows "Template management" in the account menu while users can submit
+// templates. Admins also have it in the admin menu.
+export async function exposeTemplateManagement(req, res, next) {
+  const exposed = res.locals.ExposedSettings
+  if (exposed && SessionManager.getLoggedInUserId(req.session)) {
+    try {
+      const { allowUserSubmissions } = await PublishSettings.get()
+      res.locals.ExposedSettings = {
+        ...exposed,
+        templateManagementEnabled: allowUserSubmissions,
+      }
+    } catch (err) {
+      logError('tg.publish.settings_get_failed', err)
     }
   }
   next()
@@ -153,6 +176,54 @@ export function apply(webRouter) {
     publishJsonParser,
     publishRateLimit,
     PublishController.withdrawProjectTemplate
+  )
+
+  // Template management: the signed-in user's own templates. The service
+  // checks the owner of each one.
+  webRouter.get(
+    '/user/templates',
+    requireLogin,
+    PublishController.renderManagementPage
+  )
+  webRouter.get(
+    '/user/templates/api/templates',
+    requireLogin,
+    PublishController.listOwnTemplates
+  )
+  webRouter.post(
+    '/user/templates/api/uploads',
+    requireLogin,
+    publishRateLimit,
+    ProjectUploadController.multerMiddleware,
+    PublishController.uploadTemplate,
+    multerErrorHandler
+  )
+  const OWN_TEMPLATE = '/user/templates/api/templates/:token([a-z]{12})'
+  webRouter.post(
+    `${OWN_TEMPLATE}/publication`,
+    requireLogin,
+    publishJsonParser,
+    publishRateLimit,
+    PublishController.publishOwnUpload
+  )
+  webRouter.delete(
+    `${OWN_TEMPLATE}/publication`,
+    requireLogin,
+    publishJsonParser,
+    publishRateLimit,
+    PublishController.withdrawOwnTemplate
+  )
+  webRouter.delete(
+    OWN_TEMPLATE,
+    requireLogin,
+    publishJsonParser,
+    publishRateLimit,
+    PublishController.deleteOwnTemplate
+  )
+  webRouter.get(
+    `${OWN_TEMPLATE}/files/:version([0-9]+)/:format`,
+    requireLogin,
+    PublishController.getOwnFile
   )
 
   // Links of the previous module version

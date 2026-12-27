@@ -146,6 +146,9 @@ vi.mock('../../../../../app/src/Features/Project/ProjectGetter.mjs', () => ({
 vi.mock('../../../../../app/src/Features/Project/ProjectCreationHandler.mjs', () => ({
   default: { promises: {} },
 }))
+vi.mock('../../../../../app/src/Features/Project/ProjectRootDocManager.mjs', () => ({
+  default: { promises: { setRootDocAutomatically: async () => {} } },
+}))
 vi.mock('../../../../../app/src/Features/Project/ProjectDeleter.mjs', () => ({
   default: { promises: {} },
 }))
@@ -347,7 +350,7 @@ describe('GitHub sync algorithm (real git, in-memory project)', function () {
     await remoteCommit({ 'other.tex': 'b\n' })
     state.docs.set('main.tex', ['a2'])
 
-    const result = await GitHubSyncManager.promises.push(PROJECT_ID)
+    const result = await GitHubSyncManager.promises.sync(PROJECT_ID)
 
     expect(result.code).to.equal('ok')
     expect(docText('other.tex')).to.equal('b\n')
@@ -355,7 +358,7 @@ describe('GitHub sync algorithm (real git, in-memory project)', function () {
     expect(await remoteFile('other.tex')).to.equal('b\n')
     expect(doc().lastSyncedCommitSha).to.equal(await remoteSha())
 
-    const again = await GitHubSyncManager.promises.push(PROJECT_ID)
+    const again = await GitHubSyncManager.promises.sync(PROJECT_ID)
     expect(again.code).to.equal('upToDate')
     expect(await remoteFiles()).to.include('other.tex')
   })
@@ -363,7 +366,7 @@ describe('GitHub sync algorithm (real git, in-memory project)', function () {
   it('a successful pull advances the base to the pulled origin commit', async function () {
     const origin = await remoteCommit({ 'other.tex': 'b\n' })
 
-    const pulled = await GitHubSyncManager.promises.pull(PROJECT_ID)
+    const pulled = await GitHubSyncManager.promises.sync(PROJECT_ID)
 
     expect(pulled.code).to.equal('ok')
     expect(docText('other.tex')).to.equal('b\n')
@@ -374,10 +377,10 @@ describe('GitHub sync algorithm (real git, in-memory project)', function () {
 
   it('pull, edit the pulled line, push: no conflict and the edit is kept', async function () {
     await remoteCommit({ 'main.tex': 'a-remote\n' })
-    await GitHubSyncManager.promises.pull(PROJECT_ID)
+    await GitHubSyncManager.promises.sync(PROJECT_ID)
     state.docs.set('main.tex', ['a-local'])
 
-    const pushed = await GitHubSyncManager.promises.push(PROJECT_ID)
+    const pushed = await GitHubSyncManager.promises.sync(PROJECT_ID)
 
     expect(pushed.code).to.equal('ok')
     expect(await remoteFile('main.tex')).to.equal('a-local\n')
@@ -385,8 +388,8 @@ describe('GitHub sync algorithm (real git, in-memory project)', function () {
 
   it('pull twice: the second pull has nothing to apply and keeps the base', async function () {
     const origin = await remoteCommit({ 'other.tex': 'b\n' })
-    await GitHubSyncManager.promises.pull(PROJECT_ID)
-    const second = await GitHubSyncManager.promises.pull(PROJECT_ID)
+    await GitHubSyncManager.promises.sync(PROJECT_ID)
+    const second = await GitHubSyncManager.promises.sync(PROJECT_ID)
     expect(second.code).to.equal('upToDate')
     expect(doc().lastSyncedCommitSha).to.equal(origin)
   })
@@ -395,14 +398,14 @@ describe('GitHub sync algorithm (real git, in-memory project)', function () {
     await remoteCommit({ 'main.tex': 'remote\n', 'other.tex': 'b\n' })
     state.docCallHooks.set(2, () => state.docs.set('main.tex', ['editor']))
 
-    await GitHubSyncManager.promises.pull(PROJECT_ID)
+    await GitHubSyncManager.promises.sync(PROJECT_ID)
 
     expect(doc().lastSyncedCommitSha).to.equal(baseSha)
     expect(doc().outgoing).to.equal(true)
     expect(docText('main.tex')).to.equal('editor\n')
 
     // Editor and remote both changed the line since the base: a real conflict
-    const next = await GitHubSyncManager.promises.push(PROJECT_ID)
+    const next = await GitHubSyncManager.promises.sync(PROJECT_ID)
     expect(next.code).to.equal('conflict')
     expect(docText('main.tex')).to.equal('editor\n')
     expect(await remoteFile('main.tex')).to.equal('remote\n')
@@ -410,11 +413,11 @@ describe('GitHub sync algorithm (real git, in-memory project)', function () {
 
   it('a pull then a remote edit to the same line is a real conflict', async function () {
     await remoteCommit({ 'main.tex': 'one\n' })
-    await GitHubSyncManager.promises.pull(PROJECT_ID)
+    await GitHubSyncManager.promises.sync(PROJECT_ID)
     state.docs.set('main.tex', ['local'])
     await remoteCommit({ 'main.tex': 'two\n' })
 
-    const result = await GitHubSyncManager.promises.push(PROJECT_ID)
+    const result = await GitHubSyncManager.promises.sync(PROJECT_ID)
 
     expect(result.code).to.equal('conflict')
     expect(docText('main.tex')).to.equal('local\n')
@@ -422,15 +425,15 @@ describe('GitHub sync algorithm (real git, in-memory project)', function () {
 
   it('paths the sync never carries (workflows) do not block advancing the base', async function () {
     const origin = await remoteCommit({ '.github/workflows/ci.yml': 'on: push\n' })
-    await GitHubSyncManager.promises.pull(PROJECT_ID)
+    await GitHubSyncManager.promises.sync(PROJECT_ID)
     expect(doc().lastSyncedCommitSha).to.equal(origin)
   })
 
   it('a later push keeps remote files that a pull applied', async function () {
     await remoteCommit({ 'other.tex': 'b\n' })
-    await GitHubSyncManager.promises.pull(PROJECT_ID)
+    await GitHubSyncManager.promises.sync(PROJECT_ID)
 
-    await GitHubSyncManager.promises.push(PROJECT_ID)
+    await GitHubSyncManager.promises.sync(PROJECT_ID)
     expect(await remoteFile('other.tex')).to.equal('b\n')
     expect(await remoteFile('main.tex')).to.equal('a\n')
   })
@@ -440,18 +443,18 @@ describe('GitHub sync algorithm (real git, in-memory project)', function () {
     const remoteBefore = await remoteSha()
     state.failApplyOnce.add('b.tex')
 
-    const failure = await GitHubSyncManager.promises.pull(PROJECT_ID).catch(e => e)
+    const failure = await GitHubSyncManager.promises.sync(PROJECT_ID).catch(e => e)
     expect(failure).to.be.instanceOf(Error)
     expect(failure.message).to.match(/disk full/)
     expect(doc().lastSyncedCommitSha).to.equal(baseSha)
     expect(doc().syncState).to.equal('error')
 
-    const retry = await GitHubSyncManager.promises.pull(PROJECT_ID)
+    const retry = await GitHubSyncManager.promises.sync(PROJECT_ID)
     expect(retry.code).to.equal('ok')
     expect(docText('a.tex')).to.equal('A\n')
     expect(docText('b.tex')).to.equal('B\n')
 
-    await GitHubSyncManager.promises.push(PROJECT_ID)
+    await GitHubSyncManager.promises.sync(PROJECT_ID)
     expect(await remoteSha()).to.equal(remoteBefore)
     expect(await remoteFile('a.tex')).to.equal('A\n')
     expect(await remoteFile('b.tex')).to.equal('B\n')
@@ -466,12 +469,12 @@ describe('GitHub sync algorithm (real git, in-memory project)', function () {
     await fs.writeFile(path.join(remoteDir, 'reject-once'), '')
     state.docs.set('main.tex', ['a2'])
 
-    const rejected = await GitHubSyncManager.promises.push(PROJECT_ID).catch(e => e)
+    const rejected = await GitHubSyncManager.promises.sync(PROJECT_ID).catch(e => e)
     expect(rejected).to.be.instanceOf(Error)
     expect(doc().lastSyncedCommitSha).to.equal(baseSha)
     expect(await remoteFile('main.tex')).to.equal('a\n')
 
-    const retry = await GitHubSyncManager.promises.push(PROJECT_ID)
+    const retry = await GitHubSyncManager.promises.sync(PROJECT_ID)
     expect(retry.code).to.equal('ok')
     expect(await remoteFile('main.tex')).to.equal('a2\n')
   })
@@ -481,7 +484,7 @@ describe('GitHub sync algorithm (real git, in-memory project)', function () {
     state.docs.set('main.tex', ['a2'])
     // no clone exists yet: the first sync clones the remote, which is ahead of the base
 
-    await GitHubSyncManager.promises.push(PROJECT_ID)
+    await GitHubSyncManager.promises.sync(PROJECT_ID)
 
     expect(docText('x.tex')).to.equal('x\n')
     expect(await remoteFile('x.tex')).to.equal('x\n')
@@ -490,13 +493,13 @@ describe('GitHub sync algorithm (real git, in-memory project)', function () {
 
   it('resets leftovers of an earlier failed sync before reading the project', async function () {
     await remoteCommit({ 'x.tex': 'x\n' })
-    await GitHubSyncManager.promises.pull(PROJECT_ID)
+    await GitHubSyncManager.promises.sync(PROJECT_ID)
     const repoDir = SyncEngine.promises.repoDirFor(state.settings.githubSync.reposDir, PROJECT_ID)
     await fs.writeFile(path.join(repoDir, 'junk.tex'), 'junk\n')
     await fs.writeFile(path.join(repoDir, 'main.tex'), 'leftover\n')
     state.docs.set('main.tex', ['a2'])
 
-    await GitHubSyncManager.promises.push(PROJECT_ID)
+    await GitHubSyncManager.promises.sync(PROJECT_ID)
 
     expect(await remoteFiles()).not.to.include('junk.tex')
     expect(await remoteFile('main.tex')).to.equal('a2\n')
@@ -506,7 +509,7 @@ describe('GitHub sync algorithm (real git, in-memory project)', function () {
     await remoteCommit({ 'main.tex': 'remote\n' })
     state.docs.set('main.tex', ['local'])
 
-    const result = await GitHubSyncManager.promises.push(PROJECT_ID)
+    const result = await GitHubSyncManager.promises.sync(PROJECT_ID)
 
     expect(result.code).to.equal('conflict')
     expect(result.branchName).to.match(/^overleaf-sync-/)
@@ -528,7 +531,7 @@ describe('GitHub sync algorithm (real git, in-memory project)', function () {
     // Second getAllDocs call is the snapshot taken just before remote changes are applied
     state.docCallHooks.set(2, () => state.docs.set('main.tex', ['editor']))
 
-    const result = await GitHubSyncManager.promises.push(PROJECT_ID)
+    const result = await GitHubSyncManager.promises.sync(PROJECT_ID)
 
     expect(result.warnings).to.deep.include({ path: 'main.tex', code: 'edited_during_sync' })
     expect(docText('main.tex')).to.equal('editor\n')
@@ -536,7 +539,7 @@ describe('GitHub sync algorithm (real git, in-memory project)', function () {
     expect(doc().outgoing).to.equal(true)
 
     // The base did not advance, so the editor edit and the remote edit conflict
-    const next = await GitHubSyncManager.promises.push(PROJECT_ID)
+    const next = await GitHubSyncManager.promises.sync(PROJECT_ID)
     expect(next.code).to.equal('conflict')
     expect(await remoteFile('main.tex')).to.equal('remote\n')
     expect(docText('main.tex')).to.equal('editor\n')
@@ -549,7 +552,7 @@ describe('GitHub sync algorithm (real git, in-memory project)', function () {
     state.flushHook = () => {
       if (pending) state.docs.set('main.tex', ['editor'])
     }
-    const result = await GitHubSyncManager.promises.pull(PROJECT_ID)
+    const result = await GitHubSyncManager.promises.sync(PROJECT_ID)
     state.flushHook = null
     expect(result.warnings).to.deep.include({ path: 'main.tex', code: 'edited_during_sync' })
     expect(docText('main.tex')).to.equal('editor\n')
@@ -559,7 +562,7 @@ describe('GitHub sync algorithm (real git, in-memory project)', function () {
   it('protects an edit made while continuing after a conflict', async function () {
     await remoteCommit({ 'main.tex': 'remote\n' })
     state.docs.set('main.tex', ['local'])
-    await GitHubSyncManager.promises.push(PROJECT_ID)
+    await GitHubSyncManager.promises.sync(PROJECT_ID)
     await remoteCommit({ 'main.tex': 'resolved\n' })
     state.docCalls = 0
     state.docCallHooks.clear()
@@ -575,13 +578,13 @@ describe('GitHub sync algorithm (real git, in-memory project)', function () {
     state.docCallHooks.set(2, () => {
       void GitHubSyncManager.promises.markProjectModified(PROJECT_ID)
     })
-    await GitHubSyncManager.promises.push(PROJECT_ID)
+    await GitHubSyncManager.promises.sync(PROJECT_ID)
     expect(doc().outgoing).to.equal(true)
   })
 
   it('clears outgoing when a sync starts, so an earlier mark does not repeat', async function () {
     doc().outgoing = true
-    await GitHubSyncManager.promises.push(PROJECT_ID)
+    await GitHubSyncManager.promises.sync(PROJECT_ID)
     expect(doc().outgoing).to.equal(false)
   })
 
@@ -617,17 +620,17 @@ describe('GitHub sync algorithm (real git, in-memory project)', function () {
   async function makeConflict() {
     await remoteCommit({ 'main.tex': 'remote\n' })
     state.docs.set('main.tex', ['local'])
-    const { code, branchName } = await GitHubSyncManager.promises.push(PROJECT_ID)
+    const { code, branchName } = await GitHubSyncManager.promises.sync(PROJECT_ID)
     expect(code).to.equal('conflict')
     return branchName
   }
 
   it('replays local edits on a force-pushed branch while the base is still known', async function () {
-    await GitHubSyncManager.promises.push(PROJECT_ID) // leaves a clone with the base in it
+    await GitHubSyncManager.promises.sync(PROJECT_ID) // leaves a clone with the base in it
     await forcePush({ 'main.tex': 'a\n', 'fresh.tex': 'fresh\n' })
     state.docs.set('local.tex', ['mine', ''])
 
-    const result = await GitHubSyncManager.promises.push(PROJECT_ID)
+    const result = await GitHubSyncManager.promises.sync(PROJECT_ID)
 
     expect(result.code).to.equal('ok')
     expect(result.historyRewritten).to.equal(true)
@@ -635,15 +638,15 @@ describe('GitHub sync algorithm (real git, in-memory project)', function () {
     expect(await remoteFile('local.tex')).to.equal('mine\n')
     expect(await remoteFile('fresh.tex')).to.equal('fresh\n')
     expect(doc().lastSyncedCommitSha).to.equal(await remoteSha())
-    expect((await GitHubSyncManager.promises.push(PROJECT_ID)).code).to.equal('upToDate')
+    expect((await GitHubSyncManager.promises.sync(PROJECT_ID)).code).to.equal('upToDate')
   })
 
   it('reports a conflict when a force push and a local edit change the same line', async function () {
-    await GitHubSyncManager.promises.push(PROJECT_ID)
+    await GitHubSyncManager.promises.sync(PROJECT_ID)
     const rewritten = await forcePush({ 'main.tex': 'rewritten\n' })
     state.docs.set('main.tex', ['local'])
 
-    const result = await GitHubSyncManager.promises.push(PROJECT_ID)
+    const result = await GitHubSyncManager.promises.sync(PROJECT_ID)
 
     expect(result.code).to.equal('conflict')
     expect(await remoteSha()).to.equal(rewritten)
@@ -654,7 +657,7 @@ describe('GitHub sync algorithm (real git, in-memory project)', function () {
     linkState({ lastSyncedCommitSha: 'd'.repeat(40) })
     await forcePush({ 'fresh.tex': 'fresh\n' })
 
-    const result = await GitHubSyncManager.promises.push(PROJECT_ID)
+    const result = await GitHubSyncManager.promises.sync(PROJECT_ID)
 
     expect(result.code).to.equal('conflict')
     expect(docText('main.tex')).to.equal('a\n')
@@ -664,7 +667,7 @@ describe('GitHub sync algorithm (real git, in-memory project)', function () {
 
   it('recovers without a conflict when the base is gone but both sides are equal', async function () {
     linkState({ lastSyncedCommitSha: 'd'.repeat(40) })
-    const result = await GitHubSyncManager.promises.push(PROJECT_ID)
+    const result = await GitHubSyncManager.promises.sync(PROJECT_ID)
     expect(result.code).to.equal('upToDate')
     expect(doc().lastSyncedCommitSha).to.equal(await remoteSha())
   })
@@ -724,14 +727,14 @@ describe('GitHub sync algorithm (real git, in-memory project)', function () {
 
   it('reads a Latin-1 file correctly and writes it back in its encoding', async function () {
     await remoteCommit({ 'old.tex': Buffer.from('caf\xe9 cr\xe8me br\xfbl\xe9e\n', 'latin1') })
-    await GitHubSyncManager.promises.pull(PROJECT_ID)
+    await GitHubSyncManager.promises.sync(PROJECT_ID)
     expect(state.docs.get('old.tex')[0]).to.equal('café crème brûlée')
 
     // Unchanged text gives no commit
-    expect((await GitHubSyncManager.promises.push(PROJECT_ID)).code).to.equal('upToDate')
+    expect((await GitHubSyncManager.promises.sync(PROJECT_ID)).code).to.equal('upToDate')
 
     state.docs.set('old.tex', ['déjà vu, café crème'])
-    await GitHubSyncManager.promises.push(PROJECT_ID)
+    await GitHubSyncManager.promises.sync(PROJECT_ID)
     const { stdout } = await execFileP('git', ['show', 'main:old.tex'], {
       cwd: remoteDir,
       encoding: 'buffer',
@@ -742,11 +745,11 @@ describe('GitHub sync algorithm (real git, in-memory project)', function () {
   it('leaves files alone that have the same text, whatever their line endings', async function () {
     const untouched = { 'crlf.tex': 'a\r\nb\r\n', 'open.tex': 'a\nb', 'empty.tex': '', 'mixed.tex': 'a\r\nb\n' }
     await remoteCommit({ ...untouched, 'edited.tex': 'a\r\nb\r\n' })
-    await GitHubSyncManager.promises.pull(PROJECT_ID)
-    expect((await GitHubSyncManager.promises.push(PROJECT_ID)).code).to.equal('upToDate')
+    await GitHubSyncManager.promises.sync(PROJECT_ID)
+    expect((await GitHubSyncManager.promises.sync(PROJECT_ID)).code).to.equal('upToDate')
 
     state.docs.set('edited.tex', ['a', 'c'])
-    await GitHubSyncManager.promises.push(PROJECT_ID)
+    await GitHubSyncManager.promises.sync(PROJECT_ID)
 
     expect(await remoteFile('edited.tex')).to.equal('a\r\nc\r\n')
     for (const [name, text] of Object.entries(untouched)) {
@@ -756,7 +759,7 @@ describe('GitHub sync algorithm (real git, in-memory project)', function () {
 
   it('keeps the final newline of a document exactly as it is', async function () {
     await remoteCommit({ 'one.tex': 'a\n', 'two.tex': 'a\n\n' })
-    await GitHubSyncManager.promises.pull(PROJECT_ID)
+    await GitHubSyncManager.promises.sync(PROJECT_ID)
     expect(state.docs.get('one.tex')).to.deep.equal(['a', ''])
     state.docs.set('one.tex', ['b', ''])
     state.docs.set('two.tex', ['b', '', ''])
@@ -765,7 +768,7 @@ describe('GitHub sync algorithm (real git, in-memory project)', function () {
     // Linked by an earlier version, which dropped the final newline
     state.docs.set('main.tex', ['edited'])
 
-    await GitHubSyncManager.promises.push(PROJECT_ID)
+    await GitHubSyncManager.promises.sync(PROJECT_ID)
 
     expect(await remoteFile('one.tex')).to.equal('b\n')
     expect(await remoteFile('two.tex')).to.equal('b\n\n')
@@ -776,12 +779,12 @@ describe('GitHub sync algorithm (real git, in-memory project)', function () {
 
   it('names a missing branch or repository without git output', async function () {
     await git(['update-ref', '-d', 'refs/heads/main'], remoteDir)
-    let err = await GitHubSyncManager.promises.push(PROJECT_ID).catch(e => e)
+    let err = await GitHubSyncManager.promises.sync(PROJECT_ID).catch(e => e)
     expect([err.code, err.status]).to.deep.equal(['branch_not_found', 404])
     expect(doc().lastError.message).to.equal('the branch was not found in the repository')
 
     await fs.rm(path.join(tmp, 'repos'), { recursive: true, force: true })
-    err = await GitHubSyncManager.promises.pull(PROJECT_ID).catch(e => e)
+    err = await GitHubSyncManager.promises.sync(PROJECT_ID).catch(e => e)
     expect(err.code).to.equal('branch_not_found')
     expect(err.message).not.to.contain(tmp)
   })
@@ -790,7 +793,7 @@ describe('GitHub sync algorithm (real git, in-memory project)', function () {
     const big = 'x'.repeat(state.settings.max_doc_length + 1)
     await remoteCommit({ 'big.tex': big, 'other.tex': 'b\n' })
 
-    const result = await GitHubSyncManager.promises.pull(PROJECT_ID)
+    const result = await GitHubSyncManager.promises.sync(PROJECT_ID)
 
     expect(result.code).to.equal('ok')
     expect(result.warnings).to.deep.equal([])
@@ -805,7 +808,7 @@ describe('GitHub sync algorithm (real git, in-memory project)', function () {
       doc().syncLock.token = 'someone-else'
     })
 
-    const err = await GitHubSyncManager.promises.push(PROJECT_ID).catch(e => e)
+    const err = await GitHubSyncManager.promises.sync(PROJECT_ID).catch(e => e)
 
     expect(err.code).to.equal('lock_lost')
     expect(await remoteFile('main.tex')).to.equal('a\n')
@@ -814,29 +817,29 @@ describe('GitHub sync algorithm (real git, in-memory project)', function () {
 
   it('answers busy while another sync holds a live lock, and takes over an expired one', async function () {
     linkState({ syncLock: { token: 'other', expiresAt: new Date(Date.now() + 60000) } })
-    const busy = await GitHubSyncManager.promises.push(PROJECT_ID).catch(e => e)
+    const busy = await GitHubSyncManager.promises.sync(PROJECT_ID).catch(e => e)
     expect(busy.code).to.equal('busy')
     expect(busy.status).to.equal(409)
 
     linkState({ syncLock: { token: 'old', expiresAt: new Date(Date.now() - 1000) } })
-    const result = await GitHubSyncManager.promises.push(PROJECT_ID)
+    const result = await GitHubSyncManager.promises.sync(PROJECT_ID)
     expect(result.code).to.equal('upToDate')
   })
 
   it('starts from a new clone after a sync that died in the middle', async function () {
-    await GitHubSyncManager.promises.push(PROJECT_ID)
+    await GitHubSyncManager.promises.sync(PROJECT_ID)
     const clone = path.join(tmp, 'repos', PROJECT_ID, '.git')
     // Its lock expired, and the clone is damaged
     linkState({ syncLock: { token: 'old', expiresAt: new Date(Date.now() - 1000) } })
     await fs.rm(path.join(clone, 'objects'), { recursive: true })
     state.docs.set('main.tex', ['b', ''])
-    expect((await GitHubSyncManager.promises.push(PROJECT_ID)).code).to.equal('ok')
+    expect((await GitHubSyncManager.promises.sync(PROJECT_ID)).code).to.equal('ok')
     expect(await remoteFile('main.tex')).to.equal('b\n')
 
     // A later sync already released the lock, but git's own is still there
     await fs.writeFile(path.join(clone, 'index.lock'), '')
     state.docs.set('main.tex', ['c', ''])
-    expect((await GitHubSyncManager.promises.push(PROJECT_ID)).code).to.equal('ok')
+    expect((await GitHubSyncManager.promises.sync(PROJECT_ID)).code).to.equal('ok')
     expect(await remoteFile('main.tex')).to.equal('c\n')
   })
 
@@ -893,7 +896,7 @@ describe('GitHub sync algorithm (real git, in-memory project)', function () {
   })
 
   it('unlinking the account keeps project links and their last synced commit', async function () {
-    await GitHubSyncManager.promises.push(PROJECT_ID)
+    await GitHubSyncManager.promises.sync(PROJECT_ID)
     const repoDir = SyncEngine.promises.repoDirFor(state.settings.githubSync.reposDir, PROJECT_ID)
     await fs.access(repoDir)
 
@@ -906,7 +909,7 @@ describe('GitHub sync algorithm (real git, in-memory project)', function () {
   })
 
   it('does not delete a clone while a sync holds the project lock', async function () {
-    await GitHubSyncManager.promises.push(PROJECT_ID)
+    await GitHubSyncManager.promises.sync(PROJECT_ID)
     const repoDir = SyncEngine.promises.repoDirFor(state.settings.githubSync.reposDir, PROJECT_ID)
     linkState({ syncLock: { token: 'busy', expiresAt: new Date(Date.now() + 60000) } })
 
@@ -917,7 +920,7 @@ describe('GitHub sync algorithm (real git, in-memory project)', function () {
   })
 
   it('deleting the user removes credentials, project links and clones', async function () {
-    await GitHubSyncManager.promises.push(PROJECT_ID)
+    await GitHubSyncManager.promises.sync(PROJECT_ID)
     const repoDir = SyncEngine.promises.repoDirFor(state.settings.githubSync.reposDir, PROJECT_ID)
 
     await GitHubSyncManager.promises.onUserRemoved(USER_ID)
@@ -938,7 +941,7 @@ describe('GitHub sync algorithm (real git, in-memory project)', function () {
 
   it('pull and push while unlinked return reconnect_required and keep the base', async function () {
     state.creds = null
-    const err = await GitHubSyncManager.promises.push(PROJECT_ID).catch(e => e)
+    const err = await GitHubSyncManager.promises.sync(PROJECT_ID).catch(e => e)
     expect(err.code).to.equal('reconnect_required')
     expect(err.status).to.equal(401)
     expect(doc().lastSyncedCommitSha).to.equal(baseSha)
@@ -950,7 +953,7 @@ describe('GitHub sync algorithm (real git, in-memory project)', function () {
     state.docs.set('main.tex', ['a2'])
     state.creds = { githubUsername: 'octo', email: 'octo@example.com' }
 
-    await GitHubSyncManager.promises.push(PROJECT_ID)
+    await GitHubSyncManager.promises.sync(PROJECT_ID)
 
     expect(await remoteFile('main.tex')).to.equal('a2\n')
     expect(await remoteFile('other.tex')).to.equal('b\n')
@@ -959,7 +962,7 @@ describe('GitHub sync algorithm (real git, in-memory project)', function () {
 
   it('refuses to sync when the stored server address differs from the configured one', async function () {
     linkState({ serverUrl: 'https://old-server.example' })
-    const err = await GitHubSyncManager.promises.push(PROJECT_ID).catch(e => e)
+    const err = await GitHubSyncManager.promises.sync(PROJECT_ID).catch(e => e)
     expect(err.code).to.equal('server_changed')
     expect(err.status).to.equal(409)
   })
@@ -971,7 +974,7 @@ describe('GitHub sync algorithm (real git, in-memory project)', function () {
     state.files.set('fig.bin', bytes)
     state.docs.set('main.tex', ['a2'])
 
-    await GitHubSyncManager.promises.push(PROJECT_ID)
+    await GitHubSyncManager.promises.sync(PROJECT_ID)
 
     expect(state.blobFetches).not.to.include(blobId(bytes))
     expect(await remoteFile('main.tex')).to.equal('a2\n')
@@ -983,7 +986,7 @@ describe('GitHub sync algorithm (real git, in-memory project)', function () {
     const changed = Buffer.from([9, 9, 9])
     state.files.set('fig.bin', changed)
 
-    await GitHubSyncManager.promises.push(PROJECT_ID)
+    await GitHubSyncManager.promises.sync(PROJECT_ID)
 
     expect(state.blobFetches).to.include(blobId(changed))
   })

@@ -1077,6 +1077,8 @@ const moveEntity = wrapWithLock(
     } catch (err) {
       logger.error({ err }, 'error sending tpds update')
     }
+    // Lets the cloud sync pick up the move. The sync's own moves carry its source, so it ignores them.
+    await Modules.promises.hooks.fire('fileModified', projectId, entityId, endPath, source)
 
     return await DocumentUpdaterHandler.promises.updateProjectStructure(
       projectId,
@@ -1137,6 +1139,7 @@ const renameEntity = wrapWithLock(
     } catch (err) {
       logger.error({ err }, 'error sending tpds update')
     }
+    await Modules.promises.hooks.fire('fileModified', projectId, entityId, endPath, source)
     return await DocumentUpdaterHandler.promises.updateProjectStructure(
       projectId,
       projectHistoryId,

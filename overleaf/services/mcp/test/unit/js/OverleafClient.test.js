@@ -181,6 +181,28 @@ describe('OverleafClient', function () {
     }
   })
 
+  it('gives a binary download more time than a JSON answer', async function () {
+    const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      let signal
+      fetchImpl.callsFake((url, init) => {
+        signal = init.signal
+        return new Promise((resolve, reject) => {
+          signal.addEventListener('abort', () => reject(new Error('aborted')))
+        })
+      })
+      const pending = client
+        .requestBinary(TOKEN, '/projects/p1/zip')
+        .catch(err => err)
+      clock.tick(179_000)
+      expect(signal.aborted).to.be.false
+      clock.tick(1000)
+      expect(await pending).to.be.instanceOf(OverleafApiError)
+    } finally {
+      clock.restore()
+    }
+  })
+
   it('rejects a missing token before making a request', async function () {
     try {
       await client.get('', '/projects')

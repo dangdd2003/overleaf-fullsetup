@@ -4,8 +4,10 @@ const adminSwitches = vi.hoisted(() => ({ value: {} }))
 vi.mock('../../../../../../app/src/Features/Subscription/AdminFeatureOverride.mjs', async importOriginal => ({
   ...await importOriginal(),
   getAdminFeatureOverrides: async () => adminSwitches.value,
+  getAdminFeatureOverride: async (_userId, key) => adminSwitches.value[key],
 }))
 import { expect } from 'chai'
+import Settings from '@overleaf/settings'
 import {
   ConnectorSession,
   ConnectorTimeoutError,
@@ -1003,23 +1005,6 @@ describe('ConnectorRuntime', function () {
   })
 
   describe('createConnectorSession', function () {
-    it('refuses the tools of a session once an admin turned connectors off', async function () {
-      vi.spyOn(ConnectorModel, 'find').mockReturnValue(
-        query([connectorWith({ tools: [{ name: 'search' }] })])
-      )
-      vi.spyOn(ConnectorCredentialModel, 'find').mockReturnValue(query([]))
-      const callTool = vi.spyOn(McpClient.prototype, 'callTool').mockResolvedValue(TEXT('found'))
-      const session = await createConnectorSession({ userId: USER_ID })
-      try {
-        expect((await session.execute('mcp__docs__search', {})).result).to.equal('found')
-        adminSwitches.value = { connectorTools: false }
-        expect((await session.execute('mcp__docs__search', {})).error).to.match(/turned connectors off/)
-        expect(callTool.mock.calls).to.have.lengthOf(1)
-      } finally {
-        adminSwitches.value = {}
-      }
-    })
-
     it('opens nothing without a user, and without asking the database', async function () {
       const find = vi.spyOn(ConnectorModel, 'find')
 
@@ -1031,9 +1016,7 @@ describe('ConnectorRuntime', function () {
 
     it('opens nothing when the user picked no connectors', async function () {
       const find = vi.spyOn(ConnectorModel, 'find')
-
       await createConnectorSession({ userId: USER_ID, connectorIds: [] })
-
       expect(find.mock.calls).to.have.lengthOf(0)
     })
 

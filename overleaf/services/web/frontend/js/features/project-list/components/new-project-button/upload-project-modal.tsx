@@ -54,8 +54,8 @@ function UploadProjectModal({
           height={300}
           locale={{
             strings: {
-              browseFiles: 'Select a .zip file',
-              dropPasteFiles: '%{browseFiles} or \n\n drag a .zip file',
+              browseFiles: t('template_management_select_zip'),
+              dropPasteFiles: `%{browseFiles} \n\n ${t('template_management_drag_zip')}`,
             },
           }}
           className="project-list-upload-project-modal-uppy-dashboard"

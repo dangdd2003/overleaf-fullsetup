@@ -115,10 +115,12 @@ async function addReview(req, res) {
   }
   const scope = scopeOf(req)
   const target = normalisePath(path)
-  const docs = await ProjectEntityHandler.promises.getAllDocs(scope.projectId)
-  const doc = docs[target]
-  if (!doc) throw documentNotFound(target)
-  const docId = String(doc._id)
+  const { docs } = await ProjectEntityHandler.promises.getAllEntities(
+    scope.projectId
+  )
+  const entity = docs.find(({ path: docPath }) => docPath === target)
+  if (!entity) throw documentNotFound(target)
+  const docId = String(entity.doc._id)
   const { lines, version } = await DocumentUpdaterHandler.promises.getDocument(
     scope.projectId,
     docId,

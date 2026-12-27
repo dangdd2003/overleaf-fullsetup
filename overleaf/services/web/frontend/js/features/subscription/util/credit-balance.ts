@@ -1,3 +1,5 @@
+import { pageLanguage } from '@/utils/dates'
+
 type UsageCategory =
   | 'chat'
   | 'suggest-fix'
@@ -23,14 +25,15 @@ export type CreditRequest = {
 }
 
 export type CreditBalanceSnapshot = {
-  allowance: number
+  // null when the admin set no limit
+  allowance: number | null
   bonus: number
   used: number
-  monthlyRemaining: number
+  monthlyRemaining: number | null
   topUpRemaining: number
   topUpNextExpiry: string | null
   topUpLotsCount: number
-  remaining: number
+  remaining: number | null
   asOf?: string
   cycleStart: string
   cycleEnd: string
@@ -42,7 +45,7 @@ export function formatCreditDeadline(iso: string | null | undefined) {
   if (!iso) return ''
   const date = new Date(iso)
   if (!Number.isFinite(date.getTime())) return ''
-  return date.toLocaleString(undefined, {
+  return date.toLocaleString(pageLanguage(), {
     year: 'numeric', month: 'short', day: 'numeric',
     hour: 'numeric', minute: '2-digit', second: '2-digit', timeZoneName: 'short',
   })

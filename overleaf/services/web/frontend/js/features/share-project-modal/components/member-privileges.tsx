@@ -10,7 +10,7 @@ export default function MemberPrivileges({
 
   switch (privileges) {
     case 'readAndWrite':
-      return t('editor')
+      return t('role_editor')
 
     case 'readOnly':
       return t('viewer')

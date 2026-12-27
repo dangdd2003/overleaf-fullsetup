@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { IntegrationLinkingWidget } from '@/features/settings/components/linking/integration-widget'
+import LinkingStatus from '@/features/settings/components/linking/status'
 import { getReferencesAccess, isProviderLinkable } from './references-access'
 import type { ReferencesProvider } from '../../../types'
 
@@ -35,6 +36,11 @@ export default function ProviderLinkingWidget({
       helpPath={helpPath}
       hasFeature
       linked={access.linked[provider]}
+      statusIndicator={
+        access.linked[provider] ? (
+          <LinkingStatus status="success" description={t('connected')} />
+        ) : null
+      }
       linkPath={`/auth/${provider}/oauth`}
       unlinkPath={`/auth/${provider}/unlink`}
       unlinkConfirmationTitle={t('unlink_reference')}

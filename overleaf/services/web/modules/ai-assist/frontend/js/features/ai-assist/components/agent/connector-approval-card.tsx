@@ -1,3 +1,4 @@
+import { toolGroupAllowed } from '../../agent/tool-switch'
 import { KeyboardEvent, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import MaterialIcon from '@/shared/components/material-icon'
@@ -41,7 +42,10 @@ export function ConnectorApprovalCard({
   onDecision: (decision: ConnectorDecision) => void | Promise<void>
 }) {
   const { t } = useTranslation()
-  const [selected, setSelected] = useState(YES)
+  const canApprove = toolGroupAllowed(
+    toolName === 'web_fetch' ? 'webTools' : 'connectorTools'
+  )
+  const [selected, setSelected] = useState(canApprove ? YES : allowAlways ? 2 : 1)
   const [feedbackOpen, setFeedbackOpen] = useState(false)
   const [note, setNote] = useState('')
   const [submitted, setSubmitted] = useState(false)
@@ -93,7 +97,7 @@ export function ConnectorApprovalCard({
   }, [showFeedback])
 
   const submit = async (index: number, feedback?: string) => {
-    if (submittingRef.current) return
+    if (submittingRef.current || (!canApprove && choices[index] !== NO)) return
     submittingRef.current = true
     setSubmitted(true)
     setSubmitError(false)
@@ -112,7 +116,7 @@ export function ConnectorApprovalCard({
   }
 
   const select = (index: number) => {
-    if (index === selected) return
+    if (index === selected || (!canApprove && choices[index] !== NO)) return
     setSelected(index)
     setFeedbackOpen(false)
     setNote('')
@@ -202,8 +206,8 @@ export function ConnectorApprovalCard({
               key={index}
               role="option"
               aria-selected={isSelected}
-              aria-disabled={submitted}
-              className={isSelected ? 'is-selected' : undefined}
+              aria-disabled={submitted || (!canApprove && choices[index] !== NO)}
+              className={isSelected ? 'is-selected' : !canApprove && choices[index] !== NO ? 'text-muted' : undefined}
               onMouseEnter={() => { if (!showFeedback) select(index) }}
               onClick={() =>
                 submit(index, isSelected && showFeedback ? note : undefined)

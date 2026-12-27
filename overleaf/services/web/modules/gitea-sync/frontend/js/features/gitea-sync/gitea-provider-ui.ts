@@ -6,6 +6,7 @@ import GiteaLogo from './components/gitea-logo'
 export const giteaProviderUi: GitProviderUi = {
   id: 'gitea',
   label: 'Gitea',
+  mergeRequestName: 'pull',
   enabled: () => Boolean(getMeta('ol-giteaSyncEnabled')),
   Logo: GiteaLogo,
 }

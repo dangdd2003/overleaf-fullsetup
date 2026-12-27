@@ -127,7 +127,7 @@ export type ContextBreakdown = ContextModelIdentity & {
    */
   deferredConnectorTools?: number
   deferredConnectorToolCount?: number
-  /** Deferred built-in tool schemas, outside the actual input total. */
+  /** Deferred built-in tool schemas, outside the actual input and billed total. */
   deferredSystemTools?: number
   deferredSystemToolCount?: number
 }

@@ -1,5 +1,6 @@
 import { getEntryType } from '../../../shared/bibtex/entry-types.mts'
 import { latexToUnicode } from '../../../shared/bibtex/latex-to-unicode.mts'
+import { foldLetters } from './fold-letters.mts'
 
 // Small words a key would not be told apart by
 const STOP_WORDS = new Set(
@@ -30,10 +31,7 @@ export function pickAvailableKey(base: string, taken: Set<string>): string {
 
 /** The first word of a value that is not a stop word, capitalised. */
 function meaningfulWord(value: string): string {
-  const word = latexToUnicode(value)
-    .replace(/[{}]/g, '')
-    .normalize('NFD')
-    .replace(/\p{M}/gu, '')
+  const word = foldLetters(latexToUnicode(value).replace(/[{}]/g, ''))
     .split(/[^A-Za-z0-9]+/)
     .find(word => word && !STOP_WORDS.has(word.toLowerCase()))
   return word ? word[0].toUpperCase() + word.slice(1) : ''

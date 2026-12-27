@@ -3,7 +3,13 @@ import settings from '@overleaf/settings'
 import OutputCacheManager from './OutputCacheManager.js'
 import Errors from './Errors.js'
 
-const VALID_COMPILERS = ['pdflatex', 'latex', 'xelatex', 'lualatex']
+const VALID_COMPILERS = [
+  'pdflatex',
+  'latex',
+  'xelatex',
+  'lualatex',
+  'phitex',
+]
 const MAX_TIMEOUT = 600
 const MAX_CURRENT_PAGES = 5
 const MAX_PAGE_NUMBER = 100000
@@ -95,14 +101,16 @@ function parse(body, callback) {
       type: 'boolean',
     })
     if (
-      settings.enableFastCompile &&
+      settings.enableCurrentPageCompile &&
       settings.clsi?.dockerRunner === true &&
       !response.draft &&
-      _parseAttribute('fastCompile', compile.options.fastCompile, {
-        type: 'boolean',
-      })
+      _parseAttribute(
+        'currentPageCompile',
+        compile.options.currentPageCompile,
+        { type: 'boolean' }
+      )
     ) {
-      response.fastCompile = true
+      response.currentPageCompile = true
       if (compile.options.currentPages != null) {
         response.currentPages = _parseCurrentPages(compile.options.currentPages)
       }
@@ -174,11 +182,10 @@ function parse(body, callback) {
       )
     }
 
-    // -1 asks for no limit: use the longest one allowed
-    if (response.timeout === -1 || response.timeout > MAX_TIMEOUT) {
-      response.timeout = MAX_TIMEOUT
+    // Unlimited is represented by the sentinel all the way to the runner.
+    if (response.timeout !== -1) {
+      response.timeout = Math.min(response.timeout, MAX_TIMEOUT) * 1000 // milliseconds
     }
-    response.timeout = response.timeout * 1000 // milliseconds
 
     response.resources = (compile.resources || []).map(resource =>
       _parseResource(resource)

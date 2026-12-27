@@ -49,6 +49,11 @@ describe('matchesQuery', () => {
     expect(matchesQuery(hit, '2018')).toBe(false)
   })
 
+  it('ignores punctuation around words', () => {
+    expect(matchesQuery(hit, 'Studies, 2019')).toBe(true)
+    expect(matchesQuery(hit, '"Reference Search" (2019)')).toBe(true)
+  })
+
   it('matches everything for an empty query', () => {
     expect(queryWords('   ')).toEqual([])
     expect(matchesQuery(hit, '')).toBe(true)

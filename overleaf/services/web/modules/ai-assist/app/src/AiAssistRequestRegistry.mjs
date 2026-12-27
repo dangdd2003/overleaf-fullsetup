@@ -44,7 +44,7 @@ export class AiAssistRequestRegistry {
   }
 
   // Coalesce synchronous changes (including stop-all). Monitoring must not
-  // block or fail generation or response cleanup.
+  // block or fail generation, credit settlement, or response cleanup.
   scheduleSnapshot() {
     if (this.pending) return
     this.pending = setImmediate(() => {

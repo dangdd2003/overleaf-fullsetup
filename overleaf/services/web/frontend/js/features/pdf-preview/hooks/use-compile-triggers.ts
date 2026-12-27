@@ -39,7 +39,7 @@ const wholeDocumentKeypress = (event: KeyboardEvent) =>
   event.shiftKey &&
   !event.altKey &&
   (event.ctrlKey || event.metaKey) &&
-  getMeta('ol-canUseFastCompile')
+  getMeta('ol-canUseCurrentPageCompile')
 
 export default function useCompileTriggers(
   startCompile: (...args: any[]) => Promise<void>,

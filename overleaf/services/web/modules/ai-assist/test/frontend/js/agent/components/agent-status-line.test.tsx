@@ -150,7 +150,7 @@ describe('the status vocabulary', function () {
             .to.equal(formatCompletedStatus('Composing', 23000))
         }
         for (const word of STATUS_WORDS) {
-          const id = word.toLowerCase().replace(/-/g, '_')
+          const id = word === 'Overleafing' ? 'overleafing' : word.toLowerCase().replace(/-/g, '_')
           for (const [form, label] of [['word', liveStatusLabel(word)], ['past', toPastTense(word)]]) {
             const key = `ai_assist_status_${form}_${id}`
             expect(catalog[key], `${language}: ${key}`).to.be.a('string').and.not.empty

@@ -95,6 +95,35 @@ describe('formatSubresultsSummary', function () {
     expect(title.toLowerCase()).to.include('checked settings')
   })
 
+  it('does not say that settings were configured when the change failed', function () {
+    const items: any[] = [
+      {
+        type: 'tool_call',
+        call: { name: 'configure_editor_settings', args: {}, result: { error: 'User not found' } },
+      },
+    ]
+    const { title } = formatSubresultsSummary(items, false)
+    expect(title.toLowerCase()).to.not.include('configured settings')
+  })
+
+  it('says that a page could not be fetched instead of counting it as fetched', function () {
+    const fetched = (result: unknown, isError = false) => ({
+      type: 'tool_call',
+      call: { name: 'web_fetch', args: { url: 'https://example.org' }, result, isError },
+    })
+    const title = (items: any[]) => formatSubresultsSummary(items, false).title
+
+    expect(title([fetched({ error: 'Every route failed' }, true)])).to.equal(
+      'Couldn’t fetch 1 page'
+    )
+    expect(title([fetched({ error: 'a' }), fetched({ error: 'b' })])).to.equal(
+      'Couldn’t fetch 2 pages'
+    )
+    expect(title([fetched({ text: 'ok' }), fetched({ error: 'b' })])).to.equal(
+      'Fetched 1 page, couldn’t fetch 1 page'
+    )
+  })
+
   it('summarizes multiple configured settings and checked settings with counts', function () {
     const items: any[] = [
       {

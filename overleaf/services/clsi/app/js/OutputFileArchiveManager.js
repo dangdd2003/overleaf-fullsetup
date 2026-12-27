@@ -93,10 +93,10 @@ export default {
       )
 
       return outputFiles.filter(
-        // Ignore the pdf, single page pdfs (savePageFiles), clsi-cache tar-ball, history snapshot blob and also ignore the files ignored by the frontend.
+        // Ignore the pdf, files of single pages (savePageFiles), clsi-cache tar-ball, history snapshot blob and also ignore the files ignored by the frontend.
         ({ path }) =>
           path !== 'output.pdf' &&
-          !/^page-[0-9a-f]{16}\.pdf$/.test(path) &&
+          !/^page-[0-9a-f]{16}\.(pdf|synctex\.gz)$/.test(path) &&
           path !== 'output.tar.gz' &&
           path !== 'history-resync.json.gz' &&
           !ignoreFiles.includes(path)

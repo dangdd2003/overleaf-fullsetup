@@ -199,6 +199,10 @@ nav.navbar.navbar-default.navbar-main.navbar-expand-lg(
 									.disabled.dropdown-item #{getSessionUser().email}
 								+dropdown-menu-divider
 								+dropdown-menu-link-item(href='/user/settings') #{translate('account_settings')}
+								if ExposedSettings.templateManagementEnabled
+									+dropdown-menu-link-item(href='/user/templates') #{translate('template_gallery_admin_title')}
+								if ExposedSettings.syncManagementEnabled
+									+dropdown-menu-link-item(href='/user/sync') #{translate('sync_management_title')}
 								if settings.aiAssist && settings.aiAssist.enabled
 									li(role='none' data-usage-menu-item)
 								if nav.showSubscriptionLink

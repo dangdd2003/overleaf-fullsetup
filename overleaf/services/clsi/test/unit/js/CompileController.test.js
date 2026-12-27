@@ -2,6 +2,7 @@ import { vi, expect, describe, beforeEach, it } from 'vitest'
 import sinon from 'sinon'
 import Errors from '../../../app/js/Errors.js'
 import path from 'node:path'
+import { EventEmitter } from 'node:events'
 const modulePath = path.join(
   import.meta.dirname,
   '../../../app/js/CompileController'
@@ -115,6 +116,43 @@ describe('CompileController', () => {
         })
     })
 
+    it('does not compile when disconnected during parsing', ctx => {
+      ctx.res = new EventEmitter()
+      ctx.RequestParser.parse = sinon.stub()
+      ctx.CompileController.compile(ctx.req, ctx.res, ctx.next)
+      ctx.res.emit('close')
+      ctx.RequestParser.parse.firstCall.args[1](null, ctx.request)
+      sinon.assert.notCalled(ctx.CompileManager.doCompileWithLock)
+    })
+
+    it('disables socket timeouts only for parsed unlimited requests', ctx => {
+      ctx.req.setTimeout = sinon.stub()
+      ctx.res.setTimeout = sinon.stub()
+      ctx.request.timeout = -1
+      ctx.CompileController.compile(ctx.req, ctx.res)
+      ctx.req.setTimeout.calledWith(0).should.equal(true)
+      ctx.res.setTimeout.calledWith(0).should.equal(true)
+    })
+
+    it.for([
+      { timeout: -1, stops: true },
+      { timeout: 60, stops: false },
+    ])(
+      'stops with its connection without subscriptions: $timeout $stops',
+      ({ timeout, stops }, ctx) => {
+        ctx.res = Object.assign(new EventEmitter(), {
+          setTimeout: sinon.stub(),
+        })
+        ctx.req.setTimeout = sinon.stub()
+        ctx.request.timeout = timeout
+        ctx.CompileManager.doCompileWithLock = sinon.stub()
+        ctx.CompileController.compile(ctx.req, ctx.res)
+        ctx.res.emit('close')
+        const [request] = ctx.CompileManager.doCompileWithLock.firstCall.args
+        expect(Boolean(request.admissionSignal?.aborted)).to.equal(stops)
+      }
+    )
+
     describe('successfully', () => {
       beforeEach(ctx => {
         ctx.CompileController.compile(ctx.req, ctx.res)
@@ -126,7 +164,7 @@ describe('CompileController', () => {
 
       it('should run the compile for the specified project', ctx => {
         ctx.CompileManager.doCompileWithLock
-          .calledWith(ctx.request_with_project_id)
+          .calledWith(sinon.match(ctx.request_with_project_id))
           .should.equal(true)
       })
 
@@ -162,7 +200,7 @@ describe('CompileController', () => {
       })
     })
 
-    describe('fast compile', () => {
+    describe('current page compile', () => {
       beforeEach(ctx => {
         ctx.request.editorId = 'editor-id'
         ctx.request.populateClsiCache = true
@@ -206,10 +244,10 @@ describe('CompileController', () => {
       it('should pass on page-unavailable with its reason', ctx => {
         const compile = ctx.answer({
           status: 'page-unavailable',
-          fastCompileReason: 'compiler',
+          currentPageCompileReason: 'compiler',
         })
         expect(compile.status).to.equal('page-unavailable')
-        expect(compile.fastCompileReason).to.equal('compiler')
+        expect(compile.currentPageCompileReason).to.equal('compiler')
         expect(compile.outputFiles).to.deep.equal([])
         expect(compile).to.not.have.property('currentPages')
       })
@@ -217,17 +255,17 @@ describe('CompileController', () => {
       it('should pass on page-superseded', ctx => {
         const compile = ctx.answer({ status: 'page-superseded' })
         expect(compile.status).to.equal('page-superseded')
-        expect(compile).to.not.have.property('fastCompileReason')
+        expect(compile).to.not.have.property('currentPageCompileReason')
       })
 
       it('should treat a full compile with a reason as a normal one', ctx => {
         const compile = ctx.answer({
           outputFiles: ctx.output_files,
           buildId: ctx.buildId,
-          fastCompileReason: 'texlive-version',
+          currentPageCompileReason: 'texlive-version',
         })
         expect(compile.status).to.equal('success')
-        expect(compile.fastCompileReason).to.equal('texlive-version')
+        expect(compile.currentPageCompileReason).to.equal('texlive-version')
         sinon.assert.calledOnce(ctx.notifyCLSICacheAboutBuild)
         expect(
           ctx.CompileController.timeSinceLastSuccessfulCompile()

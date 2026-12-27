@@ -55,7 +55,7 @@ These features use the server-managed models; they do not require a personal pro
 
 ### Web research and external tools
 
-Configure web search and page readers in **Manage AI → Web Tools**. Choose **Use deployment defaults** to remove saved overrides.
+Configure web search and page readers in **Manage AI → Web Tools**. **Web search** turns web tools on or off for everyone. **Use your own providers** replaces the server's environment settings with the providers saved there. Turning either switch off keeps the saved providers and keys.
 
 When web tools are enabled, `web_search` returns cited results and `web_fetch` reads pages, PDFs, and text. `web_fetch` runs without asking only for URLs the user typed (or their host) and exact URLs returned by a search; any other URL asks first, so text planted in a project or web page cannot send project content to an arbitrary address. An optional browser sidecar can render JavaScript-heavy pages. Users can also connect external MCP servers in **Account Settings → AI Features → Connectors**; the assistant can call their tools when enabled for the chat. Connector setup supports OAuth, API-key headers, configuration import, and per-chat tool controls.
 
@@ -226,11 +226,11 @@ When metadata is unavailable the assistant uses a working budget of 32,768 conte
 
 ## AI credits
 
-Every AI call uses the administrator's provider and is charged to the user who makes it. **1 credit is $0.001 of provider cost**, worked out from the prices per million tokens saved for each model. Every user gets **100 credits a month** by default. Credits are the only limit on AI use; they are not money and nothing is sold.
+Every AI call uses the administrator's provider and is charged to the user who makes it. **1 credit is $0.001 of provider cost**, worked out from the prices per million tokens saved for each model. By default there is **no monthly limit**: usage is still recorded, but no request is refused. An administrator can set a monthly allowance for the site or for one user. Credits are not money and nothing is sold.
 
 > **Enter the prices first.** A model without input and output prices cannot be charged, so its requests are refused with `AI provider pricing is not configured`. After an upgrade, open **Manage AI → Providers & Models** and enter the prices of the Advanced and Fast models.
 
-**The month.** A user's credit month starts on the monthly anniversary of the signup date (UTC); in shorter months it moves to the last day. Unused monthly credits do not roll over. A user without credit data has the default allowance and nothing used, so no migration is needed.
+**The month.** A user's credit month starts on the monthly anniversary of the signup date (UTC); in shorter months it moves to the last day. Unused monthly credits do not roll over. A user without credit data has the site's allowance and nothing used, so no migration is needed.
 
 **What is charged**
 
@@ -246,7 +246,7 @@ A request first reserves an estimate, then settles on the reported usage, so two
 
 **For administrators**, in **Manage AI → Credits**:
 
-- Set the monthly credits for every user (0 to 1,000,000; 0 leaves only granted credits) and how many days wallet credits last (empty for no expiry).
+- Set the monthly credits for every user (0 to 1,000,000; 0 leaves only granted credits; empty for no limit) and how many days wallet credits last (empty for no expiry).
 - Answer requests: approve with an amount, or decline. Approved credits go to the user's wallet, with a ledger entry and an entry in the user's audit log. A request can be answered only once.
 - For one user: set other monthly credits, grant or deduct credits, reset the month's usage, and read the history. The same actions are in **Manage Users → a user → AI**.
 

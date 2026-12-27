@@ -279,7 +279,7 @@ function commandHead(entry) {
 }
 
 function userLedgerText(entry) {
-  const body = String(entry.text || entry.content || '')
+  const body = requestText(entry)
   const head = commandHead(entry)
   if (head) {
     return clipText(body ? `${head}\n${body}` : head, COMPACT_USER_TEXT_CHARS)
@@ -917,12 +917,15 @@ function stubFor(call) {
   return `${name} ${status}: ${oneLine(renderSafe(name, r), 120)}`
 }
 
+/** What the user asked: a starter's prompt, which its message only names, else the text. */
+const requestText = entry => String(entry.prompt || entry.text || entry.content || '')
+
 function maskUser(entry) {
   const head = commandHead(entry)
   const images = Array.isArray(entry.images)
     ? entry.images.map(() => '[image]')
     : []
-  const body = String(entry.text || entry.content || '').trim()
+  const body = requestText(entry).trim()
   return [
     `[user ${entry.id}]`,
     ...contextLines(entry.contextText),
@@ -1487,7 +1490,7 @@ export function collectEntities({ ledger, entries = [] }) {
 
   const userTexts = entries
     .filter(e => e?.role === 'user')
-    .map(e => String(e.text || e.content || ''))
+    .map(requestText)
   const facts = userFacts(userTexts)
   for (const phrase of facts.phrases) add('quote', phrase, 3, false)
   for (const n of facts.numbers) add('number', n, 3, false)
@@ -1563,7 +1566,7 @@ export function deterministicSummary(ledger, entries = []) {
   if (users.length === 0) {
     users = (entries ?? [])
       .filter(e => e?.role === 'user')
-      .map(e => clipText(String(e.text || e.content || ''), COMPACT_USER_TEXT_CHARS))
+      .map(e => clipText(requestText(e), COMPACT_USER_TEXT_CHARS))
   }
   const lines = ['### Intent']
   for (const text of users.slice(-20)) {
@@ -2116,7 +2119,7 @@ export async function compactConversation({
   // entry, so it is rendered once
   const tailStart = tailIndex ?? list.length
   const tailEntries = list.slice(tailStart).map((e, i) =>
-    i === 0 && tailTrimmed ? { ...e, contextText: '' } : e
+    i === 0 && tailTrimmed ? { ...e, contextText: e.prompt ?? '' } : e
   )
   const preMessages = [
     ...(prev ? [{ role: 'user', content: renderCompactionMessage(prev) }] : []),

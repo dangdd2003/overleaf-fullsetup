@@ -60,7 +60,7 @@ function AddCollaboratorsSelect({
     }[] = [
       {
         key: 'readAndWrite',
-        label: t('editor'),
+        label: t('role_editor'),
         icon: 'edit',
       },
     ]

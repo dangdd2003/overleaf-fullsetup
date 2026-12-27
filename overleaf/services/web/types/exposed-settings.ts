@@ -16,6 +16,7 @@ export type ExposedSettings = {
   gaToken?: string
   gaTokenV4?: string
   hasAffiliationsFeature: boolean
+  hasMultipleEmailsFeature?: boolean
   hasLinkUrlFeature: boolean
   hasLinkedProjectFileFeature: boolean
   hasLinkedProjectOutputFileFeature: boolean
@@ -56,6 +57,8 @@ export type ExposedSettings = {
   wikiEnabled?: boolean
   templatesEnabled?: boolean
   templateGalleryEnabled?: boolean
+  templateManagementEnabled?: boolean
+  syncManagementEnabled?: boolean
   linkedInInsightsPartnerId?: string
   enablePandocConversions: boolean
   bulkImportEnabled?: boolean

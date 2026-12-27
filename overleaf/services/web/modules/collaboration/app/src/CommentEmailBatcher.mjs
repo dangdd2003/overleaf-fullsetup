@@ -1,16 +1,20 @@
 import crypto from 'node:crypto'
 import Queue from 'bull'
+import { RequestFailedError } from '@overleaf/fetch-utils'
 import EmailHandler from '../../../../app/src/Features/Email/EmailHandler.mjs'
 import UserGetter from '../../../../app/src/Features/User/UserGetter.mjs'
-import ProjectGetter from '../../../../app/src/Features/Project/ProjectGetter.mjs'
+import ChatApiHandler from '../../../../app/src/Features/Chat/ChatApiHandler.mjs'
 import { addRequiredCleanupHandlerBeforeDrainingConnections } from '../../../../app/src/infrastructure/GracefulShutdown.mjs'
-import { resolveRecipients } from './CommentNotificationHandler.mjs'
+import { getProjectMembers, resolveRecipients } from './CommentNotificationHandler.mjs'
 import Settings from '@overleaf/settings'
 import logger from '@overleaf/logger'
 
 const DEBOUNCE_MS = 5 * 60 * 1000
 const MAX_DELAY_MS = 15 * 60 * 1000
 const LEASE_MS = 2 * 60 * 1000
+// After the last retry, until a comment is too old to be mailed
+const RETRY_LATER_MS = 60 * 60 * 1000
+const MAX_AGE_MS = 24 * 60 * 60 * 1000
 let queue
 
 // Redis owns both the debounce clock and the batches. Each accepted comment
@@ -82,7 +86,19 @@ function start() {
   queue.on('error', (err) =>
     logger.error({ err }, 'comment digest queue error')
   )
-  queue.process((job) => flushQueue(job.data.userId, job.data.projectId))
+  queue.process(async (job) => {
+    const { userId, projectId } = job.data
+    try {
+      await flushQueue(userId, projectId)
+    } catch (err) {
+      // Without another job, the batch would wait for the next comment
+      if (job.attemptsMade + 1 >= job.opts.attempts) {
+        logger.error({ err, userId, projectId }, 'comment digest not sent yet')
+        await queue.add({ userId, projectId }, { delay: RETRY_LATER_MS })
+      }
+      throw err
+    }
+  })
   addRequiredCleanupHandlerBeforeDrainingConnections('comment digests', () =>
     queue.close()
   )
@@ -95,7 +111,8 @@ async function queueCommentNotification(
   author,
   threadId,
   content,
-  isMention
+  isMention,
+  messageId
 ) {
   const digestQueue = start()
   if (!digestQueue) return
@@ -112,11 +129,24 @@ async function queueCommentNotification(
     JSON.stringify({
       authorId: author._id.toString(),
       threadId,
+      messageId,
       content,
       isMention: !!isMention,
       timestamp: Date.now(),
     })
   )
+}
+
+// Null when the thread was deleted, or has no messages left
+async function loadThread(projectId, threadId) {
+  try {
+    return await ChatApiHandler.promises.getThread(projectId, threadId)
+  } catch (err) {
+    if (err instanceof RequestFailedError && err.response.status === 404) {
+      return null
+    }
+    throw err
+  }
 }
 
 async function flushQueue(userId, projectId) {
@@ -154,20 +184,37 @@ async function flushQueue(userId, projectId) {
         first_name: 1,
         suspended: 1,
       }),
-      ProjectGetter.promises.getProject(projectId, { name: 1 }),
+      getProjectMembers(projectId),
     ])
     if (recipient?.email && !recipient.suspended && project) {
       const comments = []
       const authorsById = new Map()
+      const threadsById = new Map()
       for (const raw of values) {
         const comment = JSON.parse(raw)
+        // A batch that always fails must not hold back later comments forever
+        if (Date.now() - comment.timestamp > MAX_AGE_MS) continue
+        const { threadId, messageId } = comment
+        if (!threadsById.has(threadId)) {
+          threadsById.set(threadId, await loadThread(projectId, threadId))
+        }
+        const thread = threadsById.get(threadId)
+        // Never mail a comment that was deleted since, or its old text
+        if (!thread) continue
+        if (messageId) {
+          const message = thread.messages.find(({ id }) => id === messageId)
+          if (!message) continue
+          comment.content = message.content
+        }
         // Re-evaluate membership, mute/preferences, and current thread state
         // at delivery time; an address captured at enqueue is never used.
         const eligible = await resolveRecipients(
           projectId,
-          comment.threadId,
+          threadId,
           comment.authorId,
-          comment.content
+          comment.content,
+          project,
+          thread
         )
         if (!eligible.some((entry) => entry.user._id.toString() === userId))
           continue

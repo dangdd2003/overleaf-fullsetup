@@ -36,6 +36,21 @@ beforeEach(() => {
   Credits.reserveCredits.mockResolvedValue({ reservation: { id: 'held' } })
 })
 
+it('meters every request, and still limits the output', async () => {
+  const streamChat = vi.fn(async function* () {
+    yield { type: 'text', text: 'ok' }
+    yield { type: 'usage', usage: { inputTokens: 1, outputTokens: 1 } }
+  })
+  const provider = meteredProvider({ streamChat }, '0123456789abcdef01234567', rates, {})
+  const chunks = []
+  for await (const chunk of provider.streamChat({ ...options, maxTokens: 100000 })) chunks.push(chunk)
+  expect(chunks.map(chunk => chunk.type)).toEqual(['text', 'usage'])
+  expect(Credits.reserveCredits).toHaveBeenCalled()
+  expect(Credits.markReservationDispatched).toHaveBeenCalled()
+  expect(Credits.settleReservation).toHaveBeenCalled()
+  expect(streamChat.mock.calls[0][0].maxTokens).toBeLessThan(100000)
+})
+
 it('charges for the prompt of a request aborted before the first reply', async () => {
   const controller = new AbortController()
   // eslint-disable-next-line require-yield

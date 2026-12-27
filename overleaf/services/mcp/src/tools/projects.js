@@ -335,9 +335,11 @@ export function registerProjectTools(server, { client, staticToken }) {
             .optional()
             .describe('New project name; only the project owner can rename'),
           compiler: z
-            .enum(['pdflatex', 'latex', 'xelatex', 'lualatex'])
+            .enum(['pdflatex', 'latex', 'xelatex', 'lualatex', 'phitex'])
             .optional()
-            .describe('LaTeX engine used to compile the project'),
+            .describe(
+              'LaTeX engine used to compile the project. phitex (PhiTeX) only where the server has it'
+            ),
           imageName: z
             .string()
             .optional()

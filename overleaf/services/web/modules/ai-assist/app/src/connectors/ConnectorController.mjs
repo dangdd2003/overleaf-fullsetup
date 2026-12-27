@@ -98,7 +98,8 @@ export const ConnectorController = {
     }
 
     try {
-      if (await connectorRefusal(req.user?._id)) {
+      const refusal = await connectorRefusal(req.user?._id)
+      if (refusal) {
         throw new Error(
           t(
             'ai_assist_connectors_unavailable_for_account',
@@ -164,10 +165,10 @@ export const ConnectorController = {
     t('ai_assist_connector_oauth_page_title', 'MCP Server Authorization')
   )}</title>
   <style>
-    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; background: #f8f9fa; color: #333; }
-    .card { background: white; padding: 2rem; border-radius: 8px; box-shadow: 0 4px 12px rgba(0,0,0,0.1); text-align: center; max-width: 420px; margin: 1rem; }
-    h2 { margin-top: 0; color: ${isSuccess ? '#28a745' : '#dc3545'}; }
-    a { color: #007bff; text-decoration: none; font-weight: 500; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; background: #f1f5f9; color: #151c26; }
+    .card { background: white; padding: 2rem; border-radius: 8px; box-shadow: 0 4px 12px rgba(21,28,38,0.1); text-align: center; max-width: 420px; margin: 1rem; }
+    h2 { margin-top: 0; color: ${isSuccess ? '#1e6b94' : '#b52b2b'}; }
+    a { color: #2c5ea8; text-decoration: none; font-weight: 500; }
   </style>
 </head>
 <body>

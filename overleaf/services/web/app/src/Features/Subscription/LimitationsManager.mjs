@@ -24,7 +24,7 @@ async function allowedNumberOfCollaboratorsInProject(projectId) {
  * @param {any} userId
  */
 async function allowedNumberOfCollaboratorsForUser(userId) {
-  // A site admin's limit applies first
+  // A site admin's limit applies over the user's own
   const override = await getAdminFeatureOverride(userId, 'collaborators')
   if (typeof override === 'number') return override
   const user = await UserGetter.promises.getUser(userId, { features: 1 })

@@ -1,12 +1,17 @@
-import { type Extension, Prec, StateField } from '@codemirror/state'
+import { type Extension, Prec, StateEffect, StateField } from '@codemirror/state'
 import { EditorView, showTooltip, type Tooltip } from '@codemirror/view'
-import { closeCompletion, getCompletionTooltip } from '@codemirror/autocomplete'
+import {
+  closeCompletion,
+  getCompletionTooltip,
+  pickedCompletion,
+} from '@codemirror/autocomplete'
 import i18n from 'i18next'
 import { openCitationPicker } from '@/features/source-editor/extensions/citation-picker-bus'
 import { getReferencesAccess } from '../providers/references-access'
 import { isMac } from '@/shared/utils/os'
-import { isInCite } from './cite-target'
+import { isInCite, typedAt } from './cite-target'
 import { attachedToPopup } from './completion-popup'
+import { isLiveSearch } from './live-search'
 
 function openPicker(view: EditorView) {
   closeCompletion(view)
@@ -50,17 +55,58 @@ function createBox(view: EditorView) {
   return { dom, resize: false, ...attachedToPopup(view) }
 }
 
-// A tooltip of its own, there for as long as the completion popup is
-const searchBox = StateField.define<Tooltip | null>({
-  create: () => null,
-  update(value, { state }) {
+const dismissBox = StateEffect.define()
+
+type SearchBox = {
+  tooltip: Tooltip | null
+  // Since the last key typed, the user has not moved, picked or dismissed
+  typing: boolean
+}
+
+// A tooltip of its own, there while the completion popup is. It stays when
+// nothing in the project matches what is typed, or while live search looks.
+const searchBox = StateField.define<SearchBox>({
+  create: () => ({ tooltip: null, typing: false }),
+  update({ tooltip, typing }, tr) {
+    const { state } = tr
+    if (
+      tr.annotation(pickedCompletion) ||
+      tr.effects.some(effect => effect.is(dismissBox)) ||
+      (tr.selection && !tr.docChanged)
+    ) {
+      typing = false
+    } else if (tr.isUserEvent('input') || tr.isUserEvent('delete')) {
+      typing = true
+    }
     const popup = getCompletionTooltip(state)
-    if (!popup || !isInCite(state)) return null
-    return value?.pos === popup.pos
-      ? value
-      : { pos: popup.pos, above: false, clip: false, create: createBox }
+    // Undefined when the user has turned autocomplete off
+    if (
+      popup === undefined ||
+      !(popup || typing || isLiveSearch(state)) ||
+      !isInCite(state)
+    ) {
+      return { tooltip: null, typing }
+    }
+    const { head } = state.selection.main
+    const pos = popup?.pos ?? typedAt(state, head)?.from ?? head
+    return {
+      tooltip:
+        tooltip?.pos === pos
+          ? tooltip
+          : { pos, above: false, clip: false, create: createBox },
+      typing,
+    }
   },
-  provide: field => showTooltip.from(field),
+  provide: field => showTooltip.from(field, ({ tooltip }) => tooltip),
+})
+
+const dismissal = EditorView.domEventObservers({
+  keydown(event, view) {
+    if (event.key === 'Escape') view.dispatch({ effects: dismissBox.of(null) })
+  },
+  blur(event, view) {
+    view.dispatch({ effects: dismissBox.of(null) })
+  },
 })
 
 const searchBoxTheme = EditorView.baseTheme({
@@ -92,8 +138,8 @@ const searchBoxTheme = EditorView.baseTheme({
   },
 })
 
-/** The "Open advanced reference search" box under a cite command's popup. */
+/** The "Open advanced reference search" box of a cite command. */
 export const citationPickerTooltip = (): Extension =>
   getReferencesAccess()?.referencePicker
-    ? [Prec.lowest(searchBox), searchBoxTheme]
+    ? [Prec.lowest(searchBox), dismissal, searchBoxTheme]
     : []

@@ -55,6 +55,8 @@ const provider = {
     compareCommits: async (session, owner, name, base, head) => ({
       ahead_by: await api.countIncoming(session.serverUrl, session.token, { owner, name }, base, head),
     }),
+    openMergeRequest: (session, { owner, name }, request) =>
+      api.openPullRequest(session.serverUrl, session.token, { owner, name }, request),
   },
 }
 

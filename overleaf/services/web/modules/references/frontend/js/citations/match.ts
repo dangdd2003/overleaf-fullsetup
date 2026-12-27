@@ -1,9 +1,15 @@
 import { decodeLatex, foldText } from './latex-text'
 import type { CitationHit } from './types'
 
+// As in "Knuth, 1986" or a pasted title
+const PUNCTUATION_AROUND = /^[,;:."'()]+|[,;:."'()]+$/g
+
 /** The words of a query, folded the same way as the searched text. */
 export function queryWords(query: string): string[] {
-  return foldText(query).split(/\s+/).filter(Boolean)
+  return foldText(query)
+    .split(/\s+/)
+    .map(word => word.replace(PUNCTUATION_AROUND, ''))
+    .filter(Boolean)
 }
 
 /** The journal and year, from BibTeX's or BibLaTeX's field names. */

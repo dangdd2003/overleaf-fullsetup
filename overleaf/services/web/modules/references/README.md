@@ -36,7 +36,7 @@ Every account gets every feature. My Library has no size limit unless `REFERENCE
 
 **Citing in the editor** has three levels:
 
-- While typing, the completion popup of a cite command is upstream's. The module only puts a separate box under it that opens the search dialog.
+- While typing, the completion popup of a cite command is upstream's. The module only puts a separate box under it that opens the search dialog and names the shortcuts below. The box stays when nothing in the project matches what is typed, until Escape or the cursor moves.
 - Ctrl-Space or Alt-Space in the braces switches that popup to live search, and back. Its rows show key, title, authors and year, under a heading for the project, My Library, Zotero and Mendeley when that place has results. Zotero and Mendeley are searched through the editor's scope and waited for, so the popup opens with their results even when nothing local matches; typing cancels the search. Their errors are only shown in the dialog. A work is listed once. The arrows of a heading go to the source above or below, and its gear opens the settings. Live search ends when an entry is picked or the popup is dismissed.
 - The search dialog, from the box or the Insert citation button, searches the same sources and takes several references at once.
 
@@ -47,10 +47,14 @@ Their settings are behind **Settings > References > Reference search**.
 - A newer search cancels the older one, and the same search at the same time is one request.
 - Results have only the fields that the lists show. The whole entry is loaded when it is picked.
 - Results are kept for 5 minutes in the browser and in Redis. A Zotero search, refresh or sync with a newer `Last-Modified-Version` drops those found before it, and older ones are confirmed with `If-Modified-Since-Version`. Mendeley's only expire.
+- Zotero gets the words of a query without punctuation, and a citation key as its words (`knuth1986` as `knuth 1986`), as it finds nothing otherwise.
+- After Zotero or Mendeley refused an account, it is not searched again for 5 minutes, or until it is linked again or its status is refreshed.
 - A longer query is answered from a shorter one when Zotero said that those were all of its results.
 - An account has at most 4 requests at a time. After `Backoff`, or a 429 with or without `Retry-After`, its live search pauses and the other sources go on.
 
 Live Mendeley search uses `GET /search/documents`, as Mendeley's own Python SDK does; it is not in the public API reference. It covers the personal library only, not groups, and has not been confirmed with a real account. It returns no citation keys, so the lists show one made from author and year, and the copy gets that key.
+
+**Account status** is shown when the Zotero or Mendeley row in the Integrations panel is opened: whether the account still works, and why not, its name, the number of references, live search and the last Library sync. For Zotero this takes two small requests the first time (`/keys/current`, and a count from `Total-Results`), none for the next 10 minutes, and then one with `If-Modified-Since-Version`. Mendeley takes as many (`/documents?limit=1` for its `Mendeley-Count` header, and `/profiles/me` the first time), but has no conditional requests, so each later check counts again. **Refresh** asks at once.
 
 ## Data
 

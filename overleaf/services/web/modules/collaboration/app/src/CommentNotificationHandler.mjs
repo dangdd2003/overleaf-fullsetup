@@ -26,7 +26,7 @@ export function extractMentions(content) {
 }
 
 // Without the file tree, so that the read does not wait for the project lock
-async function getProjectMembers(projectId) {
+export async function getProjectMembers(projectId) {
   return await ProjectGetter.promises.getProject(projectId, {
     name: 1,
     owner_ref: 1,
@@ -41,7 +41,8 @@ export async function resolveRecipients(
   threadId,
   authorId,
   content,
-  loadedProject
+  loadedProject,
+  loadedThread
 ) {
   const mentionedIds = extractMentions(content)
   const project = loadedProject ?? (await getProjectMembers(projectId))
@@ -65,7 +66,9 @@ export async function resolveRecipients(
   const participantIds = new Set()
   let thread = null
   try {
-    thread = await ChatApiHandler.promises.getThread(projectId, threadId)
+    thread =
+      loadedThread ??
+      (await ChatApiHandler.promises.getThread(projectId, threadId))
     if (thread && Array.isArray(thread.messages)) {
       thread.messages.forEach(msg => {
         const uid = msg.user_id?.toString()
@@ -217,6 +220,7 @@ export async function handleCommentMessageSent({
   threadId,
   userId,
   content,
+  messageId,
 }) {
   const [author, project] = await Promise.all([
     UserGetter.promises.getUser(userId, { first_name: 1, last_name: 1 }),
@@ -254,7 +258,8 @@ export async function handleCommentMessageSent({
           author,
           threadId,
           content,
-          isMention
+          isMention,
+          messageId
         )
       } catch (err) {
         // The comment is already persisted. An unavailable email queue must not

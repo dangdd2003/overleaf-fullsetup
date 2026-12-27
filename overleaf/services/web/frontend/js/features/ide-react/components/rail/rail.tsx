@@ -12,6 +12,7 @@ import ChatIndicator from '@/features/chat/components/chat-indicator'
 import getMeta from '@/utils/meta'
 import classNames from 'classnames'
 import IntegrationsPanel from '@/features/integrations-panel/integrations-panel'
+import { hasIntegrations } from '@/features/integrations-panel/has-integrations'
 import { useChatContext } from '@/features/chat/context/chat-context'
 import { useEditorAnalytics } from '@/shared/hooks/use-editor-analytics'
 import {
@@ -70,10 +71,6 @@ export const RailLayout = () => {
     useRailContext()
   const { features } = useProjectContext()
   const { isRestrictedTokenMember } = useEditorContext()
-  const gitBridgeEnabled = getMeta('ol-gitBridgeEnabled')
-  const googleDriveSyncEnabled = getMeta('ol-googleDriveSyncEnabled')
-  const githubSyncEnabled = getMeta('ol-githubSyncEnabled')
-  const { isOverleaf } = getMeta('ol-ExposedSettings')
 
   const { view, setSettingsShown, focusMode } = useLayoutContext()
 
@@ -123,11 +120,7 @@ export const RailLayout = () => {
         icon: 'integration_instructions',
         title: t('integrations'),
         component: <IntegrationsPanel />,
-        hide:
-          !isOverleaf &&
-          !gitBridgeEnabled &&
-          !googleDriveSyncEnabled &&
-          !githubSyncEnabled,
+        hide: !hasIntegrations(),
       },
       {
         key: 'review-panel',
@@ -154,10 +147,6 @@ export const RailLayout = () => {
       features.trackChangesVisible,
       view,
       isRestrictedTokenMember,
-      isOverleaf,
-      gitBridgeEnabled,
-      googleDriveSyncEnabled,
-      githubSyncEnabled,
     ]
   )
 

@@ -62,6 +62,7 @@ export const GiteaSyncProjectStatesSchema = new Schema(
       // For a conflict: the commit pushed to its branch, and origin at that time
       sha: { type: String },
       remoteSha: { type: String },
+      mergeRequestUrl: { type: String },
     },
     createdAt: { type: Date, default: Date.now },
     updatedAt: { type: Date },

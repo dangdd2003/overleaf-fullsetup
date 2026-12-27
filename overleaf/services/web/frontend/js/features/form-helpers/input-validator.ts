@@ -4,7 +4,7 @@ import '@phosphor-icons/webcomponents/PhWarningCircle'
 import { ciamIcon } from '@/features/utils/ciam-icon'
 
 export default function inputValidator(
-  inputEl: HTMLInputElement | HTMLTextAreaElement
+  inputEl: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
 ) {
   const isDsBranded = inputEl.classList.contains('form-control-ds')
   const messageEl = document.createElement('div')
@@ -84,7 +84,13 @@ export default function inputValidator(
       // Require another blur before displaying errors again.
       canDisplayErrorMessages = false
     } else {
-      messageTextNode.data = inputEl.validationMessage
+      // Translated messages from the template replace the browser's own
+      messageTextNode.data =
+        inputEl.getAttribute(
+          inputEl.validity.valueMissing
+            ? 'data-ol-required-message'
+            : 'data-ol-invalid-message'
+        ) || inputEl.validationMessage
       messageEl.hidden = false
     }
   }

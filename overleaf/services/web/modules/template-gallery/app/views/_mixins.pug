@@ -139,7 +139,6 @@ mixin gallery-related-tags(tags)
 
 mixin gallery-begin-now()
 	- var showSignUp = hasFeature('registration-page') && !getSessionUser()
-	- var showPlans = hasFeature('saas')
 	.begin-now-card
 		.card.card-pattern
 			.card-body
@@ -150,13 +149,7 @@ mixin gallery-begin-now()
 						span.text-green-bright {
 						span now
 						span.text-green-bright }
-				p #{translate('discover_why_over_people_worldwide_trust_overleaf', { count: settings.userCountInMillions || 30 })}
-				if showSignUp || showPlans
+				p #{translate('homepage_app_begin_text', { appName: settings.appName })}
+				if showSignUp
 					p.card-links
-						if showSignUp
-							a.btn.btn-primary.card-link(href='/register')= translate('sign_up_for_free')
-						if showPlans
-							a.btn.card-link(
-								href='/user/subscription/plans'
-								class=showSignUp ? 'btn-secondary' : 'btn-primary'
-							)= translate('explore_all_plans')
+						a.btn.btn-primary.card-link(href='/register')= translate('sign_up_for_free')

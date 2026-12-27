@@ -91,7 +91,9 @@ describe('DocumentUpdaterManager', function () {
 
       it('should get the document from the document updater', function (ctx) {
         const url = `${ctx.settings.apis.documentupdater.url}/project/${ctx.project_id}/doc/${ctx.doc_id}?fromVersion=${ctx.fromVersion}&historyOTSupport=true`
-        ctx.fetchJson.calledWith(url).should.equal(true)
+        ctx.fetchJson
+          .calledWith(url, { signal: sinon.match.instanceOf(AbortSignal) })
+          .should.equal(true)
       })
 
       it('should return the lines, version, ranges and ops', function (ctx) {
@@ -189,7 +191,10 @@ describe('DocumentUpdaterManager', function () {
       it('should delete the project from the document updater', function (ctx) {
         const url = `${ctx.settings.apis.documentupdater.url}/project/${ctx.project_id}?background=true`
         ctx.fetchNothing
-          .calledWith(url, { method: 'DELETE' })
+          .calledWith(url, {
+            method: 'DELETE',
+            signal: sinon.match.instanceOf(AbortSignal),
+          })
           .should.equal(true)
       })
     })

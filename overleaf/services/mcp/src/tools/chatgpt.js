@@ -102,6 +102,7 @@ export function registerChatGptTools(server, { client, staticToken, siteUrl = ''
       const { projects = [] } = await client.get(token, '/projects', { status: 'active', limit: 25 })
       const results = []
       const seenDocuments = new Set()
+      let failure
       // Bound both fan-out and output. Search runs concurrently in small batches
       // so accounts with many projects do not overwhelm the web service.
       for (let offset = 0; offset < projects.length && results.length < 20; offset += 5) {
@@ -114,7 +115,8 @@ export function registerChatGptTools(server, { client, staticToken, siteUrl = ''
                 { query, maxMatches: 5 }
               )
               return (data.matches || []).map(match => ({ project, match }))
-            } catch {
+            } catch (err) {
+              failure ??= err
               return []
             }
           })
@@ -131,6 +133,8 @@ export function registerChatGptTools(server, { client, staticToken, siteUrl = ''
           if (results.length >= 20) break
         }
       }
+      // One project may fail, but a failed search is not an empty one
+      if (results.length === 0 && failure) throw failure
       return jsonResult({ results })
     })
   )

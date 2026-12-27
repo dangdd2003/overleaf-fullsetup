@@ -163,6 +163,41 @@ describe('AgentPanel rewind and fork', function () {
     expect(bodiesTo('/rewind')).to.have.length(0)
   })
 
+  it('forks from the first message without saving an empty chat, and restores the prompt behind its label', async function () {
+    const starter: TranscriptEntry = {
+      id: 'u0',
+      role: 'user',
+      text: 'Proofread',
+      prompt: 'Check every section for errors.',
+    }
+    saveConversation(PROJECT_ID, CHAT_ID, [starter, ...TRANSCRIPT.slice(1)])
+    fetchMock.put(new RegExp('/chats/'), {})
+    renderPanel()
+
+    await waitFor(() => {
+      expect(screen.getByText('reply two')).to.exist
+    })
+    openRewind(starter, true)
+    await waitFor(() => {
+      expect(screen.getByText('Restore conversation')).to.exist
+    })
+    fireEvent.click(screen.getByText('Restore conversation').closest('button')!)
+    await waitFor(() => {
+      expect(screen.queryByText('Checking code changes...')).to.not.exist
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+
+    await waitFor(() => {
+      expect(screen.getByDisplayValue('Check every section for errors.')).to
+        .exist
+    })
+    expect(screen.queryByText('reply one')).to.equal(null)
+    const saved = fetchMock.callHistory
+      .calls()
+      .filter(call => call.options?.method?.toLowerCase() === 'put')
+    expect(saved).to.have.length(0)
+  })
+
   it('keeps the chat and lists the files when the code restore fails', async function () {
     fetchMock.post(new RegExp('/rewind$'), {
       status: 500,

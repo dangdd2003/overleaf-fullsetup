@@ -60,6 +60,9 @@ describe('ProjectDetailsHandler', function () {
         moveEntity: sinon.stub().resolves(),
       },
     }
+    ctx.Modules = {
+      promises: { hooks: { fire: sinon.stub().resolves() } },
+    }
     ctx.TokenGenerator = {
       readAndWriteToken: sinon.stub(),
       promises: {
@@ -99,6 +102,10 @@ describe('ProjectDetailsHandler', function () {
         default: ctx.TokenGenerator,
       })
     )
+
+    vi.doMock('../../../../app/src/infrastructure/Modules', () => ({
+      default: ctx.Modules,
+    }))
 
     vi.doMock('@overleaf/settings', () => ({
       default: ctx.settings,
@@ -203,6 +210,28 @@ describe('ProjectDetailsHandler', function () {
         projectName: ctx.project.name,
         newProjectName: ctx.newName,
       })
+    })
+
+    it('should tell the modules', async function (ctx) {
+      await ctx.handler.promises.renameProject(ctx.project._id, ctx.newName)
+      expect(ctx.Modules.promises.hooks.fire).to.have.been.calledWith(
+        'projectRenamed',
+        ctx.project._id
+      )
+    })
+
+    it('should not tell the modules when the name stays the same', async function (ctx) {
+      await ctx.handler.promises.renameProject(
+        ctx.project._id,
+        ctx.project.name
+      )
+      expect(ctx.Modules.promises.hooks.fire).not.to.have.been.called
+    })
+
+    it('should rename the project even if a module fails', async function (ctx) {
+      ctx.Modules.promises.hooks.fire.rejects(new Error('module failed'))
+      await ctx.handler.promises.renameProject(ctx.project._id, ctx.newName)
+      expect(ctx.ProjectModel.updateOne).to.have.been.called
     })
 
     it('should not do anything with an invalid name', async function (ctx) {

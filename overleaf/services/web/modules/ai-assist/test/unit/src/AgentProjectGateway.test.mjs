@@ -2,6 +2,7 @@ import { describe, it, beforeEach, vi } from 'vitest'
 import { expect } from 'chai'
 import fs from 'node:fs'
 import path from 'node:path'
+import logger from '@overleaf/logger'
 import { fileURLToPath } from 'node:url'
 
 const mockSetDocument = vi.hoisted(() => vi.fn(async () => ({})))
@@ -9,6 +10,11 @@ vi.mock(
   '../../../../../app/src/Features/DocumentUpdater/DocumentUpdaterHandler.mjs',
   () => ({ default: { promises: { setDocument: mockSetDocument } } })
 )
+
+const mockCompile = vi.hoisted(() => vi.fn(async () => ({ status: 'success' })))
+vi.mock('../../../../../app/src/Features/Compile/CompileManager.mjs', () => ({
+  default: { promises: { compile: mockCompile } },
+}))
 
 const mockAuth = vi.hoisted(() => ({
   canUserReadProject: vi.fn(async () => true),
@@ -18,6 +24,11 @@ vi.mock(
   '../../../../../app/src/Features/Authorization/AuthorizationManager.mjs',
   () => ({ default: { promises: mockAuth } })
 )
+
+const mockFindById = vi.hoisted(() => vi.fn())
+vi.mock('../../../../../app/src/models/User.mjs', () => ({
+  User: { findById: mockFindById },
+}))
 
 const { assertProjectAccess, runInProjectScope, projectGateway } = await import(
   '../../../app/src/AgentProjectGateway.mjs'
@@ -63,6 +74,39 @@ describe('assertProjectAccess', function () {
     expect(caught?.code).to.equal('accessRevoked')
   })
 
+  it('lets a viewer compile, and refuses their edits', async function () {
+    mockAuth.canUserWriteProjectContent.mockResolvedValue(false)
+    mockSetDocument.mockClear()
+    const scope = { projectId: 'p1', userId: USER }
+    const info = vi.spyOn(logger, 'info').mockImplementation(() => {})
+    const result = await runInProjectScope(scope, () =>
+      projectGateway.compileManager.compile('p1', USER, {})
+    )
+    const logged = info.mock.calls.map(([fields]) => fields.op)
+    info.mockRestore()
+    expect(result.status).to.equal('success')
+    expect(logged).to.deep.equal(['compile'])
+    let caught
+    try {
+      await runInProjectScope(scope, () =>
+        projectGateway.docUpdater.setDocument('p1', 'doc', USER, ['x'], 'ai-assist', false, 1)
+      )
+    } catch (err) {
+      caught = err
+    }
+    expect(caught?.code).to.equal('accessRevoked')
+    expect(mockSetDocument.mock.calls).to.have.length(0)
+  })
+
+  it('gives the query of the user, so callers can select fields and run it', async function () {
+    const user = { ace: { theme: 'textmate' } }
+    mockFindById.mockReturnValue({ select: () => ({ exec: async () => user }) })
+    const found = await runInProjectScope({ projectId: 'p1', userId: USER }, () =>
+      projectGateway.userModel.findById(USER).select('ace').exec()
+    )
+    expect(found).to.equal(user)
+  })
+
   it('refuses a gateway read with no project scope', async function () {
     let caught
     try {
@@ -92,11 +136,12 @@ describe('import boundary', function () {
     path.join(APP_SRC, 'AiAssistWebTools.mjs'),
     path.join(APP_SRC, 'connectors', 'ConnectorRuntime.mjs'),
   ]
-  // Empty: nothing in these files may import core directly.
-  const ALLOWED_EXCEPTIONS = []
+  // The PhiTeX switch is account-level, not project access. Keep project
+  // reads and writes behind the gateway while allowing this module.
+  const ACCOUNT_ACCESS = /^(?:\.\.\/)+app\/src\/Features\/Compile\/PhitexAccess\.mjs$/
 
   for (const file of GUARDED) {
-    it(`${path.basename(file)} reaches core only through the gateway`, function () {
+    it(`${path.basename(file)} reaches project core only through the gateway`, function () {
       const source = fs.readFileSync(file, 'utf8')
       const specs = [
         ...source.matchAll(/(?:import|export)[^'"]*?from\s+['"]([^'"]+)['"]/g),
@@ -104,8 +149,7 @@ describe('import boundary', function () {
       ].map(m => m[1])
       const direct = specs.filter(
         spec =>
-          /(^|\/)app\/src\/Features\//.test(spec) &&
-          !ALLOWED_EXCEPTIONS.includes(spec)
+          /(^|\/)app\/src\/Features\//.test(spec) && !ACCOUNT_ACCESS.test(spec)
       )
       expect(direct).to.deep.equal([])
     })

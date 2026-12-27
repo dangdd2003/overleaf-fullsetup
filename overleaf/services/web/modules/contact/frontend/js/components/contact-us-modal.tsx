@@ -17,6 +17,7 @@ import OLFormControl from '@/shared/components/ol/ol-form-control'
 import OLFormGroup from '@/shared/components/ol/ol-form-group'
 import OLFormLabel from '@/shared/components/ol/ol-form-label'
 import OLFormSelect from '@/shared/components/ol/ol-form-select'
+import OLFormText from '@/shared/components/ol/ol-form-text'
 
 type ContactUsModalProps = {
   show: boolean
@@ -52,6 +53,35 @@ function ContactUsModalContent({
     getMeta('ol-user')?.email ?? getMeta('ol-navbar')?.sessionUser?.email ?? ''
   )
 
+  // Translated inline errors, by field name, instead of the browser's own
+  const [errors, setErrors] = useState<Record<string, string>>({})
+
+  const handleInvalid = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const field = event.target as HTMLInputElement
+    setErrors(errors => ({
+      ...errors,
+      [field.name]: field.validity.valueMissing
+        ? t('this_field_is_required')
+        : t('invalid_email_format'),
+    }))
+    // preventDefault also stops the browser focusing the first invalid field
+    const first = Array.from(field.form?.elements ?? []).find(
+      element => (element as HTMLInputElement).validity?.valid === false
+    )
+    if (first === field) {
+      field.focus()
+    }
+  }
+
+  const handleChange = (event: FormEvent<HTMLFormElement>) => {
+    const { name } = event.target as HTMLInputElement
+    setErrors(errors => ({ ...errors, [name]: '' }))
+  }
+
+  const errorText = (name: string) =>
+    errors[name] && <OLFormText type="error">{errors[name]}</OLFormText>
+
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     const body = Object.fromEntries(new FormData(event.currentTarget))
@@ -59,7 +89,11 @@ function ContactUsModalContent({
   }
 
   return (
-    <OLForm onSubmit={handleSubmit}>
+    <OLForm
+      onSubmit={handleSubmit}
+      onInvalid={handleInvalid}
+      onChange={handleChange}
+    >
       <OLModalHeader>
         <OLModalTitle>{t('get_in_touch')}</OLModalTitle>
       </OLModalHeader>
@@ -94,7 +128,9 @@ function ContactUsModalContent({
                 maxLength={255}
                 value={email}
                 onChange={event => setEmail(event.target.value)}
+                isInvalid={Boolean(errors.email)}
               />
+              {errorText('email')}
             </OLFormGroup>
             <OLFormGroup controlId="contact-us-modal-subject">
               <OLFormLabel>{t('subject')}</OLFormLabel>
@@ -103,11 +139,18 @@ function ContactUsModalContent({
                 required
                 autoComplete="off"
                 maxLength={255}
+                isInvalid={Boolean(errors.subject)}
               />
+              {errorText('subject')}
             </OLFormGroup>
             <OLFormGroup controlId="contact-us-modal-sub-subject">
               <OLFormLabel>{t('what_do_you_need_help_with')}</OLFormLabel>
-              <OLFormSelect name="subSubject" required defaultValue="">
+              <OLFormSelect
+                name="subSubject"
+                required
+                defaultValue=""
+                isInvalid={Boolean(errors.subSubject)}
+              >
                 <option value="" disabled>
                   {t('please_select')}…
                 </option>
@@ -121,6 +164,7 @@ function ContactUsModalContent({
                 </option>
                 <option value="other">{t('other')}</option>
               </OLFormSelect>
+              {errorText('subSubject')}
             </OLFormGroup>
             <OLFormGroup controlId="contact-us-modal-project-url">
               <OLFormLabel>
@@ -144,7 +188,9 @@ function ContactUsModalContent({
                 required
                 maxLength={10000}
                 className="contact-us-modal-textarea"
+                isInvalid={Boolean(errors.message)}
               />
+              {errorText('message')}
             </OLFormGroup>
           </OLModalBody>
           <OLModalFooter>

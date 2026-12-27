@@ -40,8 +40,8 @@ Further environment variables configure the [metrics module](https://github.com/
 
 This repository can run LaTeX compiles in isolated sibling Docker containers.
 The main Overleaf container sends the compile request to CLSI; CLSI starts or
-reuses a container with the selected TeX Live image, collects the PDF and logs,
-and returns them to the editor. Compile containers run with dropped capabilities,
+reuses the project's container with the selected TeX Live image, collects the PDF
+and logs, and returns them to the editor. Compile containers run with dropped capabilities,
 `no-new-privileges`, and a restricted seccomp profile.
 
 ### Upstream CE comparison
@@ -73,23 +73,31 @@ shows the full image list and deployment configuration.
 
 ### Developer design
 
-`CompileManager` sends the selected command, image, and compile group to
-`DockerRunner`. The runner validates the image against the configured allowlist,
-maps the existing compile, output, or cache directory into `/compile`, then
-starts or reuses a sibling container. Compile inputs and outputs remain in
-CLSI's existing disk directories; CLSI does not add MongoDB collections.
+Each project of a user has one TeX Live container (`TexLiveContainer.js`). It is
+created when the project first needs it, and everything runs in it: compiles,
+"Current page" compiles, PDF jumps and word counts. Its main process is
+`compiler-init`, which is part of the TeX Live images of this repository. With an
+image that lacks it, `DockerRunner` runs each job in a container of its own,
+without "Current page".
+Compile inputs and outputs remain in CLSI's existing disk directories; CLSI does
+not add MongoDB collections.
 
-Containers are named by project and a fingerprint of their image and run
-options, so matching jobs can reuse one safely. Runs sharing a container are
-queued; successful runs prune stopped sibling containers, and an idle monitor
-removes old ones. Read-only jobs such as SyncTeX and word count get a read-only
-bind mount. The sandbox defaults to no network, no Linux capabilities,
-`no-new-privileges`, and the configured seccomp profile. Every run gets a CPU
-time limit just above its timeout. Document conversions are also limited to one
-CPU, 256 processes and 1 GB of memory (half the host's memory if that is less),
-unless `COMPILE_GROUP_DOCKER_CONFIGS` sets other limits. The compile process
-runs as the configured TeX image user (normally `tex`); Overleaf account roles
-are not passed into the container.
+- The container keeps running between compiles. It stops after 30 minutes without
+  use and is removed after one hour. Another image or resource limit replaces it.
+- A timeout or a stop ends the compile, not the container.
+- The saved pages of "Current page" and the engine of PhiTeX are freed 10
+  minutes after the last compile. The container stays.
+- The image has to be in the configured allowlist. The project is mounted at
+  `/compile`, its output directory read-only at `/output`.
+
+The sandbox has no network, no Linux capabilities, `no-new-privileges`, and the
+configured seccomp profile. `COMPILE_GROUP_DOCKER_CONFIGS` sets its CPU, process
+and memory limits. The
+compile process runs as the configured TeX image user (normally `tex`); Overleaf
+account roles are not passed into the container.
+
+`DockerRunner` runs the other jobs, such as document conversions, each in a
+container of its own.
 
 ## Installation
 
@@ -182,7 +190,7 @@ The CLSI is based on a JSON API.
 {
   compile: {
     options: {
-      // Which compiler to use. Can be latex, pdflatex, xelatex or lualatex
+      // Which compiler to use. Can be latex, pdflatex, xelatex, lualatex or phitex
       compiler: "lualatex",
       // How many seconds to wait before killing the process. Default is 60.
       timeout: 40,

@@ -35,7 +35,9 @@ export default function MonthlyAllowanceModal({
 }: MonthlyAllowanceModalProps) {
   const { t } = useTranslation()
   const inputId = useId()
-  const [amountInput, setAmountInput] = useState(String(user.allowance))
+  const [amountInput, setAmountInput] = useState(
+    user.allowance == null ? '' : String(user.allowance)
+  )
   const [useDefault, setUseDefault] = useState(user.customAllowance === null)
 
   const parsedAmount = Number(amountInput)

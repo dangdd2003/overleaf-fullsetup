@@ -188,7 +188,9 @@ const pastForms: Record<string, string> = {
 export const STATUS_WORDS: readonly string[] = Object.keys(pastForms)
 
 function statusKey(word: string) {
-  return word.toLowerCase().replace(/-/g, '_')
+  return word === 'Overleafing'
+    ? 'overleafing'
+    : word.toLowerCase().replace(/-/g, '_')
 }
 
 export function liveStatusLabel(word: string): string {

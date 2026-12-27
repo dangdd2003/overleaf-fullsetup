@@ -15,6 +15,9 @@ const LastProjectAccess = LastProjectAccessModule.getLastProjectAccessTime
   ? LastProjectAccessModule
   : LastProjectAccessModule.default || LastProjectAccessModule
 
+// Unlimited (-1) compiles still stop here: an endless TeX loop must not hold a slot forever
+const UNLIMITED_COMPILE_CEILING_MS = 60 * 60 * 1000
+
 let dockerClient
 let detectedMounts = null
 // compileName -> Set of in-flight runs (compile, synctex, wordcount, ...)
@@ -299,8 +302,7 @@ const DockerRunner = {
     }
     return dockerClient
   },
-  MAX_CONTAINER_AGE:
-    Settings.clsi?.expireProjectAfterIdleMs || 24 * 60 * 60 * 1000,
+  MAX_CONTAINER_AGE: Settings.clsi?.expireProjectAfterIdleMs || 60 * 60 * 1000,
   CONTAINER_POLL_INTERVAL: Settings.clsi?.checkProjectsIntervalMs || 60 * 1000,
   _containerMonitorInterval: null,
 
@@ -343,6 +345,7 @@ const DockerRunner = {
       callback = cwd
       cwd = null
     }
+    if (timeout === -1) timeout = UNLIMITED_COMPILE_CEILING_MS
 
     const compileEntry = { containerName: null, killed: false }
     trackCompile(projectId, compileEntry)
@@ -393,8 +396,13 @@ const DockerRunner = {
         cwd
       )
 
-      const fingerprint = this._fingerprintContainer(options)
-      const containerName = `sandbox-compiler-${projectId}-${fingerprint}`
+      // AutoRemove containers are never reused. With a name of its own, a run
+      // does not find the last one while docker is still removing it.
+      const suffix =
+        options.HostConfig?.AutoRemove === true
+          ? crypto.randomBytes(16).toString('hex')
+          : this._fingerprintContainer(options)
+      const containerName = `sandbox-compiler-${projectId}-${suffix}`
       options.name = containerName
       options.projectId = projectId
 
@@ -1033,18 +1041,21 @@ const DockerRunner = {
     const container = docker.getContainer(containerId)
     let timedOut = false
 
-    const timer = setTimeout(() => {
-      timedOut = true
-      withDeadline(
-        'kill',
-        cb => container.kill(cb),
-        () => {
-          const error = new Error('container timed out')
-          error.timedout = true
-          callback(error)
-        }
-      )
-    }, timeout)
+    const timer =
+      timeout === -1
+        ? null
+        : setTimeout(() => {
+            timedOut = true
+            withDeadline(
+              'kill',
+              cb => container.kill(cb),
+              () => {
+                const error = new Error('container timed out')
+                error.timedout = true
+                callback(error)
+              }
+            )
+          }, timeout)
 
     container.wait((err, data) => {
       clearTimeout(timer)
@@ -1092,11 +1103,8 @@ const DockerRunner = {
           const rawName = c.Names?.[0] || c.Name || ''
           const name = rawName.replace(/^\//, '')
           const ageInSeconds = nowInSeconds - (c.Created || 0)
-          // Left by a clsi that ended before it started the container. Docker
-          // removes those that have run, and one that runs may be in use.
-          if (/^fast-compile-.+-[a-f0-9]{16}$/.test(name)) {
-            return c.State === 'created' && ageInSeconds > maxAgeInSeconds
-          }
+          // One that runs has its own timers, see TexLiveContainer.js
+          if (c.State === 'running') return false
           if (
             !name.startsWith('sandbox-compiler-') &&
             !name.startsWith('project-')
@@ -1109,8 +1117,9 @@ const DockerRunner = {
           if (!match) return false
           const projectId = match[1]
 
-          const lastAccess =
-            LastProjectAccess.getLastProjectAccessTime(projectId)
+          const lastAccess = LastProjectAccess.getLastProjectAccessTime(
+            projectId.slice(0, 24)
+          )
           if (lastAccess && Date.now() - lastAccess < this.MAX_CONTAINER_AGE) {
             return false
           }
@@ -1252,12 +1261,12 @@ DockerRunner.promises = {
     DockerRunner.destroyOldContainers.bind(DockerRunner)
   ),
   makeWritable,
-  toHostDirectory(directory) {
+  toHostDirectory(directory, compileGroup) {
     return new Promise((resolve, reject) => {
       getDetectedMounts((mountsErr, mounts) => {
         const { hostDirectory, error } = DockerRunner._toHostDirectory(
           directory,
-          undefined,
+          compileGroup,
           mountsErr,
           mounts
         )

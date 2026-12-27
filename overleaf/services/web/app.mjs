@@ -101,7 +101,27 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     throw new Error('No API user and password provided')
   }
 
+  if (!Settings.catchErrors) {
+    process.on('uncaughtException', error => {
+      // The `send` package throws this, outside of any request handler, when a
+      // browser cancels a static file download.
+      if (error?.code === 'ERR_STREAM_UNABLE_TO_PIPE') {
+        metrics.inc('disconnected_write', 1, { status: error.code })
+        logger.warn({ err: error }, 'attempted to write to disconnected client')
+        return
+      }
+      // Any other uncaught error still stops the process
+      throw error
+    })
+  }
+
   PlansLocator.ensurePlansAreSetupCorrectly()
+  if (Settings.recaptcha?.siteKey && !Settings.recaptcha.secretKey) {
+    logger.error(
+      {},
+      'RECAPTCHA_SITE_KEY is set without RECAPTCHA_SECRET_KEY: reCAPTCHA checks fail, so users cannot log in from a new browser'
+    )
+  }
 
   Server.server.listen(port, host, function () {
     logger.debug(`web starting up, listening on ${host}:${port}`)

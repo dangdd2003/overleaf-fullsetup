@@ -80,13 +80,30 @@ describe('Features', function () {
         ctx.settings.emailConfirmationDisabled = true
         expect(ctx.Features.hasFeature('public-registration')).to.be.false
       })
-      it('is off with an external authentication system (LDAP)', function (ctx) {
+      it('is off with an external authentication system', function (ctx) {
         ctx.settings.ldap = { enable: true }
         expect(ctx.Features.hasFeature('public-registration')).to.be.false
       })
-      it('is off with an external authentication system (SAML)', function (ctx) {
-        ctx.settings.saml = { enable: true }
-        expect(ctx.Features.hasFeature('public-registration')).to.be.false
+    })
+    describe('multiple-emails', function () {
+      beforeEach(function (ctx) {
+        ctx.settings.enableAdminUserManagement = true
+        ctx.settings.email = { parameters: {} }
+      })
+      it('is available when emails can be confirmed', function (ctx) {
+        expect(ctx.Features.hasFeature('multiple-emails')).to.be.true
+      })
+      it('needs user management', function (ctx) {
+        ctx.settings.enableAdminUserManagement = false
+        expect(ctx.Features.hasFeature('multiple-emails')).to.be.false
+      })
+      it('needs working emails', function (ctx) {
+        ctx.settings.email = undefined
+        expect(ctx.Features.hasFeature('multiple-emails')).to.be.false
+      })
+      it('needs email confirmation', function (ctx) {
+        ctx.settings.emailConfirmationDisabled = true
+        expect(ctx.Features.hasFeature('multiple-emails')).to.be.false
       })
     })
     describe('without any settings', function () {

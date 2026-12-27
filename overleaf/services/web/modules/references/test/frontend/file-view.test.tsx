@@ -71,6 +71,14 @@ describe('reference file view', function () {
       screen.getByText(/Imported from Zotero at/)
     })
 
+    it('writes the date in the page language', function () {
+      window.metaAttributesCache.set('ol-i18n', { currentLangCode: 'vi' })
+      const { container } = render(
+        <TPRFileViewInfo file={zoteroFile('user-1')} />
+      )
+      expect(container.textContent).to.contain('thg 1, 2026')
+    })
+
     it('lets the importer refresh and reindex references', function () {
       const refreshed: Array<boolean | null> = []
       render(

@@ -6,7 +6,10 @@ import {
   encryptSecret,
   hasConfiguredSecret,
 } from '../crypto/SecretBox.mjs'
-import { isMetadataAddress } from '../transport/EgressTunnel.mjs'
+import {
+  isMetadataAddress,
+  isPrivateProxyHost,
+} from '../transport/EgressTunnel.mjs'
 import { logWarn } from '../observability/Log.mjs'
 
 // Outbound proxies for the gallery's requests to overleaf.com, algolia and S3.
@@ -24,6 +27,7 @@ const MAX_LABEL_LENGTH = 60
 const MAX_HOST_LENGTH = 253
 const MAX_LOGIN_BYTES = 255
 const MAX_BULK_TEXT_BYTES = 20 * 1024
+const HOST_CHECKS_AT_ONCE = 4
 const HOST_PATTERN = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/i
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/
 // URL schemes accepted in a bulk list, mapped to the stored scheme
@@ -69,10 +73,21 @@ function normalizeHost(value, { allowPrivate = false } = {}) {
   if (!host || host.length > MAX_HOST_LENGTH) throw codedError('invalid_host')
   if (net.isIP(host) === 0) {
     if (!HOST_PATTERN.test(host)) throw codedError('invalid_host')
-    if (!host.includes('.') && !allowPrivate) throw codedError('invalid_host')
+    if (!host.includes('.') && !allowPrivate) throw codedError('private_address')
   }
-  if (isMetadataAddress(host)) throw codedError('invalid_host')
+  if (isMetadataAddress(host)) {
+    throw codedError(allowPrivate ? 'invalid_host' : 'private_address')
+  }
   return host
+}
+
+// Without allowPrivate, a proxy inside the network is refused when it is saved.
+// openTunnel checks again on every connection, as a name can change its address.
+async function refusePrivateHost(input, current) {
+  const { host, allowPrivate } = normalizeFields(input, current)
+  if (!allowPrivate && (await isPrivateProxyHost(host))) {
+    throw codedError('private_address')
+  }
 }
 
 // Label, scheme, host, port and flags. Missing keys keep the current value.
@@ -326,7 +341,8 @@ async function commit(mutate) {
  * Adds a proxy. Input: { label?, scheme, host, port, username?, password?,
  * enabled?, allowPrivate? }.
  */
-export function createProxy(input) {
+export async function createProxy(input) {
+  await refusePrivateHost(input, null)
   return commit(base => {
     if (base.proxies.length >= MAX_PROXIES) throw codedError('proxy_limit')
     const now = new Date()
@@ -351,7 +367,17 @@ export function createProxy(input) {
 /**
  * Changes a proxy. Omitted fields keep their value; password '' clears login.
  */
-export function updateProxy(id, input) {
+export async function updateProxy(id, input) {
+  const current = (await readDoc())?.proxies?.find(proxy => proxy.id === id)
+  // A proxy saved before this check can still be turned off or renamed
+  if (
+    current &&
+    (input.enabled === true ||
+      input.host !== undefined ||
+      input.allowPrivate !== undefined)
+  ) {
+    await refusePrivateHost(input, current)
+  }
   return commit(base => {
     const index = base.proxies.findIndex(proxy => proxy.id === id)
     if (index === -1) throw codedError('not_found')
@@ -429,6 +455,38 @@ function redactLogin(token) {
   return token.replace(LOGIN_IN_TOKEN, '$1***@')
 }
 
+// host -> whether it is private, a few lookups at a time. It stops once the
+// hosts that passed fill the list: the proxies after them are over the limit.
+async function checkBulkHosts(tokens) {
+  const saved = (await readDoc())?.proxies ?? []
+  const keys = new Set(saved.map(endpointKey))
+  const hosts = new Set()
+  for (const { token } of tokens) {
+    try {
+      const input = parseProxyUrl(token)
+      const fields = normalizeFields(input, null)
+      loginForCreate(input)
+      if (!keys.has(endpointKey(fields))) hosts.add(fields.host)
+    } catch (err) {
+      // Reported with its line when the list is saved
+      if (!err.code) throw err
+    }
+  }
+  const names = [...hosts]
+  const checked = new Map()
+  let room = MAX_PROXIES - saved.length
+  for (let i = 0; i < names.length && room > 0; i += HOST_CHECKS_AT_ONCE) {
+    await Promise.all(
+      names.slice(i, i + HOST_CHECKS_AT_ONCE).map(async host => {
+        const isPrivate = await isPrivateProxyHost(host)
+        checked.set(host, isPrivate)
+        if (!isPrivate) room--
+      })
+    )
+  }
+  return checked
+}
+
 /**
  * Adds every proxy in a pasted list, one URL per token, e.g.
  * socks5://user:pass@host:1080#office. Valid lines are saved in one write;
@@ -447,25 +505,35 @@ export async function createProxiesFromText(text, { allowPrivate = false } = {})
   }
   if (typeof allowPrivate !== 'boolean') throw codedError('invalid_flag')
 
+  const tokens = bulkTokens(text)
+  // commit() cannot wait for DNS, so the names are checked first
+  const checkedHosts = allowPrivate ? null : await checkBulkHosts(tokens)
+
   const errors = []
   let addedIds = []
   const current = await commit(base => {
     const keys = new Set(base.proxies.map(endpointKey))
     const added = []
-    for (const { line, position, token } of bulkTokens(text)) {
+    for (const { line, position, token } of tokens) {
       try {
         const input = { ...parseProxyUrl(token), allowPrivate }
         const fields = normalizeFields(input, null)
+        if (checkedHosts?.get(fields.host)) throw codedError('private_address')
         const key = endpointKey(fields)
         if (keys.has(key)) throw codedError('duplicate')
         if (base.proxies.length + added.length >= MAX_PROXIES) {
+          throw codedError('proxy_limit')
+        }
+        const authEnc = loginForCreate(input)
+        // The check stopped before this host, as the list was full by then
+        if (checkedHosts && !checkedHosts.has(fields.host)) {
           throw codedError('proxy_limit')
         }
         const now = new Date()
         added.push({
           id: newProxyId(),
           ...fields,
-          authEnc: loginForCreate(input),
+          authEnc,
           createdAt: now,
           updatedAt: now,
         })

@@ -293,6 +293,7 @@ const COMPILER_NAMES: Record<string, string> = {
   latex: 'LaTeX',
   xelatex: 'XeLaTeX',
   lualatex: 'LuaLaTeX',
+  phitex: 'PhiTeX',
 }
 
 const EXPORT_NAMES: Record<string, string> = {
@@ -528,6 +529,8 @@ export function ProjectSection({ section }: { section: Section }) {
 
 function templateStateLabel(state: string, t: T) {
   switch (state) {
+    case 'uploaded':
+      return t('template_gallery_state_uploaded', 'Not submitted')
     case 'pending':
       return t('pending', 'Pending')
     case 'published':

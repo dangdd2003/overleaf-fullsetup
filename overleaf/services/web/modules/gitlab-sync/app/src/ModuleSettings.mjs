@@ -14,7 +14,7 @@ if (Settings.gitlabSync === undefined) {
     // Generated and persisted by server-ce/init_scripts/100_generate_gitlab_secret.sh
     tokenSecret: process.env.GITLAB_TOKEN_ENCRYPTION_SECRET || '',
     reposDir: '/var/lib/overleaf/data/gitlab-sync/repos',
-    // gitlab.com only; fixed in code
+    // The sign-in is for gitlab.com only; fixed in code
     apiBase: 'https://gitlab.com/api/v4',
     gitBase: 'https://gitlab.com',
   }

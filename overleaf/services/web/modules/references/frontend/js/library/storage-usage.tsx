@@ -1,6 +1,6 @@
-import classNames from 'classnames'
 import { useTranslation } from 'react-i18next'
 import Notification from '@/shared/components/notification'
+import SharedStorageUsageBar from '@/shared/components/storage-usage-bar'
 import type { SyncOverview } from '../../../types'
 import type { LibraryList } from './api'
 import { megabytes } from './errors'
@@ -15,37 +15,17 @@ const size = (bytes: number) =>
 export function StorageUsageBar({ list }: { list: LibraryList | null }) {
   const { t } = useTranslation()
   if (!list?.limitBytes) return null
-  const percent = Math.min(
-    100,
-    Math.round((list.usedBytes / list.limitBytes) * 100)
-  )
   const label = t('library_usage', {
     used: size(list.usedBytes),
     limit: megabytes(list.limitBytes),
   })
   return (
-    <div className="library-storage-usage">
-      <div
-        className="progress library-storage-usage-bar"
-        role="progressbar"
-        aria-label={t('library_storage')}
-        aria-valuenow={percent}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuetext={label}
-      >
-        <div
-          className={classNames('progress-bar', {
-            'library-storage-usage-high': percent >= 80 && percent < 100,
-            'library-storage-usage-full': percent >= 100,
-          })}
-          style={{ width: `${percent}%` }}
-        />
-      </div>
-      <span className="library-storage-usage-label" aria-hidden="true">
-        {label}
-      </span>
-    </div>
+    <SharedStorageUsageBar
+      usedBytes={list.usedBytes}
+      limitBytes={list.limitBytes}
+      label={label}
+      ariaLabel={t('library_storage')}
+    />
   )
 }
 

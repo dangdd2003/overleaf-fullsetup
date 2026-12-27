@@ -32,6 +32,22 @@ export async function dropSearchCache(userId, provider) {
   await rclient.incr(generationKey(userId, provider))
 }
 
+export const searchGeneration = async (userId, provider) =>
+  (await rclient.get(generationKey(userId, provider))) ?? '0'
+
+// An account that was refused is not asked again with every key typed, until
+// it is linked again or its status is checked
+const REFUSED_SECONDS = 5 * 60
+
+const refusedKey = (userId, provider, generation) =>
+  `references:search:refused:${provider}:${userId}:${generation}`
+
+export const isRefused = async (userId, provider, generation) =>
+  Boolean(await rclient.get(refusedKey(userId, provider, generation)))
+
+export const clearRefused = (userId, provider, generation) =>
+  rclient.del(refusedKey(userId, provider, generation))
+
 const versionKey = ({ userId, accountId }, { libraryType, libraryId }) =>
   `references:search:zotero-version:${userId}:${accountId}:${libraryType}:${libraryId}`
 
@@ -72,6 +88,22 @@ function zoteroLibraries(settings, accountId) {
     ? groups
     : [{ libraryType: 'user', libraryId: accountId }, ...groups]
 }
+
+/** The Zotero libraries a live search reads, none when it is turned off. */
+export async function searchedLibraries({ userId, accountId }) {
+  const settings = await searchSettings(userId, 'zotero')
+  return settings.enabled === false ? [] : zoteroLibraries(settings, accountId)
+}
+
+/**
+ * Zotero looks for each word in the titles, names and years, and finds nothing
+ * for "Knuth, 1986" or a citation key: these are searched for as their words.
+ */
+const zoteroWords = text =>
+  text
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ')
+    .replace(/(\p{L})(?=\p{N})|(\p{N})(?=\p{L})/gu, '$& ')
+    .replace(/(\p{Ll})(?=\p{Lu}\p{Ll})/gu, '$1 ')
 
 const cacheKeyOf = (...parts) =>
   `references:search:${crypto
@@ -185,14 +217,20 @@ function withKeys(provider, results) {
  * @returns {Promise<{ hits: object[], complete?: boolean, cacheVersion?: string }>}
  */
 export async function searchProvider(userId, provider, text, signal) {
-  const query = text.trim().toLowerCase()
+  const query = (provider === 'zotero' ? zoteroWords(text) : text)
+    .trim()
+    .toLowerCase()
   if (query.length < MIN_LENGTH) return { hits: [] }
   const settings = await searchSettings(userId, provider)
   if (settings.enabled === false) return { hits: [] }
   const client = provider === 'zotero' ? ZoteroClient : MendeleyClient
   const account = await client.getAccount(userId)
-  const generation =
-    (await rclient.get(generationKey(userId, provider))) ?? '0'
+  const generation = await searchGeneration(userId, provider)
+  if (await isRefused(userId, provider, generation)) {
+    throw new ProviderError('relink', `${provider} refused the account`, {
+      reason: 'forbidden',
+    })
+  }
 
   const { accountId } = account
   const { groups, disablePersonalLibrary } = settings
@@ -215,6 +253,14 @@ export async function searchProvider(userId, provider, text, signal) {
           cacheVersion: `${generation}:${version}`,
         }
       } catch (error) {
+        if (error?.code === 'relink') {
+          await rclient.set(
+            refusedKey(userId, provider, generation),
+            '1',
+            'EX',
+            REFUSED_SECONDS
+          )
+        }
         if (!timeout.aborted || shared.aborted) throw error
         throw new ProviderError('timeout', `${provider} did not answer in time`)
       }

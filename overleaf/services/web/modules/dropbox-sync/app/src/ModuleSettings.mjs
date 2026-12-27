@@ -10,6 +10,9 @@ Settings.dropboxSync = {
   ...Settings.dropboxSync,
   clientId: process.env.DROPBOX_CLIENT_ID || '',
   clientSecret: process.env.DROPBOX_CLIENT_SECRET || '',
+  // Dropbox names the folder in Apps/ after the app, and does not tell the app.
+  // Only needed for the link to the folder.
+  appName: process.env.DROPBOX_APP_NAME?.trim() || '',
   // Generated and persisted by server-ce/init_scripts/100_generate_dropbox_secret.sh
   tokenEncryptionSecret: process.env.DROPBOX_TOKEN_ENCRYPTION_SECRET || '',
   redirectUri: `${siteUrl}/oauth/dropbox/callback`,

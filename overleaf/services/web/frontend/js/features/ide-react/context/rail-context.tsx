@@ -33,7 +33,6 @@ export type RailModalKey =
   | 'dictionary'
   | 'labs'
   | 'git-bridge'
-  | 'google-drive'
   | 'reference-search'
 
 export function dispatchOpenRailModal(key: RailModalKey) {

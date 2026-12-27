@@ -101,22 +101,23 @@ async function requireMcpAuth(req, res, next) {
     return McpErrors.send(res, McpErrors.CODES.UNAUTHORIZED)
   }
 
+  const scopes = Array.isArray(info.scopes) ? info.scopes : []
+  if (!scopes.includes('mcp')) {
+    return McpErrors.send(res, McpErrors.CODES.INSUFFICIENT_SCOPE)
+  }
+
   // A site admin can turn the MCP server off for one account
   try {
     if ((await getAdminFeatureOverride(info.userId, 'mcp')) === false) {
       return McpErrors.send(
         res,
         McpErrors.CODES.FORBIDDEN,
-        'the MCP server is not available for this account'
+        'the MCP server is not available for this account',
+        { hint: 'Do not retry; tell the user.' }
       )
     }
   } catch (err) {
     return next(err)
-  }
-
-  const scopes = Array.isArray(info.scopes) ? info.scopes : []
-  if (!scopes.includes('mcp')) {
-    return McpErrors.send(res, McpErrors.CODES.INSUFFICIENT_SCOPE)
   }
 
   req.mcpUserId = info.userId

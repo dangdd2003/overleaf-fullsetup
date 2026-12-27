@@ -55,6 +55,19 @@ export type SyncOverview = {
   providers: Partial<Record<ReferencesProvider, { libraries: SyncedLibrary[] }>>
 }
 
+/** GET /references/:provider/status */
+export type ProviderStatus = {
+  linked: boolean
+  state?:
+    | 'ok'
+    | 'no_library_access' // the key may not read the library
+    | 'relink' // the key is not valid any more
+    | 'rate_limited'
+    | 'provider_error'
+  username?: string
+  itemCount?: number
+}
+
 /** A hit from My Library or a live provider search. */
 export type ReferenceHit = {
   source: 'library' | ReferencesProvider

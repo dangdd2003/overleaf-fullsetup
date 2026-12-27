@@ -69,6 +69,26 @@ describe('OutputCacheManager', () => {
       )
     })
 
+    it('keeps the SyncTeX file next to the last page, as long as the page', async ctx => {
+      const save = (pages, synctex) =>
+        ctx.OutputCacheManager.promises.savePageFiles(
+          ctx.outputDir,
+          ctx.buildId,
+          pages.map(page => Buffer.from(page)),
+          synctex && Buffer.from(synctex)
+        )
+      const files = await save(['a', 'b'], 'map')
+      expect(files).to.have.length(2)
+      const name = ctx.OutputCacheManager.pageSynctexFile(files[1].path)
+      expect(name).to.match(/^page-[0-9a-f]{16}\.synctex\.gz$/)
+      const file = path.join(ctx.buildDir, name)
+      expect(await fs.readFile(file, 'utf8')).to.equal('map')
+      await save(['c'])
+      expect(await ctx.list()).to.include(name)
+      await save(['d'])
+      expect(await ctx.list()).not.to.include(name)
+    })
+
     it('rejects and creates nothing when the build is gone', async ctx => {
       await fs.rm(ctx.outputDir, { recursive: true })
       await expect(ctx.save('a')).to.be.rejectedWith('ENOENT')

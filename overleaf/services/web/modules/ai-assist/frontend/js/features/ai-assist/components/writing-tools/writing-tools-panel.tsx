@@ -15,7 +15,6 @@ import classNames from 'classnames'
 import OLButton from '@/shared/components/ol/ol-button'
 import OLIconButton from '@/shared/components/ol/ol-icon-button'
 import AiConsentNotice from '../ai-consent-notice'
-import AiCreditsExhaustedNotice from '../ai-credits-exhausted-notice'
 import {
   useCodeMirrorStateContext,
   useCodeMirrorViewContext,
@@ -51,6 +50,7 @@ import {
   canOfferTryWithFast,
   resolvePreferredEditorModel,
 } from '../../providers/model-fallback'
+import { describeRequestFailure } from '../../providers/request-failure'
 import type { ModelRole } from '../../providers/types'
 import { useStickToBottom } from '../../hooks/use-stick-to-bottom'
 import {
@@ -63,6 +63,7 @@ import {
   readReasoningEffort,
   recordConsent,
 } from '../../provider-store'
+import { localizeLanguage } from '../../writing-tools/languages'
 import { ACTION_ICONS, useActionLabel } from './action-labels'
 import { DiffText } from './diff-text'
 import { RephraseSettingsPanel } from './rephrase-settings'
@@ -76,6 +77,7 @@ import type { RetryingState } from '../../agent/agent-state'
 import { aiEdit } from '../../ai-edit-glow/extension'
 import { placementSide, useFloatingBox } from '../../floating/use-floating-box'
 import { RevealBox } from '../reveal-box'
+import AiCreditsExhaustedNotice from '../ai-credits-exhausted-notice'
 import {
   getWritingToolHistory,
   saveWritingToolHistory,
@@ -462,16 +464,17 @@ export function WritingToolsPanel({
           (error as { modelRole?: ModelRole } | null)?.modelRole ??
           activeModelRole
         if (failure.code === 'aiCreditsExhausted') {
-          setPhase({ name: 'error', message: '', credits: true })
+          setPhase({
+            name: 'error',
+            message: '',
+            credits: true,
+          })
           return
         }
         const isAdvanced = errorRole === 'advanced'
         setPhase({
           name: 'error',
-          message: t(
-            'ai_assist_request_failed',
-            'Couldn’t finish this request.'
-          ),
+          message: describeRequestFailure((error ?? {}) as { code?: string; status?: number }),
           isAdvanced,
           canTryWithFast: canOfferTryWithFast({
             modelRole: errorRole,
@@ -643,7 +646,7 @@ export function WritingToolsPanel({
   const ActionIcon = ACTION_ICONS[session.action]
   const title =
     session.action === 'translate' && session.targetLanguage
-      ? `${label('translate')} · ${session.targetLanguage}`
+      ? `${label('translate')} · ${localizeLanguage(session.targetLanguage, t)}`
       : label(session.action)
   const blocked =
     phase.name === 'consent' ||
@@ -917,7 +920,7 @@ export function WritingToolsPanel({
                 ? t(
                     'ai_assist_writing_tools_already_in_language',
                     'The text is already in __language__.',
-                    { language: session.targetLanguage }
+                    { language: localizeLanguage(session.targetLanguage, t) }
                   )
                 : t(
                     'ai_assist_writing_tools_unchanged',

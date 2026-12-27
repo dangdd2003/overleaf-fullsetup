@@ -76,6 +76,11 @@ class Lock {
     this.expiresAt = Math.max(this.expiresAt, Date.now() + ms)
   }
 
+  // Restore a bounded expiry after an unlimited latex process exits.
+  resumeExpiry(ms) {
+    this.expiresAt = Date.now() + ms
+  }
+
   isExpired() {
     return Date.now() >= this.expiresAt
   }

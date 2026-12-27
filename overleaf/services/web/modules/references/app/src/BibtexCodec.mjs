@@ -1,4 +1,8 @@
 import { parseBibtexItems } from '../../../../shared/bibtex/parser/bibtex-stream-parser.mts'
+import {
+  escapeLatexValue,
+  unescapeLatexValue,
+} from '../../shared/latex-escape.mts'
 
 /**
  * Field values are kept as raw BibTeX content without the outer delimiters.
@@ -62,9 +66,24 @@ function resolveValue(expression, strings) {
   return out
 }
 
-/** @returns {{type: string, key: string, fields: {name: string, value: string}[]}[]} */
-export function parseBibtex(text) {
-  const items = parseBibtexItems(String(text ?? ''))
+// An entry that was cut off can leave braces open, which cannot be saved
+function closeBraces(value) {
+  let depth = 0
+  for (const char of value) {
+    if (char === '{') depth++
+    else if (char === '}') depth--
+  }
+  return value + '}'.repeat(Math.max(0, depth))
+}
+
+/**
+ * With `keepKeyless`, an entry without a key is read too, with an empty one.
+ * An entry that does not end properly is marked `unclosed`.
+ *
+ * @returns {{type: string, key: string, fields: {name: string, value: string}[], unclosed?: boolean}[]}
+ */
+export function parseBibtex(text, options) {
+  const items = parseBibtexItems(String(text ?? ''), options)
   const strings = new Map()
   const entries = []
   for (const item of items) {
@@ -77,15 +96,20 @@ export function parseBibtex(text) {
       const { entry } = item
       const fields = []
       for (const [name, value] of entry.fields) {
+        const resolved = resolveValue(value.toString(), strings)
         fields.push({
           name: name.toLowerCase(),
-          value: resolveValue(value.toString(), strings),
+          value: unescapeLatexValue(
+            name,
+            item.unclosed ? closeBraces(resolved) : resolved
+          ),
         })
       }
       entries.push({
         type: entry.type.toLowerCase(),
         key: entry.key,
         fields,
+        ...(item.unclosed && { unclosed: true }),
       })
     }
   }
@@ -100,7 +124,7 @@ export function toBibtex({ type, key, fields }) {
   const lines = list
     .filter(({ value }) => value !== undefined && value !== '')
     .map(({ name, value }) => {
-      const text = String(value)
+      const text = escapeLatexValue(name, String(value))
       const bare =
         /^\d+$/.test(text) ||
         (name.toLowerCase() === 'month' && MONTH.test(text))

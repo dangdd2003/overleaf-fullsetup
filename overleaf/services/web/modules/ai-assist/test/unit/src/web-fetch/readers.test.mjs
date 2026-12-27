@@ -5,6 +5,7 @@ import {
   READERS,
   READER_ORDER,
   exaReader,
+  firecrawlScrapeOptions,
   parallelReader,
   jinaHeaders,
   jinaReader,
@@ -53,7 +54,7 @@ describe('page readers', function () {
     expect(Object.keys(READERS)).to.have.members(READER_ORDER)
   })
 
-  it('Exa: reads page content, highlights, and summary with configured options', async function () {
+  it('Exa: reads page content, summary and subpages with configured options', async function () {
     const fetchFn = sinon.stub().resolves(
       jsonResponse({
         results: [
@@ -61,6 +62,10 @@ describe('page readers', function () {
             url: 'https://example.com/article',
             title: 'Exa Article',
             text: ARTICLE_TEXT,
+            summary: 'What it says.',
+            subpages: [
+              { url: 'https://example.com/more', title: 'More', text: 'Subpage text' },
+            ],
             publishedDate: '2026-03-15T08:00:00.000Z',
           },
         ],
@@ -73,10 +78,10 @@ describe('page readers', function () {
         read: {
           maxCharacters: 5000,
           highlights: true,
-          numSentences: 3,
           summary: true,
-          livecrawl: 'always',
+          maxAgeHours: 0,
           livecrawlTimeout: 25000,
+          subpages: 1,
         },
       },
     })
@@ -92,13 +97,65 @@ describe('page readers', function () {
     const payload = JSON.parse(init.body)
     expect(payload.urls).to.deep.equal(['https://example.com/article'])
     expect(payload.text).to.deep.equal({ maxCharacters: 5000 })
-    expect(payload.highlights).to.deep.equal({ numSentences: 3 })
-    expect(payload.summary).to.be.true
-    expect(payload.livecrawl).to.equal('always')
+    // Highlights of a page that is read in full would only cost more
+    expect(payload).to.not.have.property('highlights')
+    expect(payload.summary).to.deep.equal({})
+    expect(payload.maxAgeHours).to.equal(0)
+    expect(payload.subpages).to.equal(1)
     expect(payload.livecrawlTimeout).to.equal(25000)
     expect(doc.title).to.equal('Exa Article')
+    expect(doc.text).to.match(/^What it says\./)
+    expect(doc.text).to.include('Subpage text')
     expect(doc.published).to.equal('2026-03-15')
     expect(readerTimeoutMs('exa', router)).to.equal(35_000)
+  })
+
+  it('Exa: asks for highlights when the full text is off', async function () {
+    const fetchFn = sinon.stub().resolves(
+      jsonResponse({
+        results: [{ url: 'https://example.com/a', highlights: [ARTICLE_TEXT] }],
+      })
+    )
+    const router = routerFor({
+      exa: { enabled: true, apiKeys: ['k'], read: { fullText: false } },
+    })
+    await exaReader('https://example.com/a', {
+      endpoints: router.plan('read')[0].endpoints,
+      router,
+      fetchFn,
+    })
+    expect(JSON.parse(fetchFn.firstCall.args[1].body)).to.deep.equal({
+      urls: ['https://example.com/a'],
+      highlights: true,
+    })
+  })
+
+  it('sends the Firecrawl page options in the shape its API takes', function () {
+    expect(
+      firecrawlScrapeOptions({
+        pdfMode: 'ocr',
+        pdfMaxPages: 5,
+        includeLinks: false,
+        includeFrames: 'all',
+        dismissCookies: true,
+      })
+    ).to.deep.equal({
+      formats: [{ type: 'markdown', includeLinks: false, includeImages: true }],
+      onlyMainContent: true,
+      dismissCookies: true,
+      includeFrames: true,
+      parsers: [{ type: 'pdf', mode: 'ocr', maxPages: 5 }, 'image'],
+    })
+  })
+
+  it('gives an MCP server the time the admin set', function () {
+    const mcp = { enabled: true, serverUrls: ['https://mcp.example'] }
+    const longer = readerTimeoutMs(
+      'mcp',
+      routerFor({ mcp: { ...mcp, timeoutSeconds: 90 } })
+    )
+    expect(longer).to.equal(90_000)
+    expect(readerTimeoutMs('mcp', routerFor({ mcp }))).to.be.below(longer)
   })
 
   it('Exa: throws when result status indicates error or empty content', async function () {
@@ -163,10 +220,10 @@ describe('page readers', function () {
     expect(init.headers['x-api-key']).to.equal('parallel-key-1')
     const payload = JSON.parse(init.body)
     expect(payload.urls).to.deep.equal(['https://example.com/article'])
-    expect(payload.advanced_settings.full_content).to.be.true
-    expect(payload.advanced_settings.excerpt_settings).to.deep.equal({
+    expect(payload.advanced_settings.full_content).to.deep.equal({
       max_chars_per_result: 5000,
     })
+    expect(payload.advanced_settings).to.not.have.property('excerpt_settings')
     expect(payload.advanced_settings.fetch_policy).to.deep.equal({
       max_age_seconds: 3600,
       timeout_seconds: 20,

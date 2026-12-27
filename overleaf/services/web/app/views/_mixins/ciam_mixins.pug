@@ -2,9 +2,12 @@ include terms_of_service
 include recaptcha
 
 mixin ciamLogo
+	- var customLogo = settings.nav && (settings.nav.custom_logo_light || settings.nav.custom_logo)
 	header.ciam-logo
-		a.brand.overleaf-ds-logo.ciam-image-link(href='/')
-			span.visually-hidden Overleaf
+		if customLogo
+			a.brand.ciam-image-link(href='/' aria-label=settings.appName style=`background-image:url("${customLogo}")`)
+		else
+			a.brand.overleaf-ds-logo.ciam-image-link(href='/' aria-label=settings.appName)
 
 mixin ciamCardSeparator
 	hr.ciam-card-separator

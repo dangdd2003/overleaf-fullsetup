@@ -1,4 +1,4 @@
-import { formatTime } from '@/features/utils/format-date'
+import { formatHistoryDateTime } from '@/features/history/utils/format-history-date'
 import { useTranslation } from 'react-i18next'
 import { LoadedUpdate } from '../../services/types/update'
 
@@ -13,7 +13,7 @@ function FileRestoreChange({ origin }: Pick<LoadedUpdate['meta'], 'origin'>) {
     <div className="history-version-restore-file">
       {t('file_action_restored', {
         fileName: origin.path,
-        date: formatTime(origin.timestamp, 'Do MMMM, h:mm a'),
+        date: formatHistoryDateTime(origin.timestamp),
       })}
     </div>
   )

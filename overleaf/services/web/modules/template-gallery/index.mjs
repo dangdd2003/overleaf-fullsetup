@@ -1,7 +1,9 @@
 import Settings from '@overleaf/settings'
 import logger from '@overleaf/logger'
 import './app/src/ModuleSettings.mjs'
-import TemplateGalleryRouter from './app/src/TemplateGalleryRouter.mjs'
+import TemplateGalleryRouter, {
+  exposeTemplateManagement,
+} from './app/src/TemplateGalleryRouter.mjs'
 import Lifecycle from './app/src/Lifecycle.mjs'
 import { addRequiredCleanupHandlerBeforeDrainingConnections } from '../../app/src/infrastructure/GracefulShutdown.mjs'
 
@@ -64,6 +66,9 @@ export function installHeaderNavigation(nav = Settings.nav) {
 
 const TemplateGalleryModule = {
   name: 'template-gallery',
+  localsMiddleware(webRouter) {
+    if (isEnabled()) webRouter.use(exposeTemplateManagement)
+  },
   router: {
     apply(webRouter) {
       if (!isEnabled()) return
@@ -89,6 +94,15 @@ const TemplateGalleryModule = {
           await changeOwner(projectId, newOwnerId)
         } catch (err) {
           logger.error({ err, projectId }, 'failed to change the owner of a template')
+        }
+      },
+      async expireDeletedUser(userId) {
+        if (!isEnabled()) return
+        try {
+          const { removeUnlistedUploads } = await import('./app/src/publish/PublishService.mjs')
+          await removeUnlistedUploads(userId)
+        } catch (err) {
+          logger.error({ err, userId }, 'failed to delete the uploaded templates of a user')
         }
       },
     },

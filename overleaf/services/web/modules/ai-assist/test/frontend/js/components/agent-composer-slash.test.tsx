@@ -8,6 +8,8 @@ import {
   slashQueryAt,
 } from '../../../../frontend/js/features/ai-assist/components/agent/agent-composer'
 
+import { SLASH_COMMANDS, parseSlashInput } from '../../../../frontend/js/features/ai-assist/agent/slash-commands/catalog'
+
 const PATHS = ['main.tex', 'sections/results.tex']
 const SELECTION: AttachedSelection = {
   path: 'main.tex',
@@ -66,7 +68,6 @@ describe('slashQueryAt', function () {
 })
 
 describe('AgentComposer slash commands', function () {
-
   describe('menu', function () {
     it('opens a listbox of every command when / is typed', function () {
       renderComposer()

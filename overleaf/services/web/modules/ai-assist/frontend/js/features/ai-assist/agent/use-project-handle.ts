@@ -732,6 +732,7 @@ export function useProjectHandle({
     rawLog,
     pdfFile,
     clsiServerId,
+    compiledPages,
     darkModePdf,
     setHighlights,
   } = useLocalCompileContext()
@@ -750,6 +751,8 @@ export function useProjectHandle({
   pdfFileRef.current = pdfFile
   const clsiServerIdRef = useRef(clsiServerId)
   clsiServerIdRef.current = clsiServerId
+  const compiledPagesRef = useRef(compiledPages)
+  compiledPagesRef.current = compiledPages
   const darkModePdfRef = useRef(darkModePdf)
   darkModePdfRef.current = darkModePdf
   // Whether the last compile wrote a PDF, for the status lastCompile reports
@@ -1514,6 +1517,7 @@ export function useProjectHandle({
           clsiServerId: clsiServerIdRef.current ?? null,
           editorId: bridge.editorId,
           buildId: bridge.buildId,
+          compiledPages: compiledPagesRef.current,
         },
         pageCount: bridge.wrapper.viewer.pagesCount || null,
         setHighlights,
@@ -1976,7 +1980,12 @@ export function useProjectHandle({
       ]
 
       return {
-        compilers: ['pdflatex', 'latex', 'xelatex', 'lualatex'],
+        compilers: getMeta('ol-safeCompilers') ?? [
+          'pdflatex',
+          'latex',
+          'xelatex',
+          'lualatex',
+        ],
         imageNames:
           imageNames.length > 0
             ? imageNames

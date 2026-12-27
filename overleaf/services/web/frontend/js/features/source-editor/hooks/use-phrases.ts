@@ -8,6 +8,14 @@ export const usePhrases = (): Record<string, string> => {
     () => ({
       'Fold line': t('fold_line'),
       'Unfold line': t('unfold_line'),
+      // announced after search and replace; CodeMirror substitutes `$` with
+      // the number, so the wording must not depend on plural forms
+      'replaced $ matches': t('search_replaced_matches', { number: '$' }),
+      'replaced match on line $': t('search_replaced_match_on_line', {
+        number: '$',
+      }),
+      'current match': t('search_current_match'),
+      'on line': t('search_on_line'),
     }),
     [t]
   )

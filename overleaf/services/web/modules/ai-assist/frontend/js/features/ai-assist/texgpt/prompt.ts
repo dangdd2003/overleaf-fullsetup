@@ -29,6 +29,8 @@ export type TexGptRequest = {
   labels?: string[]
   /** Generators: the paper, already cut to fit. */
   paper?: string
+  /** Generators: the English name of the interface language, for a refusal. */
+  uiLanguage?: string
 }
 
 /**
@@ -51,7 +53,7 @@ export const TEXGPT_SYSTEM = [
   '1. The request asks for information, an explanation, ideas or any general answer, on any subject (for example "tell me a story", "explain X", "give me ideas"), and does not ask for text to go into the document: reply <answer>…</answer> in Markdown, in the language of the request, at the length the answer needs (code examples in fenced blocks).',
   '2. There is a <selection>: reply with the whole new version of the selection in one <latex> block, changed as the request asks. Copy every part the request does not touch exactly.',
   '3. Otherwise: reply with the LaTeX to insert at <cursor/>, in one <latex> block. Creative or generated text the author asks for in the document (a story, a paragraph, a list of points) is LaTeX too.',
-  '4. Only when the request is truly impossible or harmful: reply <cannot>one short sentence saying why</cannot>. A request outside LaTeX is not a reason to refuse.',
+  '4. Only when the request is truly impossible or harmful: reply <cannot>one short sentence saying why, in the language of the request</cannot>. A request outside LaTeX is not a reason to refuse.',
   'A <task> may ask for another format; follow it.',
   '',
   '# Fit the cursor',
@@ -128,7 +130,11 @@ export function buildRequestMessage(request: TexGptRequest): string {
   if (request.paper) parts.push(`<paper>\n${request.paper}\n</paper>`)
   parts.push(
     request.generator
-      ? `<task>\n${generatorTask(request.generator)}\n</task>`
+      ? `<task>\n${generatorTask(request.generator)}${
+          request.uiLanguage
+            ? `\nIf you must reply <cannot>, write its sentence in ${request.uiLanguage}.`
+            : ''
+        }\n</task>`
       : `<request>\n${request.prompt ?? ''}\n</request>`
   )
   return parts.join('\n\n')

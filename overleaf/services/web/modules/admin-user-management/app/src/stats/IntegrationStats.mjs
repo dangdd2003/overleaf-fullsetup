@@ -16,7 +16,16 @@ import {
 
 // Error codes that the sync modules write. The code of a provider's own error
 // can be any text, so the rest is shown as "other".
-const ERROR_CODES = ['reconnect_required', 'rate_limited', 'sync_failed']
+const ERROR_CODES = ['reconnect_required', 'rate_limited', 'folder_missing', 'sync_failed']
+
+// The cloud providers that are on, with the id their jobs carry and their links
+function enabledCloud() {
+  return [
+    ['dropbox', Settings.enableDropboxSync, 'dropboxProjectLinks'],
+    ['nextcloud', Settings.enableNextcloudSync, 'nextcloudProjectLinks'],
+    ['google-drive', Settings.enableGoogleDriveSync, 'googleDriveProjectLinks'],
+  ].filter(([, enabled]) => enabled)
+}
 
 async function accountCounts(credentials, linkedFilter = {}) {
   const [users, reconnect] = await Promise.all([
@@ -74,7 +83,8 @@ const cloud = (credentialsName, linksName) => async () => {
   ])
   const [accounts, projects] = await Promise.all([
     accountCounts(credentials),
-    projectCounts(links, {}, {
+    // A tombstone of an unlinked project is not a link
+    projectCounts(links, { unlinked: { $ne: true } }, {
       syncing: { $gt: ['$expires', new Date()] },
       synced: { $gte: ['$lastSyncedAt', daysAgo(1)] },
       conflicts: {
@@ -84,41 +94,6 @@ const cloud = (credentialsName, linksName) => async () => {
     }),
   ])
   return { ...accounts, ...projects }
-}
-
-async function googleDrive() {
-  const [users, projects] = await Promise.all([
-    count(db.googleDriveUserCredentials, {
-      encryptedAccessToken: { $type: 'string' },
-    }),
-    projectCounts(
-      db.googleDriveProjectStates,
-      {
-        driveFolderId: { $type: 'string' },
-        projectId: { $exists: true },
-        unlinked: { $ne: true },
-      },
-      {
-        syncing: {
-          $and: [
-            { $eq: ['$isSyncing', true] },
-            { $gt: ['$lockExpiresAt', new Date()] },
-          ],
-        },
-        synced: { $gte: ['$lastSyncedAt', daysAgo(1)] },
-        conflicts: {
-          $gt: [{ $size: { $ifNull: ['$conflicts', []] } }, 0],
-        },
-        failing: {
-          $or: [
-            { $eq: ['$syncStatus', 'error'] },
-            { $eq: ['$syncSuspended', true] },
-          ],
-        },
-      }
-    ),
-  ])
-  return { users, ...projects }
 }
 
 const reference = provider =>
@@ -142,12 +117,8 @@ const reference = provider =>
 
 // Why projects of the cloud providers do not sync right now
 async function cloudErrors() {
-  const names = [
-    ...(Settings.enableDropboxSync ? ['dropboxProjectLinks'] : []),
-    ...(Settings.enableNextcloudSync ? ['nextcloudProjectLinks'] : []),
-  ]
   const rows = await Promise.all(
-    names.map(async name =>
+    enabledCloud().map(async ([, , name]) =>
       runPipeline(await getCollectionInternal(name), [
         { $match: { 'lastError.code': { $type: 'string' } } },
         { $sortByCount: '$lastError.code' },
@@ -157,23 +128,32 @@ async function cloudErrors() {
   return knownCounts(rows.flat(), ERROR_CODES)
 }
 
-async function driveJobs() {
-  const byStatus = async collection => {
-    const rows = await runPipeline(collection, [{ $sortByCount: '$status' }])
-    return Object.fromEntries(rows.map(row => [row._id, row.count]))
-  }
-  const [bulk, imports, outbound] = await Promise.all([
-    byStatus(db.googleDriveBulkSyncJobs),
-    byStatus(db.googleDriveImportJobs),
-    count(db.googleDriveProjectStates, { outboundDirtyAt: { $type: 'date' } }),
+// Queued, running and finished jobs of the cloud providers, and the projects
+// whose changes wait to be sent (links that are due)
+async function cloudJobs() {
+  const providers = enabledCloud()
+  const [jobs, due] = await Promise.all([
+    getCollectionInternal('cloudSyncJobs'),
+    Promise.all(
+      providers.map(async ([, , name]) =>
+        count(await getCollectionInternal(name), {
+          unlinked: { $ne: true },
+          due: { $lte: new Date() },
+        })
+      )
+    ),
   ])
-  const sum = status => (bulk[status] ?? 0) + (imports[status] ?? 0)
+  const rows = await runPipeline(jobs, [
+    { $match: { provider: { $in: providers.map(([id]) => id) } } },
+    { $sortByCount: '$status' },
+  ])
+  const byStatus = Object.fromEntries(rows.map(row => [row._id, row.count]))
   return {
-    outbound,
-    queued: sum('queued'),
-    running: sum('running'),
-    completed: sum('completed'),
-    failed: sum('failed'),
+    outbound: due.reduce((sum, n) => sum + n, 0),
+    queued: byStatus.queued ?? 0,
+    running: byStatus.running ?? 0,
+    completed: byStatus.completed ?? 0,
+    failed: byStatus.failed ?? 0,
   }
 }
 
@@ -232,7 +212,11 @@ export default {
             dropbox: cloud('dropboxSyncUserCredentials', 'dropboxProjectLinks'),
           }
         : {}),
-      ...(Settings.enableGoogleDriveSync ? { googleDrive } : {}),
+      ...(Settings.enableGoogleDriveSync
+        ? {
+            googleDrive: cloud('googleDriveUserCredentials', 'googleDriveProjectLinks'),
+          }
+        : {}),
       ...(Settings.enableNextcloudSync
         ? { nextcloud: cloud('nextcloudCredentials', 'nextcloudProjectLinks') }
         : {}),
@@ -240,9 +224,8 @@ export default {
         ? { zotero: reference('zotero'), mendeley: reference('mendeley') }
         : {}),
       ...(anyGit ? { gitActivity } : {}),
-      ...(Settings.enableGoogleDriveSync ? { driveJobs } : {}),
-      ...(Settings.enableDropboxSync || Settings.enableNextcloudSync
-        ? { cloudErrors }
+      ...(enabledCloud().length
+        ? { driveJobs: cloudJobs, cloudErrors }
         : {}),
     }
   },

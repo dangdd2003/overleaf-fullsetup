@@ -14,10 +14,12 @@ ENV REBUILT_AFTER="2026-08-27"
 
 # Install dependencies
 # --------------------
-RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+# Each architecture has caches of its own
+ARG TARGETARCH
+RUN --mount=type=cache,target=/var/cache/apt,id=apt-cache-$TARGETARCH,sharing=locked \
 # Technically, we are using potentially stale package-lists with the below line.
 # Practically, apt refreshes the lists as needed and release builds run in fresh CI VMs without the cache.
-    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked true \
+    --mount=type=cache,target=/var/lib/apt/lists,id=apt-lists-$TARGETARCH,sharing=locked true \
 # Enable caching: https://docs.docker.com/reference/dockerfile/#example-cache-apt-packages
 &&  rm -f /etc/apt/apt.conf.d/docker-clean && echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' > /etc/apt/apt.conf.d/keep-cache \
 &&  apt-get update \

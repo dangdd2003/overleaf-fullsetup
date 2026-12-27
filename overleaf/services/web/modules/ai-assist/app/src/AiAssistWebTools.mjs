@@ -27,6 +27,7 @@ import { apiJson, apiRequest } from "./web-fetch/api.mjs";
 import {
   isNotMcpError,
   mcpTarget,
+  mcpTimeoutMs,
   probeMcpSearch,
   searchViaMcp,
 } from "./web-fetch/mcp.mjs";
@@ -46,6 +47,7 @@ import {
   PARALLEL_API_BASE,
   TAVILY_API_BASE,
   WEBSEARCHAPI_BASE,
+  exaContents,
   exaTimeoutMs,
   firecrawlRequest,
   firecrawlScrapeOptions,
@@ -56,7 +58,12 @@ import {
 import { normalizeInstanceBaseUrl } from "./web-fetch/base-url.mjs";
 import { WebRouter } from "./web-fetch/routing.mjs";
 import { ownerWebCaches } from "./web-fetch/cache-store.mjs";
-import { JINA_COUNTRIES, JINA_LANGUAGES } from "./web-fetch/jina-codes.mjs";
+import { JINA_COUNTRIES, JINA_LANGUAGES } from "../../shared/jina-codes.mjs";
+import {
+  checkOption,
+  normalizeDomain,
+  WEB_SEARCH_FORMATS,
+} from "../../shared/web-search-formats.mjs";
 import { cacheKeyFor } from "./web-fetch/urls.mjs";
 import { redactSystemDetail } from "./AiAssistRedact.mjs";
 import { keepSearchPage, workingDocument } from "./web-fetch/working-set.mjs";
@@ -155,6 +162,7 @@ const WEBSEARCHAPI_MAX_RESULTS = 100;
  */
 const MCP_SEARCH_TIMEOUT_MS = 15_000;
 const MCP_MAX_RESULTS = 10;
+const MCP_MAX_RESULTS_LIMIT = 50;
 // An endpoint that is neither an MCP server nor this contract fails both, so
 // the errors say what the URL must answer
 const MCP_CONTRACT_HINT =
@@ -166,14 +174,31 @@ function isMcpSearchBody(body) {
 }
 const WEBSEARCHAPI_LENGTHS = ["short", "medium", "long"];
 const WEBSEARCHAPI_ENGINES = ["direct", "browser", "cf-browser-rendering"];
+const WEBSEARCHAPI_METHODS = ["auto", "no-browser", "browser"];
+const WEBSEARCHAPI_REGIONS = [
+  "europe",
+  "asia",
+  "africa",
+  "oceania",
+  "northamerica",
+  "southamerica",
+];
+const WEBSEARCHAPI_WAIT_UNTIL = [
+  "domcontentloaded",
+  "load",
+  "networkidle0",
+  "networkidle2",
+];
 /** Tavily's Search API answers 0 to 20 results per request. */
 const TAVILY_MAX_RESULTS = 20;
 const TAVILY_DEPTHS = ["basic", "advanced", "fast", "ultra-fast"];
 const TAVILY_TOPICS = ["general", "news", "finance"];
 /** Firecrawl's Search API answers 1 to 100 results per request. */
 const FIRECRAWL_MAX_RESULTS = 100;
-// Not research: from 2026-11-16 it answers paper records outside data.web
-const FIRECRAWL_CATEGORIES = ["developer", "pdf"];
+const FIRECRAWL_CATEGORIES = ["developer", "gov", "research", "pdf"];
+/** Firecrawl refuses these next to any other category. */
+const FIRECRAWL_LONE_CATEGORIES = ["developer", "gov"];
+const FIRECRAWL_RETENTION = ["anon", "zdr"];
 /** Each one's initial is its `qdr:` code in Firecrawl's tbs parameter. */
 const FIRECRAWL_TIME_RANGES = ["hour", "day", "week", "month", "year"];
 const FIRECRAWL_PROXIES = ["basic", "enhanced", "auto"];
@@ -182,6 +207,14 @@ const FIRECRAWL_PDF_MODES = ["fast", "auto", "ocr"];
 /** Jina's Search API answers 0 to 20 results per request. */
 const JINA_MAX_RESULTS = 20;
 const JINA_ENGINES = ["browser", "direct", "cf-browser-rendering"];
+const JINA_PROVIDERS = ["google", "bing", "reader"];
+const JINA_PRESETS = ["reader", "index", "research", "agent", "spider"];
+const JINA_TIMINGS = [
+  "html",
+  "visible-content",
+  "mutation-idle",
+  "resource-idle",
+];
 /** LangSearch's Search API answers 1 to 50 results per request. */
 const LANGSEARCH_MAX_RESULTS = 50;
 const LANGSEARCH_FRESHNESS = [
@@ -193,23 +226,61 @@ const LANGSEARCH_FRESHNESS = [
 ];
 /** Exa's Search API answers 1 to 100 results per request. */
 const EXA_MAX_RESULTS = 100;
-const EXA_SEARCH_TYPES = ["auto", "neural", "keyword", "fast", "deep"];
+const EXA_SEARCH_TYPES = [
+  "auto",
+  "instant",
+  "fast",
+  "lite",
+  "deep-lite",
+  "deep",
+  "deep-reasoning",
+];
 const EXA_SEARCH_CATEGORIES = [
   "company",
-  "research paper",
+  "publication",
   "news",
-  "pdf",
-  "github",
-  "tweet",
   "personal site",
-  "linkedin profile",
   "financial report",
+  "people",
 ];
-const EXA_LIVECRAWL_MODES = ["always", "fallback", "never", "auto"];
+/** What settings saved before Exa renamed its categories mean now. */
+const EXA_RENAMED_CATEGORIES = {
+  "research paper": "publication",
+  "linkedin profile": "people",
+};
+/** Exa's livecrawl modes, replaced by maxAgeHours, with their equivalent. */
+const EXA_LIVECRAWL_MAX_AGE = { always: 0, never: -1 };
+/** Exa counts a highlight sentence, now deprecated, as this many characters. */
+const EXA_CHARS_PER_SENTENCE = 1333;
+const EXA_VERBOSITY = ["compact", "standard", "full"];
+const EXA_LINK_STYLES = ["full", "citation"];
+const EXA_SECTIONS = [
+  "header",
+  "navigation",
+  "banner",
+  "body",
+  "sidebar",
+  "footer",
+  "metadata",
+];
 /** TinyFish Search answers one GET on its root; limit is applied client-side. */
 const TINYFISH_MAX_RESULTS = 20;
 const TINYFISH_DOMAIN_TYPES = ["web", "news", "research_paper"];
+/** TinyFish refuses longer domain filters, both lists together. */
+const TINYFISH_MAX_DOMAIN_CHARS = 1000;
 const MAX_SNIPPET_CHARS = 600;
+
+/** Highlights come as a list of passages. */
+function joinedText(passages) {
+  return Array.isArray(passages) ? passages.join("\n\n") : "";
+}
+
+/** LangSearch takes only a closed range, so an open one ends today. */
+function langsearchRange(start, end) {
+  const today = new Date().toISOString().slice(0, 10);
+  return `${start}..${end ?? (start > today ? start : today)}`;
+}
+
 /** Longer search queries are refused: no real query is this long. */
 const MAX_SEARCH_QUERY_CHARS = 1000;
 /** Unread page ranges a web_fetch result lists; the count covers the rest. */
@@ -329,6 +400,196 @@ function settingsError(message) {
     code: "invalidWebSearchSettings",
     status: 400,
   });
+}
+
+const EXA_CONTENT_LIMITS = {
+  maxCharacters: [100, 1_000_000],
+  highlightCharacters: [100, 1_000_000],
+  maxAgeHours: [-1, 720],
+  livecrawlTimeout: [1000, 90_000],
+};
+const FIRECRAWL_LIMITS = {
+  search: {
+    maxResults: [1, FIRECRAWL_MAX_RESULTS],
+    timeout: [1000, 300_000],
+    highlightCharacters: [100, 20_000],
+  },
+  scrape: {
+    waitFor: [0, 60_000],
+    timeout: [1000, 300_000],
+    maxAge: [0, Infinity],
+    pdfMaxPages: [1, 10_000],
+  },
+};
+const PARALLEL_LIMITS = {
+  maxAgeSeconds: [600, 31_536_000],
+  timeoutSeconds: [1, 120],
+};
+
+/**
+ * The numbers each provider's settings dialog accepts, as [min, max], by the
+ * section they are saved in ('' for the provider itself). Whole numbers,
+ * except Tavily's extract timeout.
+ */
+const WEB_SEARCH_LIMITS = {
+  ollama: { "": { maxResults: [1, OLLAMA_MAX_RESULTS] } },
+  mcp: {
+    "": {
+      maxResults: [1, MCP_MAX_RESULTS_LIMIT],
+      timeoutSeconds: [1, 120],
+    },
+  },
+  websearchapi: {
+    search: { maxResults: [1, WEBSEARCHAPI_MAX_RESULTS] },
+    scrape: {
+      tokenBudget: [100, 1_000_000],
+      timeout: [5, 120],
+      waitMs: [0, 35_000],
+    },
+  },
+  tavily: {
+    search: { maxResults: [1, TAVILY_MAX_RESULTS], maxAgeHours: [-1, 720] },
+    extract: { timeout: [1, 60] },
+  },
+  firecrawl: FIRECRAWL_LIMITS,
+  firecrawlSelfHosted: FIRECRAWL_LIMITS,
+  jina: {
+    search: { maxResults: [1, JINA_MAX_RESULTS] },
+    read: {
+      maxTokens: [1, Infinity],
+      tokenBudget: [1, Infinity],
+      timeout: [1, 180],
+      cacheTolerance: [0, Infinity],
+    },
+  },
+  langsearch: {
+    search: {
+      maxResults: [1, LANGSEARCH_MAX_RESULTS],
+      maxCharacters: [100, 100_000],
+    },
+  },
+  exa: {
+    search: { maxResults: [1, EXA_MAX_RESULTS], ...EXA_CONTENT_LIMITS },
+    read: { ...EXA_CONTENT_LIMITS, subpages: [1, 100] },
+  },
+  tinyfish: {
+    search: {
+      maxResults: [1, TINYFISH_MAX_RESULTS],
+      recencyMinutes: [1, 5_256_000],
+      pubYearMin: [0, 9999],
+      pubYearMax: [0, 9999],
+    },
+  },
+  parallel: {
+    search: {
+      maxResults: [1, PARALLEL_MAX_RESULTS],
+      maxCharsTotal: [1, 10_000_000],
+      ...PARALLEL_LIMITS,
+    },
+    read: { maxCharsPerResult: [1, 1_000_000], ...PARALLEL_LIMITS },
+  },
+};
+const CACHE_LIMITS = {
+  cacheHours: [0, 168],
+  maxCachedSearches: [0, 1000],
+  maxCachedPages: [0, 200],
+};
+/** Options that are the two ends of a range. */
+const WEB_SEARCH_RANGES = [
+  ["startDate", "endDate"],
+  ["startPublishedDate", "endPublishedDate"],
+  ["afterDate", "beforeDate"],
+  ["pubYearMin", "pubYearMax"],
+];
+
+function assertNumber(value, [min, max], decimals = false) {
+  if (value === undefined || value === null) return;
+  const valid = decimals ? Number.isFinite(value) : Number.isInteger(value);
+  if (valid && value >= min && value <= max) return;
+  const unbounded = max === Infinity;
+  const error = settingsError(
+    unbounded
+      ? `Enter a whole number of at least ${min}.`
+      : `Enter a number from ${min} to ${max}.`,
+  );
+  error.i18nKey = unbounded
+    ? "ai_assist_ws_error_whole_min"
+    : decimals
+      ? "ai_assist_ws_error_number_range"
+      : "ai_assist_ws_error_whole_range";
+  error.i18nValues = { min, max };
+  throw error;
+}
+
+const FORMAT_ERRORS = {
+  format: ({ value }) => `"${value}" is not in the expected format.`,
+  too_long: ({ max }) => `Use at most ${max} characters.`,
+  too_many: ({ max }) => `Use at most ${max} entries.`,
+};
+
+function assertFormat(input, rule) {
+  if (input === undefined || input === null || input === "") return;
+  let checked = checkOption(rule, input);
+  if (
+    rule.maxChars &&
+    checked.value?.join(",").length >= rule.maxChars
+  ) {
+    checked = { error: "too_long", max: rule.maxChars };
+  }
+  if (!checked.error) return;
+  const error = settingsError(FORMAT_ERRORS[checked.error](checked));
+  error.i18nKey = `ai_assist_ws_error_${checked.error}`;
+  error.i18nValues = {
+    value: String(checked.value),
+    max: checked.max,
+    interpolation: { escapeValue: false },
+  };
+  throw error;
+}
+
+/**
+ * Refuses saved or tested settings that a run would silently clamp or drop: a
+ * number out of range, a range that ends before it starts, or text it cannot
+ * use.
+ */
+export function assertWebSearchOptions({ providers, ...preferences } = {}) {
+  for (const [name, limits] of Object.entries(CACHE_LIMITS)) {
+    assertNumber(preferences[name], limits);
+  }
+  for (const [name, config] of Object.entries(providers ?? {})) {
+    for (const [section, fields] of Object.entries(
+      WEB_SEARCH_LIMITS[name] ?? {},
+    )) {
+      const values = section ? config?.[section] : config;
+      for (const [field, limits] of Object.entries(fields)) {
+        assertNumber(
+          values?.[field],
+          limits,
+          name === "tavily" && section === "extract",
+        );
+      }
+    }
+    for (const [path, rule] of Object.entries(WEB_SEARCH_FORMATS[name] ?? {})) {
+      const [section, field] = path.split(".");
+      assertFormat((section ? config?.[section] : config)?.[field], rule);
+    }
+    for (const [from, to] of WEB_SEARCH_RANGES) {
+      const first = config?.search?.[from];
+      const last = config?.search?.[to];
+      if (first && last && first > last) {
+        const years = typeof first === "number";
+        const error = settingsError(
+          years
+            ? "The last year is before the first year."
+            : "The end date is before the start date.",
+        );
+        error.i18nKey = years
+          ? "ai_assist_ws_error_year_range"
+          : "ai_assist_ws_error_date_range";
+        throw error;
+      }
+    }
+  }
 }
 
 /** The same page under the spellings search engines and links give it. */
@@ -471,6 +732,10 @@ function normalizeMcpOptions(raw = {}) {
   return withoutUndefined({
     bearerToken,
     headers: headers.length > 0 ? headers : undefined,
+    searchTool: optionalText(raw?.searchTool),
+    readTool: optionalText(raw?.readTool),
+    maxResults: clampedInt(raw?.maxResults, 1, MCP_MAX_RESULTS_LIMIT),
+    timeoutSeconds: clampedInt(raw?.timeoutSeconds, 1, 120),
   });
 }
 
@@ -507,17 +772,30 @@ function domainList(value, max = 50) {
   const domains = new Set();
   for (const entry of value) {
     if (typeof entry !== "string") continue;
-    const domain = entry
-      .trim()
-      .toLowerCase()
-      .replace(/^[a-z][a-z0-9+.-]*:\/\//, "")
-      .replace(/[/?#].*$/, "");
-    if (/^(?=.{1,253}$)([a-z0-9-]+\.)+[a-z]{2,}$/.test(domain)) {
-      domains.add(domain);
-    }
+    const domain = normalizeDomain(entry);
+    if (domain) domains.add(domain);
     if (domains.size >= max) break;
   }
   return domains.size > 0 ? [...domains] : undefined;
+}
+
+function optionalDay(value) {
+  return optionalText(value, /^\d{4}-\d{2}-\d{2}$/);
+}
+
+/** A from and to date. A range that ends before it starts is dropped. */
+function dayRange(from, to) {
+  const start = optionalDay(from);
+  const end = optionalDay(to);
+  return start && end && start > end ? [undefined, undefined] : [start, end];
+}
+
+/** The entries of a list that are one of the choices, without duplicates. */
+function choiceList(value, choices) {
+  const chosen = Array.isArray(value)
+    ? [...new Set(value)].filter((entry) => choices.includes(entry))
+    : [];
+  return chosen.length > 0 ? chosen : undefined;
 }
 
 function withoutUndefined(object) {
@@ -543,7 +821,8 @@ function clampedInt(value, min, max) {
 function normalizeWebsearchapiOptions(raw = {}) {
   const rawSearch = objectOrEmpty(raw?.search);
   const rawScrape = objectOrEmpty(raw?.scrape);
-  const timeout = clampedInt(rawScrape.timeout, 1, 120);
+  const timeout = clampedInt(rawScrape.timeout, 5, 120);
+  const premiumProxy = optionalFlag(rawScrape.premiumProxy);
   const search = withoutUndefined({
     maxResults: clampedInt(rawSearch.maxResults, 1, WEBSEARCHAPI_MAX_RESULTS),
     country: optionalText(rawSearch.country, /^[a-z]{2}$/i)?.toLowerCase(),
@@ -559,7 +838,10 @@ function normalizeWebsearchapiOptions(raw = {}) {
     ),
     includeAnswer: optionalFlag(rawSearch.includeAnswer),
     answerLength: optionalChoice(rawSearch.answerLength, WEBSEARCHAPI_LENGTHS),
-    timeframe: optionalChoice(rawSearch.timeframe, RECENCY_VALUES),
+    timeframe: optionalChoice(rawSearch.timeframe, [
+      "hour",
+      ...RECENCY_VALUES,
+    ]),
     siteSearch: domainList([rawSearch.siteSearch], 1)?.[0],
     exactTerms: optionalText(rawSearch.exactTerms),
     excludeTerms: optionalText(rawSearch.excludeTerms),
@@ -569,8 +851,19 @@ function normalizeWebsearchapiOptions(raw = {}) {
     )?.toLowerCase(),
   });
   const scrape = withoutUndefined({
+    method: optionalChoice(rawScrape.method, WEBSEARCHAPI_METHODS),
     engine: optionalChoice(rawScrape.engine, WEBSEARCHAPI_ENGINES),
     timeout,
+    waitForSelector: optionalText(rawScrape.waitForSelector, null, 500),
+    waitUntil: optionalChoice(rawScrape.waitUntil, WEBSEARCHAPI_WAIT_UNTIL),
+    waitMs: clampedInt(rawScrape.waitMs, 0, 35_000),
+    blockResources: optionalFlag(rawScrape.blockResources),
+    device: optionalChoice(rawScrape.device, ["desktop", "mobile", "tablet"]),
+    premiumProxy,
+    // Refused without the premium proxy
+    proxyRegion: premiumProxy
+      ? optionalChoice(rawScrape.proxyRegion, WEBSEARCHAPI_REGIONS)
+      : undefined,
     tokenBudget: clampedInt(rawScrape.tokenBudget, 100, 1_000_000),
     retainImages: optionalChoice(rawScrape.retainImages, ["all", "none"]),
     targetSelector: optionalText(rawScrape.targetSelector, null, 500),
@@ -579,10 +872,7 @@ function normalizeWebsearchapiOptions(raw = {}) {
       "default",
       "readerlm-v2",
     ]),
-    proxy: optionalText(
-      rawScrape.proxy,
-      /^(auto|none|[a-z]{2})$/i,
-    )?.toLowerCase(),
+    proxy: optionalText(rawScrape.proxy, /^[a-z]{2}$/i)?.toLowerCase(),
     locale: optionalText(rawScrape.locale, /^[a-z]{2,3}(-[a-z0-9]{2,8})*$/i),
     withGeneratedAlt: optionalFlag(rawScrape.withGeneratedAlt),
     withIframe: optionalFlag(rawScrape.withIframe),
@@ -612,7 +902,10 @@ function normalizeTavilyOptions(raw = {}) {
     rawSearch.language,
     /^[a-z][a-z -]{1,30}$/i,
   )?.toLowerCase();
-  const day = (value) => optionalText(value, /^\d{4}-\d{2}-\d{2}$/);
+  const [startDate, endDate] = dayRange(
+    rawSearch.startDate,
+    rawSearch.endDate,
+  );
   const search = withoutUndefined({
     maxResults: clampedInt(rawSearch.maxResults, 1, TAVILY_MAX_RESULTS),
     searchDepth: depth,
@@ -623,8 +916,9 @@ function normalizeTavilyOptions(raw = {}) {
         : undefined,
     topic,
     timeRange: optionalChoice(rawSearch.timeRange, RECENCY_VALUES),
-    startDate: day(rawSearch.startDate),
-    endDate: day(rawSearch.endDate),
+    startDate,
+    endDate,
+    maxAgeHours: clampedInt(rawSearch.maxAgeHours, -1, 720),
     includePublishedDate: optionalFlag(rawSearch.includePublishedDate),
     filterByPublishedDate: optionalFlag(rawSearch.filterByPublishedDate),
     includeAnswer: optionalChoice(rawSearch.includeAnswer, [
@@ -659,6 +953,7 @@ function normalizeTavilyOptions(raw = {}) {
       "advanced",
     ]),
     format: optionalChoice(rawExtract.format, ["markdown", "text"]),
+    includePublishedDate: optionalFlag(rawExtract.includePublishedDate),
     timeout:
       typeof rawExtract.timeout === "number" &&
       Number.isFinite(rawExtract.timeout)
@@ -696,34 +991,45 @@ function normalizeFirecrawlOptions(raw = {}, { cloud = true } = {}) {
   const rawSearch = objectOrEmpty(raw?.search);
   const rawScrape = objectOrEmpty(raw?.scrape);
   const timeout = (value) => clampedInt(value, 1000, 300_000);
-  const categories = Array.isArray(rawSearch.categories)
-    ? [...new Set(rawSearch.categories)].filter((category) =>
-        FIRECRAWL_CATEGORIES.includes(category),
-      )
-    : [];
-  const includeDomains = domainList(rawSearch.includeDomains);
-  const sources = Array.isArray(rawSearch.sources)
-    ? [...new Set(rawSearch.sources)].filter((source) =>
-        FIRECRAWL_SOURCES.includes(source),
-      )
-    : [];
+  const cloudFlag = (value) => (cloud ? optionalFlag(value) : undefined);
+  const allCategories = choiceList(rawSearch.categories, FIRECRAWL_CATEGORIES);
+  const loneCategory = allCategories?.find((category) =>
+    FIRECRAWL_LONE_CATEGORIES.includes(category),
+  );
+  const [startDate, endDate] = dayRange(
+    rawSearch.startDate,
+    rawSearch.endDate,
+  );
+  // Firecrawl refuses a date range next to its time range parameter, which
+  // also carries the sort order
+  const hasRange = Boolean(startDate || endDate);
   const search = withoutUndefined({
     maxResults: clampedInt(rawSearch.maxResults, 1, FIRECRAWL_MAX_RESULTS),
-    categories: categories.length > 0 ? categories : undefined,
-    timeRange: optionalChoice(rawSearch.timeRange, FIRECRAWL_TIME_RANGES),
-    sortByDate: optionalFlag(rawSearch.sortByDate),
-    includeDomains,
-    // Firecrawl refuses both lists in one search
-    excludeDomains: includeDomains
+    categories: loneCategory ? [loneCategory] : allCategories,
+    startDate,
+    endDate,
+    timeRange: hasRange
       ? undefined
-      : domainList(rawSearch.excludeDomains),
+      : optionalChoice(rawSearch.timeRange, FIRECRAWL_TIME_RANGES),
+    sortByDate: hasRange ? undefined : optionalFlag(rawSearch.sortByDate),
+    includeDomains: domainList(rawSearch.includeDomains),
+    excludeDomains: domainList(rawSearch.excludeDomains),
     country: optionalText(rawSearch.country, /^[a-z]{2}$/i)?.toUpperCase(),
     location: optionalText(rawSearch.location),
     safeSearch: optionalFlag(rawSearch.safeSearch),
     scrapeResults: optionalFlag(rawSearch.scrapeResults),
     timeout: timeout(rawSearch.timeout),
-    sources: sources.length > 0 ? sources : undefined,
+    sources: choiceList(rawSearch.sources, FIRECRAWL_SOURCES),
     highlights: optionalFlag(rawSearch.highlights),
+    // Newer than what a self-hosted release may accept
+    highlightCharacters:
+      cloud && rawSearch.highlights !== false
+        ? clampedInt(rawSearch.highlightCharacters, 100, 20_000)
+        : undefined,
+    ignoreInvalidUrls: cloudFlag(rawSearch.ignoreInvalidUrls),
+    retention: cloud
+      ? optionalChoice(rawSearch.retention, FIRECRAWL_RETENTION)
+      : undefined,
   });
   const languages = Array.isArray(rawScrape.languages)
     ? [
@@ -743,6 +1049,7 @@ function normalizeFirecrawlOptions(raw = {}, { cloud = true } = {}) {
       ? Math.max(0, rawScrape.maxAge)
       : undefined,
     pdfMode: optionalChoice(rawScrape.pdfMode, FIRECRAWL_PDF_MODES),
+    pdfMaxPages: clampedInt(rawScrape.pdfMaxPages, 1, 10_000),
     country: optionalText(rawScrape.country, /^[a-z]{2}$/i)?.toUpperCase(),
     languages: languages.length > 0 ? languages : undefined,
     includeTags: selectorList(rawScrape.includeTags),
@@ -754,9 +1061,18 @@ function normalizeFirecrawlOptions(raw = {}, { cloud = true } = {}) {
     proxy: cloud
       ? optionalChoice(rawScrape.proxy, FIRECRAWL_PROXIES)
       : undefined,
-    zeroDataRetention: cloud
-      ? optionalFlag(rawScrape.zeroDataRetention)
+    zeroDataRetention: cloudFlag(rawScrape.zeroDataRetention),
+    includeLinks: cloudFlag(rawScrape.includeLinks),
+    includeImages: cloudFlag(rawScrape.includeImages),
+    includeFrames: cloud
+      ? optionalChoice(rawScrape.includeFrames, ["auto", "all"])
       : undefined,
+    dismissCookies: cloudFlag(rawScrape.dismissCookies),
+    dismissPopups: cloudFlag(rawScrape.dismissPopups),
+    storeInCache: cloudFlag(rawScrape.storeInCache),
+    lockdown: cloudFlag(rawScrape.lockdown),
+    checkPromptInjection: cloudFlag(rawScrape.checkPromptInjection),
+    redactPII: cloudFlag(rawScrape.redactPII),
   });
   return {
     ...(Object.keys(search).length > 0 ? { search } : {}),
@@ -784,6 +1100,12 @@ function normalizeJinaOptions(raw = {}) {
     language: JINA_LANGUAGES.get(language),
     location: optionalText(rawSearch.location),
     includeDomains: domainList(rawSearch.includeDomains),
+    provider: optionalChoice(rawSearch.provider, JINA_PROVIDERS),
+    fallback: optionalFlag(rawSearch.fallback),
+    fileType: optionalText(
+      rawSearch.fileType,
+      /^[a-z0-9]{1,10}$/i,
+    )?.toLowerCase(),
   });
   const read = withoutUndefined({
     engine: optionalChoice(rawRead.engine, JINA_ENGINES),
@@ -808,6 +1130,15 @@ function normalizeJinaOptions(raw = {}) {
     tokenBudget: Number.isInteger(rawRead.tokenBudget)
       ? Math.max(1, rawRead.tokenBudget)
       : undefined,
+    maxTokens: Number.isInteger(rawRead.maxTokens)
+      ? Math.max(1, rawRead.maxTokens)
+      : undefined,
+    preset: optionalChoice(rawRead.preset, JINA_PRESETS),
+    respondTiming: optionalChoice(rawRead.respondTiming, JINA_TIMINGS),
+    retainLinks: optionalChoice(rawRead.retainLinks, ["none", "text"]),
+    retainMedia: optionalChoice(rawRead.retainMedia, ["none", "text"]),
+    removeOverlay: optionalFlag(rawRead.removeOverlay),
+    robotsTxt: optionalFlag(rawRead.robotsTxt),
     waitForSelector: headerText(rawRead.waitForSelector),
     cacheTolerance: Number.isInteger(rawRead.cacheTolerance)
       ? Math.max(0, rawRead.cacheTolerance)
@@ -825,13 +1156,21 @@ function normalizeJinaOptions(raw = {}) {
  */
 function normalizeLangsearchOptions(raw = {}) {
   const rawSearch = objectOrEmpty(raw?.search ?? raw);
-  const includeDomains = domainList(rawSearch.includeDomains);
-  const excludeDomains = domainList(rawSearch.excludeDomains);
+  const [startDate, endDate] = dayRange(
+    rawSearch.startDate,
+    rawSearch.endDate,
+  );
   const search = withoutUndefined({
     maxResults: clampedInt(rawSearch.maxResults, 1, LANGSEARCH_MAX_RESULTS),
-    freshness: optionalChoice(rawSearch.freshness, LANGSEARCH_FRESHNESS),
-    includeDomains,
-    excludeDomains,
+    // A date range takes the place of the freshness window
+    freshness: startDate
+      ? undefined
+      : optionalChoice(rawSearch.freshness, LANGSEARCH_FRESHNESS),
+    startDate,
+    endDate: startDate ? endDate : undefined,
+    includeDomains: domainList(rawSearch.includeDomains),
+    excludeDomains: domainList(rawSearch.excludeDomains),
+    highlights: optionalFlag(rawSearch.highlights),
     includeContent: optionalFlag(rawSearch.includeContent),
     maxCharacters: clampedInt(rawSearch.maxCharacters, 100, 100_000),
   });
@@ -839,7 +1178,8 @@ function normalizeLangsearchOptions(raw = {}) {
 }
 
 /**
- * The Exa request options a user chose, keeping only valid values.
+ * The Exa request options a user chose, keeping only valid values. Values Exa
+ * has since renamed or deprecated are read as what replaced them.
  * An option left out is left to the API's own default.
  */
 function normalizeExaOptions(raw = {}) {
@@ -863,44 +1203,69 @@ function normalizeExaOptions(raw = {}) {
     return undefined;
   };
 
+  /** What a page returns, for the Search and the Contents API alike. */
+  const contents = (options) => {
+    const legacyAge = Object.hasOwn(EXA_LIVECRAWL_MAX_AGE, options.livecrawl)
+      ? EXA_LIVECRAWL_MAX_AGE[options.livecrawl]
+      : undefined;
+    const legacySentences = clampedInt(options.numSentences, 1, 10);
+    return {
+      maxCharacters: clampedInt(options.maxCharacters, 100, 1_000_000),
+      includeHtmlTags: optionalFlag(options.includeHtmlTags),
+      verbosity: optionalChoice(options.verbosity, EXA_VERBOSITY),
+      linkStyle: optionalChoice(options.linkStyle, EXA_LINK_STYLES),
+      includeSections: choiceList(options.includeSections, EXA_SECTIONS),
+      excludeSections: choiceList(options.excludeSections, EXA_SECTIONS),
+      highlights: optionalFlag(options.highlights),
+      highlightCharacters:
+        clampedInt(options.highlightCharacters, 100, 1_000_000) ??
+        (legacySentences && legacySentences * EXA_CHARS_PER_SENTENCE),
+      highlightsQuery: optionalText(options.highlightsQuery),
+      summary: optionalFlag(options.summary),
+      summaryQuery: optionalText(options.summaryQuery),
+      maxAgeHours: clampedInt(options.maxAgeHours, -1, 720) ?? legacyAge,
+      livecrawlTimeout: clampedInt(options.livecrawlTimeout, 1000, 90_000),
+    };
+  };
+
+  const category = optionalChoice(
+    EXA_RENAMED_CATEGORIES[rawSearch.category] ?? rawSearch.category,
+    EXA_SEARCH_CATEGORIES,
+  );
+  // Exa refuses date filters for company and people pages
+  const dated = category !== "company" && category !== "people";
+  const type = optionalChoice(rawSearch.type, EXA_SEARCH_TYPES);
   const search = withoutUndefined({
     maxResults: clampedInt(rawSearch.maxResults, 1, EXA_MAX_RESULTS),
-    type: optionalChoice(rawSearch.type, EXA_SEARCH_TYPES),
-    category: optionalChoice(rawSearch.category, EXA_SEARCH_CATEGORIES),
+    type,
+    category,
+    userLocation: optionalText(
+      rawSearch.userLocation,
+      /^[a-z]{2}$/i,
+    )?.toUpperCase(),
+    systemPrompt: type?.startsWith("deep")
+      ? optionalText(rawSearch.systemPrompt, null, 2000)
+      : undefined,
     includeDomains: domainList(rawSearch.includeDomains),
-    excludeDomains: domainList(rawSearch.excludeDomains),
-    startPublishedDate: optionalText(rawSearch.startPublishedDate),
-    endPublishedDate: optionalText(rawSearch.endPublishedDate),
+    excludeDomains:
+      category === "people" ? undefined : domainList(rawSearch.excludeDomains),
+    startPublishedDate: dated
+      ? optionalText(rawSearch.startPublishedDate)
+      : undefined,
+    endPublishedDate: dated
+      ? optionalText(rawSearch.endPublishedDate)
+      : undefined,
     includeText: stringArray(rawSearch.includeText),
     excludeText: stringArray(rawSearch.excludeText),
     moderation: optionalFlag(rawSearch.moderation),
     includeContent: optionalFlag(rawSearch.includeContent),
-    maxCharacters: clampedInt(rawSearch.maxCharacters, 100, 100_000),
-    includeHtmlTags: optionalFlag(rawSearch.includeHtmlTags),
-    highlights: optionalFlag(rawSearch.highlights),
-    numSentences: clampedInt(rawSearch.numSentences, 1, 10),
-    highlightsPerUrl: clampedInt(rawSearch.highlightsPerUrl, 1, 10),
-    highlightsQuery: optionalText(rawSearch.highlightsQuery),
-    summary: optionalFlag(rawSearch.summary),
-    summaryQuery: optionalText(rawSearch.summaryQuery),
-    livecrawl: optionalChoice(rawSearch.livecrawl, EXA_LIVECRAWL_MODES),
-    livecrawlTimeout: clampedInt(rawSearch.livecrawlTimeout, 1000, 60_000),
-    subpages: clampedInt(rawSearch.subpages, 1, 10),
-    subpageTarget: optionalText(rawSearch.subpageTarget),
+    ...contents(rawSearch),
   });
 
   const read = withoutUndefined({
-    maxCharacters: clampedInt(rawRead.maxCharacters, 100, 100_000),
-    includeHtmlTags: optionalFlag(rawRead.includeHtmlTags),
-    highlights: optionalFlag(rawRead.highlights),
-    numSentences: clampedInt(rawRead.numSentences, 1, 10),
-    highlightsPerUrl: clampedInt(rawRead.highlightsPerUrl, 1, 10),
-    highlightsQuery: optionalText(rawRead.highlightsQuery),
-    summary: optionalFlag(rawRead.summary),
-    summaryQuery: optionalText(rawRead.summaryQuery),
-    livecrawl: optionalChoice(rawRead.livecrawl, EXA_LIVECRAWL_MODES),
-    livecrawlTimeout: clampedInt(rawRead.livecrawlTimeout, 1000, 60_000),
-    subpages: clampedInt(rawRead.subpages, 1, 10),
+    fullText: optionalFlag(rawRead.fullText),
+    ...contents(rawRead),
+    subpages: clampedInt(rawRead.subpages, 1, 100),
     subpageTarget: optionalText(rawRead.subpageTarget),
   });
 
@@ -924,14 +1289,18 @@ function normalizeTinyfishOptions(raw = {}) {
   );
   const isPaper = domainType === "research_paper";
   const recencyMinutes = clampedInt(rawSearch.recencyMinutes, 1, 5256000);
-  const afterDate =
+  const [afterDate, beforeDate] =
     !isPaper && recencyMinutes === undefined
-      ? optionalText(rawSearch.afterDate, /^\d{4}-\d{2}-\d{2}$/, 10)
-      : undefined;
-  const beforeDate =
-    !isPaper && recencyMinutes === undefined
-      ? optionalText(rawSearch.beforeDate, /^\d{4}-\d{2}-\d{2}$/, 10)
-      : undefined;
+      ? dayRange(rawSearch.afterDate, rawSearch.beforeDate)
+      : [];
+  let domainChars = 0;
+  const fittingDomains = (list) => {
+    const fitting = domainList(list)?.filter((domain) => {
+      domainChars += domain.length + 1;
+      return domainChars <= TINYFISH_MAX_DOMAIN_CHARS;
+    });
+    return fitting?.length ? fitting : undefined;
+  };
   const search = withoutUndefined({
     maxResults: clampedInt(rawSearch.maxResults, 1, TINYFISH_MAX_RESULTS),
     domainType,
@@ -941,8 +1310,9 @@ function normalizeTinyfishOptions(raw = {}) {
       2,
     ),
     language: optionalText(rawSearch.language, /^[A-Za-z]{2,5}$/, 5),
-    includeDomains: domainList(rawSearch.includeDomains),
-    excludeDomains: domainList(rawSearch.excludeDomains),
+    includeDomains: fittingDomains(rawSearch.includeDomains),
+    excludeDomains: fittingDomains(rawSearch.excludeDomains),
+    includeContent: optionalFlag(rawSearch.includeContent),
     ...(isPaper
       ? {
           pubYearMin: clampedInt(rawSearch.pubYearMin, 0, 9999),
@@ -977,9 +1347,6 @@ function normalizeParallelOptions(raw = {}) {
     maxCharsTotal: Number.isInteger(rawSearch.maxCharsTotal)
       ? Math.max(1, rawSearch.maxCharsTotal)
       : undefined,
-    maxCharsPerResult: Number.isInteger(rawSearch.maxCharsPerResult)
-      ? Math.max(1, rawSearch.maxCharsPerResult)
-      : undefined,
     maxAgeSeconds: Number.isInteger(rawSearch.maxAgeSeconds)
       ? Math.max(600, rawSearch.maxAgeSeconds)
       : undefined,
@@ -988,6 +1355,7 @@ function normalizeParallelOptions(raw = {}) {
   });
 
   const read = withoutUndefined({
+    mode: optionalChoice(rawRead.mode, ["fast", "advanced"]),
     fullContent: optionalFlag(rawRead.fullContent),
     maxCharsPerResult: Number.isInteger(rawRead.maxCharsPerResult)
       ? Math.max(1, rawRead.maxCharsPerResult)
@@ -1396,6 +1764,7 @@ export function normalizeWebSearchSettings(
             ? { defaultLanguage: rawSearxng.defaultLanguage.trim() }
             : {}),
           ...withoutUndefined({
+            engines: optionalText(rawSearxng?.engines, null, 500),
             timeRange: optionalChoice(rawSearxng?.timeRange, RECENCY_VALUES),
             safeSearch: optionalChoice(rawSearxng?.safeSearch, [0, 1, 2]),
           }),
@@ -1421,6 +1790,7 @@ export function buildEndpointPool(settings) {
         baseUrl,
         defaultCategories: settings.providers.searxng.defaultCategories,
         defaultLanguage: settings.providers.searxng.defaultLanguage,
+        engines: settings.providers.searxng.engines,
         timeRange: settings.providers.searxng.timeRange,
         safeSearch: settings.providers.searxng.safeSearch,
       });
@@ -1554,12 +1924,26 @@ export function buildEndpointPool(settings) {
     });
   }
   if (settings?.providers?.mcp?.enabled) {
-    const { serverUrls = [], bearerToken, headers } = settings.providers.mcp;
+    const {
+      serverUrls = [],
+      bearerToken,
+      headers,
+      searchTool,
+      readTool,
+      maxResults,
+      timeoutSeconds,
+    } = settings.providers.mcp;
     serverUrls.forEach((baseUrl, index) => {
       pool.push({
         id: `mcp:${index}`,
         provider: "mcp",
         baseUrl,
+        ...withoutUndefined({
+          searchTool,
+          readTool,
+          maxResults,
+          timeoutSeconds,
+        }),
         ...(bearerToken ? { bearerToken } : {}),
         ...(headers ? { headers } : {}),
       });
@@ -1631,7 +2015,7 @@ export function buildEndpointPool(settings) {
 const WEB_SEARCH_SPEC = {
   name: "web_search",
   description:
-    "Search the web for facts that may have changed, or for sources you cannot name, such as a package's current options, a recent change to LaTeX, or a paper to cite. Skip it for general knowledge, explanations, brainstorming and writing that needs no sources: answer those directly. Returns the top results, each numbered as a source [n] to cite by that number, with title, URL, publication date when known and a snippet. A snippet is a pointer: read the page with web_fetch before relying on a detail. Write one focused query; a URL the user gave is read with web_fetch directly.",
+    "Search the web for facts that may have changed, or for sources you cannot name, such as a package's current options, a recent change to LaTeX, or a paper to cite. Skip it for general knowledge, explanations, brainstorming and writing that needs no sources: answer those directly. Returns the top results, each numbered as a source [n] to cite by that number, with title, URL, publication date when known and a snippet. A snippet is a pointer: read the page with web_fetch before relying on a detail. Searches are limited per message, so write one focused query; a URL the user gave is read with web_fetch directly.",
   parameters: {
     type: "object",
     properties: {
@@ -1790,8 +2174,8 @@ export const PREFETCH_RESULTS = 3;
  * @property {number} maxCachedPages
  */
 
-// The result count asked of each provider when the settings name none. Only
-// adapters that serialize a count into the upstream request are listed.
+// Only adapters that serialize a result count into the upstream request are
+// listed. New adapters must explicitly opt in.
 const SEARCH_RESULT_DEFAULTS = Object.freeze({
   ollama: OLLAMA_MAX_RESULTS,
   websearchapi: WEBSEARCHAPI_MAX_RESULTS,
@@ -1804,7 +2188,7 @@ const SEARCH_RESULT_DEFAULTS = Object.freeze({
   parallel: PARALLEL_MAX_RESULTS,
 });
 
-function withResultDefault(endpoint) {
+function searchEndpointWithCount(endpoint) {
   // Exa publishes 100 as its public ceiling, not a guarantee for every mode.
   const fallback = endpoint.provider === 'exa' && endpoint.search?.type && endpoint.search.type !== 'auto'
     ? DEFAULT_RESULTS : SEARCH_RESULT_DEFAULTS[endpoint.provider];
@@ -1910,7 +2294,7 @@ export class AiAssistWebTools {
     this.searchedQueries = new Set();
   }
 
-  /** Whether the configured AI provider can search the web itself. */
+  /** Whether upstream AI gateway web search is configured. */
   hasUpstreamAiSearch() {
     return this.upstreamProviders.length > 0;
   }
@@ -2119,7 +2503,6 @@ export class AiAssistWebTools {
     if (this.userId !== undefined) await this._assertAiEnabled();
   }
 
-  // One credit for a search that reaches a provider, 0.1 for one from the cache
   _freshSearch(operation, source, model) {
     return this.userId === undefined ? operation() : this.billing.fresh(this.userId, operation, { source, model });
   }
@@ -2145,9 +2528,10 @@ export class AiAssistWebTools {
       return { provider: args.source, query, results: hits.results.map(hit => ({ ...hit, source: this._source(hit.url, hit).n })) };
     }
     if (!this.hasWebBackend()) return { error: this.settings.academicSearch
-      ? 'Choose an academic source.' : 'No web search provider is configured.' };
+      ? 'Choose an academic source.' : 'No eligible web search provider.' };
 
     const cacheKey = JSON.stringify([
+      "provider-defaults-v2",
       this.hasUpstreamAiSearch()
         ? this.upstreamProviders.map(upstreamAiSearchCacheIdentity)
         : null,
@@ -2168,6 +2552,9 @@ export class AiAssistWebTools {
       this.settings.providers?.searxng?.safeSearch ?? null,
       this.settings.providers?.searxng?.defaultCategories ?? null,
       this.settings.providers?.searxng?.defaultLanguage ?? null,
+      this.settings.providers?.searxng?.engines ?? null,
+      this.settings.providers?.mcp?.searchTool ?? null,
+      this.settings.providers?.mcp?.maxResults ?? null,
       cacheTextKey ?? searchCacheText(query),
     ]);
 
@@ -2246,7 +2633,8 @@ export class AiAssistWebTools {
           for (const endpoint of endpoints) {
             if (this.userId !== undefined) await this._assertAiEnabled();
             try {
-              const res = await this._freshSearch(() => this.searchEndpoint(withResultDefault(endpoint), query, signal), source);
+              const request = searchEndpointWithCount(endpoint);
+              let res = await this._freshSearch(() => this.searchEndpoint(request, query, signal), source);
 
               if (res && res.results && res.results.length > 0) {
                 this.rotator.success(endpoint, "search");
@@ -2647,6 +3035,7 @@ export class AiAssistWebTools {
             time_range: options.timeRange,
             start_date: options.startDate,
             end_date: options.endDate,
+            max_age_hours: options.maxAgeHours,
             include_published_date: options.includePublishedDate,
             filter_by_published_date: options.filterByPublishedDate,
             include_answer: options.includeAnswer,
@@ -2723,6 +3112,13 @@ export class AiAssistWebTools {
               limit,
               categories: options.categories?.map((type) => ({ type })),
               tbs: tbs || undefined,
+              date:
+                options.startDate || options.endDate
+                  ? withoutUndefined({
+                      from: options.startDate,
+                      to: options.endDate,
+                    })
+                  : undefined,
               includeDomains: options.includeDomains,
               excludeDomains: options.excludeDomains,
               country: options.country,
@@ -2730,7 +3126,11 @@ export class AiAssistWebTools {
               safe: options.safeSearch,
               timeout: options.timeout,
               sources: options.sources,
-              highlights: options.highlights,
+              highlights: options.highlightCharacters
+                ? { maxCharacters: options.highlightCharacters }
+                : options.highlights,
+              ignoreInvalidURLs: options.ignoreInvalidUrls,
+              enterprise: options.retention ? [options.retention] : undefined,
               scrapeOptions: options.scrapeResults
                 ? firecrawlScrapeOptions(scrape)
                 : undefined,
@@ -2800,6 +3200,9 @@ export class AiAssistWebTools {
             hl: options.language,
             location: options.location,
             site: options.includeDomains,
+            provider: options.provider,
+            fallback: options.fallback,
+            filetype: options.fileType ? [options.fileType] : undefined,
           }),
         ),
       },
@@ -2835,16 +3238,22 @@ export class AiAssistWebTools {
     const payload = withoutUndefined({
       query,
       count: limit,
-      freshness: options.freshness,
+      freshness: options.startDate
+        ? langsearchRange(options.startDate, options.endDate)
+        : options.freshness,
       includeDomains: options.includeDomains,
       excludeDomains: options.excludeDomains,
-      contents: options.includeContent
-        ? {
-            text: options.maxCharacters
-              ? { maxCharacters: options.maxCharacters }
-              : true,
-          }
-        : undefined,
+      contents:
+        options.includeContent || options.highlights
+          ? withoutUndefined({
+              text: options.includeContent
+                ? options.maxCharacters
+                  ? { maxCharacters: options.maxCharacters }
+                  : true
+                : undefined,
+              highlights: options.highlights || undefined,
+            })
+          : undefined,
     });
     const body = await apiJson(
       `${LANGSEARCH_API_BASE}/v1/web-search`,
@@ -2869,7 +3278,11 @@ export class AiAssistWebTools {
       title: entry?.name || entry?.title,
       url: entry?.url,
       content:
-        entry?.text || entry?.summary || entry?.snippet || entry?.description,
+        joinedText(entry?.highlights) ||
+        entry?.text ||
+        entry?.summary ||
+        entry?.snippet ||
+        entry?.description,
       page: options.includeContent
         ? searchPage(entry?.text, "text", options.maxCharacters)
         : undefined,
@@ -2880,74 +3293,24 @@ export class AiAssistWebTools {
   }
 
   /**
-   * Exa's Search API with the user's chosen options. Exa supports neural,
-   * keyword, fast, deep search, category filtering, domain inclusion/exclusion,
-   * date ranges, text filtering, moderation, and full contents retrieval
-   * (text, highlights, summary, livecrawl, subpages).
+   * Exa's Search API with the user's chosen options. Snippets come from the
+   * highlights or summary of a result when those are on, else its page text.
    */
   async _exaSearch(query, signal, endpoint) {
     const options = endpoint.search ?? {};
     const limit = options.maxResults ?? DEFAULT_RESULTS;
 
-    let contents;
-    if (
-      options.includeContent ||
-      options.highlights ||
-      options.summary ||
-      options.maxCharacters ||
-      options.includeHtmlTags ||
-      options.livecrawl ||
-      options.subpages
-    ) {
-      const textOption = options.maxCharacters
-        ? {
-            maxCharacters: options.maxCharacters,
-            ...(options.includeHtmlTags ? { includeHtmlTags: true } : {}),
-          }
-        : options.includeHtmlTags
-          ? { includeHtmlTags: true }
-          : true;
-
-      const highlightsOption = options.highlights
-        ? options.numSentences ||
-          options.highlightsPerUrl ||
-          options.highlightsQuery
-          ? {
-              ...(options.numSentences
-                ? { numSentences: options.numSentences }
-                : {}),
-              ...(options.highlightsPerUrl
-                ? { highlightsPerUrl: options.highlightsPerUrl }
-                : {}),
-              ...(options.highlightsQuery
-                ? { query: options.highlightsQuery }
-                : {}),
-            }
-          : true
-        : undefined;
-
-      const summaryOption = options.summary
-        ? options.summaryQuery
-          ? { query: options.summaryQuery }
-          : true
-        : undefined;
-
-      contents = withoutUndefined({
-        text: textOption,
-        highlights: highlightsOption,
-        summary: summaryOption,
-        livecrawl: options.livecrawl,
-        livecrawlTimeout: options.livecrawlTimeout,
-        subpages: options.subpages,
-        subpageTarget: options.subpageTarget,
-      });
-    }
+    const contents = exaContents(options, {
+      text: options.includeContent === true,
+    });
 
     const payload = withoutUndefined({
       query,
       numResults: limit,
       type: options.type,
       category: options.category,
+      userLocation: options.userLocation,
+      systemPrompt: options.systemPrompt,
       includeDomains: options.includeDomains,
       excludeDomains: options.excludeDomains,
       startPublishedDate: options.startPublishedDate,
@@ -2955,7 +3318,7 @@ export class AiAssistWebTools {
       includeText: options.includeText,
       excludeText: options.excludeText,
       moderation: options.moderation,
-      contents,
+      contents: Object.keys(contents).length > 0 ? contents : undefined,
     });
 
     const body = await apiJson(
@@ -2982,11 +3345,9 @@ export class AiAssistWebTools {
       title: entry?.title,
       url: entry?.url,
       content:
-        entry?.text ||
-        (Array.isArray(entry?.highlights)
-          ? entry.highlights.join("\n\n")
-          : "") ||
+        joinedText(entry?.highlights) ||
         entry?.summary ||
+        entry?.text ||
         entry?.snippet ||
         entry?.description,
       // Text with HTML tags in it is not Markdown, so it is read again
@@ -3000,8 +3361,9 @@ export class AiAssistWebTools {
 
   /**
    * TinyFish Search API with the user's chosen options. Single GET on the
-   * search root with X-API-Key. Search is search-only: pages are read by
-   * this server via direct fetch. See https://docs.tinyfish.ai/search-api/reference
+   * search root with X-API-Key. With page content on, each result's page comes
+   * back with it; web_fetch still reads pages from this server.
+   * See https://docs.tinyfish.ai/tinysearch/api/search
    */
   async _tinyfishSearch(query, signal, endpoint) {
     const options = endpoint?.search ?? {};
@@ -3038,6 +3400,7 @@ export class AiAssistWebTools {
         if (options.beforeDate) params.set("before_date", options.beforeDate);
       }
     }
+    if (options.includeContent) params.set("fetch", "{}");
     const url = `${TINYFISH_API_BASE}/?${params.toString()}`;
     const body = await apiJson(
       url,
@@ -3052,6 +3415,8 @@ export class AiAssistWebTools {
         signal,
         label: "TinyFish",
         providerType: "tinyfish",
+        // Reading the result pages takes longer than the search itself
+        ...(options.includeContent ? { timeoutMs: jinaTimeoutMs() } : {}),
         fetchFn: this.fetchFn,
       },
     );
@@ -3059,7 +3424,14 @@ export class AiAssistWebTools {
     const results = rawResults.map((entry) => ({
       title: entry?.title,
       url: entry?.url,
-      content: entry?.snippet || entry?.description || entry?.text,
+      content:
+        entry?.fetch?.text ||
+        entry?.snippet ||
+        entry?.description ||
+        entry?.text,
+      page: options.includeContent
+        ? searchPage(entry?.fetch?.text, "markdown")
+        : undefined,
       publishedDate:
         entry?.date ||
         entry?.publishedDate ||
@@ -3116,12 +3488,6 @@ export class AiAssistWebTools {
     }
     if (Object.keys(fetch_policy).length > 0) {
       advanced_settings.fetch_policy = fetch_policy;
-    }
-
-    if (Number.isInteger(options.maxCharsPerResult)) {
-      advanced_settings.excerpt_settings = {
-        max_chars_per_result: options.maxCharsPerResult,
-      };
     }
 
     const q = (typeof query === "string" ? query.trim() : "") || "search";
@@ -3183,12 +3549,16 @@ export class AiAssistWebTools {
         mcpTarget(endpoint, {
           fetchFn: this.fetchFn,
           signal,
-          timeoutMs: MCP_SEARCH_TIMEOUT_MS,
+          timeoutMs: mcpTimeoutMs(endpoint, MCP_SEARCH_TIMEOUT_MS),
         }),
         query,
       );
       return {
-        results: normalizeResults(entries, MCP_MAX_RESULTS, query),
+        results: normalizeResults(
+          entries,
+          endpoint?.maxResults ?? MCP_MAX_RESULTS,
+          query,
+        ),
       };
     } catch (err) {
       if (!isNotMcpError(err)) throw err;
@@ -3208,7 +3578,7 @@ export class AiAssistWebTools {
       signal,
       "Custom web search",
       "mcp",
-      MCP_SEARCH_TIMEOUT_MS,
+      mcpTimeoutMs(endpoint, MCP_SEARCH_TIMEOUT_MS),
     );
     let body;
     try {
@@ -3223,7 +3593,13 @@ export class AiAssistWebTools {
         `Custom web search response must be {"results": [{"title", "url", "snippet"}]}.${MCP_CONTRACT_HINT}`,
       );
     }
-    return { results: normalizeResults(body.results, MCP_MAX_RESULTS, query) };
+    return {
+      results: normalizeResults(
+        body.results,
+        endpoint?.maxResults ?? MCP_MAX_RESULTS,
+        query,
+      ),
+    };
   }
 
   /** Let SearXNG determine the result count. */
@@ -3234,6 +3610,7 @@ export class AiAssistWebTools {
     url.searchParams.set("format", "json");
     if (endpoint?.defaultCategories)
       url.searchParams.set("categories", endpoint.defaultCategories);
+    if (endpoint?.engines) url.searchParams.set("engines", endpoint.engines);
     if (endpoint?.defaultLanguage)
       url.searchParams.set("language", endpoint.defaultLanguage);
     if (endpoint?.timeRange)
@@ -3415,14 +3792,20 @@ export async function checkApiKeyAlive(
   const probeInstance = async (paths) => {
     const base = baseUrl("");
     let res = null;
+    let failureMessage;
     for (const path of paths) {
-      res = await get(`${base}${path}`).catch(() => null);
+      res = await get(`${base}${path}`).catch((err) => {
+        failureMessage = err?.message;
+        return null;
+      });
       if (res && res.status !== 404) break;
     }
     if (res?.ok) return { alive: true, message: "Instance alive" };
     return {
       alive: false,
-      message: res ? `HTTP ${res.status}` : "Could not connect",
+      message: res
+        ? `HTTP ${res.status}`
+        : failureMessage || "Could not connect",
     };
   };
 
@@ -3512,19 +3895,27 @@ export async function checkApiKeyAlive(
           );
           return hasSearch
             ? { alive: true, message: "Instance alive" }
-            : { alive: false, message: "MCP server offers no search tool" };
+            : {
+                alive: false,
+                message: "MCP server offers no search tool",
+                missingTool: endpoint.searchTool || "",
+              };
         } catch (err) {
           if (!isNotMcpError(err)) throw err;
         }
         // Otherwise the plain JSON contract. Its body is read, not dropped:
         // a 2xx that breaks the contract would pass the check and fail every
         // search
+        let failureMessage;
         const res = await fetcher(resolveDockerHostUrl(endpoint.baseUrl), {
           method: "POST",
           headers: buildMcpHeaders(endpoint),
           body: JSON.stringify({ q: "ping" }),
           signal: combinedSignal,
-        }).catch(() => null);
+        }).catch((err) => {
+          failureMessage = err?.message;
+          return null;
+        });
         if (res?.ok) {
           const body = await res.json().catch(() => null);
           return isMcpSearchBody(body)
@@ -3543,7 +3934,9 @@ export async function checkApiKeyAlive(
         }
         return {
           alive: false,
-          message: res ? `HTTP ${res.status}` : "Could not connect",
+          message: res
+            ? `HTTP ${res.status}`
+            : failureMessage || "Could not connect",
         };
       }
       default:
@@ -3568,13 +3961,13 @@ function webSearchTestCancelled() {
  * the rest then only get a concurrent API key liveness check (authorized) to
  * save search quota.
  */
-export async function testWebSearch(settings, { signal, fetchFn } = {}) {
+export async function testWebSearch(settings, { signal, fetchFn, only } = {}) {
   const tools = new AiAssistWebTools(settings, { fetchFn });
 
   // Group endpoints by provider
   const providerEndpointsMap = new Map();
   for (const endpoint of tools.rotator.pool) {
-    if (SEARCH_PROVIDERS.has(endpoint.provider)) {
+    if (SEARCH_PROVIDERS.has(endpoint.provider) && (!only || endpoint.provider === only)) {
       if (!providerEndpointsMap.has(endpoint.provider)) {
         providerEndpointsMap.set(endpoint.provider, []);
       }
@@ -3598,9 +3991,26 @@ export async function testWebSearch(settings, { signal, fetchFn } = {}) {
 
   // Upstream errors may echo credentials or full URLs. Preserve an HTTP
   // status when present, but never return the untrusted error text.
-  const safeStatus = (message) => {
+  const httpStatusOf = (message) => {
     const match = String(message || "").match(/\b(?:HTTP|status)\s*[:=]?\s*([1-5]\d\d)\b/i);
-    return match ? ` (HTTP ${match[1]})` : "";
+    return match ? Number(match[1]) : undefined;
+  };
+  // The dialer's words for an address this server must not connect to
+  const isRefused = (message) =>
+    String(message || "").includes("destination not allowed");
+  // What went wrong, for the page to say in the admin's language
+  const failure = (text, message, elapsed, kind, missingTool) => {
+    const httpStatus = httpStatusOf(message);
+    return {
+      status: "dead",
+      message: `${text}${httpStatus ? ` (HTTP ${httpStatus})` : ""}`,
+      latencyMs: elapsed,
+      ...(httpStatus ? { httpStatus } : {}),
+      ...(kind === "network" ? { noAnswer: true } : {}),
+      // The name is the one typed into the settings, safe to show back
+      ...(missingTool === undefined ? {} : { missingTool }),
+      ...(isRefused(message) ? { blocked: true } : {}),
+    };
   };
 
   // Runs one key check and turns a thrown error into a 'dead' report;
@@ -3617,12 +4027,15 @@ export async function testWebSearch(settings, { signal, fetchFn } = {}) {
       return { ...report, ...outcome(Date.now() - start) };
     } catch (err) {
       if (signal?.aborted || err?.code === "aborted") throw err;
-      const elapsed = Date.now() - start;
       return {
         ...report,
-        status: "dead",
-        message: `Search failed${safeStatus(err?.message)} (${elapsed} ms)`,
-        latencyMs: elapsed,
+        ...failure(
+          "Search failed",
+          err?.message,
+          Date.now() - start,
+          err?.kind,
+          err?.missingTool,
+        ),
       };
     }
   };
@@ -3653,11 +4066,16 @@ export async function testWebSearch(settings, { signal, fetchFn } = {}) {
       signal,
       fetchFn: tools.fetchFn,
     });
-    return (elapsed) => ({
-      status: aliveRes.alive ? "alive" : "dead",
-      message: aliveRes.alive ? "Alive" : `Credential check failed${safeStatus(aliveRes.message)}`,
-      latencyMs: elapsed,
-    });
+    return (elapsed) =>
+      aliveRes.alive
+        ? { status: "alive", message: "Alive", latencyMs: elapsed }
+        : failure(
+            "Credential check failed",
+            aliveRes.message,
+            elapsed,
+            undefined,
+            aliveRes.missingTool,
+          );
   };
 
   // Providers are checked concurrently.

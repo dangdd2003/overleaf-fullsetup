@@ -5,6 +5,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import SessionManager from '../../../../../app/src/Features/Authentication/SessionManager.mjs'
 import UserGetter from '../../../../../app/src/Features/User/UserGetter.mjs'
 import UserUpdater from '../../../../../app/src/Features/User/UserUpdater.mjs'
+import UserSessionsManager from '../../../../../app/src/Features/User/UserSessionsManager.mjs'
 import EmailHelper from '../../../../../app/src/Features/Helpers/EmailHelper.mjs'
 import UserAuditLogHandler from '../../../../../app/src/Features/User/UserAuditLogHandler.mjs'
 import { ObjectId, db } from '../../../../../app/src/infrastructure/mongodb.mjs'
@@ -559,6 +560,21 @@ describe('AdminUserEmails Controller', () => {
       expect(UserUpdater.promises.setDefaultEmailAddress).not.toHaveBeenCalled()
     })
 
+    it('returns 404 if the email is not one of the user', async () => {
+      req.body.email = 'other@example.com'
+      getUserById.mockResolvedValue({
+        _id: targetUserId,
+        email: 'primary@example.com',
+        emails: [{ email: 'primary@example.com' }],
+      })
+
+      await AdminUserManagementController.setPrimaryEmail(req, res)
+
+      expect(res.status).toHaveBeenCalledWith(404)
+      expect(res.json).toHaveBeenCalledWith({ error: 'email_not_found' })
+      expect(UserUpdater.promises.setDefaultEmailAddress).not.toHaveBeenCalled()
+    })
+
     it('calls UserUpdater.promises.setDefaultEmailAddress(userId, email) and returns { success: true, user }', async () => {
       const mockUpdatedUser = {
         _id: targetUserId,
@@ -590,8 +606,12 @@ describe('AdminUserEmails Controller', () => {
         expect.objectContaining({
           initiatorId: adminCallerId,
           ipAddress: '192.168.1.100',
-        })
+        }),
+        true // notifies the user
       )
+      expect(
+        UserSessionsManager.promises.removeSessionsFromRedis
+      ).toHaveBeenCalledWith({ _id: targetUserId }, null)
       expect(UserAuditLogHandler.promises.addEntry).toHaveBeenCalledWith(
         expect.any(ObjectId),
         'admin-set-primary-email',

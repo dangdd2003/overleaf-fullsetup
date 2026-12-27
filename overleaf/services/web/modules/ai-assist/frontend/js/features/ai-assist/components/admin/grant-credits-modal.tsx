@@ -14,6 +14,7 @@ import {
   OLModalHeader,
   OLModalTitle,
 } from '@/shared/components/ol/ol-modal'
+import { formatCreditBalance, shownCredits } from '@/shared/utils/format-credit-balance'
 import type { UserCreditRow } from './types'
 
 type GrantCreditsModalProps = {
@@ -36,7 +37,7 @@ export default function GrantCreditsModal({
   onSubmit,
   onHide,
 }: GrantCreditsModalProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const inputId = useId()
   const noteId = useId()
   const [amountInput, setAmountInput] = useState('')
@@ -44,6 +45,7 @@ export default function GrantCreditsModal({
   const [note, setNote] = useState('')
 
   const user = users.length === 1 ? users[0] : null
+  const shown = user && shownCredits(user)
   const target = user
     ? user.email || user.userId
     : t(
@@ -81,27 +83,27 @@ export default function GrantCreditsModal({
             )}{' '}
             <strong>{target}</strong>.
           </p>
-          {user && (
+          {user && shown && (
             <div className="border rounded p-2 mb-3 bg-light small">
               <div className="d-flex justify-content-between">
                 <span className="text-muted">
                   {t('ai_assist_admin_monthly_used_cap', 'Monthly used / cap')}
                 </span>
                 <span>
-                  {user.used} / {user.allowance + user.bonus}
+                  {formatCreditBalance(shown.used, i18n.language)} / {user.allowance == null ? t('unlimited', 'Unlimited') : formatCreditBalance(shown.limit, i18n.language)}
                 </span>
               </div>
               <div className="d-flex justify-content-between">
                 <span className="text-muted">
                   {t('ai_assist_admin_topup_wallet', 'Top-up wallet')}
                 </span>
-                <span>{user.topUpRemaining}</span>
+                <span>{formatCreditBalance(shown.topUpRemaining, i18n.language)}</span>
               </div>
               <div className="d-flex justify-content-between fw-bold border-top mt-1 pt-1">
                 <span>
                   {t('ai_assist_admin_total_remaining', 'Total remaining')}
                 </span>
-                <span>{user.remaining}</span>
+                <span>{user.remaining == null ? t('unlimited', 'Unlimited') : formatCreditBalance(shown.remaining, i18n.language)}</span>
               </div>
             </div>
           )}

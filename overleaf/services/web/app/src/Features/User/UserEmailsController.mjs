@@ -23,6 +23,7 @@ import Modules from '../../infrastructure/Modules.mjs'
 import { z, parseReq } from '../../infrastructure/Validation.mjs'
 
 const AUDIT_LOG_TOKEN_PREFIX_LENGTH = 10
+const MAX_WRONG_CODE_ATTEMPTS = 5
 
 const sendConfirmCodeRateLimiter = new RateLimiter('send-confirmation-code', {
   points: 1,
@@ -174,6 +175,7 @@ async function addWithConfirmationCode(req, res) {
     return res.status(500).json({
       message: {
         key: 'error_performing_request',
+        text: req.i18n.translate('error_performing_request'),
       },
     })
   }
@@ -264,6 +266,14 @@ const _checkConfirmationCode =
     }
 
     if (!tsscmp(sessionData.confirmCode, code)) {
+      sessionData.wrongCodeAttempts = (sessionData.wrongCodeAttempts || 0) + 1
+      if (sessionData.wrongCodeAttempts >= MAX_WRONG_CODE_ATTEMPTS) {
+        // too many wrong codes: expire this code, the user must ask for a new one
+        sessionData.confirmCodeExpiresTimestamp = 0
+        return res.status(403).json({
+          message: { key: 'expired_confirmation_code' },
+        })
+      }
       return res.status(403).json({
         message: { key: 'invalid_confirmation_code' },
       })
@@ -404,6 +414,7 @@ const _resendConfirmationCode =
 
       sessionData.confirmCode = confirmCode
       sessionData.confirmCodeExpiresTimestamp = confirmCodeExpiresTimestamp
+      sessionData.wrongCodeAttempts = 0
 
       return res.status(200).json({ message: { key: 'we_sent_new_code' } })
     } catch (err) {

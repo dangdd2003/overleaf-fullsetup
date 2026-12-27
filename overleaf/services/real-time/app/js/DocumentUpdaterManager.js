@@ -22,6 +22,8 @@ const {
 const rclient = RedisWrapper.createClient(settings.redis.documentupdater)
 const Keys = settings.redis.documentupdater.key_schema
 
+const REQUEST_TIMEOUT_MS = 30 * 1000
+
 /**
  * Fetch a doc's lines, version, ranges and recent ops from the
  * document-updater.
@@ -39,7 +41,9 @@ async function getDocument(projectId, docId, fromVersion) {
     'getting doc from document updater'
   )
   try {
-    const body = await fetchJson(url)
+    const body = await fetchJson(url, {
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    })
     timer.done()
     logger.debug({ projectId, docId }, 'got doc from document document updater')
     return {
@@ -92,7 +96,10 @@ async function flushProjectToMongoAndDelete(projectId) {
     (settings.shutDownInProgress ? '&shutdown=true' : '')
 
   try {
-    await fetchNothing(url, { method: 'DELETE' })
+    await fetchNothing(url, {
+      method: 'DELETE',
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    })
     logger.debug({ projectId }, 'deleted project from document updater')
     timer.done()
   } catch (err) {

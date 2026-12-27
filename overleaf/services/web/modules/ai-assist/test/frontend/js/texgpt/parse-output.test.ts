@@ -75,6 +75,21 @@ describe('texgpt: reading replies', function () {
     ).to.deep.include({ kind: 'options', options: ['Fast Graphs', 'Slow Trees'] })
   })
 
+  it('reads titles whose tag the model spelled out', function () {
+    const options = ['Fast Graphs', 'Slow Trees']
+    for (const reply of [
+      '<titles><title>Fast Graphs</title><title>Slow Trees</title></titles>',
+      '<titles>\n<title>Fast Graphs</title>\n<title>Slow Trees</title>\n</titles>',
+      '<title>Fast Graphs</title>\n<title>Slow Trees</title>',
+      '<titles><t><title>Fast Graphs</title></t><t><title>Slow Trees</title></t></titles>',
+    ]) {
+      expect(parseReply(reply, true, 'titles')).to.deep.include({
+        kind: 'options',
+        options,
+      })
+    }
+  })
+
   it('recovers listed titles from an answer, without its introduction or closing prose', function () {
     const reply = '<answer>Đây là một bài hướng dẫn.\n1. Học LaTeX\n2. Toán ứng dụng\nWhat do you think?</answer>'
     expect(parseReply(reply, false, 'titles').kind).to.equal('options')

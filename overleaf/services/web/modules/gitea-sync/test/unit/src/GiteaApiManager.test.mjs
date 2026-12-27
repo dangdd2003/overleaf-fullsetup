@@ -63,6 +63,19 @@ describe('Gitea API manager', function () {
     )
   })
 
+  it('opens a pull request and returns its address', async function () {
+    const client = fakeClient([{ status: 201, body: { number: 4, html_url: 'https://evil.test' } }])
+    const url = await createGiteaApiManager(client).openPullRequest(
+      'https://x.org/gitea',
+      't',
+      { owner: 'alice', name: 'paper' },
+      { title: 'Update', source: 'overleaf-sync-1', target: 'main' }
+    )
+    expect(url).toBe('https://x.org/gitea/alice/paper/pulls/4')
+    expect(client.calls[0].url).toBe('https://x.org/gitea/api/v1/repos/alice/paper/pulls')
+    expect(JSON.parse(client.calls[0].body)).toEqual({ title: 'Update', head: 'overleaf-sync-1', base: 'main' })
+  })
+
   it('refuses a malformed owner before any request', async function () {
     const client = fakeClient([])
     const api = createGiteaApiManager(client)

@@ -166,7 +166,7 @@ describe('conversation-store', function () {
     // Deliberately raw: customLocalStorage JSON-encodes, so it cannot write the
     // invalid value this test exists to read back.
     // eslint-disable-next-line no-restricted-syntax
-    window.localStorage.setItem(`ai-assist:chat:${PROJECT}`, 'not json')
+    window.localStorage.setItem(`ai-assist:chat:anonymous:${PROJECT}`, 'not json')
     expect(loadConversation(PROJECT)).to.deep.equal([])
   })
 

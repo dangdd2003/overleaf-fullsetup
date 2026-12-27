@@ -3,7 +3,7 @@
   "info": {
     "title": "Overleaf API Reference",
     "version": "v0",
-    "description": "Public endpoints of this Overleaf deployment: token and OAuth2 endpoints for obtaining credentials, the MCP REST API, the Git Bridge API, and unauthenticated health checks and webhooks. Only features enabled on this deployment are listed."
+    "description": "Public endpoints of this Overleaf deployment: token and OAuth2 endpoints for obtaining credentials, the MCP REST API, the Git Bridge API, and the unauthenticated status check and webhooks. Only features enabled on this deployment are listed."
   },
   "servers": [
     {
@@ -54,7 +54,7 @@
     },
     {
       "name": "Health",
-      "description": "Unauthenticated status and dependency checks. No feature flag or rate limit; plain-text responses."
+      "description": "Unauthenticated status check. No feature flag or rate limit; plain-text responses."
     },
     {
       "name": "Webhooks",
@@ -1278,95 +1278,11 @@
         }
       }
     },
-    "/health_check/api": {
-      "get": {
-        "operationId": "getApiHealthCheck",
-        "summary": "Check Redis and MongoDB",
-        "description": "Full health check: Redis, a MongoDB read of the smoke-test user's email, and open handles. Returns 404 if no smoke-test user is configured. Unauthenticated; no rate limit. Plain text.",
-        "tags": [
-          "Health"
-        ],
-        "security": [],
-        "responses": {
-          "200": {
-            "description": "All checks passed. Body \"OK\".",
-            "content": {
-              "text/plain": {
-                "schema": {
-                  "type": "string"
-                },
-                "example": "OK"
-              }
-            }
-          },
-          "404": {
-            "description": "No smoke-test user is configured (settings.smokeTest.userId). Body \"Not Found\"."
-          },
-          "500": {
-            "description": "A dependency check failed. Body \"Internal Server Error\"."
-          }
-        }
-      }
-    },
-    "/health_check/redis": {
-      "get": {
-        "operationId": "getRedisHealthCheck",
-        "summary": "Check the Redis connection",
-        "description": "Runs a Redis health ping. Unauthenticated, no feature flag, no rate limit. Plain-text body.",
-        "tags": [
-          "Health"
-        ],
-        "security": [],
-        "responses": {
-          "200": {
-            "description": "Redis answered. Body \"OK\".",
-            "content": {
-              "text/plain": {
-                "schema": {
-                  "type": "string"
-                },
-                "example": "OK"
-              }
-            }
-          },
-          "500": {
-            "description": "A dependency check failed. Body \"Internal Server Error\"."
-          }
-        }
-      }
-    },
-    "/health_check/mongo": {
-      "get": {
-        "operationId": "getMongoHealthCheck",
-        "summary": "Check the MongoDB connection",
-        "description": "Reads the smoke-test user's email from MongoDB. A missing user or error returns 500. Unauthenticated; no rate limit. Plain text.",
-        "tags": [
-          "Health"
-        ],
-        "security": [],
-        "responses": {
-          "200": {
-            "description": "MongoDB answered. Body \"OK\".",
-            "content": {
-              "text/plain": {
-                "schema": {
-                  "type": "string"
-                },
-                "example": "OK"
-              }
-            }
-          },
-          "500": {
-            "description": "A dependency check failed. Body \"Internal Server Error\"."
-          }
-        }
-      }
-    },
     "/google-drive/webhook": {
       "post": {
         "operationId": "googleDriveWebhook",
         "summary": "Receive a Google Drive push notification",
-        "description": "Receives Google Drive change notifications for a linked user. The body is empty and ignored. A notification with a missing header, unknown channel or wrong token still gets 200 and is ignored, so the status never reveals a valid channel. Any state other than `sync` schedules a debounced poll of the user's Drive changes, applied later by sync workers. Channels exist only on https sites. No CSRF or session; no rate limit.",
+        "description": "Receives Google Drive change notifications for a linked user. The body is empty and ignored. A notification with a missing header, unknown channel or wrong token still gets 200 and is ignored, so the status never reveals a valid channel. Any state other than `sync` schedules a check of the user's Drive changes, which the sync applies in the background. Channels exist only on https sites. No CSRF or session; no rate limit.",
         "tags": [
           "Webhooks"
         ],
@@ -1424,6 +1340,100 @@
                 "example": "OK"
               }
             }
+          }
+        }
+      }
+    },
+    "/dropbox/webhook": {
+      "get": {
+        "operationId": "dropboxWebhookChallenge",
+        "summary": "Verify the Dropbox webhook endpoint",
+        "description": "Dropbox calls this once when the webhook is set up. The `challenge` value is echoed back as plain text. Values with characters outside letters, digits and `._~+/=-`, or longer than 256 characters, get 400. No CSRF or session; no rate limit.",
+        "tags": [
+          "Webhooks"
+        ],
+        "x-feature": "dropbox-sync",
+        "security": [],
+        "parameters": [
+          {
+            "name": "challenge",
+            "in": "query",
+            "required": true,
+            "description": "Value chosen by Dropbox, echoed back unchanged.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "abc123"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The challenge, as plain text. Body is the challenge value.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The challenge is missing or not allowed."
+          }
+        }
+      },
+      "post": {
+        "operationId": "dropboxWebhook",
+        "summary": "Receive a Dropbox change notification",
+        "description": "Receives Dropbox file change notifications. The body is checked against `X-Dropbox-Signature` (HMAC-SHA256 of the exact bytes, keyed by the app secret) before anything else. The response is sent at once; the accounts named in the body are then checked for changes in the background, and no sync work runs before the response. Dropbox retries slow answers. No CSRF or session; no rate limit.",
+        "tags": [
+          "Webhooks"
+        ],
+        "x-feature": "dropbox-sync",
+        "security": [],
+        "parameters": [
+          {
+            "name": "X-Dropbox-Signature",
+            "in": "header",
+            "required": true,
+            "description": "HMAC-SHA256 hex digest of the request body, keyed by the Dropbox app secret.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "list_folder": {
+                    "type": "object",
+                    "properties": {
+                      "accounts": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Accepted. Body is empty."
+          },
+          "400": {
+            "description": "The body is not JSON."
+          },
+          "403": {
+            "description": "The signature is missing or wrong."
           }
         }
       }
@@ -11124,13 +11134,14 @@
           "compiler": {
             "type": "string",
             "nullable": true,
-            "description": "xelatex, pdflatex, latex or lualatex. Applies to this build only.",
+            "description": "xelatex, pdflatex, latex, lualatex, or phitex where the server has it. Applies to this build only.",
             "example": "pdflatex",
             "enum": [
               "xelatex",
               "pdflatex",
               "latex",
               "lualatex",
+              "phitex",
               null
             ]
           },
@@ -14124,7 +14135,7 @@
           },
           "compiler": {
             "type": "string",
-            "description": "One of xelatex, pdflatex, latex, lualatex. Case-insensitive; stored in lower case.",
+            "description": "One of xelatex, pdflatex, latex, lualatex, or phitex where the server has it. Case-insensitive; stored in lower case.",
             "example": "xelatex",
             "nullable": true
           },

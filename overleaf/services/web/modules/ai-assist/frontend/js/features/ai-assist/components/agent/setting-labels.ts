@@ -59,6 +59,7 @@ const COMPILERS: Record<string, string> = {
   latex: 'LaTeX',
   xelatex: 'XeLaTeX',
   lualatex: 'LuaLaTeX',
+  phitex: 'PhiTeX',
 }
 
 const FONTS: Record<string, string> = {

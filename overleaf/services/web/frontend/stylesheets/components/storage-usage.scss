@@ -1,0 +1,37 @@
+// Storage bar of My Library and My Templates
+.storage-usage {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-03);
+  min-width: 0;
+
+  .storage-usage-bar {
+    flex-shrink: 0;
+    width: 96px;
+    height: var(--spacing-03);
+    overflow: hidden;
+    border-radius: var(--border-radius-full);
+    background-color: var(--bg-tertiary-themed);
+  }
+
+  // Bootstrap's progress styles are not part of the page
+  .progress-bar {
+    height: 100%;
+    background-color: var(--bg-accent-01);
+
+    &.storage-usage-high {
+      background-color: var(--bg-warning-01);
+    }
+
+    &.storage-usage-full {
+      background-color: var(--bg-danger-01);
+    }
+  }
+}
+
+.storage-usage-label {
+  @include body-sm;
+  @include text-truncate;
+
+  color: var(--content-secondary-themed);
+}

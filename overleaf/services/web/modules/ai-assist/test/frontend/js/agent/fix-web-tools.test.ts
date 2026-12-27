@@ -55,7 +55,7 @@ describe('fix web tools', function () {
       if (bodies.length === 1) throw new TypeError('response lost')
       return new Response(JSON.stringify({ result: { results: [] } }))
     }
-    const tools = createFixWebTools({ projectId: 'p', specs: SPECS, contextWindow: 1000, fetchImpl: fetchImpl as typeof fetch })
+    const tools = createFixWebTools({ projectId: 'p', specs: SPECS, contextWindow: 100000, fetchImpl: fetchImpl as typeof fetch })
     const run = (callId: string) => tools.web_search.execute({ query: 'q' }, null as any, { callId })
     await run('first')
     await run('first')

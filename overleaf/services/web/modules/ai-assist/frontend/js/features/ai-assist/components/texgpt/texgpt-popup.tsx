@@ -16,6 +16,7 @@ import {
   useCodeMirrorStateContext,
   useCodeMirrorViewContext,
 } from '@/features/source-editor/components/codemirror-context'
+import { describeRequestFailure } from '../../providers/request-failure'
 import { AgentMessage, ModelRole } from '../../providers/types'
 import {
   failedEditorRole,
@@ -68,6 +69,7 @@ import {
 } from '../../texgpt/project-text'
 import { cursorContext, lineState } from '../../inline-context/cursor-context'
 import {
+  afterAbstract,
   blockReplacement,
   ExistingBlock,
   findExisting,
@@ -133,6 +135,8 @@ type Plan = {
   below?: boolean
   /** On its own lines even when it is one line. */
   block?: boolean
+  /** Insert here instead of at the target. */
+  pos?: number
 }
 
 /**
@@ -147,7 +151,7 @@ export function TexGptPopup({
   anchorRef: RefObject<HTMLElement>
   initialGenerator?: GeneratorId
 }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const view = useCodeMirrorViewContext()
   const state = useCodeMirrorStateContext()
   const field = state.field(texGptField, false) ?? null
@@ -381,6 +385,10 @@ export function TexGptPopup({
               content: buildRequestMessage({
                 ...facts,
                 generator: request.id,
+                // A name: a small model may not know what "vi" stands for
+                uiLanguage: new Intl.DisplayNames(['en'], {
+                  type: 'language',
+                }).of(i18n.language),
                 before: '',
                 after: '',
                 paper: fitPaper(paperDigest(flattenDocument(source))).text,
@@ -513,7 +521,7 @@ export function TexGptPopup({
       const errorRole: ModelRole = error?.modelRole ?? activeModelRole
       setPhase({
         name: 'error',
-        message: t('ai_assist_request_failed', 'Couldn’t finish this request.'),
+        message: describeRequestFailure(error ?? {}),
         isAdvanced: errorRole === 'advanced',
         canTryWithFast: canOfferTryWithFast({
           modelRole: errorRole,
@@ -639,6 +647,15 @@ export function TexGptPopup({
     setWriting(w => (w ? { ...w, id: ++nextWritingId } : w))
   }
 
+  // New keywords belong after the abstract, wherever the cursor is
+  const keywordsPos = useMemo(
+    () =>
+      run?.generator === 'keywords' && !existing
+        ? afterAbstract(state.doc.toString())
+        : null,
+    [run?.generator, existing, state.doc]
+  )
+
   const planFor = (
     how: 'primary' | 'secondary',
     at: TexGptState | null,
@@ -657,11 +674,12 @@ export function TexGptPopup({
       if (how === 'primary' && at.block && existing) {
         return { text: blockReplacement(generator, value, existing), range: at.block }
       }
-      if (how === 'secondary' && !at.block) return null
+      if (how === 'secondary' && !at.block && keywordsPos === null) return null
       return {
         text: newBlock(generator, value, projectRef.current.docClass),
         range: null,
         block: true,
+        pos: how === 'primary' ? (keywordsPos ?? undefined) : undefined,
       }
     }
     if (current.kind !== 'latex') return null
@@ -691,7 +709,9 @@ export function TexGptPopup({
       changes = [change]
       end = change.from
     } else {
-      const pos = now.target.mode === 'insert' ? now.target.pos : now.target.to
+      const pos =
+        plan.pos ??
+        (now.target.mode === 'insert' ? now.target.pos : now.target.to)
       changes = [
         insertChange(view.state, pos, plan.text, plan.block ? { block: true } : {}),
       ]
@@ -749,7 +769,7 @@ export function TexGptPopup({
   const secondaryLabel = answer
     ? null
     : generator
-      ? field.block
+      ? field.block || keywordsPos !== null
         ? t('ai_assist_texgpt_insert_at_cursor', 'Insert at cursor')
         : null
       : replacing

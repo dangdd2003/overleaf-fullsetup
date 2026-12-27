@@ -1,3 +1,4 @@
+import { getUppyLocale } from '@/shared/utils/uppy-locale'
 import { useTranslation } from 'react-i18next'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import Uppy from '@uppy/core'
@@ -26,6 +27,7 @@ import getMeta from '@/utils/meta'
 import { useActiveOverallTheme } from '@/shared/hooks/use-active-overall-theme'
 
 export default function FileTreeUploadDoc() {
+  const { t } = useTranslation()
   const { parentFolderId, cancel, droppedFiles, setDroppedFiles } =
     useFileTreeActionable()
   const { fileTreeData } = useFileTreeData()
@@ -158,12 +160,9 @@ export default function FileTreeUploadDoc() {
           return conflicts.length === 0 && folderConflicts.length === 0
         },
         autoProceed: true,
-        locale: {
-          strings: {
-            youCanOnlyUploadX:
-              'You can only upload %{smart_count} files at a time',
-          },
-        },
+        locale: getUppyLocale(t, {
+          youCanOnlyUploadX: t('uploader_only_upload_at_once'),
+        }),
       })
         // use the basic XHR uploader
         .use(XHRUpload, {
@@ -322,11 +321,11 @@ export default function FileTreeUploadDoc() {
                 // `%{browse}` is replaced with a link that opens the system file selection dialog.
                 // TODO: 'drag_here' or 'drop_files_here_to_upload'?
                 // dropHereOr: `${t('drag_here')} ${t('or')} %{browse}`,
-                dropPasteBoth: `Drop or paste your files, folder, or images here. %{browseFiles} or %{browseFolders} from your computer.`,
+                dropPasteBoth: t('uploader_drop_or_paste_project_files'),
                 // Used as the label for the link that opens the system file selection dialog.
                 // browseFiles: t('select_from_your_computer')
-                browseFiles: 'Select files',
-                browseFolders: 'select a folder',
+                browseFiles: t('uploader_select_files'),
+                browseFolders: t('uploader_select_folder'),
               },
             }}
           />

@@ -1,5 +1,6 @@
 import { vi, expect, describe, beforeEach, it } from 'vitest'
 import Path from 'node:path'
+import { gzipSync } from 'node:zlib'
 import sinon from 'sinon'
 import Metrics from '../../../app/js/Metrics.js'
 
@@ -62,7 +63,9 @@ describe('CompileManager', () => {
     }
     ctx.OutputCacheManager = {
       BUILD_REGEX: /^[0-9a-f]+-[0-9a-f]+$/,
+      PAGE_FILE_REGEX: /^page-[0-9a-f]{16}\.pdf$/,
       CACHE_SUBDIR: 'generated-files',
+      pageSynctexFile: file => file.replace('.pdf', '.synctex.gz'),
       promises: {
         queueDirOperation: sinon.stub().callsArg(1),
         saveOutputFiles: sinon
@@ -116,6 +119,7 @@ describe('CompileManager', () => {
     ctx.lock = {
       release: sinon.stub(),
       extend: sinon.stub(),
+      resumeExpiry: sinon.stub(),
     }
     ctx.LockManager = {
       acquire: sinon.stub().returns(ctx.lock),
@@ -212,6 +216,28 @@ describe('CompileManager', () => {
 
     vi.doMock('../../../app/js/CommandRunner', () => ({
       default: ctx.CommandRunner,
+    }))
+
+    ctx.TexLiveContainer = {
+      log: sinon.stub(),
+      getRefusal: sinon.stub(),
+      isPlainImage: sinon.stub().returns(false),
+      isFinishing: sinon.stub(),
+      setBuild: sinon.stub(),
+      supersede: sinon.stub(),
+      FILES_DIR: '.compiler-init',
+      OUTPUT_DIR: '/output',
+      promises: {
+        prepareSync: sinon.stub().resolves(false),
+        getContainer: sinon.stub().resolves({}),
+        run: sinon.stub().resolves({ stdout: '' }),
+        stop: sinon.stub().resolves(),
+        release: sinon.stub().resolves(),
+        destroy: sinon.stub().resolves(),
+      },
+    }
+    vi.doMock('../../../app/js/TexLiveContainer', () => ({
+      default: ctx.TexLiveContainer,
     }))
 
     vi.doMock('../../../app/js/DraftModeManager', () => ({
@@ -314,11 +340,13 @@ describe('CompileManager', () => {
     })
 
     for (const created of [true, false]) {
-      it(`releases the lock when stopped during directory setup (new dir: ${created})`, async ctx => {
+      it(`releases the lock on disconnect during directory setup (new dir: ${created})`, async ctx => {
+        const abort = new AbortController()
+        ctx.request.admissionSignal = abort.signal
         const setup = Promise.withResolvers()
         ctx.fsPromises.mkdir.returns(setup.promise)
         const result = ctx.CompileManager.promises.doCompileWithLock(ctx.request, {}, {})
-        ctx.lock.stopRequested = true
+        abort.abort()
         setup.resolve(created ? ctx.compileDir : undefined)
         await expect(result).to.be.rejectedWith('compile cancelled')
         if (created) {
@@ -342,6 +370,7 @@ describe('CompileManager', () => {
       const syncing = Promise.withResolvers()
       const resources = Promise.withResolvers()
       const released = Promise.withResolvers()
+      ctx.request.timeout = -1
       ctx.ResourceWriter.promises.syncResourcesToDisk.callsFake(() => {
         syncing.resolve()
         return resources.promise
@@ -365,6 +394,92 @@ describe('CompileManager', () => {
       expect(outcome.reason).to.have.property('terminated', true)
       expect(ctx.lock.release).to.have.been.calledOnce
     })
+
+    it('does not start latex after disconnect during resource sync', async ctx => {
+      const abort = new AbortController()
+      const syncing = Promise.withResolvers()
+      const resources = Promise.withResolvers()
+      ctx.request.admissionSignal = abort.signal
+      ctx.ResourceWriter.promises.syncResourcesToDisk.callsFake(() => {
+        syncing.resolve()
+        return resources.promise
+      })
+      const result = ctx.CompileManager.promises.doCompileWithLock(ctx.request, {}, {})
+      await syncing.promise
+      abort.abort()
+      resources.resolve(ctx.resources)
+      await expect(result).to.be.rejectedWith('compile cancelled')
+      expect(ctx.LatexRunner.promises.runLatex).not.to.have.been.called
+      expect(ctx.lock.release).to.have.been.calledOnce
+    })
+
+    it('does not kill later work after an unlimited compile completes', async ctx => {
+      const abort = new AbortController()
+      ctx.request.timeout = -1
+      ctx.request.admissionSignal = abort.signal
+      ctx.LatexRunner.promises.killLatex = sinon.stub().resolves()
+      await ctx.CompileManager.promises.doCompileWithLock(ctx.request, {}, {})
+      abort.abort()
+      expect(ctx.LatexRunner.promises.killLatex).not.to.have.been.called
+      expect(ctx.lock.release).to.have.been.calledOnce
+    })
+
+    for (const docker of [true, false]) {
+      it(`waits for disconnect kill before releasing unlimited compile lock (docker=${docker})`, async ctx => {
+        ctx.Settings.clsi.dockerRunner = docker
+        ctx.request.timeout = -1
+        const abort = new AbortController()
+        ctx.request.admissionSignal = abort.signal
+        const started = Promise.withResolvers()
+        const latex = Promise.withResolvers()
+        const kill = Promise.withResolvers()
+        ctx.LatexRunner.promises.runLatex.callsFake(() => {
+          started.resolve()
+          return latex.promise
+        })
+        ctx.LatexRunner.promises.killLatex = sinon.stub().returns(kill.promise)
+        const result = ctx.CompileManager.promises.doCompileWithLock(ctx.request, {}, {})
+        await started.promise
+        abort.abort()
+        expect(ctx.LatexRunner.promises.killLatex).to.have.been.calledOnce
+        latex.resolve({})
+        await new Promise(resolve => setImmediate(resolve))
+        expect(ctx.lock.release).not.to.have.been.called
+        kill.resolve()
+        await result
+        expect(ctx.lock.release).to.have.been.calledOnce
+        abort.abort()
+        expect(ctx.LatexRunner.promises.killLatex).to.have.been.calledOnce
+      })
+
+      it(`keeps unlimited latex locked (docker=${docker})`, async ctx => {
+        ctx.Settings.clsi.dockerRunner = docker
+        ctx.request.timeout = -1
+        let finish
+        let started
+        const running = new Promise(resolve => {
+          started = resolve
+        })
+        ctx.LatexRunner.promises.runLatex.callsFake(() => {
+          started()
+          return new Promise(resolve => {
+            finish = resolve
+          })
+        })
+        const result = ctx.CompileManager.promises.doCompileWithLock(
+          ctx.request,
+          {},
+          {}
+        )
+        await running
+        expect(ctx.lock.extend).to.have.been.calledWith(Infinity)
+        expect(ctx.lock.release).not.to.have.been.called
+        finish({})
+        await result
+        expect(ctx.lock.resumeExpiry).to.have.been.calledOnce
+        expect(ctx.lock.release).to.have.been.calledOnce
+      })
+    }
 
     describe('when the project is locked', () => {
       beforeEach(async ctx => {
@@ -879,6 +994,106 @@ describe('CompileManager', () => {
             'synctex'
           )
         })
+      })
+    })
+
+    describe('with a page of Current page mode', () => {
+      const pageFile = 'page-0123456789abcdef.pdf'
+      const MAP = [
+        'SyncTeX Version:1',
+        'Input:1:/compile/./main.tex',
+        'Input:2:/compile/./other.tex',
+        '{50',
+        '[1,40:0,0:0,0,0',
+        'h1,42:0,0:0,0,0',
+        'h2,900:0,0:0,0,0',
+        '}50',
+      ].join('\n')
+
+      beforeEach(ctx => {
+        const name = `${ctx.projectId}-${ctx.userId}`
+        ctx.CommandRunner.canRunSyncTeXInOutputDir.returns(true)
+        ctx.Settings.path.synctexBaseDir.withArgs(name).returns('/compile')
+        ctx.buildDir = Path.join(
+          ctx.outputBaseDir,
+          name,
+          ctx.OutputCacheManager.CACHE_SUBDIR,
+          ctx.buildId
+        )
+        ctx.mapPath = Path.join(ctx.buildDir, 'page-0123456789abcdef.synctex.gz')
+        ctx.fsPromises.stat.withArgs(ctx.buildDir).resolves(ctx.dirStats)
+        ctx.fsPromises.stat
+          .withArgs(Path.join(ctx.buildDir, 'output.synctex.gz'))
+          .resolves(ctx.fileStats)
+        ctx.fsPromises.stat.withArgs(ctx.mapPath).resolves(ctx.fileStats)
+        ctx.fsPromises.readFile = sinon.stub()
+        ctx.fsPromises.readFile.withArgs(ctx.mapPath).resolves(gzipSync(MAP))
+        ctx.opts = { buildId: ctx.buildId, pageFile }
+        ctx.target = () =>
+          ctx.CommandRunner.promises.run.lastCall.args[1].at(-1)
+        ctx.fromCode = (line, file = 'main.tex') =>
+          ctx.CompileManager.promises.syncFromCode(
+            ctx.projectId,
+            ctx.userId,
+            file,
+            line,
+            0,
+            ctx.opts
+          )
+        ctx.fromPdf = () =>
+          ctx.CompileManager.promises.syncFromPdf(
+            ctx.projectId,
+            ctx.userId,
+            50,
+            1,
+            2,
+            ctx.opts
+          )
+      })
+
+      it('looks up a position in the SyncTeX file of the page', async ctx => {
+        await ctx.fromPdf()
+        expect(ctx.target()).to.equal(`50:1:2:/compile/${pageFile}`)
+      })
+
+      it('looks up code that is on the pages up to this one there too', async ctx => {
+        await ctx.fromCode(42)
+        expect(ctx.target()).to.equal(`/compile/${pageFile}`)
+      })
+
+      it('looks up code behind the page in the whole document', async ctx => {
+        await ctx.fromCode(43)
+        expect(ctx.target()).to.equal('/compile/output.pdf')
+        await ctx.fromCode(1, 'unknown.tex')
+        expect(ctx.target()).to.equal('/compile/output.pdf')
+      })
+
+      it('uses the whole document when the file is broken', async ctx => {
+        ctx.fsPromises.readFile.withArgs(ctx.mapPath).resolves(Buffer.from('x'))
+        await ctx.fromCode(42)
+        expect(ctx.target()).to.equal('/compile/output.pdf')
+      })
+
+      it('uses the whole document when the file is gone', async ctx => {
+        const gone = Object.assign(new Error(), { code: 'ENOENT' })
+        ctx.fsPromises.stat.withArgs(ctx.mapPath).rejects(gone)
+        await ctx.fromPdf()
+        expect(ctx.target()).to.equal('50:1:2:/compile/output.pdf')
+      })
+
+      it('leaves requests without a page file as they were', async ctx => {
+        delete ctx.opts.pageFile
+        await ctx.fromPdf()
+        expect(ctx.target()).to.equal('50:1:2:/compile/output.pdf')
+        await ctx.fromCode(42)
+        expect(ctx.target()).to.equal('/compile/output.pdf')
+        expect(ctx.fsPromises.readFile).not.to.have.been.called
+        expect(ctx.fsPromises.stat).not.to.have.been.calledWith(ctx.mapPath)
+      })
+
+      it('rejects other file names', async ctx => {
+        ctx.opts.pageFile = '../output.pdf'
+        await expect(ctx.fromPdf()).to.be.rejectedWith('invalid pageFile')
       })
     })
 

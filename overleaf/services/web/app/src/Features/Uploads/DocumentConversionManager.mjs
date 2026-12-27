@@ -16,6 +16,9 @@ import OError from '@overleaf/o-error'
 import FormData from 'form-data'
 import { FileTooLargeError, DocumentConversionError } from '../Errors/Errors.js'
 
+// CLSI limits each conversion step itself; this only ends a call that hangs
+const CONVERSION_REQUEST_TIMEOUT_MS = 10 * 60_000
+
 function extractClsiUserFacingError(error) {
   try {
     const parsed = JSON.parse(error.body)
@@ -59,7 +62,10 @@ async function convertDocumentToLaTeXZipArchive(path, userId, conversionType) {
     const { stream, response } = await fetchStreamWithResponse(clsiUrl, {
       method: 'POST',
       body: formData,
-      signal: abortController.signal,
+      signal: AbortSignal.any([
+        abortController.signal,
+        AbortSignal.timeout(CONVERSION_REQUEST_TIMEOUT_MS),
+      ]),
     })
 
     const contentLength = parseInt(response.headers.get('Content-Length'), 10)
@@ -171,6 +177,7 @@ async function convertProjectToDocumentOnce(
     ;({ json, response } = await fetchJsonWithResponse(clsiUrl, {
       method: 'POST',
       json: clsiRequest,
+      signal: AbortSignal.timeout(CONVERSION_REQUEST_TIMEOUT_MS),
     }))
   } catch (error) {
     if (error?.response?.status === 422) {

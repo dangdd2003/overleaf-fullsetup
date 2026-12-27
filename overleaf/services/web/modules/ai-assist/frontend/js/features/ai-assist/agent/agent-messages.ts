@@ -135,6 +135,11 @@ export type TranscriptEntry =
       createdAt?: number
       /** The <project-context> block, rendered at send time and then frozen. */
       contextText?: string
+      /**
+       * The prompt behind a starter card, when `text` is only the card's label.
+       * Already part of contextText; kept to send or edit the request again.
+       */
+      prompt?: string
       /** Carried forward so the next turn can delta-encode against it. */
       envelopeState?: EnvelopeState
       /** What the user pinned to this turn; the panel renders chips from it. */

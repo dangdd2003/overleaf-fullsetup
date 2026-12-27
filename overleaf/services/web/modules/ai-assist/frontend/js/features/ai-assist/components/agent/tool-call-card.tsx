@@ -45,6 +45,7 @@ import {
   overviewFindings,
 } from './tool-call-detail'
 import { webPermissionOutcome } from '../../agent/web-errors'
+
 import { hostOf } from '../../agent/web-sources'
 import {
   humanizeServer,
@@ -201,6 +202,13 @@ const PDF_TOOLS = new Set([
   'view_compiled_pdf_page',
   'view_compiled_pdf_overview',
   'search_compiled_pdf',
+])
+
+export const SETTINGS_WRITE_TOOLS = new Set([
+  'configure_project_settings',
+  'configure_editor_settings',
+  'configure_appearance_settings',
+  'configure_compiler_settings',
 ])
 
 const firstNumber = (...values: unknown[]) =>
@@ -528,8 +536,12 @@ function summariseCall(
     }
   }
 
-  // The PDF tools can report a failure as their result, not only as an error
-  if (call.isError || (PDF_TOOLS.has(call.name) && result?.error)) {
+  // These tools can report a failure as their result, not only as an error
+  if (
+    call.isError ||
+    ((PDF_TOOLS.has(call.name) || SETTINGS_WRITE_TOOLS.has(call.name)) &&
+      result?.error)
+  ) {
     return {
       action: `${getToolBaseAction()} (${t('ai_assist_tool_failed', 'failed')})`,
     }
@@ -904,6 +916,7 @@ export function ToolCallCard({
   // Drop down sub activity lines start folded and follow only the user's
   // clicks; AI actions or later activities never fold or unfold them.
   const signature = toolCallSignature(call)
+  const { t } = useTranslation()
   const [expanded, setExpanded] = useState<boolean>(
     () => subresultExpansionStore.read(`tool:${call?.id}`, signature) ?? false
   )

@@ -50,7 +50,11 @@ describe('HistoryManager', function () {
       this.fetchUtils.fetchNothing.should.have.been.calledWith(
         new URL(
           `${this.Settings.apis.project_history.url}/project/${this.project_id}/flush?background=true`
-        )
+        ),
+        {
+          method: 'POST',
+          signal: sinon.match.instanceOf(AbortSignal),
+        }
       )
     })
   })

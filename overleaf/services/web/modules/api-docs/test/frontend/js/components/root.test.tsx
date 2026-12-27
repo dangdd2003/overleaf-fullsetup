@@ -25,6 +25,7 @@ import type {
 } from '../../../../frontend/js/components/api-docs/types'
 import { SplitTestProvider } from '@/shared/context/split-test-context'
 import { UserSettingsProvider } from '@/shared/context/user-settings-context'
+import realSpec from '../../../../app/src/openapi.json'
 
 function renderRoot() {
   return render(
@@ -652,5 +653,40 @@ describe('ApiDocsPageRoot', function () {
       window.location.hash = originalHash
       HTMLElement.prototype.scrollIntoView = origScrollIntoView
     }
+  })
+})
+
+describe('ApiDocsPageRoot with the served spec', function () {
+  beforeEach(function () {
+    fetchMock.get('/api/v0/openapi.json', realSpec)
+    fetchMock.get('/system/messages', [])
+    window.metaAttributesCache.set('ol-userSettings', {})
+    window.metaAttributesCache.set('ol-navbar', { items: [] })
+    window.metaAttributesCache.set('ol-footer', {
+      leftItems: [],
+      rightItems: [],
+    })
+  })
+
+  afterEach(function () {
+    fetchMock.removeRoutes()
+    fetchMock.clearHistory()
+  })
+
+  it('leaves closed responses out of the DOM until they are opened', async function () {
+    this.timeout(30_000)
+    renderRoot()
+    await screen.findByRole('heading', { level: 1 }, { timeout: 25_000 })
+
+    const closed = document.querySelectorAll('details:not([open])')
+    expect(closed.length).to.be.above(0)
+    expect(
+      document.querySelectorAll('details:not([open]) .api-docs-response-body')
+    ).to.have.length(0)
+
+    const [first] = closed as NodeListOf<HTMLDetailsElement>
+    first.open = true
+    fireEvent(first, new Event('toggle'))
+    expect(first.querySelector('.api-docs-response-body')).to.exist
   })
 })

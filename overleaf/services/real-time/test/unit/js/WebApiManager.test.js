@@ -60,6 +60,7 @@ describe('WebApiManager', function () {
               userId: ctx.user_id,
               anonymousAccessToken: undefined,
             },
+            signal: sinon.match.instanceOf(AbortSignal),
           }
         )
       })
@@ -107,6 +108,7 @@ describe('WebApiManager', function () {
               userId: ctx.user_id,
               anonymousAccessToken: ctx.token,
             },
+            signal: sinon.match.instanceOf(AbortSignal),
           }
         )
       })

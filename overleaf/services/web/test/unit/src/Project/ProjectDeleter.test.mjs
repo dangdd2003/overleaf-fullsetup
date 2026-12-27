@@ -351,7 +351,7 @@ describe('ProjectDeleter', function () {
         .resolves(ctx.project)
     })
 
-    describe('containers of Current page mode', function () {
+    describe('containers that stay after a compile', function () {
       beforeEach(async function (ctx) {
         ctx.ProjectMock.expects('deleteOne').chain('exec').resolves()
         ctx.DeletedProjectMock.expects('updateOne').resolves()
@@ -360,7 +360,7 @@ describe('ProjectDeleter', function () {
       })
 
       it('are closed for every member, and errors do not matter', async function (ctx) {
-        ctx.settings.enableFastCompile = true
+        ctx.settings.enableCurrentPageCompile = true
         ctx.stopCompile.rejects(new Error('clsi is down'))
         await ctx.ProjectDeleter.promises.deleteProject(ctx.project._id)
         expect(ctx.memberIds).to.not.be.empty
@@ -369,7 +369,13 @@ describe('ProjectDeleter', function () {
         )
       })
 
-      it('are not looked for with the site switch off', async function (ctx) {
+      it('are closed when only PhiTeX keeps them', async function (ctx) {
+        ctx.settings.safeCompilers = ['pdflatex', 'phitex']
+        await ctx.ProjectDeleter.promises.deleteProject(ctx.project._id)
+        sinon.assert.callCount(ctx.stopCompile, ctx.memberIds.length)
+      })
+
+      it('are not looked for with the site switches off', async function (ctx) {
         await ctx.ProjectDeleter.promises.deleteProject(ctx.project._id)
         sinon.assert.notCalled(ctx.stopCompile)
       })

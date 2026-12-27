@@ -102,7 +102,7 @@ describe('request client factory', () => {
       clientFactory: cfg => createProviderClient({ ...cfg, fetchFn: show }),
     }) })
     vi.spyOn(store, 'load').mockResolvedValue({ provider })
-    const metadata = await store.getPublicSettings()
+    const metadata = await store.getPublicSettings('pro')
     const requests = []
     const fetchFn = async (_url, init) => {
       requests.push(JSON.parse(init.body))
@@ -167,3 +167,4 @@ describe('request client factory', () => {
     expect(settleReservation).toHaveBeenCalledExactlyOnceWith(userId, { id: 'hold' }, 0, { ...meta, usage: null })
   })
 })
+

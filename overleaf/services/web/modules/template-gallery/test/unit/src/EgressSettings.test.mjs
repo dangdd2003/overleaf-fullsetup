@@ -1,5 +1,6 @@
+import dns from 'node:dns'
 import Settings from '@overleaf/settings'
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { setCollectionOverrideForTests } from '../../../app/src/persistence/Collections.mjs'
 import { createFakeCollection } from './S-P4-support.mjs'
 import * as EgressSettings from '../../../app/src/egress/EgressSettings.mjs'
@@ -33,8 +34,12 @@ describe('EgressSettings', () => {
     Settings.security = { sessionSecret: 'unit-test-session-secret' }
     EgressSettings.resetEgressSettingsForTests()
     await EgressSettings.refresh()
+    vi.spyOn(dns.promises, 'lookup').mockResolvedValue([
+      { address: '93.184.216.34', family: 4 },
+    ])
   })
   afterEach(() => {
+    vi.restoreAllMocks()
     setCollectionOverrideForTests(null)
     Settings.security = previousSecurity
     EgressSettings.resetEgressSettingsForTests()
@@ -95,8 +100,52 @@ describe('EgressSettings', () => {
 
   it('refuses a metadata address as the proxy host', async () => {
     expect(
-      await codeOf(EgressSettings.createProxy({ ...GOOD, host: '169.254.169.254' }))
+      await codeOf(
+        EgressSettings.createProxy({ ...GOOD, host: '169.254.169.254', allowPrivate: true })
+      )
     ).toBe('invalid_host')
+  })
+
+  it.each([
+    '10.0.0.5',
+    '172.16.0.1',
+    '192.168.1.1',
+    '127.0.0.1',
+    '169.254.169.254',
+    '::1',
+    '[fe80::1]',
+    'fd12::1',
+    '::ffff:10.0.0.5',
+    '0:0:0:0:0:ffff:0a00:0005',
+    'localhost',
+  ])('refuses %s without allowPrivate', async host => {
+    expect(await codeOf(EgressSettings.createProxy({ ...GOOD, host }))).toBe('private_address')
+  })
+
+  it('refuses a name that resolves to a private address, also in a list and an update', async () => {
+    const { proxy } = await EgressSettings.createProxy(GOOD)
+    dns.promises.lookup.mockResolvedValue([
+      { address: '93.184.216.34', family: 4 },
+      { address: '10.0.0.5', family: 4 },
+    ])
+    const host = 'inside.example.net'
+    expect(await codeOf(EgressSettings.createProxy({ ...GOOD, host }))).toBe('private_address')
+    expect(await codeOf(EgressSettings.updateProxy(proxy.id, { host }))).toBe('private_address')
+    expect(await codeOf(EgressSettings.updateProxy(proxy.id, { enabled: true }))).toBe(
+      'private_address'
+    )
+    const { added, errors } = await EgressSettings.createProxiesFromText(`http://${host}:80`)
+    expect(added).toEqual([])
+    expect(errors[0].error).toBe('private_address')
+    // It can still be turned off
+    expect((await EgressSettings.updateProxy(proxy.id, { enabled: false })).proxy.enabled).toBe(
+      false
+    )
+  })
+
+  it('saves a proxy whose name cannot be resolved now', async () => {
+    dns.promises.lookup.mockRejectedValue(new Error('ENOTFOUND'))
+    expect((await EgressSettings.createProxy(GOOD)).proxy.host).toBe(GOOD.host)
   })
 
   it('allows a private host only when allowPrivate is set', async () => {
@@ -242,7 +291,7 @@ describe('EgressSettings', () => {
       { line: 1, position: 0, input: 'ftp://files.example.net:21', error: 'invalid_scheme' },
       { line: 2, position: 1, input: 'notaurl', error: 'invalid_url' },
       { line: 3, position: 2, input: 'socks5://socks.example.net', error: 'invalid_port' },
-      { line: 4, position: 3, input: 'http://169.254.169.254:80', error: 'invalid_host' },
+      { line: 4, position: 3, input: 'http://169.254.169.254:80', error: 'private_address' },
       { line: 5, position: 4, input: 'http://bob:***@ok.example.net:8080', error: 'secret_not_configured' },
       { line: 6, position: 5, input: 'http://u:***@bad-login.example.net:80', error: 'invalid_login' },
     ])
@@ -294,6 +343,36 @@ describe('EgressSettings', () => {
     expect((await EgressSettings.view()).proxies).toHaveLength(EgressSettings.MAX_PROXIES)
   })
 
+  it('looks up a long pasted list a few names at a time, and only until the list is full', async () => {
+    let running = 0
+    let most = 0
+    dns.promises.lookup.mockImplementation(async () => {
+      most = Math.max(most, ++running)
+      await new Promise(resolve => setTimeout(resolve, 1))
+      running--
+      return [{ address: '93.184.216.34', family: 4 }]
+    })
+    const list = Array.from({ length: 300 }, (_, i) => `http://n${i}.example.net:80`)
+    const { added, errors } = await EgressSettings.createProxiesFromText(list.join('\n'))
+    expect(added).toHaveLength(EgressSettings.MAX_PROXIES)
+    expect(errors).toHaveLength(280)
+    expect(errors.every(({ error }) => error === 'proxy_limit')).toBe(true)
+    expect(dns.promises.lookup).toHaveBeenCalledTimes(EgressSettings.MAX_PROXIES)
+    expect(most).toBe(4)
+  })
+
+  it('does not wait for a name server that never answers', async () => {
+    vi.useFakeTimers()
+    try {
+      dns.promises.lookup.mockReturnValue(new Promise(() => {}))
+      const saved = EgressSettings.createProxy(GOOD)
+      await vi.advanceTimersByTimeAsync(3000)
+      expect((await saved).proxy.host).toBe(GOOD.host)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('writes nothing when no line is valid', async () => {
     const { added, errors } = await EgressSettings.createProxiesFromText('ftp://x.example.net:21')
     expect(added).toEqual([])
@@ -324,7 +403,7 @@ describe('EgressSettings', () => {
 
   it('accepts a single-label host only for a private-network proxy', async () => {
     const res = await EgressSettings.createProxiesFromText('http://squid:3128')
-    expect(res.errors[0]).toMatchObject({ error: 'invalid_host' })
+    expect(res.errors[0]).toMatchObject({ error: 'private_address' })
     const allowed = await EgressSettings.createProxiesFromText(
       'http://squid:3128',
       { allowPrivate: true }

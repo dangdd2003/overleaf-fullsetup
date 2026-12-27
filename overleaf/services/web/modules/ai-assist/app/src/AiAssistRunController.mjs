@@ -21,7 +21,6 @@ import {
 } from './AiAssistRunLimits.mjs'
 import { resolveWebSearchSettings } from './AiAssistWebSettings.mjs'
 import { MODES } from './AiAssistModePolicy.mjs'
-import { TURNED_OFF_BY_ADMIN } from './AiAssistCapabilities.mjs'
 import { messageImagesProblem, suggestCaptureTitle } from './AiAssistImages.mjs'
 import {
   COMPACT_INSTRUCTIONS_MAX_CHARS,
@@ -30,7 +29,8 @@ import {
 } from './AiAssistChatHistoryStore.mjs'
 import { normalizeCommandInvocation } from './AiAssistSlashCommands.mjs'
 import { isTimeZone } from './AiAssistHistory.mjs'
-import { getAdminFeatureOverride } from '../../../../app/src/Features/Subscription/AdminFeatureOverride.mjs'
+import { getAdminFeatureOverrides } from '../../../../app/src/Features/Subscription/AdminFeatureOverride.mjs'
+import { TURNED_OFF_BY_ADMIN, resolveRunCapabilities } from './AiAssistCapabilities.mjs'
 import SessionManager from '../../../../app/src/Features/Authentication/SessionManager.mjs'
 import AuthorizationManager from '../../../../app/src/Features/Authorization/AuthorizationManager.mjs'
 import TokenAccessHandler from '../../../../app/src/Features/TokenAccess/TokenAccessHandler.mjs'
@@ -151,7 +151,7 @@ export class AiAssistRunController {
    * its owner keeps access only while they can still reach that project.
    * Answers 403 and returns false otherwise.
    */
-  async #canReachLegacyRun(req, res, run, { write }) {
+  async #canReachLegacyRun(req, res, run) {
     // Only the run's owner may reach it, whatever access the project grants
     // anyone else, so the check does not rely on the caller having run #loadRun
     const sessionUserId = this.#sessionUserId(req)
@@ -161,13 +161,11 @@ export class AiAssistRunController {
     }
     const userId = run.userId
     const token = TokenAccessHandler.getRequestToken(req, run.projectId)
-    const allowed = write
-      ? await this.authorization.canUserWriteOrReviewProjectContent(
-          userId,
-          run.projectId,
-          token
-        )
-      : await this.authorization.canUserReadProject(userId, run.projectId, token)
+    const allowed = await this.authorization.canUserReadProject(
+      userId,
+      run.projectId,
+      token
+    )
     if (!allowed) {
       res.status(403).json({ error: 'Run access forbidden' })
     }
@@ -210,29 +208,38 @@ export class AiAssistRunController {
     }
     const chatModel = modelOverride ?? (source === 'suggest-fix' ? undefined : requestedChatModel)
     // The route also lets in Reviewers, whose runs change files only through
-    // tracked changes
+    // tracked changes, and viewers, whose runs change nothing in the project
+    const token = TokenAccessHandler.getRequestToken(req, projectId)
     const reviewOnly = !(await this.authorization.canUserWriteProjectContent(
       userId,
       projectId,
-      TokenAccessHandler.getRequestToken(req, projectId)
+      token
     ))
-    // A fix run proposes an edit
+    const viewOnly =
+      reviewOnly &&
+      !(await this.authorization.canUserWriteOrReviewProjectContent(
+        userId,
+        projectId,
+        token
+      ))
     if (source === 'suggest-fix' && reviewOnly) {
       return res.status(403).json({ error: 'Run access forbidden' })
     }
-    if (
-      source === 'suggest-fix' &&
-      (await getAdminFeatureOverride(userId, 'editingTools')) === false
-    ) {
-      return res.status(403).json({ error: TURNED_OFF_BY_ADMIN, code: 'toolTurnedOff' })
+    // A fix run proposes an edit, so the site admin's switches must allow one
+    if (source === 'suggest-fix') {
+      const switches = await getAdminFeatureOverrides(userId)
+      if (!resolveRunCapabilities({ source, switches }).permitsTool('edit_file')) {
+        return res.status(403).json({ error: TURNED_OFF_BY_ADMIN, code: 'toolTurnedOff' })
+      }
     }
+    const advancedPreferred = chatModel !== 'fast'
     let fast = chatModel === 'fast'
     let providerSettings = await this.providerStore.getInternal({ fast, strictFast: fast })
     let fallbackFrom = null
     if (!fast && !providerSettings) {
       fast = true
       providerSettings = await this.providerStore.getInternal({ fast: true, strictFast: true })
-      if (providerSettings) {
+      if (providerSettings && advancedPreferred) {
         fallbackFrom = 'advanced'
       }
     }
@@ -266,9 +273,9 @@ export class AiAssistRunController {
     }
     const compactProblem = compactEntriesProblem(transcript)
     if (compactProblem) return res.status(400).json({ error: compactProblem })
-
     const credits = await this.creditService.getCredits(userId)
-    if ((credits?.remaining ?? 0) <= 0) {
+    const remaining = credits?.remaining
+    if (remaining !== null && (remaining ?? 0) <= 0) {
       return res.status(402).json({
         error: 'Your AI credits have been exhausted',
         code: 'aiCreditsExhausted',
@@ -475,6 +482,7 @@ export class AiAssistRunController {
           compaction,
           ...(timeZone ? { timeZone } : {}),
           ...(reviewOnly ? { reviewOnly } : {}),
+          ...(viewOnly ? { viewOnly } : {}),
         })
       } catch (err) {
         logger.error({ err, runId }, '[AiAssist] Run background failed')
@@ -571,7 +579,7 @@ export class AiAssistRunController {
 
     if (
       !projectId &&
-      !(await this.#canReachLegacyRun(req, res, run, { write: false }))
+      !(await this.#canReachLegacyRun(req, res, run))
     ) {
       return
     }
@@ -868,7 +876,7 @@ export class AiAssistRunController {
 
     if (
       !projectId &&
-      !(await this.#canReachLegacyRun(req, res, run, { write: true }))
+      !(await this.#canReachLegacyRun(req, res, run))
     ) {
       return
     }
@@ -886,7 +894,7 @@ export class AiAssistRunController {
 
     if (
       !projectId &&
-      !(await this.#canReachLegacyRun(req, res, run, { write: true }))
+      !(await this.#canReachLegacyRun(req, res, run))
     ) {
       return
     }
@@ -972,7 +980,6 @@ export class AiAssistRunController {
     }
     const imagesProblem = messageImagesProblem(images)
     if (imagesProblem) return res.status(400).json({ error: imagesProblem })
-
     // The run may be past its last look at the queue while its status still
     // says running; it turns the message away rather than leave it unread.
     const queued = { id, text, contextText }

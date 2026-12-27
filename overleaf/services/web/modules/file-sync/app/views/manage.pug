@@ -1,0 +1,12 @@
+extends ../../../../app/views/layout-react
+
+block entrypointVar
+	- entrypoint = 'modules/file-sync/pages/sync-management'
+
+block vars
+	- title = translate('sync_management_title')
+
+block content
+	#main-content.content.content-alt
+		.container
+			#sync-management-container

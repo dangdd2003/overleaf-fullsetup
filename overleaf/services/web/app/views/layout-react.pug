@@ -55,7 +55,7 @@ block append meta
 			subdomainLang: settings.i18n.subdomainLang,
 			translatedLanguages: settings.translatedLanguages,
 			leftItems: cloneAndTranslateText(settings.nav.left_footer),
-			rightItems: settings.nav.right_footer,
+			rightItems: cloneAndTranslateText(settings.nav.right_footer),
 		}
 	)
 

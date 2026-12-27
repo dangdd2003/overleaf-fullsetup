@@ -1,6 +1,7 @@
 import './app/src/ModuleSettings.mjs'
 import Settings from '@overleaf/settings'
 import logger from '@overleaf/logger'
+import { deferLibraryBody } from './app/src/LibraryBodyParser.mjs'
 
 /**
  * @import { WebModule } from "../../types/web-module"
@@ -13,6 +14,9 @@ import logger from '@overleaf/logger'
 /** @type {WebModule} */
 const ReferencesModule = {
   name: 'references',
+  appMiddleware(app) {
+    if (Settings.enableReferences) deferLibraryBody(app)
+  },
   router: {
     async apply(webRouter) {
       if (!Settings.enableReferences) return

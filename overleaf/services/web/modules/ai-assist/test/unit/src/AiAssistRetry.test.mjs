@@ -386,6 +386,12 @@ describe('retry budget and terminal stream errors', function () {
     expect(planRetry(err, { attempt: 2, policy: 'interactive' }).retry).to.equal(false)
   })
 
+  it('caps retries of a reply that was cut off at two', function () {
+    const err = new ProviderError('ended', { code: 'providerStream', status: 502 })
+    expect(planRetry(err, { attempt: 1, policy: 'interactive' }).retry).to.equal(true)
+    expect(planRetry(err, { attempt: 2, policy: 'interactive' }).retry).to.equal(false)
+  })
+
   it('treats a stream that ended early as transient', function () {
     const err = new ProviderError('ended', { code: 'providerStream', status: 502 })
     expect(classifyRetry(err).retryable).to.equal(true)

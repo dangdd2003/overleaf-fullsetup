@@ -4,22 +4,35 @@
 //   GET    /gallery/api/projects/:projectId/template  publish mode + template
 //   POST   /gallery/api/projects/:projectId/template  publish or submit
 //   DELETE /gallery/api/projects/:projectId/template  withdraw
+// Template management page (/user/templates, the signed-in user's templates):
+//   GET    /user/templates/api/templates             list, publish mode, storage
+//   POST   /user/templates/api/uploads               upload a ZIP as a template
+//   POST   /user/templates/api/templates/:token/publication  publish an upload
+//   DELETE /user/templates/api/templates/:token/publication  unpublish
+//   DELETE /user/templates/api/templates/:token      delete an upload
+//   GET    /user/templates/api/templates/:token/files/:version/:format
 // Admin (under /admin/templates/api, site admins only):
 //   GET    /submissions                              list (filter, owner, page)
 //   POST   /submissions/:token/{approve,reject,unpublish}
 //   DELETE /submissions/:token
 //   GET    /submissions/:token/files/:version/:format (pdf or zip)
 //   GET    /publish-settings, POST /publish-settings
+import fs from 'node:fs'
+import Path from 'node:path'
 import { expressify } from '@overleaf/promise-utils'
 import SessionManager from '../../../../../app/src/Features/Authentication/SessionManager.mjs'
 import AuthorizationManager from '../../../../../app/src/Features/Authorization/AuthorizationManager.mjs'
 import PublishService, { ADMIN_FILTER_NAMES } from '../publish/PublishService.mjs'
+import TemplateStorage from '../publish/TemplateStorage.mjs'
+import TemplateUploads from '../publish/TemplateUploads.mjs'
+import UserGetter from '../../../../../app/src/Features/User/UserGetter.mjs'
 import Lifecycle from '../Lifecycle.mjs'
 import PublishSettings from '../publish/PublishSettings.mjs'
 import { isValidToken } from '../util/GalleryUrls.mjs'
 import { logError } from '../observability/Log.mjs'
 
 const PAGE_SIZE_MAX = 100
+const VIEWS_DIR = Path.resolve(import.meta.dirname, '../../views')
 
 function userIdOf(req) {
   return SessionManager.getLoggedInUserId(req.session)
@@ -36,7 +49,11 @@ async function isSiteAdmin(userId) {
 // Coded errors become { error: code }; anything else is an internal error
 function sendFailure(res, err, event) {
   if (err?.code && err?.status && err.status < 500) {
-    return res.status(err.status).json({ error: err.code })
+    // Some refusals come with a text in the user's language
+    return res.status(err.status).json({
+      error: err.code,
+      ...(err.messageKey ? { message: res.req.i18n.translate(err.messageKey) } : {}),
+    })
   }
   logError(event, err)
   return res.status(500).json({ error: 'internal_error' })
@@ -101,6 +118,108 @@ async function withdrawProjectTemplate(req, res) {
 }
 
 // ---------------------------------------------------------------------------
+// template management page
+
+function renderManagementPage(req, res) {
+  res.render(Path.join(VIEWS_DIR, 'manage'))
+}
+
+async function listOwnTemplates(req, res) {
+  const userId = userIdOf(req)
+  try {
+    const user = await UserGetter.promises.getUser(userId, {
+      first_name: 1,
+      last_name: 1,
+    })
+    const [mode, templates, storage] = await Promise.all([
+      isSiteAdmin(userId).then(isAdmin =>
+        PublishService.ownPublishMode({ userId, isAdmin })
+      ),
+      PublishService.listOwn(userId),
+      TemplateStorage.getStorage(user._id),
+    ])
+    res.json({
+      mode,
+      templates,
+      storage,
+      userName: `${user.first_name || ''} ${user.last_name || ''}`.trim(),
+    })
+  } catch (err) {
+    sendFailure(res, err, 'tg.publish.own_list_failed')
+  }
+}
+
+async function uploadTemplate(req, res) {
+  const userId = userIdOf(req)
+  const path = req.file?.path
+  try {
+    if (!Lifecycle.getReadinessState().uploadIndexesOk) {
+      return res.status(503).json({ error: 'gallery_unavailable' })
+    }
+    if (!path) return res.status(400).json({ error: 'invalid_zip' })
+    const template = await TemplateUploads.createFromZip({
+      userId,
+      isAdmin: await isSiteAdmin(userId),
+      name: Path.basename(req.file.originalname, '.zip'),
+      path,
+    })
+    res.json({ template })
+  } catch (err) {
+    sendFailure(res, err, 'tg.publish.upload_failed')
+  } finally {
+    if (path) await fs.promises.rm(path, { force: true })
+  }
+}
+
+// The user's own template named by the route, or a coded failure
+function ownTemplateAction(event, action) {
+  return async function ownTemplateActionHandler(req, res) {
+    const token = tokenOf(req, res)
+    if (!token) return
+    try {
+      const body = req.body || {}
+      const result = await action({
+        token,
+        userId: userIdOf(req),
+        expectedVersion: body.expectedVersion,
+        body,
+      })
+      if (result) res.json(result)
+      else res.sendStatus(204)
+    } catch (err) {
+      sendFailure(res, err, event)
+    }
+  }
+}
+
+const publishOwnUpload = ownTemplateAction(
+  'tg.publish.own_publish_failed',
+  async ({ body, ...own }) =>
+    PublishService.publishUpload({
+      ...own,
+      isAdmin: await isSiteAdmin(own.userId),
+      fields: body,
+    })
+)
+
+const withdrawOwnTemplate = ownTemplateAction(
+  'tg.publish.own_withdraw_failed',
+  ({ body, ...own }) =>
+    PublishService.withdrawOwn({ ...own, updateOnly: body.updateOnly === true })
+)
+
+const deleteOwnTemplate = ownTemplateAction(
+  'tg.publish.own_delete_failed',
+  ({ body, ...own }) => PublishService.removeOwn(own)
+)
+
+async function getOwnFile(req, res) {
+  await sendTemplateFile(req, res, (token, version, format) =>
+    PublishService.ownFile({ token, version, format, userId: userIdOf(req) })
+  )
+}
+
+// ---------------------------------------------------------------------------
 // admin
 
 function tokenOf(req, res) {
@@ -124,7 +243,10 @@ async function listSubmissions(req, res) {
       }),
       PublishService.countsForAdmin(),
     ])
-    res.json({ ...list, filter, counts })
+    // For one user's templates: how much of their storage is used
+    const owner = PublishService.toObjectId(req.query?.owner)
+    const storage = owner ? await TemplateStorage.getStorage(owner) : undefined
+    res.json({ ...list, filter, counts, storage })
   } catch (err) {
     sendFailure(res, err, 'tg.publish.admin_list_failed')
   }
@@ -160,6 +282,10 @@ async function deleteSubmission(req, res) {
 }
 
 async function getSubmissionFile(req, res) {
+  await sendTemplateFile(req, res, PublishService.adminFile)
+}
+
+async function sendTemplateFile(req, res, read) {
   const token = tokenOf(req, res)
   if (!token) return
   const format = req.params.format
@@ -167,11 +293,7 @@ async function getSubmissionFile(req, res) {
     return res.status(404).json({ error: 'template_not_found' })
   }
   try {
-    const { stream } = await PublishService.adminFile(
-      token,
-      req.params.version,
-      format
-    )
+    const { stream } = await read(token, req.params.version, format)
     res.setHeader('X-Content-Type-Options', 'nosniff')
     res.setHeader('Cache-Control', 'private, no-cache')
     res.setHeader(
@@ -183,14 +305,14 @@ async function getSubmissionFile(req, res) {
       `${format === 'pdf' ? 'inline' : 'attachment'}; filename="${token}-v${Number(req.params.version)}.${format}"`
     )
     stream.on('error', err => {
-      logError('tg.publish.admin_file_stream_failed', err, { token })
+      logError('tg.publish.file_stream_failed', err, { token })
       if (!res.headersSent) res.status(404).end()
       else res.destroy(err)
     })
     res.on('close', () => stream.destroy?.())
     stream.pipe(res)
   } catch (err) {
-    if (err?.code) return sendFailure(res, err, 'tg.publish.admin_file_failed')
+    if (err?.code) return sendFailure(res, err, 'tg.publish.file_failed')
     // filestore has no such file
     res.status(404).json({ error: 'template_not_found' })
   }
@@ -223,6 +345,13 @@ export default {
   getProjectTemplate: expressify(getProjectTemplate),
   publishProjectTemplate: expressify(publishProjectTemplate),
   withdrawProjectTemplate: expressify(withdrawProjectTemplate),
+  renderManagementPage,
+  listOwnTemplates: expressify(listOwnTemplates),
+  uploadTemplate: expressify(uploadTemplate),
+  publishOwnUpload: expressify(publishOwnUpload),
+  withdrawOwnTemplate: expressify(withdrawOwnTemplate),
+  deleteOwnTemplate: expressify(deleteOwnTemplate),
+  getOwnFile: expressify(getOwnFile),
   listSubmissions: expressify(listSubmissions),
   approveSubmission: expressify(reviewAction('approve')),
   rejectSubmission: expressify(reviewAction('reject')),

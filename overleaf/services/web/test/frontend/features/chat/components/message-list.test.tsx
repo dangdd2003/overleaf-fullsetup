@@ -70,6 +70,24 @@ describe('<MessageList />', function () {
     window.metaAttributesCache.set('ol-user', olUser)
   })
 
+  it('shows the date in the page language', function () {
+    const i18n = window.metaAttributesCache.get('ol-i18n')
+    window.metaAttributesCache.set('ol-i18n', { currentLangCode: 'vi' })
+    try {
+      const messages = createMessages()
+      messages[0].timestamp = Date.parse('2020-03-05T08:00:00Z')
+      render(
+        <ChatProviders>
+          <MessageList messages={messages} resetUnreadMessages={() => {}} />
+        </ChatProviders>
+      )
+
+      screen.getByText(/5 thg 3, 2020/)
+    } finally {
+      window.metaAttributesCache.set('ol-i18n', i18n)
+    }
+  })
+
   it('renders multiple messages', function () {
     render(
       <ChatProviders>

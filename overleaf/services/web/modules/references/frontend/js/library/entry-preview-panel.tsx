@@ -1,10 +1,17 @@
-import { ComponentProps, useEffect, useRef, useState } from 'react'
+import {
+  ComponentProps,
+  MutableRefObject,
+  useEffect,
+  useRef,
+  useState,
+} from 'react'
 import classNames from 'classnames'
 import { useTranslation } from 'react-i18next'
 import MaterialIcon from '@/shared/components/material-icon'
 import Notification from '@/shared/components/notification'
 import OLButton from '@/shared/components/ol/ol-button'
 import OLFormControl from '@/shared/components/ol/ol-form-control'
+import OLFormFeedback from '@/shared/components/ol/ol-form-feedback'
 import OLFormGroup from '@/shared/components/ol/ol-form-group'
 import OLFormLabel from '@/shared/components/ol/ol-form-label'
 import OLIconButton from '@/shared/components/ol/ol-icon-button'
@@ -17,7 +24,9 @@ import {
 import type { LibraryEntry } from '../../../types'
 import EntryForm, { EntryFormValue } from '../shared/entry-form'
 import { displayTitle, displayYear, formatAuthors } from '../shared/format'
-import { isValidEntry } from '../shared/validate'
+import { hasBalancedBraces, isValidEntry } from '../shared/validate'
+import { baseCitationKey } from '../shared/citation-key'
+import { generateCitationKey } from '../../../shared/generated-key.mts'
 import { EntryKey, SyncedIcon } from './entry-card'
 
 type Tab = 'details' | 'abstract'
@@ -37,6 +46,8 @@ type PanelProps = {
   onPrev: () => void
   onNext: () => void
   onClose: () => void
+  /** Set while the form has edits that cannot be saved, so it must stay open */
+  invalidDraft: MutableRefObject<boolean>
   onSave: (
     entry: LibraryEntry,
     value: EntryFormValue,
@@ -99,6 +110,7 @@ function PanelContent({
   onPrev,
   onNext,
   onClose,
+  invalidDraft,
   onSave,
   onDelete,
   onRestore,
@@ -128,14 +140,43 @@ function PanelContent({
     }
   }
 
+  const abstractInvalid = !hasBalancedBraces(draft.fields.abstract ?? '')
+  // A blank key is generated when the changes are saved
+  const invalid =
+    !readOnly &&
+    !unchanged &&
+    !isValidEntry({ ...draft, key: draft.key || 'key' })
+  useEffect(() => {
+    invalidDraft.current = invalid
+    return () => {
+      invalidDraft.current = false
+    }
+  }, [invalid, invalidDraft])
+
   // Changes are saved when the focus leaves the form, like the official page
   const save = async () => {
     if (readOnly || unchanged) return
-    if (!isValidEntry(draft)) return
+    if (invalid) {
+      // The form shows what is wrong
+      setTab(abstractInvalid ? 'abstract' : 'details')
+      return
+    }
+    const value = draft.key
+      ? draft
+      : {
+          ...draft,
+          key: generateCitationKey(
+            baseCitationKey(draft.fields),
+            draft.type,
+            draft.fields,
+            new Set(takenKeys)
+          ),
+        }
+    setDraft(value)
     setError(null)
     try {
-      await onSave(entry, draft, saved)
-      setSaved(draft)
+      await onSave(entry, value, saved)
+      setSaved(value)
     } catch (err) {
       setError(errorMessage(err))
     }
@@ -304,6 +345,7 @@ function PanelContent({
                 className="bibtex-abstract-textarea"
                 value={draft.fields.abstract ?? ''}
                 readOnly={readOnly}
+                isInvalid={abstractInvalid}
                 onChange={event =>
                   setDraft({
                     ...draft,
@@ -311,6 +353,11 @@ function PanelContent({
                   })
                 }
               />
+              {abstractInvalid && (
+                <OLFormFeedback type="invalid" className="d-block">
+                  {t('ai_assist_latex_braces_unbalanced')}
+                </OLFormFeedback>
+              )}
             </OLFormGroup>
           )}
         </div>

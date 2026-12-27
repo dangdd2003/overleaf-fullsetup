@@ -1,54 +1,53 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Settings from '@overleaf/settings'
 
-const projects = vi.hoisted(() => ({ checkChanges: vi.fn(async () => {}), modified: vi.fn(), removeProject: vi.fn() }))
+// The engine provides the project hooks; the module passes them on
+const projects = vi.hoisted(() => ({
+  hooks: {
+    fileModified: vi.fn(),
+    docModified: vi.fn(),
+    projectModified: vi.fn(),
+    projectRenamed: vi.fn(),
+    projectExpired: vi.fn(),
+    projectOwnershipTransferred: vi.fn(),
+  },
+  removeUser: vi.fn(),
+  start: vi.fn(),
+  stop: vi.fn(),
+}))
+const account = vi.hoisted(() => ({ unlink: vi.fn() }))
 vi.mock('../../../app/src/NextcloudRouter.mjs', () => ({ default: {} }))
-vi.mock('../../../app/src/NextcloudAccount.mjs', () => ({ default: {} }))
-vi.mock('../../../app/src/NextcloudDav.mjs', () => ({}))
-vi.mock('../../../app/src/models/NextcloudSyncModels.mjs', () => ({}))
-vi.mock('../../../../file-sync/app/src/CloudProjects.mjs', () => ({ createCloudProjects: () => projects }))
+vi.mock('../../../app/src/NextcloudAccount.mjs', () => ({ default: account }))
+vi.mock('../../../app/src/NextcloudProjects.mjs', () => ({ projects }))
+vi.mock('../../../app/src/models/NextcloudSyncModels.mjs', () => ({ ensureIndexes: vi.fn() }))
 
 const { default: module } = await import('../../../index.mjs')
 
 describe('nextcloud-sync project hooks', () => {
-  async function edit() {
-    const hooks = module.hooks.promises
-    await hooks.fileModified('own', 'f', '/f', 'nextcloud')
-    await hooks.docModified('p', 'd')
-    await hooks.fileModified('p', 'f', '/f', 'editor')
-    await hooks.entityDeleted('p', '/f', 'file', 'editor')
-    await vi.advanceTimersByTimeAsync(60_000)
-  }
   beforeEach(() => {
     vi.clearAllMocks()
-    vi.useFakeTimers()
   })
   afterEach(() => {
     Settings.enableNextcloudSync = false
-    vi.useRealTimers()
   })
 
-  it('checks a project once for its edits, but not for its own file writes', async () => {
+  it('passes every project hook of the engine on', () => {
+    expect(Object.keys(module.hooks.promises)).toEqual(
+      expect.arrayContaining(Object.keys(projects.hooks))
+    )
+  })
+
+  it('removes the project links and the account when the user is deleted', async () => {
     Settings.enableNextcloudSync = true
-    await edit()
-    expect(projects.checkChanges.mock.calls).toEqual([
-      ['p', { docIds: ['d'], changedAt: expect.any(Date) }],
-    ])
-    await module.hooks.promises.projectModified({ projectId: 'p' })
-    expect(projects.modified).toHaveBeenCalledWith('p')
+    await module.hooks.promises.deleteUser('u')
+    expect(projects.removeUser).toHaveBeenCalledWith('u')
+    expect(account.unlink).toHaveBeenCalledWith('u')
   })
 
-  it('does nothing while turned off', async () => {
+  it('does nothing on user deletion while turned off', async () => {
     Settings.enableNextcloudSync = false
-    await edit()
-    await module.hooks.promises.projectOwnershipTransferred('p', 'old', 'new')
-    expect(projects.checkChanges).not.toHaveBeenCalled()
-    expect(projects.removeProject).not.toHaveBeenCalled()
-  })
-
-  it('unlinks a project that changed owner', async () => {
-    Settings.enableNextcloudSync = true
-    await module.hooks.promises.projectOwnershipTransferred('p', 'old', 'new')
-    expect(projects.removeProject).toHaveBeenCalledWith('p')
+    await module.hooks.promises.deleteUser('u')
+    expect(projects.removeUser).not.toHaveBeenCalled()
+    expect(account.unlink).not.toHaveBeenCalled()
   })
 })

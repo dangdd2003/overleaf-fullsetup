@@ -6,6 +6,7 @@ import DropboxCredentialsManager from './DropboxCredentialsManager.mjs'
 import DropboxClient from './DropboxClient.mjs'
 import * as OAuth from './DropboxOAuthManager.mjs'
 import { createPkcePair } from './DropboxPkce.mjs'
+import { projects } from './DropboxProjects.mjs'
 
 const OAUTH_STATE_MAX_AGE_MS = 15 * 60 * 1000
 const OAUTH_SESSION_KEY = 'dropboxOAuth'
@@ -13,7 +14,9 @@ const SETTINGS_PATH = '/user/settings'
 
 function sendError(res, err) {
   if (err.status && err.code) {
-    return res.status(err.status).json({ code: err.code, message: err.message })
+    // Cloudflare replaces the body of a 502 or 504, so the code would be lost
+    const status = err.status > 500 ? 503 : err.status
+    return res.status(status).json({ code: err.code, message: err.message })
   }
   logger.error({ err }, 'dropbox-sync: request failed')
   return res.status(500).json({ code: 'internal', message: 'Dropbox request failed' })
@@ -35,6 +38,7 @@ async function status(req, res) {
     res.json({
       linked: Boolean(doc?.encryptedRefreshToken),
       username: doc?.dropboxEmail || doc?.dropboxDisplayName || null,
+      linkedAt: doc?.linkedAt || null,
       turnedOff: !allowed,
       reconnectRequired: Boolean(doc?.reconnectRequired),
     })
@@ -69,7 +73,7 @@ async function startOAuth(req, res) {
 }
 
 function finishWithResult(res, result) {
-  return res.redirect(`${SETTINGS_PATH}?dropbox=${result}`)
+  return res.redirect(`${SETTINGS_PATH}?dropbox=${result}#project-sync`)
 }
 
 async function oauthCallback(req, res) {
@@ -116,6 +120,11 @@ async function oauthCallback(req, res) {
       refreshToken: tokens.refresh_token,
       expiresIn: tokens.expires_in,
       scope: tokens.scope,
+    })
+    // Linked projects are checked at once, not at the next scheduled check.
+    // Awaited, so the settings page can ask whether to start the sync.
+    await projects.accountLinked(userId).catch(err => {
+      logger.warn({ err: err.code }, 'dropbox-sync: check after linking failed')
     })
     return finishWithResult(res, 'connected')
   } catch (err) {

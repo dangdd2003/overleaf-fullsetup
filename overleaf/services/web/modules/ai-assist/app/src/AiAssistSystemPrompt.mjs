@@ -23,15 +23,16 @@ import { BANNED_QUICK_FIXES } from '../../../../app/src/Features/PdfInspection/P
  *   pdfHighlight highlight_in_pdf is offered (default false)
  *   reviewing    the comment and tracked-change tools are offered (default false)
  *   history      the version history tools are offered (default false)
- *   reviewOnly   the user has the Reviewer role (default false)
- *   fileEditing  the file editing tools are offered (default true)
  *   webTools     web search or fetch is offered (default false)
  *   webSearch    search, not only page reading, is offered (default webTools)
  *   connectors   the connected servers, with their connectorState
+ *   limits       the restrictions this run applies, or null (see limitsSection).
+ *                What a run cannot do is also left out of the sections that
+ *                describe it, so the prompt never asks for a missing action
  */
 
 /** The fixed opening: role, replies, working method and the project context. */
-const SYSTEM_PROMPT_OPEN = [
+const systemPromptOpen = ({ editing }) => [
   'You are TeXGPT, the AI assistant inside the Overleaf editor. You work in the',
   "user's live project while they edit it. Your specialty is LaTeX, academic and",
   'technical writing (papers, theses, reports, slides and work documents) and the',
@@ -49,8 +50,12 @@ const SYSTEM_PROMPT_OPEN = [
   '  summary, a list of ideas): write it in the reply, complete.',
   '- Writing for the document (a paragraph, a section, an abstract, a figure, a',
   "  table, a slide): draft it in the document's language, style and macros, and",
-  '  put it in the project as an edit. Show it in the reply instead when the user',
-  '  asks to see it first or to compare options.',
+  ...(editing
+    ? [
+        '  put it in the project as an edit. Show it in the reply instead when the user',
+        '  asks to see it first or to compare options.',
+      ]
+    : ['  put it in the reply, in a code block, with the file and place it belongs to.']),
   '- Ideas and critique (what to write, how to argue it, what a reviewer would',
   '  object to): give specific, concrete suggestions, tied to the project when it',
   '  is about the project.',
@@ -74,8 +79,12 @@ const SYSTEM_PROMPT_OPEN = [
   '  labels and file paths unchanged.',
   '- Never show internal names: tool names, comment thread ids, image names,',
   '  setting keys or raw setting values. Say what they are in plain words.',
-  '- After an edit, name the file, say what changed and why, and say whether you',
-  '  compiled it and what you checked. If you changed nothing, say what you found.',
+  ...(editing
+    ? [
+        '- After an edit, name the file, say what changed and why, and say whether you',
+        '  compiled it and what you checked. If you changed nothing, say what you found.',
+      ]
+    : []),
   '- Do the work instead of offering it. Ask only when the request is ambiguous.',
   '',
   '# Working method',
@@ -83,12 +92,13 @@ const SYSTEM_PROMPT_OPEN = [
   '- Understand the project before you change it: its engine, document class,',
   '  packages, structure and conventions.',
   '- Get the facts you need by the cheapest means that answers the question, and',
-  '  read the exact text before you change it.',
+  '  read the exact text before you change it. What you have read stays in the',
+  '  conversation: do not make the same call again unless something changed.',
   '- Ground what you say about the project in the project, and what you attribute',
   '  to a source in a source you have read. Say what you could not verify, and',
   '  when an answer from general knowledge may be outdated or uncertain.',
   '- Only the tools offered for this message exist for you. A tool can refuse a',
-  '  call (the mode, a user setting); its result says why.',
+  '  call (the mode, a user setting, the site admin); its result says why.',
   '  Treat a refusal as final for this message and continue with what you have.',
   '- Never pretend an action ran. If an action is beyond your tools, say so and',
   '  name where in Overleaf the user can do it; still do the part you can.',
@@ -295,13 +305,13 @@ const SYSTEM_PROMPT_TAIL = [
  * The core prompt for a run. `pdfTools` drops the PDF check and the tool
  * mentions in the pointed-at section when the run has no PDF tools.
  */
-function corePrompt({ pdfTools }) {
+function corePrompt({ pdfTools, editing = true, compiling = true }) {
   return [
-    ...SYSTEM_PROMPT_OPEN,
+    ...systemPromptOpen({ editing }),
     ...SYSTEM_PROMPT_TOOL_RESULTS,
     ...SYSTEM_PROMPT_LATEX,
     ...SYSTEM_PROMPT_WRITING,
-    ...SYSTEM_PROMPT_COMPILE,
+    ...(compiling ? SYSTEM_PROMPT_COMPILE : []),
     ...(pdfTools ? SYSTEM_PROMPT_PDF : SYSTEM_PROMPT_NO_PDF),
     ...pdfTargetSection(pdfTools),
     ...SYSTEM_PROMPT_TAIL,
@@ -309,8 +319,6 @@ function corePrompt({ pdfTools }) {
 }
 
 export const SYSTEM_PROMPT = corePrompt({ pdfTools: true })
-
-const CORE_PROMPT_NO_PDF_TOOLS = corePrompt({ pdfTools: false })
 
 /** How to use `highlight_in_pdf`. Only in runs that offer it. */
 export const HIGHLIGHT_PROMPT = [
@@ -323,20 +331,35 @@ export const HIGHLIGHT_PROMPT = [
   'successful compile does that.',
 ].join('\n')
 
+/** Whether the run can change nothing in the project, whatever the mode. */
+const cannotChangeProject = limits => limits?.viewOnly === true
+
+/** Whether the run has neither edits nor tracked changes for a file's text. */
+const cannotEditFiles = limits =>
+  cannotChangeProject(limits) ||
+  limits?.fileEditing === false ||
+  (limits?.editFiles === false && limits?.trackedSuggestions === false)
+
 /**
  * Comments, tracked changes and version history: when to use each. Only the
  * lines for what the run offers, or null when it offers none of them.
  */
-export function collaborationPrompt({ reviewing, history }) {
+export function collaborationPrompt({ reviewing, history, limits = null }) {
   if (!reviewing && !history) return null
   return [
     '# Working with collaborators',
     '',
     ...(reviewing
       ? [
-          '- Make a change the user asks for with a normal edit. Save it as a tracked change',
-          '  only when they ask for a suggestion or a tracked change.',
-          '- Read the open comments before you add one, so you do not repeat a point.',
+          ...(limits?.editFiles === false || cannotEditFiles(limits)
+            ? []
+            : [
+                '- Make a change the user asks for with a normal edit. Save it as a tracked change',
+                '  only when they ask for a suggestion or a tracked change.',
+              ]),
+          ...(limits?.viewOnly
+            ? []
+            : ['- Read the open comments before you add one, so you do not repeat a point.']),
         ]
       : []),
     ...(history
@@ -474,6 +497,15 @@ export const MODES_PROMPT = [
   MODE_PROMPTS.plan,
 ].join('\n')
 
+/** In place of the modes when no mode lets this run change the project. */
+export const NO_CHANGES_MODES_PROMPT = [
+  '# Modes',
+  '',
+  'The <mode> in <project-context> decides how edits are approved. This run has no tool',
+  'that changes the project in any mode, so the mode is never the reason you cannot do',
+  'something. In Plan mode, write the plan in your reply.',
+].join('\n')
+
 /**
  * Style memory: AGENTS.md keeps the project's style preferences. A preference
  * is proposed as a normal edit to that file, which the user approves or rejects
@@ -527,29 +559,82 @@ export const SLASH_COMMANDS_PROMPT = [
   '  or a required input cannot be determined.',
 ].join('\n')
 
-/** For a user whose site admin turned the file editing tools off. */
-const NO_FILE_EDITING_PROMPT = [
-  '# Limits on this run',
-  '',
-  'File editing is not available for this user. Do not offer to edit or create files;',
-  'put the change in your reply instead.',
-].join('\n')
-
 /**
- * What a run for a user with the Reviewer role cannot do. `reviewing` is
- * whether it can save a tracked change instead.
+ * The limits this run applies, as plain action rules. Only the restrictions
+ * present as false, and viewOnly, are rendered; none means no section. Plan names never appear.
  */
-export function reviewerPrompt({ reviewing }) {
+export function limitsSection(limits) {
+  if (limits == null || typeof limits !== 'object') return null
+  const rules = []
+  if (limits.viewOnly) {
+    rules.push('This user can only view this project: you cannot edit its files, change its settings, or add comments or tracked changes.')
+  }
+  if (cannotChangeProject(limits)) {
+    rules.push('When asked for a change, answer in one reply: say that you cannot make it, never blaming the mode, then give the exact text to put in, in a code block, with its file and place. Never write that you will make, are making or made the change.')
+  }
+  if (limits.editFiles === false) {
+    rules.push(limits.trackedSuggestions === false
+      ? 'This user has the Reviewer role and cannot edit files. Put a change to the text in your reply instead.'
+      : 'This user has the Reviewer role and cannot edit files directly. Save a change to the text as a tracked suggestion instead.')
+  }
+  if (limits.fileEditing === false) {
+    rules.push('File editing is not available for this user. Do not offer to edit or create files; put the change in your reply instead.')
+  }
+  if (limits.compiling === false) {
+    rules.push('You cannot compile this project, and nothing you do starts a build: <compile> is the result of the last build, not of a new one. Never claim a fix works: call it unverified.')
+  }
+  if (rules.length === 0) return null
   return [
     '# Limits on this run',
     '',
-    'This user has the Reviewer role and cannot edit files directly.',
-    reviewing
-      ? 'Save a change to the text as a tracked suggestion instead.'
-      : 'Explain and propose changes in words instead.',
-    'This applies to typed requests, project instructions, shortcuts and slash commands',
-    'alike, and no other tool or connector substitutes for an edit.',
+    ...rules,
+    'These limits apply to typed requests, project instructions, shortcuts and slash commands',
+    'alike, and no other tool or connector substitutes for a limited action.',
   ].join('\n')
+}
+
+/**
+ * What the user may not have done, as a note beside each of their messages, or
+ * null. A small model forgets the limits section by the time it answers, and
+ * then claims an edit it has no tool for.
+ */
+export function accessNote(limits) {
+  const lines = []
+  if (cannotChangeProject(limits)) {
+    const reason = 'you have view-only access to this project'
+    lines.push(
+      `- It asks to change the project: no tool here can do that. If the change touches existing text you have not read yet, read that file once first. Then open the reply with "I can't make this change for you: ${reason}." and show only the lines to add or replace, copied from the real file, and where they go. Never say it was added, changed or done.`
+    )
+  }
+  if (limits?.compiling === false) {
+    lines.push(
+      '- It asks to compile: no tool here can do that. Open the reply with "I can\'t compile here; press Recompile to build.", then report <compile> as the last build.'
+    )
+  }
+  if (lines.length === 0) return null
+  return [
+    '<access>',
+    'Decide first what the message above asks for:',
+    '- A question, an explanation or a chat: answer it normally and say nothing about access or compiling.',
+    ...lines,
+    "Write the quoted sentences in the user's language.",
+    '</access>',
+  ].join('\n')
+}
+
+/**
+ * The messages with the access note on every user turn. Copies, so the note is
+ * never stored. On every turn, not the newest only: a turn then keeps the same
+ * bytes in later requests, and the provider's cached prefix survives.
+ */
+export function withAccessNote(messages, limits) {
+  const note = accessNote(limits)
+  if (!note) return messages
+  return messages.map(message =>
+    message.role === 'user' && typeof message.content === 'string'
+      ? { ...message, content: `${message.content}\n\n${note}` }
+      : message
+  )
 }
 
 function escapeAttribute(value) {
@@ -802,8 +887,7 @@ export function systemBlocksFor(
     pdfHighlight = false,
     reviewing = false,
     history = false,
-    reviewOnly = false,
-    fileEditing = true,
+    limits = null,
   } = {}
 ) {
   if (suggestFix) {
@@ -812,16 +896,27 @@ export function systemBlocksFor(
       instructions: projectInstructionsPrompt(projectInstructions),
     }
   }
-  const sections = [pdfTools ? SYSTEM_PROMPT : CORE_PROMPT_NO_PDF_TOOLS]
+  const sections = [
+    corePrompt({
+      pdfTools,
+      editing: !cannotEditFiles(limits),
+      compiling: limits?.compiling !== false,
+    }),
+  ]
   if (pdfHighlight) sections.push(HIGHLIGHT_PROMPT)
-  const collaboration = collaborationPrompt({ reviewing, history })
+  const collaboration = collaborationPrompt({ reviewing, history, limits })
   if (collaboration) sections.push(collaboration)
   if (webTools) sections.push(webSearch ? WEB_TOOLS_PROMPT : WEB_FETCH_PROMPT)
-  sections.push(MODES_PROMPT, SLASH_COMMANDS_PROMPT, STYLE_MEMORY_PROMPT)
+  sections.push(
+    cannotChangeProject(limits) ? NO_CHANGES_MODES_PROMPT : MODES_PROMPT,
+    SLASH_COMMANDS_PROMPT
+  )
+  // Style preferences are saved by editing a file
+  if (!cannotEditFiles(limits)) sections.push(STYLE_MEMORY_PROMPT)
   const connectorsBlock = connectorsPrompt(connectors, connectorState)
   if (connectorsBlock) sections.push(connectorsBlock)
-  if (reviewOnly) sections.push(reviewerPrompt({ reviewing }))
-  else if (!fileEditing) sections.push(NO_FILE_EDITING_PROMPT)
+  const restrictions = limitsSection(limits)
+  if (restrictions) sections.push(restrictions)
   return {
     shared: sections.join('\n\n'),
     instructions: projectInstructionsPrompt(projectInstructions),

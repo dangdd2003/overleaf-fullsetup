@@ -237,6 +237,7 @@ describe('GitBridgeApiController', function () {
       Settings.security = { sessionSecret: 'test-secret-12345' }
       sinon.stub(UserGetter.promises, 'getUser').resolves({ _id: 'user-123' })
       sinon.stub(AuthorizationManager.promises, 'canUserReadProject').resolves(true)
+      sinon.stub(AuthorizationManager.promises, 'isRestrictedUserForProject').resolves(false)
     })
 
     it('calls next() when a valid token is provided in query', async function () {
@@ -275,6 +276,14 @@ describe('GitBridgeApiController', function () {
     it('rechecks project access for signed files', async function () {
       req.query.token = GitBridgeFileTokenManager.createSubjectToken(projectId, fileId, 'user-123')
       AuthorizationManager.promises.canUserReadProject.resolves(false)
+      await GitBridgeApiController.requireFileAccess(req, res, next)
+      expect(statusCalls[0]).toBe(403)
+      expect(next.called).toBe(false)
+    })
+
+    it('refuses viewers who joined through a link, who may not see history', async function () {
+      req.session = { user: { _id: 'user-123' } }
+      AuthorizationManager.promises.isRestrictedUserForProject.resolves(true)
       await GitBridgeApiController.requireFileAccess(req, res, next)
       expect(statusCalls[0]).toBe(403)
       expect(next.called).toBe(false)
@@ -357,8 +366,7 @@ describe('GitBridgeApiController', function () {
 
       GitBridgeApiController.adaptFileParams(req, res, next)
 
-      expect(req.params.Project_id).toBe('p-1')
-      expect(req.params.File_id).toBe('f-1')
+      expect(req.params).toEqual({ Project_id: 'p-1', File_id: 'f-1' })
       expect(next.calledOnce).toBe(true)
     })
   })
@@ -698,6 +706,7 @@ describe('GitBridgeApiController', function () {
       Settings.security = { sessionSecret: 'test-secret-12345' }
       sinon.stub(UserGetter.promises, 'getUser').resolves({ _id: 'user-123' })
       sinon.stub(AuthorizationManager.promises, 'canUserReadProject').resolves(true)
+      sinon.stub(AuthorizationManager.promises, 'isRestrictedUserForProject').resolves(false)
     })
 
     it('calls next() when a valid blob token is provided in query', async function () {

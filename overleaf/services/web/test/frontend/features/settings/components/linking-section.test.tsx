@@ -95,17 +95,17 @@ describe('<LinkingSection />', function () {
 
   it('renders Project Synchronisation section with Google Drive widget when googleDriveSyncEnabled is true', async function () {
     window.metaAttributesCache.set('ol-googleDriveSyncEnabled', true)
-    window.metaAttributesCache.set('ol-paidIntegrationAccess', true)
+    fetchMock.get('/auth/google-drive/status', { isLinked: false })
     renderSectionWithProviders()
 
     expect(screen.getByText(/Project synchronisation/i)).to.exist
-    expect(screen.getByText('Google Drive')).to.exist
+    expect(await screen.findByText('Google Drive')).to.exist
     expect(
       screen.getByText(
-        /Keep your Overleaf projects in sync with your Google Drive account/
+        /All projects you own are synced both ways with your Google Drive account automatically/
       )
     ).to.exist
-    expect(screen.getByRole('button', { name: /Link/ })).to.exist
+    expect(await screen.findByRole('link', { name: 'Link' })).to.exist
   })
 
   it('does not render Project Synchronisation section when googleDriveSyncEnabled and gitBridgeEnabled are false and not SaaS', async function () {

@@ -256,6 +256,8 @@ if (Settings.cookieRollingSession) {
 
 webRouter.use(ReferalConnect.use)
 await expressLocals(webRouter, privateApiRouter, publicApiRouter)
+// Before any route, so that what modules expose reaches the pages of all of them
+await Modules.applyMiddleware(webRouter, 'localsMiddleware')
 webRouter.use(SessionAutostartMiddleware.invokeCallbackMiddleware)
 
 webRouter.use(function checkIfSiteClosed(req, res, next) {

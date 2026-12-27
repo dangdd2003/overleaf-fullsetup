@@ -23,6 +23,7 @@ import { buildPagination } from '../util/Pagination.mjs'
 import {
   scopeCopy,
   categoryTiles,
+  categoryTitleKey,
   filterLinks,
   LISTING_DESCRIPTION_KEY,
 } from '../util/GalleryCopy.mjs'
@@ -121,6 +122,11 @@ function searchState(req) {
     query: q.slice(0, SEARCH_QUERY_MAX),
     page: PAGE_PARAM_REGEX.test(page) ? page : '',
   }
+}
+
+function tagTitle(req, { name, title }) {
+  const key = categoryTitleKey(name)
+  return (key && req.i18n?.translate(key)) || title || name
 }
 
 function toCard(item, badge = null) {
@@ -258,9 +264,10 @@ export function renderTagged(scope) {
         backHref: scopeBase(scope),
         tag: {
           ...tag,
+          title: tagTitle(req, tag),
           related: tag.related.map(related => ({
             name: related.name,
-            title: related.title || related.name,
+            title: tagTitle(req, related),
             href: taggedHref(scope, related.name),
           })),
         },
@@ -363,7 +370,7 @@ export async function renderDetail(req, res, next) {
           .filter(tag => tag?.name)
           .map(tag => ({
             name: tag.name,
-            title: tag.title || tag.name,
+            title: tagTitle(req, tag),
             href: taggedHref('gallery', tag.name),
           })),
         openHref:

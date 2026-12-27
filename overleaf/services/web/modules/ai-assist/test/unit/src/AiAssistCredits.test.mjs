@@ -43,9 +43,14 @@ function fakeCollection() {
   }
 }
 
-function service({ clock = () => new Date('2026-02-28T23:59:59Z'), ...options } = {}) {
+// A site that saved 100 monthly credits, unless a test sets its own config
+function service({
+  clock = () => new Date('2026-02-28T23:59:59Z'),
+  getCreditsConfig = async () => ({ monthlyAllowance: 100, topUpExpiryDays: 365 }),
+  ...options
+} = {}) {
   const collection = fakeCollection()
-  return { ...createCreditService({ collection: async () => collection, isEnabled: async () => true, now: clock, ...options }), collection }
+  return { ...createCreditService({ collection: async () => collection, isEnabled: async () => true, now: clock, getCreditsConfig, ...options }), collection }
 }
 
 describe('personal AI credits', () => {
@@ -106,11 +111,34 @@ describe('personal AI credits', () => {
     expect(featureUsage.features.chat).toEqual({ credits: 0, requests: 0 })
   })
 
-  it('gives 100 credits a month without any settings or credit data', async () => {
-    const s = service()
+  it('has no monthly limit without any settings or credit data, and still records usage', async () => {
+    const s = service({ getCreditsConfig: async () => ({ monthlyAllowance: null, topUpExpiryDays: null }) })
     expect(await s.getCredits(uid)).toMatchObject({
-      allowance: 100, customAllowance: null, bonus: 0, used: 0, topUpRemaining: 0, remaining: 100,
+      allowance: null, customAllowance: null, bonus: 0, used: 0, topUpRemaining: 0, monthlyRemaining: null, remaining: null,
     })
+    const held = await s.debitCredits(uid, 1000)
+    expect(held.remaining).toBe(null)
+    expect(await s.getCredits(uid)).toMatchObject({ used: 1000, remaining: null })
+    expect(await s.getCreditsForUsers([uid])).toMatchObject([{ used: 1000, remaining: null }])
+  })
+
+  it('reserves and settles without a monthly limit, then stops at a limit an admin sets later', async () => {
+    const s = service({ getCreditsConfig: async () => ({ monthlyAllowance: null, topUpExpiryDays: null }) })
+    const first = await s.reserveCredits(uid, 900)
+    const second = await s.reserveCredits(uid, 900)
+    await s.settleReservation(uid, first.reservation, 10)
+    await s.settleReservation(uid, second.reservation, 20)
+    expect(await s.getCredits(uid)).toMatchObject({ used: 30, remaining: null })
+    expect(await s.setMonthlyAllowance(uid, 40)).toMatchObject({ allowance: 40, remaining: 10 })
+    await assert.rejects(s.reserveCredits(uid, 11), { code: 'aiCreditsExhausted' })
+  })
+
+  it('lets a user have a limit of their own, and clears it back to no limit', async () => {
+    const s = service({ getCreditsConfig: async () => ({ monthlyAllowance: null, topUpExpiryDays: null }) })
+    await s.debitCredits(uid, 500)
+    expect(await s.getCredits(uid)).toMatchObject({ allowance: null, remaining: null, used: 500 })
+    expect(await s.setMonthlyAllowance(uid, 600)).toMatchObject({ allowance: 600, remaining: 100 })
+    expect(await s.setMonthlyAllowance(uid, null)).toMatchObject({ allowance: null, remaining: null })
   })
 
   it('follows the site default at once, without touching a value set for one user', async () => {
@@ -126,7 +154,7 @@ describe('personal AI credits', () => {
     expect(mine).toEqual(await s.getCredits(uid))
     expect(theirs).toMatchObject({ allowance: 500, remaining: 500 })
     expect(await s.setMonthlyAllowance(other, null)).toMatchObject({ allowance: 40, customAllowance: null })
-    for (const value of [-1, 1.5, 1_000_001, 'many', '']) {
+    for (const value of [-1, 1.5, 1_000_001, 'many']) {
       await assert.rejects(s.setMonthlyAllowance(uid, value), { status: 400 })
     }
   })

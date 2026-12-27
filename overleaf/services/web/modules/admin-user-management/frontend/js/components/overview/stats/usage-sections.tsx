@@ -331,6 +331,8 @@ function syncErrorLabel(code: string, t: T) {
       return t('admin_stats_reconnect', 'Must reconnect')
     case 'rate_limited':
       return t('admin_stats_rate_limited', 'Too many requests to the provider')
+    case 'folder_missing':
+      return t('admin_stats_folder_missing', 'Folder deleted or moved')
     case 'sync_failed':
       return t('admin_stats_sync_failed', 'Sync failed')
     default:
@@ -400,25 +402,25 @@ export function IntegrationSection({ section }: { section: Section }) {
           stats={[
             [
               t(
-                'admin_stats_drive_outbound',
-                'Projects waiting to go to Google Drive'
+                'admin_stats_cloud_outbound',
+                'Projects waiting to go to the cloud'
               ),
               v => v.outbound,
             ],
             [
-              t('admin_stats_drive_queued', 'Google Drive jobs: queued'),
+              t('admin_stats_cloud_queued', 'Cloud jobs: queued'),
               v => v.queued,
             ],
             [
-              t('admin_stats_drive_running', 'Google Drive jobs: running'),
+              t('admin_stats_cloud_running', 'Cloud jobs: running'),
               v => v.running,
             ],
             [
-              t('admin_stats_drive_completed', 'Google Drive jobs: completed'),
+              t('admin_stats_cloud_completed', 'Cloud jobs: completed'),
               v => v.completed,
             ],
             [
-              t('admin_stats_drive_failed', 'Google Drive jobs: failed'),
+              t('admin_stats_cloud_failed', 'Cloud jobs: failed'),
               v => v.failed,
             ],
           ]}
@@ -432,8 +434,8 @@ export function IntegrationSection({ section }: { section: Section }) {
           }),
           countTable(t, {
             title: t(
-              'admin_stats_cloud_errors',
-              'Why projects do not sync with Dropbox or Nextcloud'
+              'admin_stats_cloud_sync_errors',
+              'Why projects do not sync with Dropbox, Google Drive or Nextcloud'
             ),
             part: parts.cloudErrors,
             label: row => syncErrorLabel(row.key, t),

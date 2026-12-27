@@ -13,6 +13,8 @@ const {
   WebApiRequestFailedError,
 } = Errors
 
+const REQUEST_TIMEOUT_MS = 30 * 1000
+
 async function joinProject(projectId, user) {
   const userId = user._id
   logger.debug({ projectId, userId }, 'sending join project request to web')
@@ -30,6 +32,7 @@ async function joinProject(projectId, user) {
         userId,
         anonymousAccessToken: user.anonymousAccessToken,
       },
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     })
   } catch (error) {
     if (error instanceof RequestFailedError) {

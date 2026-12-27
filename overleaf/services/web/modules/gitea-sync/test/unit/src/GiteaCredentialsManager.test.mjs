@@ -137,17 +137,12 @@ describe('Gitea access gate', function () {
     expect(await M.hasAccess(USER)).toBe(false)
   })
 
-  it('grants on an override of true', async function () {
-    hoisted.override = { giteaSync: true }
-    expect(await M.hasAccess(USER)).toBe(true)
-  })
-
-  it('denies on an override of false', async function () {
+  it('denies on an admin override of false', async function () {
     hoisted.override = { giteaSync: false }
     expect(await M.hasAccess(USER)).toBe(false)
   })
 
-  it('grants when there is no override', async function () {
+  it('grants by default when there is no override', async function () {
     expect(await M.hasAccess(USER)).toBe(true)
   })
 })

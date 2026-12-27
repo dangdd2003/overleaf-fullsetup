@@ -101,7 +101,7 @@ function AccessRequestRow({
   const { t } = useTranslation()
   // Built with static t() calls so the keys are extracted (never t(dynamicKey)).
   const privilegeLabels: Record<RequestedPrivilegeLevel, string> = {
-    readAndWrite: t('editor'),
+    readAndWrite: t('role_editor'),
     review: t('reviewer'),
   }
   const [privilege, setPrivilege] = useState<RequestedPrivilegeLevel>(
@@ -204,7 +204,7 @@ function AccessRequestRow({
                   privilege === 'readAndWrite' ? 'check' : undefined
                 }
               >
-                {t('editor')}
+                {t('role_editor')}
               </DropdownMenuItem>
               <DropdownMenuItem
                 as="button"

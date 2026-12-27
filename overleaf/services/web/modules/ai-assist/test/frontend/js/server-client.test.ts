@@ -115,6 +115,21 @@ describe('ServerProviderClient', function () {
     }
   })
 
+  it('keeps the status of the provider from the error line', async function () {
+    fakeFetch.resolves(
+      ndjsonResponse([
+        '{"type":"error","error":{"code":"providerError","message":"Slow down","status":429}}\n',
+      ])
+    )
+    try {
+      await collect(new ServerProviderClient(settings))
+      expect.fail('should reject')
+    } catch (error: any) {
+      expect(error).to.be.instanceOf(ProviderError)
+      expect(error.status).to.equal(429)
+    }
+  })
+
   it('treats a stream without done as interrupted', async function () {
     fakeFetch.resolves(ndjsonResponse(['{"type":"text","text":"x"}\n']))
     try {
@@ -134,6 +149,12 @@ describe('ServerProviderClient', function () {
       expect(error.code).to.equal('network')
       expect(error.message).to.equal('The provider stream ended unexpectedly.')
     }
+  })
+
+  it('sends the selected Fast role on the in-page chat relay', async function () {
+    fakeFetch.resolves(ndjsonResponse(['{"type":"done"}\n']))
+    await collect(new ServerProviderClient(settings, { chatModel: 'fast' }))
+    expect(JSON.parse(fakeFetch.firstCall.args[1].body).chatModel).to.equal('fast')
   })
 
   describe('retry policy', function () {

@@ -102,6 +102,17 @@ describe('Oauth2TokenInfoController', () => {
     ).toBe(true)
   })
 
+  it('passes a failed token lookup on, so that the request is answered', async () => {
+    req.headers.authorization = 'Bearer olp_token'
+    const error = new Error('database down')
+    sinon.stub(PersonalAccessTokenManager, 'validateToken').rejects(error)
+    const next = sinon.stub()
+
+    await Oauth2TokenInfoController.getTokenInfo(req, res, next)
+    await new Promise(resolve => setImmediate(resolve))
+    expect(next.calledWith(error)).toBe(true)
+  })
+
   it('rejects a token that does not carry the git_bridge scope', async () => {
     req.headers.authorization = 'Bearer olp_mcponlytoken'
     sinon.stub(PersonalAccessTokenManager, 'validateToken').resolves({

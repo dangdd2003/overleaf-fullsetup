@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { Card } from 'react-bootstrap'
 import classNames from 'classnames'
 import { useTranslation } from 'react-i18next'
@@ -138,6 +138,7 @@ function ResponseBlock({
   const media = Object.entries(content || {})
   const example = showExample ? jsonExample(spec, content) : undefined
   const expandable = media.length > 0
+  const [open, setOpen] = useState(status.startsWith('2'))
 
   const head = (
     <>
@@ -158,30 +159,37 @@ function ResponseBlock({
   }
 
   return (
-    <details className="api-docs-response" open={status.startsWith('2')}>
+    <details
+      className="api-docs-response"
+      open={open}
+      onToggle={event => setOpen(event.currentTarget.open)}
+    >
       <summary className="api-docs-response-head">{head}</summary>
-      <div className="api-docs-response-body">
-        {media.map(([mediaType, mediaObject]) => (
-          <div key={mediaType} className="api-docs-media">
-            <span className="api-docs-media-type">{mediaType}</span>
-            {isBinaryMedia(spec, mediaType, mediaObject) ? (
-              <p className="api-docs-muted">
-                {t('api_docs_binary_download', 'Binary file download.')}
-              </p>
-            ) : (
-              <SchemaTable spec={spec} schema={mediaObject.schema} />
-            )}
-          </div>
-        ))}
-        {example !== undefined && (
-          <CodeBlock
-            label={t('api_docs_example_status', 'Example __status__', {
-              status,
-            })}
-            code={JSON.stringify(example, null, 2)}
-          />
-        )}
-      </div>
+      {/* Schema tables of closed responses would be most of the page's DOM */}
+      {open && (
+        <div className="api-docs-response-body">
+          {media.map(([mediaType, mediaObject]) => (
+            <div key={mediaType} className="api-docs-media">
+              <span className="api-docs-media-type">{mediaType}</span>
+              {isBinaryMedia(spec, mediaType, mediaObject) ? (
+                <p className="api-docs-muted">
+                  {t('api_docs_binary_download', 'Binary file download.')}
+                </p>
+              ) : (
+                <SchemaTable spec={spec} schema={mediaObject.schema} />
+              )}
+            </div>
+          ))}
+          {example !== undefined && (
+            <CodeBlock
+              label={t('api_docs_example_status', 'Example __status__', {
+                status,
+              })}
+              code={JSON.stringify(example, null, 2)}
+            />
+          )}
+        </div>
+      )}
     </details>
   )
 }

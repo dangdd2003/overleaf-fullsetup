@@ -441,8 +441,11 @@ function formSentHelper(el: HTMLElement) {
 }
 
 function formValidationHelper(el: HTMLFormElement) {
-  el.querySelectorAll('input, textarea').forEach(inputEl => {
-    const element = inputEl as HTMLInputElement | HTMLTextAreaElement
+  el.querySelectorAll('input, textarea, select').forEach(inputEl => {
+    const element = inputEl as
+      | HTMLInputElement
+      | HTMLTextAreaElement
+      | HTMLSelectElement
     if (
       element.willValidate &&
       !inputEl.hasAttribute('data-ol-no-custom-form-validation-messages')

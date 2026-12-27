@@ -3,6 +3,7 @@ import type { Message as MessageType } from '@/features/chat/context/chat-contex
 import { useUserContext } from '@/shared/context/user-context'
 import { User } from '../../../../../types/user'
 import MessageGroup from '@/features/chat/components/message-group'
+import { formatDate, pageLanguage } from '@/utils/dates'
 
 const FIVE_MINUTES = 5 * 60 * 1000
 const TIMESTAMP_GROUP_SIZE = FIVE_MINUTES
@@ -10,6 +11,8 @@ const TIMESTAMP_GROUP_SIZE = FIVE_MINUTES
 function formatTimestamp(date: moment.MomentInput) {
   if (!date) {
     return 'N/A'
+  } else if (pageLanguage() !== 'en') {
+    return formatDate(date)
   } else {
     return `${moment(date).format('h:mm a')} ${moment(date).calendar()}`
   }

@@ -286,9 +286,11 @@ describe('ConnectorsWidget', function () {
     expect(await screen.findByTestId('connectors-settings')).to.exist
     expect(await screen.findByTestId('connectors-empty')).to.exist
     expect(screen.getByText('Connectors')).to.exist
-    expect(screen.getByText(/Not configured/i)).to.exist
-    expect(screen.getByRole('button', { name: /Add custom connector/i })).to
-      .exist
+    // One empty message, and no filled button among the settings rows
+    expect(screen.getAllByText(/configured/i)).to.have.length(1)
+    expect(
+      screen.getByRole('button', { name: /Add custom connector/i }).className
+    ).to.include('btn-secondary')
   })
 
   it('renders configured connectors with status badges and URLs', async function () {

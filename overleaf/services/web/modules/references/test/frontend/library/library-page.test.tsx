@@ -188,6 +188,40 @@ describe('My Library page', function () {
     }
   })
 
+  describe('uploading a file', function () {
+    const upload = (size: number) => {
+      const file = new File(['@misc{k, title = {T}}'], 'a.bib')
+      Object.defineProperty(file, 'size', { value: size })
+      Object.defineProperty(file, 'text', { value: async () => 'text' })
+      fireEvent.change(
+        document.querySelector('input[type="file"]') as HTMLInputElement,
+        { target: { files: [file] } }
+      )
+    }
+
+    it('says the limit is reached when the file is too large to send', async function () {
+      fetchMock.post('/library/references/parse', 413)
+      render(<LibraryRoot trashed={false} />)
+      await screen.findAllByRole('progressbar')
+      upload(20 * 1024 * 1024)
+      await screen.findByText(/reached its size limit of 10 MB/)
+    })
+
+    it('marks an entry that was cut off', async function () {
+      fetchMock.post('/library/references/parse', {
+        entries: [
+          { type: 'misc', key: 'k', fields: { title: 'T' }, unclosed: true },
+        ],
+        errors: [],
+      })
+      fetchMock.post('/library/references/match', { matches: [false] })
+      render(<LibraryRoot trashed={false} />)
+      await screen.findAllByRole('progressbar')
+      upload(10)
+      await screen.findByText(/This entry may be incomplete/)
+    })
+  })
+
   it('shows the empty state with an add action', async function () {
     render(<LibraryRoot trashed={false} />)
     expect(

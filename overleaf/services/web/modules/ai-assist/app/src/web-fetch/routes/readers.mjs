@@ -4,7 +4,7 @@ import { makeDocument } from "../document.mjs";
 import { REQUEST_TIMEOUT_MS } from "../transport.mjs";
 import { isoDay, webError } from "../util.mjs";
 import { classifyFailure } from "../routing.mjs";
-import { mcpTarget, readViaMcp } from "../mcp.mjs";
+import { mcpTarget, mcpTimeoutMs, readViaMcp } from "../mcp.mjs";
 
 /**
  * Hosted services that read a page for us.
@@ -88,12 +88,45 @@ export function firecrawlRequest(endpoint = {}, path) {
  * web_fetch and for the pages a search reads alike.
  */
 export function firecrawlScrapeOptions(scrape = {}) {
-  const { pdfMode, country, languages, ...rest } = scrape;
+  const {
+    pdfMode,
+    pdfMaxPages,
+    country,
+    languages,
+    includeLinks,
+    includeImages,
+    includeFrames,
+    ...rest
+  } = scrape;
+  const keepsAll = includeLinks !== false && includeImages !== false;
   return {
-    formats: ["markdown"],
+    formats: keepsAll
+      ? ["markdown"]
+      : [
+          {
+            type: "markdown",
+            includeLinks: includeLinks !== false,
+            includeImages: includeImages !== false,
+          },
+        ],
     onlyMainContent: true,
     ...rest,
-    ...(pdfMode ? { parsers: [{ type: "pdf", mode: pdfMode }] } : {}),
+    ...(includeFrames
+      ? { includeFrames: includeFrames === "auto" ? "auto" : true }
+      : {}),
+    // Naming one parser turns the others off, so images are named too
+    ...(pdfMode || pdfMaxPages
+      ? {
+          parsers: [
+            {
+              type: "pdf",
+              ...(pdfMode ? { mode: pdfMode } : {}),
+              ...(pdfMaxPages ? { maxPages: pdfMaxPages } : {}),
+            },
+            "image",
+          ],
+        }
+      : {}),
     ...(country || languages
       ? {
           location: {
@@ -128,6 +161,44 @@ export function exaTimeoutMs(timeoutMs) {
   return READER_TIMEOUT_MS;
 }
 
+/**
+ * What Exa returns for a page, as its Search and Contents APIs both take it.
+ * Text that is not asked for is not requested, so it is not paid for either.
+ */
+export function exaContents(options, { text: wantsText }) {
+  const pick = (names) =>
+    Object.fromEntries(
+      Object.entries(names).filter(([, value]) => value !== undefined),
+    );
+  const orTrue = (object) => (Object.keys(object).length > 0 ? object : true);
+  return pick({
+    text: wantsText
+      ? orTrue(
+          pick({
+            maxCharacters: options.maxCharacters,
+            includeHtmlTags: options.includeHtmlTags || undefined,
+            verbosity: options.verbosity,
+            linkStyle: options.linkStyle,
+            includeSections: options.includeSections,
+            excludeSections: options.excludeSections,
+          }),
+        )
+      : undefined,
+    highlights: options.highlights
+      ? orTrue(
+          pick({
+            maxCharacters: options.highlightCharacters,
+            query: options.highlightsQuery,
+          }),
+        )
+      : undefined,
+    // Exa takes an object here, never true
+    summary: options.summary ? pick({ query: options.summaryQuery }) : undefined,
+    maxAgeHours: options.maxAgeHours,
+    livecrawlTimeout: options.livecrawlTimeout,
+  });
+}
+
 /** Long enough for Parallel to hit its extract timeout. */
 export function parallelTimeoutMs(timeoutSeconds) {
   if (Number.isInteger(timeoutSeconds) && timeoutSeconds > 0) {
@@ -149,7 +220,13 @@ export function jinaHeaders(apiKey, read = {}, { fresh = false } = {}) {
     "X-Timeout": read.timeout ? String(read.timeout) : undefined,
     "X-Target-Selector": read.targetSelector,
     "X-Remove-Selector": read.removeSelector,
+    "X-Preset": read.preset,
+    "X-Respond-Timing": read.respondTiming,
     "X-Retain-Images": read.retainImages,
+    "X-Retain-Links": read.retainLinks,
+    "X-Retain-Media": read.retainMedia,
+    "X-Remove-Overlay": flag(read.removeOverlay),
+    "X-Robots-Txt": flag(read.robotsTxt),
     "X-With-Generated-Alt": flag(read.withGeneratedAlt),
     "X-With-Iframe": flag(read.withIframe),
     "X-With-Shadow-Dom": flag(read.withShadowDom),
@@ -162,6 +239,7 @@ export function jinaHeaders(apiKey, read = {}, { fresh = false } = {}) {
         ? undefined
         : String(read.cacheTolerance),
     "X-Token-Budget": read.tokenBudget ? String(read.tokenBudget) : undefined,
+    "X-Max-Tokens": read.maxTokens ? String(read.maxTokens) : undefined,
     "X-Wait-For-Selector": read.waitForSelector,
     DNT: read.dnt ? "1" : undefined,
   };
@@ -210,6 +288,9 @@ export function readerTimeoutMs(name, router) {
       READER_TIMEOUT_MS,
       parallelTimeoutMs(endpoint?.read?.timeoutSeconds),
     );
+  }
+  if (name === "mcp") {
+    return Math.max(READER_TIMEOUT_MS, mcpTimeoutMs(endpoint, 0));
   }
   return READER_TIMEOUT_MS;
 }
@@ -298,6 +379,10 @@ export function websearchapiReader(
             url,
             returnFormat: "markdown",
             ...scrape,
+            // Its docs name both; the published schema only knows this one
+            ...(scrape.retainImages
+              ? { retain_images: scrape.retainImages === "all" }
+              : {}),
             ...(fresh ? { noCache: true } : {}),
           }),
         },
@@ -336,6 +421,7 @@ export function tavilyReader(
           urls: url,
           extract_depth: extract.extractDepth,
           format: extract.format,
+          include_published_date: extract.includePublishedDate,
           timeout: extract.timeout,
         }),
       },
@@ -359,7 +445,14 @@ export function tavilyReader(
     const content = text(result.raw_content);
     const format = extract.format === "text" ? "text" : "markdown";
     const title = format === "markdown" ? /^# (.+)$/m.exec(content)?.[1] : "";
-    return makeDocument({ url, title: text(title), text: content, format });
+    const published = isoDay(result.published_date);
+    return makeDocument({
+      url,
+      title: text(title),
+      text: content,
+      format,
+      ...(published ? { published } : {}),
+    });
   });
 }
 
@@ -392,7 +485,8 @@ function firecrawlReaderFor(provider) {
             body: JSON.stringify({
               url,
               ...firecrawlScrapeOptions(scrape),
-              ...(fresh ? { maxAge: 0 } : {}),
+              // Lockdown reads only what Firecrawl has saved
+              ...(fresh && !scrape.lockdown ? { maxAge: 0 } : {}),
             }),
           },
           {
@@ -492,44 +586,21 @@ export function exaReader(
   const targetEndpoints = endpointsFor("exa", { endpoints, router });
   return withEndpoints("exa", targetEndpoints, router, async (endpoint) => {
     const read = endpoint.read ?? {};
-    const textOption = read.maxCharacters
-      ? {
-          maxCharacters: read.maxCharacters,
-          ...(read.includeHtmlTags ? { includeHtmlTags: true } : {}),
-        }
-      : read.includeHtmlTags
-        ? { includeHtmlTags: true }
-        : true;
-
-    const highlightsOption = read.highlights
-      ? read.numSentences || read.highlightsPerUrl || read.highlightsQuery
-        ? {
-            ...(read.numSentences ? { numSentences: read.numSentences } : {}),
-            ...(read.highlightsPerUrl
-              ? { highlightsPerUrl: read.highlightsPerUrl }
-              : {}),
-            ...(read.highlightsQuery ? { query: read.highlightsQuery } : {}),
-          }
-        : true
-      : undefined;
-
-    const summaryOption = read.summary
-      ? read.summaryQuery
-        ? { query: read.summaryQuery }
-        : true
-      : undefined;
-
+    // Without the full text there must be something else to read
+    const fullText = read.fullText !== false;
     const payload = {
       urls: [url],
-      text: textOption,
-      ...(highlightsOption ? { highlights: highlightsOption } : {}),
-      ...(summaryOption ? { summary: summaryOption } : {}),
-      ...(read.livecrawl ? { livecrawl: read.livecrawl } : {}),
-      ...(read.livecrawlTimeout
-        ? { livecrawlTimeout: read.livecrawlTimeout }
-        : {}),
+      ...exaContents(
+        {
+          ...read,
+          highlights: !fullText && (read.highlights || !read.summary),
+        },
+        { text: fullText },
+      ),
       ...(read.subpages ? { subpages: read.subpages } : {}),
-      ...(read.subpageTarget ? { subpageTarget: read.subpageTarget } : {}),
+      ...(read.subpages && read.subpageTarget
+        ? { subpageTarget: read.subpageTarget }
+        : {}),
     };
 
     const body = await apiJson(
@@ -563,10 +634,19 @@ export function exaReader(
         `${READER_LABELS.exa} could not read ${url}: no content returned.`,
       );
     }
-    const content =
+    // The summary goes first, then the page and the subpages read with it
+    const content = [
+      text(data.summary),
       text(data.text) ||
-      (Array.isArray(data.highlights) ? data.highlights.join("\n\n") : "") ||
-      text(data.summary);
+        (Array.isArray(data.highlights) ? data.highlights.join("\n\n") : ""),
+      ...(Array.isArray(data.subpages) ? data.subpages : []).map((page) =>
+        text(page?.text)
+          ? `# ${text(page.title) || text(page.url)}\n${text(page.url)}\n\n${page.text}`
+          : "",
+      ),
+    ]
+      .filter(Boolean)
+      .join("\n\n");
 
     if (!content) {
       throw webError(
@@ -600,12 +680,13 @@ export function parallelReader(
       const read = endpoint.read ?? {};
 
       const advanced_settings = {};
-      advanced_settings.full_content = read.fullContent !== false;
-
-      if (Number.isInteger(read.maxCharsPerResult)) {
-        advanced_settings.excerpt_settings = {
-          max_chars_per_result: read.maxCharsPerResult,
-        };
+      const limit = Number.isInteger(read.maxCharsPerResult)
+        ? { max_chars_per_result: read.maxCharsPerResult }
+        : null;
+      advanced_settings.full_content =
+        read.fullContent !== false && (limit ?? true);
+      if (limit && read.fullContent === false) {
+        advanced_settings.excerpt_settings = limit;
       }
 
       const fetchPolicy = {};
@@ -624,9 +705,8 @@ export function parallelReader(
 
       const payload = {
         urls: [url],
-        ...(Object.keys(advanced_settings).length > 0
-          ? { advanced_settings }
-          : {}),
+        ...(read.mode ? { mode: read.mode } : {}),
+        advanced_settings,
       };
 
       const body = await apiJson(
@@ -701,7 +781,7 @@ export function mcpReader(
       mcpTarget(endpoint, {
         fetchFn,
         signal,
-        timeoutMs: REQUEST_TIMEOUT_MS,
+        timeoutMs: mcpTimeoutMs(endpoint, REQUEST_TIMEOUT_MS),
       }),
       url,
     );

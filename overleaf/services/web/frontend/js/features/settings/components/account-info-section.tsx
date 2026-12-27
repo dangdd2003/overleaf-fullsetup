@@ -16,7 +16,10 @@ import OLFormText from '@/shared/components/ol/ol-form-text'
 
 function AccountInfoSection() {
   const { t } = useTranslation()
-  const { hasAffiliationsFeature } = getMeta('ol-ExposedSettings')
+  const { hasAffiliationsFeature, hasMultipleEmailsFeature } =
+    getMeta('ol-ExposedSettings')
+  // The emails section then lists the emails and changes the primary one
+  const hasEmailsSection = hasAffiliationsFeature || hasMultipleEmailsFeature
   const isExternalAuthenticationSystemUsed = getMeta(
     'ol-isExternalAuthenticationSystemUsed'
   )
@@ -49,7 +52,7 @@ function AccountInfoSection() {
   }
 
   const canUpdateEmail =
-    !hasAffiliationsFeature && !isExternalAuthenticationSystemUsed
+    !hasEmailsSection && !isExternalAuthenticationSystemUsed
   const canUpdateNames = shouldAllowEditingDetails
 
   const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
@@ -72,7 +75,7 @@ function AccountInfoSection() {
     <>
       <h3 id="update-account-info">{t('update_account_info')}</h3>
       <form id="account-info-form" onSubmit={handleSubmit}>
-        {hasAffiliationsFeature ? null : (
+        {hasEmailsSection ? null : (
           <ReadOrWriteFormGroup
             id="email-input"
             type="email"

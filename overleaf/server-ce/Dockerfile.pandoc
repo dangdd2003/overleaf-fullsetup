@@ -3,18 +3,18 @@
 # Runs Word/Markdown/HTML conversions when SANDBOXED_COMPILES=true
 # (PANDOC_IMAGE). Upstream's quay.io/sharelatex/pandoc is not public.
 #
-#   docker build -t pandoc:3.9 - < overleaf/server-ce/Dockerfile.pandoc
+#   docker build -t pandoc:3.14 - < overleaf/server-ce/Dockerfile.pandoc
 #
 # Keep Alpine on the release pandoc/core is built on (it supplies the shared
 # libraries).
 # -----------------------------------------------------------
 
 # Official multi-arch build (amd64, arm64)
-FROM pandoc/core:3.9-alpine AS pandoc
+FROM pandoc/core:3.14-alpine AS pandoc
 
 # Only the pandoc binary is copied over: no pandoc-crossref, and no entrypoint,
 # as clsi passes the whole command itself
-FROM alpine:3.23
+FROM alpine:3.24
 
 # gmp, libffi, lua: pandoc's shared libraries. zip: packs conversion results.
 # rsvg-convert and a font: SVG images, with their text, in Word exports.

@@ -1,5 +1,5 @@
 import { expect } from 'chai'
-import { render, screen, fireEvent } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import fetchMock from 'fetch-mock'
 import { EditorContext } from '@/shared/context/editor-context'
 import { SplitTestProvider } from '@/shared/context/split-test-context'
@@ -86,6 +86,9 @@ describe('Gitea settings', function () {
       '<meta name="ol-giteaSyncEnabled" data-type="boolean" content="">'
     fetchMock.get('/auth/gitea/status', { linked: false })
     render(<GiteaSettingsWidget />)
+    const link = screen.getByRole('button', { name: 'Link Gitea' }) as HTMLButtonElement
+    await waitFor(() => expect(link.disabled).to.equal(false))
+    fireEvent.click(link)
     expect(await screen.findByLabelText('Access token')).to.exist
     expect(screen.getByLabelText('Server address')).to.exist
   })

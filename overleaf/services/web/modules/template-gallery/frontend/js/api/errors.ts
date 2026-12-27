@@ -111,6 +111,9 @@ export function errorMessage(t: TFunction, err: unknown): string {
   const key =
     err.status === 401
       ? LOGIN_REQUIRED_KEY
-      : `template_gallery_admin_error_${err.code}`
+      : [
+          `template_gallery_admin_error_${err.code}`,
+          `template_gallery_publish_error_${err.code}`,
+        ]
   return t(key, { defaultValue: generic })
 }

@@ -43,7 +43,7 @@ export const UnsavedDocsProvider: FC<React.PropsWithChildren> = ({
     ? 120
     : 30
   const MAX_UNSAVED_SECONDS_PREMIUM = intermittentConnectionImprovementsEnabled
-    ? 600
+    ? 1800
     : 30
 
   const maxUnsavedSecondsLimit = isPremiumUser

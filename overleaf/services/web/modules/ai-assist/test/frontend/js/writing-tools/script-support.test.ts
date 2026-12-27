@@ -8,7 +8,7 @@ describe('writing tools: script support', function () {
     expect(scriptWarning('Chinese (Simplified)', ARTICLE + '\\usepackage{amsmath}')).to.deep.equal({
       kind: 'script',
       message:
-        'Chinese (Simplified) text may not compile here: the document loads nothing for its script (for example xeCJK or ctex).',
+        'Chinese (Simplified) text may not compile here: the document loads nothing for its script (for example xeCJK, ctex).',
     })
     expect(scriptWarning('Japanese', ARTICLE + '\\usepackage{fontspec}')?.kind).to.equal('script')
   })

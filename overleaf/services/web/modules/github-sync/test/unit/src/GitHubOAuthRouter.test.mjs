@@ -163,21 +163,13 @@ const syncManagerMock = () => ({
     promises: {
       getState: async projectId => db.projectStates.get(String(projectId)) || null,
       getStatus: async projectId => ({ status: 'synced', projectId }),
-      pull: async projectId => {
+      sync: async (projectId, message) => {
         if (db.syncBusy) {
           const err = new Error('Project is currently busy syncing')
           err.code = 'busy'
           throw err
         }
-        return { status: 'pulled', projectId }
-      },
-      push: async (projectId, message) => {
-        if (db.syncBusy) {
-          const err = new Error('Project is currently busy syncing')
-          err.code = 'busy'
-          throw err
-        }
-        return { status: 'pushed', projectId, message }
+        return { status: 'synced', projectId, message }
       },
       unlinkProject: async projectId => {
         db.unlinkedProjects.push(String(projectId))
@@ -665,7 +657,7 @@ describe('GitHubSyncRouter routes', function () {
     expect(jsonResult.code).to.equal('forbidden')
   })
 
-  it('pull returns 404 notLinked when project is not linked', async function () {
+  it('sync returns 404 notLinked when project is not linked', async function () {
     const routes = {}
     const webRouter = {
       get: (path, ...handlers) => { routes[path] = handlers[handlers.length - 1] },
@@ -682,12 +674,12 @@ describe('GitHubSyncRouter routes', function () {
       },
     }
 
-    await routes['/project/:projectId/github/pull'](req, res)
+    await routes['/project/:projectId/github/sync'](req, res)
     expect(statusSet).to.equal(404)
     expect(jsonResult.code).to.equal('notLinked')
   })
 
-  it('pull returns 403 when user is not the linked owner', async function () {
+  it('sync returns 403 when user is not the linked owner', async function () {
     db.projectStates.set('proj-1', { user_id: 'other-user' })
     const routes = {}
     const webRouter = {
@@ -705,12 +697,12 @@ describe('GitHubSyncRouter routes', function () {
       },
     }
 
-    await routes['/project/:projectId/github/pull'](req, res)
+    await routes['/project/:projectId/github/sync'](req, res)
     expect(statusSet).to.equal(403)
     expect(jsonResult.code).to.equal('only_project_owner_can_link_github')
   })
 
-  it('pull returns 409 when sync is busy', async function () {
+  it('sync returns 409 when sync is busy', async function () {
     db.projectStates.set('proj-1', { user_id: 'user-1' })
     db.syncBusy = true
     const routes = {}
@@ -729,12 +721,12 @@ describe('GitHubSyncRouter routes', function () {
       },
     }
 
-    await routes['/project/:projectId/github/pull'](req, res)
+    await routes['/project/:projectId/github/sync'](req, res)
     expect(statusSet).to.equal(409)
     expect(jsonResult.code).to.equal('busy')
   })
 
-  it('push performs push operation for linked owner', async function () {
+  it('sync passes the commit message on for the linked owner', async function () {
     db.projectStates.set('proj-1', { user_id: 'user-1' })
     const routes = {}
     const webRouter = {
@@ -751,9 +743,9 @@ describe('GitHubSyncRouter routes', function () {
     let jsonResult
     const res = { json: data => { jsonResult = data } }
 
-    await routes['/project/:projectId/github/push'](req, res)
+    await routes['/project/:projectId/github/sync'](req, res)
     expect(jsonResult).to.deep.equal({
-      status: 'pushed',
+      status: 'synced',
       projectId: 'proj-1',
       message: 'commit msg',
     })

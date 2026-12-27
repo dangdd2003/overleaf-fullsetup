@@ -11,6 +11,7 @@ vi.mock('../../../../../app/src/infrastructure/RateLimiter.mjs', () => ({ RateLi
 vi.mock('../../../../../app/src/infrastructure/Validation.mjs', () => ({ getRawReqInput: req => req }))
 vi.mock('../../../../file-sync/app/src/GuardedHttpClient.mjs', () => ({ default: { request: vi.fn() } }))
 vi.mock('../../../app/src/models/NextcloudSyncModels.mjs', () => ({ NextcloudCredentials: { findOne: vi.fn() } }))
+vi.mock('../../../app/src/NextcloudProjects.mjs', () => ({ projects: { accountLinked: vi.fn(async () => {}) } }))
 vi.mock('../../../app/src/NextcloudAccount.mjs', () => ({ default: { requireAccess: vi.fn(), checkConfigured: vi.fn(), hasAccess: vi.fn(), store: vi.fn(), unlink: vi.fn() } }))
 
 const routes = {}
@@ -47,8 +48,17 @@ describe('Nextcloud login routes', () => {
     const res = response()
     GuardedHttpClient.request.mockResolvedValueOnce(json({ ...flow, poll: { ...flow.poll, endpoint: 'https://cloud.example/sub-evil/poll' } }))
     await routes['/auth/nextcloud/link'](req, res)
-    expect(res.status).toHaveBeenCalledWith(502)
+    expect(res.status).toHaveBeenCalledWith(503)
     expect(req.session.nextcloudLogin).to.equal(undefined)
+  })
+  it('names the app to Nextcloud and passes on why a server was refused', async () => {
+    const req = { session: { userId: 'u' }, body: { serverUrl: 'https://cloud.example' } }
+    GuardedHttpClient.request.mockRejectedValueOnce({ code: 'redirect_refused', status: 302 })
+    const res = response()
+    await routes['/auth/nextcloud/link'](req, res)
+    expect(GuardedHttpClient.request.mock.calls[0][1].headers['User-Agent']).toMatch(/^[\x20-\x7e]+$/)
+    expect(res.status).toHaveBeenCalledWith(503)
+    expect(res.json.mock.calls[0][0].code).to.equal('redirect_refused')
   })
   it('rejects another user or expired session before making a request', async () => {
     const req = { session: { userId: 'other', nextcloudLogin: { userId: 'u', createdAt: Date.now(), serverUrl: 'https://cloud.example/sub', endpoint: flow.poll.endpoint } } }
@@ -66,9 +76,10 @@ describe('Nextcloud login routes', () => {
   })
   it('reports account status without revealing credentials', async () => {
     Account.hasAccess.mockResolvedValue(false)
-    NextcloudCredentials.findOne.mockResolvedValue({ serverUrl: 'https://cloud.example', loginName: 'alice', encryptedAppPassword: 'cipher', reconnectRequired: true })
+    const linkedAt = new Date('2026-03-04T12:00:00.000Z')
+    NextcloudCredentials.findOne.mockResolvedValue({ serverUrl: 'https://cloud.example', loginName: 'alice', encryptedAppPassword: 'cipher', linkedAt, reconnectRequired: true })
     const res = response()
     await routes['/auth/nextcloud/status']({ session: { userId: 'u' } }, res)
-    expect(res.json).toHaveBeenCalledWith({ linked: true, username: 'alice', serverUrl: 'https://cloud.example', reconnectRequired: true, turnedOff: true })
+    expect(res.json).toHaveBeenCalledWith({ linked: true, username: 'alice', serverUrl: 'https://cloud.example', linkedAt, reconnectRequired: true, turnedOff: true })
   })
 })

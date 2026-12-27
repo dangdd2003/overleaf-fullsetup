@@ -97,7 +97,7 @@ export interface Meta {
   'ol-brandVariation': Record<string, any>
   'ol-canUseAddSeatsFeature': boolean
   'ol-canUseClsiCache': boolean
-  'ol-canUseFastCompile': boolean
+  'ol-canUseCurrentPageCompile': boolean
   'ol-canUseFlexibleLicensing': boolean
   'ol-canUsePng2Pdf': boolean
 
@@ -329,6 +329,7 @@ export interface Meta {
   'ol-referenceLinkingErrorMessage': string
   'ol-referenceLinkingSuccessMessage': string
   'ol-ro-mirror-on-client-no-local-storage': boolean
+  'ol-safeCompilers': ProjectCompiler[]
   'ol-samlError': SAMLError | undefined
   'ol-script-log': ScriptLogType
   'ol-script-logs': ScriptLogType[]
@@ -402,6 +403,7 @@ export interface Meta {
   'ol-translationIoNotLoaded': string
   'ol-translationLoadErrorMessage': string
   'ol-translationMaintenance': string
+  'ol-translationUnableToConnect': string
   'ol-translationUnableToJoin': string
   'ol-trialDisabledReason': string | undefined
   'ol-usGovBannerVariant': USGovBannerVariant

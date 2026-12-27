@@ -27,6 +27,7 @@ export function AddSecondaryEmailPrompt() {
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false)
   const { ref: recaptchaRef, getReCaptchaToken } = useRecaptcha()
   const location = useLocation()
+  const { recaptchaSiteKey, recaptchaDisabled } = getMeta('ol-ExposedSettings')
 
   if (!isReady) {
     return null
@@ -117,7 +118,7 @@ export function AddSecondaryEmailPrompt() {
           </p>
         </form>
       </Interstitial>
-      {!getMeta('ol-ExposedSettings').recaptchaDisabled?.addEmail && (
+      {recaptchaSiteKey && !recaptchaDisabled?.addEmail && (
         <div className="mt-5">
           <RecaptchaConditions />
         </div>

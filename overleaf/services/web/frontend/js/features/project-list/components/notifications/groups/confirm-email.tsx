@@ -5,6 +5,7 @@ import { useProjectListContext } from '../../../context/project-list-context'
 import { UserEmailData } from '../../../../../../../types/user-email'
 import ResendConfirmationCodeModal from '@/features/settings/components/emails/resend-confirmation-code-modal'
 import { ReactNode, useState } from 'react'
+import { pageLanguage } from '@/utils/dates'
 
 const ssoAvailable = ({ samlProviderId, affiliation }: UserEmailData) => {
   const { hasSamlFeature, hasSamlBeta } = getMeta('ol-ExposedSettings')
@@ -101,9 +102,9 @@ function getEmailDeletionDate(emailData: UserEmailData, signUpDate: string) {
       )
       if (currentDate >= notificationStartDate) {
         if (currentDate > emailDeletionDate) {
-          return new Date().toLocaleDateString(undefined, dateOptions)
+          return new Date().toLocaleDateString(pageLanguage(), dateOptions)
         }
-        return emailDeletionDate.toLocaleDateString(undefined, dateOptions)
+        return emailDeletionDate.toLocaleDateString(pageLanguage(), dateOptions)
       }
     }
   }

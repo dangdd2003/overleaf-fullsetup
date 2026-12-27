@@ -71,7 +71,7 @@ describe('AiAssistWebToolsController', function () {
     expect(tools.execute.called).to.equal(false)
   })
 
-  it('reports search availability without executing tools', async function () {
+  it('reports search availability without executing tools or issuing a fix ticket', async function () {
     for (const available of [true, false]) {
       tools.getToolSpecs = () => [{ name: 'web_fetch' }, ...(available ? [{ name: 'web_search' }] : [])]
       const r = res()
@@ -133,17 +133,26 @@ describe('AiAssistWebToolsController', function () {
     const r = res()
     await controller.execute(req({ name: 'web_fetch' }, { webSearchSettings: { sourceMode: 'server' } }), r)
     expect(r.statusCode).to.equal(403)
+    expect(JSON.stringify(r.body)).to.not.match(/plan/i)
     expect(tools.execute.called).to.equal(false)
     const availability = res()
     await controller.searchAvailability(req({}, {}), availability)
     expect(availability.body).to.deep.equal({ available: false })
   })
 
-  it('offers every web tool of the server configuration', async function () {
+  it('offers search to every account an admin switched on', async function () {
+    adminSwitches.value = { webTools: true }
+    const r = res()
+    await controller.specs(req({}, { webSearchSettings: { sourceMode: 'server' } }), r)
+    expect(r.body.specs.map(spec => spec.name)).to.deep.equal(['web_search', 'web_fetch'])
+  })
+
+  it('offers every web tool, and no search turn', async function () {
     controller = new AiAssistWebToolsController({ providerStore: controller.providerStore })
     const r = res()
     await controller.specs(req({}, { webSearchSettings: { sourceMode: 'server' } }), r)
     expect(r.body.specs.map(spec => spec.name)).to.deep.equal(['web_search', 'web_fetch'])
+    expect(r.body.searchTurn).to.equal(undefined)
   })
 
   it('refuses unknown tool names', async function () {

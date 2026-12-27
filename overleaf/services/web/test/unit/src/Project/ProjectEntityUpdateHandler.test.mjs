@@ -2234,6 +2234,12 @@ describe('ProjectEntityUpdateHandler', function () {
         .should.equal(true)
     })
 
+    it('fires the fileModified hook with the new path and the source', function (ctx) {
+      ctx.Modules.promises.hooks.fire
+        .calledWith('fileModified', projectId, docId, ctx.endPath, ctx.source)
+        .should.equal(true)
+    })
+
     it('sends the changes in project structure to the doc updater', function (ctx) {
       ctx.DocumentUpdaterHandler.promises.updateProjectStructure
         .calledWith(
@@ -2277,6 +2283,12 @@ describe('ProjectEntityUpdateHandler', function () {
       it('moves the entity in mongo', function (ctx) {
         ctx.ProjectEntityMongoUpdateHandler.promises.renameEntity
           .calledWith(projectId, docId, 'doc', ctx.newDocName, userId)
+          .should.equal(true)
+      })
+
+      it('fires the fileModified hook with the new path and the source', function (ctx) {
+        ctx.Modules.promises.hooks.fire
+          .calledWith('fileModified', projectId, docId, ctx.endPath, ctx.source)
           .should.equal(true)
       })
 

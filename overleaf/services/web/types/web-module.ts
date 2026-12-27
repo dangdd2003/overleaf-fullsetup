@@ -66,6 +66,7 @@ export type WebModule = {
     [name: string]: RequestHandler
   }
   sessionMiddleware?: (webRouter: any, options: any) => void
+  localsMiddleware?: (webRouter: any) => void
   start?: () => Promise<void>
   appMiddleware?: (app: any) => void
   linkedFileAgents?: {

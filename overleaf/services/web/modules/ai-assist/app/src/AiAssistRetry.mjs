@@ -55,8 +55,10 @@ export function resolveRetryPolicy(name) {
   }
 }
 
-// A connect timeout is the slowest failure to repeat: two more tries at most
-const MAX_TIMEOUT_RETRIES = 2
+// A connect timeout is the slowest failure to repeat, and a reply that was cut
+// off is paid for again on every try: two more tries at most
+const MAX_COSTLY_RETRIES = 2
+const COSTLY_CODES = new Set(['providerTimeout', 'providerStream'])
 
 function policyOf(policy) {
   return typeof policy === 'string'
@@ -219,7 +221,7 @@ export function planRetry(err, { attempt = 0, policy, random = Math.random }) {
   if (!verdict.retryable || attempt >= resolved.maxRetries) {
     return { retry: false, error: err }
   }
-  if (err.code === 'providerTimeout' && attempt >= MAX_TIMEOUT_RETRIES) {
+  if (COSTLY_CODES.has(err.code) && attempt >= MAX_COSTLY_RETRIES) {
     return { retry: false, error: err }
   }
 

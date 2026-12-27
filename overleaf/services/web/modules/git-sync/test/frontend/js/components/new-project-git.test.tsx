@@ -70,11 +70,10 @@ describe('NewProjectGitMenu', function () {
     await waitFor(() =>
       expect(fetchMock.callHistory.called('/auth/gitlab/status')).to.equal(true)
     )
-    await new Promise(resolve => setTimeout(resolve, 50))
     expect(isLocked(menuItem('GitLab'))).to.equal(true)
   })
 
-  it('enables the item and calls onClick once the status is known', async function () {
+  it('enables the item and calls onClick when linked', async function () {
     fetchMock.get('/auth/gitlab/status', { linked: true })
     let clicked = false
     wrap(<NewProjectGitMenu provider={provider} onClick={() => (clicked = true)} />)

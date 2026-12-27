@@ -8,6 +8,7 @@ fi
 
 source /etc/overleaf/env.sh
 export LISTEN_ADDRESS=127.0.0.1
+export METRICS_APP_NAME="web"
 export ENABLED_SERVICES="web"
 export WEB_PORT="4000"
 

@@ -35,7 +35,7 @@ function callback(req, res, next) {
       logger.warn({ err }, 'github oauth callback failed')
       return res.redirect('/user/settings?github=error#project-sync')
     }
-    return res.redirect('/user/settings')
+    return res.redirect('/user/settings#project-sync')
   })(req, res, next)
 }
 

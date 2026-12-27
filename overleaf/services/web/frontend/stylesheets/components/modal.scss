@@ -33,6 +33,10 @@
     --bs-modal-footer-border-color: var(--border-divider-dark);
     --bs-heading-color: var(--content-primary-dark);
 
+    // Disabled dropdowns, such as "Select a file" before a project is chosen,
+    // otherwise keep a light background on the dark dialog
+    --select-bg-disabled: var(--bg-dark-disabled);
+
     color-scheme: dark;
 
     @include themed-links;

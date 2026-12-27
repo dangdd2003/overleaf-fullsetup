@@ -14,7 +14,8 @@ const mocks = vi.hoisted(() => ({
   },
   sendEmail: vi.fn(),
   getUser: vi.fn(),
-  getProject: vi.fn(),
+  getProjectMembers: vi.fn(),
+  getThread: vi.fn(),
   recipients: vi.fn(),
 }))
 vi.mock('@overleaf/settings', () => ({ default: mocks.settings }))
@@ -25,14 +26,15 @@ vi.mock('../../../../../app/src/Features/Email/EmailHandler.mjs', () => ({
 vi.mock('../../../../../app/src/Features/User/UserGetter.mjs', () => ({
   default: { promises: { getUser: mocks.getUser } },
 }))
-vi.mock('../../../../../app/src/Features/Project/ProjectGetter.mjs', () => ({
-  default: { promises: { getProject: mocks.getProject } },
+vi.mock('../../../../../app/src/Features/Chat/ChatApiHandler.mjs', () => ({
+  default: { promises: { getThread: mocks.getThread } },
 }))
 vi.mock('../../../../../app/src/infrastructure/GracefulShutdown.mjs', () => ({
   addRequiredCleanupHandlerBeforeDrainingConnections: vi.fn(),
 }))
 vi.mock('../../../app/src/CommentNotificationHandler.mjs', () => ({
   resolveRecipients: mocks.recipients,
+  getProjectMembers: mocks.getProjectMembers,
 }))
 
 // Opt in against disposable Redis only; this suite clears DB 13.
@@ -60,7 +62,8 @@ describe.skipIf(!process.env.COMMENT_DIGEST_TEST_REDIS_HOST)(
         mocks.getUser.mockImplementation(async (id) =>
           id === 'recipient' ? recipient : author
         )
-        mocks.getProject.mockResolvedValue(project)
+        mocks.getProjectMembers.mockResolvedValue(project)
+        mocks.getThread.mockResolvedValue({ messages: [] })
         mocks.recipients.mockResolvedValue([{ user: recipient }])
         const prefix = 'collaboration:comment-digest:{recipient:project}'
         const clockKey = `${prefix}:clock`
@@ -105,8 +108,12 @@ describe.skipIf(!process.env.COMMENT_DIGEST_TEST_REDIS_HOST)(
           expect(mocks.sendEmail).toHaveBeenCalledTimes(2)
           expect(await oldJob.getState()).toBe('failed')
           expect(await client.llen(sendingKey)).toBe(1)
-          expect(await queue.getDelayed()).toHaveLength(0)
           expect(await queue.getWaiting()).toHaveLength(0)
+          // The one for later. Without it, a new comment sends the batch too
+          const [later, ...others] = await queue.getDelayed()
+          expect(others).toHaveLength(0)
+          expect(later.data).toEqual(oldJob.data)
+          await later.remove()
 
           mocks.sendEmail.mockReset().mockResolvedValue()
           await batcher.queueCommentNotification(
@@ -180,7 +187,8 @@ describe.skipIf(!process.env.COMMENT_DIGEST_TEST_REDIS_HOST)(
       mocks.getUser.mockImplementation(async (id) =>
         id === 'recipient' ? recipient : author
       )
-      mocks.getProject.mockResolvedValue(project)
+      mocks.getProjectMembers.mockResolvedValue(project)
+      mocks.getThread.mockResolvedValue({ messages: [] })
       mocks.recipients.mockResolvedValue([{ user: recipient }])
       const prefix = 'collaboration:comment-digest:{recipient:project}'
       const keys = [

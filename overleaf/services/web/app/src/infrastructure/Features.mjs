@@ -50,6 +50,7 @@ const Features = {
       // Signing up takes a code sent by email, to prove who owns the address.
       // Registration requests additionally check the actual CLSI runner.
       case 'public-registration':
+      case 'signup-email-confirmation':
         return (
           Boolean(Settings.enablePublicRegistration) &&
           !Features.externalAuthenticationSystemUsed() &&
@@ -95,6 +96,13 @@ const Features = {
         return Boolean(
           Settings.enableAdminUserManagement ??
           process.env.ADMIN_USER_MANAGEMENT_ENABLED === 'true'
+        )
+      case 'multiple-emails':
+        // Every added address takes a code sent by email, to prove who owns it
+        return (
+          Features.hasFeature('admin-user-management') &&
+          !Settings.emailConfirmationDisabled &&
+          Boolean(Settings.email?.parameters)
         )
       case 'admin-project-management':
         return Boolean(

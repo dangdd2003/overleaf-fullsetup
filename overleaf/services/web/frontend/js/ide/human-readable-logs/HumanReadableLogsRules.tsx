@@ -135,6 +135,12 @@ const rules: Rule[] = [
     regexToMatch: /LaTeX Error: Unknown graphics extension: \..+/,
   },
   {
+    // The compile leaves such an image out of the PDF
+    ruleId: 'hint_no_bounding_box',
+    regexToMatch:
+      /LaTeX Error: Cannot determine size of graphic in .+\.(jpe?g|png|pdf) \(no BoundingBox\)/i,
+  },
+  {
     ruleId: 'hint_unknown_float_option_h',
     regexToMatch: /LaTeX Error: Unknown float option `H/,
   },

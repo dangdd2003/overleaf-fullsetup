@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import OLFormControl from '@/shared/components/ol/ol-form-control'
+import OLFormFeedback from '@/shared/components/ol/ol-form-feedback'
 import OLFormGroup from '@/shared/components/ol/ol-form-group'
 import OLFormLabel from '@/shared/components/ol/ol-form-label'
 import OLFormText from '@/shared/components/ol/ol-form-text'
@@ -54,6 +55,7 @@ export default function EntryForm({
   const id = useId()
   const fieldId = (name: string) => `${id}-field-${name}`
   const [keyTouched, setKeyTouched] = useState(value.key !== '')
+  const keyInvalid = value.key !== '' && !isValidKey(value.key)
   const entryType = value.type ? getEntryType(value.type) : null
   const types = useMemo(() => getAllEntryTypes(), [])
 
@@ -127,7 +129,16 @@ export default function EntryForm({
 
   const helpText = (name: string) => {
     const help = fieldHelp(name, t)
-    return help && <OLFormText id={`${fieldId(name)}-help`}>{help}</OLFormText>
+    return (
+      <>
+        {!hasBalancedBraces(value.fields[name] ?? '') && (
+          <OLFormFeedback type="invalid" className="d-block">
+            {t('ai_assist_latex_braces_unbalanced')}
+          </OLFormFeedback>
+        )}
+        {help && <OLFormText id={`${fieldId(name)}-help`}>{help}</OLFormText>}
+      </>
+    )
   }
 
   return (
@@ -173,12 +184,17 @@ export default function EntryForm({
               value={value.key}
               readOnly={readOnly}
               aria-describedby={readOnly ? undefined : `${id}-key-help`}
-              isInvalid={value.key !== '' && !isValidKey(value.key)}
+              isInvalid={keyInvalid}
               onChange={e => {
                 setKeyTouched(true)
                 onChange({ ...value, key: e.target.value.trim() })
               }}
             />
+            {keyInvalid && (
+              <OLFormFeedback type="invalid" className="d-block">
+                {t('library_invalid_key')}
+              </OLFormFeedback>
+            )}
             {!readOnly && (
               <OLFormText id={`${id}-key-help`}>
                 {t('auto_generated_from_the_author_and_year_if_left_blank')}

@@ -61,15 +61,6 @@ describe('model-fallback', function () {
     expect(canOfferTryWithFast(request)).to.equal(true)
   })
 
-  it('does not offer Try with Fast when the credits are exhausted', function () {
-    providerStore.writeSettings(ADV)
-    providerStore.writeFastSettings(FAST)
-
-    expect(
-      canOfferTryWithFast({ modelRole: 'advanced', errorCode: 'aiCreditsExhausted' })
-    ).to.equal(false)
-  })
-
   it('offers Try with Fast only when Advanced failed, Fast is available, and Fast supports the request', function () {
     providerStore.writeSettings(ADV)
     providerStore.writeFastSettings(FAST)
@@ -79,6 +70,9 @@ describe('model-fallback', function () {
     ).to.equal(true)
     expect(
       canOfferTryWithFast({ modelRole: 'fast', errorCode: 'providerError' })
+    ).to.equal(false)
+    expect(
+      canOfferTryWithFast({ modelRole: 'advanced', errorCode: 'aiCreditsExhausted' })
     ).to.equal(false)
     expect(
       canOfferTryWithFast({ modelRole: 'advanced', errorCode: 'aborted' })

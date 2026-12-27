@@ -241,12 +241,15 @@ describe('SuggestFixPanel background run', function () {
     expect(fetchMock.callHistory.calls(APPROVE)).to.have.length(0)
   })
 
-  for (const code of ['providerError', 'providerTimeout']) {
+  for (const [code, reason] of [
+    ['providerError', 'Couldn’t finish this request.'],
+    ['providerTimeout', 'The AI provider did not respond in time.'],
+  ]) {
     it(`shows terminal ${code} instead of an indefinite spinner`, async function () {
       const stream = await start()
       stream.send({ type: 'error', code, message: '' })
       const alert = await screen.findByRole('alert')
-      expect(alert.textContent).to.include('Couldn’t finish this request.')
+      expect(alert.textContent).to.include(reason)
       expect(screen.queryByRole('button', { name: 'Stop' })).not.to.exist
       expect(screen.getByRole('button', { name: /Retry/ })).to.exist
       expect(stream.closed).to.be.true
@@ -254,17 +257,17 @@ describe('SuggestFixPanel background run', function () {
   }
 
   it('stops only the fix run when Stop is clicked', async function () {
-    customLocalStorage.setItem(`ai-assist:active-run:${PROJECT_ID}`, 'run-main')
+    customLocalStorage.setItem(`ai-assist:active-run:anonymous:${PROJECT_ID}`, 'run-main')
     const stream = await start()
     fireEvent.click(await screen.findByRole('button', { name: 'Stop' }))
     await waitFor(() => expect(fetchMock.callHistory.calls(STOP)).to.have.length(1))
     stream.send({ type: 'turnFinished', reason: 'aborted' })
     await waitFor(() => expect(stream.closed).to.be.true)
-    expect(customLocalStorage.getItem(`ai-assist:active-run:${PROJECT_ID}`)).to.equal('run-main')
+    expect(customLocalStorage.getItem(`ai-assist:active-run:anonymous:${PROJECT_ID}`)).to.equal('run-main')
   })
 
   it('stops its own run and closes the stream on unmount without clearing main chat', async function () {
-    customLocalStorage.setItem(`ai-assist:active-run:${PROJECT_ID}`, 'run-main')
+    customLocalStorage.setItem(`ai-assist:active-run:anonymous:${PROJECT_ID}`, 'run-main')
     const { unmount } = renderPanel()
     open()
     await waitFor(() => expect(FakeEventSource.instances).to.have.length(1))
@@ -272,6 +275,6 @@ describe('SuggestFixPanel background run', function () {
     await waitFor(() => expect(fetchMock.callHistory.calls(STOP)).to.have.length(1))
     FakeEventSource.instances[0].send({ type: 'turnFinished', reason: 'aborted' })
     await waitFor(() => expect(FakeEventSource.instances[0].closed).to.be.true)
-    expect(customLocalStorage.getItem(`ai-assist:active-run:${PROJECT_ID}`)).to.equal('run-main')
+    expect(customLocalStorage.getItem(`ai-assist:active-run:anonymous:${PROJECT_ID}`)).to.equal('run-main')
   })
 })

@@ -16,6 +16,8 @@ export const DropboxSyncUserCredentialsSchema = new Schema(
     reconnectRequired: { type: Boolean, default: false },
     linkedAt: { type: Date, default: Date.now },
     lastUsedAt: { type: Date },
+    // Last webhook for this account; a recent one lets account checks run less often
+    lastWebhookAt: { type: Date },
     updatedAt: { type: Date },
   },
   { collection: 'dropboxSyncUserCredentials', minimize: false }

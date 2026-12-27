@@ -147,6 +147,33 @@ describe('AiAssistTools', function () {
     })
   })
 
+  describe('with a project whose documents can be listed without text', function () {
+    const scope = { projectId: 'p1', userId: '012345678901234567890123' }
+
+    beforeEach(function () {
+      delete mockEntityHandler.getDocIdByPath
+      mockEntityHandler.getAllDocPaths = sinon
+        .stub()
+        .resolves([{ _id: 'doc-1', name: 'main.tex', path: '/main.tex' }])
+      mockEntityHandler.getAllDocs.resolves([
+        { _id: 'doc-1', path: 'main.tex', lines: ['saved text'] },
+      ])
+    })
+
+    it('reads a file without loading the text of all documents', async function () {
+      const res = await tools.execute('read_file', { path: 'main.tex' }, scope)
+      expect(res.path).to.equal('main.tex')
+      expect(res.content).to.include('target text')
+      sinon.assert.notCalled(mockEntityHandler.getAllDocs)
+    })
+
+    it('falls back to the saved text when the live text cannot be read', async function () {
+      mockDocUpdater.getDocument.rejects(new Error('down'))
+      const res = await tools.execute('read_file', { path: 'main.tex' }, scope)
+      expect(res.content).to.equal('1: saved text')
+    })
+  })
+
   it('reads lines from a document via read_file', async function () {
     const res = await tools.execute(
       'read_file',
@@ -1013,6 +1040,21 @@ describe('AiAssistTools', function () {
       .to.be.true
     expect(mockEditorController.promises.setRootDoc.calledWith('p1', 'doc-1'))
       .to.be.true
+  })
+
+  it('leaves out PhiTeX when the project owner has no access to it', async function () {
+    // the engine list of the tools has it, the site settings do not
+    mockSettings.safeCompilers.push('phitex')
+    const context = { projectId: 'p1', userId: '012345678901234567890123' }
+    const refused = await tools.execute(
+      'configure_compiler_settings',
+      { compiler: 'phitex' },
+      context
+    )
+    expect(refused.error).to.contain('PhiTeX')
+    expect(mockProjectOptionsHandler.setCompiler.called).to.be.false
+    const listed = await tools.execute('list_available_settings', {}, context)
+    expect(JSON.stringify(listed)).to.contain('xelatex').and.not.contain('phitex')
   })
 
   it('configures appearance preferences via configure_appearance_settings', async function () {

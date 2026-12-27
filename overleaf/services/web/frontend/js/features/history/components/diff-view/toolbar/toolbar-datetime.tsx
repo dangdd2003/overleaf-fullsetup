@@ -1,5 +1,5 @@
 import { Trans } from 'react-i18next'
-import { formatTime } from '../../../../utils/format-date'
+import { formatHistoryDateTime } from '@/features/history/utils/format-history-date'
 import type { HistoryContextValue } from '../../../context/types/history-context-value'
 
 type ToolbarDatetimeProps = {
@@ -15,11 +15,11 @@ export default function ToolbarDatetime({ selection }: ToolbarDatetimeProps) {
           // eslint-disable-next-line react/jsx-key
           components={[<time className="history-react-toolbar-time" />]}
           values={{
-            startTime: formatTime(
+            startTime: formatHistoryDateTime(
               selection.updateRange?.fromVTimestamp,
               'Do MMMM · h:mm a'
             ),
-            endTime: formatTime(
+            endTime: formatHistoryDateTime(
               selection.updateRange?.toVTimestamp,
               'Do MMMM · h:mm a'
             ),
@@ -33,7 +33,7 @@ export default function ToolbarDatetime({ selection }: ToolbarDatetimeProps) {
           // eslint-disable-next-line react/jsx-key
           components={[<time className="history-react-toolbar-time" />]}
           values={{
-            endTime: formatTime(
+            endTime: formatHistoryDateTime(
               selection.updateRange?.toVTimestamp,
               'Do MMMM · h:mm a'
             ),

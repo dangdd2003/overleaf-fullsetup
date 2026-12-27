@@ -405,7 +405,7 @@ describe('upstream-ai-search', () => {
     })
   })
 
-  describe('AiAssistWebTools fallback integration', () => {
+  describe('AiAssistWebTools upstream fallback integration', () => {
     const jinaSettings = () =>
       normalizeWebSearchSettings({
         providers: { jina: { enabled: true, apiKeys: ['jina-key'] } },
@@ -492,7 +492,7 @@ describe('upstream-ai-search', () => {
       assert.deepEqual(calledUrls, ['https://s.jina.ai/'])
     })
 
-    it('offers web_search even with fetchOnlyWebSettings when upstreamProvider is set', async () => {
+    it('offers web_search with fetchOnlyWebSettings when upstreamProvider is set', async () => {
       const fetchFn = async () =>
         jsonResponse({
           output: [

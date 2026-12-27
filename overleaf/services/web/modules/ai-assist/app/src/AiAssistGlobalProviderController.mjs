@@ -48,6 +48,21 @@ export class AiAssistGlobalProviderController {
 
   adminPage = async (req, res) => res.render(ADMIN_VIEW, { title: 'ai_assist_admin_page_title' })
 
+  legacyPage = async (req, res) => res.redirect(302, '/admin/ai')
+
+  get = async (req, res) => res.json({ provider: await this.store.getAdmin() })
+
+  save = async (req, res) => {
+    if (!req.body || !Object.hasOwn(req.body, 'provider')) {
+      return res.status(400).json({ error: 'Missing provider' })
+    }
+    try {
+      res.json({ provider: await this.store.save(req.body.provider) })
+    } catch (err) {
+      res.status(400).json({ error: adminErrorMessage(req, err) })
+    }
+  }
+
   getConfig = async (req, res) => res.json({
     ...await this.store.getAdminConfig(),
     creditsConfig: await this.configStore.getCreditsConfig(),
@@ -73,23 +88,31 @@ export class AiAssistGlobalProviderController {
     }
   }
 
-  webToolsResponse = webSearch => ({
+  webToolsResponse = async webSearch => ({
     webSearch,
     webToolsEnabled: Boolean(Settings.aiAssist?.webToolsEnabled),
-    serverSearchEnabled: Boolean(Settings.aiAssist?.serverWebSearch?.enabled),
-  })
-
-  getWebTools = async (req, res) => res.json({
-    ...this.webToolsResponse(await this.store.getAdminWebSearch()),
+    serverProviders: Object.entries(Settings.aiAssist?.serverWebSearch?.providers ?? {})
+      .filter(([, config]) => config.enabled)
+      .map(([type, config]) => ({
+        type,
+        credentials: (config.apiKeys ?? config.baseUrls ?? config.serverUrls ?? []).length,
+      })),
     secretsUnreadable: await this.store.hasUnreadableWebSearch(),
   })
+
+  getWebTools = async (req, res) =>
+    res.json(await this.webToolsResponse(await this.store.getAdminWebSearch()))
 
   saveWebTools = async (req, res) => {
     if (!req.body || !Object.hasOwn(req.body, 'webSearch')) return res.status(400).json({ error: 'Missing webSearch' })
     try {
-      return res.json(this.webToolsResponse(await this.store.saveWebSearch(req.body.webSearch)))
+      return res.json(await this.webToolsResponse(await this.store.saveWebSearch(req.body.webSearch)))
     } catch (err) {
-      return res.status(400).json({ error: adminErrorMessage(req, err) })
+      return res.status(400).json({
+        error: err.i18nKey && req.i18n
+          ? req.i18n.translate(err.i18nKey, err.i18nValues)
+          : adminErrorMessage(req, err),
+      })
     }
   }
 
@@ -103,7 +126,11 @@ export class AiAssistGlobalProviderController {
       ]
     }
 
-    const total = await this.userModel.countDocuments(filter).exec()
+    // Without a search, the collection's metadata has the count: no scan
+    const total = await (rawQuery
+      ? this.userModel.countDocuments(filter)
+      : this.userModel.estimatedDocumentCount()
+    ).exec()
     const pagination = creditListPage(req.query ?? {}, total)
     const users = await this.userModel
       .find(filter, { _id: 1, email: 1, first_name: 1, last_name: 1 })

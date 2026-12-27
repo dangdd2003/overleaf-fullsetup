@@ -46,9 +46,11 @@ export default function UsageMenuItem({ menuOpen }: { menuOpen: boolean }) {
         <OLModalBody>
           <CreditUsage balance={balance} loading={loading} />
         </OLModalBody>
-        <OLModalFooter>
-          <RequestCreditsButton />
-        </OLModalFooter>
+        {balance?.allowance !== null && (
+          <OLModalFooter>
+            <RequestCreditsButton />
+          </OLModalFooter>
+        )}
       </OLModal>
     </>
   )

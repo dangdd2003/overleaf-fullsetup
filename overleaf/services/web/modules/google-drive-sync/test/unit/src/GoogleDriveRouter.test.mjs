@@ -1,272 +1,72 @@
-import { describe, it, beforeEach, vi, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 
-const modulePath =
-  '../../../app/src/GoogleDriveRouter.mjs'
+const Settings = {
+  security: { sessionSecret: 'secret' },
+  siteUrl: 'https://example.com',
+  googleDrive: { clientId: 'id', clientSecret: 'secret' },
+}
+const hasGoogleDriveAccess = vi.fn()
 
+vi.mock('@overleaf/settings', () => ({ default: Settings }))
+vi.mock('@overleaf/logger', () => ({
+  default: { warn: vi.fn(), info: vi.fn(), error: vi.fn(), debug: vi.fn() },
+}))
+vi.mock('@overleaf/access-token-encryptor', () => ({ default: class {} }))
+vi.mock('../../../../../app/src/infrastructure/mongodb.mjs', () => ({ db: {} }))
+vi.mock('../../../../../app/src/Features/Authentication/AuthenticationController.mjs', () => ({
+  default: { requireLogin: () => vi.fn() },
+}))
+vi.mock('../../../../../app/src/Features/Authentication/SessionManager.mjs', () => ({
+  default: { getLoggedInUserId: () => '60d5ecb8b392d40015b6d5a1' },
+}))
+vi.mock('../../../app/src/GoogleDriveAccess.mjs', () => ({
+  hasGoogleDriveAccess,
+  getGoogleDriveAdminOverride: async () => null,
+}))
+vi.mock('../../../app/src/GoogleDriveWatchManager.mjs', () => ({ default: {} }))
+vi.mock('../../../app/src/GoogleDriveProjects.mjs', () => ({ projects: {} }))
+
+const { default: GoogleDriveRouter } = await import('../../../app/src/GoogleDriveRouter.mjs')
+
+// Uses the real controllers and OAuth manager, so a missing export shows here
 describe('GoogleDriveRouter', function () {
-  let GoogleDriveRouter
-  let webRouter
-  let publicApiRouter
-
-  const Features = {
-    hasFeature: vi.fn(),
+  const routes = {}
+  const add = (path, ...handlers) => {
+    routes[path] = handlers.at(-1)
   }
+  GoogleDriveRouter.apply({ get: add, post: add }, null, { post: add })
+  const response = () => ({ redirect: vi.fn(), status: vi.fn().mockReturnThis(), json: vi.fn() })
 
-  const AuthenticationController = {
-    requireLogin: vi.fn().mockReturnValue((req, res, next) => next()),
-  }
-
-  const AuthorizationMiddleware = {
-    ensureUserCanReadProject: vi.fn(),
-    ensureUserCanWriteProjectContent: vi.fn(),
-  }
-
-  const GoogleDriveController = {
-    startOAuth: vi.fn(),
-    oauthCallback: vi.fn(),
-    unlink: vi.fn(),
-    getUserStatus: vi.fn(),
-    getProjectStatus: vi.fn(),
-    syncProjectNow: vi.fn(),
-    scanExistingProjects: vi.fn(),
-    dismissConflicts: vi.fn(),
-    listSyncableProjects: vi.fn(),
-    getBulkSync: vi.fn(),
-    startBulkSync: vi.fn(),
-    cancelBulkSync: vi.fn(),
-    listImportableFolders: vi.fn(),
-    getImportJob: vi.fn(),
-    startImportJob: vi.fn(),
-    cancelImportJob: vi.fn(),
-  }
-
-  const GoogleDriveWebhookController = {
-    handleWebhook: vi.fn(),
-  }
-
-  vi.doMock('../../../../../app/src/infrastructure/Features.mjs', () => ({
-    default: Features,
-  }))
-  vi.doMock(
-    '../../../../../app/src/Features/Authentication/AuthenticationController.mjs',
-    () => ({
-      default: AuthenticationController,
-    })
-  )
-  vi.doMock(
-    '../../../../../app/src/Features/Authorization/AuthorizationMiddleware.mjs',
-    () => ({
-      default: AuthorizationMiddleware,
-    })
-  )
-  vi.doMock(
-    '../../../app/src/GoogleDriveController.mjs',
-    () => ({
-      default: GoogleDriveController,
-      ...GoogleDriveController,
-    })
-  )
-  vi.doMock(
-    '../../../app/src/GoogleDriveWebhookController.mjs',
-    () => ({
-      default: GoogleDriveWebhookController,
-      ...GoogleDriveWebhookController,
-    })
-  )
-
-  beforeEach(async function () {
-    vi.clearAllMocks()
-    Features.hasFeature.mockReturnValue(true)
-    AuthenticationController.requireLogin.mockReturnValue((req, res, next) =>
-      next()
-    )
-
-    webRouter = {
-      get: vi.fn(),
-      post: vi.fn(),
-      delete: vi.fn(),
-      use: vi.fn(),
-      csrf: {
-        disableDefaultCsrfProtection: vi.fn(),
-      },
-    }
-
-    publicApiRouter = {
-      get: vi.fn(),
-      post: vi.fn(),
-      delete: vi.fn(),
-      use: vi.fn(),
-    }
-
-    const mod = await import(modulePath)
-    GoogleDriveRouter = mod.default || mod.GoogleDriveRouter
+  it('has a handler for every route', function () {
+    for (const handler of Object.values(routes)) expect(handler).toBeTypeOf('function')
+    expect(routes).toHaveProperty(['/google-drive/webhook'])
   })
 
-  it('mounts all GoogleDrive routes onto webRouter and publicApiRouter when the feature is enabled', function () {
-    GoogleDriveRouter.apply(webRouter, null, publicApiRouter)
-
-    // Webhook route and CSRF disable
-    expect(webRouter.csrf.disableDefaultCsrfProtection).toHaveBeenCalledWith(
-      '/google-drive/webhook',
-      'POST'
-    )
-    expect(publicApiRouter.post).toHaveBeenCalledWith(
-      '/google-drive/webhook',
-      GoogleDriveWebhookController.handleWebhook
-    )
-
-    // 1. OAuth Start
-    expect(webRouter.get).toHaveBeenCalledWith(
-      '/auth/google-drive/oauth',
-      expect.any(Function),
-      GoogleDriveController.startOAuth
-    )
-
-    // 2. OAuth Callback
-    expect(webRouter.get).toHaveBeenCalledWith(
-      '/oauth/google-drive/callback',
-      expect.any(Function),
-      GoogleDriveController.oauthCallback
-    )
-    expect(webRouter.get).toHaveBeenCalledWith(
-      '/auth/google-drive/callback',
-      expect.any(Function),
-      GoogleDriveController.oauthCallback
-    )
-
-    // 3. Unlink Account
-    expect(webRouter.post).toHaveBeenCalledWith(
-      '/auth/google-drive/unlink',
-      expect.any(Function),
-      GoogleDriveController.unlink
-    )
-
-    // 4. User Status
-    expect(webRouter.get).toHaveBeenCalledWith(
-      '/auth/google-drive/status',
-      expect.any(Function),
-      GoogleDriveController.getUserStatus
-    )
-
-    // 5. Project Status
-    expect(webRouter.get).toHaveBeenCalledWith(
-      '/project/:Project_id/google-drive/status',
-      expect.any(Function),
-      AuthorizationMiddleware.ensureUserCanReadProject,
-      GoogleDriveController.getProjectStatus
-    )
-
-    // 6. Project Sync Now
-    expect(webRouter.post).toHaveBeenCalledWith(
-      '/project/:Project_id/google-drive/sync',
-      expect.any(Function),
-      AuthorizationMiddleware.ensureUserCanWriteProjectContent,
-      GoogleDriveController.syncProjectNow
-    )
-
-    // 7. Scan for existing Drive projects
-    expect(webRouter.post).toHaveBeenCalledWith(
-      '/auth/google-drive/scan-existing-projects',
-      expect.any(Function),
-      GoogleDriveController.scanExistingProjects
-    )
-
-    // 8. Dismiss conflicts
-    expect(webRouter.post).toHaveBeenCalledWith(
-      '/project/:Project_id/google-drive/conflicts/dismiss',
-      expect.any(Function),
-      AuthorizationMiddleware.ensureUserCanWriteProjectContent,
-      GoogleDriveController.dismissConflicts
-    )
-
-    // 9. Sync selected projects in the background
-    expect(webRouter.get).toHaveBeenCalledWith(
-      '/auth/google-drive/projects',
-      expect.any(Function),
-      GoogleDriveController.listSyncableProjects
-    )
-    expect(webRouter.get).toHaveBeenCalledWith(
-      '/auth/google-drive/bulk-sync',
-      expect.any(Function),
-      GoogleDriveController.getBulkSync
-    )
-    expect(webRouter.post).toHaveBeenCalledWith(
-      '/auth/google-drive/bulk-sync',
-      expect.any(Function),
-      GoogleDriveController.startBulkSync
-    )
-    expect(webRouter.post).toHaveBeenCalledWith(
-      '/auth/google-drive/bulk-sync/cancel',
-      expect.any(Function),
-      GoogleDriveController.cancelBulkSync
-    )
-
-    // 10. Scan and import Google Drive folders in the background
-    expect(webRouter.get).toHaveBeenCalledWith(
-      '/auth/google-drive/import-folders',
-      expect.any(Function),
-      GoogleDriveController.listImportableFolders
-    )
-    expect(webRouter.get).toHaveBeenCalledWith(
-      '/auth/google-drive/import-job',
-      expect.any(Function),
-      GoogleDriveController.getImportJob
-    )
-    expect(webRouter.post).toHaveBeenCalledWith(
-      '/auth/google-drive/import-job',
-      expect.any(Function),
-      GoogleDriveController.startImportJob
-    )
-    expect(webRouter.post).toHaveBeenCalledWith(
-      '/auth/google-drive/import-job/cancel',
-      expect.any(Function),
-      GoogleDriveController.cancelImportJob
-    )
+  it('sends an allowed user to the Google sign-in page', async function () {
+    hasGoogleDriveAccess.mockResolvedValue(true)
+    const res = response()
+    await routes['/auth/google-drive/oauth']({ session: {} }, res)
+    expect(res.redirect).toHaveBeenCalledWith(expect.stringContaining('https://accounts.google.com/'))
   })
 
-  it('works without publicApiRouter or webRouter.csrf', function () {
-    const plainWebRouter = {
-      get: vi.fn(),
-      post: vi.fn(),
-      delete: vi.fn(),
-    }
-    GoogleDriveRouter.apply(plainWebRouter)
+  it('refuses a user without access', async function () {
+    hasGoogleDriveAccess.mockResolvedValue(false)
+    const res = response()
+    await routes['/auth/google-drive/oauth']({ session: {} }, res)
+    expect(res.status).toHaveBeenCalledWith(403)
+  })
 
-    expect(plainWebRouter.get).toHaveBeenCalledWith(
-      '/auth/google-drive/oauth',
-      expect.any(Function),
-      GoogleDriveController.startOAuth
+  it('returns a cancelled sign-in to the integration section of the settings', async function () {
+    hasGoogleDriveAccess.mockResolvedValue(true)
+    const session = {}
+    await routes['/auth/google-drive/oauth']({ session }, response())
+    const res = response()
+    await routes['/oauth/google-drive/callback'](
+      { session, query: { state: Object.values(session)[0], error: 'access_denied' } },
+      res
     )
-  })
-
-  it('works when publicApiRouter is provided but webRouter.csrf is undefined', function () {
-    const plainWebRouter = {
-      get: vi.fn(),
-      post: vi.fn(),
-      delete: vi.fn(),
-    }
-    GoogleDriveRouter.apply(plainWebRouter, null, publicApiRouter)
-
-    expect(publicApiRouter.post).toHaveBeenCalledWith(
-      '/google-drive/webhook',
-      GoogleDriveWebhookController.handleWebhook
+    expect(res.redirect).toHaveBeenCalledWith(
+      '/user/settings?google-drive=denied#project-sync'
     )
-  })
-
-  it('does not mount any routes when Features.hasFeature returns false', function () {
-    Features.hasFeature.mockReturnValue(false)
-    GoogleDriveRouter.apply(webRouter, null, publicApiRouter)
-
-    expect(webRouter.get).not.toHaveBeenCalled()
-    expect(webRouter.post).not.toHaveBeenCalled()
-    expect(webRouter.delete).not.toHaveBeenCalled()
-    expect(publicApiRouter.post).not.toHaveBeenCalled()
-  })
-
-  it('never mounts the webhook on the private API router', function () {
-    const privateApiRouter = { post: vi.fn() }
-    GoogleDriveRouter.apply(webRouter, privateApiRouter, undefined)
-
-    expect(privateApiRouter.post).not.toHaveBeenCalled()
   })
 })

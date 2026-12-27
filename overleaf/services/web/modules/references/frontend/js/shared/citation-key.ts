@@ -1,4 +1,5 @@
 import { BibtexNameList } from '@shared/bibtex/bibtex-name.mts'
+import { foldLetters } from '../../../shared/fold-letters.mts'
 import type { RawFields } from './format'
 
 const YEAR = /\b\d{4}\b/
@@ -11,11 +12,7 @@ const YEAR = /\b\d{4}\b/
 export function baseCitationKey(fields: RawFields): string {
   const first = new BibtexNameList(fields.author ?? '').names[0]
   const surname = first
-    ? first
-        .toLast()
-        .normalize('NFD')
-        .replace(/\p{M}/gu, '')
-        .replace(/[^A-Za-z0-9]/g, '')
+    ? foldLetters(first.toLast()).replace(/[^A-Za-z0-9]/g, '')
     : ''
   const year =
     (fields.year ?? '').trim().match(YEAR)?.[0] ??

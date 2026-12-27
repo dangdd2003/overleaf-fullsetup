@@ -33,17 +33,26 @@ describe('project adapter', () => {
     })
     adapter = createProjectAdapter('project', 'user', 'sync')
   })
-  it('lists relative paths and reads docs and binary blobs', async () => {
+  it('lists relative paths and reads docs from the listing and binary blobs from history', async () => {
     expect(await adapter.listLocal()).toEqual(new Map([
       ['main.tex', { id: 'd1', version: '0', kind: 'doc' }],
       ['image.png', { id: 'f1', version: 'abc', kind: 'file' }],
       ['empty', { id: 'dir', version: 'folder', kind: 'folder' }],
     ]))
     expect(await adapter.readLocal('d1')).toEqual(Buffer.from('hello\nworld'))
+    expect(mocks.doc).not.toHaveBeenCalled()
     mocks.blob.mockResolvedValue({ stream: Readable.from([Buffer.from('binary')]) })
     expect(await adapter.readLocal('f1')).toEqual(Buffer.from('binary'))
     expect(mocks.blob).toHaveBeenCalledWith('project', 'abc', 'GET')
   })
+  it('an invalid name is listed as skipped and does not block the other entries', async () => {
+    tree.files.push({ path: '/a/../bad.png', file: { _id: 'f2', hash: 'x' } })
+    const listed = await adapter.listLocal()
+    expect(listed.get('a/../bad.png')).toEqual({ id: 'f2', version: 'invalid_name', kind: 'file' })
+    expect(listed.get('main.tex')).toEqual({ id: 'd1', version: '0', kind: 'doc' })
+    expect(listed.get('image.png')).toEqual({ id: 'f1', version: 'abc', kind: 'file' })
+  })
+
   it('fails closed for unavailable revisions or hashes', async () => {
     docs[0].rev = undefined
     expect(await adapter.listLocal().then(() => null, err => err.code)).to.equal('local_changed')
@@ -74,15 +83,16 @@ describe('project adapter', () => {
     tree.docs.push({ path: '/other.tex', doc: { _id: 'd2' } })
     docs.push({ _id: 'd2', rev: 1, lines: ['other'] })
     mocks.upsertDoc.mockResolvedValue({ doc: { _id: 'd1', rev: 1 } })
+    await adapter.listLocal()
     await adapter.readLocal('d1')
     await adapter.writeLocal('main.tex', Buffer.from('new'), { localId: 'd1', expectedVersion: '0' })
     await adapter.deleteLocal('d1', 'main.tex', { expectedVersion: '0' })
-    expect(mocks.doc.mock.calls).toEqual(Array(3).fill(['project', 'd1']))
+    expect(mocks.doc.mock.calls).toEqual(Array(2).fill(['project', 'd1']))
     mocks.blob.mockResolvedValue({ stream: Readable.from([]) })
     await adapter.readLocal('f1')
     await adapter.deleteLocal('dir', 'empty', { expectedVersion: 'folder' })
-    expect(mocks.doc).toHaveBeenCalledTimes(3)
-    expect(mocks.docs).not.toHaveBeenCalled()
+    expect(mocks.doc).toHaveBeenCalledTimes(2)
+    expect(mocks.docs).toHaveBeenCalledTimes(1)
   })
   it('reports a target doc missing from the docstore as a local change', async () => {
     docs.length = 0

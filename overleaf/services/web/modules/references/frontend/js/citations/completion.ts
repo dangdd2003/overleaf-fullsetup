@@ -2,7 +2,7 @@ import type { Completion } from '@codemirror/autocomplete'
 import { pickedCompletion } from '@codemirror/autocomplete'
 import { EditorView } from '@codemirror/view'
 import { extendRequiredParameter } from '@/features/source-editor/languages/latex/completions/apply'
-import { addReferenceToProject } from './add-reference'
+import { addReferenceToProject, showAddedToast } from './add-reference'
 import type { CitationHit } from './types'
 
 // Where the keys are whose entries are still being copied
@@ -43,6 +43,9 @@ export function citeFromOutside(hit: CitationHit) {
     pending.add(citation)
     const result = await addReferenceToProject(hit)
     pending.delete(citation)
+    if (result?.added) {
+      showAddedToast([{ source: hit.source, path: result.path }])
+    }
     if (!result || result.key === hit.key) return
     const range = { from: citation.from, to: citation.from + hit.key.length }
     // Not if it was edited meanwhile

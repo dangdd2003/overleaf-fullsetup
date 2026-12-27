@@ -32,7 +32,7 @@ const sendMessageSchema = z.object({
 function getContactEmail() {
   return Settings.adminEmail && Settings.adminEmail !== PLACEHOLDER_EMAIL
     ? Settings.adminEmail
-    : undefined
+    : EmailHelper.parseEmail(process.env.OVERLEAF_SUPPORT_EMAIL)
 }
 
 function renderPage(req, res) {
@@ -41,7 +41,7 @@ function renderPage(req, res) {
   res.render(Path.resolve(import.meta.dirname, '../views/contact'), {
     title: 'contact_us',
     topics: Object.keys(TOPICS),
-    contactEmail: getContactEmail(),
+    contactEmail: EmailHelper.parseEmail(process.env.OVERLEAF_SUPPORT_EMAIL),
     statusPageUrl:
       /^https?:\/\//i.test(statusPageUrl) && URL.canParse(statusPageUrl)
         ? statusPageUrl

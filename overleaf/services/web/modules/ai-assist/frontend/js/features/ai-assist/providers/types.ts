@@ -46,6 +46,13 @@ export interface McpProviderConfig {
   serverUrls: string[];
   bearerToken?: string;
   headers?: McpHeader[];
+  /** The tools to call; unset lets the server pick the ones that fit. */
+  searchTool?: string;
+  readTool?: string;
+  /** 1 to 50; unset keeps 10. */
+  maxResults?: number;
+  /** 1 to 120. */
+  timeoutSeconds?: number;
 }
 
 export interface OllamaProviderConfig {
@@ -59,7 +66,7 @@ export type WebsearchapiLength = "short" | "medium" | "long";
 
 /** Defaults for WebSearchAPI.ai's Search API; a missing one is the API's. */
 export interface WebsearchapiSearchOptions {
-  /** 1 to 20; unset asks for 10. */
+  /** 1 to 100; unset asks for 100. */
   maxResults?: number;
   country?: string;
   language?: string;
@@ -71,7 +78,7 @@ export interface WebsearchapiSearchOptions {
   contentLength?: WebsearchapiLength;
   includeAnswer?: boolean;
   answerLength?: WebsearchapiLength;
-  timeframe?: "day" | "week" | "month" | "year";
+  timeframe?: "hour" | "day" | "week" | "month" | "year";
   siteSearch?: string;
   exactTerms?: string;
   excludeTerms?: string;
@@ -88,6 +95,7 @@ export interface WebsearchapiScrapeOptions {
   targetSelector?: string;
   removeSelector?: string;
   respondWith?: "default" | "readerlm-v2";
+  /** Two-letter country code. */
   proxy?: string;
   locale?: string;
   withGeneratedAlt?: boolean;
@@ -95,6 +103,22 @@ export interface WebsearchapiScrapeOptions {
   withShadowDom?: boolean;
   noCache?: boolean;
   dnt?: boolean;
+  method?: "auto" | "no-browser" | "browser";
+  waitForSelector?: string;
+  waitUntil?: "domcontentloaded" | "load" | "networkidle0" | "networkidle2";
+  /** Milliseconds, 0 to 35000. */
+  waitMs?: number;
+  blockResources?: boolean;
+  device?: "desktop" | "mobile" | "tablet";
+  premiumProxy?: boolean;
+  /** Needs premiumProxy. */
+  proxyRegion?:
+    | "europe"
+    | "asia"
+    | "africa"
+    | "oceania"
+    | "northamerica"
+    | "southamerica";
 }
 
 export interface WebsearchapiProviderConfig {
@@ -106,7 +130,7 @@ export interface WebsearchapiProviderConfig {
 
 /** Defaults for Tavily's Search API; a missing one is the API's. */
 export interface TavilySearchOptions {
-  /** 1 to 20; unset asks for 10. */
+  /** 1 to 20; unset asks for 20. */
   maxResults?: number;
   searchDepth?: "basic" | "advanced" | "fast" | "ultra-fast";
   chunksPerSource?: number;
@@ -127,6 +151,8 @@ export interface TavilySearchOptions {
   autoParameters?: boolean;
   exactMatch?: boolean;
   safeSearch?: boolean;
+  /** Hours a cached copy may be old, -1 to 720; 0 reads pages live. */
+  maxAgeHours?: number;
 }
 
 /** How Tavily's Extract API reads pages for web_fetch. */
@@ -134,6 +160,7 @@ export interface TavilyExtractOptions {
   extractDepth?: "basic" | "advanced";
   format?: "markdown" | "text";
   timeout?: number;
+  includePublishedDate?: boolean;
 }
 
 export interface TavilyProviderConfig {
@@ -146,9 +173,13 @@ export interface TavilyProviderConfig {
 
 /** Defaults for Firecrawl's Search API; a missing one is the API's. */
 export interface FirecrawlSearchOptions {
-  /** 1 to 100; unset asks for 10. */
+  /** 1 to 100; unset asks for 100. */
   maxResults?: number;
-  categories?: ("developer" | "pdf")[];
+  /** developer and gov cannot be combined with another one. */
+  categories?: ("developer" | "gov" | "research" | "pdf")[];
+  /** A date range takes the place of timeRange and sortByDate. */
+  startDate?: string;
+  endDate?: string;
   timeRange?: "hour" | "day" | "week" | "month" | "year";
   sortByDate?: boolean;
   includeDomains?: string[];
@@ -161,6 +192,12 @@ export interface FirecrawlSearchOptions {
   timeout?: number;
   sources?: ("web" | "news")[];
   highlights?: boolean;
+  /** 100 to 20000. Firecrawl Cloud only. */
+  highlightCharacters?: number;
+  /** Firecrawl Cloud only. */
+  ignoreInvalidUrls?: boolean;
+  /** Firecrawl Cloud only. */
+  retention?: "anon" | "zdr";
 }
 
 /** How Firecrawl's Scrape API reads pages for web_fetch. */
@@ -182,8 +219,19 @@ export interface FirecrawlScrapeOptions {
   blockAds?: boolean;
   /** Firecrawl Cloud only. */
   proxy?: "basic" | "enhanced" | "auto";
-  /** Firecrawl Cloud only. */
+  /** 1 to 10000. */
+  pdfMaxPages?: number;
+  // The rest is Firecrawl Cloud only
   zeroDataRetention?: boolean;
+  includeLinks?: boolean;
+  includeImages?: boolean;
+  includeFrames?: "auto" | "all";
+  dismissCookies?: boolean;
+  dismissPopups?: boolean;
+  storeInCache?: boolean;
+  lockdown?: boolean;
+  checkPromptInjection?: boolean;
+  redactPII?: boolean;
 }
 
 export interface FirecrawlProviderConfig {
@@ -202,7 +250,7 @@ export interface FirecrawlSelfHostedProviderConfig {
 
 /** Defaults for Jina's Search API; a missing one is the API's. */
 export interface JinaSearchOptions {
-  /** 1 to 20; unset asks for 10. */
+  /** 1 to 20; unset asks for 20. */
   maxResults?: number;
   includeContent?: boolean;
   type?: "news";
@@ -210,6 +258,9 @@ export interface JinaSearchOptions {
   language?: string;
   location?: string;
   includeDomains?: string[];
+  provider?: "google" | "bing" | "reader";
+  fallback?: boolean;
+  fileType?: string;
 }
 
 /** How Jina's Reader API reads pages for web_fetch. */
@@ -232,6 +283,17 @@ export interface JinaReadOptions {
   waitForSelector?: string;
   /** Seconds a cached copy may be old. */
   cacheTolerance?: number;
+  maxTokens?: number;
+  preset?: "reader" | "index" | "research" | "agent" | "spider";
+  respondTiming?:
+    | "html"
+    | "visible-content"
+    | "mutation-idle"
+    | "resource-idle";
+  retainLinks?: "none" | "text";
+  retainMedia?: "none" | "text";
+  removeOverlay?: boolean;
+  robotsTxt?: boolean;
 }
 
 export interface JinaProviderConfig {
@@ -250,8 +312,12 @@ export type LangsearchFreshness =
 
 /** Defaults for LangSearch's Search API; a missing one is the API's. */
 export interface LangsearchSearchOptions {
-  /** 1 to 50; unset asks for 10. */
+  /** 1 to 50; unset asks for 50. */
   maxResults?: number;
+  /** A date range takes the place of freshness. */
+  startDate?: string;
+  endDate?: string;
+  highlights?: boolean;
   freshness?: LangsearchFreshness;
   includeDomains?: string[];
   excludeDomains?: string[];
@@ -266,25 +332,61 @@ export interface LangsearchProviderConfig {
   search?: LangsearchSearchOptions;
 }
 
-export type ExaSearchType = "auto" | "neural" | "keyword" | "fast" | "deep";
+export type ExaSearchType =
+  | "auto"
+  | "instant"
+  | "fast"
+  | "lite"
+  | "deep-lite"
+  | "deep"
+  | "deep-reasoning";
 export type ExaSearchCategory =
   | "company"
-  | "research paper"
+  | "publication"
   | "news"
-  | "pdf"
-  | "github"
-  | "tweet"
   | "personal site"
-  | "linkedin profile"
-  | "financial report";
-export type ExaLivecrawl = "always" | "fallback" | "never" | "auto";
+  | "financial report"
+  | "people";
+export type ExaSection =
+  | "header"
+  | "navigation"
+  | "banner"
+  | "body"
+  | "sidebar"
+  | "footer"
+  | "metadata";
+
+/** What a page returns, for Exa's Search and Contents APIs alike. */
+interface ExaContentsOptions {
+  /** 100 to 1000000. */
+  maxCharacters?: number;
+  includeHtmlTags?: boolean;
+  verbosity?: "compact" | "standard" | "full";
+  linkStyle?: "full" | "citation";
+  includeSections?: ExaSection[];
+  excludeSections?: ExaSection[];
+  highlights?: boolean;
+  /** 100 to 1000000. */
+  highlightCharacters?: number;
+  highlightsQuery?: string;
+  summary?: boolean;
+  summaryQuery?: string;
+  /** Hours a cached copy may be old, -1 to 720; 0 always reads live. */
+  maxAgeHours?: number;
+  /** Milliseconds, 1000 to 90000. */
+  livecrawlTimeout?: number;
+}
 
 /** Defaults for Exa's Search API; a missing one is the API's. */
-export interface ExaSearchOptions {
-  /** 1 to 100; unset asks for 10. */
+export interface ExaSearchOptions extends ExaContentsOptions {
+  /** 1 to 100; unset asks for 100. */
   maxResults?: number;
   type?: ExaSearchType;
   category?: ExaSearchCategory;
+  /** Two-letter country code. */
+  userLocation?: string;
+  /** Deep search types only. */
+  systemPrompt?: string;
   includeDomains?: string[];
   excludeDomains?: string[];
   startPublishedDate?: string;
@@ -293,36 +395,16 @@ export interface ExaSearchOptions {
   excludeText?: string[];
   moderation?: boolean;
   includeContent?: boolean;
-  maxCharacters?: number;
-  includeHtmlTags?: boolean;
-  highlights?: boolean;
-  numSentences?: number;
-  highlightsPerUrl?: number;
-  highlightsQuery?: string;
-  summary?: boolean;
-  summaryQuery?: string;
-  livecrawl?: ExaLivecrawl;
-  livecrawlTimeout?: number;
-  subpages?: number;
-  subpageTarget?: string;
 }
 
 /** How Exa's Contents API reads pages for web_fetch. */
-export type ExaReadOptions = Pick<
-  ExaSearchOptions,
-  | "maxCharacters"
-  | "includeHtmlTags"
-  | "highlights"
-  | "numSentences"
-  | "highlightsPerUrl"
-  | "highlightsQuery"
-  | "summary"
-  | "summaryQuery"
-  | "livecrawl"
-  | "livecrawlTimeout"
-  | "subpages"
-  | "subpageTarget"
->;
+export interface ExaReadOptions extends ExaContentsOptions {
+  /** On unless false. */
+  fullText?: boolean;
+  /** 1 to 100. */
+  subpages?: number;
+  subpageTarget?: string;
+}
 
 export interface ExaProviderConfig {
   enabled: boolean;
@@ -335,7 +417,7 @@ export type TinyfishDomainType = "web" | "news" | "research_paper";
 
 /** Defaults for TinyFish Search API; a missing one is the API's (US/en, web, page 0). */
 export interface TinyfishSearchOptions {
-  /** 1 to 20; unset asks for 10 (applied client-side, API paginates via page). */
+  /** 1 to 20; unset keeps 20 (applied client-side, API paginates via page). */
   maxResults?: number;
   domainType?: TinyfishDomainType;
   /** ISO country code, e.g. US, BR. Blank uses API default/auto-resolve. */
@@ -354,6 +436,8 @@ export interface TinyfishSearchOptions {
   pubYearMin?: number;
   /** 0 to 9999; research_paper only. */
   pubYearMax?: number;
+  /** Return each result's page along with it. */
+  includeContent?: boolean;
 }
 
 export interface TinyfishProviderConfig {
@@ -366,7 +450,7 @@ export type ParallelSearchMode = "turbo" | "fast" | "basic" | "advanced";
 
 /** Defaults for Parallel's Search API; a missing one is the API's. */
 export interface ParallelSearchOptions {
-  /** 1 to 20; unset asks for 10. */
+  /** 1 to 20; unset asks for 20. */
   maxResults?: number;
   mode?: ParallelSearchMode;
   /** ISO 3166-1 alpha-2 country code, e.g. 'us', 'gb', 'de', 'jp'. */
@@ -376,7 +460,6 @@ export interface ParallelSearchOptions {
   /** YYYY-MM-DD RFC 3339 date string. */
   afterDate?: string;
   maxCharsTotal?: number;
-  maxCharsPerResult?: number;
   maxAgeSeconds?: number;
   timeoutSeconds?: number;
   disableCacheFallback?: boolean;
@@ -385,12 +468,11 @@ export interface ParallelSearchOptions {
 /** How Parallel's Extract API reads pages for web_fetch. */
 export type ParallelExtractOptions = Pick<
   ParallelSearchOptions,
-  | "maxCharsPerResult"
-  | "maxAgeSeconds"
-  | "timeoutSeconds"
-  | "disableCacheFallback"
+  "maxAgeSeconds" | "timeoutSeconds" | "disableCacheFallback"
 > & {
   fullContent?: boolean;
+  maxCharsPerResult?: number;
+  mode?: "fast" | "advanced";
 };
 
 export interface ParallelProviderConfig {
@@ -404,6 +486,8 @@ export interface SearxngProviderConfig {
   enabled: boolean;
   baseUrls: string[];
   defaultCategories?: string;
+  /** Engines to search, separated by commas. */
+  engines?: string;
   defaultLanguage?: string;
   timeRange?: "day" | "week" | "month" | "year";
   /** 0 off, 1 moderate, 2 strict. */
@@ -426,6 +510,8 @@ export type WebSearchSourceMode = "server" | "custom" | "disabled";
 
 export interface MultiWebSearchSettings extends WebSearchPreferences {
   sourceMode?: WebSearchSourceMode;
+  /** What to use again when web search is turned back on. */
+  resumeMode?: Exclude<WebSearchSourceMode, "disabled">;
   providers: {
     ollama?: OllamaProviderConfig;
     searxng?: SearxngProviderConfig;
@@ -642,6 +728,9 @@ export type ProviderErrorCode =
   | "consecutiveToolFailures"
   | "outputTruncated"
   | "imageUnsupported"
+  // This server refused the request, not the provider
+  | "providerBusy"
+  | "requestRefused"
   | "aiCreditsExhausted";
 
 /**

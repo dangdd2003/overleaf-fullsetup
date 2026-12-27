@@ -6,6 +6,8 @@ export const gitlabProviderUi: GitProviderUi = {
   id: 'gitlab',
   label: 'GitLab',
   linkUrl: '/auth/gitlab/oauth',
+  ownServer: true,
+  mergeRequestName: 'merge',
   enabled: () => Boolean(getMeta('ol-gitlabSyncEnabled')),
   Logo: GitlabLogo,
 }

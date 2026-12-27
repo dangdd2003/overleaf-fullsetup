@@ -206,13 +206,10 @@ describe('requireBearerToken', function () {
     })
 
     it('answers 503 when the signing keys cannot be fetched, instead of rejecting the token', async function () {
-      const client = {
-        get: sinon.stub(),
-        fetchImpl: async () => {
-          throw new TypeError('fetch failed')
-        },
-      }
+      const fetchImpl = sinon.stub().rejects(new TypeError('fetch failed'))
+      const client = { get: sinon.stub(), fetchImpl }
       const config = {
+        internalUrl: 'http://127.0.0.1:4000',
         resourceUri: 'https://overleaf.example.com/mcp',
         authServerUrl: 'https://overleaf.example.com',
       }
@@ -229,6 +226,10 @@ describe('requireBearerToken', function () {
       expect(res.status.calledWith(503)).to.be.true
       expect(res.json.firstCall.args[0].code).to.equal('temporarily_unavailable')
       expect(res.setHeader.calledWith('Retry-After', '30')).to.be.true
+      // Web is asked directly: its public address may not resolve in here
+      expect(fetchImpl.firstCall.args[0]).to.equal(
+        'http://127.0.0.1:4000/.well-known/jwks.json'
+      )
     })
 
     it('rejects invalid JWT with 401 and challenge header', async function () {

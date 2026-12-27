@@ -4,6 +4,7 @@ import { fetchJson, fetchNothing } from '@overleaf/fetch-utils'
 import { getAdminFeatureOverride } from './AgentProjectGateway.mjs'
 
 const VERSION_TIMEOUT_MS = 5000
+const LABEL_TIMEOUT_MS = 30_000
 
 // Every collaborator sees labels, so they never quote the user's private chat.
 // The history view shows a translation of these (labelText in utils/label.ts).
@@ -45,6 +46,7 @@ export async function labelBeforeChange({ projectId, userId, kind, signal }) {
         automatic: kind,
         validate_exists: false,
       },
+      signal: AbortSignal.timeout(LABEL_TIMEOUT_MS),
     }).catch(onError)
   } catch (err) {
     onError(err)

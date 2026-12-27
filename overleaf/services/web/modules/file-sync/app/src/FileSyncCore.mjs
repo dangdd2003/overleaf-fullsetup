@@ -1,11 +1,11 @@
 import path from 'node:path'
 import SafePath from '../../../../app/src/Features/Project/SafePath.mjs'
+import { isIgnoredFile } from './IgnoredFiles.mjs'
 
 /**
  * Provider-neutral two-way file sync between an Overleaf project and a cloud
- * folder. A provider supplies an adapter (see runListing and runDelta); this
- * module decides what to do with each path and carries the decisions out
- * through the adapter.
+ * folder. A provider supplies an adapter (see runListing); this module decides
+ * what to do with each path and carries the decisions out through the adapter.
  *
  * Per-path state, stored by the caller:
  *   { localId, localVersion, remoteId, remoteVersion }
@@ -33,14 +33,6 @@ const REMOVAL_ACTIONS = new Set([
 ])
 
 export const LOCK_LOST = 'lock_lost'
-
-// Skip reasons that mean "try this path again", as opposed to a permanent skip.
-const RETRY_REASONS = new Set([
-  'changed_during_sync',
-  'error',
-  'remote_check_failed',
-  'container_unreachable',
-])
 
 /**
  * Deletion needs proof. A probe is { state: 'present' | 'gone' | 'error',
@@ -78,7 +70,7 @@ export function canRemoveFolder(childActions) {
  * @param {(relPath: string) => boolean} [isIgnored]
  * @returns {'invalid_name' | 'ignored' | null}
  */
-export function checkPath(relPath, isIgnored = () => false) {
+export function checkPath(relPath, isIgnored = isIgnoredFile) {
   if (!SafePath.isCleanPath(String(relPath))) return 'invalid_name'
   if (isIgnored(relPath)) return 'ignored'
   return null
@@ -285,6 +277,7 @@ export async function runAccounts(
 
 /** One run's bookkeeping. `files` is the caller's state object, updated in place. */
 function makeRun(adapter, files, save, assertHeld, label) {
+  let containerOk = null
   return {
     adapter,
     label,
@@ -298,11 +291,14 @@ function makeRun(adapter, files, save, assertHeld, label) {
     skip(relPath, reason) {
       this.skipped.push({ path: relPath, reason })
     },
+    // Asked at most once per run
+    containerAccessible() {
+      containerOk ??= Promise.resolve(adapter.containerAccessible())
+      return containerOk
+    },
     record(relPath, entry) {
-      // Persist per path, before the next path starts. A crash after a remote
-      // write then leaves at most that one path to recheck on the next run.
       this.assertHeld()
-      if (entry && files[relPath] === entry) return
+      if (entry && files[relPath] === entry) return undefined
       if (entry) files[relPath] = entry
       else delete files[relPath]
       if (save) return save(relPath, entry)
@@ -365,8 +361,7 @@ async function apply(run, relPath, action, { mapped, local, remote }) {
           const ext = path.posix.extname(basePath)
           conflictPath = `${basePath.slice(0, basePath.length - ext.length)} ${attempt}${ext}`
         }
-        if (checkPath(conflictPath, adapter.isIgnored))
-          throw new Error('Invalid conflict path')
+        if (checkPath(conflictPath)) throw new Error('Invalid conflict path')
         run.assertHeld()
         try {
           await adapter.writeLocal(conflictPath, remoteContent, {
@@ -378,16 +373,6 @@ async function apply(run, relPath, action, { mapped, local, remote }) {
         }
       }
       run.conflicts.push({ path: relPath, conflictPath })
-      // A Drive poll is inbound only: the outbound queue still owns the
-      // local edit. Retain its previous base until that upload succeeds.
-      if (adapter.deferConflictPush) {
-        return {
-          localId: local.id,
-          localVersion: mapped?.localVersion,
-          remoteId: remote.id,
-          remoteVersion: remote.version,
-        }
-      }
       const content = await adapter.readLocal(local.id)
       run.assertHeld()
       const written = await adapter.writeRemote(relPath, content, {
@@ -418,54 +403,69 @@ async function apply(run, relPath, action, { mapped, local, remote }) {
 }
 
 /**
- * Decides and applies one path. Errors are recorded against the path and the
- * run goes on. A lost lock stops the run.
+ * Records an error against one path. Lost locks, revoked access and rate limits
+ * stop the run (they are rethrown); everything else skips the path.
  */
-async function reconcilePath(
-  run,
-  relPath,
-  mapped,
-  local,
-  remote,
-  { listingComplete = true } = {}
-) {
+function failPath(run, relPath, err) {
   run.assertHeld()
-  const reason = checkPath(relPath, run.adapter.isIgnored)
-  if (reason) return run.skip(relPath, reason)
-  if (!remote && mapped && !listingComplete)
-    return run.skip(relPath, 'listing_incomplete')
+  if (
+    err?.code === LOCK_LOST ||
+    err?.code === 'reconnect_required' ||
+    err?.status === 401 ||
+    err?.status === 429
+  )
+    throw err
+  if (err?.code === 'local_changed' || err?.code === 'remote_changed') {
+    return run.skip(relPath, 'changed_during_sync')
+  }
+  if (err?.code === 'too_large') return run.skip(relPath, 'too_large')
+  run.errors.push({ path: relPath, error: err })
+  return run.skip(relPath, 'error')
+}
+
+/**
+ * Decides one path, probing the remote only when the listing cannot prove the
+ * deletion. Returns the decision, or null when the path is skipped.
+ */
+async function decidePath(run, relPath, mapped, local, remote, complete) {
+  run.assertHeld()
+  const reason = checkPath(relPath)
+  if (reason) {
+    run.skip(relPath, reason)
+    return null
+  }
+  if (!remote && mapped && !complete) {
+    run.skip(relPath, 'listing_incomplete')
+    return null
+  }
   try {
     let remoteGone = false
     if (!remote && mapped?.remoteId) {
-      const probe = await run.adapter.probeRemote(mapped.remoteId)
-      if (probe.state === 'error')
-        return run.skip(relPath, 'remote_check_failed')
-      if (probe.state === 'present') {
+      if (complete && run.adapter.listingProvesDeletion) {
+        remoteGone = true
+      } else {
+        const probe = await run.adapter.probeRemote(mapped.remoteId)
+        if (probe.state === 'error') {
+          run.skip(relPath, 'remote_check_failed')
+          return null
+        }
         // Still exists but outside the synced area: keep the project copy, unmap it.
-        return await run.record(
-          relPath,
-          await apply(run, relPath, ACTIONS.UNMAP, {
-            mapped,
-            local,
-            remote: null,
-          })
-        )
+        if (probe.state === 'present') {
+          return { relPath, action: ACTIONS.UNMAP, mapped, local, remote: null }
+        }
+        const accessible =
+          probe.reason === 'not_found' ? await run.containerAccessible() : false
+        remoteGone = hasDeletionProof(probe, accessible)
+        if (!remoteGone) {
+          run.skip(relPath, 'container_unreachable')
+          return null
+        }
       }
-      const accessible =
-        probe.reason === 'not_found'
-          ? await run.adapter.containerAccessible()
-          : false
-      remoteGone = hasDeletionProof(probe, accessible)
-      if (!remoteGone) return run.skip(relPath, 'container_unreachable')
     }
     let action = decideEntry({ mapped, local, remote, remoteGone })
-    if (
-      !listingComplete &&
-      (action === ACTIONS.DELETE_LOCAL ||
-        action === ACTIONS.DELETE_REMOTE ||
-        action === ACTIONS.FORGET)
-    ) {
-      return run.skip(relPath, 'listing_incomplete')
+    if (!complete && REMOVAL_ACTIONS.has(action)) {
+      run.skip(relPath, 'listing_incomplete')
+      return null
     }
     // Identical copies need no conflict copy. This also covers a crash after the
     // remote write but before the state was saved.
@@ -475,25 +475,22 @@ async function reconcilePath(
     ) {
       action = ACTIONS.ADOPT
     }
-    return await run.record(
-      relPath,
-      await apply(run, relPath, action, { mapped, local, remote })
+    return { relPath, action, mapped, local, remote }
+  } catch (err) {
+    failPath(run, relPath, err)
+    return null
+  }
+}
+
+/** Carries out a decided path and records its new state. */
+async function applyPath(run, decision) {
+  try {
+    await run.record(
+      decision.relPath,
+      await apply(run, decision.relPath, decision.action, decision)
     )
   } catch (err) {
-    run.assertHeld()
-    if (
-      err?.code === LOCK_LOST ||
-      err?.code === 'reconnect_required' ||
-      err?.status === 401 ||
-      err?.status === 429
-    )
-      throw err
-    if (err?.code === 'local_changed' || err?.code === 'remote_changed') {
-      return run.skip(relPath, 'changed_during_sync')
-    }
-    if (err?.code === 'too_large') return run.skip(relPath, 'too_large')
-    run.errors.push({ path: relPath, error: err })
-    return run.skip(relPath, 'error')
+    failPath(run, decision.relPath, err)
   }
 }
 
@@ -521,10 +518,7 @@ async function applyMoves(run, files, local, remote) {
       for (const p of moving) run.blocked.add(p)
       continue
     }
-    if (
-      checkPath(oldPath, run.adapter.isIgnored) ||
-      checkPath(remoteTarget || localTarget, run.adapter.isIgnored)
-    ) {
+    if (checkPath(oldPath) || checkPath(remoteTarget || localTarget)) {
       for (const p of [oldPath, remoteTarget, localTarget])
         if (p) run.blocked.add(p)
       run.skip(oldPath, 'invalid_name')
@@ -543,7 +537,9 @@ async function applyMoves(run, files, local, remote) {
           // is kept, and uploaded as a new file.
           const left = local.get(oldPath)
           if (left && !isLocalChanged(entry, left)) {
-            await apply(run, oldPath, ACTIONS.DELETE_LOCAL, { local: left })
+            await apply(run, oldPath, ACTIONS.DELETE_LOCAL, {
+              local: left,
+            })
             local.delete(oldPath)
           }
           await run.record(oldPath, null)
@@ -622,11 +618,14 @@ async function reconcileFolders(run, folders, local, remote, complete) {
     run.assertHeld()
     const localFolder = local.get(folder)
     const remoteFolder = remote.get(folder)
-    const reason = checkPath(folder, run.adapter.isIgnored)
+    const reason = checkPath(folder)
     if (reason) {
       run.skip(folder, reason)
       next[folder] = state
-    } else if ((localFolder && localFolder.kind !== 'folder') || (remoteFolder && remoteFolder.kind !== 'folder')) {
+    } else if (
+      (localFolder && localFolder.kind !== 'folder') ||
+      (remoteFolder && remoteFolder.kind !== 'folder')
+    ) {
       run.skip(folder, 'folder_has_unsynced_content')
       next[folder] = state
     } else if (localFolder && remoteFolder) {
@@ -654,12 +653,16 @@ async function reconcileFolders(run, folders, local, remote, complete) {
             expectedVersion: remoteFolder.version,
           })
         } else {
-          const probe = await run.adapter.probeRemote(state.remoteId)
+          // The complete listing already proves the folder exists, so an absent
+          // folder is gone without a probe
+          const proven = Boolean(run.adapter.listingProvesDeletion)
+          const probe = proven
+            ? { state: 'gone', reason: 'not_found' }
+            : await run.adapter.probeRemote(state.remoteId)
           if (probe.state === 'present') continue
-          const accessible =
-            probe.reason === 'not_found'
-              ? await run.adapter.containerAccessible()
-              : false
+          let accessible = proven
+          if (!accessible && probe.reason === 'not_found')
+            accessible = await run.containerAccessible()
           if (!hasDeletionProof(probe, accessible)) {
             run.skip(
               folder,
@@ -693,7 +696,7 @@ async function reconcileFolders(run, folders, local, remote, complete) {
   for (const [folder, localFolder] of local) {
     const remoteFolder = remote.get(folder)
     if (
-      !checkPath(folder, run.adapter.isIgnored) &&
+      !checkPath(folder) &&
       localFolder.kind === 'folder' &&
       remoteFolder?.kind === 'folder' &&
       !next[folder]
@@ -704,30 +707,92 @@ async function reconcileFolders(run, folders, local, remote, complete) {
   return next
 }
 
+/** Whether the remote listing is exactly what was stored at the last sync. */
+function remoteMatchesState(files, folders, remote) {
+  const remoteFiles = [...remote].filter(([, e]) => e.kind !== 'folder')
+  const storedFiles = Object.entries(files).filter(([, e]) => e)
+  if (remoteFiles.length !== storedFiles.length) return false
+  for (const [relPath, entry] of storedFiles) {
+    const current = remote.get(relPath)
+    if (
+      !current ||
+      current.kind === 'folder' ||
+      String(current.id) !== String(entry.remoteId) ||
+      String(current.version) !== String(entry.remoteVersion)
+    )
+      return false
+  }
+  const remoteFolders = [...remote].filter(([, e]) => e.kind === 'folder')
+  const storedFolders = Object.keys(folders)
+  return (
+    remoteFolders.length === storedFolders.length &&
+    storedFolders.every(folder => remote.get(folder)?.kind === 'folder')
+  )
+}
+
+// Runs the uploads one after another, or with the adapter's concurrency
+// After one job fails, no worker starts another. The rejection waits for the
+// running jobs, so nothing writes after the caller releases the lease.
+export async function runPool(items, concurrency, job) {
+  let next = 0
+  let failed = null
+  await Promise.allSettled(
+    Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+      while (!failed && next < items.length) {
+        try {
+          await job(items[next++])
+        } catch (err) {
+          failed ??= { err }
+        }
+      }
+    })
+  )
+  if (failed) throw failed.err
+}
+
 /**
- * List-and-compare source, for example a Nextcloud ETag walk.
+ * List-and-compare sync. The core decides every path, then carries the
+ * decisions out. Everything that writes to the project runs one step at a time.
+ * Uploads (PUSH) only read the project and write the remote, so they run
+ * concurrently, up to adapter.concurrency.
  *
  * The adapter provides:
  *   listLocal() -> Map<path, {id, version, kind: 'file'|'doc'|'folder'}>
- *   listRemote() -> {complete: boolean, entries: Map<path, {id, version, kind}>}
- *   readLocal(id) / readRemote(id) -> Buffer
+ *     Documents come with their content, so readLocal needs no second read.
+ *   listRemote() -> {complete, entries: Map<path, {id, version, kind}>,
+ *     skipped?: Array<{path, reason}>}
+ *     Remote files that cannot sync (for example Google Docs: 'not_syncable', or
+ *     a second file with the same name in one folder: 'name_collision') are
+ *     reported as skipped. Nothing at those paths changes on either side. A
+ *     listing that cannot be completed says complete: false.
+ *   readLocal(id) -> Buffer, served from the last listLocal at the version it
+ *     listed. A fetch from history is used for binary files only.
+ *   readRemote(id) -> Buffer
  *   writeLocal(path, content, {localId?, expectedVersion?}) -> {id, version}
  *   writeRemote(path, content, {remoteId?, expectedVersion?}) -> {id, version}
+ *     Both reject with code 'local_changed' or 'remote_changed' when the version
+ *     they were given no longer matches, so an edit made during a sync is never
+ *     overwritten.
  *   deleteLocal(id, path, {expectedVersion}) / deleteRemote(id, {expectedVersion})
  *     Folders must also be checked empty by the adapter at deletion time.
  *   moveLocal(id, newPath) / moveRemote(id, newPath) -> {id, version}
  *   probeRemote(id) -> {state: 'present'|'gone'|'error', reason?: 'trashed'|'not_found'}
- *   containerAccessible() -> boolean
- *   sameContent(local, remote) -> boolean   (used only when there is no base)
- *   isIgnored?(path) -> boolean
+ *   containerAccessible() -> boolean. Asked at most once per run.
+ *   sameContent(local, remote) -> boolean (used only when there is no base)
  *   findCollisions?(paths) -> paths that the remote side cannot tell apart
  *   keepsRemoteFolders?: true when a folder removed in the project stays, empty
+ *   listingProvesDeletion?: true when a complete listing already confirmed the
+ *     project folder exists. An absent file or folder is then gone, with no probe.
+ *   concurrency?: number of uploads run in parallel (default 1)
+ *
  * Reads and writes may reject with code 'too_large', which skips the path.
  * An absent remote path counts as deleted only when listRemote().complete is
- * true. A partial or failed listing never deletes anything. writeLocal and
- * writeRemote reject with code 'local_changed' or 'remote_changed' when the
- * version they were given no longer matches, so an edit made during a sync is
- * never overwritten.
+ * true. A partial or failed listing never deletes anything.
+ *
+ * Options:
+ *   noLocalEdits: true when the caller knows nothing in the project changed
+ *     since the last sync. The remote is listed first, and when it is exactly
+ *     the stored state, the run stops without reading the project.
  *
  * @param {object} args
  * @param {object} args.adapter
@@ -736,6 +801,8 @@ async function reconcileFolders(run, folders, local, remote, complete) {
  * @param {(path: string, entry: object|null) => any} [args.save] called after each path
  * @param {string} args.label provider name, used in conflict copy names
  * @param {() => void} [args.assertHeld] throws when the project lock is lost
+ * @param {AbortSignal} [args.signal]
+ * @param {boolean} [args.noLocalEdits]
  * @returns {Promise<{files: object, folders: object, skipped: Array, conflicts: Array, errors: Array, actions: Array}>}
  */
 export async function runListing({
@@ -746,19 +813,39 @@ export async function runListing({
   label,
   assertHeld = () => {},
   signal,
+  noLocalEdits = false,
 }) {
-  const originalAssertHeld = assertHeld
-  assertHeld = () => {
+  const guard = () => {
     signal?.throwIfAborted()
-    originalAssertHeld()
+    assertHeld()
   }
-  assertHeld()
-  const local = new Map(await adapter.listLocal())
+  guard()
   const remoteListing = await adapter.listRemote()
   const remote = new Map(remoteListing.entries)
   const complete = remoteListing.complete === true
-  const run = makeRun(adapter, files, save, assertHeld, label)
+  const run = makeRun(adapter, files, save, guard, label)
+  for (const { path: skippedPath, reason } of remoteListing.skipped ?? []) {
+    run.blocked.add(skippedPath)
+    run.skip(skippedPath, reason)
+  }
+  const result = () => ({
+    files,
+    folders: folders,
+    skipped: run.skipped,
+    conflicts: run.conflicts,
+    errors: run.errors,
+    actions: run.decided,
+  })
+  if (
+    noLocalEdits &&
+    complete &&
+    run.skipped.length === 0 &&
+    remoteMatchesState(files, folders, remote)
+  ) {
+    return result()
+  }
 
+  const local = new Map(await adapter.listLocal())
   const isFile = e => e.kind !== 'folder'
   const fileLocal = new Map([...local].filter(([, e]) => isFile(e)))
   const fileRemote = new Map([...remote].filter(([, e]) => isFile(e)))
@@ -773,19 +860,24 @@ export async function runListing({
     ...fileRemote.keys(),
     ...Object.keys(files),
   ])
+  const uploads = []
   for (const relPath of paths) {
     if (run.blocked.has(relPath)) continue
-    await reconcilePath(
+    const decision = await decidePath(
       run,
       relPath,
       files[relPath] ?? null,
       fileLocal.get(relPath) ?? null,
       fileRemote.get(relPath) ?? null,
-      {
-        listingComplete: complete,
-      }
+      complete
     )
+    if (!decision) continue
+    if (decision.action === ACTIONS.PUSH) uploads.push(decision)
+    else await applyPath(run, decision)
   }
+  await runPool(uploads, Math.max(1, adapter.concurrency ?? 1), decision =>
+    applyPath(run, decision)
+  )
 
   const nextFolders = await reconcileFolders(
     run,
@@ -801,219 +893,5 @@ export async function runListing({
     conflicts: run.conflicts,
     errors: run.errors,
     actions: run.decided,
-  }
-}
-
-/**
- * Delta source, for example Google Drive changes or Dropbox list_folder.
- *
- * The adapter provides the same operations as runListing, except listLocal and
- * listRemote, plus:
- *   changes(cursor) -> {changes: Array<{id, path?, removed?, version?, kind?}>, cursor}
- *     A removed change names only the file id. It is not proof of deletion, and
- *     the core probes the remote file before deleting anything. changes() throws
- *     an error with code 'cursor_reset' when the cursor is no longer valid.
- *   latestCursor() -> cursor, used after a reset
- *   statLocal(path) -> {id, version, kind} | null
- *
- * On cursor reset, the core runs runListing, and the caller stores the returned
- * cursor. The listing is then authoritative.
- *
- * @param {object} args
- * @returns {Promise<{files: object, skipped: Array, conflicts: Array, errors: Array, actions: Array, cursor: any, reset: boolean}>}
- */
-export async function runDelta({
-  adapter,
-  cursor,
-  files = {},
-  localChanged = [],
-  localMoves = [],
-  folders = {},
-  signal,
-  save = null,
-  label,
-  assertHeld = () => {},
-}) {
-  const originalAssertHeld = assertHeld
-  assertHeld = () => {
-    signal?.throwIfAborted()
-    originalAssertHeld()
-  }
-  assertHeld()
-  let page
-  try {
-    page = await adapter.changes(cursor)
-  } catch (err) {
-    if (err?.code !== 'cursor_reset') throw err
-    const resetCursor = await adapter.latestCursor()
-    const listed = await runListing({
-      adapter,
-      files,
-      folders,
-      save,
-      label,
-      assertHeld,
-      signal,
-    })
-    const retry = listed.skipped.some(
-      s => RETRY_REASONS.has(s.reason) || s.reason === 'listing_incomplete'
-    )
-    return {
-      ...listed,
-      reset: true,
-      retry,
-      cursor: retry ? cursor : resetCursor,
-    }
-  }
-  if (
-    localChanged.some(path => Object.hasOwn(folders, path)) ||
-    page.changes.some(
-      change =>
-        change.kind === 'folder' ||
-        (change.removed &&
-          Object.values(folders).some(f => f.remoteId === change.id))
-    )
-  ) {
-    const listed = await runListing({
-      adapter,
-      files,
-      folders,
-      save,
-      label,
-      assertHeld,
-      signal,
-    })
-    const retry = listed.skipped.some(
-      s => RETRY_REASONS.has(s.reason) || s.reason === 'listing_incomplete'
-    )
-    return {
-      ...listed,
-      cursor: retry ? cursor : page.cursor,
-      retry,
-      reset: false,
-    }
-  }
-  const run = makeRun(adapter, files, save, assertHeld, label)
-  const done = new Set()
-  const movedPaths = new Map()
-
-  // Local moves come from Overleaf's own change tracking, by entity id. The
-  // moved file is renamed or moved on the remote side with the provider's move.
-  for (const { from, to } of localMoves) {
-    assertHeld()
-    const entry = files[from]
-    if (
-      checkPath(from, adapter.isIgnored) ||
-      checkPath(to, adapter.isIgnored)
-    ) {
-      run.skip(to, 'invalid_name')
-      continue
-    }
-    if (!entry || files[to]) {
-      run.skip(to, 'move_target_exists')
-      continue
-    }
-    const next = { ...entry }
-    if (entry.remoteId) {
-      assertHeld()
-      const moved = await adapter.moveRemote(entry.remoteId, to)
-      next.remoteId = moved.id
-      // A move can change the remote version; retain the old base if a feed edit exists.
-      if (
-        !page.changes.some(
-          change =>
-            change.id === entry.remoteId &&
-            change.version !== entry.remoteVersion
-        )
-      )
-        next.remoteVersion = moved.version
-    }
-    await run.record(to, next)
-    await run.record(from, null)
-    if (entry.remoteId) movedPaths.set(entry.remoteId, { from, to })
-    done.add(from)
-  }
-
-  for (const change of page.changes) {
-    assertHeld()
-    // Folders are decided by the listing source, never by the feed.
-    if (change.kind === 'folder') continue
-    const oldPath = Object.keys(files).find(
-      p => files[p]?.remoteId === change.id
-    )
-    if (change.removed || !change.path) {
-      if (oldPath === undefined) continue
-      done.add(oldPath)
-      const local = await adapter.statLocal(oldPath)
-      await reconcilePath(run, oldPath, files[oldPath], local, null)
-      continue
-    }
-    const localMove = movedPaths.get(change.id)
-    const relPath =
-      localMove && change.path === localMove.from ? localMove.to : change.path
-    const reason =
-      checkPath(relPath, adapter.isIgnored) ||
-      (oldPath && checkPath(oldPath, adapter.isIgnored))
-    if (reason) {
-      run.skip(relPath, reason)
-      continue
-    }
-    if (oldPath !== undefined && oldPath !== relPath) {
-      const moved = await adapter.statLocal(oldPath)
-      if (moved && !(await adapter.statLocal(relPath))) {
-        assertHeld()
-        const result = await adapter.moveLocal(moved.id, relPath)
-        const next = {
-          ...files[oldPath],
-          localId: result.id,
-          localVersion:
-            !isLocalChanged(files[oldPath], moved)
-              ? result.version
-              : files[oldPath].localVersion,
-        }
-        await run.record(relPath, next)
-        await run.record(oldPath, null)
-      } else {
-        run.skip(relPath, 'move_target_exists')
-        continue
-      }
-    }
-    done.add(relPath)
-    const local = await adapter.statLocal(relPath)
-    const remote = { id: change.id, version: change.version }
-    await reconcilePath(run, relPath, files[relPath] ?? null, local, remote)
-  }
-
-  // Paths with local edits and no remote change in the feed: the remote side is
-  // unchanged, so its version is the one we last synced.
-  for (const relPath of [
-    ...localChanged,
-    ...[...movedPaths.values()].map(move => move.to),
-  ]) {
-    assertHeld()
-    if (done.has(relPath)) continue
-    done.add(relPath)
-    const mapped = files[relPath] ?? null
-    const local = await adapter.statLocal(relPath)
-    if (local?.kind === 'folder') continue
-    const remote = mapped?.remoteId
-      ? { id: mapped.remoteId, version: mapped.remoteVersion }
-      : null
-    await reconcilePath(run, relPath, mapped, local, remote)
-  }
-
-  // A path that failed for a transient reason keeps the cursor, so the feed
-  // delivers its change again. Paths skipped for good reasons (a bad name) do not.
-  const retry = run.skipped.some(s => RETRY_REASONS.has(s.reason))
-  return {
-    files,
-    folders,
-    skipped: run.skipped,
-    conflicts: run.conflicts,
-    errors: run.errors,
-    actions: run.decided,
-    cursor: retry ? cursor : page.cursor,
-    retry,
-    reset: false,
   }
 }

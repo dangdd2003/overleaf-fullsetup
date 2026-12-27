@@ -253,7 +253,13 @@ export function readUsers() {
 
 // ---- projects ----
 
-export const COMPILERS = ['pdflatex', 'latex', 'xelatex', 'lualatex']
+export const COMPILERS = [
+  'pdflatex',
+  'latex',
+  'xelatex',
+  'lualatex',
+  'phitex',
+]
 export const FILE_ORIGINS = [
   'uploaded',
   'url',

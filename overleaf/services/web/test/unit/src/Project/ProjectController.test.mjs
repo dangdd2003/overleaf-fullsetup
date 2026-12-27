@@ -507,13 +507,19 @@ describe('ProjectController', function () {
     )
 
     vi.doMock(
-      '../../../../app/src/Features/Compile/FastCompileAccess.mjs',
+      '../../../../app/src/Features/Compile/CurrentPageCompileAccess.mjs',
       () => ({
-        hasFastCompileAccess: (ctx.hasFastCompileAccess = sinon
+        hasCurrentPageCompileAccess: (ctx.hasCurrentPageCompileAccess = sinon
           .stub()
           .resolves(false)),
       })
     )
+
+    vi.doMock('../../../../app/src/Features/Compile/PhitexAccess.mjs', () => ({
+      getSafeCompilers: (ctx.getSafeCompilers = sinon
+        .stub()
+        .resolves(['pdflatex'])),
+    }))
 
     ctx.adminOverrides = {}
     vi.doMock(
@@ -1014,18 +1020,29 @@ describe('ProjectController', function () {
     })
 
     for (const canUse of [false, true]) {
-      it(`tells the editor that fast compile is usable: ${canUse}`, async function (ctx) {
-        ctx.hasFastCompileAccess.resolves(canUse)
+      it(`tells the editor that current page compile is usable: ${canUse}`, async function (ctx) {
+        ctx.hasCurrentPageCompileAccess.resolves(canUse)
         await new Promise(resolve => {
           ctx.res.render = (pageName, opts) => {
-            expect(opts.canUseFastCompile).to.equal(canUse)
+            expect(opts.canUseCurrentPageCompile).to.equal(canUse)
             resolve()
           }
           ctx.ProjectController.loadEditor(ctx.req, ctx.res)
         })
-        sinon.assert.calledWith(ctx.hasFastCompileAccess, ctx.user._id)
+        sinon.assert.calledWith(ctx.hasCurrentPageCompileAccess, ctx.user._id)
       })
     }
+
+    it('lists the compilers of the project owner', async function (ctx) {
+      await new Promise(resolve => {
+        ctx.res.render = (pageName, opts) => {
+          expect(opts.safeCompilers).to.deep.equal(['pdflatex'])
+          resolve()
+        }
+        ctx.ProjectController.loadEditor(ctx.req, ctx.res)
+      })
+      sinon.assert.calledWith(ctx.getSafeCompilers, ctx.project.owner_ref)
+    })
 
     for (const [stored, adminSwitch, expected] of [
       [true, undefined, true],

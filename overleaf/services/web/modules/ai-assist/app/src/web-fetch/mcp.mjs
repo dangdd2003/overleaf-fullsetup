@@ -67,10 +67,16 @@ export function mcpHeaders(endpoint = {}) {
   return Object.fromEntries(headers.values());
 }
 
+/** The time the admin gave this server's calls, else the default. */
+export function mcpTimeoutMs(endpoint, defaultMs) {
+  return endpoint?.timeoutSeconds ? endpoint.timeoutSeconds * 1000 : defaultMs;
+}
+
 /** The fetch, URL and deadline one MCP call uses, from a pool endpoint. */
 export function mcpTarget(endpoint, { fetchFn, signal, timeoutMs }) {
   return {
     url: resolveDockerHostUrl(endpoint.baseUrl),
+    toolNames: { search: endpoint.searchTool, read: endpoint.readTool },
     headers: mcpHeaders(endpoint),
     fetchFn,
     signal,
@@ -133,6 +139,13 @@ function pickTool(tools, { name, avoid, args, loose }) {
   return null;
 }
 
+/** The tool the admin named for a kind of call, or null when it is not there. */
+function namedTool(tools, name, args) {
+  const tool = tools.find((entry) => usableTool(entry) && entry.name === name);
+  const arg = tool && argumentFor(tool.inputSchema, args, { loose: true });
+  return arg ? toolFor(tool, arg) : null;
+}
+
 /** The search tool of a server's tool list, or null. */
 export function pickSearchTool(tools) {
   return pickTool(tools, {
@@ -178,7 +191,13 @@ export function buildToolArguments(tool, text, { fillText = true } = {}) {
 function cacheKey(target, kind) {
   const digest = crypto
     .createHash("sha256")
-    .update(JSON.stringify([target.url, target.headers || {}]))
+    .update(
+      JSON.stringify([
+        target.url,
+        target.headers || {},
+        target.toolNames?.[kind] ?? null,
+      ]),
+    )
     .digest("hex")
     .slice(0, 24);
   return `${kind}:${digest}`;
@@ -310,6 +329,17 @@ async function listToolsOrThrow(client, opts) {
   return tools;
 }
 
+/** The tool the admin named for this kind of call, else the one that fits. */
+function chooseTool(tools, target, kind) {
+  const wanted = target.toolNames?.[kind];
+  if (kind === "search") {
+    return wanted
+      ? namedTool(tools, wanted, SEARCH_ARGS)
+      : pickSearchTool(tools);
+  }
+  return wanted ? namedTool(tools, wanted, READ_ARGS) : pickReadTool(tools);
+}
+
 /**
  * The tool a call needs, from the cache or the server's tool list. One that
  * lists tools but none fit the kind asked for is a real error.
@@ -319,14 +349,19 @@ async function resolveTool(client, target, kind, opts) {
   const hit = cachedTool(key);
   if (hit) return hit;
   const tools = await listToolsOrThrow(client, opts);
-  const tool = kind === "search" ? pickSearchTool(tools) : pickReadTool(tools);
+  const tool = chooseTool(tools, target, kind);
   if (!tool) {
     const names = tools.map((t) => t.name).slice(0, 8).join(", ");
-    throw webError(
-      kind === "search"
-        ? `The MCP search server has no search tool (it offers: ${names}).`
-        : `The MCP search server has no page reader tool (it offers: ${names}).`,
+    const wanted = target.toolNames?.[kind];
+    const error = webError(
+      wanted
+        ? `The MCP search server has no usable tool named "${wanted}" (it offers: ${names}).`
+        : kind === "search"
+          ? `The MCP search server has no search tool (it offers: ${names}).`
+          : `The MCP search server has no page reader tool (it offers: ${names}).`,
     );
+    error.missingTool = wanted || "";
+    throw error;
   }
   rememberTool(key, tool);
   return tool;
@@ -484,6 +519,9 @@ export async function readViaMcp(target, url) {
 export async function probeMcpSearch(target) {
   return withMcpClient(target, async (client, opts) => {
     const tools = await listToolsOrThrow(client, opts);
-    return { toolCount: tools.length, hasSearch: Boolean(pickSearchTool(tools)) };
+    return {
+      toolCount: tools.length,
+      hasSearch: Boolean(chooseTool(tools, target, "search")),
+    };
   });
 }

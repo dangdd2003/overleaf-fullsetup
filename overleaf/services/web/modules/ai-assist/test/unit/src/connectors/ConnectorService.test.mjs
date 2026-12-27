@@ -471,22 +471,30 @@ describe('ConnectorService', function () {
       expect(connector.lastError).to.not.exist
     })
 
-    it('reports an error with its message when the server cannot be reached', async function () {
+    // A connector whose first check fails is deleted again
+    function stubRemove() {
+      return vi.spyOn(ConnectorService, 'remove').mockResolvedValue({ ok: true })
+    }
+
+    it('keeps nothing and says so plainly when the server cannot be reached', async function () {
       stubStores()
       vi.spyOn(McpClient.prototype, 'connect').mockRejectedValue(
-        new Error('connect ECONNREFUSED 127.0.0.1:443')
+        Object.assign(new Error('getaddrinfo ENOTFOUND mcp.example.com'), {
+          code: 'ENOTFOUND',
+        })
       )
 
-      const { connector, next } = await ConnectorService.create(USER_ID, {
+      const removed = stubRemove()
+      const err = await ConnectorService.create(USER_ID, {
         name: 'Down',
         url: 'https://mcp.example.com',
         authMode: 'auto',
-      })
+      }).catch(e => e)
 
-      expect(next).to.equal('error')
-      expect(connector.status).to.equal('error')
-      expect(connector.lastError.message).to.equal('connect ECONNREFUSED 127.0.0.1:443')
-      expect(connector.lastError.code).to.equal('CONNECT_ERROR')
+      expect(err.status).to.equal(422)
+      expect(removed.mock.calls).to.have.lengthOf(1)
+      expect(err.message).to.equal('Could not reach the server.')
+      expect(err.code).to.equal('SERVER_UNREACHABLE')
     })
 
     it('reports an error, never a sign-in request, when authMode is none and the server asks for auth', async function () {
@@ -495,15 +503,16 @@ describe('ConnectorService', function () {
         new ConnectorAuthError('Unauthorized', { status: 401 })
       )
 
-      const { connector, next } = await ConnectorService.create(USER_ID, {
+      const removed = stubRemove()
+      const err = await ConnectorService.create(USER_ID, {
         name: 'NoAuth',
         url: 'https://mcp.example.com',
         authMode: 'none',
-      })
+      }).catch(e => e)
 
-      expect(next).to.equal('error')
-      expect(connector.status).to.equal('error')
-      expect(connector.lastError.message).to.equal('Unauthorized')
+      expect(err.status).to.equal(422)
+      expect(removed.mock.calls).to.have.lengthOf(1)
+      expect(err.message).to.equal('Unauthorized')
     })
 
     it('reports an error with guidance, not a sign-in button, when a 401 offers no sign-in', async function () {
@@ -513,18 +522,19 @@ describe('ConnectorService', function () {
         new ConnectorAuthError('Unauthorized', { status: 401 })
       )
 
-      const { connector, next } = await ConnectorService.create(USER_ID, {
+      const removed = stubRemove()
+      const err = await ConnectorService.create(USER_ID, {
         name: 'ApiKey',
         url: 'https://mcp.example.com',
         authMode: 'auto',
         headers: [{ name: 'X-Api-Key', value: 'k-123' }],
-      })
+      }).catch(e => e)
 
-      expect(next).to.equal('error')
-      expect(connector.status).to.equal('error')
-      expect(connector.lastError.code).to.equal('SIGN_IN_NOT_OFFERED')
-      expect(connector.lastError.message).to.match(/offers no sign-in/)
-      expect(connector.lastError.message).to.match(/add it as a header/)
+      expect(err.status).to.equal(422)
+      expect(removed.mock.calls).to.have.lengthOf(1)
+      expect(err.code).to.equal('SIGN_IN_NOT_OFFERED')
+      expect(err.message).to.match(/offers no sign-in/)
+      expect(err.message).to.match(/add it as a header/)
     })
 
     it('reports an error when oauth mode is chosen but the server offers no sign-in', async function () {
@@ -534,14 +544,15 @@ describe('ConnectorService', function () {
         new ConnectorAuthError('Unauthorized', { status: 401 })
       )
 
-      const { connector, next } = await ConnectorService.create(USER_ID, {
+      const removed = stubRemove()
+      const err = await ConnectorService.create(USER_ID, {
         name: 'Locked',
         url: 'https://mcp.example.com',
         authMode: 'oauth',
-      })
+      }).catch(e => e)
 
-      expect(next).to.equal('error')
-      expect(connector.status).to.equal('error')
+      expect(err.status).to.equal(422)
+      expect(removed.mock.calls).to.have.lengthOf(1)
     })
 
     it('reports an error, not a throw, when the saved credentials cannot be read', async function () {

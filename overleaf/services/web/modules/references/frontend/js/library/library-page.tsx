@@ -2,6 +2,7 @@ import { FC, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 import classNames from 'classnames'
 import getMeta from '@/utils/meta'
+import { FetchError } from '@/infrastructure/fetch-json'
 import DefaultNavbar from '@/shared/components/navbar/default-navbar'
 import Footer from '@/shared/components/footer/footer'
 import SystemMessages from '@/shared/components/system-messages'
@@ -47,7 +48,7 @@ import { libraryApi } from './api'
 import BulkActionsBar, { DeleteAndDownload } from './bulk-actions-bar'
 import EntryCard from './entry-card'
 import EntryPreviewPanel from './entry-preview-panel'
-import { isLibraryFull, libraryErrorMessage } from './errors'
+import { isLibraryFull, libraryErrorMessage, megabytes } from './errors'
 import {
   EmptyLibrary,
   EmptyTrash,
@@ -77,6 +78,7 @@ export default function LibraryPage({ trashed }: { trashed: boolean }) {
   const [visible, setVisible] = useState(PAGE_SIZE)
   const [selected, setSelected] = useState(new Set<string>())
   const [previewId, setPreviewId] = useState<string | null>(null)
+  const invalidDraft = useRef(false)
   const [adding, setAdding] = useState<'paste' | 'manual' | null>(null)
   const [uploaded, setUploaded] = useState<Uploaded | null>(null)
   const [showSyncSettings, setShowSyncSettings] = useState(false)
@@ -108,7 +110,8 @@ export default function LibraryPage({ trashed }: { trashed: boolean }) {
         )
   const checkedEntries = entries.filter(({ id }) => selected.has(id))
   const previewIndex = entries.findIndex(({ id }) => id === previewId)
-  const previewing = previewIndex === -1 ? null : entries[previewIndex]
+  // A search that leaves the open reference out keeps its panel, and its edits
+  const previewing = all.find(({ id }) => id === previewId) ?? null
 
   const otherKeys = useMemo(
     () => all.filter(({ id }) => id !== previewId).map(({ key }) => key),
@@ -150,7 +153,7 @@ export default function LibraryPage({ trashed }: { trashed: boolean }) {
     setRefused(false)
     await reload()
     const last = result.entries[result.entries.length - 1]
-    if (last) setPreviewId(last.id)
+    if (last) openPreview(last.id)
   }
 
   // Whether the Library has the same paper is asked of the server, once for
@@ -231,7 +234,18 @@ export default function LibraryPage({ trashed }: { trashed: boolean }) {
       setUploaded(await parse(await file.text()))
       setAdding('paste')
     } catch (err) {
-      setError(errorMessage(err))
+      // A file too large to even be sent is also too large to be stored
+      const full =
+        err instanceof FetchError &&
+        err.response?.status === 413 &&
+        file.size > (list?.limitBytes ?? Infinity)
+      setError(
+        full
+          ? t('library_size_limit_reached', {
+              limit: megabytes(list?.limitBytes ?? 0),
+            })
+          : errorMessage(err)
+      )
     }
   }
 
@@ -286,7 +300,13 @@ export default function LibraryPage({ trashed }: { trashed: boolean }) {
     setSelected(next)
   }
 
+  // Edits that cannot be saved yet keep their panel open
+  const openPreview = (id: string) => {
+    if (!invalidDraft.current) setPreviewId(id)
+  }
+
   const closePreview = useCallback(() => {
+    if (invalidDraft.current) return
     if (previewId) {
       document.getElementById(`bibtex-entry-card-${previewId}`)?.focus()
     }
@@ -295,10 +315,13 @@ export default function LibraryPage({ trashed }: { trashed: boolean }) {
 
   const movePreview = (step: number) => {
     const next = entries[previewIndex + step]
-    if (!next) return
+    if (!next || invalidDraft.current) return
     if (previewIndex + step >= visible) setVisible(visible + PAGE_SIZE)
     setPreviewId(next.id)
   }
+
+  // Chosen here, as languages with one plural form would always name one reference
+  const deletingMany = (deleting?.length ?? 0) > 1
 
   const heading = trashed ? t('trash') : t('library')
   const empty = list !== null && entries.length === 0
@@ -512,7 +535,7 @@ export default function LibraryPage({ trashed }: { trashed: boolean }) {
                           missingFields(entry)
                         )}
                         onCheck={() => toggle(entry)}
-                        onOpen={() => setPreviewId(entry.id)}
+                        onOpen={() => openPreview(entry.id)}
                       />
                     </div>
                   ))}
@@ -535,6 +558,7 @@ export default function LibraryPage({ trashed }: { trashed: boolean }) {
 
           <EntryPreviewPanel
             entry={previewing}
+            invalidDraft={invalidDraft}
             trashed={trashed}
             readOnly={trashed || previewing?.source !== 'manual'}
             takenKeys={otherKeys}
@@ -637,15 +661,20 @@ export default function LibraryPage({ trashed }: { trashed: boolean }) {
         show={deleting !== null} onHide={() => busy || setDeleting(null)}>
         <OLModalHeader>
           <OLModalTitle>
-            {t('delete_references_permanently_question', {
-              count: deleting?.length ?? 0,
-            })}
+            {deletingMany
+              ? t('delete_references_permanently_question_plural', {
+                  count: deleting?.length,
+                })
+              : t('delete_references_permanently_question')}
           </OLModalTitle>
         </OLModalHeader>
         <OLModalBody>
           <Trans
-            i18nKey="references_will_be_gone_for_good"
-            count={deleting?.length ?? 0}
+            i18nKey={
+              deletingMany
+                ? 'references_will_be_gone_for_good_plural'
+                : 'references_will_be_gone_for_good'
+            }
             values={{ citationKey: deleting?.[0]?.key }}
             components={{ strong: <strong translate="no" /> }}
             shouldUnescape

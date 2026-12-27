@@ -6,7 +6,7 @@ if (Settings.enableLegalPage === undefined) {
 
 // Instance admins can override these in settings.js under `legalPage`
 Settings.legalPage = {
-  lastModified: '2026-12-23',
+  lastModified: '2026-12-27',
   sourceUrl: 'https://github.com/dangdd2003/overleaf-fullsetup',
   ...Settings.legalPage,
 }

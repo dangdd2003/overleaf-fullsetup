@@ -363,6 +363,17 @@ describe('ProjectDuplicator', function () {
       )
     })
 
+    it('should use the default compiler for a PhiTeX project when it is turned off', async function (ctx) {
+      ctx.ProjectOptionsHandler.promises.setCompiler.resetHistory()
+      ctx.project.compiler = 'phitex'
+      await ctx.ProjectDuplicator.promises.duplicate(
+        ctx.owner,
+        ctx.project._id,
+        ''
+      )
+      sinon.assert.notCalled(ctx.ProjectOptionsHandler.promises.setCompiler)
+    })
+
     it('should use the same root doc', function (ctx) {
       ctx.ProjectEntityUpdateHandler.promises.setRootDoc.should.have.been.calledWith(
         ctx.newProject._id,

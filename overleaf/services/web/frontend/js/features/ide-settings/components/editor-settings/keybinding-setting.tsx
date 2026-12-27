@@ -3,11 +3,7 @@ import { useTranslation } from 'react-i18next'
 import DropdownSetting from '../dropdown-setting'
 import { Keybindings } from '../../../../../../types/user-settings'
 
-const OPTIONS: { value: Keybindings; label: string }[] = [
-  {
-    value: 'default',
-    label: 'None',
-  },
+const EMULATION_OPTIONS: { value: Keybindings; label: string }[] = [
   {
     value: 'vim',
     label: 'Vim',
@@ -21,13 +17,17 @@ const OPTIONS: { value: Keybindings; label: string }[] = [
 export default function KeybindingSetting() {
   const { mode, setMode } = useProjectSettingsContext()
   const { t } = useTranslation()
+  const options: { value: Keybindings; label: string }[] = [
+    { value: 'default', label: t('none_option') },
+    ...EMULATION_OPTIONS,
+  ]
 
   return (
     <DropdownSetting
       id="mode"
       label={t('keybindings')}
       description={t('work_in_vim_or_emacs_emulation_mode')}
-      options={OPTIONS}
+      options={options}
       onChange={setMode}
       value={mode}
     />

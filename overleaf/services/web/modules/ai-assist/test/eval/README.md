@@ -65,6 +65,6 @@ provider reports no usage), `falseClaim`, the final reply and the run error.
   ran in the run.
 - Checks are regex and brace-balance tests, not a TeX parse. Each one is a
   regression signal, not a proof of a correct fix.
-- Auth checks are bypassed for the run (restored after). Chat history,
+- Auth checks are bypassed for the run (restored after); every run is metered at a nominal rate. Chat history,
   checkpoints and run state are in memory, so no database is needed.
 - Each run is one model sample; use `--repeat` to see variance.

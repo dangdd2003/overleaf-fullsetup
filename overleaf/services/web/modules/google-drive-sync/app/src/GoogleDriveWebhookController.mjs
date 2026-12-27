@@ -1,114 +1,60 @@
 import crypto from 'node:crypto'
 import logger from '@overleaf/logger'
 import { db } from '../../../../app/src/infrastructure/mongodb.mjs'
-import GoogleDriveSyncManager from './GoogleDriveSyncManager.mjs'
+import { projects } from './GoogleDriveProjects.mjs'
 
-const activeTimers = new Map()
-const inFlightPolls = new Set()
-const pendingRePolls = new Set()
+// Google sends a burst of notifications per change; one check covers them
+const POLL_DEBOUNCE_MS = 20
+const pollTimers = new Map()
 
-/**
- * Triggers a debounced changes poll for the user.
- *
- * @param {string} userIdStr
- * @param {number} [debounceMs=20]
- */
-function _scheduleUserPoll(userIdStr, debounceMs = 20) {
-  if (activeTimers.has(userIdStr)) {
-    clearTimeout(activeTimers.get(userIdStr))
-  }
+function schedulePoll(userId) {
+  clearTimeout(pollTimers.get(userId))
+  const timer = setTimeout(() => {
+    pollTimers.delete(userId)
+    projects.pollUser(userId).catch(err => {
+      logger.error({ err, userId }, 'google-drive-sync: webhook-triggered check failed')
+    })
+  }, POLL_DEBOUNCE_MS)
+  timer.unref?.()
+  pollTimers.set(userId, timer)
+}
 
-  const timer = setTimeout(async () => {
-    activeTimers.delete(userIdStr)
-
-    if (inFlightPolls.has(userIdStr)) {
-      pendingRePolls.add(userIdStr)
-      return
-    }
-
-    inFlightPolls.add(userIdStr)
-    try {
-      await GoogleDriveSyncManager.pollUserChanges(userIdStr)
-    } catch (err) {
-      logger.error(
-        { err, userId: userIdStr },
-        'GoogleDriveWebhookController: error executing webhook-triggered poll'
-      )
-    } finally {
-      inFlightPolls.delete(userIdStr)
-      if (pendingRePolls.has(userIdStr)) {
-        pendingRePolls.delete(userIdStr)
-        _scheduleUserPoll(userIdStr, 0)
-      }
-    }
-  }, debounceMs)
-
-  if (typeof timer.unref === 'function') {
-    timer.unref()
-  }
-  activeTimers.set(userIdStr, timer)
+function sameText(a, b) {
+  const left = Buffer.from(String(a))
+  const right = Buffer.from(String(b))
+  return left.length === right.length && crypto.timingSafeEqual(left, right)
 }
 
 const GoogleDriveWebhookController = {
   /**
-   * Handles inbound Google Drive push notification POST requests.
-   *
-   * @param {import('express').Request} req
-   * @param {import('express').Response} res
+   * Google push notification. The answer comes first; the check runs after,
+   * for the user whose channel token matches.
    */
   async handleWebhook(req, res) {
     const channelId = req.headers['x-goog-channel-id']
     const channelToken = req.headers['x-goog-channel-token']
-    const resourceState = req.headers['x-goog-resource-state']
-
-    if (!channelId || !channelToken) {
-      return res.sendStatus(200)
-    }
+    if (!channelId || !channelToken) return res.sendStatus(200)
 
     let creds
     try {
       creds = await db.googleDriveUserCredentials.findOne({
-        watchChannelId: channelId,
+        watchChannelId: String(channelId),
       })
     } catch (err) {
-      logger.error(
-        { err, channelId },
-        'GoogleDriveWebhookController: db error resolving channel'
-      )
+      logger.error({ err, channelId }, 'google-drive-sync: could not look up channel')
+      return res.sendStatus(200)
+    }
+    if (!creds?.watchChannelToken || !sameText(creds.watchChannelToken, channelToken)) {
+      if (creds) {
+        logger.warn({ channelId }, 'google-drive-sync: invalid channel token')
+      }
       return res.sendStatus(200)
     }
 
-    if (!creds || !creds.watchChannelToken) {
-      return res.sendStatus(200)
-    }
-
-    const expectedBuf = Buffer.from(creds.watchChannelToken)
-    const actualBuf = Buffer.from(channelToken)
-
-    if (
-      expectedBuf.length !== actualBuf.length ||
-      !crypto.timingSafeEqual(expectedBuf, actualBuf)
-    ) {
-      logger.warn(
-        { channelId, userId: creds.user_id },
-        'GoogleDriveWebhookController: invalid channel token on webhook notification'
-      )
-      return res.sendStatus(200)
-    }
-
-    // Google sends 'sync' on channel creation as a handshake ping
-    if (resourceState === 'sync') {
-      logger.debug(
-        { channelId, userId: creds.user_id },
-        'GoogleDriveWebhookController: received channel sync handshake ping'
-      )
-      return res.sendStatus(200)
-    }
-
-    const userIdStr = creds.user_id.toString()
-    _scheduleUserPoll(userIdStr, 20)
-
-    return res.sendStatus(200)
+    res.sendStatus(200)
+    // 'sync' is the handshake Google sends when a channel is created
+    if (req.headers['x-goog-resource-state'] === 'sync') return
+    schedulePoll(creds.user_id.toString())
   },
 }
 

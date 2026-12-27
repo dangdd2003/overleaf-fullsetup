@@ -1,4 +1,5 @@
 import customLocalStorage from '@/infrastructure/local-storage'
+import { userScope } from './user-storage'
 
 export type ChatHandoff = {
   /** The compile-log entry this came from, for the chip and for de-duping. */
@@ -27,7 +28,8 @@ export const HANDOFF_TTL_MS = 5 * 60 * 1000
 
 export const CHAT_HANDOFF_EVENT = 'aiAssist:chatHandoff'
 
-const keyFor = (projectId: string) => `ai-assist:handoff:${projectId}`
+const keyFor = (projectId: string) =>
+  `ai-assist:handoff:${userScope(projectId)}`
 
 /**
  * Parks a handoff for the chat panel, then tells it to come and get it.

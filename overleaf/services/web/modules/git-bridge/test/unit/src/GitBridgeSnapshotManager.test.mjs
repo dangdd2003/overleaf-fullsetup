@@ -1291,6 +1291,33 @@ describe('GitBridgeSnapshotManager', function () {
       expect(postbacks).toEqual([])
     })
 
+    it('limits how long a postback can hold the push lock', async function () {
+      const timeout = vi
+        .spyOn(AbortSignal, 'timeout')
+        .mockImplementation(() => AbortSignal.abort())
+      nock('http://git-bridge').post('/postback').reply(200, {})
+      setMockProject(async () => ({
+        _id: projectId,
+        version: 1,
+        rootFolder: [{ _id: 'root-id', name: 'rootFolder', docs: [], fileRefs: [], folders: [] }],
+      }))
+      DocstoreManager.promises.getAllDocVersions = async () => []
+
+      try {
+        await expect(
+          GitBridgeSnapshotManager.processPush(
+            projectId,
+            userId,
+            [],
+            'http://git-bridge/postback'
+          )
+        ).to.be.rejectedWith(/abort/i)
+      } finally {
+        timeout.mockRestore()
+        nock.cleanAll()
+      }
+    })
+
     it('includes folders in deletion comparison', async function () {
       const deletedPaths = []
       setMockProject(async () => ({

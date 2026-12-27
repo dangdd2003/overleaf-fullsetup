@@ -779,6 +779,7 @@ export class ConnectorSession {
   }
 
   async allowAlways(name) {
+    if (this.userId && (await connectorRefusal(this.userId))) return
     const entry = this.toolMap.get(name)
     if (!entry) return
     const key = permissionKeyFor(entry.originalName)
@@ -859,11 +860,15 @@ export async function createConnectorSession({
   toolTimeoutSeconds,
 } = {}) {
   const options = { signal, contextWindow, toolSearch, toolTimeoutSeconds, userId }
-  if (!userId) return new ConnectorSession([], options)
+  if (!userId || (Array.isArray(connectorIds) && connectorIds.length === 0)) {
+    return new ConnectorSession([], options)
+  }
+  if (await connectorRefusal(userId)) {
+    return new ConnectorSession([], options)
+  }
 
   const query = { user_id: userId, enabled: true }
   if (Array.isArray(connectorIds)) {
-    if (connectorIds.length === 0) return new ConnectorSession([], options)
     query._id = { $in: connectorIds }
   }
 

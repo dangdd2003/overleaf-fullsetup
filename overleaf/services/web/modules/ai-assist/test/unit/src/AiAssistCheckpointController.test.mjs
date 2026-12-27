@@ -1,8 +1,10 @@
 import { describe, it, beforeEach, afterEach, vi } from 'vitest'
 
+const adminSwitches = vi.hoisted(() => ({ value: {} }))
 vi.mock('../../../../../app/src/Features/Subscription/AdminFeatureOverride.mjs', async importOriginal => ({
   ...await importOriginal(),
-  getAdminFeatureOverride: async () => undefined,
+  getAdminFeatureOverrides: async () => adminSwitches.value,
+  getAdminFeatureOverride: async (_userId, key) => adminSwitches.value[key],
 }))
 import { expect } from 'chai'
 import sinon from 'sinon'

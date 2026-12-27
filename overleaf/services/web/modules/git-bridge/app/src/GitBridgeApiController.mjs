@@ -175,6 +175,20 @@ async function requireProjectRead(req, res, next) {
         .status(403)
         .json({ code: 'forbidden', message: 'No read access to project' })
     }
+    // A clone holds the project's past versions, which viewers who joined
+    // through a link may not see (blockRestrictedUserFromProject in the editor)
+    if (
+      await AuthorizationManager.promises.isRestrictedUserForProject(
+        userId,
+        projectId,
+        null
+      )
+    ) {
+      return res.status(403).json({
+        code: 'forbidden',
+        message: 'Project history is not available to link viewers',
+      })
+    }
     return next()
   } catch (err) {
     logger.error(
@@ -315,8 +329,9 @@ async function requireBlobAccess(req, res, next) {
  * used by the editor's own file route. Map this route's params onto those.
  */
 function adaptFileParams(req, res, next) {
-  req.params.Project_id = req.params.projectId
-  req.params.File_id = req.params.fileId
+  // Only these: FileStoreController logs a warning for any other parameter
+  const { projectId, fileId } = req.params
+  req.params = { Project_id: projectId, File_id: fileId }
   return next()
 }
 

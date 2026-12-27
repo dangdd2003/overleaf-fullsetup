@@ -169,12 +169,15 @@ describe('A2 SearchService', function () {
         'mirror.removedAt': null,
         // tombstoned duplicates (dedup) are never searched
         duplicateOf: null,
+        // items without their detail page are not found
+        'mirror.detailAt': { $ne: null },
         $text: { $search: '"modern" "cv"' },
       })
       expect(call.sort).toEqual({
         score: { $meta: 'textScore' },
         recentOrder: -1,
         objectIDNum: -1,
+        token: 1,
       })
       expect(call.options.projection.score).toEqual({ $meta: 'textScore' })
       expect(call.skip).toBe(0)
@@ -259,7 +262,7 @@ describe('A2 SearchService', function () {
       expect(fallback.filter.$text).toBeUndefined()
       expect(fallback.filter.$and).toHaveLength(2)
       expect(fallback.filter.$and[0].$or[0].title).toEqual(/modern/i)
-      expect(fallback.sort).toEqual({ recentOrder: -1, objectIDNum: -1 })
+      expect(fallback.sort).toEqual({ recentOrder: -1, objectIDNum: -1, token: 1 })
     })
 
     it('rethrows unexpected database errors', async function () {

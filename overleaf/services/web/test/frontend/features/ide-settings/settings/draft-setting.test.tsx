@@ -13,6 +13,7 @@ describe('<DraftSetting />', function () {
   afterEach(function () {
     window.metaAttributesCache.delete('ol-splitTestVariants')
     window.metaAttributesCache.delete('ol-canUsePng2Pdf')
+    window.metaAttributesCache.delete('ol-canUseCurrentPageCompile')
     localStorage.clear()
     fetchMock.removeRoutes().clearHistory()
   })
@@ -39,6 +40,58 @@ describe('<DraftSetting />', function () {
       expect(!!localStorage.getItem(`draft:${projectDefaults._id}`)).to.equal(
         option.draft
       )
+    }
+  })
+
+  describe('with Current page compile', function () {
+    const saved = (key: string) =>
+      localStorage.getItem(`${key}:${projectDefaults._id}`) === 'true'
+
+    function renderSetting(
+      project: Partial<Parameters<typeof EditorProviders>[0]> = {}
+    ) {
+      window.metaAttributesCache.set('ol-canUseCurrentPageCompile', true)
+      render(
+        <EditorProviders {...project}>
+          <SettingsModalProvider>
+            <DraftSetting />
+          </SettingsModalProvider>
+        </EditorProviders>
+      )
+      const select = screen.getByLabelText<HTMLSelectElement>('Compile mode')
+      const labels = [...select.options].map(option => option.text)
+      return { select, labels }
+    }
+
+    it('offers one of three modes', async function () {
+      const { select, labels } = renderSetting()
+      expect(labels).to.deep.equal(['Normal', 'Current page', 'Fast [draft]'])
+
+      await userEvent.selectOptions(select, 'current_page')
+      expect(select.value).to.equal('current_page')
+      expect(saved('current_page_mode')).to.be.true
+      screen.getByText('Faster. Compiles just the pages you’re viewing.')
+
+      await userEvent.selectOptions(select, 'fast_draft')
+      expect(select.value).to.equal('fast_draft')
+      expect(saved('draft')).to.be.true
+      expect(saved('current_page_mode')).to.be.false
+
+      await userEvent.selectOptions(select, 'current_page')
+      expect(saved('draft')).to.be.false
+      await userEvent.selectOptions(select, 'normal')
+      expect(select.value).to.equal('normal')
+      expect(saved('current_page_mode')).to.be.false
+    })
+
+    for (const project of [
+      { compiler: 'latex' as const },
+      { imageName: 'texlive-full:2021.1' },
+    ]) {
+      it(`does not offer it with ${Object.values(project)}`, function () {
+        const { labels } = renderSetting(project)
+        expect(labels).to.deep.equal(['Normal', 'Fast [draft]'])
+      })
     }
   })
 

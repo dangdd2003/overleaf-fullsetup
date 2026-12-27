@@ -2,7 +2,7 @@
 import '@overleaf/metrics/initialize.js'
 
 import CompileController from './app/js/CompileController.js'
-import { usesDockerRunner } from './app/js/CommandRunner.js'
+import CommandRunner, { usesDockerRunner } from './app/js/CommandRunner.js'
 import Settings from '@overleaf/settings'
 import logger from '@overleaf/logger'
 import LoggerSerializers from './app/js/LoggerSerializers.js'
@@ -31,6 +31,8 @@ Metrics.leaked_sockets.monitor(logger)
 
 ProjectPersistenceManager.init()
 OutputCacheManager.init()
+// also removes the containers that an earlier clsi has left
+if (usesDockerRunner) CommandRunner.startContainerMonitor()
 const app = express()
 
 Metrics.injectMetricsRoute(app)

@@ -780,6 +780,7 @@ const BASE_COMPILE_CONTEXT_MOCK = {
   setDarkModePdf: () => {},
   activeOverallTheme: 'light',
   isNetworkStalled: false,
+  currentPageCompileAvailable: false,
   currentPageMode: false,
   setCurrentPageMode: () => {},
   visiblePages: null,

@@ -436,6 +436,26 @@ describe('logParser', function () {
       [102, 'Undefined control sequence.', './main.tex'],
     ])
   })
+
+  it('should leave an included file that ends right after an error in it', function () {
+    const { errors } = parseLatexLog('input-error.log')
+    expect(errors.map(x => [x.line, x.message, x.file])).to.deep.equal([
+      [1, 'Undefined control sequence.', './chapter.tex'],
+      [4, 'Undefined control sequence.', './main.tex'],
+    ])
+    expect(errors[0].content).to.contain('whatever was undefined.')
+    expect(errors[0].content).not.to.contain(')\n')
+  })
+
+  it('should find a main file that is on the first line', function () {
+    // PhiTeX writes no banner
+    const { errors } = parseLatexLog('first-line-main-file.log')
+    expect(errors.map(x => [x.line, x.message, x.file])).to.deep.equal([
+      [43, 'Undefined control sequence.', './main.tex'],
+      [43, 'Missing $ inserted.', './main.tex'],
+      [44, 'Missing $ inserted.', './main.tex'],
+    ])
+  })
 })
 
 function readLog(filename) {

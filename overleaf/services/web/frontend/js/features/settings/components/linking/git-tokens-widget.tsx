@@ -16,16 +16,7 @@ import GitLogoOrange from '@/shared/svgs/git-logo-orange'
 import getMeta from '@/utils/meta'
 import { useActionNotice } from '@/shared/hooks/use-auto-dismiss'
 import { debugConsole } from '@/utils/debugging'
-
-interface TokenRecord {
-  _id: string
-  name: string
-  tokenPrefix: string
-  createdAt: string
-  lastUsedAt?: string
-  expiresAt?: string
-  scopes?: string[]
-}
+import type { AccessToken } from '../../../../../../types/settings-page'
 
 function formatOrdinalDate(dateInput?: string | Date): string {
   if (!dateInput) return 'N/A'
@@ -129,14 +120,18 @@ function getGenerateErrorMessage(t: TFunction, status?: number) {
 
 export function GitTokensWidget() {
   const { t } = useTranslation()
-  const [tokens, setTokens] = useState<TokenRecord[]>([])
-  const [loading, setLoading] = useState<boolean>(true)
+  // The page carries the tokens, so the card has its final size at once
+  const pageTokens = getMeta('ol-personalAccessTokens')
+  const [tokens, setTokens] = useState<AccessToken[]>(pageTokens ?? [])
+  const [loading, setLoading] = useState<boolean>(!pageTokens)
   const [showGenerateModal, setShowGenerateModal] = useState<boolean>(false)
   const [generatedToken, setGeneratedToken] = useState<string | null>(null)
   const [tokenCopied, setTokenCopied] = useState<boolean>(false)
-  const [tokenToDelete, setTokenToDelete] = useState<TokenRecord | null>(null)
+  const [tokenToDelete, setTokenToDelete] = useState<AccessToken | null>(null)
   const [generateError, setGenerateError] = useActionNotice()
   const mcpEnabled = Boolean(getMeta('ol-mcpEnabled'))
+  // Scopes of the token shown in the modal
+  const [generatedScopes, setGeneratedScopes] = useState<string[]>([])
   const gitBridgeEnabled = Boolean(getMeta('ol-gitBridgeEnabled'))
   const gitAccess = getMeta('ol-gitBridgeAccess') !== false
   const mcpAccess = getMeta('ol-mcpServerAccess') !== false
@@ -162,8 +157,8 @@ export function GitTokensWidget() {
   }, [])
 
   useEffect(() => {
-    fetchTokens()
-  }, [fetchTokens])
+    if (!pageTokens) fetchTokens()
+  }, [fetchTokens, pageTokens])
 
   const handleGenerate = async () => {
     setGenerateError(null)
@@ -182,11 +177,15 @@ export function GitTokensWidget() {
           'Content-Type': 'application/json',
           'X-Csrf-Token': csrfToken,
         },
-        body: JSON.stringify({ name: 'Git Token', scopes }),
+        body: JSON.stringify({
+          name: scopes.includes('git_bridge') ? 'Git Token' : 'MCP Token',
+          scopes,
+        }),
       })
       if (res.ok) {
         const data = await res.json()
         setGeneratedToken(data.token)
+        setGeneratedScopes(scopes)
         setShowGenerateModal(true)
         fetchTokens()
       } else {
@@ -235,6 +234,14 @@ export function GitTokensWidget() {
   }
 
   const hasTokens = tokens.length > 0
+  // A token without the Git scope is never called a Git token
+  const generatedIsGit = generatedScopes.includes('git_bridge')
+  const deletingGitToken =
+    !tokenToDelete?.scopes?.length ||
+    tokenToDelete.scopes.includes('git_bridge')
+  const generatedTitle = generatedIsGit
+    ? t('git_auth_token', 'Git authentication token')
+    : t('personal_access_token', 'Personal access token')
   const title =
     gitBridgeEnabled || !mcpEnabled
       ? t('git_integration', 'Git integration')
@@ -284,11 +291,11 @@ export function GitTokensWidget() {
           .
         </p>}
 
-        <div className="git-tokens-header-row d-flex align-items-center justify-content-between mb-2">
-          <h4 className="h5 font-weight-bold mb-0">
-            {gitBridgeEnabled || !mcpEnabled
-              ? t('your_git_auth_tokens', 'Your Git authentication tokens')
-              : t('user_personal_access_tokens', 'Personal access tokens')}
+        <div className="git-tokens-header-row d-flex align-items-center justify-content-between">
+          <h4 className="mb-0">
+            {mcpEnabled
+              ? t('user_personal_access_tokens', 'Personal access tokens')
+              : t('your_git_auth_tokens', 'Your Git authentication tokens')}
           </h4>
           {!hasTokens && !loading && (
             <OLButton
@@ -301,12 +308,29 @@ export function GitTokensWidget() {
           )}
         </div>
 
-        {(gitBridgeEnabled || !mcpEnabled) && <p className="small git-tokens-instruction-text">
-          {t(
-            'your_git_auth_tokens_instructions',
-            'Your Git authentication tokens should be entered whenever you’re prompted for a password.'
-          )}
-        </p>}
+        {(gitBridgeEnabled || !mcpEnabled) && (
+          <p className="small git-tokens-instruction-text">
+            {mcpEnabled
+              ? t(
+                  'personal_access_token_git_password_hint',
+                  'Enter a token with the Git integration permission whenever you’re prompted for a password.'
+                )
+              : t(
+                  'your_git_auth_tokens_instructions',
+                  'Your Git authentication tokens should be entered whenever you’re prompted for a password.'
+                )}
+          </p>
+        )}
+
+        {mcpEnabled && mcpAccess && (
+          <p className="small git-tokens-instruction-text">
+            {t(
+              'personal_access_token_mcp_setup',
+              'To connect an AI tool to your projects, add this MCP server URL to it and use a token with the AI assistant (MCP) permission:'
+            )}{' '}
+            <code>{`${getMeta('ol-ExposedSettings')?.siteUrl ?? ''}/mcp`}</code>
+          </p>
+        )}
 
         {mcpEnabled && (
           <div className="git-token-scopes mb-3">
@@ -352,7 +376,7 @@ export function GitTokensWidget() {
         )}
 
         {!hasTokens ? (
-          <ul className="small git-tokens-instruction-text git-tokens-hints ps-3">
+          <ul className="small git-tokens-instruction-text">
             <li>
               {t(
                 'git_tokens_empty_hint_1_prefix',
@@ -375,7 +399,7 @@ export function GitTokensWidget() {
             </li>
           </ul>
         ) : (
-          <ul className="small git-tokens-instruction-text git-tokens-hints ps-3">
+          <ul className="small git-tokens-instruction-text">
             <li>
               {t(
                 'git_tokens_unlimited',
@@ -388,13 +412,13 @@ export function GitTokensWidget() {
         {hasTokens && (
           <div
             className="git-tokens-table-container rounded"
-            style={{ border: '1px solid var(--border-divider, #e2e8f0)' }}
+            style={{ border: '1px solid var(--border-divider, #e2eaf2)' }}
           >
             <table className="table table-borderless align-middle mb-0">
               <thead>
                 <tr
                   style={{
-                    borderBottom: '1px solid var(--border-divider, #e2e8f0)',
+                    borderBottom: '1px solid var(--border-divider, #e2eaf2)',
                     fontSize: '14px',
                     background: 'var(--bg-light-primary, #ffffff)',
                   }}
@@ -425,7 +449,7 @@ export function GitTokensWidget() {
                   <tr
                     key={token._id}
                     style={{
-                      borderBottom: '1px solid var(--border-divider, #e2e8f0)',
+                      borderBottom: '1px solid var(--border-divider, #e2eaf2)',
                       fontSize: '14px',
                     }}
                   >
@@ -516,7 +540,7 @@ export function GitTokensWidget() {
       >
         <OLModalHeader closeButton>
           <OLModalTitle id="generated-token-title" as="h2">
-            {t('git_auth_token', 'Git authentication token')}
+            {generatedTitle}
           </OLModalTitle>
         </OLModalHeader>
         <OLModalBody>
@@ -524,15 +548,20 @@ export function GitTokensWidget() {
             className="git-bridge-secondary-text mb-2"
             style={{ fontSize: '15px' }}
           >
-            {t(
-              'git_token_info_subtitle',
-              'This is your Git authentication token. You should enter this when prompted for a password.'
-            )}
+            {generatedIsGit
+              ? t(
+                  'git_token_info_subtitle',
+                  'This is your Git authentication token. You should enter this when prompted for a password.'
+                )
+              : t(
+                  'personal_access_token_mcp_info',
+                  'This is your access token for the MCP server. Enter it when your AI tool asks for a token.'
+                )}
           </p>
           <div className="git-bridge-copy">
             <code
               id="modal-git-auth-token"
-              aria-label={t('git_auth_token', 'Git authentication token')}
+              aria-label={generatedTitle}
             >
               {generatedToken || ''}
             </code>
@@ -557,18 +586,22 @@ export function GitTokensWidget() {
                 'You will only see this authentication token once so please copy it and keep it safe.'
               )}
             </strong>{' '}
-            {t(
-              'git_token_instructions_prefix',
-              'For full instructions on using authentication tokens, visit our'
-            )}{' '}
-            <a
-              href="https://docs.overleaf.com/integrations-and-add-ons/git-integration-and-github-synchronization/git-integration/git-integration-authentication-tokens"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              {t('help_page', 'help page')}
-            </a>
-            .
+            {generatedIsGit && (
+              <>
+                {t(
+                  'git_token_instructions_prefix',
+                  'For full instructions on using authentication tokens, visit our'
+                )}{' '}
+                <a
+                  href="https://docs.overleaf.com/integrations-and-add-ons/git-integration-and-github-synchronization/git-integration/git-integration-authentication-tokens"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  {t('help_page', 'help page')}
+                </a>
+                .
+              </>
+            )}
           </p>
         </OLModalBody>
         <OLModalFooter>
@@ -600,10 +633,15 @@ export function GitTokensWidget() {
         </OLModalHeader>
         <OLModalBody>
           <p className="git-bridge-secondary-text">
-            {t(
-              'delete_token_confirm',
-              'Are you sure you want to delete this Git token? Any Git repositories configured with this token will lose access.'
-            )}
+            {deletingGitToken
+              ? t(
+                  'delete_token_confirm',
+                  'Are you sure you want to delete this Git token? Any Git repositories configured with this token will lose access.'
+                )
+              : t(
+                  'personal_access_token_delete_confirm',
+                  'Are you sure you want to delete this token? Anything configured with it will lose access.'
+                )}
           </p>
         </OLModalBody>
         <OLModalFooter>

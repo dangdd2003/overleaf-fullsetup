@@ -16,6 +16,7 @@ import { mousedown, mouseDownEffect } from './selection'
 import { forceParsing, syntaxTree } from '@codemirror/language'
 import { hasLanguageLoadedEffect } from '../language'
 import { restoreScrollPosition } from '../scroll-position'
+import { focusEditorAutomatically } from '../../utils/focus-editor'
 import { listItemMarker } from './list-item-marker'
 import { pasteHtml } from './paste-html'
 import { commandTooltip } from '../command-tooltip'
@@ -130,7 +131,7 @@ export const showContentWhenParsed = [
         },
         restoreScrollPosition()
       )
-      view.focus()
+      focusEditorAutomatically(view)
     }
 
     // already parsed

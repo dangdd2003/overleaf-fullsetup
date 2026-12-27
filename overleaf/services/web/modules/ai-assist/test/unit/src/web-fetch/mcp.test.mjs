@@ -335,6 +335,27 @@ describe('web-fetch MCP helpers', function () {
       })
     })
 
+    it('uses the tools the admin named, and says so when one is missing', async function () {
+      const called = []
+      const other = { ...SEARXNG_TOOLS[0], name: 'lookup' }
+      const { fetchFn } = fakeMcpServer({
+        tools: [SEARXNG_TOOLS[0], other],
+        callTool: ({ name }) => {
+          called.push(name)
+          return { content: [{ type: 'text', text: 'Title: A\nURL: https://a.org\nBody' }] }
+        },
+      })
+      const search = name => target(fetchFn, { toolNames: { search: name } })
+      await searchViaMcp(search(undefined), { query: 'x' })
+      await searchViaMcp(search('lookup'), { query: 'x' })
+      expect(called).to.deep.equal(['searxng_web_search', 'lookup'])
+      expect((await probeMcpSearch(search('lookup'))).hasSearch).to.be.true
+      expect((await probeMcpSearch(search('gone'))).hasSearch).to.be.false
+      const error = await searchViaMcp(search('gone'), { query: 'x' }).catch(e => e)
+      expect(error.message).to.include('no usable tool named "gone"')
+      expect(error.missingTool).to.equal('gone')
+    })
+
     it('caches the chosen tool so a second search skips tools/list', async function () {
       const { fetchFn, requests } = fakeMcpServer({
         tools: SEARXNG_TOOLS,

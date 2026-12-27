@@ -48,7 +48,7 @@ const LATEX_TO_DOCUMENT_CASES = [
     compressOutput: false,
     pandocArgs: outputId => [
       'pandoc',
-      'main.tex',
+      './main.tex',
       '--output',
       `${outputId}.docx`,
       '--from',
@@ -66,15 +66,15 @@ const LATEX_TO_DOCUMENT_CASES = [
     compressOutput: true,
     pandocArgs: outputId => [
       'pandoc',
-      Path.join('..', 'main.tex'),
+      './main.tex',
       '--output',
-      'main.md',
+      `${outputId}/main.md`,
       '--from',
       'latex',
       '--to',
       'markdown',
-      '--resource-path=..',
-      '--extract-media=.',
+      '--resource-path=.',
+      `--extract-media=${outputId}`,
     ],
   },
   {
@@ -83,17 +83,19 @@ const LATEX_TO_DOCUMENT_CASES = [
     compressOutput: true,
     pandocArgs: outputId => [
       'pandoc',
-      Path.join('..', 'main.tex'),
+      './main.tex',
       '--output',
-      'main.html',
+      `${outputId}/main.html`,
       '--from',
       'latex',
       '--to',
       'html',
       '--standalone',
       '--mathml',
-      '--resource-path=..',
-      '--extract-media=.',
+      '--citeproc',
+      '--number-sections',
+      '--resource-path=.',
+      `--extract-media=${outputId}`,
     ],
   },
 ]
@@ -125,6 +127,8 @@ describe('ConversionManager', function () {
       copyFile: sinon.stub().resolves(),
       rm: sinon.stub().resolves(),
       unlink: sinon.stub().resolves(),
+      readFile: sinon.stub().resolves(''),
+      writeFile: sinon.stub().resolves(),
     }
 
     ctx.conversionId = 'test-conversion-id'
@@ -357,6 +361,63 @@ describe('ConversionManager', function () {
       })
     })
 
+    describe('with the root doc in a folder', function () {
+      it('should run pandoc in that folder and write the docx to the compile dir', async function (ctx) {
+        const result =
+          await ctx.ConversionManager.promises.convertLaTeXToDocumentInDirWithLock(
+            ctx.conversionId,
+            ctx.compileDir,
+            'thesis/src/main.tex',
+            'docx'
+          )
+        const { args } = ctx.CommandRunner.promises.run.firstCall
+        expect(args[1].slice(0, 4)).toEqual([
+          'pandoc',
+          './main.tex',
+          '--output',
+          '../../output-uuid.docx',
+        ])
+        expect(args[7]).toBe('thesis/src')
+        expect(result).toBe(Path.join(ctx.compileDir, 'output-uuid.docx'))
+      })
+
+      it('should run pandoc in that folder and remove the staging path from image links', async function (ctx) {
+        ctx.fs.readFile.resolves(
+          '![](../output-uuid/a.png) ![](../output-uuid/img/b.png)'
+        )
+        await ctx.ConversionManager.promises.convertLaTeXToDocumentInDirWithLock(
+          ctx.conversionId,
+          ctx.compileDir,
+          'thesis/main.tex',
+          'markdown'
+        )
+        const { args } = ctx.CommandRunner.promises.run.firstCall
+        expect(args[1]).toContain('../output-uuid/main.md')
+        expect(args[1]).toContain('--extract-media=../output-uuid')
+        expect(args[7]).toBe('thesis')
+        sinon.assert.calledOnceWithExactly(
+          ctx.fs.writeFile,
+          Path.join(ctx.compileDir, 'output-uuid/main.md'),
+          '![](a.png) ![](img/b.png)'
+        )
+      })
+    })
+
+    it('should not let the name of the root doc become a pandoc option', async function (ctx) {
+      for (const type of ['docx', 'markdown', 'html']) {
+        ctx.CommandRunner.promises.run.resetHistory()
+        await ctx.ConversionManager.promises.convertLaTeXToDocumentInDirWithLock(
+          ctx.conversionId,
+          ctx.compileDir,
+          '--lua-filter=x.tex',
+          type
+        )
+        expect(ctx.CommandRunner.promises.run.firstCall.args[1][1]).toBe(
+          './--lua-filter=x.tex'
+        )
+      }
+    })
+
     describe('with type=docx (representative non-compressing type)', function () {
       describe('successful conversion', function () {
         beforeEach(async function (ctx) {
@@ -428,16 +489,8 @@ describe('ConversionManager', function () {
           )
         })
 
-        it('should run the conversion in the uuid-named subdirectory', function (ctx) {
-          expect(ctx.CommandRunner.promises.run.firstCall.args[7]).toBe(
-            'output-uuid'
-          )
-        })
-
-        it('should run the conversion and set the TEXINPUTS environment variable', function (ctx) {
-          expect(
-            ctx.CommandRunner.promises.run.firstCall.args[5]
-          ).toMatchObject({ TEXINPUTS: '..:' })
+        it('should run the conversion in the compile dir', function (ctx) {
+          expect(ctx.CommandRunner.promises.run.firstCall.args[7]).toBe(null)
         })
 
         it('should run pandoc then zip the subdirectory and return the zip path', function (ctx) {

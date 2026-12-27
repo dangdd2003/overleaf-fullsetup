@@ -10,7 +10,7 @@ const mocks = vi.hoisted(() => ({
   },
   ReviewService: { listReviews: vi.fn(), addReview: vi.fn() },
   getDocument: vi.fn(),
-  getAllDocs: vi.fn(),
+  getAllEntities: vi.fn(),
 }))
 
 vi.mock('../../../../collaboration/app/src/CollaboratorTools.mjs', () => {
@@ -40,7 +40,7 @@ vi.mock(
 )
 vi.mock(
   '../../../../../app/src/Features/Project/ProjectEntityHandler.mjs',
-  () => ({ default: { promises: { getAllDocs: mocks.getAllDocs } } })
+  () => ({ default: { promises: { getAllEntities: mocks.getAllEntities } } })
 )
 vi.mock('../../../app/src/McpFilesController.mjs', () => ({
   contentHash: lines => sha256(lines.join('\n')),
@@ -188,7 +188,9 @@ describe('McpReviewingController comments', () => {
 
 describe('McpReviewingController reviews', () => {
   beforeEach(() => {
-    mocks.getAllDocs.mockResolvedValue({ '/main.tex': { _id: 'd1' } })
+    mocks.getAllEntities.mockResolvedValue({
+      docs: [{ path: '/main.tex', doc: { _id: 'd1' } }],
+    })
     mocks.getDocument.mockResolvedValue({ lines: ['one', 'two'], version: 7 })
   })
 

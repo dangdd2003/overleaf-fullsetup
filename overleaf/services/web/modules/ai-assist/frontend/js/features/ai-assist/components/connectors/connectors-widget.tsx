@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { PlugsConnected } from '@phosphor-icons/react'
 import OLButton from '@/shared/components/ol/ol-button'
 import OLSpinner from '@/shared/components/ol/ol-spinner'
+import { useHeldSize } from '@/features/settings/hooks/use-held-size'
 import LinkingStatus from '@/features/settings/components/linking/status'
 import Notification from '@/shared/components/notification'
 import getMeta from '@/utils/meta'
@@ -107,6 +108,9 @@ export default function ConnectorsWidget() {
     previousCount.current = connectors.length
   }, [loading, connectors.length])
 
+  const descriptionRef = useHeldSize('connectors.description', loading)
+  const bodyRef = useHeldSize('connectors.body', loading)
+
   if (!enabled) return null
 
   const activeCount = connectors.filter(
@@ -131,7 +135,7 @@ export default function ConnectorsWidget() {
         <PlugsConnected size={40} aria-hidden="true" />
       </div>
 
-      <div className="description-container">
+      <div className="description-container" ref={descriptionRef}>
         <div className="title-row">
           <h4 id="ai-connectors">{t('connectors', 'Connectors')}</h4>
         </div>
@@ -142,30 +146,46 @@ export default function ConnectorsWidget() {
           )}
         </p>
 
-        <div className="connectors-status">
-          {totalCount === 0 ? (
-            <span className="small linking-ai-assist-secondary-text">
-              {t('connectors_not_configured', 'Not configured')}
+        {totalCount === 0 && loading ? (
+          <div className="connectors-loading" role="status">
+            <OLSpinner size="sm" />
+            <span className="small">
+              {t('loading_connectors', 'Loading connectors...')}
             </span>
-          ) : activeCount > 0 ? (
-            <LinkingStatus
-              status="success"
-              description={t(
-                'connectors_active_summary',
-                '__active__ of __total__ active',
-                { active: activeCount, total: totalCount }
-              )}
-            />
-          ) : (
-            <span className="small linking-ai-assist-secondary-text">
-              {t(
-                'connectors_none_active',
-                'No active connectors (__total__ configured)',
-                { total: totalCount }
-              )}
-            </span>
-          )}
-        </div>
+          </div>
+        ) : null}
+
+        {totalCount === 0 && !loading && !error && !turnedOff ? (
+          <p className="small" data-testid="connectors-empty">
+            {t(
+              'connectors_empty_description',
+              'No connectors configured. Add a remote MCP server to give the assistant access to external tools and documentation.'
+            )}
+          </p>
+        ) : null}
+
+        {totalCount > 0 && (
+          <div className="connectors-status">
+            {activeCount > 0 ? (
+              <LinkingStatus
+                status="success"
+                description={t(
+                  'connectors_active_summary',
+                  '__active__ of __total__ active',
+                  { active: activeCount, total: totalCount }
+                )}
+              />
+            ) : (
+              <span className="small linking-ai-assist-secondary-text">
+                {t(
+                  'connectors_none_active',
+                  'No active connectors (__total__ configured)',
+                  { total: totalCount }
+                )}
+              </span>
+            )}
+          </div>
+        )}
 
         {error ? (
           <div className="mt-2">
@@ -200,7 +220,7 @@ export default function ConnectorsWidget() {
               {t('import', 'Import')}
             </OLButton>
             <OLButton
-              variant="primary"
+              variant="secondary"
               type="button"
               onClick={() => setModalConnector({ open: true, connector: null })}
             >
@@ -210,7 +230,8 @@ export default function ConnectorsWidget() {
         )}
       </div>
 
-      <div className="connectors-widget-body">
+      {/* Takes no space while empty, see the stylesheet */}
+      <div className="connectors-widget-body" ref={bodyRef}>
         {turnedOff ? (
           <p className="small text-muted mb-2">
             {t(
@@ -219,26 +240,6 @@ export default function ConnectorsWidget() {
             )}
           </p>
         ) : null}
-        {loading && connectors.length === 0 ? (
-          <div className="connectors-loading" role="status">
-            <OLSpinner size="sm" />
-            <span className="small">
-              {t('loading_connectors', 'Loading connectors...')}
-            </span>
-          </div>
-        ) : null}
-
-        {connectors.length === 0 && !loading && !error && !turnedOff ? (
-          <div className="connectors-empty" data-testid="connectors-empty">
-            <p className="small mb-0">
-              {t(
-                'connectors_empty_description',
-                'No connectors configured. Add a remote MCP server to give the assistant access to external tools and documentation.'
-              )}
-            </p>
-          </div>
-        ) : null}
-
         {connectors.length > 0 ? (
           <ul
             id="connectors-card-list"
@@ -247,13 +248,15 @@ export default function ConnectorsWidget() {
           >
             {visibleConnectors.map(connector => (
               <li key={connector.id}>
-                <ConnectorCard
-                  connector={connector}
-                  onEdit={() => setModalConnector({ open: true, connector })}
-                  onConfigureTools={() =>
-                    setConfiguringToolsConnector(connector)
-                  }
-                />
+                <fieldset disabled={turnedOff}>
+                  <ConnectorCard
+                    connector={connector}
+                    onEdit={() => setModalConnector({ open: true, connector })}
+                    onConfigureTools={() =>
+                      setConfiguringToolsConnector(connector)
+                    }
+                  />
+                </fieldset>
               </li>
             ))}
           </ul>

@@ -41,6 +41,10 @@ function validateFeatureChanges(body) {
       if (!Number.isInteger(value) || value < 1 || value > 600) {
         return 'invalid_compile_timeout'
       }
+    } else if (key === 'templateStorage') {
+      if (!Number.isInteger(value) || value < 1 || value > 10240) {
+        return 'invalid_template_storage'
+      }
     } else if (typeof value !== 'boolean') {
       return 'invalid_features'
     }
@@ -51,6 +55,7 @@ function validateFeatureChanges(body) {
 // A sync an admin turns off is unlinked, as when the user unlinks it, so that
 // nothing keeps its credentials or syncs in the background
 const SYNC_PROVIDERS = {
+  googleDrive: 'googleDrive',
   dropboxSync: 'dropbox',
   nextcloudSync: 'nextcloud',
   gitlabSync: 'gitlab',
@@ -58,9 +63,7 @@ const SYNC_PROVIDERS = {
 }
 
 async function unlinkTurnedOffSyncs(userId, changes) {
-  const { providerCredentials } = await import(
-    './AdminUserIntegrationsController.mjs'
-  )
+  const { providerCredentials } = await import('./AdminUserProviders.mjs')
   for (const [key, provider] of Object.entries(SYNC_PROVIDERS)) {
     if (changes[key] !== false) continue
     const credentials = await providerCredentials(provider)
@@ -72,17 +75,6 @@ async function unlinkTurnedOffSyncs(userId, changes) {
       '../../../../app/src/infrastructure/Modules.mjs'
     )
     await Modules.promises.hooks.fire('removeGithub', userId)
-  }
-}
-
-// Google Drive off: a linked account is unlinked, as core does for Dropbox
-async function unlinkGoogleDriveIfLinked(userId) {
-  const { default: GoogleDriveOAuthManager } = await import(
-    '../../../google-drive-sync/app/src/GoogleDriveOAuthManager.mjs'
-  )
-  const status = await GoogleDriveOAuthManager.isLinked(userId)
-  if (status.isLinked || status.needsReauth) {
-    await GoogleDriveOAuthManager.unlinkAccount(userId)
   }
 }
 
@@ -192,6 +184,7 @@ export const AdminUserCredentialsController = {
         (Object.hasOwn(req.body, 'githubSync') && !Settings.enableGithubSync) ||
         (Object.hasOwn(req.body, 'gitlabSync') && !Settings.enableGitlabSync) ||
         (Object.hasOwn(req.body, 'giteaSync') && !Settings.enableGiteaSync) ||
+        (Object.hasOwn(req.body, 'googleDrive') && !Settings.enableGoogleDriveSync) ||
         (Object.hasOwn(req.body, 'dropboxSync') && !Settings.enableDropboxSync) ||
         (Object.hasOwn(req.body, 'nextcloudSync') && !Settings.enableNextcloudSync) ||
         (Object.hasOwn(req.body, 'pandocConversions') &&
@@ -199,7 +192,14 @@ export const AdminUserCredentialsController = {
         (Object.hasOwn(req.body, 'bulkImport') && !Settings.enableBulkImport) ||
         (Object.hasOwn(req.body, 'pythonRunner') &&
           !Settings.enablePythonRunner) ||
-        (Object.hasOwn(req.body, 'fastCompile') && !Settings.enableFastCompile) ||
+        (Object.hasOwn(req.body, 'currentPageCompile') &&
+          !Settings.enableCurrentPageCompile) ||
+        (Object.hasOwn(req.body, 'phitex') &&
+          !Settings.safeCompilers?.includes('phitex')) ||
+        (!Settings.enableTemplateGallery &&
+          ['templatePublishing', 'templateStorage'].some(key =>
+            Object.hasOwn(req.body, key)
+          )) ||
         (Object.hasOwn(req.body, 'mcp') && !Settings.enableMcp) ||
         (!Settings.enableReferences &&
           REFERENCES_KEYS.some(key => Object.hasOwn(req.body, key)))
@@ -218,9 +218,6 @@ export const AdminUserCredentialsController = {
         '../../../../app/src/Features/Subscription/FeaturesUpdater.mjs'
       )
       await FeaturesUpdater.promises.refreshFeatures(userId, 'admin-features-change')
-      if (changes.googleDrive === false && Settings.enableGoogleDriveSync) {
-        await unlinkGoogleDriveIfLinked(userId)
-      }
       await unlinkTurnedOffSyncs(userId, changes)
 
       await addAuditEntry(

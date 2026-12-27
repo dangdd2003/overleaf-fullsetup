@@ -22,6 +22,7 @@ type EmailsRowProps = {
 }
 
 function EmailsRow({ userEmailData, primary }: EmailsRowProps) {
+  const { hasAffiliationsFeature } = getMeta('ol-ExposedSettings')
   const hasSSOAffiliation = Boolean(
     userEmailData.affiliation &&
     ssoAvailableForInstitution(userEmailData.affiliation.institution)
@@ -30,19 +31,21 @@ function EmailsRow({ userEmailData, primary }: EmailsRowProps) {
   return (
     <>
       <OLRow data-testid="email-row">
-        <OLCol lg={4}>
+        <OLCol lg={hasAffiliationsFeature ? 4 : 8}>
           <EmailCell>
             <Email userEmailData={userEmailData} />
           </EmailCell>
         </OLCol>
-        <OLCol lg={5}>
-          {userEmailData.affiliation?.institution && (
-            <EmailCell>
-              <InstitutionAndRole userEmailData={userEmailData} />
-            </EmailCell>
-          )}
-        </OLCol>
-        <OLCol lg={3}>
+        {hasAffiliationsFeature && (
+          <OLCol lg={5}>
+            {userEmailData.affiliation?.institution && (
+              <EmailCell>
+                <InstitutionAndRole userEmailData={userEmailData} />
+              </EmailCell>
+            )}
+          </OLCol>
+        )}
+        <OLCol lg={hasAffiliationsFeature ? 3 : 4}>
           <EmailCell className="text-lg-end">
             <Actions userEmailData={userEmailData} primary={primary} />
           </EmailCell>

@@ -9,6 +9,7 @@ describe('<EditorCloneProjectModalWrapper />', function () {
   beforeEach(function () {
     fetchMock.removeRoutes().clearHistory()
     window.metaAttributesCache.set('ol-preventCompileOnLoad', true)
+    window.metaAttributesCache.set('ol-hasTrackChangesFeature', true)
   })
 
   after(function () {

@@ -1,4 +1,5 @@
 import { vi, describe, it, expect, beforeEach } from 'vitest'
+import { RequestFailedError } from '@overleaf/fetch-utils'
 
 const {
   mockModules,
@@ -149,7 +150,9 @@ describe('CommentController', () => {
 
   describe('getThread', () => {
     it('returns 404 when thread is not found', async () => {
-      mockChatApiHandler.promises.getThread.mockResolvedValue(null)
+      mockChatApiHandler.promises.getThread.mockRejectedValueOnce(
+        new RequestFailedError('chat', {}, { status: 404 }, '')
+      )
       const { req, res } = createMockReqRes({
         req: { params: { project_id: 'proj1', thread_id: 't1' } },
       })

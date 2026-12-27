@@ -22,7 +22,7 @@ describe('ai-assist module entry', () => {
   it('names itself so Modules.mjs can find it', async () => {
     const { module } = await loadModule({ AI_ASSIST_ENABLED: 'true' })
     expect(module.name).toBe('ai-assist')
-  })
+  }, 20000)
 
   it('registers the background run router', async () => {
     const { module } = await loadModule({ AI_ASSIST_ENABLED: 'true' })

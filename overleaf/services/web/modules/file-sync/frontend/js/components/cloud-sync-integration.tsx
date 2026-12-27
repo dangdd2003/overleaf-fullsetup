@@ -1,10 +1,10 @@
-import { useEffect, useState } from 'react'
-import type { ComponentType } from 'react'
-import type { TFunction } from 'i18next'
+import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useActionNotice } from '@/shared/hooks/use-auto-dismiss'
 import Notification from '@/shared/components/notification'
 import getMeta from '@/utils/meta'
+import MaterialIcon from '@/shared/components/material-icon'
+import { Trans } from 'react-i18next'
 import OLButton from '@/shared/components/ol/ol-button'
 import { useEditorContext } from '@/shared/context/editor-context'
 import IntegrationCard from '@/features/integrations-panel/integration-card'
@@ -12,42 +12,36 @@ import IntegrationModal, {
   AccountSettingsButton,
 } from '@/features/integrations-panel/integration-modal'
 import {
+  describeSyncErrorCode,
   describeSyncWarning,
+  folderDisplayPath,
   formatSyncTime,
   type SyncWarning,
 } from '@modules/file-sync/frontend/js/cloud-sync-messages'
+import type { CloudSyncProviderUi } from '../cloud-sync-provider'
+import CloudSyncStatus, { type CloudSyncState } from './cloud-sync-status'
 
-export type CloudSyncProviderUi = {
-  id: 'dropbox' | 'nextcloud'
-  label: string
-  enabled: () => boolean
-  Logo: ComponentType<{ size?: number }>
-  messages: (t: TFunction) => {
-    tryAgainAt: (time: string) => string
-    syncing: string
-    lastSynced: (time: string) => string
-    notSyncedYet: string
-    reconnectRequired: string
-    conflictsSaved: (paths: string) => string
-    syncNow: string
-    unlink: string
-  }
-}
+export type { CloudSyncProviderUi } from '../cloud-sync-provider'
 
 type SyncError = { code?: string; retryAt?: string }
 
+// Project status route. Collaborators read the first group, the owner gets the rest.
 type ProjectSyncStatus = {
   linked: boolean
-  folder?: string
-  syncState?: 'idle' | 'syncing' | 'conflict' | 'error'
+  // The owner stopped the sync of this project; the account stays linked
+  stopped?: boolean
+  isOwner?: boolean
+  syncState?: 'idle' | 'syncing' | 'error'
   lastSyncedAt?: string | null
+  lastError?: SyncError | null
   warnings?: SyncWarning[]
   conflicts?: { path: string; copyPath: string }[]
-  lastError?: SyncError | null
-  // An admin switched this integration off for the account
-  turnedOff?: boolean
-  reconnectRequired?: boolean
+  folder?: string | null
+  folderUrl?: string | null
   canSync?: boolean
+  canUnlink?: boolean
+  reconnectRequired?: boolean
+  turnedOff?: boolean
 }
 
 // Enforced at render time, like the GitHub panel: slot registrations resolve at build time
@@ -74,29 +68,56 @@ function CloudSyncIntegrationInner({
 
   const [show, setShow] = useState(false)
   const [status, setStatus] = useState<ProjectSyncStatus | null>(null)
-  const [busy, setBusy] = useState(false)
+  const [loading, setLoading] = useState(false)
+  const [statusFailed, setStatusFailed] = useState(false)
+  const [action, setAction] = useState<'sync' | 'unlink' | 'dismiss' | null>(
+    null
+  )
+  const [syncResult, setSyncResult] = useState<string | null>(null)
   const [confirmUnlink, setConfirmUnlink] = useState(false)
   const [actionError, setActionError] = useActionNotice()
 
-  const refresh = () => {
+  const refresh = useCallback(() => {
     if (!projectId) return
+    setLoading(true)
+    setStatusFailed(false)
     fetch(`${base}/status`, { credentials: 'same-origin' })
-      .then(res => (res.ok ? res.json() : { linked: false }))
+      .then(res => {
+        if (!res.ok) throw new Error('Status request failed')
+        return res.json()
+      })
       .then(setStatus)
-      .catch(() => setStatus({ linked: false }))
-  }
+      .catch(() => setStatusFailed(true))
+      .finally(() => setLoading(false))
+  }, [base, projectId])
 
   useEffect(() => {
     refresh()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [base, projectId])
+  }, [refresh])
+
+  // Our own status route only, and only while the window is open and a sync runs
+  const syncing = status?.syncState === 'syncing' || action === 'sync'
+  useEffect(() => {
+    if (!show || !syncing) return
+    const timer = window.setInterval(refresh, 3000)
+    return () => window.clearInterval(timer)
+  }, [show, syncing, refresh])
+
+  // Linking happens in another tab: pick up the new state when the user returns
+  useEffect(() => {
+    if (!show || status?.linked) return
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') refresh()
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => document.removeEventListener('visibilitychange', onVisible)
+  }, [show, status?.linked, refresh])
 
   const describeSyncError = ({ code, retryAt }: SyncError) => {
     if (code === 'rate_limited' && retryAt) {
       return text.tryAgainAt(formatSyncTime(retryAt))
     }
-    if (code === 'busy') return t('git_sync_busy')
-    return t('sync_failed')
+    return describeSyncErrorCode(code, t, provider.label)
   }
 
   const post = (path: string) =>
@@ -108,17 +129,20 @@ function CloudSyncIntegrationInner({
 
   const syncNow = async () => {
     if (!projectId) return
-    setBusy(true)
+    setAction('sync')
     setActionError(null)
+    setSyncResult(null)
     try {
       const res = await post('sync')
-      if (!res.ok) {
+      if (res.ok) {
+        setSyncResult(t('cloud_sync_started', 'Sync started. Changes will appear shortly.'))
+      } else {
         setActionError(describeSyncError(await res.json().catch(() => ({}))))
       }
     } catch {
       setActionError(t('sync_failed'))
     } finally {
-      setBusy(false)
+      setAction(null)
       refresh()
     }
   }
@@ -126,8 +150,9 @@ function CloudSyncIntegrationInner({
   // Returns true when the project was unlinked
   const unlink = async (): Promise<boolean> => {
     if (!projectId) return false
-    setBusy(true)
+    setAction('unlink')
     setActionError(null)
+    setSyncResult(null)
     let ok = false
     try {
       const res = await post('unlink')
@@ -144,10 +169,25 @@ function CloudSyncIntegrationInner({
     } catch {
       setActionError(t('generic_something_went_wrong'))
     } finally {
-      setBusy(false)
+      setAction(null)
       refresh()
     }
     return ok
+  }
+
+  const dismissConflicts = async () => {
+    if (!projectId) return
+    setAction('dismiss')
+    setActionError(null)
+    try {
+      const res = await post('conflicts/dismiss')
+      if (!res.ok) setActionError(t('dismiss_conflicts_failed'))
+    } catch {
+      setActionError(t('dismiss_conflicts_failed'))
+    } finally {
+      setAction(null)
+      refresh()
+    }
   }
 
   const open = () => {
@@ -159,29 +199,53 @@ function CloudSyncIntegrationInner({
     setShow(false)
     setConfirmUnlink(false)
     setActionError(null)
+    setSyncResult(null)
   }
 
-  if (!status || status.turnedOff) return null
+  if ((!status && !statusFailed && !show) || status?.turnedOff) return null
 
-  const isOwner = Boolean(isProjectOwner)
-  const linked = Boolean(status.linked)
-  const syncLocked = !isOwner || status.canSync === false
-  const syncing = status.syncState === 'syncing' || busy
+  const busy = action !== null
+  const isOwner = Boolean(isProjectOwner ?? status?.isOwner)
+  const linked = Boolean(status?.linked)
+  const reconnect = Boolean(linked && status?.reconnectRequired)
+  const canSync = Boolean(status?.canSync) && isOwner
+  const conflicts = status?.conflicts ?? []
+  const warnings = status?.warnings ?? []
 
-  const statusText = syncing
-    ? text.syncing
-    : status.lastSyncedAt
-      ? text.lastSynced(formatSyncTime(status.lastSyncedAt))
-      : text.notSyncedYet
+  // The one status line: checking, syncing, up to date, or the reason it failed
+  let lineState: CloudSyncState = 'ok'
+  let lineText = ''
+  if (statusFailed) {
+    lineState = 'error'
+    lineText = t('generic_something_went_wrong')
+  } else if (!status) {
+    lineState = 'checking'
+    lineText = t('loading_status', 'Loading sync status...')
+  } else if (syncing) {
+    lineState = 'syncing'
+    lineText = t('syncing', 'Syncing...')
+  } else if (status.lastError) {
+    lineState = 'error'
+    lineText = describeSyncError(status.lastError)
+  } else if (status.lastSyncedAt) {
+    lineText = `${t('up_to_date', 'Up to date')} (${t('last_synced', 'Last synced')}: ${formatSyncTime(status.lastSyncedAt)})`
+  } else if (linked) {
+    lineState = 'idle'
+    lineText = t(
+      'integration_never_synced',
+      "This project hasn't been synced with __provider__ yet.",
+      { provider: provider.label }
+    )
+  }
 
-  const messageNotice = actionError ? (
-    <Notification type="error" content={actionError} />
+  const errorNotice = actionError ? (
+    <div className="my-3">
+      <Notification type="error" content={actionError} />
+    </div>
   ) : null
 
   let body
   let actions
-  let secondaryAction
-  let footer
 
   if (confirmUnlink && isOwner && linked) {
     body = (
@@ -193,107 +257,248 @@ function CloudSyncIntegrationInner({
             { provider: provider.label }
           )}
         </p>
-        {messageNotice}
+        {errorNotice}
+        <div className="d-flex flex-wrap gap-2">
+          <OLButton variant="secondary" onClick={() => setConfirmUnlink(false)}>
+            {t('cancel', 'Cancel')}
+          </OLButton>
+          <OLButton
+            variant="danger"
+            disabled={busy}
+            onClick={async () => {
+              if (await unlink()) setConfirmUnlink(false)
+            }}
+          >
+            {t('sync_management_stop', 'Stop syncing')}
+          </OLButton>
+        </div>
       </>
-    )
-    footer = (
-      <>
-        <OLButton variant="secondary" onClick={() => setConfirmUnlink(false)}>
-          {t('cancel', 'Cancel')}
-        </OLButton>
-        <OLButton
-          variant="danger"
-          disabled={busy}
-          onClick={async () => {
-            if (await unlink()) setConfirmUnlink(false)
-          }}
-        >
-          {t('unlink', 'Unlink')}
-        </OLButton>
-      </>
-    )
-  } else if (!isOwner) {
-    body = (
-      <p className="integration-modal-description">
-        {t(
-          'integration_owner_only',
-          'Only the project owner can set up __provider__ for this project.',
-          { provider: provider.label }
-        )}
-      </p>
     )
   } else if (!linked) {
-    body = (
-      <p className="integration-modal-description">
-        {t(
-          'integration_link_account_in_settings',
-          'Link your __provider__ account in Account settings to use it with this project.',
-          { provider: provider.label }
-        )}
-      </p>
-    )
-    actions = <AccountSettingsButton section="project-sync" />
-  } else {
-    const reconnect = Boolean(status.reconnectRequired)
+    // Not syncing: say so. The owner starts it again here, or links the account first.
+    const accountLinked = !status?.reconnectRequired
+    actions = isOwner ? (
+      accountLinked && canSync ? (
+        <OLButton
+          variant="primary"
+          disabled={busy}
+          isLoading={action === 'sync'}
+          onClick={() => void syncNow()}
+        >
+          {t('cloud_sync_start', 'Start syncing')}
+        </OLButton>
+      ) : (
+        <AccountSettingsButton section="project-sync" />
+      )
+    ) : null
     body = (
       <>
-        <div className="integration-modal-section">
-          {status.folder ? (
-            <div className="integration-modal-section-title" translate="no">
-              {status.folder}
-            </div>
-          ) : null}
-          <p className="integration-modal-description" aria-live="polite">
-            {statusText}
-          </p>
-        </div>
-        {reconnect ? (
-          <Notification type="warning" content={text.reconnectRequired} />
+        <p className="integration-modal-description">
+          {isOwner && !accountLinked
+            ? t(
+                'integration_link_account_in_settings',
+                'Link your __provider__ account in Account settings to use it with this project.',
+                { provider: provider.label }
+              )
+            : isOwner && status?.stopped
+            ? t(
+                'cloud_sync_stopped',
+                'You stopped syncing this project with __provider__.',
+                { provider: provider.label }
+              )
+            : isOwner
+            ? t(
+                'cloud_sync_not_synced',
+                "This project isn't synced with __provider__.",
+                { provider: provider.label }
+              )
+            : t(
+                'cloud_sync_not_linked_collaborator',
+                'This project is not synced with __provider__. The project owner can set it up.',
+                { provider: provider.label }
+              )}
+        </p>
+        {actions ? <div className="my-3">{actions}</div> : null}
+        {syncResult ? (
+          <div className="my-3">
+            <Notification type="success" content={syncResult} />
+          </div>
         ) : null}
-        {(status.warnings ?? []).map((warning, index) => (
-          <Notification
-            key={index}
-            type="warning"
-            content={describeSyncWarning(warning, t)}
-          />
-        ))}
-        {(status.conflicts ?? []).length > 0 ? (
-          <Notification
-            type="warning"
-            content={text.conflictsSaved(
-              (status.conflicts ?? []).map(c => c.copyPath).join(', ')
-            )}
-          />
-        ) : null}
-        {actionError ? (
-          messageNotice
-        ) : status.lastError && !syncing && !reconnect ? (
-          <Notification
-            type="error"
-            content={describeSyncError(status.lastError)}
-          />
-        ) : null}
+        {errorNotice}
       </>
     )
-    secondaryAction = status.folder ? (
-      <OLButton
-        variant="danger-ghost"
-        disabled={busy}
-        onClick={() => setConfirmUnlink(true)}
-      >
-        {text.unlink}
-      </OLButton>
-    ) : null
+  } else {
+    // The footer button only where it is the main action; a synced project uses the link below
     actions = reconnect ? (
       <AccountSettingsButton section="project-sync" />
-    ) : (
+    ) : canSync && status?.lastError?.code === 'folder_missing' ? (
       <OLButton
         variant="primary"
-        disabled={syncLocked || syncing}
+        className="google-drive-sync-btn"
+        disabled={busy || syncing}
+        isLoading={action === 'sync'}
+        loadingLabel={t('syncing', 'Syncing...')}
         onClick={() => void syncNow()}
       >
-        {text.syncNow}
+        {t('cloud_sync_recreate_folder', 'Create folder again')}
       </OLButton>
+    ) : canSync && !status?.lastSyncedAt ? (
+      <OLButton
+        variant="primary"
+        className="google-drive-sync-btn"
+        disabled={busy || syncing}
+        isLoading={action === 'sync'}
+        loadingLabel={t('syncing', 'Syncing...')}
+        onClick={() => void syncNow()}
+      >
+        {t('cloud_sync_start', 'Start syncing')}
+      </OLButton>
+    ) : null
+    body = (
+      <>
+        {/* 1. Where the project lives */}
+        {status?.folder ? (
+          <p className="integration-modal-description">
+            {t('cloud_sync_folder_line', 'This project is in your __provider__ folder at', {
+              provider: provider.label,
+            })}{' '}
+            {/^https?:\/\//.test(status.folderUrl ?? '') ? (
+              <a
+                href={status.folderUrl ?? undefined}
+                target="_blank"
+                rel="noopener noreferrer"
+                translate="no"
+              >
+                {folderDisplayPath(provider.id, status.folder, status.folderUrl)}
+              </a>
+            ) : (
+              <span translate="no">
+                {folderDisplayPath(provider.id, status.folder, status.folderUrl)}
+              </span>
+            )}
+            .
+          </p>
+        ) : null}
+
+        {/* 2. What a viewer may do, as the backend allows it */}
+        {!isOwner ? (
+          <div className="my-3">
+            <Notification
+              type="info"
+              content={t(
+                'cloud_sync_viewer_info',
+                'Only the project owner can sync this project or unlink it. You can see its status here.'
+              )}
+            />
+          </div>
+        ) : null}
+
+        {/* 3. Status line */}
+        <div aria-live="polite" className="integration-modal-status">
+          <CloudSyncStatus state={lineState} text={lineText} />
+        </div>
+
+        {actions ? <div className="my-3">{actions}</div> : null}
+        {reconnect ? (
+          <div className="my-3">
+            <Notification
+              type="warning"
+              content={describeSyncErrorCode('reconnect_required', t, provider.label)}
+            />
+          </div>
+        ) : null}
+        {/* 4. Conflicts, skipped files and errors, only when there are any */}
+        {conflicts.length > 0 ? (
+          <div className="my-3">
+            <Notification
+              type="warning"
+              content={
+                <>
+                  <div>
+                    <strong>{t('conflict_warning_title', 'Conflicts detected')}:</strong>{' '}
+                    <span>
+                      {t(
+                        'integration_conflicts_kept',
+                        'These files changed on both sides. Both versions were kept.'
+                      )}
+                    </span>
+                  </div>
+                  <ul className="mb-2 mt-2 ps-3 small">
+                    {conflicts.map(({ path, copyPath }) => (
+                      <li key={copyPath}>{`${path} → ${copyPath}`}</li>
+                    ))}
+                  </ul>
+                  {isOwner ? (
+                    <OLButton
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => void dismissConflicts()}
+                      disabled={busy}
+                      isLoading={action === 'dismiss'}
+                    >
+                      {t('dismiss_conflicts', 'Dismiss conflicts')}
+                    </OLButton>
+                  ) : null}
+                </>
+              }
+            />
+          </div>
+        ) : null}
+        {warnings.length > 0 ? (
+          <div className="my-3">
+            <Notification
+              type="warning"
+              content={
+                <>
+                  <strong>{t('skipped_files_title', 'Some files were not synced')}:</strong>
+                  <ul className="mb-0 mt-2 ps-3 small">
+                    {warnings.map((warning, index) => (
+                      <li key={index}>{describeSyncWarning(warning, t)}</li>
+                    ))}
+                  </ul>
+                </>
+              }
+            />
+          </div>
+        ) : null}
+
+        {/* 5. Help line and the result of a manual sync */}
+        {isOwner && canSync && !actions ? (
+          <p className="integration-modal-description small mt-3">
+            <Trans
+              i18nKey="cloud_sync_help"
+              defaults="Changes not appearing in __provider__? Please wait a few minutes. If they still don't appear, you can <0>sync this project now</0>."
+              values={{ provider: provider.label }}
+              components={[
+                <button
+                  type="button"
+                  className="btn-link p-0 border-0 bg-transparent"
+                  onClick={() => void syncNow()}
+                  disabled={busy}
+                />,
+              ]}
+            />
+          </p>
+        ) : null}
+        {syncResult ? (
+          <div className="my-3">
+            <Notification type="success" content={syncResult} />
+          </div>
+        ) : null}
+        {isOwner && status?.canUnlink ? (
+          <p className="small mt-3 mb-0">
+            <button
+              type="button"
+              className="btn-link p-0 border-0 bg-transparent"
+              disabled={busy}
+              onClick={() => setConfirmUnlink(true)}
+            >
+              {t('cloud_sync_stop_project', 'Stop syncing this project')}
+            </button>
+          </p>
+        ) : null}
+        {errorNotice}
+      </>
     )
   }
 
@@ -307,18 +512,15 @@ function CloudSyncIntegrationInner({
           { provider: provider.label }
         )}
         icon={<provider.Logo size={24} />}
-        showPaywallBadge={false}
         onClick={open}
+        showPaywallBadge={false}
       />
       <IntegrationModal
         id={`${provider.id}-sync`}
         show={show}
         onHide={close}
         icon={<provider.Logo size={24} />}
-        title={provider.label}
-        actions={actions}
-        secondaryAction={secondaryAction}
-        footer={footer}
+        title={t('cloud_sync_window_title', 'Sync with __provider__', { provider: provider.label })}
       >
         {body}
       </IntegrationModal>

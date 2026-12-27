@@ -54,9 +54,15 @@ async function upgradeLegacyPassword(userId, stored, appPassword) {
   }
 }
 
+function ocsHeaders(loginName, password) {
+  const auth = Buffer.from(`${loginName}:${password}`).toString('base64')
+  return { Authorization: `Basic ${auth}`, 'OCS-APIREQUEST': 'true' }
+}
+
 async function hasAccess(userId, user) {
   if (!userId || !Settings.enableNextcloudSync) return false
-  return (await getAdminOverride(user ?? userId)).nextcloudSync !== false
+  const override = (await getAdminOverride(user ?? userId)).nextcloudSync
+  return typeof override === 'boolean' ? override : true
 }
 
 async function requireAccess(userId) {
@@ -69,39 +75,62 @@ async function store(userId, { serverUrl, loginName, appPassword }) {
   const previous = await NextcloudCredentials.findOne({ user_id: userId })
   await NextcloudCredentials.findOneAndUpdate(
     { user_id: userId },
-    { $set: { serverUrl, loginName, encryptedAppPassword: await encryptPassword(appPassword), reconnectRequired: false, updatedAt: now }, $setOnInsert: { linkedAt: now } },
+    { $set: { serverUrl, loginName, encryptedAppPassword: await encryptPassword(appPassword), reconnectRequired: false, updatedAt: now }, $unset: { remoteUserId: '' }, $setOnInsert: { linkedAt: now } },
     { upsert: true, new: true }
   )
   await revokePassword(previous)
 }
 
-async function markReconnectRequired(userId) {
-  await NextcloudCredentials.updateOne({ user_id: userId }, { $set: { reconnectRequired: true, updatedAt: new Date() } })
+// A sync that began before the account was linked again fails with the old,
+// revoked password. That says nothing about the new one.
+async function markReconnectRequired(userId, startedAt = new Date()) {
+  await NextcloudCredentials.updateOne({ user_id: userId, updatedAt: { $not: { $gt: startedAt } } }, { $set: { reconnectRequired: true, updatedAt: new Date() } })
+}
+
+// WebDAV paths hold the user ID. The login name can be another name for the same
+// user, such as an e-mail address or an LDAP attribute.
+async function fetchRemoteUserId({ serverUrl, loginName }, appPassword) {
+  const { body } = await GuardedHttpClient.request(`${serverUrl}/ocs/v2.php/cloud/user?format=json`, {
+    headers: ocsHeaders(loginName, appPassword),
+    maxBytes: 1024 * 1024,
+  })
+  const id = JSON.parse(body.toString('utf8')).ocs?.data?.id
+  if (typeof id !== 'string' || !id) throw error('invalid_provider_response', 502, 'Invalid Nextcloud response')
+  return id
 }
 
 async function session(userId) {
   await requireAccess(userId)
   const doc = await NextcloudCredentials.findOne({ user_id: userId })
   if (!doc?.encryptedAppPassword || doc.reconnectRequired) throw error('reconnect_required', 401, 'Reconnect Nextcloud')
+  let appPassword
   try {
-    const appPassword = await decryptPassword(doc.encryptedAppPassword)
-    if (isLegacy(doc.encryptedAppPassword)) await upgradeLegacyPassword(userId, doc.encryptedAppPassword, appPassword)
-    return { serverUrl: doc.serverUrl, loginName: doc.loginName, appPassword }
+    appPassword = await decryptPassword(doc.encryptedAppPassword)
   } catch (err) {
     if (err.code === 'nextcloud_not_configured') throw err
     await markReconnectRequired(userId)
     throw error('reconnect_required', 401, 'Reconnect Nextcloud')
   }
+  let { remoteUserId } = doc
+  if (!remoteUserId) {
+    remoteUserId = await fetchRemoteUserId(doc, appPassword)
+    // Only next to the password it was read with, so a relink is never mixed up
+    await NextcloudCredentials.updateOne(
+      { user_id: userId, encryptedAppPassword: doc.encryptedAppPassword },
+      { $set: { remoteUserId } }
+    )
+  }
+  if (isLegacy(doc.encryptedAppPassword)) await upgradeLegacyPassword(userId, doc.encryptedAppPassword, appPassword)
+  return { serverUrl: doc.serverUrl, loginName: doc.loginName, appPassword, userId: remoteUserId }
 }
 
 async function revokePassword(doc) {
   if (doc?.encryptedAppPassword) {
     try {
       const password = await decryptPassword(doc.encryptedAppPassword)
-      const auth = Buffer.from(`${doc.loginName}:${password}`).toString('base64')
       await GuardedHttpClient.request(`${doc.serverUrl}/ocs/v2.php/core/apppassword`, {
         method: 'DELETE',
-        headers: { Authorization: `Basic ${auth}`, 'OCS-APIREQUEST': 'true' },
+        headers: ocsHeaders(doc.loginName, password),
       })
     } catch {
       // Local credentials must be removed even when revocation fails.
@@ -110,6 +139,9 @@ async function revokePassword(doc) {
 }
 
 async function unlink(userId) {
+  // Lazy: the project module imports this one
+  const { projects } = await import('./NextcloudProjects.mjs')
+  await projects.accountUnlinked(userId)
   await revokePassword(await NextcloudCredentials.findOne({ user_id: userId }))
   await NextcloudCredentials.deleteOne({ user_id: userId })
 }

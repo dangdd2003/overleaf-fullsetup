@@ -18,7 +18,10 @@ vi.mock(
   '../../../../../app/src/Features/Project/ProjectEntityHandler.mjs',
   () => ({
     default: {
-      promises: { getAllDocs: async () => ({}), getAllFiles: async () => ({}) },
+      promises: {
+        getAllEntities: async () => ({ docs: [], files: [] }),
+        getAllFiles: async () => ({}),
+      },
     },
   })
 )

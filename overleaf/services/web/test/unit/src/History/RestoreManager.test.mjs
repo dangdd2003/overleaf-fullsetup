@@ -97,6 +97,7 @@ describe('RestoreManager', function () {
       default: {
         fileIgnorePattern:
           '**/{{__MACOSX,.git,.texpadtmp,.R,.venv,venv}{,/**},.!(latexmkrc),*.{dvi,aux,log,toc,out,pdfsync,synctex,synctex(busy),fdb_latexmk,fls,nlo,ind,glo,gls,glg,bbl,blg,doc,docx,gz,swp}}',
+        editableFilenames: [],
         textExtensions: [
           'tex',
           'latex',
@@ -1160,6 +1161,26 @@ describe('RestoreManager', function () {
         )
 
         expect(revertRes).to.deep.equal({ _id: 'mock-file-id', type: 'file' })
+      })
+
+      it('should not store empty metadata as linked file data', async function (ctx) {
+        ctx.pathname = 'plot.png'
+        ctx.HistoryManager.promises.getContentAtVersion.resolves({
+          files: { 'plot.png': { hash: 'somehash', metadata: {} } },
+          timestamp: new Date().toISOString(),
+        })
+        ctx.ProjectLocator.promises.findElementByPath = sinon.stub().rejects()
+
+        await ctx.RestoreManager.promises.revertFile(
+          ctx.user_id,
+          ctx.project_id,
+          ctx.version,
+          ctx.pathname
+        )
+
+        expect(
+          ctx.EditorController.promises.upsertFile.firstCall.args[4]
+        ).to.equal(null)
       })
 
       it('should return the created entity if file does not exists', async function (ctx) {

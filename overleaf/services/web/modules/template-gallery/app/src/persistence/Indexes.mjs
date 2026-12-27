@@ -26,11 +26,11 @@ const ITEM_INDEXES = [
   },
   { keys: { slug: 1 }, options: { name: 'slug_1' } },
   {
-    keys: { family: 1, recentOrder: -1, objectIDNum: -1 },
+    keys: { family: 1, recentOrder: -1, objectIDNum: -1, token: 1 },
     options: { name: 'family_recent' },
   },
   {
-    keys: { recentOrder: -1, objectIDNum: -1 },
+    keys: { recentOrder: -1, objectIDNum: -1, token: 1 },
     options: { name: 'recent_all' },
   },
   {
@@ -91,7 +91,12 @@ const UPLOAD_INDEXES = [
   },
   {
     keys: { sourceProjectId: 1 },
-    options: { name: 'sourceProjectId_unique', unique: true },
+    // Uploaded templates have no project, and there can be many of them
+    options: {
+      name: 'sourceProjectId_unique',
+      unique: true,
+      partialFilterExpression: { sourceProjectId: { $exists: true } },
+    },
     essential: true,
   },
   { keys: { owner: 1, updatedAt: -1 }, options: { name: 'owner_updated' } },

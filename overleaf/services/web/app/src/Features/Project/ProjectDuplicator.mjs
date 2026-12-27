@@ -142,10 +142,16 @@ async function duplicate(
   }
 
   try {
-    await ProjectOptionsHandler.promises.setCompiler(
-      newProject._id,
-      originalProject.compiler
-    )
+    // the copy gets the default compiler when PhiTeX was turned off since
+    if (
+      originalProject.compiler !== 'phitex' ||
+      Settings.safeCompilers.includes('phitex')
+    ) {
+      await ProjectOptionsHandler.promises.setCompiler(
+        newProject._id,
+        originalProject.compiler
+      )
+    }
     const [docEntries, fileEntries] = await Promise.all([
       _copyDocs(
         originalEntries.docEntries,

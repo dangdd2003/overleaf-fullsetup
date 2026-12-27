@@ -8,6 +8,10 @@ export type GitProviderUi = {
   label: string
   // Starts OAuth linking. Undefined for providers where the user enters a server and token.
   linkUrl?: string
+  // The user can link their own server with an address and a token instead of OAuth
+  ownServer?: boolean
+  // What the provider calls a merge request
+  mergeRequestName?: 'merge' | 'pull'
   // Feature flag read from the page meta tags. Off by default.
   enabled: () => boolean
   Logo: ComponentType<{ size?: number }>
@@ -23,6 +27,7 @@ export type GitProjectStatus = {
   outgoing?: boolean
   incoming?: number
   conflictBranch?: string | null
+  mergeRequestUrl?: string
   lastError?: { code: string; message: string; retryAt?: string } | null
   reconnectRequired?: boolean
   // The account is now linked to another server than the project
@@ -33,7 +38,7 @@ export type GitProjectStatus = {
 // A path the sync left out, and why
 export type GitSyncWarning = { path: string; code: string }
 
-// What pull, push and continue-merge answer
+// What sync and continue-merge answer
 export type GitSyncResult = {
   code: 'ok' | 'upToDate' | 'conflict' | 'notMerged'
   branchName?: string
@@ -50,6 +55,7 @@ export type GitAccountStatus = {
   // An admin switched this integration off for the account
   turnedOff?: boolean
   reconnectRequired?: boolean
+  // Set when the account is linked with a server address and a token
   serverUrl?: string
 }
 

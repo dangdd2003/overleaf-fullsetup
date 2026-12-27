@@ -49,7 +49,7 @@ describe('Current page mode', function () {
   })
 
   beforeEach(function () {
-    window.metaAttributesCache.set('ol-canUseFastCompile', true)
+    window.metaAttributesCache.set('ol-canUseCurrentPageCompile', true)
     bodies = []
     builds = 0
     pageAnswers = []
@@ -153,7 +153,7 @@ describe('Current page mode', function () {
   const requestedPages = () => bodies.slice(1).map(body => body.currentPages)
 
   it('is off without access, whatever was saved', async function () {
-    window.metaAttributesCache.set('ol-canUseFastCompile', false)
+    window.metaAttributesCache.set('ol-canUseCurrentPageCompile', false)
     const context = await render()
     await show(context, 2)
 
@@ -167,6 +167,34 @@ describe('Current page mode', function () {
     expect(requestedPages()).to.deep.equal([undefined])
     expect(Object.keys(bodies[1])).to.have.members(Object.keys(bodies[0]))
   })
+
+  for (const [compiler, imageName, available] of [
+    ['pdflatex', 'texlive-full:2022.1', true],
+    ['xelatex', 'texlive-full:2026-r', true],
+    ['lualatex', 'texlive-slim:2026', true],
+    ['pdflatex', 'texlive-full:latest', true],
+    ['pdflatex', undefined, true],
+    ['latex', 'texlive-full:2026', false],
+    ['phitex', 'texlive-full:2026-phitex', false],
+    ['pdflatex', 'texlive-full:2021.1', false],
+    ['pdflatex', 'texlive-full:2019-r', false],
+  ] as const) {
+    it(`${available ? 'has' : 'does not have'} the mode with ${compiler} on ${imageName}`, async function () {
+      window.metaAttributesCache.set('ol-safeCompilers', ['phitex'])
+      localStorage.setItem(`current_page_mode:${PROJECT}`, true)
+      const project = { compiler, imageName }
+      const { result } = renderHook(() => useDetachCompileContext(), {
+        wrapper: ({ children }) => (
+          <EditorProviders {...project}>{children}</EditorProviders>
+        ),
+      })
+      await tick()
+
+      expect(result.current.currentPageCompileAvailable).to.equal(available)
+      expect(result.current.currentPageMode).to.equal(available)
+      expect(bodies[0].currentPageMode).to.equal(available || undefined)
+    })
+  }
 
   it('does not send or keep wholeDocument with the mode off', async function () {
     const context = await render({ mode: false })
@@ -264,9 +292,9 @@ describe('Current page mode', function () {
     await show(context, 1)
     pageAnswers.push({
       status: 'page-unavailable',
-      fastCompileReason: 'compiler',
+      currentPageCompileReason: 'compiler',
     })
-    fullAnswers.push({ ...fullAnswer(), fastCompileReason: 'compiler' })
+    fullAnswers.push({ ...fullAnswer(), currentPageCompileReason: 'compiler' })
 
     await edit(500)
 
@@ -475,6 +503,86 @@ describe('Current page mode', function () {
       check: 'silent',
       incrementalCompilesEnabled: true,
       stopOnFirstError: false,
+    })
+  })
+
+  describe('a project that compiles with PhiTeX', function () {
+    async function renderPhitex() {
+      localStorage.setItem(`autocompile_enabled:${PROJECT}`, true)
+      const { result } = renderHook(() => useDetachCompileContext(), {
+        wrapper: ({ children }) => (
+          <EditorProviders compiler="phitex">{children}</EditorProviders>
+        ),
+      })
+      await tick()
+      expect(bodies).to.have.length(1)
+      return result
+    }
+
+    it('has no Current page mode, whatever was saved', async function () {
+      window.metaAttributesCache.set('ol-safeCompilers', ['phitex'])
+      localStorage.setItem(`current_page_mode:${PROJECT}`, true)
+      const context = await renderPhitex()
+      expect(context.current.currentPageCompileAvailable).to.be.false
+      expect(context.current.currentPageMode).to.be.false
+
+      await show(context, 1)
+      await edit(250)
+      await tick(10_000) // the time of the whole run in the mode
+      expect(bodies).to.have.length(2)
+      for (const body of bodies) {
+        expect(body).not.to.have.any.keys('currentPageMode', 'currentPages')
+      }
+    })
+
+    it('has Current page mode when PhiTeX is turned off', async function () {
+      window.metaAttributesCache.set('ol-defaultLatexCompiler', 'pdflatex')
+      localStorage.setItem(`current_page_mode:${PROJECT}`, true)
+      const context = await renderPhitex()
+      expect(context.current.currentPageCompileAvailable).to.be.true
+      expect(context.current.currentPageMode).to.be.true
+    })
+
+    it('compiles soon after an edit, and tries again when too recent', async function () {
+      window.metaAttributesCache.set('ol-safeCompilers', ['phitex'])
+      await renderPhitex()
+      fullAnswers.push({ status: 'too-recently-compiled', outputFiles: [] })
+      await edit(249)
+      expect(bodies).to.have.length(1)
+      await tick(1)
+      expect(bodies).to.have.length(2)
+      await tick(1000)
+      expect(bodies).to.have.length(3)
+    })
+
+    it('compiles an edit whose time comes just as a run ends', async function () {
+      window.metaAttributesCache.set('ol-safeCompilers', ['phitex'])
+      await renderPhitex()
+      const answer = deferred()
+      fullAnswers.push(answer.promise)
+      await edit(250)
+      await edit(249)
+      expect(bodies).to.have.length(2)
+
+      // React renders at the end of act, so after both
+      await act(async () => {
+        answer.resolve(fullAnswer())
+        for (let i = 0; i < 5; i++) {
+          await new Promise(resolve => setImmediate(resolve))
+        }
+        clock.tick(1)
+      })
+      await tick()
+
+      expect(bodies).to.have.length(3)
+    })
+
+    it('waits as usual when PhiTeX is turned off', async function () {
+      await renderPhitex()
+      await edit(2499)
+      expect(bodies).to.have.length(1)
+      await tick(1)
+      expect(bodies).to.have.length(2)
     })
   })
 
@@ -695,7 +803,7 @@ describe('Current page mode', function () {
     })
 
     it('makes no call when the page loads with the mode off, or without access', async function () {
-      window.metaAttributesCache.set('ol-canUseFastCompile', false)
+      window.metaAttributesCache.set('ol-canUseCurrentPageCompile', false)
       const context = await render()
       await switchMode(context, false)
       await run(() => context.current.setDraft(true))

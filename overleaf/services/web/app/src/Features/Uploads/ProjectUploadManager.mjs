@@ -29,7 +29,12 @@ export default {
   },
 }
 
-async function createProjectFromZipArchive(ownerId, defaultName, zipPath) {
+async function createProjectFromZipArchive(
+  ownerId,
+  defaultName,
+  zipPath,
+  attributes = {}
+) {
   const contentsPath = await _extractZip(zipPath)
   try {
     const { path, content } =
@@ -42,7 +47,8 @@ async function createProjectFromZipArchive(ownerId, defaultName, zipPath) {
     const uniqueName = await _generateUniqueName(ownerId, projectName)
     const project = await ProjectCreationHandler.promises.createBlankProject(
       ownerId,
-      uniqueName
+      uniqueName,
+      attributes
     )
     try {
       await _initializeProjectWithZipContents(ownerId, project, contentsPath)

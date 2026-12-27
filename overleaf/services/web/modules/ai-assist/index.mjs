@@ -55,6 +55,8 @@ const AiAssistModule = {
       registry.start(control, OWNER_ID)
     )
     reaper.start()
+    const { startReservationRecovery } = await import('./app/src/AiAssistReservationRecovery.mjs')
+    addRequiredCleanupHandlerBeforeDrainingConnections('ai-assist credit recovery', startReservationRecovery())
 
     addOptionalCleanupHandlerBeforeStoppingTraffic(
       'ai-assist streams & runs',
@@ -74,14 +76,6 @@ const AiAssistModule = {
     addRequiredCleanupHandlerBeforeDrainingConnections(
       'ai-assist run manager',
       () => manager.shutdown?.()
-    )
-
-    const { startReservationRecovery } = await import(
-      './app/src/AiAssistReservationRecovery.mjs'
-    )
-    addRequiredCleanupHandlerBeforeDrainingConnections(
-      'ai-assist credit recovery',
-      startReservationRecovery()
     )
 
     // The collections' indexes, created only while the feature is on

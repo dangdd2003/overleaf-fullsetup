@@ -39,6 +39,8 @@ import { SelectionQuickActions } from "./selection-quick-actions";
  */
 export type PickedStarter = {
   prompt: string;
+  /** Shown as the user's message, with the prompt sent along unseen. */
+  label?: string;
   oneShot?: boolean;
 };
 
@@ -331,7 +333,12 @@ export function AgentEmptyState({
           style={{ animationDelay: `${index * 40}ms` }}
           leadingIcon={advancedIconFor(tool)}
           onClick={() =>
-            !disabled && onPick({ prompt: tool.prompt, oneShot: true })
+            !disabled &&
+            onPick({
+              prompt: tool.prompt,
+              label: advancedTitleFor(tool),
+              oneShot: true,
+            })
           }
         >
           <span className="ai-assist-advanced-tool-text">

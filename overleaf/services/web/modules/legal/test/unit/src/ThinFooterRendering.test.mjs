@@ -20,6 +20,7 @@ function renderThinFooter(opts = {}) {
       right_footer: opts.rightFooter || [],
     },
     translate: key => {
+      if (key === 'fork_on_github') return 'Fork trên GitHub!'
       if (key === 'privacy_and_terms') return 'Privacy and Terms'
       return key
     },
@@ -108,5 +109,13 @@ describe('thin-footer rendering', function () {
 
     const occurrences = (html.match(/href="\/legal"/g) || []).length
     expect(occurrences).to.equal(1)
+  })
+
+  it('translates the label of a right footer link', function () {
+    const html = renderThinFooter({
+      rightFooter: [{ text: 'fork_on_github', url: 'https://github.com/x/y' }],
+    })
+
+    expect(html).to.include('>Fork trên GitHub!</a>')
   })
 })

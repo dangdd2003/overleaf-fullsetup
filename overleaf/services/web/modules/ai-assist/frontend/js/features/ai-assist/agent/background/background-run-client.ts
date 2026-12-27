@@ -3,17 +3,18 @@ import { TranscriptEntry } from '../agent-messages'
 import { ProviderSettings, WebSearchSettings } from '../../providers/types'
 import { prepareTranscriptForRun } from '../conversation-store'
 import { AgentMode } from '../agent-mode'
+import { userScope } from '../user-storage'
 import { SlashCommandInvocation } from '../slash-commands/types'
 import customLocalStorage from '@/infrastructure/local-storage'
 import { getCsrfHeaders } from '../../utils/csrf'
 import { debugConsole } from '@/utils/debugging'
 
 const ACTIVE_RUN_KEY = (projectId: string) =>
-  `ai-assist:active-run:${projectId}`
+  `ai-assist:active-run:${userScope(projectId)}`
 const ACTIVE_RUN_START_KEY = (projectId: string) =>
-  `ai-assist:active-run-start:${projectId}`
+  `ai-assist:active-run-start:${userScope(projectId)}`
 const ACTIVE_RUN_CHAT_KEY = (projectId: string) =>
-  `ai-assist:active-run-chat:${projectId}`
+  `ai-assist:active-run-chat:${userScope(projectId)}`
 
 export function getStoredActiveRunId(projectId: string): string | null {
   return customLocalStorage.getItem(ACTIVE_RUN_KEY(projectId))
@@ -60,7 +61,7 @@ export function setStoredActiveRunId(
 export type DetachedRun = { runId: string; startedAt: number }
 
 const DETACHED_RUNS_KEY = (projectId: string) =>
-  `ai-assist:detached-runs:${projectId}`
+  `ai-assist:detached-runs:${userScope(projectId)}`
 
 function readDetachedRuns(projectId: string): Record<string, DetachedRun> {
   const stored = customLocalStorage.getItem(DETACHED_RUNS_KEY(projectId))
@@ -134,10 +135,9 @@ export async function startBackgroundRun({
   webSearchSettings?: WebSearchSettings | null
   webSearchEnabled?: boolean
   connectorIds?: string[]
-  /** The model the chat's picker chose; the server resolves it to a slot. */
+  /** `compact` runs a summary of the chat instead of a reply (see `/compact`). */
   chatModel?: 'fast' | 'advanced'
   modelOverride?: 'fast' | 'advanced'
-  /** `compact` runs a summary of the chat instead of a reply (see `/compact`). */
   kind?: 'compact'
   source?: 'suggest-fix'
   /** The words after `/compact`, appended to the summary request. */

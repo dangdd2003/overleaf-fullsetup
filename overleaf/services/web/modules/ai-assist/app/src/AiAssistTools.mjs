@@ -30,6 +30,10 @@ import {
 } from './AiAssistImagePolicy.mjs'
 import { isInstructionPath } from './AiAssistModePolicy.mjs'
 import {
+  getSafeCompilers,
+  hasPhitexAccess,
+} from '../../../../app/src/Features/Compile/PhitexAccess.mjs'
+import {
   COLLABORATOR_TOOL_SPECS,
   collaboratorFailure,
   previewCommentCall,
@@ -1202,6 +1206,26 @@ export class AiAssistTools {
     return []
   }
 
+  /** The project's documents without their text, which costs far less to load. */
+  async _getDocPaths(projectId) {
+    if (!this.entityHandler.getAllDocPaths) return this._getDocsList(projectId)
+    const docs = await this.entityHandler.getAllDocPaths(projectId)
+    return docs.map(doc => ({ ...doc, path: doc.path.replace(/^\//, '') }))
+  }
+
+  /** The live text of a document, or its saved text when that cannot be read. */
+  async _getLines(projectId, doc) {
+    try {
+      const live = await this.docUpdater.getDocument(projectId, doc._id, -1)
+      if (live?.lines) return live.lines
+    } catch {
+      // use the saved text
+    }
+    if (doc.lines) return doc.lines
+    const docs = await this._getDocsList(projectId)
+    return docs.find(d => String(d._id) === String(doc._id))?.lines ?? []
+  }
+
   async _getFilesList(projectId) {
     if (!this.entityHandler.getAllFiles) return []
     const raw = await this.entityHandler.getAllFiles(projectId)
@@ -1404,7 +1428,7 @@ export class AiAssistTools {
         // Fall back to scanning the docs list
       }
     }
-    const docs = await this._getDocsList(projectId)
+    const docs = await this._getDocPaths(projectId)
     const exact = docs.find(d => d.path === normalized)
     if (exact) return exact
     // A partial path matches whole path segments only ("intro.tex" matches
@@ -1475,14 +1499,7 @@ export class AiAssistTools {
 
     const doc = await this._resolveDoc(projectId, args.path)
     let docText = ''
-    if (doc) {
-      let lines = doc.lines || []
-      try {
-        const docObj = await this.docUpdater.getDocument(projectId, doc._id, -1)
-        if (docObj?.lines) lines = docObj.lines
-      } catch {}
-      docText = lines.join('\n')
-    }
+    if (doc) docText = (await this._getLines(projectId, doc)).join('\n')
 
     const strippedOld = cleanLineNumbers(args.oldText || '')
     const oldTextWasStripped =
@@ -1966,7 +1983,7 @@ export class AiAssistTools {
         (await this._resolveDoc(projectId, path))?.path ?? null,
       isFile: async path =>
         [
-          ...(await this._getDocsList(projectId)),
+          ...(await this._getDocPaths(projectId)),
           ...(await this._getFilesList(projectId)),
         ].some(file => file.path === path),
     }
@@ -2647,7 +2664,7 @@ export class AiAssistTools {
           }
           const baseName = wanted.split('/').pop()
           const candidates = (
-            await this._getDocsList(projectId).catch(() => [])
+            await this._getDocPaths(projectId).catch(() => [])
           )
             .map(d => d.path)
             .filter(
@@ -2660,18 +2677,8 @@ export class AiAssistTools {
           }
           return { error: `File not found: ${args.path}` }
         }
-        let lines = doc.lines || []
-        try {
-          // The live document, not the snapshot: the user may be typing.
-          const fetched = await this.docUpdater.getDocument(
-            projectId,
-            doc._id,
-            -1
-          )
-          if (fetched?.lines) lines = fetched.lines
-        } catch {
-          // keep fallback lines
-        }
+        // The live document, not the snapshot: the user may be typing.
+        const lines = await this._getLines(projectId, doc)
         const totalLines = lines.length
         const hasRange = Number(args.from) > 0 || Number(args.to) > 0
         const windowSize = hasRange ? MAX_READ_LINES : DEFAULT_READ_LINES
@@ -2910,7 +2917,7 @@ export class AiAssistTools {
         // and a doc over a binary ref would change the file's type. Exact
         // paths only, read fresh (not the cached snapshot).
         const [existingDocs, existingFiles] = await Promise.all([
-          this._getDocsList(projectId),
+          this._getDocPaths(projectId),
           this._getFilesList(projectId),
         ])
         if (existingDocs.some(d => d.path === normalizedPath)) {
@@ -3332,7 +3339,7 @@ export class AiAssistTools {
 
         let rootDocPath = null
         try {
-          const allDocs = await this._getDocsList(projectId)
+          const allDocs = await this._getDocPaths(projectId)
           if (project.rootDoc_id) {
             const root = allDocs.find(
               d => String(d._id) === String(project.rootDoc_id)
@@ -3510,6 +3517,7 @@ export class AiAssistTools {
 
         const project = await this.projectGetter.getProject(projectId, {
           _id: 1,
+          owner_ref: 1,
         })
         if (!project) return { error: 'Project not found' }
 
@@ -3524,7 +3532,7 @@ export class AiAssistTools {
         }
         let effectiveRootDocId = args.rootDocId
         if (effectiveRootDocId != null) {
-          const docs = await this._getDocsList(projectId)
+          const docs = await this._getDocPaths(projectId)
           if (!docs.some(d => String(d._id) === String(effectiveRootDocId))) {
             return {
               error: `Root document '${effectiveRootDocId}' was not found in this project.`,
@@ -3552,6 +3560,14 @@ export class AiAssistTools {
         ) {
           return {
             error: `Unsupported compiler '${compiler}'. Allowed: ${this.settings.safeCompilers.join(', ')}.`,
+          }
+        }
+        if (
+          compiler === 'phitex' &&
+          !(await hasPhitexAccess(project.owner_ref))
+        ) {
+          return {
+            error: 'PhiTeX is not available for this project.',
           }
         }
         if (imageName !== null && !imageName.trim()) {
@@ -3747,12 +3763,18 @@ export class AiAssistTools {
       }
 
       case 'list_available_settings': {
-        const compilers = this.settings?.safeCompilers || [
+        let compilers = this.settings?.safeCompilers || [
           'pdflatex',
           'latex',
           'xelatex',
           'lualatex',
         ]
+        if (compilers.includes('phitex')) {
+          const project = await this.projectGetter.getProject(projectId, {
+            owner_ref: 1,
+          })
+          compilers = await getSafeCompilers(project?.owner_ref)
+        }
         const imageNames = (this.settings?.allowedImageNames || []).map(
           img => ({
             imageName: img.imageName,
@@ -4240,13 +4262,18 @@ export class AiAssistTools {
       {
         name: 'configure_compiler_settings',
         description:
-          'Change how the project compiles: the engine (pdflatex, latex, xelatex or lualatex), the TeX Live version (imageName), the root document path, draft mode and stop on first error. Only the options you pass change. The engine decides how the source is read, so the preamble may need to change with it.',
+          'Change how the project compiles: the engine, the TeX Live version (imageName), the root document path, draft mode and stop on first error. Only the options you pass change. The engine decides how the source is read, so the preamble may need to change with it.',
         parameters: {
           type: 'object',
           properties: {
             compiler: {
               type: 'string',
-              enum: ['pdflatex', 'latex', 'xelatex', 'lualatex'],
+              enum: this.settings?.safeCompilers || [
+                'pdflatex',
+                'latex',
+                'xelatex',
+                'lualatex',
+              ],
               description: 'LaTeX compiler engine',
             },
             imageName: {

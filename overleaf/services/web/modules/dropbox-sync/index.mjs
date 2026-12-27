@@ -4,9 +4,12 @@ import Settings from '@overleaf/settings'
 import logger from '@overleaf/logger'
 import DropboxRouter from './app/src/DropboxRouter.mjs'
 import { projects } from './app/src/DropboxProjects.mjs'
-import { createChangeHooks } from '../file-sync/app/src/ProjectChanges.mjs'
-import { createOwnerChangeHook } from '../file-sync/app/src/OwnerChange.mjs'
 import dropboxPollScheduler from './app/src/DropboxPollScheduler.mjs'
+import {
+  DropboxSyncUserCredentials,
+  ensureIndexes,
+} from './app/src/models/DropboxSyncModels.mjs'
+import DropboxCredentialsManager from './app/src/DropboxCredentialsManager.mjs'
 
 /**
  * @import { WebModule } from "../../types/web-module"
@@ -17,18 +20,6 @@ import dropboxPollScheduler from './app/src/DropboxPollScheduler.mjs'
 function isEnabled() {
   return Boolean(Settings.enableDropboxSync)
 }
-
-const changeHooks = createChangeHooks({
-  source: 'dropbox',
-  isEnabled,
-  check: projects.checkChanges,
-})
-
-const ownerChangeHook = createOwnerChangeHook({
-  source: 'dropbox',
-  isEnabled,
-  unlink: projects.removeProject,
-})
 
 /** @type {WebModule} */
 const DropboxSyncModule = {
@@ -54,43 +45,34 @@ const DropboxSyncModule = {
     // The api process starts modules too, but one set of timers is enough.
     if (!Settings.enabledServices?.includes('web')) return
     dropboxPollScheduler.setPollHandler(async accountId => {
-      const { DropboxSyncUserCredentials } = await import('./app/src/models/DropboxSyncModels.mjs')
       const users = await DropboxSyncUserCredentials.find({ dropboxAccountId: accountId }).select('user_id').lean()
-      for (const user of users) {
-        await import('./app/src/DropboxProjects.mjs').then(m => m.projects.pollUser(user.user_id))
-      }
+      await DropboxSyncUserCredentials.updateMany(
+        { dropboxAccountId: accountId },
+        { $set: { lastWebhookAt: new Date() } }
+      )
+      await Promise.allSettled(users.map(user => projects.pollUser(user.user_id)))
     })
-    await projects.start()
-    const { ensureIndexes } = await import('./app/src/models/DropboxSyncModels.mjs')
-    ensureIndexes().catch(err => {
+    await ensureIndexes().catch(err => {
       logger.error({ err }, 'dropbox-sync: could not create collection indexes')
     })
+    await projects.start()
+  },
+  stop() {
+    dropboxPollScheduler.stop()
+    projects.stop()
   },
   get hooks() {
     return {
       promises: {
-        ...changeHooks,
-        ...ownerChangeHook,
-        projectModified: async ({ projectId }) => {
-          if (isEnabled()) await projects.modified(projectId)
-        },
-        projectExpired: async projectId => {
-          if (isEnabled()) await projects.removeProject(projectId)
-        },
+        ...projects.hooks,
         deleteUser: async userId => {
           if (!isEnabled()) return
           await projects.removeUser(userId)
-          const { default: DropboxCredentialsManager } = await import(
-            './app/src/DropboxCredentialsManager.mjs'
-          )
           await DropboxCredentialsManager.deleteCredentials(userId)
         },
         expireDeletedUser: async userId => {
           if (!isEnabled()) return
           await projects.removeUser(userId)
-          const { default: DropboxCredentialsManager } = await import(
-            './app/src/DropboxCredentialsManager.mjs'
-          )
           await DropboxCredentialsManager.deleteCredentials(userId)
         },
       },

@@ -68,7 +68,7 @@ export default function RequestAccessModal({
   // Built with static t() calls (not t(dynamicKey)) so the keys are picked up
   // by the translation extractor and never render as raw key strings.
   const levelLabels: Record<RequestedPrivilegeLevel, string> = {
-    readAndWrite: t('editor'),
+    readAndWrite: t('role_editor'),
     review: t('reviewer'),
   }
 

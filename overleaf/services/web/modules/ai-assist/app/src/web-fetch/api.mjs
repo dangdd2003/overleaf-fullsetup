@@ -86,13 +86,13 @@ export async function upstreamError(res, label, type) {
     KEY_REFUSED_STATUSES.includes(res.status)
   ) {
     hint =
-      "The WebSearchAPI.ai API key was rejected or is out of credits. Create one at https://websearchapi.ai and update it in Account Settings.";
+      "The WebSearchAPI.ai API key was rejected or is out of credits. Create one at https://websearchapi.ai and update it in the AI admin panel (Web tools).";
   } else if (
     type === "tavily" &&
     TAVILY_KEY_STATUSES.includes(res.status)
   ) {
     hint =
-      "The Tavily API key was rejected or reached its usage limit. Create one at https://app.tavily.com and update it in Account Settings.";
+      "The Tavily API key was rejected or reached its usage limit. Create one at https://app.tavily.com and update it in the AI admin panel (Web tools).";
   } else if (type === "tavily" && res.status === 429) {
     hint =
       "Tavily's rate limit was reached. Wait a moment before trying again.";
@@ -101,7 +101,7 @@ export async function upstreamError(res, label, type) {
     KEY_REFUSED_STATUSES.includes(res.status)
   ) {
     hint =
-      "The Firecrawl API key was rejected or is out of credits. Create one at https://www.firecrawl.dev/app/api-keys and update it in Account Settings.";
+      "The Firecrawl API key was rejected or is out of credits. Create one at https://www.firecrawl.dev/app/api-keys and update it in the AI admin panel (Web tools).";
   } else if (
     type === "firecrawlSelfHosted" &&
     (res.status === 401 || res.status === 403)
@@ -119,7 +119,7 @@ export async function upstreamError(res, label, type) {
     KEY_REFUSED_STATUSES.includes(res.status)
   ) {
     hint =
-      "The Jina API key was rejected or is out of tokens. Create one at https://jina.ai/api-dashboard/key-manager and update it in Account Settings.";
+      "The Jina API key was rejected or is out of tokens. Create one at https://jina.ai/api-dashboard/key-manager and update it in the AI admin panel (Web tools).";
   } else if (type === "jina" && res.status === 429) {
     hint = "Jina's rate limit was reached. Wait a moment before trying again.";
   } else if (
@@ -127,7 +127,7 @@ export async function upstreamError(res, label, type) {
     KEY_REFUSED_STATUSES.includes(res.status)
   ) {
     hint =
-      "The LangSearch API key was rejected or is out of credits. Create one at https://langsearch.com and update it in Account Settings.";
+      "The LangSearch API key was rejected or is out of credits. Create one at https://langsearch.com and update it in the AI admin panel (Web tools).";
   } else if (type === "langsearch" && res.status === 429) {
     hint =
       "LangSearch's rate limit was reached. Wait a moment before trying again.";
@@ -136,7 +136,7 @@ export async function upstreamError(res, label, type) {
     KEY_REFUSED_STATUSES.includes(res.status)
   ) {
     hint =
-      "The Exa API key was rejected or is out of credits. Create one at https://dashboard.exa.ai/api-keys and update it in Account Settings.";
+      "The Exa API key was rejected or is out of credits. Create one at https://dashboard.exa.ai/api-keys and update it in the AI admin panel (Web tools).";
   } else if (type === "exa" && res.status === 429) {
     hint = "Exa's rate limit was reached. Wait a moment before trying again.";
   } else if (
@@ -144,7 +144,7 @@ export async function upstreamError(res, label, type) {
     KEY_REFUSED_STATUSES.includes(res.status)
   ) {
     hint =
-      "The Parallel API key was rejected or is out of credits. Create one at https://parallel.ai and update it in Account Settings.";
+      "The Parallel API key was rejected or is out of credits. Create one at https://parallel.ai and update it in the AI admin panel (Web tools).";
   } else if (type === "parallel" && res.status === 429) {
     hint =
       "Parallel's rate limit was reached. Wait a moment before trying again.";
@@ -153,22 +153,22 @@ export async function upstreamError(res, label, type) {
     KEY_REFUSED_STATUSES.includes(res.status)
   ) {
     hint =
-      "The TinyFish API key was rejected or is out of credits. Create one at https://agent.tinyfish.ai/api-keys and update it in Account Settings.";
+      "The TinyFish API key was rejected or is out of credits. Create one at https://agent.tinyfish.ai/api-keys and update it in the AI admin panel (Web tools).";
   } else if (type === "tinyfish" && res.status === 429) {
     hint =
       "TinyFish's rate limit was reached. Wait a moment before trying again.";
   } else if (type === "mcp" && (res.status === 401 || res.status === 403)) {
     hint =
-      "The custom search server rejected the request. Check its Bearer token or custom headers in Account Settings or environment configuration.";
+      "The custom search server rejected the request. Check its Bearer token or custom headers in the AI admin panel (Web tools) or environment configuration.";
   } else if (type === "mcp" && res.status === 429) {
     hint =
       "The custom search server's rate limit was reached. Wait a moment before searching again.";
   } else if (type === "ollama" && (res.status === 401 || res.status === 403)) {
     hint =
-      "The Ollama API key was rejected. Create one at https://ollama.com/settings/keys and update it in Account Settings.";
+      "The Ollama API key was rejected. Create one at https://ollama.com/settings/keys and update it in the AI admin panel (Web tools).";
   } else if (res.status === 401 || res.status === 403) {
     hint =
-      "The credentials or API key were rejected. Check your provider settings in Account Settings.";
+      "The credentials or API key were rejected. Check your provider settings in the AI admin panel (Web tools).";
   } else if (res.status === 429) {
     hint =
       "The web search rate limit was reached. Wait a moment before searching again.";

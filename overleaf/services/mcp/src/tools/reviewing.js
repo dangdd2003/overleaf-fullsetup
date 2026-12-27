@@ -221,7 +221,8 @@ export function registerReviewingTools(server, { client, staticToken }) {
     'reply_comment',
     {
       title: 'Reply to comment',
-      description: "Reply in an open comment thread, under the user's name.",
+      description:
+        "Reply in an open comment thread, under the user's name. The document text is not changed.",
       annotations: REVIEW_WRITES,
       inputSchema: z.object({
         projectId,

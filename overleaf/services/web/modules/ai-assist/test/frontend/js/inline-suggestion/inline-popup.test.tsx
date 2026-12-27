@@ -245,7 +245,7 @@ describe('inline suggestions: popup', function () {
     await screen.findByPlaceholderText(PLACEHOLDER)
     send('a table')
     const alert = await screen.findByRole('alert')
-    expect(alert.textContent).to.include('Couldn’t finish this request.')
+    expect(alert.textContent).to.include('The AI provider is having a problem right now.')
     expect(alert.textContent).to.not.include('Boom')
     expect(view.state.field(suggestionField)).to.equal(null)
   })

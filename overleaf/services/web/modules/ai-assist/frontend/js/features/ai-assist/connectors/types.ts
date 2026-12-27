@@ -180,7 +180,7 @@ export type ProbeResult = {
 
 export type ImportResult = {
   created: { connector: ConnectorView; next: ConnectNext }[]
-  skipped: { name: string; reason: string }[]
+  skipped: { name: string; reason: string; code?: string }[]
 }
 
 /** Posted by the OAuth callback page when the sign-in finishes. */

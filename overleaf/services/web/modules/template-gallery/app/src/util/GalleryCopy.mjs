@@ -32,6 +32,13 @@ export const CATEGORIES = Object.freeze(
   )
 )
 
+// The app's own tag names are translated; any other tag keeps its title. Reports
+// have no tile, but are a category of the New project menu and of publishing.
+export function categoryTitleKey(name) {
+  if (name === 'report') return 'reports'
+  return CATEGORIES.find(category => category.slug === name)?.titleKey
+}
+
 // Per listing scope: page <title>, h1, summary, back link noun and the label
 // used in the filter strip.
 const SCOPE_COPY = Object.freeze({

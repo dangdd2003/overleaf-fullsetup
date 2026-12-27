@@ -109,37 +109,42 @@ export function CreditBalancePopover({
         <strong>{t("ai_assist_credits_popover_title", "AI Credits")}</strong>
       </div>
 
-      <div className="ai-assist-credit-popover-section">
-        <MonthlyUsageLimit balance={balance} />
-      </div>
-
-      <div className="ai-assist-credit-popover-section">
-        <div className="ai-assist-credit-popover-row">
-          <span>{t("ai_assist_topup_wallet", "Top-up wallet")}</span>
-          <span>{formatCreditBalance(balance.topUpRemaining, i18n.language)}</span>
-        </div>
-        {balance.topUpNextExpiry && (
-          <div className="ai-assist-credit-popover-sub">
-            {t("ai_assist_next_expiry", "Next expiry __date__", {
-              date: formatCreditDeadline(balance.topUpNextExpiry),
-            })}
+      {/* No monthly limit: nothing to meter, and nothing to request */}
+      {balance.allowance != null && balance.remaining != null && (
+        <>
+          <div className="ai-assist-credit-popover-section">
+            <MonthlyUsageLimit balance={balance} />
           </div>
-        )}
-      </div>
 
-      <div className="ai-assist-credit-popover-total">
-        <span>{t("ai_assist_total_remaining", "Total available")}</span>
-        <strong>{formatCreditBalance(balance.remaining, i18n.language)}</strong>
-      </div>
+          <div className="ai-assist-credit-popover-section">
+            <div className="ai-assist-credit-popover-row">
+              <span>{t("ai_assist_topup_wallet", "Top-up wallet")}</span>
+              <span>{formatCreditBalance(balance.topUpRemaining, i18n.language)}</span>
+            </div>
+            {balance.topUpNextExpiry && (
+              <div className="ai-assist-credit-popover-sub">
+                {t("ai_assist_next_expiry", "Next expiry __date__", {
+                  date: formatCreditDeadline(balance.topUpNextExpiry),
+                })}
+              </div>
+            )}
+          </div>
 
-      <div className="ai-assist-credit-popover-actions">
-        <RequestCreditsButton
-          onClick={() => {
-            onHide();
-            onRequestCredits();
-          }}
-        />
-      </div>
+          <div className="ai-assist-credit-popover-total">
+            <span>{t("ai_assist_total_remaining", "Total available")}</span>
+            <strong>{formatCreditBalance(balance.remaining, i18n.language)}</strong>
+          </div>
+
+          <div className="ai-assist-credit-popover-actions">
+            <RequestCreditsButton
+              onClick={() => {
+                onHide();
+                onRequestCredits();
+              }}
+            />
+          </div>
+        </>
+      )}
     </div>
   );
 

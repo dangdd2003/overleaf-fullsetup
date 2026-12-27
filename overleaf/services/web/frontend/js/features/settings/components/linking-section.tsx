@@ -1,17 +1,28 @@
-import { ElementType } from 'react'
+import { ElementType, Fragment, useCallback, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import importOverleafModules from '../../../../macros/import-overleaf-module.macro'
 import { useSSOContext, SSOSubscription } from '../context/sso-context'
 import { SSOLinkingWidget } from './linking/sso-widget'
 import { GitTokensWidget } from './linking/git-tokens-widget'
-import { GoogleDriveLinkingWidget } from './linking/google-drive-widget'
 import getMeta from '../../../utils/meta'
+import { useHeldSize } from '../hooks/use-held-size'
 import { useBroadcastUser } from '@/shared/hooks/user-channel/use-broadcast-user'
 import Notification from '@/shared/components/notification'
+import CloudSyncLinkResult from '@modules/file-sync/frontend/js/components/cloud-sync-link-result'
+
+// The link callbacks return with ?<provider>=<result>; one notification per provider
+const cloudSyncProviders = [
+  { id: 'google-drive', label: 'Google Drive', flag: 'ol-googleDriveSyncEnabled' },
+  { id: 'dropbox', label: 'Dropbox', flag: 'ol-dropboxSyncEnabled' },
+  { id: 'nextcloud', label: 'Nextcloud', flag: 'ol-nextcloudSyncEnabled' },
+] as const
 
 const availableIntegrationLinkingWidgets = importOverleafModules(
   'integrationLinkingWidgets'
 ) as any[]
+const cloudSyncSettingsWidgets = importOverleafModules(
+  'cloudSyncSettingsWidgets'
+) as { import: { default: ElementType }; path: string }[]
 const availableReferenceLinkingWidgets = importOverleafModules(
   'referenceLinkingWidgets'
 ) as any[]
@@ -23,6 +34,10 @@ function LinkingSection() {
   useBroadcastUser()
   const { t } = useTranslation()
   const { subscriptions } = useSSOContext()
+  // The AI widget is a separate download, above the other sections
+  const [aiReady, setAiReady] = useState(false)
+  const handleAiReady = useCallback(() => setAiReady(true), [])
+  const aiRef = useHeldSize('ai-features', !aiReady)
   const ssoErrorMessage = getMeta('ol-ssoErrorMessage')
   const cannotUseAi = getMeta('ol-cannot-use-ai')
   const projectSyncSuccessMessage = getMeta('ol-projectSyncSuccessMessage')
@@ -52,6 +67,10 @@ function LinkingSection() {
 
   const gitBridgeEnabled = Boolean(getMeta('ol-gitBridgeEnabled'))
   const googleDriveSyncEnabled = Boolean(getMeta('ol-googleDriveSyncEnabled'))
+  const cloudSyncEnabled =
+    googleDriveSyncEnabled ||
+    Boolean(getMeta('ol-dropboxSyncEnabled')) ||
+    Boolean(getMeta('ol-nextcloudSyncEnabled'))
   const mcpEnabled = Boolean(getMeta('ol-mcpEnabled'))
   const githubSyncEnabled = Boolean(getMeta('ol-githubSyncEnabled'))
   const aiAssistEnabled = Boolean(getMeta('ol-aiAssistEnabled'))
@@ -80,7 +99,7 @@ function LinkingSection() {
   const hasIntegrationLinkingSection =
     renderSyncSection &&
     (allIntegrationLinkingWidgets.length > 0 ||
-      googleDriveSyncEnabled ||
+      cloudSyncEnabled ||
       showGitTokensWidget)
   const referencesAccess = getMeta('ol-ExposedSettings').references
   const hasReferencesLinkingSection =
@@ -121,18 +140,18 @@ function LinkingSection() {
   return (
     <>
       {haslangFeedbackLinkingWidgets ? (
-        <>
-          <h3 id="language-feedback">{t('ai_features')}</h3>
+        <div ref={aiRef}>
           {langFeedbackLinkingWidgets.map(
             ({ import: { default: widget }, path }, widgetIndex) => (
               <ModuleLinkingWidget
                 key={path}
                 ModuleComponent={widget}
                 isLast={widgetIndex === langFeedbackLinkingWidgets.length - 1}
+                onReady={handleAiReady}
               />
             )
           )}
-        </>
+        </div>
       ) : null}
       {hasIntegrationLinkingSection ? (
         <>
@@ -148,12 +167,29 @@ function LinkingSection() {
           {projectSyncErrorMessage ? (
             <Notification type="error" content={projectSyncErrorMessage} />
           ) : null}
+          {cloudSyncEnabled
+            ? cloudSyncProviders
+                .filter(provider => getMeta(provider.flag))
+                .map(provider => (
+                  <div className="notification-list" key={provider.id}>
+                    <CloudSyncLinkResult
+                      providerId={provider.id}
+                      label={provider.label}
+                    />
+                  </div>
+                ))
+            : null}
           <div className="settings-widgets-container">
-            {googleDriveSyncEnabled && (
+            {cloudSyncEnabled && (
               <>
-                <GoogleDriveLinkingWidget />
-                {(showGitTokensWidget ||
-                  allIntegrationLinkingWidgets.length > 0) && <hr />}
+                {cloudSyncSettingsWidgets.map(
+                  ({ import: { default: Widget }, path }) => (
+                    <Fragment key={path}>
+                      <Widget />
+                      <hr />
+                    </Fragment>
+                  )
+                )}
               </>
             )}
             {showGitTokensWidget && (
@@ -247,12 +283,17 @@ function LinkingSection() {
 type LinkingWidgetProps = {
   ModuleComponent: any
   isLast: boolean
+  onReady?: () => void
 }
 
-function ModuleLinkingWidget({ ModuleComponent, isLast }: LinkingWidgetProps) {
+function ModuleLinkingWidget({
+  ModuleComponent,
+  isLast,
+  onReady,
+}: LinkingWidgetProps) {
   return (
     <>
-      <ModuleComponent />
+      <ModuleComponent onReady={onReady} />
       {isLast ? null : <hr />}
     </>
   )

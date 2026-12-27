@@ -35,7 +35,7 @@ async function postJson(
   path: string,
   body: unknown,
   signal?: AbortSignal,
-  retry = false
+  retrySearch = false
 ): Promise<any> {
   const init = {
     method: 'POST',
@@ -43,9 +43,9 @@ async function postJson(
     body: JSON.stringify(body),
     signal,
   }
-  // Retry a transport failure once with the same body, so the server sees the same requestId
+  // Only retry a transport failure on a receipted search; reuse the exact body.
   const response = await fetchImpl(path, init).catch(error => {
-    if (!retry || signal?.aborted) throw error
+    if (!retrySearch || signal?.aborted) throw error
     return fetchImpl(path, init)
   })
   const payload = await response.json().catch(() => null)
@@ -63,16 +63,17 @@ async function postJson(
 export function createFixWebTools({
   projectId,
   specs,
+  searchTurn,
   contextWindow,
   fetchImpl = fetch,
 }: {
   projectId: string
   specs: ToolSpec[]
+  searchTurn?: string
   contextWindow: number
   fetchImpl?: typeof fetch
 }): Record<string, AgentTool> {
   const knownCalls: KnownCall[] = []
-  // One id per model call, reused by its retry, so the server charges it once
   const requestIds = new Map<string, string>()
   // The model reads the server's rendering; the transcript keeps the result
   const texts = new WeakMap<object, string>()
@@ -94,7 +95,7 @@ export function createFixWebTools({
         const payload = await postJson(
           fetchImpl,
           `/ai-assist/projects/${encodeURIComponent(projectId)}/web-tools/${spec.name}`,
-          { args, contextWindow, knownCalls, requestId },
+          { args, contextWindow, knownCalls, requestId, ...(spec.name === 'web_search' && searchTurn ? { searchTurn } : {}) },
           options?.signal,
           requestId !== undefined
         )
@@ -145,6 +146,7 @@ export async function prepareFixWebTools({
     const tools = createFixWebTools({
       projectId,
       specs,
+      searchTurn: payload?.searchTurn,
       contextWindow,
       fetchImpl,
     })

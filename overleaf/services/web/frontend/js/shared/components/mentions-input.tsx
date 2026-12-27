@@ -198,6 +198,9 @@ export const MentionsInput = forwardRef<
               mentions(),
               autocompletion({
                 override: [mentionCompletions],
+                // Enter must pick from the list as soon as it shows, not post
+                // the half-typed mention.
+                interactionDelay: 0,
                 tooltipClass: () => MENTIONS_TOOLTIP_CLASS,
                 // Replace the default icon with our coloured avatar circle.
                 icons: false,

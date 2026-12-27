@@ -263,6 +263,20 @@ describe('ProjectUploadManager', function () {
         )
       })
 
+      it('should pass the attributes to the new project', async function (ctx) {
+        await ctx.ProjectUploadManager.promises.createProjectFromZipArchive(
+          ctx.ownerId,
+          ctx.projectName,
+          ctx.zipPath,
+          { temporaryTemplateImport: true }
+        )
+        ctx.ProjectCreationHandler.promises.createBlankProject.should.have.been.calledWith(
+          ctx.ownerId,
+          ctx.uniqueProjectName,
+          { temporaryTemplateImport: true }
+        )
+      })
+
       it('should initialize the file tree', function (ctx) {
         ctx.ProjectEntityMongoUpdateHandler.promises.createNewFolderStructure.should.have.been.calledWith(
           ctx.project._id,

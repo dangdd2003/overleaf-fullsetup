@@ -74,7 +74,12 @@ function plainOptions(raw: string, item: 't' | 'k', wrapped: boolean): string[] 
   return item === 'k' ? bare.flatMap(line => line.split(/[,;]/)) : bare
 }
 
-function optionsIn(raw: string, item: 't' | 'k', done: boolean, wrapped = false): string[] {
+function optionsIn(reply: string, item: 't' | 'k', done: boolean, wrapped = false): string[] {
+  // Some models spell the item tag out: <title>…</title> for <t>…</t>
+  const raw = reply.replace(
+    item === 't' ? /<(\/?)title>/g : /<(\/?)keyword>/g,
+    `<$1${item}>`
+  )
   let found = [
     ...raw.matchAll(new RegExp(`<${item}>([\\s\\S]*?)</${item}>`, 'g')),
   ].map(match => match[1])
@@ -83,7 +88,7 @@ function optionsIn(raw: string, item: 't' | 'k', done: boolean, wrapped = false)
   }
   const seen = new Set<string>()
   return found
-    .map(cleanOption)
+    .map(option => cleanOption(option.replace(/<\/?[tk]>/g, '')))
     .filter(option => {
       const key = option.toLowerCase()
       if (!option || seen.has(key)) return false

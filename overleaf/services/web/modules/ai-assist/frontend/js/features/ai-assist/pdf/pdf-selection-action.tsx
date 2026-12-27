@@ -80,7 +80,7 @@ const KEYBOARD_SETTLE_MS = 300
 export function PdfSelectionAction() {
   const { t } = useTranslation()
   const [target, setTarget] = useState<PdfSelectionTarget | null>(null)
-  const buttonRef = useRef<HTMLButtonElement | null>(null)
+  const buttonRef = useRef<HTMLSpanElement | null>(null)
   // Below the end of the selection, lined up with its right edge; above when
   // there is no room below
   const { refs, floatingStyles, isPositioned, placement } = useFloatingBox({
@@ -89,7 +89,7 @@ export function PdfSelectionAction() {
     fallbackPlacements: ['top-end'],
   })
   const setButton = useCallback(
-    (node: HTMLButtonElement | null) => {
+    (node: HTMLSpanElement | null) => {
       buttonRef.current = node
       refs.setFloating(node)
     },
@@ -170,26 +170,33 @@ export function PdfSelectionAction() {
 
   if (!target) return null
 
-  // Pressing the button must not clear the selection before the click lands
-  return createPortal(
-    <button
+  // The positioned wrapper is also the tooltip target when the button is
+  // disabled: disabled buttons cannot receive keyboard focus or hover events.
+  const action = (
+    <span
       ref={setButton}
-      type="button"
-      className={PDF_SELECTION_ACTION_CLASS}
-      data-placement={placementSide(placement)}
       style={{
         ...floatingStyles,
+        display: 'inline-flex',
         visibility: isPositioned ? undefined : 'hidden',
+        zIndex: 1040,
       }}
       onMouseDown={event => event.preventDefault()}
-      onClick={() => {
-        addPdfSelection(target.context)
-        window.getSelection()?.removeAllRanges()
-        setTarget(null)
-      }}
     >
-      {t('ai_assist_pdf_add_to_chat', { defaultValue: 'Add to chat' })}
-    </button>,
-    document.body
+      <button
+        type="button"
+        className={PDF_SELECTION_ACTION_CLASS}
+        data-placement={placementSide(placement)}
+        onClick={() => {
+          addPdfSelection(target.context)
+          window.getSelection()?.removeAllRanges()
+          setTarget(null)
+        }}
+      >
+        {t('ai_assist_pdf_add_to_chat', { defaultValue: 'Add to chat' })}
+      </button>
+    </span>
   )
+
+  return createPortal(action, document.body)
 }

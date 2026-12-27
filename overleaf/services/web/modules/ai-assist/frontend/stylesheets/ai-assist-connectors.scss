@@ -13,6 +13,7 @@
 .connectors-widget {
   > .connectors-widget-actions {
     display: flex;
+    flex-direction: row;
     align-items: center;
     flex-wrap: nowrap;
     justify-content: flex-end;
@@ -21,7 +22,10 @@
 
     @media (max-width: 767.98px) {
       flex-wrap: wrap;
-      justify-content: flex-start;
+
+      > .btn {
+        flex: 1 1 auto;
+      }
     }
   }
 
@@ -33,6 +37,11 @@
     @media (max-width: 767.98px) {
       grid-column: auto;
     }
+
+    // Empty, and not holding the space of a list that is still loading
+    &:empty:not([style*='min-height']) {
+      display: none;
+    }
   }
 
   .connectors-status {
@@ -43,13 +52,6 @@
     display: flex;
     align-items: center;
     gap: var(--spacing-02);
-    color: var(--content-secondary-themed);
-  }
-
-  .connectors-empty {
-    padding: var(--spacing-04);
-    border: 1px dashed var(--border-divider-themed);
-    border-radius: var(--border-radius-base);
     color: var(--content-secondary-themed);
   }
 }

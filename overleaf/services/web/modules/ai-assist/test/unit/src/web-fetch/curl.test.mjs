@@ -3,6 +3,9 @@ import { expect } from 'chai'
 import sinon from 'sinon'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import {
   curlChildEnv,
   curlFetch,
@@ -73,6 +76,43 @@ describe('curl child environment', function () {
     }
     expect(spawnOptions.env).to.not.have.property('OVERLEAF_TEST_SECRET')
     expect(spawnOptions.env).to.not.have.property('LD_PRELOAD')
+  })
+})
+
+describe('curlFetch with a real child process', function () {
+  // Stands in for curl: it writes the headers where -D says, as curl does. Node
+  // gives the child a socket as stderr, which cannot be opened by path.
+  const FAKE_CURL = `#!${process.execPath}
+const fs = require('node:fs')
+const args = process.argv.slice(2)
+const after = name => args[args.indexOf(name) + 1]
+const headers = 'HTTP/1.1 200 OK\\r\\ncontent-type: text/plain\\r\\n\\r\\n'
+let meta = { http_code: 200, content_type: 'text/plain', exitcode: 0, errormsg: '' }
+try {
+  if (after('-D') === '%') fs.writeSync(2, headers)
+  else fs.writeFileSync(after('-D'), headers)
+  fs.writeSync(1, 'Hello from the page')
+} catch (err) {
+  meta = { http_code: 0, exitcode: 23, errormsg: 'Failed writing received data to disk/application' }
+}
+fs.writeSync(2, after('-w').replace('%{stderr}', '').replace('%{json}', () => JSON.stringify(meta)))
+process.exitCode = meta.exitcode
+`
+
+  it('reads a page through the pipes Node gives the child', async function () {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'curl-child-'))
+    try {
+      const curlBinary = path.join(dir, 'fake-curl.cjs')
+      fs.writeFileSync(curlBinary, FAKE_CURL, { mode: 0o755 })
+      const res = await curlFetch('https://example.com/test', {
+        lookup: sinon.stub().yields(null, [{ address: '93.184.216.34', family: 4 }]),
+        curlBinary,
+      })
+      expect(res.status).to.equal(200)
+      expect(res.body.toString('utf8')).to.equal('Hello from the page')
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
   })
 })
 

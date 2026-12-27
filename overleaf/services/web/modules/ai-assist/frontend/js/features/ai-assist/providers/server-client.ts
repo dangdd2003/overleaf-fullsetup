@@ -17,7 +17,7 @@ import { csrfHeaders } from "../utils/csrf";
 
 type WireChunk = ChatChunk | { type: "error"; error?: ErrorBody };
 
-type ErrorBody = { code?: string; message?: string; hint?: string };
+type ErrorBody = { code?: string; message?: string; hint?: string; status?: number };
 
 function toError(body: ErrorBody | undefined, status?: number): ProviderError {
   return new ProviderError(
@@ -50,7 +50,11 @@ async function post(
   if (!response.ok) {
     const payload = await response.json().catch(() => null);
     throw toError(
-      payload?.error ?? { message: i18next.t("ai_assist_error_request_status", "Request failed (__status__)", { status: response.status }) },
+      payload?.error ?? {
+        // Refused by this server, e.g. for its rate limit or an ended session
+        ...(response.status === 429 ? { code: "providerBusy" } : response.status < 500 ? { code: "requestRefused" } : {}),
+        message: i18next.t("ai_assist_error_request_status", "Request failed (__status__)", { status: response.status }),
+      },
       response.status,
     );
   }
@@ -67,6 +71,14 @@ export interface KeyHealthCheck {
   message: string;
   latencyMs?: number;
   resultCount?: number;
+  /** What the provider answered, when that is why the check failed. */
+  httpStatus?: number;
+  /** The provider could not be reached or did not answer in time. */
+  noAnswer?: boolean;
+  /** An MCP server without the tool: the name asked for, or '' for any. */
+  missingTool?: string;
+  /** The server refuses to connect to the address. */
+  blocked?: boolean;
 }
 
 export interface ProviderHealthReport {
@@ -86,12 +98,14 @@ export interface WebSearchTestOutcome {
   resultCount?: number;
 }
 
-/** Runs parallel health checks across configured search providers. */
+/** Runs parallel health checks across configured search providers, or one. */
 export async function testWebSearch(
   webSearchSettings: WebSearchSettings,
+  provider?: WebSearchProviderType,
 ): Promise<WebSearchTestOutcome> {
   const response = await post("/ai-assist/web-search/test", {
     webSearchSettings,
+    provider,
   });
   return await response.json();
 }
@@ -134,6 +148,7 @@ async function* bodyChunks(
 export class ServerProviderClient implements ProviderClient {
   private settings: ProviderSettings;
   private retryPolicy?: RetryPolicy;
+  private chatModel?: 'fast' | 'advanced';
 
   /**
    * `retryPolicy` is how the server retries a failed request before it fails.
@@ -141,10 +156,11 @@ export class ServerProviderClient implements ProviderClient {
    */
   constructor(
     settings: ProviderSettings,
-    options: { retryPolicy?: RetryPolicy } = {},
+    options: { retryPolicy?: RetryPolicy; chatModel?: 'fast' | 'advanced' } = {},
   ) {
     this.settings = settings;
     this.retryPolicy = options.retryPolicy;
+    this.chatModel = options.chatModel;
   }
 
   async listModels({ signal }: { signal?: AbortSignal } = {}): Promise<
@@ -175,6 +191,7 @@ export class ServerProviderClient implements ProviderClient {
       {
         providerSettings: this.settings,
         request: rest,
+        ...(this.chatModel ? { chatModel: this.chatModel } : {}),
         ...(modelOverride ? { modelOverride } : {}),
         ...(this.retryPolicy ? { retryPolicy: this.retryPolicy } : {}),
       },
@@ -227,7 +244,7 @@ export class ServerProviderClient implements ProviderClient {
           i18next.t("ai_assist_error_stream_ended", "The provider stream ended unexpectedly."),
         );
       }
-      if (chunk.type === "error") throw toError(chunk.error);
+      if (chunk.type === "error") throw toError(chunk.error, chunk.error?.status);
       if (chunk.type === "done") finished = true;
       yield chunk;
     };

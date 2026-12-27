@@ -9,6 +9,8 @@ import Notification from '@/shared/components/notification'
 import OLButton from '@/shared/components/ol/ol-button'
 import getMeta from '@/utils/meta'
 import { getReferencesAccess, isProviderLinkable } from './references-access'
+import ProviderAccountStatus from './provider-account-status'
+import { needsRelink, useProviderStatus } from './use-provider-status'
 import type { ReferencesProvider } from '../../../types'
 
 type ProviderIntegrationCardProps = {
@@ -18,7 +20,7 @@ type ProviderIntegrationCardProps = {
 }
 
 // Linking is managed in Account Settings. The row opens a modal that shows
-// the link status and, once linked, lets the user unlink from here.
+// how the linked account is doing and lets the user link it again or unlink it.
 export default function ProviderIntegrationCard({
   provider,
   title,
@@ -43,9 +45,8 @@ function ProviderIntegrationCardInner({
 }: ProviderIntegrationCardProps) {
   const { t } = useTranslation()
   const [show, setShow] = useState(false)
-  const [linked, setLinked] = useState(() =>
-    Boolean(getReferencesAccess()?.linked[provider])
-  )
+  const account = useProviderStatus(provider, show)
+  const { linked } = account
   const [confirmUnlink, setConfirmUnlink] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(false)
@@ -69,14 +70,14 @@ function ProviderIntegrationCardInner({
         },
       })
       if (!res.ok) throw new Error(`Unlink failed: ${res.status}`)
-      setLinked(false)
+      account.setUnlinked()
       setConfirmUnlink(false)
     } catch {
       setError(true)
     } finally {
       setBusy(false)
     }
-  }, [provider])
+  }, [account, provider])
 
   let body
   let actions
@@ -121,20 +122,28 @@ function ProviderIntegrationCardInner({
             content={t('generic_something_went_wrong')}
           />
         )}
-        <p className="integration-modal-description">
-          {t(
-            'integration_account_linked',
-            'Your __provider__ account is linked.',
-            {
-              provider: title,
-            }
-          )}
-        </p>
-        <p className="integration-modal-description">
-          {t('cite_directly_or_import_references')}
-        </p>
+        <ProviderAccountStatus
+          provider={provider}
+          title={title}
+          account={account}
+          onLeave={close}
+        />
       </>
     )
+    if (needsRelink(account.status)) {
+      // In a new tab, like Account settings, to keep the editor open
+      actions = (
+        <OLButton
+          variant="primary"
+          href={`/auth/${provider}/oauth`}
+          target="_blank"
+          rel="noopener noreferrer"
+          trailingIcon="open_in_new"
+        >
+          {t('relink_your_account')}
+        </OLButton>
+      )
+    }
     secondaryAction = (
       <OLButton variant="danger-ghost" onClick={() => setConfirmUnlink(true)}>
         {t('unlink')}

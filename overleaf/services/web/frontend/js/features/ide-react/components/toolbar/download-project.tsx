@@ -24,7 +24,8 @@ export const DownloadProjectZip = () => {
     () => [
       {
         id: 'download-as-source-zip',
-        href: `/project/${projectId}/download/zip`,
+        // A page navigation would fire beforeunload, which closes the socket
+        handler: () => downloadUrl(`/project/${projectId}/download/zip`),
         label: t('download_as_source_zip'),
       },
     ],

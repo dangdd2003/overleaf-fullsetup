@@ -232,7 +232,8 @@ export function createBearerAuthMiddleware(
     const isJwt = token.split('.').length === 3
     if (isJwt) {
       if (!verifier) {
-        const jwksUrl = `${activeConfig.authServerUrl || 'http://localhost:3000'}/.well-known/jwks.json`
+        // The public address may not be reachable from inside the container
+        const jwksUrl = `${activeConfig.internalUrl || activeConfig.authServerUrl || 'http://localhost:3000'}/.well-known/jwks.json`
         verifier = createJwtVerifier({
           jwksUrl,
           resourceUri: activeConfig.resourceUri,

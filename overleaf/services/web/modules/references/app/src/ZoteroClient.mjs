@@ -230,6 +230,35 @@ export async function searchItems(account, library, text, options = {}) {
   }
 }
 
+/** How many references a library has, without loading any. */
+export async function countItems(account, library, { signal, version }) {
+  const result = await request(account, `${libraryPath(library)}/items/top`, {
+    query: { format: 'keys', limit: 1, itemType: REGULAR_ITEMS },
+    version,
+    signal,
+    interactive: true,
+  })
+  if (result.notModified) return result
+  const { response } = result
+  await response.body?.cancel()
+  return {
+    total: Number(response.headers.get('total-results')) || 0,
+    version: result.version,
+  }
+}
+
+/** Whose key this site was given, and whether it may read their library. */
+export async function getKey(account, { signal }) {
+  const { data } = await getJson(account, '/keys/current', {
+    signal,
+    interactive: true,
+  })
+  return {
+    username: data.username,
+    canReadLibrary: Boolean(data.access?.user?.library),
+  }
+}
+
 /** Deletes the key this site was given. */
 export async function revokeKey(account) {
   const response = await fetch(

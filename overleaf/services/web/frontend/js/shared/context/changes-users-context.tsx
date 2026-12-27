@@ -12,6 +12,7 @@ import { UserId } from '@ol-types/user'
 import { useEditorContext } from '@/shared/context/editor-context'
 import { debugConsole } from '@/utils/debugging'
 import { captureException } from '@/infrastructure/error-reporter'
+import getMeta from '@/utils/meta'
 
 export type ChangesUser = {
   id: UserId
@@ -36,7 +37,8 @@ export const ChangesUsersProvider: FC<React.PropsWithChildren> = ({
   const [changesUsers, setChangesUsers] = useState<ChangesUsers>()
 
   useEffect(() => {
-    if (isRestrictedTokenMember) {
+    // the route exists only with the track changes feature
+    if (isRestrictedTokenMember || !getMeta('ol-hasTrackChangesFeature')) {
       return
     }
 

@@ -1,15 +1,16 @@
 export const ADMIN_PATH = '/admin/templates'
 
 export const ADMIN_TABS = [
-  'sync',
-  'templates',
   'submissions',
+  'mine',
+  'templates',
+  'sync',
   'settings',
 ] as const
 
 export type AdminTab = (typeof ADMIN_TABS)[number]
 
-export const DEFAULT_ADMIN_TAB: AdminTab = 'sync'
+export const DEFAULT_ADMIN_TAB: AdminTab = 'submissions'
 
 export function parseAdminTab(search: string): AdminTab {
   const value = new URLSearchParams(search).get('tab')

@@ -2,6 +2,8 @@ import { CODES, OverleafApiError, codeForStatus, sanitiseMessage } from './error
 
 const API_PREFIX = '/api/v0/mcp'
 const DEFAULT_TIMEOUT_MS = 30000
+// A whole project takes longer to pack and send than any JSON answer
+const BINARY_TIMEOUT_MS = 180_000
 /** Largest binary output (PDF, zip, download) returned to a tool, in bytes. */
 const MAX_BINARY_BYTES = 64 * 1024 * 1024
 const MIB = 1024 * 1024
@@ -330,7 +332,8 @@ export class OverleafClient {
           response.headers.get('content-disposition')
         ),
         base64: await readBase64Capped(response, maxBytes),
-      })
+      }),
+      Math.max(this.timeoutMs, BINARY_TIMEOUT_MS)
     )
   }
 

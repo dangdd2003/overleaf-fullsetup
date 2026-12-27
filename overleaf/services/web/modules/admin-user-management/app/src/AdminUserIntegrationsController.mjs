@@ -6,6 +6,7 @@ import PersonalAccessTokenManager from '../../../../app/src/Features/PersonalAcc
 import OwnershipTransferHandler from '../../../../app/src/Features/Collaborators/OwnershipTransferHandler.mjs'
 import { db, ObjectId } from '../../../../app/src/infrastructure/mongodb.mjs'
 import { getUserById } from './AdminUserQuery.mjs'
+import { providerCredentials } from './AdminUserProviders.mjs'
 
 // Same bound as the other batch endpoints
 const MAX_BATCH_SIZE = 500
@@ -52,35 +53,6 @@ async function getReferenceLinks(userId) {
       Boolean(user?.refProviders?.[provider]),
     ])
   )
-}
-
-export async function providerCredentials(provider) {
-  // Unlink as the user's own button does: credentials and server-side clones go
-  if (provider === 'gitlab' && Settings.enableGitlabSync) {
-    const credentials = (await import('../../../gitlab-sync/app/src/GitLabCredentialsManager.mjs')).default.promises
-    const { manager } = await import('../../../gitlab-sync/app/src/GitLabSyncProvider.mjs')
-    return { getCredentials: credentials.getCredentials, deleteCredentials: manager.promises.unlinkAccount }
-  }
-  if (provider === 'gitea' && Settings.enableGiteaSync) {
-    const credentials = (await import('../../../gitea-sync/app/src/GiteaCredentialsManager.mjs')).default.createGiteaCredentialsManager({}).promises
-    const { manager } = await import('../../../gitea-sync/app/src/GiteaSyncProvider.mjs')
-    return { getCredentials: credentials.getCredentials, deleteCredentials: manager.promises.unlinkAccount }
-  }
-  if (provider === 'nextcloud' && Settings.enableNextcloudSync) {
-    const { NextcloudCredentials } = await import('../../../nextcloud-sync/app/src/models/NextcloudSyncModels.mjs')
-    const account = (await import('../../../nextcloud-sync/app/src/NextcloudAccount.mjs')).default
-    return { getCredentials: userId => NextcloudCredentials.findOne({ user_id: userId }), deleteCredentials: account.unlink }
-  }
-  if (provider === 'dropbox' && Settings.enableDropboxSync) {
-    return (await import('../../../dropbox-sync/app/src/DropboxCredentialsManager.mjs')).default
-  }
-  if (['zotero', 'mendeley'].includes(provider) && Settings.enableReferences) {
-    const { isProviderConfigured } = await import('../../../references/app/src/ReferencesAccess.mjs')
-    if (!isProviderConfigured(provider)) return
-    // Linked status comes from getReferenceLinks; only unlink uses this
-    const { unlinkAccount } = await import('../../../references/app/src/ProvidersController.mjs')
-    return { deleteCredentials: userId => unlinkAccount(userId, provider) }
-  }
 }
 
 export const AdminUserIntegrationsController = {
@@ -141,11 +113,9 @@ export const AdminUserIntegrationsController = {
         return res.status(404).json({ error: 'user_not_found' })
       }
 
-      const { default: GoogleDriveOAuthManager } = await import(
-        '../../../google-drive-sync/app/src/GoogleDriveOAuthManager.mjs'
-      )
+      const credentials = await providerCredentials('googleDrive')
       const callerUserId = SessionManager.getLoggedInUserId(req.session)
-      await GoogleDriveOAuthManager.unlinkAccount(userId)
+      await credentials.deleteCredentials(userId)
       await UserAuditLogHandler.promises.addEntry(
         new ObjectId(userId),
         'admin-unlink-google-drive',

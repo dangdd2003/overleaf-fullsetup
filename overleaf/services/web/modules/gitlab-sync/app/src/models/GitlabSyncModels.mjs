@@ -9,7 +9,9 @@ export const GitlabSyncUserCredentialsSchema = new Schema(
     gitlabUserId: { type: Number, required: true },
     gitlabUsername: { type: String, required: true },
     email: { type: String, required: true },
-    // { accessToken, refreshToken } encrypted together
+    // The user's own server. Not set for an account linked by the GitLab.com sign-in
+    serverUrl: { type: String },
+    // { accessToken, refreshToken } encrypted together; an own server has no refresh token
     encryptedTokens: { type: String, required: true },
     accessTokenExpiresAt: { type: Date },
     scope: { type: [String], default: [] },
@@ -65,6 +67,7 @@ export const GitlabSyncProjectStatesSchema = new Schema(
       // For a conflict: the commit pushed to its branch, and origin at that time
       sha: { type: String },
       remoteSha: { type: String },
+      mergeRequestUrl: { type: String },
     },
     createdAt: { type: Date, default: Date.now },
     updatedAt: { type: Date },

@@ -10,6 +10,7 @@ import {
   UPLOADS_COLLECTION,
 } from '../persistence/Collections.mjs'
 import GalleryUrls from '../util/GalleryUrls.mjs'
+import { mirroredFilter } from './GalleryReadService.mjs'
 import { logWarn } from '../observability/Log.mjs'
 
 export const DEFAULT_HITS_PER_PAGE = 10
@@ -235,7 +236,7 @@ async function findUnionPage(col, filter, sort, projection, skip, limit, timing)
   return col
     .aggregate(
       [
-        { $match: filter },
+        { $match: mirroredFilter(filter) },
         { $project: unionProjection },
         {
           $unionWith: {
@@ -273,7 +274,7 @@ async function findPage(
     const [docs, itemHits] = await Promise.all([
       findUnionPage(col, filter, sort, projection, skip, limit, timing),
       col.countDocuments(
-        filter,
+        mirroredFilter(filter),
         bounded ? { limit: MAX_RESULTS, ...timing } : {}
       ),
     ])
@@ -282,14 +283,14 @@ async function findPage(
   const [docs, nbHits] = await Promise.all([
     limit > 0
       ? col
-          .find(filter, { projection, ...timing })
+          .find(mirroredFilter(filter), { projection, ...timing })
           .sort(sort)
           .skip(skip)
           .limit(limit)
           .toArray()
       : [],
     col.countDocuments(
-      filter,
+      mirroredFilter(filter),
       bounded ? { limit: MAX_RESULTS, ...timing } : {}
     ),
   ])
@@ -301,7 +302,7 @@ async function runQuery(col, terms, skip, limit) {
     return await findPage(
       col,
       textFilter(terms),
-      { score: { $meta: 'textScore' }, recentOrder: -1, objectIDNum: -1 },
+      { score: { $meta: 'textScore' }, recentOrder: -1, objectIDNum: -1, token: 1 },
       { ...PROJECTION, score: { $meta: 'textScore' } },
       skip,
       limit
@@ -315,7 +316,7 @@ async function runQuery(col, terms, skip, limit) {
   return await findPage(
     col,
     regexFilter(terms),
-    { recentOrder: -1, objectIDNum: -1 },
+    { recentOrder: -1, objectIDNum: -1, token: 1 },
     PROJECTION,
     skip,
     limit,

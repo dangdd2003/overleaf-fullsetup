@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import mongoose from 'mongoose'
 import { SettingCache } from '../../../../app/src/infrastructure/SettingCache.mjs'
 import { createCapacityResolver } from './AiAssistModelCapacity.mjs'
@@ -10,7 +11,10 @@ import {
   normalizeProviderBaseUrl,
   validateSafeProviderBaseUrl,
 } from './AiAssistProviders.mjs'
-import { normalizeWebSearchSettings } from './AiAssistWebTools.mjs'
+import {
+  assertWebSearchOptions,
+  normalizeWebSearchSettings,
+} from './AiAssistWebTools.mjs'
 
 const schema = new mongoose.Schema(
   {
@@ -115,7 +119,7 @@ async function validateProviderInput(
     maxOutputTokens: positiveInt(
       input.maxOutputTokens,
       'maximum output tokens',
-      128000,
+      10000000,
     ),
     cacheReadMultiplier: optionalMultiplier(
       input.cacheReadMultiplier,
@@ -141,7 +145,7 @@ async function validateProviderInput(
       typeof input.fastModel === 'string' ? input.fastModel.trim() : ''
     if (normalized.fastModel && normalized.fastModel !== normalized.model) {
       normalized.fastContextWindow = positiveInt(input.fastContextWindow, 'fast context window')
-      normalized.fastMaxOutputTokens = positiveInt(input.fastMaxOutputTokens, 'fast maximum output tokens', 128000)
+      normalized.fastMaxOutputTokens = positiveInt(input.fastMaxOutputTokens, 'fast maximum output tokens', 10000000)
     }
   }
   return normalized
@@ -203,6 +207,32 @@ function resolveProvider(doc, fast, strictFast = false) {
   return { provider, slot: 'main', keyContext: PRIMARY_KEY_CONTEXT }
 }
 
+/**
+ * Which saved API key a masked one stands for: MASKED_SECRET is the key in the
+ * same place, MASKED_SECRET#2 the third saved key wherever it is now, so that
+ * removing a key from the list keeps the others. Null for a new key.
+ */
+function maskedKeyIndex(value, index) {
+  if (value === MASKED_SECRET) return index
+  const [mask, saved, ...rest] = value.split('#')
+  return mask === MASKED_SECRET && rest.length === 0 && /^\d+$/.test(saved) ? Number(saved) : null
+}
+
+/** A masked saved key that was partly deleted: neither the old one nor new. */
+function assertWholeSecret(value) {
+  if (!value.includes(MASKED_SECRET[0]) && !/^\(\d+\)$/.test(value)) return
+  const error = new Error('A saved key was changed. Enter the whole key again.')
+  error.i18nKey = 'ai_assist_ws_error_damaged_key'
+  throw error
+}
+
+/** The place a header had when it was saved: names tell headers apart. */
+function savedHeaderIndex(header, old, index) {
+  if (!Array.isArray(old) || old[index]?.key === header?.key) return index
+  const saved = old.findIndex(entry => entry?.key === header?.key)
+  return saved === -1 ? index : saved
+}
+
 // All header values are treated as secrets, not just well-known authorization headers.
 async function transformWebSearch(input, previous, mode, onOpen = null) {
   if (input === null) return null
@@ -221,8 +251,19 @@ async function transformWebSearch(input, previous, mode, onOpen = null) {
     await onOpen?.(sealed, `webSearch.${path.join('.')}`, context)
     return value
   }
-  const visit = (value, old, path, reusable) => {
-    if (Array.isArray(value)) return value.map((v, i) => visit(v, old?.[i], [...path, String(i)], reusable))
+  const contextOf = path => `aiAssistGlobalProvider:webSearch:${path.join(':')}`
+  // A sealed secret is bound to its place, so one that moved is sealed again
+  const keep = (target, key, sealed, savedPath, path) => {
+    if (contextOf(savedPath) === contextOf(path)) target[key] = sealed
+    else later(target, key, async () => seal(await open(sealed, contextOf(savedPath)), contextOf(path)))
+  }
+  const visit = (value, old, path, reusable, savedPath = path) => {
+    if (Array.isArray(value)) {
+      return value.map((v, i) => {
+        const saved = path.at(-1) === 'headers' ? savedHeaderIndex(v, old, i) : i
+        return visit(v, old?.[saved], [...path, String(i)], reusable, [...savedPath, String(saved)])
+      })
+    }
     if (!value || typeof value !== 'object') return value
     if (path.length === 0 || path.at(-2) === 'providers') reusable = reusable && urls(value) === urls(old)
     if (path.at(-2) === 'headers') reusable = reusable && value.key === old?.key
@@ -240,9 +281,11 @@ async function transformWebSearch(input, previous, mode, onOpen = null) {
         }
         else if (v === MASKED_SECRET) {
           if (!reusable || !old?.[key]) throw new Error('Enter new credentials when changing web search endpoint')
-          result[key] = old[key]
-        } else if (v) later(result, key, () => seal(v, context))
-        else result[key] = v
+          keep(result, key, old[key], [...savedPath, key], next)
+        } else if (v) {
+          assertWholeSecret(v)
+          later(result, key, () => seal(v, context))
+        } else result[key] = v
       } else if (key === 'apiKeys') {
         if (!Array.isArray(v) || v.some(item => typeof item !== 'string')) throw new Error('Invalid web search credentials')
         const items = [...v]
@@ -253,10 +296,15 @@ async function transformWebSearch(input, previous, mode, onOpen = null) {
           const context = `aiAssistGlobalProvider:webSearch:${itemPath.join(':')}`
           if (mode === 'mask') items[i] = MASKED_SECRET
           else if (mode === 'open') later(items, i, () => openSecret(item, itemPath, context))
-          else if (item === MASKED_SECRET) {
-            if (!reusable || !old?.[key]?.[i]) throw new Error('Enter new credentials when changing web search endpoint')
-            items[i] = old[key][i]
-          } else later(items, i, () => seal(item, context))
+          else {
+            const saved = maskedKeyIndex(item, i)
+            if (saved === null) {
+              assertWholeSecret(item)
+              return later(items, i, () => seal(item, context))
+            }
+            if (!reusable || !old?.[key]?.[saved]) throw new Error('Enter new credentials when changing web search endpoint')
+            keep(items, i, old[key][saved], [...savedPath, key, String(saved)], itemPath)
+          }
         })
       } else {
         let allowed = reusable
@@ -299,8 +347,12 @@ function validateWebSearchDraft(input) {
         try {
           const url = new URL(value)
           if (url.username || url.password || url.search || url.hash) throw new Error('credentials')
-        } catch {
-          throw new Error('Invalid web search URL; credentials and query strings are not allowed')
+        } catch (err) {
+          const error = new Error('Invalid web search URL; credentials and query strings are not allowed')
+          error.i18nKey = err.message === 'credentials'
+            ? 'ai_assist_ws_error_url_extras'
+            : 'ai_assist_admin_error_base_url_invalid'
+          throw error
         }
       }
     }
@@ -308,9 +360,39 @@ function validateWebSearchDraft(input) {
   // Validate even disabled configurations, so re-enabling cannot break chats.
   try {
     normalizeWebSearchSettings(input, { allowConfiguredOnly: true })
-  } catch {
-    throw new Error('Invalid web search settings or provider URL')
+  } catch (err) {
+    const error = new Error('Invalid web search settings or provider URL')
+    // Why the address was refused, to be said in the admin's language
+    error.i18nKey = {
+      restrictedProviderUrl: 'ai_assist_ws_error_url_restricted',
+      invalidProviderUrl: 'ai_assist_admin_error_base_url_invalid',
+    }[err?.code]
+    throw error
   }
+}
+
+/** Whether the saved providers are only kept for later. */
+function keepsProvidersUnused(webSearch) {
+  return webSearch?.sourceMode === 'server' || webSearch?.sourceMode === 'disabled'
+}
+
+/** The providers and preferences that differ from the saved ones. */
+function changedWebSearch(webSearch, previous) {
+  const preferences = Object.entries(webSearch).filter(
+    ([key, value]) => key !== 'providers' && value !== previous?.[key]
+  )
+  return {
+    ...Object.fromEntries(preferences),
+    providers: withChangedProviders(webSearch, previous).providers,
+  }
+}
+
+/** The settings with only the providers that differ from the saved ones. */
+function withChangedProviders(webSearch, previous) {
+  if (!webSearch.providers || Array.isArray(webSearch.providers)) return webSearch
+  const changed = Object.entries(webSearch.providers)
+    .filter(([name, config]) => !isDeepStrictEqual(config, previous?.providers?.[name]))
+  return { ...webSearch, providers: Object.fromEntries(changed) }
 }
 
 export class AiAssistGlobalProviderStore {
@@ -348,6 +430,9 @@ export class AiAssistGlobalProviderStore {
       this.publicCache?.invalidate()
     }
   }
+  async getAdmin() {
+    return maskForAdmin((await this.load())?.provider)
+  }
   async getAdminConfig() {
     const doc = await this.load()
     return {
@@ -356,7 +441,10 @@ export class AiAssistGlobalProviderStore {
     }
   }
   async getInternalWebSearch() {
-    return transformWebSearch((await this.load())?.webSearch ?? null, null, 'open', this.upgradeSecret)
+    const webSearch = (await this.load())?.webSearch ?? null
+    // A key that cannot be read must not stop chats that do not use it
+    if (keepsProvidersUnused(webSearch)) return { sourceMode: webSearch.sourceMode, providers: {} }
+    return transformWebSearch(webSearch, null, 'open', this.upgradeSecret)
   }
   async getAdminWebSearch() {
     return transformWebSearch((await this.load())?.webSearch ?? null, null, 'mask')
@@ -375,12 +463,18 @@ export class AiAssistGlobalProviderStore {
     const previous = (await this.load())?.webSearch ?? null
     const draft = await transformWebSearch(await transformWebSearch(input, previous, 'seal'), null, 'open')
     validateWebSearchDraft(draft)
+    if (draft) assertWebSearchOptions(draft)
     return draft
   }
   async saveWebSearch(input) {
     const previous = (await this.load())?.webSearch ?? null
     const webSearch = await transformWebSearch(input, previous, 'seal')
-    validateWebSearchDraft(await transformWebSearch(webSearch, null, 'open'))
+    // Providers can be switched off, and repaired one by one, while their
+    // saved keys cannot be read. Using them again opens every key.
+    const checked = keepsProvidersUnused(webSearch) ? withChangedProviders(webSearch, previous) : webSearch
+    validateWebSearchDraft(await transformWebSearch(checked, null, 'open'))
+    // Only what changes, so one saved provider never blocks mending another
+    if (webSearch) assertWebSearchOptions(changedWebSearch(webSearch, previous))
     const usesMasked = JSON.stringify(input).includes(MASKED_SECRET)
     const filter = { _id: 'provider', ...(usesMasked ? { webSearch: previous } : {}) }
     const saved = await this.update(filter, { webSearch }, !usesMasked)
@@ -390,9 +484,10 @@ export class AiAssistGlobalProviderStore {
   async getPublicSettings() {
     const doc = await (this.publicCache ? this.publicCache.read() : this.load())
     const editor = resolveProvider(doc, true, true)
+    const editorSettings = this.withCapacity(editor)
     const [main, editorProvider] = await Promise.all([
       this.withCapacity(resolveProvider(doc, false)),
-      this.withCapacity(editor),
+      editorSettings,
     ])
     return {
       provider: publicProvider(main),
@@ -400,11 +495,27 @@ export class AiAssistGlobalProviderStore {
       fastProvider: publicProvider(editorProvider),
     }
   }
+  async save(input) {
+    const previous = (await this.load())?.provider || null
+    const provider = await validateProviderInput(
+      input,
+      previous,
+      PRIMARY_KEY_CONTEXT,
+      { allowFastModel: true },
+    )
+    // A conditional update prevents a stale masked-key edit from restoring an old secret.
+    const filter = { _id: 'provider' }
+    if (input?.apiKey === MASKED_SECRET) {
+      filter['provider.apiKey'] = previous?.apiKey || null
+    }
+    const saved = await this.update(filter, { provider }, input?.apiKey !== MASKED_SECRET)
+    if (!saved) throw new Error('Provider changed; reload and try again')
+    return maskForAdmin(saved.provider)
+  }
   async saveConfig({ provider, fastProvider } = {}) {
     const doc = await this.load()
     const set = {}
     const filter = { _id: 'provider' }
-    // A conditional update prevents a stale masked-key edit from restoring an old secret.
     let usesMaskedSecret = false
 
     if (provider !== undefined) {

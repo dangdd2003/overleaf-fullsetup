@@ -15,6 +15,7 @@ vi.mock('../../../../../app/src/infrastructure/RedisWrapper.mjs', () => ({
     client: () => ({
       get: async key => fake.cache.get(key) ?? null,
       set: async (key, value) => fake.cache.set(key, value),
+      del: async key => fake.cache.delete(key),
       incr: async key =>
         fake.cache.set(key, String(Number(fake.cache.get(key) ?? 0) + 1)),
     }),
@@ -37,6 +38,8 @@ vi.mock('../../../app/src/MendeleyClient.mjs', () => ({
 const { dropSearchCache, noteZoteroVersion, searchProvider } = await import(
   '../../../app/src/ReferencesSearch.mjs'
 )
+
+const { ProviderError } = await import('../../../app/src/ProviderError.mjs')
 
 const item = (key, data = {}) => ({
   key,
@@ -216,6 +219,32 @@ describe('searchProvider', () => {
     await dropSearchCache('u', 'mendeley')
     await searchProvider('u', 'mendeley', 'deep')
     expect(fake.searchDocuments).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
+    ['Knuth, 1986', 'knuth 1986'],
+    ['Attention: is all (you) need?', 'attention is all you need'],
+    ['knuth1986', 'knuth 1986'],
+    ['lecun_deep_2015', 'lecun deep 2015'],
+    ['vedantamHiddenBrain2015', 'vedantam hidden brain 2015'],
+    ['Nguyễn đồ thị', 'nguyễn đồ thị'],
+  ])('asks Zotero for the words of %s', async (query, words) => {
+    await searchProvider('u', 'zotero', query)
+    expect(fake.searchItems.mock.calls[0][2]).toBe(words)
+  })
+
+  it('does not ask again after Zotero refused the key, until it is linked again', async () => {
+    fake.searchItems = vi.fn(async () => {
+      throw new ProviderError('relink', 'refused', { status: 403 })
+    })
+    for (const query of ['deep', 'deep l', 'deep learning']) {
+      const error = await searchProvider('u', 'zotero', query).catch(e => e)
+      expect(error.code).toBe('relink')
+    }
+    expect(fake.searchItems).toHaveBeenCalledTimes(1)
+    await dropSearchCache('u', 'zotero')
+    await searchProvider('u', 'zotero', 'deep').catch(() => {})
+    expect(fake.searchItems).toHaveBeenCalledTimes(2)
   })
 
   it('searches nothing below 2 characters', async () => {

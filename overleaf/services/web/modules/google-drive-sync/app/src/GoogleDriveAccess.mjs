@@ -20,15 +20,16 @@ async function getGoogleDriveAdminOverride(userId) {
 }
 
 /**
- * Whether the account may use Google Drive sync: the site flag must be on, and
- * an administrator must not have turned it off for the account.
+ * Whether the account may use Google Drive sync. The site flag must be on; an
+ * administrator override per user decides when set (true grants, false denies).
  *
  * @param {string|ObjectId} userId
  * @returns {Promise<boolean>}
  */
 async function hasGoogleDriveAccess(userId) {
   if (!userId || !Features.hasFeature('google-drive-sync')) return false
-  return (await getGoogleDriveAdminOverride(userId)) !== false
+  const override = await getGoogleDriveAdminOverride(userId)
+  return typeof override === 'boolean' ? override : true
 }
 
 export { getGoogleDriveAdminOverride, hasGoogleDriveAccess }

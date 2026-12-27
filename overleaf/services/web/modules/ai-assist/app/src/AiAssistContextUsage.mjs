@@ -2,7 +2,14 @@ import { createHash } from 'node:crypto'
 import { contextThresholds } from '../../shared/context-thresholds.mjs'
 import { IMAGE_TOKEN_ESTIMATE, imageDimensions } from './AiAssistImages.mjs'
 import { imageTokenCost } from './AiAssistImagePolicy.mjs'
-import { toolWireSpec } from './AiAssistProviders.mjs'
+import {
+  clearCompatCountRoutes,
+  isCountUnsupported,
+  toolWireSpec,
+} from './AiAssistProviders.mjs'
+
+// Lives with the clients (AiAssistProviders), which need it too
+export { isCountUnsupported }
 import { slashCommandsSection } from './AiAssistSystemPrompt.mjs'
 
 // The run's own estimate of what a request holds. The budget trims by it and
@@ -658,6 +665,7 @@ export function clearExactCountCache() {
   exactCache.clear()
   countHolds.clear()
   baseCounts.clear()
+  clearCompatCountRoutes()
 }
 
 /**
@@ -673,19 +681,6 @@ export function exactCountKey({ type, model, baseUrl, system, tools = [] }) {
     tools.map(tool => toolWireSpec(type, tool)),
   ])
   return createHash('sha256').update(wire).digest('hex')
-}
-
-/**
- * True when a count failure says the endpoint has no count API: 404, 405 or
- * 501, or a 400 whose message says the route or model is not found or not
- * supported.
- */
-export function isCountUnsupported(err) {
-  if ([404, 405, 501].includes(err?.status)) return true
-  return (
-    err?.status === 400 &&
-    /not found|not supported|unsupported/i.test(String(err.message ?? ''))
-  )
 }
 
 // After a failed count the request uses the local count. What happens to the

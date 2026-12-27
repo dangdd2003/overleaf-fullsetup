@@ -244,6 +244,25 @@ describe('UserEmailsController', function () {
       })
     })
 
+    it('returns a readable message when the code cannot be sent', async function (ctx) {
+      expect.assertions(2)
+      ctx.UserEmailsConfirmationHandler.promises.sendConfirmationCode.mockRejectedValue(
+        new Error('smtp down')
+      )
+      await ctx.UserEmailsController.addWithConfirmationCode(ctx.req, {
+        status: code => {
+          expect(code).to.equal(500)
+          return {
+            json: ({ message }) => {
+              expect(message.text).to.equal(
+                ctx.req.i18n.translate('error_performing_request')
+              )
+            },
+          }
+        },
+      })
+    })
+
     it('should fail to add new emails when the limit has been reached', async function (ctx) {
       expect.assertions(2)
       ctx.user.emails = []
@@ -377,6 +396,111 @@ describe('UserEmailsController', function () {
         )
       })
     })
+  })
+
+  describe('wrong confirmation code attempts', function () {
+    beforeEach(function (ctx) {
+      ctx.newEmail = 'new_email@baz.com'
+      ctx.req.session.pendingSecondaryEmail = {
+        confirmCode: '123456',
+        email: ctx.newEmail,
+        confirmCodeExpiresTimestamp: Date.now() + 60000,
+      }
+      ctx.UserEmailsConfirmationHandler.promises.sendConfirmationCode = vi
+        .fn()
+        .mockResolvedValue({
+          confirmCode: '654321',
+          confirmCodeExpiresTimestamp: Date.now() + 60000,
+        })
+    })
+
+    function makeRes() {
+      return { status: vi.fn().mockReturnThis(), json: vi.fn() }
+    }
+
+    async function submitCode(ctx, code) {
+      const res = makeRes()
+      ctx.req.body = { code }
+      await ctx.UserEmailsController.checkNewSecondaryEmailConfirmationCode(
+        ctx.req,
+        res
+      )
+      return res
+    }
+
+    it('refuses the right code after 5 wrong codes', async function (ctx) {
+      for (let i = 0; i < 5; i++) {
+        await submitCode(ctx, '999999')
+      }
+      const res = await submitCode(ctx, '123456')
+      expect(res.status).toHaveBeenLastCalledWith(403)
+      expect(res.json).toHaveBeenLastCalledWith({
+        message: { key: 'expired_confirmation_code' },
+      })
+      expect(ctx.UserUpdater.promises.addEmailAddress).not.toHaveBeenCalled()
+      expect(ctx.UserUpdater.promises.confirmEmail).not.toHaveBeenCalled()
+    })
+
+    it('accepts the right code after 4 wrong codes', async function (ctx) {
+      for (let i = 0; i < 4; i++) {
+        await submitCode(ctx, '999999')
+      }
+      const res = await submitCode(ctx, '123456')
+      expect(res.json).toHaveBeenLastCalledWith({ redir: '/project' })
+      expect(ctx.UserUpdater.promises.confirmEmail).toHaveBeenCalledWith(
+        ctx.user._id,
+        ctx.newEmail,
+        undefined
+      )
+    })
+
+    it('resets the wrong code count when a code is resent', async function (ctx) {
+      for (let i = 0; i < 5; i++) {
+        await submitCode(ctx, '999999')
+      }
+      const resendRes = makeRes()
+      await ctx.UserEmailsController.resendNewSecondaryEmailConfirmationCode(
+        ctx.req,
+        resendRes
+      )
+      expect(resendRes.status).toHaveBeenLastCalledWith(200)
+
+      for (let i = 0; i < 4; i++) {
+        await submitCode(ctx, '999999')
+      }
+      const res = await submitCode(ctx, '654321')
+      expect(res.json).toHaveBeenLastCalledWith({ redir: '/project' })
+      expect(ctx.UserUpdater.promises.confirmEmail).toHaveBeenCalledWith(
+        ctx.user._id,
+        ctx.newEmail,
+        undefined
+      )
+    })
+  })
+
+  it('allows a resend after the code has expired', async function (ctx) {
+    ctx.req.session.pendingSecondaryEmail = {
+      confirmCode: '123456',
+      email: 'new_email@baz.com',
+      confirmCodeExpiresTimestamp: Date.now() - 1,
+    }
+    ctx.req.body = { code: '123456' }
+    const res = { status: vi.fn().mockReturnThis(), json: vi.fn() }
+    await ctx.UserEmailsController.checkNewSecondaryEmailConfirmationCode(
+      ctx.req,
+      res
+    )
+    expect(res.status).toHaveBeenLastCalledWith(403)
+
+    ctx.UserEmailsConfirmationHandler.promises.sendConfirmationCode = vi
+      .fn()
+      .mockResolvedValue({ confirmCode: '654321' })
+    await ctx.UserEmailsController.resendNewSecondaryEmailConfirmationCode(
+      ctx.req,
+      res
+    )
+    expect(res.status).toHaveBeenLastCalledWith(200)
+    expect(ctx.req.session.pendingSecondaryEmail.confirmCode).to.equal('654321')
   })
 
   describe('resendNewSecondaryEmailConfirmationCode', function () {

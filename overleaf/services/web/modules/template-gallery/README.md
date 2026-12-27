@@ -46,7 +46,7 @@ the rest through the admin API under `/admin/templates/api`:
 - **Session cookie** (`credentials/session`): the overleaf.com session cookie,
   which lets "Open as template" fetch complete projects.
 
-## Publishing projects
+## Publishing templates
 
 With the gallery enabled, admins can publish directly from **File → Manage
 Template**. To allow project owners to submit for review, turn on submissions
@@ -66,6 +66,33 @@ otherwise the current version, or `0` for a new submission). A stale write
 returns HTTP 409 `submission_changed`: refresh and review again. File versions
 are reserved atomically and can have gaps after failed uploads. Local media
 URLs include the version and clients must revalidate before reuse.
+
+### Template management
+
+Users manage their templates at `/user/templates` (**Account → Template
+management**, shown while user submissions are on). Admins have the same list
+as the **My templates** tab of `/admin/templates`, next to **Submissions**,
+where they approve what users submit.
+
+A template comes from one of two sources:
+
+- **A project the user owns.** It has a "From project" badge. While the project
+  exists, the template can be unpublished but not deleted, by its owner or by an
+  admin. A project has at most one template.
+- **An uploaded ZIP.** It is imported and compiled in a temporary project that
+  is removed afterwards, so it never appears in the user's projects. It starts
+  as `uploaded` ("Not submitted"), which only its owner sees, and can be
+  published, unpublished and deleted. To change its files, upload a new ZIP.
+
+An owner who unpublishes or withdraws keeps the template as `unpublished` with
+`review.state: withdrawn`. An admin cannot list it again; publishing it again is
+a new submission with a new file version, which an admin has to approve. An
+admin's own templates are published directly.
+
+Uploaded templates (ZIP and PDF) have no storage limit by default. An admin can
+set a limit in MB for one user, or switch publishing off for them, on the
+Features tab of user management. Templates from projects do not count. Deleting an account
+removes its uploads that are not in the gallery.
 
 ## What the mirror does
 
@@ -132,7 +159,7 @@ flowchart LR
 
 The **Admin Templates** routes require the existing site-admin role. The
 module adds no user or project role; regular users browse and open published
-templates. Only project owners and site admins can manage submissions.
+templates. Users manage only their own templates; site admins review all of them.
 
 ### MongoDB collections
 

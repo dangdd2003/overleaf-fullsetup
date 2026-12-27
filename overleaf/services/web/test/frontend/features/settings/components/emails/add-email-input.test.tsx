@@ -5,6 +5,7 @@ import fetchMock from 'fetch-mock'
 import Input, {
   clearDomainCache,
 } from '../../../../../../frontend/js/features/settings/components/emails/add-email/input'
+import getMeta from '@/utils/meta'
 import domainBlocklist from '../../../../../../frontend/js/features/settings/domain-blocklist'
 
 const testInstitutionData = [
@@ -18,6 +19,7 @@ describe('<AddEmailInput/>', function () {
   }
 
   beforeEach(function () {
+    getMeta('ol-ExposedSettings').hasAffiliationsFeature = true
     clearDomainCache()
     fetchMock.removeRoutes().clearHistory()
   })

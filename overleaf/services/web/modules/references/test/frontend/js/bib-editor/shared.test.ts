@@ -1,5 +1,7 @@
 import { expect } from 'chai'
+import { matchesQuery } from '../../../../frontend/js/citations/match'
 import { bibFileName } from '../../../../frontend/js/shared/bib-file-name'
+import { baseCitationKey } from '../../../../frontend/js/shared/citation-key'
 import { isSameReference } from '../../../../frontend/js/shared/same-reference'
 
 describe('bibFileName', function () {
@@ -39,5 +41,19 @@ describe('isSameReference', function () {
 
   it('never matches entries without a title or DOI', function () {
     expect(isSameReference({ year: '2017' }, { year: '2017' })).to.be.false
+  })
+})
+
+describe('letters that NFD keeps', function () {
+  it('are kept in a generated key', function () {
+    expect(baseCitationKey({ author: 'Đặng, Đức', year: '2026' })).to.equal(
+      'Dang2026'
+    )
+  })
+
+  it('do not count when searching', function () {
+    const hit = { key: 'k', fields: { author: 'Đặng', title: 'Łódź' } }
+    expect(matchesQuery(hit, 'dang lodz')).to.equal(true)
+    expect(matchesQuery(hit, 'Đang')).to.equal(true)
   })
 })

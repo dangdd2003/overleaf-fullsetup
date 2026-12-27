@@ -36,6 +36,28 @@ describe('LocalCommandRunner', () => {
     expect(result).toEqual({ stdout: 'ok', exitCode: 0 })
   })
 
+  it('keeps secrets of the service out of the environment of the command', async () => {
+    vi.stubEnv('WEB_API_PASSWORD', 'secret')
+    vi.stubEnv('OVERLEAF_MONGO_URL', 'mongodb://user:secret@mongo')
+    vi.stubEnv('TEXMFHOME', '/texmf')
+    try {
+      const { stdout } = await new Promise((resolve, reject) => {
+        run(
+          [process.execPath, '-p', 'JSON.stringify(process.env)'],
+          5000,
+          (err, value) => (err ? reject(err) : resolve(value))
+        )
+      })
+      expect(stdout).not.toContain('secret')
+      expect(JSON.parse(stdout)).toMatchObject({
+        PATH: process.env.PATH,
+        TEXMFHOME: '/texmf',
+      })
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
   it('returns exit code 1 and stderr of conversions, as DockerRunner does', async () => {
     const result = await new Promise((resolve, reject) => {
       LocalCommandRunner.run(
@@ -120,6 +142,32 @@ describe('LocalCommandRunner', () => {
     } finally {
       killSpy.mockRestore()
     }
+  })
+
+  it('stops unlimited commands at the 60 minute ceiling', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const done = new Promise(resolve => {
+        run([process.execPath, '-e', 'setInterval(() => {}, 1000)'], -1, resolve)
+      })
+      vi.advanceTimersByTime(60 * 60 * 1000 - 1)
+      let settled = false
+      done.then(() => { settled = true })
+      await Promise.resolve()
+      expect(settled).toBe(false)
+      vi.advanceTimersByTime(1)
+      expect((await done).timedout).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('stops unlimited commands even when SIGTERM is ignored', async () => {
+    const result = await new Promise((resolve, reject) => {
+      const pid = run([process.execPath, '-e', "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"], -1, resolve)
+      setTimeout(() => LocalCommandRunner.kill(pid, err => { if (err) reject(err) }), 300)
+    })
+    expect(result.terminated).toBe(true)
   })
 
   it('preserves explicit termination', async () => {

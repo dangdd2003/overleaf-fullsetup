@@ -37,7 +37,9 @@ export default function CreditsTab({
 }: CreditsTabProps) {
   const { t } = useTranslation()
   const [allowanceInput, setAllowanceInput] = useState(
-    String(initialCreditsConfig.monthlyAllowance)
+    initialCreditsConfig.monthlyAllowance == null
+      ? ''
+      : String(initialCreditsConfig.monthlyAllowance)
   )
   const [expiryInput, setExpiryInput] = useState(
     initialCreditsConfig.topUpExpiryDays == null
@@ -51,12 +53,14 @@ export default function CreditsTab({
   async function handleSave(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (saving) return
-    const allowance = Number(allowanceInput)
+    // An empty allowance is no limit
+    const allowance = allowanceInput.trim() === '' ? null : Number(allowanceInput)
     const expiry = expiryInput.trim() === '' ? null : Number(expiryInput)
     if (
-      !Number.isInteger(allowance) ||
-      allowance < 0 ||
-      allowance > MAX_ALLOWANCE ||
+      (allowance !== null &&
+        (!Number.isInteger(allowance) ||
+          allowance < 0 ||
+          allowance > MAX_ALLOWANCE)) ||
       (expiry !== null &&
         (!Number.isInteger(expiry) || expiry < 1 || expiry > MAX_EXPIRY_DAYS))
     ) {
@@ -70,7 +74,11 @@ export default function CreditsTab({
           creditsConfig: { monthlyAllowance: allowance, topUpExpiryDays: expiry },
         },
       })
-      setAllowanceInput(String(res.creditsConfig.monthlyAllowance))
+      setAllowanceInput(
+        res.creditsConfig.monthlyAllowance == null
+          ? ''
+          : String(res.creditsConfig.monthlyAllowance)
+      )
       setExpiryInput(
         res.creditsConfig.topUpExpiryDays == null
           ? ''
@@ -116,8 +124,8 @@ export default function CreditsTab({
                   min={0}
                   max={MAX_ALLOWANCE}
                   step={1}
-                  required
                   disabled={saving}
+                  placeholder={t('unlimited', 'Unlimited')}
                   value={allowanceInput}
                   onChange={(e: ChangeEvent<HTMLInputElement>) =>
                     setAllowanceInput(e.target.value)
@@ -126,7 +134,7 @@ export default function CreditsTab({
                 <OLFormText>
                   {t(
                     'ai_assist_admin_monthly_credits_default_help',
-                    'Used for users without their own monthly credits. Each user can be set separately in the balances table below.'
+                    'Used for users without their own monthly credits. Leave empty for no limit. Each user can be set separately in the balances table below.'
                   )}
                 </OLFormText>
               </OLFormGroup>

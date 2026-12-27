@@ -25,6 +25,7 @@ import OLSpinner from '@/shared/components/ol/ol-spinner'
 import { ConnectorStatus, ConnectorView } from '../../connectors/types'
 import {
   connectorErrorMessage,
+  connectorErrorText,
   disconnectConnector,
   notifyConnectorsChanged,
   refreshConnector,
@@ -308,7 +309,10 @@ export function ConnectorCard({
           setResult({
             type: 'error',
             text:
-              checked?.lastError?.message ||
+              connectorErrorText(
+                checked?.lastError?.message,
+                checked?.lastError?.code
+              ) ||
               t('connector_test_unreachable', 'Could not reach the server.'),
           })
         }
@@ -423,7 +427,10 @@ export function ConnectorCard({
             <span className="connector-card-name">{connector.name}</span>
             <StatusBadge
               status={connector.status}
-              lastErrorMessage={connector.lastError?.message}
+              lastErrorMessage={connectorErrorText(
+                connector.lastError?.message,
+                connector.lastError?.code
+              )}
               connectorId={connector.id}
             />
           </div>
@@ -543,7 +550,10 @@ export function ConnectorCard({
       connector.lastError?.message &&
       !result ? (
         <div className="connector-card-error">
-          {connector.lastError.message}
+          {connectorErrorText(
+            connector.lastError.message,
+            connector.lastError.code
+          )}
         </div>
       ) : null}
 

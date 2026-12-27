@@ -2,6 +2,7 @@ import { ObjectId, db } from '../../../../app/src/infrastructure/mongodb.mjs'
 import { BIBTEX_CITATION_KEY_REGEX } from '../../../../shared/bibtex/bibtex-identifier.mts'
 import { BibtexNameList } from '../../../../shared/bibtex/bibtex-name.mts'
 import { latexToUnicode } from '../../../../shared/bibtex/latex-to-unicode.mts'
+import { foldLetters, foldedPattern } from '../../shared/fold-letters.mts'
 import { generateCitationKey } from '../../shared/generated-key.mts'
 import { parseBibtex, toBibtex } from './BibtexCodec.mjs'
 import { getUsedBytes } from './LibraryModels.mjs'
@@ -83,8 +84,7 @@ function serialize(doc) {
 
 /** Accents, case and LaTeX markup do not count when matching a search. */
 export function normalizeForSearch(text) {
-  return latexToUnicode(String(text ?? ''))
-    .normalize('NFD')
+  return foldLetters(latexToUnicode(String(text ?? '')))
     .replace(/\p{Diacritic}/gu, '')
     .replace(/[{}\\]/g, '')
     .toLowerCase()
@@ -149,11 +149,7 @@ function sizeOf(entry) {
 export function baseCitationKey(fields) {
   const first = new BibtexNameList(fields.author ?? '').names[0]
   const surname = first
-    ? first
-        .toLast()
-        .normalize('NFD')
-        .replace(/\p{M}/gu, '')
-        .replace(/[^A-Za-z0-9]/g, '')
+    ? foldLetters(first.toLast()).replace(/[^A-Za-z0-9]/g, '')
     : ''
   const year =
     /\b\d{4}\b/.exec(String(fields.year ?? '').trim())?.[0] ??
@@ -378,6 +374,8 @@ export async function getEntry(userId, id) {
 export async function searchLibrary(userId, query, { limit = 50 } = {}) {
   const words = normalizeForSearch(query)
     .split(/\s+/)
+    // As in "Knuth, 1986" or a pasted title
+    .map(word => word.replace(/^[,;:."'()]+|[,;:."'()]+$/g, ''))
     .filter(Boolean)
     .slice(0, 10)
   const live = { ...ownerOf(userId), trashedAt: { $exists: false } }
@@ -394,7 +392,7 @@ export async function searchLibrary(userId, query, { limit = 50 } = {}) {
       {
         ...live,
         $and: words.map(word => ({
-          searchText: { $regex: word.replace(/[^\p{L}\p{N}\s]/gu, '\\$&') },
+          searchText: { $regex: foldedPattern(word) },
         })),
       },
       WITHOUT_INDEXES
@@ -468,7 +466,7 @@ async function fetchDoi(doi) {
     }
     url = target.href
   }
-  throw new LibraryError('doi_unavailable', 502)
+  throw new LibraryError('doi_unavailable', 503)
 }
 
 /** Resolves one DOI to BibTeX through doi.org content negotiation. */
@@ -477,12 +475,12 @@ export async function resolveDoi(doi) {
   try {
     response = await fetchDoi(doi)
   } catch {
-    throw new LibraryError('doi_unavailable', 502)
+    throw new LibraryError('doi_unavailable', 503)
   }
   if (response.status === 404) throw new LibraryError('doi_not_found', 404)
-  if (!response.ok) throw new LibraryError('doi_unavailable', 502)
+  if (!response.ok) throw new LibraryError('doi_unavailable', 503)
   const declared = Number(response.headers.get('content-length') ?? 0)
-  if (declared > MAX_DOI_RESPONSE_BYTES) throw new LibraryError('doi_unavailable', 502)
+  if (declared > MAX_DOI_RESPONSE_BYTES) throw new LibraryError('doi_unavailable', 503)
   // A chunked reply has no length, so the cap is applied while reading
   const chunks = []
   let size = 0
@@ -490,17 +488,17 @@ export async function resolveDoi(doi) {
     for await (const chunk of response.body ?? []) {
       size += chunk.length
       if (size > MAX_DOI_RESPONSE_BYTES) {
-        throw new LibraryError('doi_unavailable', 502)
+        throw new LibraryError('doi_unavailable', 503)
       }
       chunks.push(chunk)
     }
   } catch {
     await response.body?.cancel().catch(() => {})
-    throw new LibraryError('doi_unavailable', 502)
+    throw new LibraryError('doi_unavailable', 503)
   }
   const text = Buffer.concat(chunks).toString('utf8')
   const [entry] = parseBibtex(text)
-  if (!entry) throw new LibraryError('doi_unavailable', 502)
+  if (!entry) throw new LibraryError('doi_unavailable', 503)
   // The agency's own key ("LeCun_2015", or a DOI link from DataCite) is
   // dropped; the key is made when the entry is added
   return { ...entry, key: '' }
@@ -561,7 +559,7 @@ export async function findMatchingReferences(userId, entries) {
 export async function parseInput(text) {
   const entries = []
   const errors = []
-  const parsed = parseBibtex(text)
+  const parsed = parseBibtex(text, { keepKeyless: true })
   entries.push(...parsed)
   const dois = extractDois(text)
   if (dois.length > MAX_DOIS_PER_REQUEST) {

@@ -1,9 +1,34 @@
 // @ts-check
 
-import { fetchJson, fetchNothing } from '@overleaf/fetch-utils'
+import * as FetchUtils from '@overleaf/fetch-utils'
 
 import settings from '@overleaf/settings'
 import { callbackify } from 'node:util'
+
+// Same limit as the document-updater and docstore clients
+const REQUEST_TIMEOUT_MS = 30 * 1000
+
+/**
+ * @param {URL} url
+ * @param {object} [opts]
+ */
+async function fetchJson(url, opts) {
+  return await FetchUtils.fetchJson(url, {
+    ...opts,
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  })
+}
+
+/**
+ * @param {URL} url
+ * @param {object} [opts]
+ */
+async function fetchNothing(url, opts) {
+  return await FetchUtils.fetchNothing(url, {
+    ...opts,
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  })
+}
 
 /**
  * @param {any} projectId

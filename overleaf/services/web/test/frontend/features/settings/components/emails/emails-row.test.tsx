@@ -35,6 +35,7 @@ describe('<EmailsRow/>', function () {
     Object.assign(getMeta('ol-ExposedSettings'), {
       samlInitPath: '/saml',
       hasSamlBeta: true,
+      hasAffiliationsFeature: true,
     })
     window.metaAttributesCache.set('ol-splitTestVariants', {})
     fetchMock.get('/user/emails?ensureAffiliation=true', [])

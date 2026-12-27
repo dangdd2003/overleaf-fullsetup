@@ -17,7 +17,12 @@ export type MainDocument = {
   path: string
 }
 
-export type ProjectCompiler = 'pdflatex' | 'latex' | 'xelatex' | 'lualatex'
+export type ProjectCompiler =
+  | 'pdflatex'
+  | 'latex'
+  | 'xelatex'
+  | 'lualatex'
+  | 'phitex'
 
 export type OverallThemeMeta = {
   name: string

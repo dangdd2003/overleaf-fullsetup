@@ -17,6 +17,10 @@ const AUTO_COMPILE_MAX_WAIT = 5000
 // client to server latency, otherwise we compile before the op reaches the server
 // and then again on ack.
 const AUTO_COMPILE_DEBOUNCE = 2500
+// With PhiTeX, which only typesets what an edit changes
+const LIVE_COMPILE_DEBOUNCE = 250
+const LIVE_COMPILE_MAX_WAIT = 1000
+const LIVE_FLUSH_INTERVAL = 50
 
 // If there is a pending op, wait for it to be saved before compiling
 const PENDING_OP_MAX_WAIT = 10000
@@ -36,7 +40,7 @@ export default class DocumentCompiler {
   compilingRef: React.MutableRefObject<boolean>
   projectId: string
   setChangedAt: Dispatch<SetStateAction<number>>
-  setCompiling: Dispatch<SetStateAction<boolean>>
+  setCompiling: (value: boolean) => void
   setData: Dispatch<SetStateAction<CompileResponseData | undefined>>
   setFirstRenderDone: Dispatch<SetStateAction<() => void>>
   setDeliveryLatencies: Dispatch<SetStateAction<DeliveryLatencies>>
@@ -48,12 +52,13 @@ export default class DocumentCompiler {
   error: Error | undefined
   timer: number
   defaultOptions: CompileOptions
-  debouncedAutoCompile: DebouncedFunc<() => void>
+  debouncedAutoCompile: (() => void) & Pick<DebouncedFunc<() => void>, 'cancel'>
   getRootDocInfo: () => RootDocInfo
   getRevision: () => number
   onWholeRun: (run: WholeRun) => void
   running: Promise<WholeRun> | null
   isCurrentPageMode: () => boolean
+  isLive: () => boolean // compiles soon after an edit
   // a Current page mode request was made, so the server keeps a container
   keptContainer: boolean
   closing: Promise<unknown> | null
@@ -79,7 +84,7 @@ export default class DocumentCompiler {
     compilingRef: React.MutableRefObject<boolean>
     projectId: string
     setChangedAt: Dispatch<SetStateAction<number>>
-    setCompiling: Dispatch<SetStateAction<boolean>>
+    setCompiling: (value: boolean) => void
     setData: Dispatch<SetStateAction<CompileResponseData | undefined>>
     setFirstRenderDone: Dispatch<SetStateAction<() => void>>
     setDeliveryLatencies: Dispatch<SetStateAction<DeliveryLatencies>>
@@ -108,6 +113,7 @@ export default class DocumentCompiler {
     this.onWholeRun = onWholeRun
     this.running = null
     this.isCurrentPageMode = isCurrentPageMode
+    this.isLive = () => false
     this.keptContainer = false
     this.closing = null
     this.stopCount = 0
@@ -121,13 +127,22 @@ export default class DocumentCompiler {
       stopOnFirstError: false,
     }
 
-    this.debouncedAutoCompile = debounce(
-      () => {
-        this.compile({ isAutoCompileOnChange: true })
-      },
-      AUTO_COMPILE_DEBOUNCE,
+    const autoCompile = () => {
+      this.compile({ isAutoCompileOnChange: true })
+    }
+    const normal = debounce(autoCompile, AUTO_COMPILE_DEBOUNCE, {
+      maxWait: AUTO_COMPILE_MAX_WAIT,
+    })
+    const live = debounce(autoCompile, LIVE_COMPILE_DEBOUNCE, {
+      maxWait: LIVE_COMPILE_MAX_WAIT,
+    })
+    this.debouncedAutoCompile = Object.assign(
+      () => (this.isLive() ? live() : normal()),
       {
-        maxWait: AUTO_COMPILE_MAX_WAIT,
+        cancel() {
+          normal.cancel()
+          live.cancel()
+        },
       }
     )
   }
@@ -186,9 +201,13 @@ export default class DocumentCompiler {
 
       data = await post()
 
-      // Current page mode can start a whole run right after another one: wait
-      // and try once more, unless the user pressed stop meanwhile
-      if (pageMode && data.status === 'too-recently-compiled') {
+      // Current page mode can start a whole run right after another one, and
+      // so can PhiTeX: wait and try once more, unless the user pressed stop
+      // meanwhile
+      if (
+        (pageMode || this.isLive()) &&
+        data.status === 'too-recently-compiled'
+      ) {
         const { stopCount } = this
         await new Promise(resolve =>
           window.setTimeout(resolve, TOO_RECENT_WAIT)
@@ -259,10 +278,19 @@ export default class DocumentCompiler {
     return data
   }
 
-  private awaitPendingOps() {
-    return this.openDocs.awaitBufferedOps(
-      signalWithTimeout(this.signal, PENDING_OP_MAX_WAIT)
-    )
+  private async awaitPendingOps() {
+    // What the user types during the wait is part of it, and would only be sent
+    // SINGLE_USER_FLUSH_DELAY later
+    const flushing = this.isLive()
+      ? window.setInterval(() => this.openDocs.flushAll(), LIVE_FLUSH_INTERVAL)
+      : undefined
+    try {
+      await this.openDocs.awaitBufferedOps(
+        signalWithTimeout(this.signal, PENDING_OP_MAX_WAIT)
+      )
+    } finally {
+      window.clearInterval(flushing)
+    }
   }
 
   private buildCompileBody(

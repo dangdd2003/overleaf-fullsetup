@@ -31,6 +31,7 @@ export function createCapacityResolver({ clientFactory = createProviderClient, n
             contextWindow: valid(row?.contextWindow) ? row.contextWindow : previous?.contextWindow,
             maxOutputTokens: valid(row?.maxOutputTokens) ? row.maxOutputTokens : previous?.maxOutputTokens,
           }
+          // Without a reported context window, look again sooner
           entry.expires = now() + (valid(row?.contextWindow) ? 300_000 : 60_000)
         } catch {
           // Metadata is optional on compatible gateways. Keep the last known

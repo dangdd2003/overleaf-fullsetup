@@ -63,7 +63,7 @@ describe('PdfSelectionAction timing', function () {
     const button = await waitFor(() =>
       screen.getByRole('button', { name: 'Add to chat' })
     )
-    expect(button.closest('[style*="position: fixed"]')).to.exist
+    expect(button.parentElement!.style.position).to.equal('fixed')
     // Below the selection, or above it when there is no room below
     expect(button.getAttribute('data-placement')).to.be.oneOf(['bottom', 'top'])
   })

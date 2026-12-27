@@ -9,13 +9,21 @@
  * Full docs: https://github.com/decaffeinate/decaffeinate/blob/master/docs/suggestions.md
  */
 import HomeController from './HomeController.mjs'
+import AuthenticationController from '../Authentication/AuthenticationController.mjs'
+import Features from '../../infrastructure/Features.mjs'
 
 import UniversityController from './UniversityController.mjs'
 
 export default {
   apply(webRouter) {
     webRouter.get('/', HomeController.index)
+    webRouter.get('/latex', (req, res) => res.redirect(302, '/'))
+    AuthenticationController.addEndpointToLoginWhitelist('/latex')
     webRouter.get('/home', HomeController.home)
+    if (Features.hasFeature('homepage')) {
+      AuthenticationController.addEndpointToLoginWhitelist('/')
+      AuthenticationController.addEndpointToLoginWhitelist('/home')
+    }
 
     webRouter.get(
       '/planned_maintenance',

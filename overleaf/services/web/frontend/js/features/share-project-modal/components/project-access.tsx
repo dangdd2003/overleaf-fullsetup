@@ -405,7 +405,7 @@ function ProjectAccess({ setScreen, invitedPeopleCount }: ProjectAccessProps) {
                       privileges === 'readAndWrite' ? 'check' : undefined
                     }
                   >
-                    {t('editor')}
+                    {t('role_editor')}
                   </DropdownMenuItem>
                   <DropdownMenuItem
                     as="button"

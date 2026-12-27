@@ -216,7 +216,6 @@ async function settingsPage(req, res) {
     userRestrictions: Array.from(req.userRestrictions || []),
     currentManagedUserAdminEmail,
     gitBridgeEnabled: Settings.enableGitBridge,
-    googleDriveSyncEnabled: Features.hasFeature('google-drive-sync'),
     mcpEnabled: Boolean(Settings.enableMcp),
     isSaas: Features.hasFeature('saas'),
     memberOfSSOEnabledGroups,
@@ -313,7 +312,10 @@ const UserPagesController = {
       newTemplateData.templateName = req.session.templateData.templateName
     }
 
-    res.render('user/register', {
+    const template = Features.hasFeature('public-registration')
+      ? 'user/registerCiam'
+      : 'user/register'
+    res.render(template, {
       title: 'register',
       sharedProjectData,
       newTemplateData,

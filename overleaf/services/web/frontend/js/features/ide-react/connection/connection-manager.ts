@@ -237,7 +237,9 @@ export class ConnectionManager extends EventTarget {
     if (this.connectionAttempt++ < MAX_RETRY_CONNECT) {
       setTimeout(
         () => {
-          if (this.canReconnect()) this.socket.socket.connect()
+          if (!this.canReconnect()) return
+          this.selectTransports()
+          this.socket.socket.connect()
         },
         // slow down when potentially offline
         (navigator.onLine ? 0 : BACK_OFF_RECONNECT_OFFLINE) +
@@ -436,16 +438,20 @@ export class ConnectionManager extends EventTarget {
     })
 
     this.addReconnectListeners()
-    this.socket.socket.transports = ['xhr-polling']
-    if (this.websocketFailureCount < RETRY_WEBSOCKET) {
-      this.socket.socket.transports.unshift('websocket')
-    }
+    this.selectTransports()
     if (this.socket.socket.connecting || this.socket.socket.connected) {
       // Ensure the old transport has been cleaned up.
       // Socket.disconnect() does not accept a parameter. Go one level deeper.
       this.socket.forceDisconnectWithoutEvent()
     }
     this.socket.socket.connect()
+  }
+
+  private selectTransports() {
+    this.socket.socket.transports = ['xhr-polling']
+    if (this.websocketFailureCount < RETRY_WEBSOCKET) {
+      this.socket.socket.transports.unshift('websocket')
+    }
   }
 
   private addReconnectListeners() {

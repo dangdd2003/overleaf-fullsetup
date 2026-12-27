@@ -1,4 +1,6 @@
+import { getUppyLocale } from "@/shared/utils/uppy-locale";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import Uppy from "@uppy/core";
 import XHRUpload from "@uppy/xhr-upload";
 import { postJSON } from "@/infrastructure/fetch-json";
@@ -96,9 +98,11 @@ export function useBulkImport(openProject: (id: string) => void) {
     [updateRow],
   );
 
+  const { t } = useTranslation();
   const [uppy] = useState(() =>
     new Uppy({
       autoProceed: true,
+      locale: getUppyLocale(t),
       restrictions: {
         maxNumberOfFiles: MAX_FILES,
         maxFileSize: maxUploadSize,

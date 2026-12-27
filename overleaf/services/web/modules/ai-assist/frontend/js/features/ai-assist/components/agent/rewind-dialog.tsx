@@ -31,6 +31,8 @@ type RewindDialogProps = {
   userMessageIds?: string[]
   initialChoice?: RewindChoice
   willFork?: boolean
+  /** Whether the user may change the project's files */
+  canEdit?: boolean
   onClose: () => void
   /** Rejects with the reason when the rewind could not be done */
   onConfirm: (choice: RewindChoice) => Promise<void>
@@ -44,12 +46,15 @@ export const RewindDialog: FC<RewindDialogProps> = ({
   userMessageIds,
   initialChoice = 'both',
   willFork = false,
+  canEdit = true,
   onClose,
   onConfirm,
 }) => {
   const { t } = useTranslation()
   const themed = useThemedModals()
-  const [choice, setChoice] = useState<RewindChoice>(initialChoice)
+  const canRestoreCode = canEdit
+  const defaultChoice = canRestoreCode ? initialChoice : 'conversation'
+  const [choice, setChoice] = useState<RewindChoice>(defaultChoice)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [submitError, setSubmitError] = useState<string | null>(null)
@@ -59,10 +64,10 @@ export const RewindDialog: FC<RewindDialogProps> = ({
   // Reset choice when initialChoice changes or modal opens
   useEffect(() => {
     if (isOpen) {
-      setChoice(initialChoice)
+      setChoice(defaultChoice)
       setSubmitError(null)
     }
-  }, [isOpen, initialChoice])
+  }, [isOpen, defaultChoice])
 
   // Run dry-run check on open
   useEffect(() => {
@@ -97,6 +102,7 @@ export const RewindDialog: FC<RewindDialogProps> = ({
   }, [isOpen, projectId, chatId, userMessageId])
 
   const handleConfirm = useCallback(async () => {
+    if (!canRestoreCode && choice !== 'conversation') return
     setIsSubmitting(true)
     setSubmitError(null)
     try {
@@ -106,7 +112,7 @@ export const RewindDialog: FC<RewindDialogProps> = ({
     } finally {
       setIsSubmitting(false)
     }
-  }, [choice, onConfirm])
+  }, [canRestoreCode, choice, onConfirm])
 
   const selectChoice = (value: RewindChoice) => {
     setChoice(value)
@@ -150,8 +156,10 @@ export const RewindDialog: FC<RewindDialogProps> = ({
 
   const filesChanged = checkResult?.filesChanged || []
   const hasCodeChanges = filesChanged.length > 0
-  const deletions = checkResult?.deletions ?? 0
-  const insertions = checkResult?.insertions ?? 0
+  // The check counts what the edits did. Rewinding undoes them: the lines they
+  // inserted are removed, and the lines they deleted are added back.
+  const removedLines = checkResult?.insertions ?? 0
+  const addedLines = checkResult?.deletions ?? 0
   // Code-only rewind with nothing to restore; 'both' still forks
   const nothingToRestore =
     choice === 'code' && checkResult !== null && !hasCodeChanges
@@ -192,6 +200,7 @@ export const RewindDialog: FC<RewindDialogProps> = ({
               className={`ai-assist-rewind-choice-option${
                 choice === opt.value ? ' is-selected' : ''
               }`}
+              disabled={!canRestoreCode && opt.value !== 'conversation'}
               aria-pressed={choice === opt.value}
               onClick={() => selectChoice(opt.value)}
             >
@@ -236,10 +245,10 @@ export const RewindDialog: FC<RewindDialogProps> = ({
                     i18nKey="ai_assist_rewind_summary"
                     values={{
                       removed: t('ai_assist_rewind_line_count', {
-                        count: deletions,
+                        count: removedLines,
                       }),
                       added: t('ai_assist_rewind_line_count', {
-                        count: insertions,
+                        count: addedLines,
                       }),
                       files: t('ai_assist_rewind_file_count', {
                         count: filesChanged.length,

@@ -1,7 +1,7 @@
 import { describe, it, beforeEach, afterEach, vi } from 'vitest'
-const overrideForTest = vi.hoisted(() => vi.fn().mockResolvedValue(undefined))
+const overridesForTest = vi.hoisted(() => vi.fn().mockResolvedValue({}))
 vi.mock('../../../../../app/src/Features/Subscription/AdminFeatureOverride.mjs', async importOriginal => ({
-  ...await importOriginal(), getAdminFeatureOverride: overrideForTest,
+  ...await importOriginal(), getAdminFeatureOverrides: overridesForTest,
 }))
 import { expect } from 'chai'
 import sinon from 'sinon'
@@ -18,6 +18,7 @@ describe('AiAssistRunController', function () {
   let mockAuthorization
 
   beforeEach(function () {
+    overridesForTest.mockResolvedValue({})
     mockManager = {
       startRun: sinon.stub().resolves(),
       hasActiveRunForChat: sinon.stub().returns(false),
@@ -89,10 +90,6 @@ describe('AiAssistRunController', function () {
       return res
     }
 
-    afterEach(function () {
-      overrideForTest.mockResolvedValue(undefined)
-    })
-
     it('passes the time zone of the user on, and refuses one that does not exist', async function () {
       await start({ timeZone: 'Asia/Ho_Chi_Minh' })
       expect(mockManager.startRun.firstCall.args[0].timeZone).to.equal('Asia/Ho_Chi_Minh')
@@ -107,19 +104,27 @@ describe('AiAssistRunController', function () {
       mockAuthorization.canUserWriteProjectContent.resolves(false)
       await start()
       expect(mockManager.startRun.secondCall.args[0].reviewOnly).to.equal(true)
+      expect(mockManager.startRun.secondCall.args[0]).not.to.have.property('viewOnly')
       const res = await start({ source: 'suggest-fix' })
       expect(res.status.calledWith(403)).to.be.true
       expect(mockManager.startRun.calledTwice).to.be.true
     })
 
-    it('refuses a fix run when a site admin turned file editing off', async function () {
-      await start({ source: 'suggest-fix' })
-      expect(mockManager.startRun.calledOnce).to.be.true
-      overrideForTest.mockResolvedValue(false)
+    it('starts the run of a viewer, marked as view-only', async function () {
+      mockAuthorization.canUserWriteProjectContent.resolves(false)
+      mockAuthorization.canUserWriteOrReviewProjectContent.resolves(false)
+      await start()
+      expect(mockManager.startRun.firstCall.args[0]).to.include({ reviewOnly: true, viewOnly: true })
+    })
+
+    it('follows the site admin file editing switch for a fix run', async function () {
+      overridesForTest.mockResolvedValue({ editingTools: false })
       const res = await start({ source: 'suggest-fix' })
-      expect(overrideForTest.mock.lastCall).to.deep.equal([USER_ID, 'editingTools'])
       expect(res.status.calledWith(403)).to.be.true
       expect(res.json.firstCall.args[0].code).to.equal('toolTurnedOff')
+      expect(mockManager.startRun.called).to.be.false
+      overridesForTest.mockResolvedValue({ editingTools: true })
+      await start({ source: 'suggest-fix' })
       expect(mockManager.startRun.calledOnce).to.be.true
     })
   })
@@ -213,8 +218,8 @@ describe('AiAssistRunController', function () {
   })
 
   for (const [chatModel, kind, expected] of [
-    [undefined, 'chat', 'advanced'], ['advanced', 'chat', 'advanced'],
-    ['fast', 'chat', 'fast'], ['fast', 'compact', 'fast'],
+    [undefined, 'chat', 'advanced'], ['advanced', 'chat', 'advanced'], ['fast', 'chat', 'fast'],
+    ['advanced', 'compact', 'advanced'], ['fast', 'compact', 'fast'],
   ]) {
     it(`routes ${kind} with ${chatModel ?? 'default'} to ${expected}`, async function () {
       controller.providerStore.getInternal.callsFake(async ({ fast }) => ({
@@ -241,6 +246,17 @@ describe('AiAssistRunController', function () {
     await controller.createRun({ params: { Project_id: 'proj-1' }, session: { user: { _id: USER_ID } },
       body: { source: 'suggest-fix', chatModel: 'fast', transcript: [{ role: 'user', text: 'Help' }] } }, res)
     expect(mockManager.startRun.firstCall.args[0].modelRole).to.equal('advanced')
+  })
+
+  it('starts a suggest-fix run for every account', async function () {
+    controller.providerStore.getInternal.callsFake(async ({ fast }) => ({
+      type: 'openai', model: fast ? 'small' : 'large', contextWindow: 128000,
+    }))
+    const res = { status: sinon.stub().returnsThis(), json: sinon.stub() }
+    await controller.createRun({ params: { Project_id: 'proj-1' }, session: { user: { _id: USER_ID } },
+      body: { source: 'suggest-fix', transcript: [{ role: 'user', text: 'Fix' }] } }, res)
+    expect(mockManager.startRun.calledOnce).to.equal(true)
+    expect(res.status.called).to.equal(false)
   })
 
   it('falls back to configured Fast when Advanced is absent and marks fallbackFrom', async function () {
@@ -567,9 +583,10 @@ describe('AiAssistRunController', function () {
     expect(res.json.calledWith({ ok: true })).to.be.true
   })
 
-  it('lets a Reviewer stop and approve their own run on the legacy routes', async function () {
+  it('lets a viewer stop and approve their own run on the legacy routes', async function () {
     mockStore.getRun.resolves({ projectId: 'p1', userId: USER_ID })
     mockAuthorization.canUserWriteProjectContent.resolves(false)
+    mockAuthorization.canUserWriteOrReviewProjectContent.resolves(false)
     const req = {
       params: { runId: 'run-1' },
       session: { user: { _id: USER_ID } },
@@ -584,9 +601,9 @@ describe('AiAssistRunController', function () {
     expect(mockManager.approveEdit.calledOnce).to.be.true
   })
 
-  it('refuses a legacy stop from someone who cannot write or review the run project', async function () {
+  it('refuses a legacy stop from someone who can no longer read the run project', async function () {
     mockStore.getRun.resolves({ projectId: 'p1', userId: 'a'.repeat(24) })
-    mockAuthorization.canUserWriteOrReviewProjectContent.resolves(false)
+    mockAuthorization.canUserReadProject.resolves(false)
     const req = {
       params: { runId: 'run-1' },
       session: { user: { _id: 'a'.repeat(24) } },
@@ -596,7 +613,7 @@ describe('AiAssistRunController', function () {
     await controller.stopRun(req, res)
     expect(mockManager.stopRun.called).to.be.false
     expect(res.status.calledWith(403)).to.be.true
-    expect(mockAuthorization.canUserWriteOrReviewProjectContent.calledWith(
+    expect(mockAuthorization.canUserReadProject.calledWith(
       'a'.repeat(24), 'p1'
     )).to.be.true
   })
@@ -1306,6 +1323,23 @@ describe('AiAssistRunController global provider isolation', function () {
     expect(res.status.calledWith(402)).to.be.true
     expect(res.json.firstCall.args[0].code).to.equal('aiCreditsExhausted')
     expect(manager.startRun.called).to.be.false
+  })
+
+  it('checks credits for every account, and starts a run when the site has no limit', async function () {
+    const manager = { startRun: sinon.stub().resolves() }
+    const getCredits = sinon.stub().resolves({ remaining: null })
+    const controller = new AiAssistRunController({
+      manager,
+      authorization,
+      providerStore: { getInternalWebSearch: sinon.stub().resolves(null), getInternal: sinon.stub().resolves({ type: 'openai', baseUrl: 'https://api.openai.com/v1', apiKey: 'server-key', model: 'server-model' }) },
+      store: { getActiveRuns: sinon.stub().resolves([]), getActiveRunsForUser: sinon.stub().resolves([]) },
+      creditService: { getCredits },
+    })
+    const res = { json: sinon.stub(), status: sinon.stub().returnsThis() }
+    await controller.createRun({ params: { Project_id: 'proj-1' }, session: { user: { _id: USER_ID } }, body: { transcript: [{ role: 'user', content: 'test' }] } }, res)
+    expect(getCredits.calledOnce).to.be.true
+    expect(manager.startRun.calledOnce).to.be.true
+    expect(res.status.calledWith(402)).to.be.false
   })
 
   it('forwards validated reasoningEffort and thinking for the server provider type', async function () {

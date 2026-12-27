@@ -3,7 +3,11 @@ import type { GlobalToastGeneratorEntry } from '@/features/ide-react/components/
 import type { ReferencesProvider } from '../../../types'
 import { PROVIDER_NAMES } from '../library/providers'
 
-type ToastParams = { filePath?: string; provider?: ReferencesProvider }
+type ToastParams = {
+  filePath?: string
+  provider?: ReferencesProvider
+  count?: number
+}
 
 function AddedFromLibrary({ filePath }: ToastParams) {
   return (
@@ -20,6 +24,16 @@ function AddedFromProvider({ filePath, provider }: ToastParams) {
     <Trans
       i18nKey="a_new_reference_was_added_to_file_from_provider"
       values={{ filePath, provider: provider && PROVIDER_NAMES[provider] }}
+      components={[<code key="path" />]}
+    />
+  )
+}
+
+function SeveralAdded({ filePath, count }: ToastParams) {
+  return (
+    <Trans
+      i18nKey="references_were_added_to_file"
+      values={{ filePath, count }}
       components={[<code key="path" />]}
     />
   )
@@ -49,6 +63,15 @@ const toastGenerators: GlobalToastGeneratorEntry[] = [
     key: 'reference-added-provider',
     generator: (params: ToastParams) => ({
       content: <AddedFromProvider {...params} />,
+      type: 'success',
+      autoHide: true,
+      delay: 5000,
+    }),
+  },
+  {
+    key: 'references-added',
+    generator: (params: ToastParams) => ({
+      content: <SeveralAdded {...params} />,
       type: 'success',
       autoHide: true,
       delay: 5000,

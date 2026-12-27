@@ -14,6 +14,8 @@ const result = {
     id: 'one', token: 'example', title: 'Live', version: 1,
     state: 'published', href: '/templates/live', owner: { id: owner },
     draft: { title: 'Proposed update', version: 2 },
+    source: 'project', project: { id: 'p', name: 'Thesis' }, size: null,
+    approvable: true, deletable: false,
   }],
   total: 1, totalPages: 1, page: 1, counts: { review: 7, published: 10 },
 }
@@ -78,6 +80,27 @@ describe('Admin template review', function () {
     expect(cell.querySelector('.d-md-none')).to.exist
     expect(title.getAttribute('href')).to.equal(`${api}/example/files/2/pdf`)
     expect(container.querySelector('th:first-child #template-gallery-submissions-status-filter')).to.exist
+  })
+
+  it('marks a template of an existing project and offers no delete for it', async function () {
+    const upload = {
+      ...result.items[0], id: 'two', token: 'uploaded', draft: null, title: 'From a ZIP',
+      source: 'upload', project: null, size: 1024, approvable: false, deletable: true,
+    }
+    fetchMock.get(`${api}?filter=review&page=1&pageSize=25`, {
+      ...result, items: [result.items[0], upload],
+    })
+    render(<SubmissionsTab onFlash={() => {}} />)
+    await screen.findByRole('link', { name: 'From a ZIP' })
+    const rows = screen.getAllByRole('row').slice(1)
+    within(rows[0]).getByText(en.template_management_from_project)
+    expect(within(rows[1]).queryByText(en.template_management_from_project)).to.equal(null)
+    expect(within(rows[1]).queryByRole('button', { name: 'Approve' })).to.equal(null)
+    fireEvent.click(within(rows[0]).getByRole('button', { name: 'More actions' }))
+    await within(rows[0]).findByRole('menuitem', { name: 'Unpublish' })
+    expect(within(rows[0]).queryByRole('menuitem', { name: 'Delete' })).to.equal(null)
+    fireEvent.click(within(rows[1]).getByRole('button', { name: 'More actions' }))
+    await within(rows[1]).findByRole('menuitem', { name: 'Delete' })
   })
 
   it('defaults to the review queue and uses the selected page size', async function () {

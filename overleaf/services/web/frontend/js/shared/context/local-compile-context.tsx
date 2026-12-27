@@ -83,6 +83,12 @@ export type CompiledPages = {
 const PAGE_DEBOUNCE = 500
 const PAGE_DEBOUNCE_MAX_WAIT = 5000
 const WHOLE_DOCUMENT_DELAY = 10000
+
+// What the server compiles in Current page mode, as getRefusal says in
+// services/clsi/app/js/TexLiveContainer.js. PhiTeX needs no such mode: it
+// typesets only what changed anyway
+const CURRENT_PAGE_COMPILERS = ['pdflatex', 'xelatex', 'lualatex']
+const CURRENT_PAGE_FIRST_TEX_LIVE = 2022
 // runs replaced by page requests that a download waits for
 const MAX_SUPERSEDED = 3
 
@@ -155,6 +161,8 @@ export type CompileContext = {
   setDarkModePdf: (value: boolean) => void
   activeOverallTheme: ActiveOverallTheme
   isNetworkStalled: boolean
+  // the user and the project can use Current page mode
+  currentPageCompileAvailable: boolean
   currentPageMode: boolean
   setCurrentPageMode: (value: boolean) => void
   // the pages on screen, 1-based, set by the viewer
@@ -191,7 +199,14 @@ export const LocalCompileProvider: FC<React.PropsWithChildren> = ({
   const isNetworkStalled = useIsNetworkStalled()
 
   // whether a compile is in progress
-  const [compiling, setCompiling] = useState(false)
+  const [compiling, setCompilingState] = useState(false)
+  // changes with the state, not one render later: a compile asked for in
+  // between would be dropped, and "compiling" would stay on
+  const compilingRef = useRef(false)
+  const setCompiling = useCallback((value: boolean) => {
+    compilingRef.current = value
+    setCompilingState(value)
+  }, [])
 
   // whether to show the compile time warning
   const [showCompileTimeWarning, setShowCompileTimeWarning] = useState(false)
@@ -314,9 +329,24 @@ export const LocalCompileProvider: FC<React.PropsWithChildren> = ({
     false,
     { listen: true }
   )
-  const canUseFastCompile = Boolean(getMeta('ol-canUseFastCompile'))
+  // without access to PhiTeX, the server uses the default compiler
+  const usedCompiler =
+    compilerName === 'phitex' &&
+    !getMeta('ol-safeCompilers')?.includes('phitex')
+      ? getMeta('ol-defaultLatexCompiler')
+      : compilerName
+  const usesPhitex = usedCompiler === 'phitex'
+  // an image without a year in its name counts as new enough
+  const texLiveYear = Number(
+    imageName?.match(/:[^/]*?\b(20\d\d)\b[^/]*$/)?.[1] ??
+      CURRENT_PAGE_FIRST_TEX_LIVE
+  )
+  const currentPageCompileAvailable =
+    Boolean(getMeta('ol-canUseCurrentPageCompile')) &&
+    CURRENT_PAGE_COMPILERS.includes(usedCompiler ?? '') &&
+    texLiveYear >= CURRENT_PAGE_FIRST_TEX_LIVE
   const currentPageMode = Boolean(
-    canUseFastCompile && currentPageSetting && !draft
+    currentPageCompileAvailable && currentPageSetting && !draft
   )
 
   // Current page and Fast [draft] cannot be combined
@@ -338,14 +368,14 @@ export const LocalCompileProvider: FC<React.PropsWithChildren> = ({
   const [visiblePages, setVisiblePagesState] = useState<PageRange | null>(null)
   const setVisiblePages = useCallback(
     (value: PageRange | null) => {
-      if (!canUseFastCompile) return
+      if (!currentPageCompileAvailable) return
       setVisiblePagesState(previous =>
         previous?.from === value?.from && previous?.to === value?.to
           ? previous
           : value
       )
     },
-    [canUseFastCompile]
+    [currentPageCompileAvailable]
   )
 
   // the newest page answer
@@ -419,12 +449,6 @@ export const LocalCompileProvider: FC<React.PropsWithChildren> = ({
     setLogEntryAnnotations({})
   }, [setPdfFile, setLogEntries, setLogEntryAnnotations])
 
-  const compilingRef = useRef(false)
-
-  useEffect(() => {
-    compilingRef.current = compiling
-  }, [compiling])
-
   const _buildLogEntryAnnotations = useCallback(
     (entries: LogEntry[]) =>
       buildLogEntryAnnotations(entries, fileTreeData, lastCompileRootDocId),
@@ -460,7 +484,7 @@ export const LocalCompileProvider: FC<React.PropsWithChildren> = ({
         revision,
         success,
         root: data?.options.rootResourcePath,
-        unsupported: Boolean(data?.fastCompileReason),
+        unsupported: Boolean(data?.currentPageCompileReason),
         pageMode: pageMode && currentPageModeRef.current,
       })
       if (success) {
@@ -499,6 +523,11 @@ export const LocalCompileProvider: FC<React.PropsWithChildren> = ({
   useEffect(() => {
     compiler.getRootDocInfo = getRootDocInfo
   }, [compiler, getRootDocInfo])
+
+  // PhiTeX is fast enough to compile soon after an edit
+  useEffect(() => {
+    compiler.isLive = () => usesPhitex
+  }, [compiler, usesPhitex])
 
   // keep draft setting in sync with the compiler
   useEffect(() => {
@@ -913,8 +942,6 @@ export const LocalCompileProvider: FC<React.PropsWithChildren> = ({
         if (run.data?.status === 'success' && run.revision >= revision) return
       }
       if (signal.aborted) return
-      // the ref follows the state one render later
-      compilingRef.current = false
       compiler.compile()
     },
     [compiler, pageState]
@@ -1011,8 +1038,6 @@ export const LocalCompileProvider: FC<React.PropsWithChildren> = ({
       const stillOff = () => !currentPageModeRef.current
       compiler.closeContainer(stillOff).then(() => {
         if (stillOff() && pageState.hasNewPages && !compiler.running) {
-          // the ref follows the state one render later
-          compilingRef.current = false
           compiler.compile()
         }
       })
@@ -1063,8 +1088,6 @@ export const LocalCompileProvider: FC<React.PropsWithChildren> = ({
       for (let attempt = 0; attempt < 2; ) {
         let running = compiler.running
         if (!running) {
-          // the ref follows the state one render later
-          compilingRef.current = false
           setCompiledOnce(true)
           pageState.resume()
           compiler.compile()
@@ -1144,22 +1167,22 @@ export const LocalCompileProvider: FC<React.PropsWithChildren> = ({
 
   // Current page mode: say in the logs why the whole document was compiled
   const { t } = useTranslation()
-  const fastCompileReason = currentPageMode
-    ? data?.fastCompileReason
+  const currentPageCompileReason = currentPageMode
+    ? data?.currentPageCompileReason
     : undefined
   const shownLogEntries = useMemo(() => {
-    if (!fastCompileReason || !logEntries) return logEntries
+    if (!currentPageCompileReason || !logEntries) return logEntries
     const entry: LogEntry = {
       key: 'current-page-mode-unsupported',
       level: 'info',
       raw: '',
       message:
-        fastCompileReason === 'compiler'
+        currentPageCompileReason === 'compiler'
           ? t('current_page_mode_unsupported_compiler')
           : t('current_page_mode_unsupported_tex_live'),
     }
     return { ...logEntries, all: [entry, ...logEntries.all] }
-  }, [fastCompileReason, logEntries, t])
+  }, [currentPageCompileReason, logEntries, t])
 
   const value = useMemo(
     () => ({
@@ -1170,6 +1193,7 @@ export const LocalCompileProvider: FC<React.PropsWithChildren> = ({
       clsiServerId,
       codeCheckFailed,
       compiling: compiling || compilingPage,
+      currentPageCompileAvailable,
       currentPageMode,
       setCurrentPageMode,
       visiblePages,
@@ -1238,6 +1262,7 @@ export const LocalCompileProvider: FC<React.PropsWithChildren> = ({
       codeCheckFailed,
       compiling,
       compilingPage,
+      currentPageCompileAvailable,
       currentPageMode,
       setCurrentPageMode,
       visiblePages,

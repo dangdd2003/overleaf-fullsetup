@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { postJSON } from '@/infrastructure/fetch-json'
 import getMeta from '@/utils/meta'
@@ -7,7 +7,11 @@ import Notification from '@/shared/components/notification'
 import ConnectorsWidget from './connectors/connectors-widget'
 import '../../../../stylesheets/ai-assist.scss'
 
-export default function AiProvidersWidget() {
+export default function AiProvidersWidget({
+  onReady,
+}: {
+  onReady?: () => void
+}) {
   const { t } = useTranslation()
   const enabled = Boolean(getMeta('ol-aiAssistEnabled'))
   const [aiEnabled, setAiEnabled] = useState(
@@ -15,6 +19,8 @@ export default function AiProvidersWidget() {
   )
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState(false)
+
+  useEffect(() => onReady?.(), [onReady])
 
   const toggleAiEnabled = async () => {
     const next = !aiEnabled
@@ -39,6 +45,7 @@ export default function AiProvidersWidget() {
     <div className="linking-ai-assist">
       <div className="unboxed-setting-row">
         <div className="unboxed-setting-description">
+          <h3 id="language-feedback">{t('ai_features', 'AI features')}</h3>
           <p>
             {t(
               'ai_assist_toggle_description',
@@ -53,7 +60,13 @@ export default function AiProvidersWidget() {
             </a>
           </p>
         </div>
-        <div>
+        <div className="ai-features-switch">
+          {/* Keeps the width of the other label, so switching moves nothing */}
+          <span className="btn invisible" aria-hidden="true">
+            {aiEnabled
+              ? t('enable_ai_features', 'Enable AI features')
+              : t('disable_ai_features', 'Disable AI features')}
+          </span>
           {aiEnabled ? (
             <OLButton
               variant="danger-ghost"

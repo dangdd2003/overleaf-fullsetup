@@ -236,8 +236,9 @@ describe('<EmailsSection />', function () {
     )
 
     await confirmCodeForEmail(userEmailData.email)
-    const elements = await screen.findAllByText(userEmailData.email)
-    expect(elements.length).to.equal(2)
+    await screen.findByRole('button', { name: 'Add another email' })
+    expect(screen.getAllByText(userEmailData.email).length).to.equal(1)
+    expect(screen.queryByTestId('confirm-email-form')).to.equal(null)
   })
 
   it('fails to add add new email address', async function () {
@@ -585,8 +586,9 @@ describe('<EmailsSection />', function () {
       department: userEmailData.affiliation?.department,
     })
 
-    const elements = await screen.findAllByText(userEmailData.email)
-    expect(elements.length).to.equal(2)
+    await screen.findByRole('button', { name: 'Add another email' })
+    expect(screen.getAllByText(userEmailData.email).length).to.equal(1)
+    expect(screen.queryByTestId('confirm-email-form')).to.equal(null)
     await screen.findByText(newUniversity)
     await screen.findByText(userEmailData.affiliation.role!, { exact: false })
     await screen.findByText(userEmailData.affiliation.department!, {

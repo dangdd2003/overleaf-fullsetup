@@ -28,7 +28,12 @@ export const DETAIL_WAIT_MS = 4000
 export const MEDIA_WAIT_MS = 6000
 export const PDF_WAIT_MS = 20000
 
-const LISTING_SORT = Object.freeze({ recentOrder: -1, objectIDNum: -1 })
+// The token settles equal positions, so that pages never repeat or skip a template
+const LISTING_SORT = Object.freeze({
+  recentOrder: -1,
+  objectIDNum: -1,
+  token: 1,
+})
 
 // Fields a listing card needs. Never ship mainText/abstractHtml on listings.
 const CARD_PROJECTION = Object.freeze({
@@ -139,10 +144,16 @@ async function findUpload(token, opts, projection) {
 // Both collections share the listing fields and sort keys. `top` limits what
 // each collection contributes, e.g. to its first items in listing order.
 function unionPipeline(filter, projection, top = []) {
-  const stages = [{ $match: filter }, ...top, { $project: projection }]
+  const stages = [...top, { $project: projection }]
   return [
+    { $match: mirroredFilter(filter) },
     ...stages,
-    { $unionWith: { coll: UPLOADS_COLLECTION, pipeline: stages } },
+    {
+      $unionWith: {
+        coll: UPLOADS_COLLECTION,
+        pipeline: [{ $match: filter }, ...stages],
+      },
+    },
   ]
 }
 
@@ -159,6 +170,12 @@ function listingFilter(scope, tagName = null) {
   if (family) filter.family = family
   if (tagName) filter['tags.name'] = tagName
   return filter
+}
+
+// The catalogue lists an item before its detail page and files are fetched.
+// Mirrored items are only listed once those have arrived.
+export function mirroredFilter(filter) {
+  return { ...filter, 'mirror.detailAt': { $ne: null } }
 }
 
 // Resolves to the task result, or to null when it fails or takes too long.
@@ -201,7 +218,7 @@ async function findCardsByTokens(tokens) {
     const col = await itemsCol()
     const docs = await col
       .find(
-        { token: { $in: wanted }, ...listingFilter('gallery') },
+        { token: { $in: wanted }, ...mirroredFilter(listingFilter('gallery')) },
         { projection: CARD_PROJECTION }
       )
       .toArray()
@@ -221,7 +238,7 @@ export async function listPage({ scope, tagName = null, page = 1 }) {
   const uploads = await uploadsCol()
   const [itemTotal, uploadTotal] = await Promise.all([
     cachedList(`count:${scope}\u0000${tagName ?? ''}`, () =>
-      col.countDocuments(filter)
+      col.countDocuments(mirroredFilter(filter))
     ),
     uploads.countDocuments(filter),
   ])
@@ -230,7 +247,7 @@ export async function listPage({ scope, tagName = null, page = 1 }) {
   let items = []
   if (current <= totalPages && uploadTotal === 0) {
     items = await col
-      .find(filter, { projection: CARD_PROJECTION })
+      .find(mirroredFilter(filter), { projection: CARD_PROJECTION })
       .sort(LISTING_SORT)
       .skip((current - 1) * PAGE_SIZE)
       .limit(PAGE_SIZE)
@@ -268,7 +285,7 @@ export async function listFeatured(scope) {
   const col = await itemsCol()
   return col
     .find(
-      { ...listingFilter(scope), featured: true },
+      { ...mirroredFilter(listingFilter(scope)), featured: true },
       { projection: CARD_PROJECTION }
     )
     .sort(LISTING_SORT)
@@ -406,7 +423,8 @@ export async function getTagView({ scope, tagName, page = 1, count }) {
 /**
  * Detail lookup by token (never by slug: slugs are not unique). Public
  * callers only see published items; site admins see every state. Detail
- * fields missing from the mirror are fetched on demand, bounded by a timeout.
+ * fields missing from the mirror are fetched on demand, bounded by a timeout;
+ * without them only site admins see the item.
  */
 export async function getItemByToken(
   requestedToken,
@@ -438,7 +456,7 @@ export async function getItemByToken(
       )
     }
   }
-  return item
+  return item.mirror?.detailAt || includeUnpublished ? item : null
 }
 
 /**
@@ -515,7 +533,7 @@ export async function findLegacyItemBySlug(slug) {
   const col = await itemsCol()
   const [item] = await col
     .find(
-      { slug: value, state: 'published' },
+      mirroredFilter({ slug: value, state: 'published' }),
       { projection: { _id: 0, token: 1, family: 1, slug: 1, duplicateOf: 1 } }
     )
     .sort(LISTING_SORT)

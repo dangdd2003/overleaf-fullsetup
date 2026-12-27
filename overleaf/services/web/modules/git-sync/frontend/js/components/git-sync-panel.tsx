@@ -85,7 +85,10 @@ function GitSyncPanelInner({ provider }: Props) {
       `/auth/${provider.id}/orgs`
     )
       .then(data => {
-        const logins = [data.username, ...data.orgs.map(org => org.login)]
+        // GitLab and Gitea also list the user's own namespace among the orgs
+        const logins = [
+          ...new Set([data.username, ...data.orgs.map(org => org.login)]),
+        ]
         setOwners(logins)
         setCreateOwner(logins[0] ?? '')
       })
@@ -164,7 +167,7 @@ function GitSyncPanelInner({ provider }: Props) {
   }
 
   const reconnectButton = reconnect ? (
-    <ReconnectButton provider={provider} />
+    <ReconnectButton provider={provider} ownServer={Boolean(account?.serverUrl)} />
   ) : null
 
   // Stays until a sync succeeds, also when it failed in another session
@@ -211,7 +214,7 @@ function GitSyncPanelInner({ provider }: Props) {
   )
 
   const createFormId = `${provider.id}-create-repo-form`
-  const pushFormId = `${provider.id}-push-form`
+  const syncFormId = `${provider.id}-sync-form`
 
   let body
   let actions
@@ -256,13 +259,15 @@ function GitSyncPanelInner({ provider }: Props) {
       )
     } else if (!accountLinked) {
       body = (
-        <p className="integration-modal-description">
-          {t(
-            'git_sync_link_account_hint',
-            'Link your __provider__ account to sync this project.',
-            { provider: provider.label }
-          )}
-        </p>
+        <>
+          <p className="integration-modal-description">
+            {t(
+              'git_sync_link_account_hint',
+              'Link your __provider__ account to sync this project.',
+              { provider: provider.label }
+            )}
+          </p>
+        </>
       )
       actions = <AccountSettingsButton section="project-sync" />
     } else {
@@ -354,7 +359,7 @@ function GitSyncPanelInner({ provider }: Props) {
       )
     }
   } else {
-    // Locked controls stay visible and disabled.
+    // Locks stay visible and disabled instead of hiding controls.
     const syncLocked = status.canSync === false || !isOwner
     const incoming = status.incoming ?? 0
     const inConflict = status.syncState === 'conflict'
@@ -401,47 +406,15 @@ function GitSyncPanelInner({ provider }: Props) {
               )}
             </p>
           ) : null}
-          <div className="integration-modal-actions">
-            {inConflict ? (
-              <OLButton
-                variant="secondary"
-                disabled={busy || syncLocked}
-                onClick={async () => {
-                  const result = await run('continue-merge')
-                  if (!result) return
-                  showResult(
-                    result,
-                    result.keptBranch
-                      ? t(
-                          'git_sync_branch_kept',
-                          'Merge continued. Your earlier changes are still on __branch__.',
-                          { branch: result.keptBranch }
-                        )
-                      : t('git_sync_merge_continued', 'Merge continued.')
-                  )
-                }}
-              >
-                {t('git_sync_continue_merge', 'I have manually merged. Continue')}
-              </OLButton>
-            ) : (
-              <OLButton
-                variant="secondary"
-                disabled={busy || syncLocked}
-                onClick={async () => {
-                  const result = await run('pull')
-                  if (!result) return
-                  showResult(
-                    result,
-                    t('git_sync_pulled', 'Changes pulled into the project.')
-                  )
-                }}
-              >
-                {t('git_sync_pull', 'Pull changes from __provider__', {
-                  provider: provider.label,
-                })}
-              </OLButton>
-            )}
-          </div>
+          {inConflict && status.mergeRequestUrl ? (
+            <p className="integration-modal-description">
+              <a href={status.mergeRequestUrl} target="_blank" rel="noreferrer">
+                {provider.mergeRequestName === 'pull'
+                  ? t('git_sync_open_pull_request', 'Open the pull request')
+                  : t('git_sync_open_merge_request', 'Open the merge request')}
+              </a>
+            </p>
+          ) : null}
         </div>
         {reconnectButton}
         {status.serverChanged ? (
@@ -455,32 +428,39 @@ function GitSyncPanelInner({ provider }: Props) {
           />
         ) : null}
         {messages}
-        <form
-          id={pushFormId}
-          className="integration-modal-section"
-          onSubmit={async e => {
-            e.preventDefault()
-            const result = await run('push', { message: commitMessage })
-            if (!result) return
-            setCommitMessage('')
-            showResult(result, t('git_sync_pushed', 'Changes pushed.'))
-          }}
-        >
-          <label
-            htmlFor={`${provider.id}-commit-message`}
-            className="form-label"
+        {inConflict ? null : (
+          <form
+            id={syncFormId}
+            className="integration-modal-section"
+            onSubmit={async e => {
+              e.preventDefault()
+              const result = await run('sync', { message: commitMessage })
+              if (!result) return
+              setCommitMessage('')
+              showResult(
+                result,
+                t('git_sync_synced', 'Project synced with __provider__.', {
+                  provider: provider.label,
+                })
+              )
+            }}
           >
-            {t('commit_message', 'Commit message')}
-          </label>
-          <input
-            id={`${provider.id}-commit-message`}
-            type="text"
-            className="form-control"
-            value={commitMessage}
-            disabled={syncLocked}
-            onChange={e => setCommitMessage(e.target.value)}
-          />
-        </form>
+            <label
+              htmlFor={`${provider.id}-commit-message`}
+              className="form-label"
+            >
+              {t('commit_message', 'Commit message')} ({t('optional')})
+            </label>
+            <input
+              id={`${provider.id}-commit-message`}
+              type="text"
+              className="form-control"
+              value={commitMessage}
+              disabled={syncLocked}
+              onChange={e => setCommitMessage(e.target.value)}
+            />
+          </form>
+        )}
       </>
     )
     secondaryAction = isOwner ? (
@@ -492,19 +472,38 @@ function GitSyncPanelInner({ provider }: Props) {
         {t('unlink', 'Unlink')}
       </OLButton>
     ) : null
-    actions = (
-      <>
-        <OLButton
-          type="submit"
-          form={pushFormId}
-          variant="primary"
-          disabled={busy || syncLocked}
-        >
-          {t('git_sync_push', 'Push changes to __provider__', {
-            provider: provider.label,
-          })}
-        </OLButton>
-      </>
+    actions = inConflict ? (
+      <OLButton
+        key="continue"
+        variant="primary"
+        disabled={busy || syncLocked}
+        onClick={async () => {
+          const result = await run('continue-merge')
+          if (!result) return
+          showResult(
+            result,
+            result.keptBranch
+              ? t(
+                  'git_sync_branch_kept',
+                  'Merge continued. Your earlier changes are still on __branch__.',
+                  { branch: result.keptBranch }
+                )
+              : t('git_sync_merge_continued', 'Merge continued.')
+          )
+        }}
+      >
+        {t('git_sync_continue_merge', 'I have manually merged. Continue')}
+      </OLButton>
+    ) : (
+      <OLButton
+        key="sync"
+        type="submit"
+        form={syncFormId}
+        variant="primary"
+        disabled={busy || syncLocked}
+      >
+        {t('sync', 'Sync')}
+      </OLButton>
     )
   }
 
@@ -537,14 +536,20 @@ function GitSyncPanelInner({ provider }: Props) {
   )
 }
 
-function ReconnectButton({ provider }: { provider: GitProviderUi }) {
+function ReconnectButton({
+  provider,
+  ownServer,
+}: {
+  provider: GitProviderUi
+  ownServer: boolean
+}) {
   const { t } = useTranslation()
-  // Providers without OAuth send the user to the account settings form.
+  // A server linked with a token is linked again in the account settings form.
   return (
     <div className="mb-3">
       <OLButton
         variant="secondary"
-        href={provider.linkUrl ?? '/user/settings#project-sync'}
+        href={(!ownServer && provider.linkUrl) || '/user/settings#project-sync'}
       >
         {t('git_sync_reconnect', 'Reconnect __provider__', {
           provider: provider.label,

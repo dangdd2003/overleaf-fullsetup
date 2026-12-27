@@ -86,6 +86,7 @@ export const DetachCompileProvider: FC<React.PropsWithChildren> = ({
     setDarkModePdf: _setDarkModePdf,
     activeOverallTheme: _activeOverallTheme,
     isNetworkStalled: _isNetworkStalled,
+    currentPageCompileAvailable: _currentPageCompileAvailable,
     currentPageMode: _currentPageMode,
     setCurrentPageMode: _setCurrentPageMode,
     visiblePages: _visiblePages,
@@ -428,6 +429,12 @@ export const DetachCompileProvider: FC<React.PropsWithChildren> = ({
     'detached'
   )
 
+  const [currentPageCompileAvailable] = useDetachStateWatcher(
+    'currentPageCompileAvailable',
+    _currentPageCompileAvailable,
+    'detacher',
+    'detached'
+  )
   const [currentPageMode] = useDetachStateWatcher(
     'currentPageMode',
     _currentPageMode,
@@ -517,6 +524,7 @@ export const DetachCompileProvider: FC<React.PropsWithChildren> = ({
       clsiServerId,
       codeCheckFailed,
       compiling,
+      currentPageCompileAvailable,
       currentPageMode,
       setCurrentPageMode,
       visiblePages,
@@ -584,6 +592,7 @@ export const DetachCompileProvider: FC<React.PropsWithChildren> = ({
       clsiServerId,
       codeCheckFailed,
       compiling,
+      currentPageCompileAvailable,
       currentPageMode,
       setCurrentPageMode,
       visiblePages,

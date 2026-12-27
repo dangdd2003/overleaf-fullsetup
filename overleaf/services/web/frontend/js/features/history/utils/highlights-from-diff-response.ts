@@ -1,4 +1,4 @@
-import moment from 'moment/moment'
+import { formatDate } from '@/utils/dates'
 import { DocDiffChunk, Highlight } from '../services/types/doc'
 import { TFunction } from 'i18next'
 import displayNameForUser from './display-name-for-user'
@@ -30,7 +30,7 @@ export function highlightsFromDiffResponse(
       }
       const user = meta.users?.[0]
       const name = displayNameForUser(user)
-      const date = moment(meta.end_ts).format('Do MMM YYYY, h:mm a')
+      const date = formatDate(meta.end_ts)
       if (isInsertion) {
         highlights.push({
           type: 'addition',

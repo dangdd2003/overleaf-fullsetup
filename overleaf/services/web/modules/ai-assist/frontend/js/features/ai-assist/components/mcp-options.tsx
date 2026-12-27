@@ -1,17 +1,27 @@
-import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import OLButton from "@/shared/components/ol/ol-button";
-import OLFormControl from "@/shared/components/ol/ol-form-control";
-import OLIconButton from "@/shared/components/ol/ol-icon-button";
-import OLTooltip from "@/shared/components/ol/ol-tooltip";
-import Setting from "@/features/ide-settings/components/setting";
-import { ListSetting, SettingsGroup } from "./web-search-settings";
+import {
+  headersFromText,
+  headersToText,
+  isBrokenHeader,
+  LinesSetting,
+  splitHeaderLines,
+  splitLines,
+} from "./lines-setting";
+import { SettingsGroup, webSearchCredentialCount } from "./web-search-settings";
 import { McpHeader, McpProviderConfig } from "../providers/types";
+import { MASKED_SECRET } from "./admin/types";
 
 export interface DraftMcpConfig {
-  serverUrls: string[];
-  headers: McpHeader[];
+  /** One address per line. */
+  serverUrls: string;
+  /** One `Name: value` per line. */
+  headers: string;
+  /** The Authorization header stands for a saved token that is masked. */
+  savedToken?: boolean;
 }
+
+const isAuthorization = (header: McpHeader) =>
+  header.key.trim().toLowerCase() === "authorization";
 
 export function isSensitiveHeaderKey(key: string): boolean {
   return /^(proxy-)?authorization$|api-?key|token|secret|bearer|password/.test(
@@ -20,239 +30,94 @@ export function isSensitiveHeaderKey(key: string): boolean {
 }
 
 export function draftFromMcp(config?: McpProviderConfig): DraftMcpConfig {
-  const serverUrls =
-    config?.serverUrls && config.serverUrls.length > 0
-      ? [...config.serverUrls]
-      : [""];
   const headers = (config?.headers ?? []).map((h) => ({ ...h }));
   // A token saved before headers existed becomes its Authorization header,
   // so saving the form does not drop it
   const token = config?.bearerToken?.trim();
-  if (
-    token &&
-    !headers.some((h) => h.key.trim().toLowerCase() === "authorization")
-  ) {
+  const adopted = Boolean(token) && !headers.some(isAuthorization);
+  const savedToken = adopted && token === MASKED_SECRET;
+  if (token && adopted) {
     headers.push({
       key: "Authorization",
-      value: /^bearer\s/i.test(token) ? token : `Bearer ${token}`,
+      value: savedToken || /^bearer\s/i.test(token) ? token : `Bearer ${token}`,
     });
   }
 
   return {
-    serverUrls,
-    headers,
+    serverUrls: (config?.serverUrls ?? []).join("\n"),
+    headers: headersToText(headers),
+    ...(savedToken ? { savedToken } : {}),
   };
 }
 
 export function mcpOptionsFromDraft(
   draft: DraftMcpConfig,
-): Pick<McpProviderConfig, "serverUrls" | "headers"> {
-  const serverUrls = draft.serverUrls.map((url) => url.trim()).filter(Boolean);
+): Pick<McpProviderConfig, "serverUrls" | "headers" | "bearerToken"> {
+  const serverUrls = splitLines(draft.serverUrls);
+  const written = headersFromText(draft.headers);
 
-  const headers = draft.headers
-    .map((h) => ({ key: h.key.trim(), value: h.value.trim() }))
-    .filter((h) => h.key && h.value);
+  const isSavedToken = (header: McpHeader) =>
+    draft.savedToken === true &&
+    isAuthorization(header) &&
+    header.value === MASKED_SECRET;
+  const headers = written.filter((h) => !isBrokenHeader(h) && !isSavedToken(h));
 
   return {
     serverUrls,
+    ...(written.some(isSavedToken) ? { bearerToken: MASKED_SECRET } : {}),
     ...(headers.length > 0 ? { headers } : {}),
   };
 }
 
 export default function McpOptions({
   value,
+  urlError,
   onChange,
 }: {
   value: DraftMcpConfig;
+  urlError?: string;
   onChange: (value: DraftMcpConfig) => void;
 }) {
   const { t } = useTranslation();
-  const [revealedHeaders, setRevealedHeaders] = useState<
-    Record<number, boolean>
-  >({});
-
-  const setServerUrls = (serverUrls: string[]) => {
-    onChange({ ...value, serverUrls });
-  };
-
-  const setHeaders = (headers: McpHeader[]) => {
-    onChange({ ...value, headers });
-  };
-
-  const addHeader = () => {
-    setHeaders([...value.headers, { key: "", value: "" }]);
-  };
-
-  const updateHeader = (
-    index: number,
-    field: "key" | "value",
-    newVal: string,
-  ) => {
-    const next = value.headers.map((header, idx) => {
-      if (idx === index) {
-        return { ...header, [field]: newVal };
-      }
-      return header;
-    });
-    setHeaders(next);
-  };
-
-  const removeHeader = (index: number) => {
-    setHeaders(value.headers.filter((_, idx) => idx !== index));
-    setRevealedHeaders((prev) => {
-      const next: Record<number, boolean> = {};
-      for (const [k, v] of Object.entries(prev)) {
-        const idx = Number(k);
-        if (idx < index) {
-          next[idx] = v;
-        } else if (idx > index) {
-          next[idx - 1] = v;
-        }
-      }
-      return next;
-    });
-  };
 
   return (
     <>
       <SettingsGroup title={t("ai_assist_ws_group_instances", "Instances")}>
-        <ListSetting
+        <LinesSetting
           id="ai-web-search-mcp-url"
           label={t("ai_assist_ws_instance_urls", "Instance URLs")}
-          description={t(
+          description={`${t(
             "ai_assist_ws_mcp_urls_desc",
             "The address of each search endpoint. Requests rotate across them.",
+          )} ${t("ai_assist_ws_lines_hint", "One per line, or separated by commas.")}`}
+          count={webSearchCredentialCount(
+            t,
+            "mcp",
+            splitLines(value.serverUrls).length,
           )}
-          itemLabel={t("ai_assist_ws_item_url", "URL")}
-          values={value.serverUrls}
+          text={value.serverUrls}
           placeholder="http://localhost:8000/search"
-          onChange={setServerUrls}
+          error={urlError}
+          onChange={(serverUrls) => onChange({ ...value, serverUrls })}
         />
       </SettingsGroup>
 
       <SettingsGroup
         title={t("ai_assist_ws_group_authentication", "Authentication")}
       >
-        <Setting
-          controlId="ai-web-search-mcp-headers-add"
+        <LinesSetting
+          id="ai-web-search-mcp-headers"
           label={t("ai_assist_ws_mcp_custom_headers", "Custom headers")}
           description={t(
-            "ai_assist_ws_mcp_custom_headers_desc",
-            "Headers sent with each request, such as Authorization or API keys.",
+            "ai_assist_ws_mcp_headers_lines_desc",
+            "Sent with each request. Write each one on its own line, with its name, a colon and its value.",
           )}
-        >
-          <OLButton
-            variant="secondary"
-            size="sm"
-            type="button"
-            onClick={addHeader}
-          >
-            {t("ai_assist_ws_mcp_add_header", "Add header")}
-          </OLButton>
-        </Setting>
-
-        {value.headers.length > 0 && (
-          <div className="web-search-setting-list">
-            {value.headers.map((header, idx) => {
-              const isSensitive = isSensitiveHeaderKey(header.key);
-              const isRevealed = Boolean(revealedHeaders[idx]);
-              const inputType =
-                !isSensitive || isRevealed ? "text" : "password";
-
-              return (
-                <div key={idx} className="d-flex gap-2 align-items-center">
-                  <OLFormControl
-                    id={`ai-web-search-mcp-header-key-${idx}`}
-                    size="sm"
-                    type="text"
-                    autoComplete="off"
-                    className="web-search-setting-input"
-                    value={header.key}
-                    placeholder={t(
-                      "ai_assist_ws_mcp_header_name",
-                      "Header name",
-                    )}
-                    onChange={(e) => updateHeader(idx, "key", e.target.value)}
-                  />
-                  <OLFormControl
-                    id={`ai-web-search-mcp-header-value-${idx}`}
-                    size="sm"
-                    type={inputType}
-                    autoComplete="off"
-                    className="flex-grow-1"
-                    value={header.value}
-                    placeholder={t("ai_assist_ws_mcp_header_value", "Value")}
-                    onChange={(e) => updateHeader(idx, "value", e.target.value)}
-                  />
-                  {isSensitive && (
-                    <OLTooltip
-                      id={`ai-web-search-mcp-header-toggle-${idx}`}
-                      description={
-                        isRevealed
-                          ? t(
-                              "ai_assist_ws_mcp_hide_header",
-                              "Hide header value",
-                            )
-                          : t(
-                              "ai_assist_ws_mcp_show_header",
-                              "Show header value",
-                            )
-                      }
-                    >
-                      <span>
-                        <OLIconButton
-                          id={`ai-web-search-mcp-header-toggle-btn-${idx}`}
-                          variant="secondary"
-                          size="sm"
-                          type="button"
-                          onClick={() =>
-                            setRevealedHeaders((prev) => ({
-                              ...prev,
-                              [idx]: !prev[idx],
-                            }))
-                          }
-                          accessibilityLabel={
-                            isRevealed
-                              ? t(
-                                  "ai_assist_ws_mcp_hide_header_for",
-                                  "Hide header value for __name__",
-                                  { name: header.key || idx + 1 },
-                                )
-                              : t(
-                                  "ai_assist_ws_mcp_show_header_for",
-                                  "Show header value for __name__",
-                                  { name: header.key || idx + 1 },
-                                )
-                          }
-                          icon={isRevealed ? "visibility_off" : "visibility"}
-                        />
-                      </span>
-                    </OLTooltip>
-                  )}
-                  <OLTooltip
-                    id={`ai-web-search-mcp-header-remove-${idx}`}
-                    description={t("ai_assist_remove", "Remove")}
-                  >
-                    <span>
-                      <OLIconButton
-                        variant="danger-ghost"
-                        size="sm"
-                        type="button"
-                        onClick={() => removeHeader(idx)}
-                        accessibilityLabel={t(
-                          "ai_assist_ws_mcp_remove_header_n",
-                          "Remove header __index__",
-                          { index: idx + 1 },
-                        )}
-                        icon="delete"
-                      />
-                    </span>
-                  </OLTooltip>
-                </div>
-              );
-            })}
-          </div>
-        )}
+          text={value.headers}
+          placeholder={"Authorization: Bearer ...\nX-API-Key: ..."}
+          invalid={headersFromText(value.headers).some(isBrokenHeader)}
+          split={splitHeaderLines}
+          onChange={(headers) => onChange({ ...value, headers })}
+        />
       </SettingsGroup>
     </>
   );

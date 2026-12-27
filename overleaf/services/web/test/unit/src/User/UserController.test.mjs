@@ -786,6 +786,19 @@ describe('UserController', function () {
       })
     })
 
+    it('should ignore the email when users manage a list of confirmed emails', async function (ctx) {
+      ctx.Features.hasFeature.withArgs('multiple-emails').returns(true)
+      ctx.req.body.email = ctx.newEmail
+      await new Promise(resolve => {
+        ctx.res.sendStatus = code => {
+          code.should.equal(200)
+          resolve()
+        }
+        ctx.UserController.updateUserSettings(ctx.req, ctx.res)
+      })
+      ctx.UserUpdater.promises.changeEmailAddress.should.not.have.been.called
+    })
+
     it('should call the user updater with the new email and user _id', function (ctx) {
       return new Promise(resolve => {
         ctx.req.body.email = ctx.newEmail.toUpperCase()

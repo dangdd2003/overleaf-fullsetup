@@ -1,5 +1,6 @@
 import classNames from 'classnames'
 import type { ReactNode } from 'react'
+import { useTranslation } from 'react-i18next'
 import type { FileOperation } from '../../services/types/file-operation'
 import OLTag from '@/shared/components/ol/ol-tag'
 
@@ -14,6 +15,14 @@ export default function HistoryFileTreeItem({
   operation,
   icons,
 }: FileTreeItemProps) {
+  const { t } = useTranslation()
+  const operationLabels: Record<FileOperation, string> = {
+    added: t('file_action_created'),
+    edited: t('file_action_edited'),
+    renamed: t('file_action_renamed'),
+    removed: t('file_action_deleted'),
+  }
+
   return (
     <div className="history-file-tree-item" role="presentation">
       {icons}
@@ -26,7 +35,9 @@ export default function HistoryFileTreeItem({
           {name}
         </div>
         {operation && (
-          <OLTag className="history-file-tree-item-badge">{operation}</OLTag>
+          <OLTag className="history-file-tree-item-badge">
+            {operationLabels[operation]}
+          </OLTag>
         )}
       </div>
     </div>

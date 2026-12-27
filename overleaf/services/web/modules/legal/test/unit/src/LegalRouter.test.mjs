@@ -51,7 +51,7 @@ describe('LegalRouter', function () {
     expect(whitelist).to.deep.equal(['/legal'])
   })
 
-  it('serves upstream robots.txt with only /legal allowed', async function () {
+  it('serves upstream robots.txt with only the homepage, /legal and assets allowed', async function () {
     await loadRouter()
     const { default: LegalRouter } =
       await import('../../../app/src/LegalRouter.mjs')
@@ -65,8 +65,10 @@ describe('LegalRouter', function () {
     const res = { type: vi.fn().mockReturnThis(), send: vi.fn() }
     appRoutes['/robots.txt'][0]({}, res)
     expect(res.type).toHaveBeenCalledWith('text/plain')
-    expect(res.send).toHaveBeenCalledWith(
-      'User-agent: *\nAllow: /legal\nDisallow: /\n'
-    )
+    const lines = res.send.mock.calls[0][0].trim().split('\n')
+    expect(lines[0]).to.equal('User-agent: *')
+    expect(lines).to.include.members(['Allow: /$', 'Allow: /legal'])
+    expect(lines).to.not.include('Allow: /')
+    expect(lines.at(-1)).to.equal('Disallow: /')
   })
 })

@@ -242,15 +242,15 @@ export const EDITOR_THEME_PALETTES = {
   overleaf: {
     bg: '#FFFFFF',
     fg: 'black',
-    gutterBg: '#f0f0f0',
-    gutterFg: '#333',
+    gutterBg: '#f1f5f9',
+    gutterFg: '#3e4d5e',
     dark: false,
   },
   overleaf_dark: {
-    bg: '#1b222c',
-    fg: '#f8f8f2',
-    gutterBg: '#1b222c',
-    gutterFg: 'rgb(144,145,148)',
+    bg: '#151c26',
+    fg: '#f1f5f9',
+    gutterBg: '#151c26',
+    gutterFg: '#7c8fa3',
     dark: true,
   },
   pastel_on_dark: {

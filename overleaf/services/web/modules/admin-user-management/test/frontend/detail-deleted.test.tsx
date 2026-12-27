@@ -112,10 +112,9 @@ describe('admin user detail for a deleted account', function () {
     render(<AdminUserDetailPage />)
 
     await screen.findByText('ada@home.example')
-    expect(screen.queryByRole('button', { name: 'Make Primary' })).to.be.null
-    expect(
-      screen.queryByPlaceholderText('Add secondary email address...')
-    ).to.be.null
+    expect(screen.queryByRole('button', { name: 'Make primary' })).to.be.null
+    expect(screen.queryByRole('button', { name: 'Add another email' })).to.be
+      .null
 
     fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
 

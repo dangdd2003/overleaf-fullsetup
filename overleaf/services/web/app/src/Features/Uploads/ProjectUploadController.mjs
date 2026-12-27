@@ -283,6 +283,7 @@ async function importDocument(req, res) {
   const { path } = file
   const conversionType = query.type
   if (!['docx', 'markdown'].includes(conversionType)) {
+    await fsPromises.unlink(path).catch(() => {})
     return res.status(400).json({
       success: false,
       error: req.i18n.translate('invalid_import_type'),

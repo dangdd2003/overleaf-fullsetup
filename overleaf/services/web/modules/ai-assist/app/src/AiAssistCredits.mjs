@@ -80,6 +80,11 @@ const USAGE_SOURCES = new Map([
 ])
 const USAGE_CATEGORIES = new Set(USAGE_SOURCES.values())
 
+// The monthly ceiling in milli-credits. No limit (null allowance) is unbounded.
+function monthlyCapMilli(allowance, bonusMilli) {
+  return allowance === null ? Infinity : allowance * 1000 + bonusMilli
+}
+
 function usageIncrements(category, monthlyMilli, topUpMilli, requests) {
   const key = `featureUsage.${category}`
   return {
@@ -250,14 +255,17 @@ export function createCreditService({
     const bonusMilli = cycle?.bonus ?? 0
     const used = fromMilli(usedMilli)
     const bonus = fromMilli(bonusMilli)
-    const monthlyRemainingMilli = Math.max(
-      0,
-      ctx.allowance * 1000 + bonusMilli - usedMilli
-    )
-    const monthlyRemaining = fromMilli(monthlyRemainingMilli)
+    // Without a limit there is no balance to show: monthlyRemaining and remaining are null.
     const walletSummary = summarizeWallet(walletDoc, ctx.instant)
     const topUpRemaining = fromMilli(walletSummary.totalMilli)
-    const remaining = fromMilli(monthlyRemainingMilli + walletSummary.totalMilli)
+    const unlimited = ctx.allowance === null
+    const monthlyRemainingMilli = unlimited
+      ? null
+      : Math.max(0, monthlyCapMilli(ctx.allowance, bonusMilli) - usedMilli)
+    const monthlyRemaining = unlimited ? null : fromMilli(monthlyRemainingMilli)
+    const remaining = unlimited
+      ? null
+      : fromMilli(monthlyRemainingMilli + walletSummary.totalMilli)
     return {
       allowance: ctx.allowance,
       customAllowance: ctx.customAllowance,
@@ -361,7 +369,7 @@ export function createCreditService({
     // The hold's ceiling excludes later allowance changes, grants and resets.
     const limit = scope
       ? (cycleDoc.resetId === scope.resetId ? scope.monthlyLimit : 0)
-      : ctx.allowance * 1000 + cycleDoc.bonus
+      : monthlyCapMilli(ctx.allowance, cycleDoc.bonus)
     const eligibleLots = scope && new Map(scope.walletAmounts)
     const monthly = Math.min(milliCredits, Math.max(0, limit - cycleDoc.used),
       scope?.monthlyAvailable ?? Infinity)
@@ -766,7 +774,7 @@ export function createCreditService({
       if (!cycle) throw new Error('credit cycle not found')
       await (await getLedger()).insertOne({
         ...entry,
-        amountMilli: before ? Math.min(before.used, ctx.allowance * 1000 + before.bonus) : entry.amountMilli,
+        amountMilli: before ? Math.min(before.used, monthlyCapMilli(ctx.allowance, before.bonus)) : entry.amountMilli,
         userId: ctx.uid, bucket: 'cycle', createdAt: ctx.instant,
       }, { session })
       return balance(ctx, cycle, await (await getWallets()).findOne({ _id: ctx.uid }, { session }))

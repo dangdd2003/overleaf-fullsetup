@@ -5,7 +5,10 @@ import Changes from './changes'
 import MetadataUsersList from './metadata-users-list'
 import Origin from './origin'
 import HistoryDropdown from './dropdown/history-dropdown'
-import { formatTime, relativeDate } from '../../../utils/format-date'
+import {
+  formatHistoryDateTime,
+  formatHistoryDayHeading,
+} from '@/features/history/utils/format-history-date'
 import { orderBy } from 'lodash'
 import { LoadedUpdate } from '../../services/types/update'
 import classNames from 'classnames'
@@ -84,7 +87,7 @@ function HistoryVersion({
               selectionState === 'lowerSelected',
           })}
         >
-          <time>{relativeDate(update.meta.end_ts)}</time>
+          <time>{formatHistoryDayHeading(update.meta.end_ts)}</time>
         </div>
       ) : null}
       <div
@@ -158,7 +161,7 @@ function HistoryVersion({
               className="history-version-metadata-time"
               data-testid="history-version-metadata-time"
             >
-              <b>{formatTime(update.meta.end_ts, 'Do MMMM, h:mm a')}</b>
+              <b>{formatHistoryDateTime(update.meta.end_ts)}</b>
             </time>
             {orderedLabels.map(label => (
               <TagTooltip

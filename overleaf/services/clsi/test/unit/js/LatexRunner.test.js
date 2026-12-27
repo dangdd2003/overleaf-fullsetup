@@ -1,5 +1,6 @@
 import { vi, expect, describe, beforeEach, it } from 'vitest'
 import sinon from 'sinon'
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 
@@ -164,6 +165,81 @@ describe('LatexRunner', () => {
           '-lualatex',
           '$COMPILE_DIR/main-file.tex',
         ])
+      })
+    })
+
+    describe('with LaTeX', () => {
+      let code
+
+      beforeEach(async ctx => {
+        ctx.compiler = 'latex'
+        await new Promise((resolve, reject) =>
+          ctx.call(err => (err ? reject(err) : resolve()))
+        )
+        const command = ctx.CommandRunner.run.firstCall.args[1]
+        expect(command.slice(-4, -1)).to.deep.equal([
+          '-pdfdvi',
+          '-e',
+          command.at(-2),
+        ])
+        code = command.at(-2)
+      })
+
+      const dvipdf = current =>
+        execFileSync('perl', [
+          '-e',
+          `our $dvipdf = $ARGV[0]; ${code} print $dvipdf`,
+          current,
+        ]).toString()
+
+      it('keeps the options of the image and the command of a project', () => {
+        expect(dvipdf('dvipdf -dNOSAFER -dA=1 %O %S %D')).to.match(
+          /^dvips .* \| perl .* \| gs .* -sOutputFile=%D -dNOSAFER -dA=1 %O -$/
+        )
+        const custom = 'dvipdfmx %O -o %D %S'
+        expect(dvipdf(custom)).to.equal(custom)
+      })
+
+      it('leaves images that are not PostScript out of the PostScript', () => {
+        const filter = dvipdf('dvipdf %O %S %D').match(/\| (perl .*) \| gs/)[1]
+        const document = (name, data) =>
+          Buffer.concat([
+            Buffer.from(`before\n%%BeginDocument: ${name}\n`),
+            Buffer.from(data, 'latin1'),
+            Buffer.from('\n%%EndDocument\nafter\n'),
+          ])
+        const run = input => execFileSync('sh', ['-c', filter], { input })
+        const empty = 'before\n%%BeginDocument: a\n%%EndDocument\nafter\n'
+        for (const data of [
+          '\xff\xd8\xff\xe0 a\n\x00\n%%x',
+          '\x89PNG\r\n\x1a\nb',
+          '%PDF-1.5\nc',
+        ]) {
+          expect(run(document('a', data)).toString()).to.equal(empty)
+        }
+        const eps = document('a.eps', '%!PS-Adobe-3.0 EPSF-3.0\n0 0 moveto\xff')
+        expect(run(eps).equals(eps)).to.equal(true)
+        const twice = Buffer.concat([document('a', '%PDF-'), eps])
+        expect(run(twice).toString('latin1')).to.equal(
+          empty + eps.toString('latin1')
+        )
+      })
+    })
+
+    describe('with PhiTeX', () => {
+      it('hands the latexmk command to its script, without an engine', async ctx => {
+        ctx.compiler = 'phitex'
+        await new Promise((resolve, reject) =>
+          ctx.call(err => (err ? reject(err) : resolve()))
+        )
+        const command = ctx.CommandRunner.run.firstCall.args[1]
+        expect(command.slice(0, 2)).to.deep.equal(['sh', '-c'])
+        expect(command.slice(3, 5)).to.deep.equal([
+          '/opt/phitex/compile.sh',
+          'latexmk',
+        ])
+        expect(command.at(-2)).to.equal('-f')
+        expect(command.at(-1)).to.equal('$COMPILE_DIR/main-file.tex')
       })
     })
 

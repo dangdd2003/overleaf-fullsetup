@@ -15,6 +15,7 @@ import { useEditorOpenDocContext } from '@/features/ide-react/context/editor-ope
 import useEventListener from '@/shared/hooks/use-event-listener'
 import { CursorPosition } from '@/features/ide-react/types/cursor-position'
 import { isValidTeXFile } from '@/main/is-valid-tex-file'
+import { getSynctexPageFile } from '@/features/pdf-preview/util/output-files'
 import { PdfScrollPosition } from '@/shared/hooks/use-pdf-scroll-position'
 import {
   showFileErrorToast,
@@ -32,8 +33,14 @@ export default function useSynctex(): {
   const { projectId, project } = useProjectContext()
   const rootDocId = project?.rootDocId
 
-  const { clsiServerId, pdfFile, position, setShowLogs, setHighlights } =
-    useCompileContext()
+  const {
+    clsiServerId,
+    pdfFile,
+    compiledPages,
+    position,
+    setShowLogs,
+    setHighlights,
+  } = useCompileContext()
 
   const { selectedEntities } = useFileTreeData()
   const { findEntityByPath, dirname, pathInFolder } = useFileTreePathContext()
@@ -115,6 +122,8 @@ export default function useSynctex(): {
       }
       if (pdfFile?.editorId) params += `&editorId=${pdfFile.editorId}`
       if (pdfFile?.build) params += `&buildId=${pdfFile.build}`
+      const pageFile = getSynctexPageFile(compiledPages)
+      if (pageFile) params += `&pageFile=${pageFile}`
 
       getJSON(`/project/${projectId}/sync/code?${params}`, { signal })
         .then(data => {
@@ -133,6 +142,7 @@ export default function useSynctex(): {
     },
     [
       pdfFile,
+      compiledPages,
       clsiServerId,
       isMounted,
       projectId,
@@ -230,6 +240,8 @@ export default function useSynctex(): {
       }
       if (pdfFile?.editorId) params.set('editorId', pdfFile.editorId)
       if (pdfFile?.build) params.set('buildId', pdfFile.build)
+      const pageFile = getSynctexPageFile(compiledPages, position.page + 1)
+      if (pageFile) params.set('pageFile', pageFile)
 
       getJSON(`/project/${projectId}/sync/pdf?${params}`, { signal })
         .then(data => {
@@ -248,6 +260,7 @@ export default function useSynctex(): {
     },
     [
       pdfFile,
+      compiledPages,
       clsiServerId,
       projectId,
       signal,

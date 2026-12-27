@@ -36,7 +36,7 @@ SandboxedModule.configure({
     // the sandbox (missing TextEncoder)
     '@overleaf/validation-tools': require('@overleaf/validation-tools'),
   },
-  globals: { Buffer, JSON, Math, console, process, URL },
+  globals: { AbortSignal, Buffer, JSON, Math, console, process, URL },
   sourceTransformers: {
     removeNodePrefix: function (source) {
       return source.replace(/require\(['"]node:/g, "require('")

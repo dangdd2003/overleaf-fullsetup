@@ -59,10 +59,15 @@ describe('openapi.json stays in sync with the real routers', function () {
       path.join(MODULES, 'google-drive-sync/app/src/GoogleDriveRouter.mjs'),
       'publicApiRouter'
     ),
-  ]
+    ...extractRoutes(
+      path.join(MODULES, 'dropbox-sync/app/src/DropboxRouter.mjs'),
+      'publicApiRouter'
+    ),
+    // nginx answers 404 for these (server-ce/nginx/overleaf.conf)
+  ].filter(route => !route.path.startsWith('/health_check'))
 
   it('found every known public route', function () {
-    expect(allRoutes.length).to.equal(72)
+    expect(allRoutes.length).to.equal(71)
   })
 
   it('documents every extracted route with a matching method', function () {

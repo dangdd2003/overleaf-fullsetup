@@ -55,6 +55,26 @@ describe('synctex lookups', function () {
     expect(url).to.contain('clsiserverid=cls-1')
   })
 
+  it('uses the SyncTeX file of the newest pages up to the last of them', async function () {
+    fetchMock.get(new RegExp('/sync/pdf'), { code: [{ file: 'a.tex', line: 1 }] })
+    const url = (name: string) => `/project/p/build/b/output/page-${name}.pdf?x=1`
+    const compiledPages = {
+      id: 1,
+      pages: [
+        { page: 3, url: url('0123456789abcdef') },
+        { page: 4, url: url('fedcba9876543210') },
+      ],
+    }
+    const pageFile = async (page: number) => {
+      await sourceAtPdfPoint('p', { page, h: 1, v: 1 }, { compiledPages })
+      const { url } = fetchMock.callHistory.lastCall()!
+      return new URL(url, 'http://localhost').searchParams.get('pageFile')
+    }
+    expect(await pageFile(2)).to.equal('page-fedcba9876543210.pdf')
+    expect(await pageFile(4)).to.equal('page-fedcba9876543210.pdf')
+    expect(await pageFile(5)).to.equal(null)
+  })
+
   it('returns nothing when synctex finds no source', async function () {
     fetchMock.get(new RegExp('/sync/pdf'), { code: [] })
     expect(

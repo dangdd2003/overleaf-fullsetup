@@ -27,8 +27,12 @@ block append meta
 		meta(name='ol-admin-bulk-import-enabled' content='true')
 	if settings.enablePythonRunner
 		meta(name='ol-admin-python-runner-enabled' content='true')
-	if settings.enableFastCompile
-		meta(name='ol-admin-fast-compile-enabled' content='true')
+	if settings.enableCurrentPageCompile
+		meta(name='ol-admin-current-page-compile-enabled' content='true')
+	if settings.safeCompilers.includes('phitex')
+		meta(name='ol-admin-phitex-enabled' content='true')
+	if settings.enableTemplateGallery
+		meta(name='ol-admin-template-gallery-enabled' content='true')
 	if settings.splitTestOverrides && settings.splitTestOverrides['intermittent-connection-improvements'] === 'enabled'
 		meta(name='ol-admin-offline-editing-enabled' content='true')
 	if settings.enableGitBridge

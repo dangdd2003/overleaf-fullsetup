@@ -1,6 +1,9 @@
 extends ../layout-react
 
 block vars
+	- var suppressNavbar = true
+	- var suppressFooter = true
+	- var suppressSkipToContent = true
 	- isWebsiteRedesign = true
 
 block entrypointVar
@@ -10,6 +13,16 @@ block append meta
 	meta(name='ol-email' content=email)
 
 block content
-	main#main-content.content
-		.container
-			#register-confirm-email
+	- var customLogo = settings.nav && (settings.nav.custom_logo_light || settings.nav.custom_logo)
+
+	#onboarding-confirm-email
+		.ciam-enabled.ciam-layout
+			header.ciam-logo
+				if customLogo
+					a.brand.ciam-image-link(href='/' aria-label=settings.appName style=`background-image:url("${customLogo}")`)
+				else
+					a.brand.overleaf-ds-logo.ciam-image-link(href='/' aria-label=settings.appName)
+
+			.ciam-container
+				main#main-content.ciam-card
+					#register-confirm-email

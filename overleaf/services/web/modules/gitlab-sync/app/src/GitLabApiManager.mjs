@@ -1,4 +1,5 @@
 import GitlabSyncSettings from './ModuleSettings.mjs'
+import GuardedHttpClient from '../../../file-sync/app/src/GuardedHttpClient.mjs'
 import {
   encodedProjectPath,
   validateRepoName,
@@ -8,6 +9,7 @@ import {
 const USER_AGENT = 'overleaf-gitlab-sync'
 const REQUEST_TIMEOUT_MS = 20 * 1000
 const PER_PAGE = 50
+export const GITLAB_COM = 'https://gitlab.com'
 
 // Maps GitLab's rate limit headers to an ISO retry time. Retry-After is in
 // seconds; RateLimit-Reset is a Unix epoch in seconds.
@@ -31,20 +33,46 @@ function _error(code, status, message, extra = {}) {
   return err
 }
 
-// accessToken is passed per call; the manager holds no credentials.
-async function _request(accessToken, method, apiPath, body) {
-  const url = `${GitlabSyncSettings.apiBase}${apiPath}`
-  const res = await fetch(url, {
+async function _send({ token, serverUrl }, method, apiPath, body) {
+  const options = {
     method,
     headers: {
-      Authorization: `Bearer ${accessToken}`,
+      Authorization: `Bearer ${token}`,
       Accept: 'application/json',
       'User-Agent': USER_AGENT,
       ...(body != null ? { 'Content-Type': 'application/json' } : {}),
     },
     body: body != null ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-  })
+  }
+  if (serverUrl === GITLAB_COM) {
+    return fetch(`${GitlabSyncSettings.apiBase}${apiPath}`, {
+      ...options,
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    })
+  }
+  // The user entered this address, so only the guarded client may call it
+  try {
+    const res = await GuardedHttpClient.request(`${serverUrl}/api/v4${apiPath}`, {
+      ...options,
+      timeoutMs: REQUEST_TIMEOUT_MS,
+      readErrorBody: true,
+    })
+    return new Response(res.body.length ? res.body : null, {
+      status: res.status,
+      headers: { 'x-next-page': res.headers['x-next-page'] || '' },
+    })
+  } catch (err) {
+    if (err.code !== 'http_error') throw err
+    return new Response(err.body, {
+      status: err.status,
+      headers: err.retryAfterMs == null ? {} : { 'retry-after': String(Math.ceil(err.retryAfterMs / 1000)) },
+    })
+  }
+}
+
+// session is { token, serverUrl }, passed per call; the manager holds no credentials.
+async function _request(session, method, apiPath, body) {
+  const res = await _send(session, method, apiPath, body)
   if (res.status === 401) {
     throw _error('reconnect_required', 401, 'GitLab authorization failed')
   }
@@ -73,7 +101,10 @@ async function _request(accessToken, method, apiPath, body) {
     throw _error('gitlab_api_error', res.status >= 500 ? 502 : 400, `GitLab API responded ${res.status}`)
   }
   if (res.status === 204) return { body: null, headers: res.headers }
-  return { body: await res.json(), headers: res.headers }
+  const reply = await res.json().catch(() => {
+    throw _error('gitlab_api_error', 502, 'GitLab sent an invalid reply')
+  })
+  return { body: reply, headers: res.headers }
 }
 
 function _nextPage(headers) {
@@ -81,8 +112,9 @@ function _nextPage(headers) {
   return next ? Number(next) : null
 }
 
-async function getUser(accessToken) {
-  const { body } = await _request(accessToken, 'GET', '/user')
+async function getUser(session) {
+  const { body } = await _request(session, 'GET', '/user')
+  if (typeof body?.username !== 'string') throw _error('gitlab_api_error', 502, 'GitLab returned no user')
   return {
     id: body.id,
     username: body.username,
@@ -92,7 +124,7 @@ async function getUser(accessToken) {
 
 // Projects the user is a member of, matched by name or path.
 // `search` is passed as a query parameter, never concatenated into the path.
-async function listRepos(accessToken, { search = '', page = 1 } = {}) {
+async function listRepos(session, { search = '', page = 1 } = {}) {
   const qs = new URLSearchParams({
     membership: 'true',
     simple: 'true',
@@ -101,7 +133,7 @@ async function listRepos(accessToken, { search = '', page = 1 } = {}) {
     page: String(page),
   })
   if (search) qs.set('search', search.slice(0, 128))
-  const { body, headers } = await _request(accessToken, 'GET', `/projects?${qs}`)
+  const { body, headers } = await _request(session, 'GET', `/projects?${qs}`)
   const next = _nextPage(headers)
   return {
     repos: body.filter(p => {
@@ -119,27 +151,27 @@ async function listRepos(accessToken, { search = '', page = 1 } = {}) {
 
 // Namespaces the user may create projects in: groups at Developer or above,
 // plus the user's own namespace.
-async function listOwners(accessToken, username) {
+async function listOwners(session, username) {
   const { body } = await _request(
-    accessToken,
+    session,
     'GET',
     `/groups?min_access_level=30&all_available=false&per_page=${PER_PAGE}`
   )
   const owners = body.map(g => ({ login: g.full_path, id: g.id }))
   if (username) {
     const qs = new URLSearchParams({ search: username, per_page: '5' })
-    const { body: spaces } = await _request(accessToken, 'GET', `/namespaces?${qs}`)
+    const { body: spaces } = await _request(session, 'GET', `/namespaces?${qs}`)
     const own = spaces.find(n => n.kind === 'user' && n.path === username)
     if (own) owners.unshift({ login: own.full_path, id: own.id, personal: true })
   }
   return owners
 }
 
-async function listBranches(accessToken, repo, page = 1) {
+async function listBranches(session, repo, page = 1) {
   validateRepoRef({ ...repo, branch: null })
   const qs = new URLSearchParams({ per_page: String(PER_PAGE), page: String(page) })
   const { body, headers } = await _request(
-    accessToken,
+    session,
     'GET',
     `/projects/${encodedProjectPath(repo)}/repository/branches?${qs}`
   )
@@ -149,10 +181,10 @@ async function listBranches(accessToken, repo, page = 1) {
   }
 }
 
-async function getRepo(accessToken, repo) {
+async function getRepo(session, repo) {
   validateRepoRef(repo)
   const { body } = await _request(
-    accessToken,
+    session,
     'GET',
     `/projects/${encodedProjectPath(repo)}`
   )
@@ -160,9 +192,9 @@ async function getRepo(accessToken, repo) {
 }
 
 // namespaceId comes from listOwners, never from the request body directly.
-async function createRepo(accessToken, { name, namespaceId, isPrivate }) {
+async function createRepo(session, { name, namespaceId, isPrivate }) {
   validateRepoName(name)
-  const { body } = await _request(accessToken, 'POST', '/projects', {
+  const { body } = await _request(session, 'POST', '/projects', {
     name,
     path: name,
     ...(namespaceId == null ? {} : { namespace_id: Number(namespaceId) }),
@@ -175,15 +207,28 @@ async function createRepo(accessToken, { name, namespaceId, isPrivate }) {
 // GitLab's compare endpoint returns the commits in `to` that are not in
 // `from`. It caps the commit list, so a truncated list is a lower bound;
 // the count is the length of that array.
-async function countIncoming(accessToken, repo, baseSha, headRef) {
+async function countIncoming(session, repo, baseSha, headRef) {
   validateRepoRef({ ...repo, branch: headRef })
   const qs = new URLSearchParams({ from: baseSha, to: headRef, straight: 'false' })
   const { body } = await _request(
-    accessToken,
+    session,
     'GET',
     `/projects/${encodedProjectPath(repo)}/repository/compare?${qs}`
   )
   return Array.isArray(body.commits) ? body.commits.length : 0
+}
+
+// Returns the address of the merge request, built from its number
+async function openMergeRequest(session, repo, { title, source, target }) {
+  validateRepoRef({ ...repo, branch: target })
+  const { body } = await _request(
+    session,
+    'POST',
+    `/projects/${encodedProjectPath(repo)}/merge_requests`,
+    { title, source_branch: source, target_branch: target }
+  )
+  if (!Number.isInteger(body?.iid)) throw _error('gitlab_api_error', 502, 'GitLab returned no merge request')
+  return `${session.serverUrl}/${repo.owner}/${repo.name}/-/merge_requests/${body.iid}`
 }
 
 const GitLabApiManager = {
@@ -195,6 +240,7 @@ const GitLabApiManager = {
     getRepo,
     createRepo,
     countIncoming,
+    openMergeRequest,
   },
 }
 

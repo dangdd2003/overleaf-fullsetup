@@ -2,18 +2,26 @@ import { Fragment, ReactNode, useEffect, useMemo, useState } from "react";
 import { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import classNames from "classnames";
-import OLButton from "@/shared/components/ol/ol-button";
-import OLIconButton from "@/shared/components/ol/ol-icon-button";
-import OLTooltip from "@/shared/components/ol/ol-tooltip";
 import OLFormControl from "@/shared/components/ol/ol-form-control";
 import OLFormSelect from "@/shared/components/ol/ol-form-select";
-import OLFormSwitch from "@/shared/components/ol/ol-form-switch";
 import Setting from "@/features/ide-settings/components/setting";
-import { SiteIcon } from "./agent/site-icon";
-import { WebSearchProviderType } from "../providers/types";
+import ToggleSetting from "@/features/ide-settings/components/toggle-setting";
+import OLFormFeedback from "@/shared/components/ol/ol-form-feedback";
+import DropdownSetting from "@/features/ide-settings/components/dropdown-setting";
+import {
+  MultiWebSearchSettings,
+  WebSearchProviderType,
+} from "../providers/types";
+import {
+  FieldValue,
+  SectionValues,
+  WebSearchField,
+  WebSearchSection,
+} from "./web-search-fields";
+import { LinesSetting } from "./lines-setting";
 
 /**
- * Building blocks for the web search provider cards. Each option is one row
+ * Building blocks for the web search provider settings. Each option is one row
  * in the layout of Overleaf's own editor settings: its name and what it does
  * on the left, a compact control on the right.
  */
@@ -54,7 +62,7 @@ export const WEB_SEARCH_NOTES: Record<WebSearchProviderType, string> = {
     "Hosted search through api.search.tinyfish.ai with X-API-Key. Free up to daily allowance; pages are read by this server.",
   parallel:
     "Hosted search and page extraction through api.parallel.ai. Every search and page read uses provider credits.",
-  mcp: "Your own search endpoints. This server searches through them and reads pages itself.",
+  mcp: "Your own MCP servers or search endpoints. Pages are read through them when they have a tool for it, otherwise by this server.",
 };
 
 /**
@@ -95,7 +103,10 @@ export const WEB_SEARCH_LINKS: Record<
     icon: "https://websearchapi.ai",
     links: [
       { label: "Website", href: "https://websearchapi.ai" },
-      { label: "API docs", href: "https://websearchapi.ai/docs" },
+      {
+        label: "API docs",
+        href: "https://websearchapi.ai/docs/search-api",
+      },
       { label: "Get API keys", href: "https://websearchapi.ai/dashboard" },
     ],
   },
@@ -151,7 +162,7 @@ export const WEB_SEARCH_LINKS: Record<
     links: [
       { label: "Website", href: "https://langsearch.com" },
       { label: "API docs", href: "https://docs.langsearch.com" },
-      { label: "Get API keys", href: "https://langsearch.com" },
+      { label: "Get API keys", href: "https://langsearch.com/dashboard" },
     ],
   },
   exa: {
@@ -168,7 +179,7 @@ export const WEB_SEARCH_LINKS: Record<
       { label: "Website", href: "https://tinyfish.ai" },
       {
         label: "API docs",
-        href: "https://docs.tinyfish.ai/search-api/reference",
+        href: "https://docs.tinyfish.ai/tinysearch/api/search",
       },
       { label: "Get API keys", href: "https://agent.tinyfish.ai/api-keys" },
     ],
@@ -246,148 +257,96 @@ export function getWebSearchLinkLabel(t: TFunction, label: string): string {
   return key ? t(key, label) : label;
 }
 
-/** A provider: its name, what it is, where to set it up, and an on switch. */
-export function ProviderCard({
-  type,
-  enabled,
-  onToggle,
-  summary,
-  isExpanded = false,
-  onToggleExpand,
-  onRemove,
-  children,
-}: {
-  type: WebSearchProviderType;
-  enabled: boolean;
-  onToggle: (enabled: boolean) => void;
-  summary?: string;
-  isExpanded?: boolean;
-  onToggleExpand?: () => void;
-  onRemove?: () => void;
-  children: ReactNode;
-}) {
-  const { t } = useTranslation();
-  const id = `ai-web-search-${type}-enabled`;
-  const providerLabel = getWebSearchLabel(t, type);
-  return (
-    <div
-      className={classNames("web-search-provider-card", {
-        "is-expanded": isExpanded,
-        "is-collapsed": !isExpanded,
-      })}
-    >
-      <div className="web-search-provider-header">
-        <div className="web-search-provider-title-group">
-          <SiteIcon url={WEB_SEARCH_LINKS[type].icon} />
-          <span className="web-search-provider-name">{providerLabel}</span>
-          {summary && (
-            <span className="web-search-provider-summary">
-              · {summary}
-              {!enabled
-                ? t("ai_assist_web_search_disabled_suffix", " (Disabled)")
-                : ""}
-            </span>
-          )}
-        </div>
-        <div className="web-search-provider-actions">
-          <OLFormSwitch
-            id={id}
-            label={t("ai_assist_web_search_enable_provider", "Enable __name__", {
-              name: providerLabel,
-            })}
-            checked={enabled}
-            onChange={(e) => onToggle(e.target.checked)}
-          />
-          {onToggleExpand && (
-            <OLButton
-              variant="secondary"
-              size="sm"
-              type="button"
-              onClick={onToggleExpand}
-              aria-expanded={isExpanded}
-              aria-label={
-                isExpanded
-                  ? t(
-                      "ai_assist_web_search_done_configuring_provider",
-                      "Done configuring __name__",
-                      { name: providerLabel },
-                    )
-                  : t(
-                      "ai_assist_web_search_configure_provider",
-                      "Configure __name__",
-                      { name: providerLabel },
-                    )
-              }
-            >
-              {isExpanded
-                ? t("ai_assist_done", "Done")
-                : t("ai_assist_edit", "Edit")}
-            </OLButton>
-          )}
-          {onRemove && (
-            <OLButton
-              variant="danger-ghost"
-              size="sm"
-              type="button"
-              onClick={onRemove}
-              aria-label={t(
-                "ai_assist_web_search_remove_provider",
-                "Remove __name__",
-                { name: providerLabel },
-              )}
-            >
-              {t("ai_assist_remove", "Remove")}
-            </OLButton>
-          )}
-        </div>
-      </div>
-      {isExpanded ? (
-        <div className="web-search-provider-body">
-          <p className="web-search-provider-note">{getWebSearchNote(t, type)}</p>
-          <p className="web-search-provider-links">
-            {WEB_SEARCH_LINKS[type].links.map(({ label, href }, index) => (
-              <Fragment key={href}>
-                {index > 0 ? " · " : null}
-                <a href={href} target="_blank" rel="noopener noreferrer">
-                  {getWebSearchLinkLabel(t, label)}
-                </a>
-              </Fragment>
-            ))}
-          </p>
-          {children}
-          {onToggleExpand && (
-            <div className="d-flex justify-content-end mt-3">
-              <OLButton
-                variant="secondary"
-                size="sm"
-                type="button"
-                onClick={onToggleExpand}
-                aria-expanded={isExpanded}
-              >
-                {t("ai_assist_done", "Done")}
-              </OLButton>
-            </div>
-          )}
-        </div>
-      ) : null}
-    </div>
-  );
+type ProviderConfigs = MultiWebSearchSettings["providers"];
+type Credential = "apiKeys" | "baseUrls" | "serverUrls";
+
+/** Every provider, in the order they are offered, with what it is set up by. */
+export const WEB_SEARCH_CREDENTIALS: Record<
+  WebSearchProviderType,
+  { list: Credential; placeholder: string }
+> = {
+  searxng: { list: "baseUrls", placeholder: "http://searxng:8080" },
+  ollama: { list: "apiKeys", placeholder: "" },
+  websearchapi: { list: "apiKeys", placeholder: "" },
+  tavily: { list: "apiKeys", placeholder: "tvly-..." },
+  firecrawl: { list: "apiKeys", placeholder: "fc-..." },
+  firecrawlSelfHosted: {
+    list: "baseUrls",
+    placeholder: "http://firecrawl:3002",
+  },
+  jina: { list: "apiKeys", placeholder: "jina_..." },
+  langsearch: { list: "apiKeys", placeholder: "sk-..." },
+  exa: { list: "apiKeys", placeholder: "" },
+  tinyfish: { list: "apiKeys", placeholder: "sk-tinyfish-..." },
+  parallel: { list: "apiKeys", placeholder: "" },
+  mcp: { list: "serverUrls", placeholder: "http://localhost:8000/search" },
+};
+
+/** The API keys or addresses a provider is set up with. */
+export function webSearchCredentials(
+  type: WebSearchProviderType,
+  config?: ProviderConfigs[WebSearchProviderType],
+): string[] {
+  const list = WEB_SEARCH_CREDENTIALS[type].list;
+  return (config as Partial<Record<Credential, string[]>>)?.[list] ?? [];
 }
 
-/** A heading for one of a provider's APIs, e.g. its Search or Scraper API. */
-export function ApiHeading({
-  title,
-  description,
-}: {
-  title: string;
-  description: ReactNode;
-}) {
-  return (
-    <div className="web-search-api-heading">
-      <h6>{title}</h6>
-      <p>{description}</p>
-    </div>
-  );
+export function webSearchCredentialCount(
+  t: TFunction,
+  type: WebSearchProviderType,
+  count: number,
+): string {
+  switch (WEB_SEARCH_CREDENTIALS[type].list) {
+    case "apiKeys":
+      if (count === 0) return t("ai_assist_ws_no_api_keys", "No API keys");
+      return count === 1
+        ? t("ai_assist_web_search_count_api_key_one", "1 API key")
+        : t("ai_assist_web_search_count_api_key_other", "__count__ API keys", {
+            count,
+          });
+    case "baseUrls":
+      if (count === 0) return t("ai_assist_ws_no_instances", "No instances");
+      return count === 1
+        ? t("ai_assist_web_search_count_instance_one", "1 instance")
+        : t("ai_assist_web_search_count_instance_other", "__count__ instances", {
+            count,
+          });
+    case "serverUrls":
+      if (count === 0) return t("ai_assist_ws_no_endpoints", "No endpoints");
+      return count === 1
+        ? t("ai_assist_web_search_count_endpoint_one", "1 endpoint")
+        : t("ai_assist_web_search_count_endpoint_other", "__count__ endpoints", {
+            count,
+          });
+  }
+}
+
+export function webSearchCredentialNote(
+  t: TFunction,
+  type: WebSearchProviderType,
+): string {
+  switch (type) {
+    case "searxng":
+      return t(
+        "ai_assist_ws_searxng_urls_desc",
+        "Each instance must allow JSON output. Searches rotate across them.",
+      );
+    case "firecrawlSelfHosted":
+      return t(
+        "ai_assist_ws_firecrawl_self_hosted_urls_desc",
+        "The address of each Firecrawl API. Requests rotate across them.",
+      );
+    case "mcp":
+      return t(
+        "ai_assist_ws_mcp_urls_desc",
+        "The address of each search endpoint. Requests rotate across them.",
+      );
+    default:
+      return t(
+        "ai_assist_ws_api_keys_desc",
+        "Requests rotate across the keys. Saved keys are encrypted and never shown again.",
+      );
+  }
 }
 
 /** A group of rows under a divider title, as in the editor's settings. */
@@ -414,9 +373,8 @@ export function TextSetting({
   placeholder,
   onChange,
   wide = false,
-  type = "text",
-  min,
-  max,
+  inputMode,
+  error,
 }: {
   id: string;
   label: string;
@@ -425,25 +383,27 @@ export function TextSetting({
   placeholder: string;
   onChange: (value: string) => void;
   wide?: boolean;
-  type?: "text" | "number";
-  min?: number;
-  max?: number;
+  inputMode?: "numeric" | "decimal";
+  error?: string;
 }) {
   return (
     <Setting controlId={id} label={label} description={description}>
-      <OLFormControl
-        id={id}
-        size="sm"
-        type={type}
-        min={min}
-        max={max}
+      <div
         className={classNames("web-search-setting-input", {
           "is-wide": wide,
         })}
-        value={value}
-        placeholder={placeholder}
-        onChange={(e) => onChange(e.target.value)}
-      />
+      >
+        <OLFormControl
+          id={id}
+          size="sm"
+          inputMode={inputMode}
+          isInvalid={Boolean(error)}
+          value={value}
+          placeholder={placeholder}
+          onChange={(e) => onChange(e.target.value)}
+        />
+        {error && <OLFormFeedback type="invalid">{error}</OLFormFeedback>}
+      </div>
     </Setting>
   );
 }
@@ -495,12 +455,14 @@ export function DateSetting({
   description,
   value,
   onChange,
+  error,
 }: {
   id: string;
   label: string;
   description: ReactNode;
   value: string;
   onChange: (value: string) => void;
+  error?: string;
 }) {
   const { t } = useTranslation();
   const [parts, setParts] = useState(() => dateParts(value));
@@ -570,6 +532,7 @@ export function DateSetting({
             id={`${id}-${part}`}
             size="sm"
             aria-label={`${label}: ${names[part].toLowerCase()}`}
+            isInvalid={Boolean(error)}
             value={parts[part]}
             onChange={(e) => choose(part, e.target.value)}
           >
@@ -581,86 +544,119 @@ export function DateSetting({
             ))}
           </OLFormSelect>
         ))}
+        {error && (
+          <OLFormFeedback type="invalid" className="d-block w-100">
+            {error}
+          </OLFormFeedback>
+        )}
       </div>
     </Setting>
   );
 }
 
-/** Several values of one kind, such as API keys or instance URLs. */
-export function ListSetting({
-  id,
-  label,
-  description,
-  itemLabel,
+/** The options of one API, each in the control its kind calls for. */
+export function WebSearchFields({
+  idPrefix,
+  section,
   values,
-  placeholder,
-  secret = false,
+  errors,
   onChange,
 }: {
-  id: string;
-  label: string;
-  description: ReactNode;
-  itemLabel: string;
-  values: string[];
-  placeholder: string;
-  secret?: boolean;
-  onChange: (values: string[]) => void;
+  idPrefix: string;
+  section: WebSearchSection;
+  values: SectionValues;
+  errors: Record<string, string>;
+  onChange: (key: string, value: FieldValue) => void;
 }) {
-  const { t } = useTranslation();
+  const control = (field: WebSearchField) => {
+    const common = {
+      id: `${idPrefix}-${field.key}`,
+      label: field.label,
+      description: field.description,
+    };
+    const value = values[field.key];
+    const error = errors[`${section.configKey ?? ""}.${field.key}`];
+    const set = (next: FieldValue) => onChange(field.key, next);
+    switch (field.kind) {
+      case "toggle":
+        return (
+          <ToggleSetting {...common} checked={value === true} onChange={set} />
+        );
+      case "select":
+        return (
+          <DropdownSetting
+            {...common}
+            width="wide"
+            options={field.options}
+            value={String(value)}
+            onChange={set}
+          />
+        );
+      case "date":
+        return (
+          <DateSetting
+            {...common}
+            value={String(value)}
+            error={error}
+            onChange={set}
+          />
+        );
+      case "number":
+        return (
+          <TextSetting
+            {...common}
+            // A phone's number pad has no minus sign
+            inputMode={
+              field.min < 0
+                ? undefined
+                : field.decimals
+                  ? "decimal"
+                  : "numeric"
+            }
+            error={error}
+            placeholder={field.placeholder}
+            value={String(value)}
+            onChange={set}
+          />
+        );
+      case "list":
+        return (
+          <LinesSetting
+            {...common}
+            error={error}
+            placeholder={field.placeholder.replace(/, /g, "\n")}
+            text={String(value)}
+            onChange={set}
+          />
+        );
+      default:
+        return (
+          <TextSetting
+            {...common}
+            error={error}
+            wide={field.wide}
+            placeholder={field.placeholder}
+            value={String(value)}
+            onChange={set}
+          />
+        );
+    }
+  };
+
   return (
     <>
-      <Setting controlId={`${id}-0`} label={label} description={description}>
-        <OLButton
-          variant="secondary"
-          size="sm"
-          type="button"
-          onClick={() => onChange([...values, ""])}
-        >
-          {t("ai_assist_web_search_add_item", "Add __item__", {
-            item: itemLabel,
-          })}
-        </OLButton>
-      </Setting>
-      <div className="web-search-setting-list">
-        {values.map((value, idx) => (
-          <div key={idx} className="d-flex gap-2 align-items-center">
-            <OLFormControl
-              id={`${id}-${idx}`}
-              size="sm"
-              type={secret ? "password" : "text"}
-              autoComplete="off"
-              value={value}
-              placeholder={placeholder}
-              onChange={(e) => {
-                const next = [...values];
-                next[idx] = e.target.value;
-                onChange(next);
-              }}
-            />
-            {values.length > 1 && (
-              <OLTooltip
-                id={`${id}-remove-${idx}`}
-                description={t("ai_assist_remove", "Remove")}
-              >
-                <span>
-                  <OLIconButton
-                    variant="danger-ghost"
-                    size="sm"
-                    type="button"
-                    onClick={() => onChange(values.filter((_, i) => i !== idx))}
-                    accessibilityLabel={t(
-                      "ai_assist_web_search_remove_item_n",
-                      "Remove __item__ __index__",
-                      { item: itemLabel, index: idx + 1 },
-                    )}
-                    icon="delete"
-                  />
-                </span>
-              </OLTooltip>
-            )}
-          </div>
-        ))}
-      </div>
+      {section.groups.map((group) => {
+        const fields = group.fields.filter(
+          (field) => field.when?.(values) ?? true,
+        );
+        return fields.length > 0 ? (
+          <SettingsGroup key={group.title} title={group.title}>
+            {fields.map((field) => (
+              <Fragment key={field.key}>{control(field)}</Fragment>
+            ))}
+          </SettingsGroup>
+        ) : null;
+      })}
     </>
   );
 }

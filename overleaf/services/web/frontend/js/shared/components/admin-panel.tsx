@@ -504,6 +504,8 @@ export type MoreAction = {
   href?: string
   danger?: boolean
   disabled?: boolean
+  // a second line, such as why the action is disabled
+  description?: string
   // a divider above this item
   separated?: boolean
 }
@@ -544,6 +546,7 @@ export function MoreActions({
                 href={action.href}
                 variant={action.danger ? 'danger' : undefined}
                 disabled={action.disabled}
+                description={action.description}
                 leadingIcon={action.icon}
                 onClick={action.onClick}
               >

@@ -1,6 +1,7 @@
 import Settings from '@overleaf/settings'
 import { createGitSyncManager } from '../../../git-sync/app/src/GitSyncManager.mjs'
-import GitLabApiManager from './GitLabApiManager.mjs'
+import { gitRemoteConfig } from '../../../file-sync/app/src/GuardedHttpClient.mjs'
+import GitLabApiManager, { GITLAB_COM } from './GitLabApiManager.mjs'
 import GitLabCredentialsManager from './GitLabCredentialsManager.mjs'
 import { GitlabSyncProjectStates } from './models/GitlabSyncModels.mjs'
 import { validateRepoRef } from './GitLabRepoRef.mjs'
@@ -30,41 +31,45 @@ const provider = {
   },
   States: GitlabSyncProjectStates,
   routeBase: '/project/:projectId/gitlab', routePrefixes: ['/auth/gitlab'],
-  rateLimitPrefix: 'gitlab-sync', partialClone: true,
+  rateLimitPrefix: 'gitlab-sync',
+  // On a user's own server no git command may fetch missing files later, at an unchecked address
+  partialClone: session => session.serverUrl === GITLAB_COM,
   credentials,
   settings: () => ({ reposDir: Settings.gitlabSync.reposDir }),
-  serverUrl: () => 'https://gitlab.com',
-  gitConfig: async () => [],
+  serverUrl: creds => creds.serverUrl || GITLAB_COM,
+  gitConfig: async session => (session.serverUrl === GITLAB_COM ? [] : gitRemoteConfig(session.serverUrl)),
   gitUsername: () => 'oauth2',
   commitIdentity: creds => ({ name: creds.gitlabUsername, email: creds.email }),
   usernameOf: creds => creds?.gitlabUsername || null,
   repoUrl: (session, repo) => {
     validateRepoRef(repo)
-    return `https://gitlab.com/${repo.owner}/${repo.name}.git`
+    return `${session.serverUrl}/${repo.owner}/${repo.name}.git`
   },
   validateRepoRef,
   api: {
     getUser: async session => {
-      const user = await api.getUser(session.token)
+      const user = await api.getUser(session)
       return { ...user, login: user.username }
     },
-    getRepo: async (session, owner, name) => normalize(await api.getRepo(session.token, { owner, name })),
-    listRepos: (session, query) => api.listRepos(session.token, query),
-    listBranches: (session, repo, page) => api.listBranches(session.token, repo, page),
-    listOrgs: session => api.listOwners(session.token, session.creds.gitlabUsername),
+    getRepo: async (session, owner, name) => normalize(await api.getRepo(session, { owner, name })),
+    listRepos: (session, query) => api.listRepos(session, query),
+    listBranches: (session, repo, page) => api.listBranches(session, repo, page),
+    listOrgs: session => api.listOwners(session, session.creds.gitlabUsername),
     createRepo: async (session, { name, isPrivate, orgLogin }) => {
       let namespaceId
       if (orgLogin) {
-        const owners = await api.listOwners(session.token, session.creds.gitlabUsername)
+        const owners = await api.listOwners(session, session.creds.gitlabUsername)
         const owner = owners.find(item => item.login === orgLogin)
         if (!owner) throw Object.assign(new Error('GitLab namespace unavailable'), { code: 'invalidParameters', status: 400 })
         namespaceId = owner.id
       }
-      return normalize(await api.createRepo(session.token, { name, namespaceId, isPrivate }))
+      return normalize(await api.createRepo(session, { name, namespaceId, isPrivate }))
     },
     compareCommits: async (session, owner, name, base, head) => ({
-      ahead_by: await api.countIncoming(session.token, { owner, name }, base, head),
+      ahead_by: await api.countIncoming(session, { owner, name }, base, head),
     }),
+    openMergeRequest: (session, { owner, name }, request) =>
+      api.openMergeRequest(session, { owner, name }, request),
   },
 }
 

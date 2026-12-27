@@ -1,3 +1,5 @@
+import i18next from 'i18next'
+import { localizeLanguage } from './languages'
 import { maskComments } from '../texgpt/latex-text'
 
 export type ScriptWarning = { kind: 'script'; message: string }
@@ -11,6 +13,7 @@ type Script = {
   options: string[]
   /** fontspec or polyglossia alone is enough (XeLaTeX, LuaLaTeX). */
   unicodeEnough: boolean
+  /** Packages to suggest; names only, as the sentence around it is translated. */
   hint: string
 }
 
@@ -21,42 +24,42 @@ const SCRIPTS: Script[] = [
     packages: ['xeCJK', 'ctex', 'CJKutf8', 'CJK', 'luatexja', 'luatexja-fontspec', 'kotex'],
     options: [],
     unicodeEnough: false,
-    hint: 'xeCJK or ctex',
+    hint: 'xeCJK, ctex',
   },
   {
     languages: ['Russian', 'Ukrainian', 'Bulgarian', 'Serbian'],
     packages: [],
     options: ['T2A', 'russian', 'ukrainian', 'bulgarian', 'serbian', 'serbianc'],
     unicodeEnough: true,
-    hint: 'babel with T2A fonts, or fontspec',
+    hint: 'babel + T2A, fontspec',
   },
   {
     languages: ['Greek'],
     packages: [],
     options: ['LGR', 'greek'],
     unicodeEnough: true,
-    hint: 'babel with greek, or fontspec',
+    hint: 'babel + greek, fontspec',
   },
   {
     languages: ['Vietnamese'],
     packages: ['vietnam'],
     options: ['T5', 'vietnamese', 'vietnam'],
     unicodeEnough: true,
-    hint: 'babel with vietnamese and T5 fonts, or fontspec',
+    hint: 'babel + vietnamese + T5, fontspec',
   },
   {
     languages: ['Arabic', 'Persian', 'Urdu', 'Hebrew'],
     packages: ['arabxetex', 'bidi', 'arabtex'],
     options: ['arabic', 'persian', 'farsi', 'urdu', 'hebrew'],
     unicodeEnough: true,
-    hint: 'polyglossia or bidi with a right-to-left font',
+    hint: 'polyglossia, bidi',
   },
   {
     languages: ['Hindi', 'Bengali', 'Tamil', 'Thai'],
     packages: ['thaispec'],
     options: ['hindi', 'bengali', 'tamil', 'thai'],
     unicodeEnough: true,
-    hint: 'fontspec with a font for the script, with XeLaTeX or LuaLaTeX',
+    hint: 'fontspec + XeLaTeX, fontspec + LuaLaTeX',
   },
 ]
 
@@ -102,6 +105,13 @@ export function scriptWarning(
   if (script.options.some(option => options.has(option))) return null
   return {
     kind: 'script',
-    message: `${targetLanguage} text may not compile here: the document loads nothing for its script (for example ${script.hint}).`,
+    message: i18next.t(
+      'ai_assist_script_may_not_compile',
+      '__language__ text may not compile here: the document loads nothing for its script (for example __packages__).',
+      {
+        language: localizeLanguage(targetLanguage ?? ''),
+        packages: script.hint,
+      }
+    ),
   }
 }

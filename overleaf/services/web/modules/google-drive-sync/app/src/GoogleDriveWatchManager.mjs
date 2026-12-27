@@ -1,198 +1,117 @@
 import crypto from 'node:crypto'
 import Settings from '@overleaf/settings'
 import logger from '@overleaf/logger'
-import OError from '@overleaf/o-error'
 import { db, ObjectId } from '../../../../app/src/infrastructure/mongodb.mjs'
-import GoogleDriveClient from './GoogleDriveClient.mjs'
+import { createDriveClient } from './GoogleDriveClient.mjs'
 
-export const CHANNEL_RENEW_THRESHOLD_MS = 24 * 60 * 60 * 1000 // 24 hours
+// A channel that expires sooner than this is replaced
+const CHANNEL_RENEW_THRESHOLD_MS = 24 * 60 * 60 * 1000
+const CHANNEL_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000
 
-function _toObjectId(id) {
-  if (!id) return null
-  if (typeof id === 'object' && id._bsontype === 'ObjectID') return id
-  if (typeof id === 'string' && ObjectId?.isValid?.(id)) {
-    try {
-      return new ObjectId(id)
-    } catch {
-      return id
-    }
-  }
-  return id
+function toObjectId(id) {
+  return typeof id === 'string' && ObjectId.isValid(id) ? new ObjectId(id) : id
 }
 
-function _getWebhookSecret() {
-  // Fail closed: a constant fallback would let anyone who knows it forge
-  // channel tokens for every user.
+function findCredentials(userId) {
+  return db.googleDriveUserCredentials.findOne({ user_id: toObjectId(userId) })
+}
+
+// The channel token is an HMAC of the user id, so a webhook can be checked
+// without a database lookup. Fails closed when no secret is configured.
+function deriveChannelToken(userId) {
   const secret =
-    Settings.googleDrive?.webhookSecret ||
     Settings.googleDrive?.tokenEncryptionSecret ||
-    Settings.security?.sessionSecret ||
-    Settings.encryption?.userOAuthTokensSecret
+    Settings.security?.sessionSecret
   if (!secret) {
-    throw new OError(
-      'Google Drive webhook token unavailable: no webhook or session secret configured'
-    )
+    throw new Error('Google Drive webhook token unavailable: no secret configured')
   }
-  return secret
+  return crypto.createHmac('sha256', secret).update(String(userId)).digest('hex')
+}
+
+/**
+ * Keeps one push channel per user while the module has a webhook URL.
+ * A channel has a fixed lifetime, so it is replaced when close to expiry.
+ */
+async function ensureChannel(userId) {
+  const webhookUrl = Settings.googleDrive?.webhookUrl
+  if (!webhookUrl) return { skipped: 'no-webhook-url' }
+  const creds = await findCredentials(userId)
+  if (!creds?.encryptedRefreshToken) return { skipped: 'unlinked' }
+  const expiresAt = creds.watchExpiresAt ? new Date(creds.watchExpiresAt).getTime() : 0
+  if (creds.watchChannelId && expiresAt - Date.now() > CHANNEL_RENEW_THRESHOLD_MS) {
+    return { reused: true }
+  }
+
+  const drive = createDriveClient(userId)
+  const pageToken = await drive.startPageToken()
+  if (creds.watchChannelId && creds.watchResourceId) {
+    try {
+      await drive.stopChannel({ id: creds.watchChannelId, resourceId: creds.watchResourceId })
+    } catch (err) {
+      logger.warn({ err, userId }, 'could not stop the old Google Drive channel')
+    }
+  }
+
+  const channelId = crypto.randomUUID()
+  const token = deriveChannelToken(userId)
+  const watch = await drive.watchChanges(pageToken, {
+    id: channelId,
+    type: 'web_hook',
+    address: webhookUrl,
+    token,
+  })
+  const watchExpiresAt = watch.expiration
+    ? new Date(Number(watch.expiration))
+    : new Date(Date.now() + CHANNEL_LIFETIME_MS)
+  await db.googleDriveUserCredentials.updateOne(
+    { user_id: toObjectId(userId) },
+    {
+      $set: {
+        watchChannelId: channelId,
+        watchResourceId: watch.resourceId,
+        watchChannelToken: token,
+        watchExpiresAt,
+        updatedAt: new Date(),
+      },
+    }
+  )
+  logger.info({ userId, channelId }, 'established a Google Drive watch channel')
+  return { success: true, channelId }
+}
+
+/** Stops the channel at Google and forgets it. Best effort at Google. */
+async function stopChannel(userId) {
+  const creds = await findCredentials(userId)
+  if (!creds?.watchChannelId || !creds.watchResourceId) {
+    return { skipped: 'no-active-channel' }
+  }
+  try {
+    await createDriveClient(userId).stopChannel({
+      id: creds.watchChannelId,
+      resourceId: creds.watchResourceId,
+    })
+  } catch (err) {
+    logger.warn({ err, userId }, 'could not stop the Google Drive channel at Google')
+  }
+  await db.googleDriveUserCredentials.updateOne(
+    { user_id: toObjectId(userId) },
+    {
+      $unset: {
+        watchChannelId: '',
+        watchResourceId: '',
+        watchChannelToken: '',
+        watchExpiresAt: '',
+      },
+    }
+  )
+  return { success: true }
 }
 
 const GoogleDriveWatchManager = {
-  /**
-   * Derives an HMAC-SHA256 token for validating inbound webhook notifications for a user.
-   *
-   * @param {string|ObjectId} userId
-   * @returns {string}
-   */
-  deriveChannelToken(userId) {
-    const secret = _getWebhookSecret()
-    return crypto
-      .createHmac('sha256', secret)
-      .update(String(userId))
-      .digest('hex')
-  },
-
-  /**
-   * Ensures the user has an active Google Drive push notification watch channel.
-   * Creates a new one if missing or expiring within 24h.
-   *
-   * @param {string|ObjectId} userId
-   * @returns {Promise<{ success?: boolean, skipped?: string, reused?: boolean, channelId?: string }>}
-   */
-  async ensureChannel(userId) {
-    const webhookUrl = Settings.googleDrive?.webhookUrl
-    if (!webhookUrl) {
-      return { skipped: 'no-webhook-url' }
-    }
-
-    const userObjectId = _toObjectId(userId)
-    const creds = await db.googleDriveUserCredentials.findOne({
-      user_id: userObjectId,
-    })
-
-    if (!creds) {
-      return { skipped: 'unlinked' }
-    }
-
-    const now = Date.now()
-    if (
-      creds.watchChannelId &&
-      creds.watchExpiresAt &&
-      new Date(creds.watchExpiresAt).getTime() - now >
-        CHANNEL_RENEW_THRESHOLD_MS
-    ) {
-      return { reused: true }
-    }
-
-    let pageToken = creds.startPageToken
-    if (!pageToken) {
-      // Cursor initialization must use the polling lease and its durable
-      // reconciliation bookkeeping, rather than racing it from renewal.
-      const { default: SyncManager } = await import('./GoogleDriveSyncManager.mjs')
-      const result = await SyncManager.pollUserChanges(userId)
-      if (!result.initialized) return { skipped: result.skipped || 'cursor-unavailable' }
-      pageToken = result.startPageToken
-    }
-
-    // If an existing channel exists, stop it before creating a new one
-    if (creds.watchChannelId && creds.watchResourceId) {
-      try {
-        await GoogleDriveClient.stopChannel(
-          userId,
-          creds.watchChannelId,
-          creds.watchResourceId
-        )
-      } catch (err) {
-        logger.warn(
-          { err, userId, channelId: creds.watchChannelId },
-          'GoogleDriveWatchManager: failed to stop old watch channel during renewal (ignoring)'
-        )
-      }
-    }
-
-    const channelId = crypto.randomUUID()
-    const channelToken = GoogleDriveWatchManager.deriveChannelToken(userId)
-
-    const watchRes = await GoogleDriveClient.watchChanges(userId, pageToken, {
-      id: channelId,
-      type: 'web_hook',
-      address: webhookUrl,
-      token: channelToken,
-    })
-
-    const expiresAt = watchRes.expiration
-      ? new Date(parseInt(watchRes.expiration, 10))
-      : new Date(now + 7 * 24 * 60 * 60 * 1000)
-
-    await db.googleDriveUserCredentials.updateOne(
-      { user_id: userObjectId },
-      {
-        $set: {
-          watchChannelId: channelId,
-          watchResourceId: watchRes.resourceId,
-          watchChannelToken: channelToken,
-          watchExpiresAt: expiresAt,
-          updatedAt: new Date(),
-        },
-      }
-    )
-
-    logger.info(
-      { userId, channelId, resourceId: watchRes.resourceId, expiresAt },
-      'GoogleDriveWatchManager: established new Google Drive watch channel'
-    )
-
-    return { success: true, channelId }
-  },
-
-  /**
-   * Stops an active watch channel on Google Drive and unsets watch metadata.
-   *
-   * @param {string|ObjectId} userId
-   * @returns {Promise<{ success?: boolean, skipped?: string }>}
-   */
-  async stopChannel(userId) {
-    const userObjectId = _toObjectId(userId)
-    const creds = await db.googleDriveUserCredentials.findOne({
-      user_id: userObjectId,
-    })
-
-    if (!creds || !creds.watchChannelId || !creds.watchResourceId) {
-      return { skipped: 'no-active-channel' }
-    }
-
-    try {
-      await GoogleDriveClient.stopChannel(
-        userId,
-        creds.watchChannelId,
-        creds.watchResourceId
-      )
-    } catch (err) {
-      logger.warn(
-        { err, userId, channelId: creds.watchChannelId },
-        'GoogleDriveWatchManager: failed to stop channel with Drive API (proceeding with local cleanup)'
-      )
-    }
-
-    await db.googleDriveUserCredentials.updateOne(
-      { user_id: userObjectId },
-      {
-        $unset: {
-          watchChannelId: '',
-          watchResourceId: '',
-          watchChannelToken: '',
-          watchExpiresAt: '',
-        },
-      }
-    )
-
-    logger.info(
-      { userId, channelId: creds.watchChannelId },
-      'GoogleDriveWatchManager: stopped and removed watch channel'
-    )
-
-    return { success: true }
-  },
+  deriveChannelToken,
+  ensureChannel,
+  stopChannel,
 }
 
 export default GoogleDriveWatchManager
-export { GoogleDriveWatchManager }
+export { GoogleDriveWatchManager, CHANNEL_RENEW_THRESHOLD_MS, deriveChannelToken, ensureChannel, stopChannel }

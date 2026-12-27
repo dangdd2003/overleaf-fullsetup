@@ -1,4 +1,4 @@
-import { formatTime } from '@/features/utils/format-date'
+import { formatHistoryDateTime } from '@/features/history/utils/format-history-date'
 import { useTranslation } from 'react-i18next'
 import { LoadedUpdate } from '../../services/types/update'
 
@@ -14,7 +14,7 @@ function ProjectRestoreChange({
   return (
     <div className="history-version-restore-project">
       {t('file_action_restored_project', {
-        date: formatTime(origin.timestamp, 'Do MMMM, h:mm a'),
+        date: formatHistoryDateTime(origin.timestamp),
       })}
     </div>
   )

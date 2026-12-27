@@ -16,6 +16,7 @@ import {
   canOfferTryWithFast,
   resolvePreferredEditorModel,
 } from '../../providers/model-fallback'
+import { describeRequestFailure } from '../../providers/request-failure'
 import type { ModelRole } from '../../providers/types'
 import { TEXGPT_SYSTEM } from '../../texgpt/prompt'
 import { TEXGPT_MAX_TOKENS } from '../../texgpt/generate'
@@ -182,7 +183,7 @@ function InlinePopupContent({ popup }: { popup: InlinePopup }) {
       const errorRole: ModelRole = error?.modelRole ?? activeModelRole
       reopen(pos, text, {
         name: 'error',
-        message: t('ai_assist_request_failed', 'Couldn’t finish this request.'),
+        message: describeRequestFailure(error ?? {}),
         isAdvanced: errorRole === 'advanced',
         canTryWithFast: canOfferTryWithFast({
           modelRole: errorRole,

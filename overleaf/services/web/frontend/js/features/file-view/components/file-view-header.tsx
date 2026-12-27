@@ -1,7 +1,10 @@
 import { useState, type ElementType } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 
-import { formatTime, relativeDate } from '../../utils/format-date'
+import {
+  formatHistoryDayHeading,
+  formatHistoryTime,
+} from '../../history/utils/format-history-date'
 import { useFileTreeData } from '@/shared/context/file-tree-data-context'
 import { useProjectContext } from '@/shared/context/project-context'
 
@@ -130,8 +133,8 @@ function UrlProvider({ file }: UrlProviderProps) {
         }
         values={{
           shortenedUrl: shortenedUrl(file.linkedFileData.url),
-          formattedDate: formatTime(file.created),
-          relativeDate: relativeDate(file.created),
+          formattedDate: formatHistoryTime(file.created),
+          relativeDate: formatHistoryDayHeading(file.created),
         }}
         shouldUnescape
         tOptions={{ interpolation: { escapeValue: true } }}
@@ -164,8 +167,8 @@ function ProjectFilePathProvider({ file }: ProjectFilePathProviderProps) {
         }
         values={{
           sourceEntityPath: file.linkedFileData.source_entity_path.slice(1),
-          formattedDate: formatTime(file.created),
-          relativeDate: relativeDate(file.created),
+          formattedDate: formatHistoryTime(file.created),
+          relativeDate: formatHistoryDayHeading(file.created),
         }}
         shouldUnescape
         tOptions={{ interpolation: { escapeValue: true } }}
@@ -199,8 +202,8 @@ function ProjectOutputFileProvider({ file }: ProjectOutputFileProviderProps) {
         }
         values={{
           sourceOutputFilePath: file.linkedFileData.source_output_file_path,
-          formattedDate: formatTime(file.created),
-          relativeDate: relativeDate(file.created),
+          formattedDate: formatHistoryTime(file.created),
+          relativeDate: formatHistoryDayHeading(file.created),
         }}
         shouldUnescape
         tOptions={{ interpolation: { escapeValue: true } }}

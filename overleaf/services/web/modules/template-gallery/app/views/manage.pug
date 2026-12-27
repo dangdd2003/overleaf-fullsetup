@@ -1,0 +1,12 @@
+extends ../../../../app/views/layout-react
+
+block entrypointVar
+	- entrypoint = 'modules/template-gallery/pages/template-management'
+
+block vars
+	- title = translate('template_gallery_admin_title')
+
+block content
+	#main-content.content.content-alt
+		.container
+			#template-management-container

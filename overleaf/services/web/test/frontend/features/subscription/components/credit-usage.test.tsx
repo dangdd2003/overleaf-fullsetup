@@ -25,6 +25,26 @@ describe('<CreditUsage />', function () {
     expect(screen.getByText(/^Next expiry /)).to.exist
   })
 
+  it('shows parts that add up to the shown total', function () {
+    const { container } = render(
+      <CreditUsage
+        loading={false}
+        balance={{
+          ...balance,
+          allowance: 6000,
+          used: 1367.6,
+          monthlyRemaining: 4632.4,
+          topUpRemaining: 194.4,
+          remaining: 4826.8,
+        }}
+      />
+    )
+    // 6,000 - 1,367 + 194 = 4,827
+    expect(container.textContent).to.include('1,367 of 6,000 credits used')
+    expect(container.textContent).to.include('4,633')
+    expect(container.textContent).to.include('4,827')
+  })
+
   it('shows zero when no credits are left', function () {
     render(
       <CreditUsage
@@ -53,5 +73,14 @@ describe('<CreditUsage />', function () {
     render(<EditorCreditUsage balance={balance} loading={false} />)
     expect(screen.getByRole('heading', { name: 'AI Credits' })).to.exist
     expect(screen.getByRole('button', { name: 'Request more credits' })).to.exist
+  })
+
+  it('shows no balance, meter or request button without a limit', function () {
+    const unlimited = { ...balance, allowance: null, monthlyRemaining: null, remaining: null }
+    render(<EditorCreditUsage balance={unlimited} loading={false} />)
+    expect(screen.getByRole('heading', { name: 'AI Credits' })).to.exist
+    expect(screen.queryByRole('meter')).to.equal(null)
+    expect(screen.queryByText('Total available')).to.equal(null)
+    expect(screen.queryByRole('button', { name: 'Request more credits' })).to.equal(null)
   })
 })

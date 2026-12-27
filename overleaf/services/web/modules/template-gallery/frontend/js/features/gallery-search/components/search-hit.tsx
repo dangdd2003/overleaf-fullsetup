@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import DOMPurify from 'dompurify'
 import OLBadge from '@/shared/components/ol/ol-badge'
 import BadgeLinkWithTooltip from '@/shared/components/badge/badge-link-with-tooltip'
+import { CATEGORIES } from '../../../components/publish/publish-api'
 import type { GallerySearchHit } from '../types'
 
 function SearchHighlight({ snippetHtml }: { snippetHtml: string }) {
@@ -19,6 +20,11 @@ function SearchHighlight({ snippetHtml }: { snippetHtml: string }) {
 
 function SearchHit({ hit }: { hit: GallerySearchHit }) {
   const { t } = useTranslation()
+  // The app's own categories are translated; other tags keep their title
+  const tags = hit.tags?.map(tag => {
+    const key = CATEGORIES.find(({ slug }) => slug === tag.name)?.titleKey
+    return key ? { ...tag, title: t(key) } : tag
+  })
 
   return (
     <div className="search-hit">
@@ -45,9 +51,9 @@ function SearchHit({ hit }: { hit: GallerySearchHit }) {
         <div>
           <SearchHighlight snippetHtml={hit.snippetHtml} />
           {hit.author && <strong className="search-author">{hit.author}</strong>}
-          {hit.tags && (
+          {tags && (
             <ul className="search-hit-tags badge-link-list">
-              {hit.tags.map(tag => (
+              {tags.map(tag => (
                 <li key={`tag-${tag.name}`}>
                   <BadgeLinkWithTooltip
                     bg="light"

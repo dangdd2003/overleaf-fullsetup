@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { RequestFailedError } from '@overleaf/fetch-utils'
 import Settings from '@overleaf/settings'
 
 const mocks = vi.hoisted(() => ({
@@ -13,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   getAdminFeatureOverride: vi.fn(),
   getAllRanges: vi.fn(),
   getAllDocs: vi.fn(),
+  getAllEntities: vi.fn(),
   docUpdater: {
     flushProjectToMongo: vi.fn(),
     getDocument: vi.fn(),
@@ -54,7 +56,14 @@ vi.mock(
 )
 vi.mock(
   '../../../../../app/src/Features/Project/ProjectEntityHandler.mjs',
-  () => ({ default: { promises: { getAllDocs: mocks.getAllDocs } } })
+  () => ({
+    default: {
+      promises: {
+        getAllDocs: mocks.getAllDocs,
+        getAllEntities: mocks.getAllEntities,
+      },
+    },
+  })
 )
 vi.mock('../../../../../app/src/Features/Project/ProjectGetter.mjs', () => ({
   default: { promises: { getProject: async () => ({ owner_ref: 'owner' }) } },
@@ -111,6 +120,12 @@ beforeEach(() => {
   mocks.getAllDocs.mockResolvedValue({
     '/main.tex': { _id: 'd1', lines: LINES },
     '/a.tex': { _id: 'd2', lines: ['nothing'] },
+  })
+  mocks.getAllEntities.mockResolvedValue({
+    docs: [
+      { path: '/main.tex', doc: { _id: 'd1' } },
+      { path: '/a.tex', doc: { _id: 'd2' } },
+    ],
   })
   mocks.getAllRanges.mockResolvedValue([
     {
@@ -352,6 +367,19 @@ describe('CommentService', () => {
       await CommentService.replyToComment({ ...reply, threadId: 't2' }).catch(e => e)
     ).toMatchObject({ code: 'invalid' })
     expect(mocks.threads.saveCommentMessage).toHaveBeenCalledTimes(1)
+  })
+
+  it('reports a thread that chat no longer has as not found', async () => {
+    mocks.chat.getThread.mockRejectedValue(
+      new RequestFailedError('chat', {}, { status: 404 }, '')
+    )
+    expect(
+      await CommentService.replyToComment({
+        ...scope,
+        comment: 'The red one',
+        threadId: 't1',
+      }).catch(e => e)
+    ).toMatchObject({ code: 'notFound' })
   })
 
   it('resolves an open thread and reopens a resolved one', async () => {

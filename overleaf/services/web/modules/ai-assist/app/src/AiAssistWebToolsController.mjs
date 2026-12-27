@@ -1,14 +1,14 @@
-import logger from '@overleaf/logger'
 import { replaySearch, SearchReceiptError } from './web-fetch/search-receipt.mjs'
+import { getAdminFeatureOverrides } from '../../../../app/src/Features/Subscription/AdminFeatureOverride.mjs'
+import { TURNED_OFF_BY_ADMIN } from './AiAssistCapabilities.mjs'
+import logger from '@overleaf/logger'
 import './ModuleSettings.mjs'
-import { getAdminFeatureOverride } from '../../../../app/src/Features/Subscription/AdminFeatureOverride.mjs'
 import SessionManager from '../../../../app/src/Features/Authentication/SessionManager.mjs'
 import {
   AiAssistWebTools,
   PREFETCH_RESULTS,
   WEB_TOOL_NAMES,
 } from './AiAssistWebTools.mjs'
-import { TURNED_OFF_BY_ADMIN } from './AiAssistCapabilities.mjs'
 import { renderToolResult } from './AiAssistToolRender.mjs'
 import { resolveWebSearchSettings } from './AiAssistWebSettings.mjs'
 import globalProviderStore from './AiAssistGlobalProviderStore.mjs'
@@ -90,11 +90,6 @@ export class AiAssistWebToolsController {
       loggedIn && /^[0-9a-f]{24}$/i.test(String(loggedIn))
         ? String(loggedIn)
         : null
-    if ((await getAdminFeatureOverride(userId, 'webTools')) === false) {
-      if (availabilityOnly) res.json({ available: false })
-      else res.status(403).json({ error: TURNED_OFF_BY_ADMIN })
-      return null
-    }
     let settings
     try {
       settings = await resolveWebSearchSettings(req.body?.webSearchSettings, this.providerStore)
@@ -111,7 +106,13 @@ export class AiAssistWebToolsController {
       Number(req.body?.contextWindow) > 0
         ? Number(req.body.contextWindow)
         : undefined
-    const upstreams = []
+    const switches = await getAdminFeatureOverrides(userId)
+    if (switches.webTools === false) {
+      if (availabilityOnly) res.json({ available: false })
+      else res.status(403).json({ error: TURNED_OFF_BY_ADMIN })
+      return null
+    }
+    const maxUpstreams = []
     if (typeof this.providerStore?.getInternal === 'function') {
       const [primary, fast] = await Promise.all([
         this.providerStore.getInternal({ fast: false }).catch(() => null),
@@ -123,18 +124,18 @@ export class AiAssistWebToolsController {
         const idKey = JSON.stringify(upstreamAiSearchCacheIdentity(candidate))
         if (seen.has(idKey)) continue
         seen.add(idKey)
-        upstreams.push(candidate)
+        maxUpstreams.push(candidate)
       }
     }
     return this.webToolsFactory(settings, {
       userId,
       contextWindow,
-      ...(upstreams.length > 0 ? { upstreamProvider: upstreams[0] } : {}),
-      ...(upstreams.length > 1 ? { upstreamProviders: upstreams } : {}),
+      ...(maxUpstreams.length > 0 ? { upstreamProvider: maxUpstreams[0] } : {}),
+      ...(maxUpstreams.length > 1 ? { upstreamProviders: maxUpstreams } : {}),
     })
   }
 
-  // Reading the composer menu must not run a search.
+  // Reading the composer menu must not start a fix turn or run a search.
   searchAvailability = async (req, res) => {
     res.set?.('Cache-Control', 'private, no-store')
     const tools = await this._tools(req, res, { availabilityOnly: true })
@@ -143,7 +144,8 @@ export class AiAssistWebToolsController {
 
   specs = async (req, res) => {
     const tools = await this._tools(req, res)
-    if (tools) res.json({ specs: tools.getToolSpecs() })
+    if (!tools) return
+    res.json({ specs: tools.getToolSpecs() })
   }
 
   execute = async (req, res) => {

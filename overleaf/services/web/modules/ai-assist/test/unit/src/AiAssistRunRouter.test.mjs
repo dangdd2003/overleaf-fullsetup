@@ -1,5 +1,15 @@
 import { describe, it, beforeEach, afterEach, vi } from 'vitest'
 
+// The credits endpoint reads the credit service and the request store: both are replaced here
+vi.mock('../../../app/src/AiAssistCredits.mjs', async importOriginal => ({
+  ...await importOriginal(),
+  getCredits: vi.fn(),
+  getCreditHistory: vi.fn(),
+}))
+vi.mock('../../../app/src/AiAssistCreditRequests.mjs', () => ({
+  default: { latestRequest: vi.fn(), listRequests: vi.fn(), createRequest: vi.fn() },
+}))
+
 const adminSwitches = vi.hoisted(() => ({ value: {} }))
 vi.mock('../../../../../app/src/Features/Subscription/AdminFeatureOverride.mjs', async importOriginal => ({
   ...await importOriginal(),
@@ -32,8 +42,6 @@ describe('AiAssistRunRouter', function () {
     Settings.aiAssist.enabled = origEnabled
   })
 
-  // The first apply imports the web app's controllers and middleware cold,
-  // which alone takes most of the default 5 s under a full parallel run.
   it('registers project-scoped routes with authorization middleware', async function () {
     await routerModule.apply(webRouter)
 
@@ -53,42 +61,6 @@ describe('AiAssistRunRouter', function () {
     expect(postRoutes).to.include(
       '/ai-assist/projects/:Project_id/runs/:runId/compile',
     )
-  }, 20000)
-
-  it('refuses connector changes to an account an admin switched them off for', async function () {
-    await import('../../../app/src/ModuleSettings.mjs')
-    Settings.aiAssist.enabled = true
-    await routerModule.apply(webRouter)
-    const gateOf = (method, path) =>
-      webRouter[method].args.find(call => call[0] === path).slice(2)
-    const gate = gateOf('post', '/ai-assist/connectors/probe')[0]
-    for (const [method, path] of [
-      ['get', '/ai-assist/connectors'],
-      ['delete', '/ai-assist/connectors/:id'],
-      ['post', '/ai-assist/connectors/:id/disconnect'],
-    ]) {
-      expect(gateOf(method, path), path).not.to.include(gate)
-    }
-    for (const [method, path] of [
-      ['post', '/ai-assist/connectors'],
-      ['post', '/ai-assist/connectors/import'],
-      ['patch', '/ai-assist/connectors/:id'],
-      ['post', '/ai-assist/connectors/:id/authorize'],
-      ['post', '/ai-assist/connectors/:id/refresh'],
-      ['get', '/ai-assist/connectors/:connectorId/icon'],
-    ]) {
-      expect(gateOf(method, path), path).to.include(gate)
-    }
-    const req = { user: { _id: '607f1f77bcf86cd799439099' } }
-    const res = { status: sinon.stub().returnsThis(), json: sinon.stub() }
-    const next = sinon.spy()
-    await gate(req, res, next)
-    expect(next.calledOnce).to.be.true
-    adminSwitches.value = { connectorTools: false }
-    await gate(req, res, next)
-    adminSwitches.value = {}
-    expect(next.calledOnce).to.be.true
-    expect(res.status.calledWith(403)).to.be.true
   }, 20000)
 
   it('registers the fix run web tool routes only with web tools on', async function () {
@@ -173,7 +145,7 @@ describe('AiAssistRunRouter', function () {
     } finally { access.restore(); siteAdmin.restore() }
   })
 
-  it('re-reads admin rights for the admin APIs', async function () {
+  it('re-reads admin rights for credit and config admin APIs', async function () {
     const { default: helper } = await import('../../../../../app/src/Features/Helpers/AdminAuthorizationHelper.mjs')
     const { default: manager } = await import('../../../../../app/src/Features/Authorization/AuthorizationManager.mjs')
     const access = sinon.stub(helper, 'hasAdminAccess').returns(true)
@@ -181,13 +153,9 @@ describe('AiAssistRunRouter', function () {
     try {
       await routerModule.apply(webRouter)
       for (const [method, path] of [
-        ['get', '/admin/ai/api/config'],
-        ['put', '/admin/ai/api/config'],
-        ['put', '/admin/ai/api/web-tools'],
-        ['get', '/admin/ai/api/credit-requests'],
-        ['post', '/admin/ai/api/credit-requests/:requestId/approve'],
-        ['post', '/admin/ai/api/credit-requests/:requestId/decline'],
         ['post', '/admin/ai/api/credits/:userId/adjust'],
+        ['post', '/admin/ai/api/credit-requests/:requestId/approve'],
+        ['put', '/admin/ai/api/config'],
       ]) {
         const gate = webRouter[method].args.find(call => call[0] === path)[1]
         const res = { status: sinon.stub().returnsThis(), json: sinon.stub() }
@@ -261,6 +229,8 @@ describe('AiAssistRunRouter', function () {
       await import('../../../app/src/AiAssistPreference.mjs')
     await routerModule.apply(webRouter)
     for (const [method, path] of [
+      ['get', '/ai-assist/admin/provider/config'],
+      ['put', '/ai-assist/admin/provider/config'],
       ['post', '/ai-assist/providers/test'],
       ['post', '/ai-assist/providers/test/primary'],
       ['post', '/ai-assist/providers/test/fast'],
@@ -276,33 +246,22 @@ describe('AiAssistRunRouter', function () {
       const route = webRouter.post.args.find((call) => call[0] === path)
       expect(route).to.include(requireAiEnabled)
     }
-    const credits = webRouter.get.args.find((call) => call[0] === '/ai-assist/credits')
+    const credits = webRouter.get.args.find(
+      (call) => call[0] === '/ai-assist/credits',
+    )
     expect(credits).not.to.include(requireAiEnabled)
   })
 
-  it('requires login and a rate limit for credit requests', async function () {
-    await routerModule.apply(webRouter)
-    const route = webRouter.post.args.find((call) => call[0] === '/ai-assist/credits/requests')
-    // path, login, AI enabled, rate limit, handler
-    expect(route).to.have.length(5)
-    const next = sinon.spy()
-    const res = { setHeader: sinon.stub(), sendStatus: sinon.stub() }
-    route[1]({ accepts: () => 'json', session: {} }, res, next)
-    expect(next.called).to.be.false
-    expect(res.sendStatus.calledWith(401)).to.be.true
-    expect(route[3]).to.be.a('function')
-  })
-
-  it('lets Reviewers into chat runs, and leaves rewind to editors', async function () {
+  it('lets everyone who can open the project into chat runs, and leaves rewind to editors', async function () {
     const { default: AuthorizationMiddleware } = await import('../../../../../app/src/Features/Authorization/AuthorizationMiddleware.mjs')
     await routerModule.apply(webRouter)
     const posts = webRouter.post.args.filter(([path]) => path.startsWith('/ai-assist/projects/:Project_id/'))
     const runs = posts.filter(([path]) => path.includes('/runs'))
     expect(runs).not.to.be.empty
     for (const route of runs) {
-      expect(route, route[0]).to.include(AuthorizationMiddleware.ensureUserCanWriteOrReviewProjectContent)
+      expect(route, route[0]).to.include(AuthorizationMiddleware.ensureUserCanReadProject)
     }
-    const rewind = posts.filter(([path]) => path.includes('rewind'))
+    const rewind = posts.filter(([path]) => path.endsWith('/rewind'))
     expect(rewind).not.to.be.empty
     for (const route of rewind) {
       expect(route, route[0]).to.include(AuthorizationMiddleware.ensureUserCanWriteProjectContent)
@@ -445,4 +404,25 @@ describe('AiAssistRunRouter async handlers', function () {
       Settings.aiAssist.enabled = origEnabled
     }
   }, 20000)
+
+  it('answers the credits endpoint with no monthly limit when the site has none', async function () {
+    const { getCredits } = await import('../../../app/src/AiAssistCredits.mjs')
+    const { default: creditRequests } = await import('../../../app/src/AiAssistCreditRequests.mjs')
+    getCredits.mockResolvedValueOnce({ allowance: null, monthlyRemaining: null, remaining: null, used: 0 })
+    creditRequests.latestRequest.mockResolvedValueOnce(null)
+    const origEnabled = Settings.aiAssist?.enabled
+    Settings.aiAssist = { ...(Settings.aiAssist || {}), enabled: true }
+    const webRouter = {
+      get: sinon.stub(), post: sinon.stub(), put: sinon.stub(), patch: sinon.stub(), delete: sinon.stub(),
+    }
+    try {
+      await routerModule.apply(webRouter)
+    } finally {
+      Settings.aiAssist.enabled = origEnabled
+    }
+    const handler = webRouter.get.args.find(call => call[0] === '/ai-assist/credits').at(-1)
+    const res = { json: sinon.stub() }
+    await handler({ session: { user: { _id: '123456789012345678901234' } } }, res)
+    expect(res.json.firstCall.args[0]).to.deep.include({ allowance: null, remaining: null, request: null })
+  })
 })

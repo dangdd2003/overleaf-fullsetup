@@ -76,15 +76,41 @@ async function getAllPages(userId, path, options) {
   return rows
 }
 
-/** The id of the account an access token belongs to. */
-export async function getProfileId(userId, accessToken) {
+async function getProfile(userId, options) {
   const response = await request(userId, '/profiles/me', {
     accept: 'application/vnd.mendeley-profiles.1+json',
-    accessToken,
+    ...options,
   })
-  const { id } = await response.json()
+  return await response.json()
+}
+
+/** The id of the account an access token belongs to. */
+export async function getProfileId(userId, accessToken) {
+  const { id } = await getProfile(userId, { accessToken })
   if (!isLibraryId(id ?? '')) throw new ProviderError('provider_error')
   return id
+}
+
+export async function getAccountName(account, { signal } = {}) {
+  const profile = await getProfile(account.userId, { signal, interactive: true })
+  return profile.display_name
+}
+
+/**
+ * The number of documents in the personal library, without loading them, or
+ * undefined when Mendeley does not tell.
+ * https://dev.mendeley.com/reference/topics/pagination.html
+ */
+export async function countDocuments(account, { signal } = {}) {
+  const response = await request(account.userId, '/documents', {
+    accept: DOCUMENT,
+    query: { limit: 1 },
+    signal,
+    interactive: true,
+  })
+  await response.body?.cancel()
+  const count = response.headers.get('mendeley-count')
+  return count ? Number(count) : undefined
 }
 
 const groupOf = ({ libraryType, libraryId }) => {

@@ -3,9 +3,11 @@ import Settings from '@overleaf/settings'
 import logger from '@overleaf/logger'
 import CompileManager from '../../../../app/src/Features/Compile/CompileManager.mjs'
 import ClsiManager from '../../../../app/src/Features/Compile/ClsiManager.mjs'
+import { getSafeCompilers } from '../../../../app/src/Features/Compile/PhitexAccess.mjs'
 import AuthorizationManager from '../../../../app/src/Features/Authorization/AuthorizationManager.mjs'
 import DocumentHelper from '../../../../app/src/Features/Documents/DocumentHelper.mjs'
 import DocstoreManager from '../../../../app/src/Features/Docstore/DocstoreManager.mjs'
+import DocumentUpdaterHandler from '../../../../app/src/Features/DocumentUpdater/DocumentUpdaterHandler.mjs'
 import ProjectEntityHandler from '../../../../app/src/Features/Project/ProjectEntityHandler.mjs'
 import ProjectEntityUpdateHandler from '../../../../app/src/Features/Project/ProjectEntityUpdateHandler.mjs'
 import ProjectGetter from '../../../../app/src/Features/Project/ProjectGetter.mjs'
@@ -123,14 +125,23 @@ async function compile(req, res) {
       'diagnostics must be true or false'
     )
   }
-  if (compiler && !Settings.safeCompilers.includes(compiler)) {
-    return McpErrors.send(
-      res,
-      McpErrors.CODES.VALIDATION,
-      `compiler must be one of ${Settings.safeCompilers.join(', ')}`
-    )
-  }
   const projectId = req.params.projectId
+  if (compiler) {
+    let compilers = Settings.safeCompilers
+    if (compiler === 'phitex') {
+      const project = await ProjectGetter.promises.getProject(projectId, {
+        owner_ref: 1,
+      })
+      compilers = await getSafeCompilers(project?.owner_ref)
+    }
+    if (!compilers.includes(compiler)) {
+      return McpErrors.send(
+        res,
+        McpErrors.CODES.VALIDATION,
+        `compiler must be one of ${compilers.join(', ')}`
+      )
+    }
+  }
   const options = {
     draft: draftFlag.value,
     stopOnFirstError: stopFlag.value,
@@ -478,7 +489,9 @@ async function fingerprintOf(projectId, rootOverride, compilerOverride) {
   })
   if (!project) return null
   const { docs, files } = ProjectEntityHandler.getAllEntitiesFromProject(project)
-  const stored = await DocstoreManager.promises.getAllDocs(projectId)
+  // A revision only covers the edits that were flushed
+  await DocumentUpdaterHandler.promises.flushProjectToMongo(projectId)
+  const stored = await DocstoreManager.promises.getAllDocVersions(projectId)
   const revById = new Map(stored.map(({ _id, rev }) => [String(_id), rev]))
   return buildFingerprint({
     rootDocPath: rootOverride ?? (await rootPathOf(project)),

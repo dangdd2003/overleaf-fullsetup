@@ -48,9 +48,11 @@ async function _decrypt(encrypted) {
   return accessTokenEncryptor.promises.decryptToJson(encrypted)
 }
 
+// serverUrl is given only for a user's own server, whose access token is used
+// as it is: it has no refresh token.
 async function storeCredentials(
   userId,
-  { gitlabUserId, gitlabUsername, email, accessToken, refreshToken, expiresIn, scope }
+  { gitlabUserId, gitlabUsername, email, serverUrl, accessToken, refreshToken, expiresIn, scope }
 ) {
   await requireAccess(userId)
   const encryptedTokens = await _encrypt({ accessToken, refreshToken })
@@ -63,8 +65,9 @@ async function storeCredentials(
         gitlabUserId,
         gitlabUsername,
         email,
+        serverUrl: serverUrl || null,
         encryptedTokens,
-        accessTokenExpiresAt: new Date(Date.now() + expiresIn * 1000),
+        accessTokenExpiresAt: serverUrl ? null : new Date(Date.now() + expiresIn * 1000),
         scope,
         refreshLeaseExpiresAt: null,
         reconnectRequired: false,
@@ -121,6 +124,8 @@ async function _refreshUnderLease(userId) {
       try {
         const doc = await getCredentials(userId)
         if (!doc) throw _error('reconnect_required', 401, 'GitLab account not linked')
+        // Linked to the user's own server meanwhile: its token must not reach GitLab.com
+        if (doc.serverUrl) throw _error('busy', 409, 'the GitLab account was linked again')
         if (_isFresh(doc, new Date())) {
           return (await _decrypt(doc.encryptedTokens)).accessToken
         }
@@ -178,7 +183,7 @@ async function getAccessToken(userId, existingCredentials) {
   if (doc.reconnectRequired) {
     throw _error('reconnect_required', 401, 'GitLab account must be reconnected')
   }
-  if (_isFresh(doc, new Date())) {
+  if (doc.serverUrl || _isFresh(doc, new Date())) {
     return (await _decrypt(doc.encryptedTokens)).accessToken
   }
   return _refreshUnderLease(userId)
@@ -190,9 +195,10 @@ async function markReconnectRequired(userId) {
 
 // Cancels tokens that are no longer stored. Best effort: a failure at GitLab
 // must not keep the user from unlinking or linking again. The refresh token is
-// sent because the access token may have expired.
+// sent because the access token may have expired. The token of a user's own
+// server was made by the user, who deletes it there.
 async function _revokeTokens(doc, replacedBy) {
-  if (!doc?.encryptedTokens) return
+  if (!doc?.encryptedTokens || doc.serverUrl) return
   try {
     const { refreshToken } = await _decrypt(doc.encryptedTokens)
     if (refreshToken !== replacedBy) await revokeToken(refreshToken)

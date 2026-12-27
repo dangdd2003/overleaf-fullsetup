@@ -63,7 +63,8 @@ export const AMSYMB_CONFLICTING_PACKAGES: ReadonlySet<string> = new Set([
 
 /**
  * Returns whether the given symbol's TeX package/engine works under the active
- * Overleaf project compiler (`pdflatex`, `latex`, `xelatex`, `lualatex`).
+ * Overleaf project compiler (`pdflatex`, `latex`, `xelatex`, `lualatex`,
+ * `phitex`, which changes to XeLaTeX when the document loads unicode-math).
  * Defaults to `pdflatex` when compiler is unset.
  */
 export function isCompilerSupported(
@@ -73,7 +74,7 @@ export function isCompilerSupported(
   const isUnicodeOnly =
     entry.engine === 'unicode' || entry.pkg === 'unicode-math'
   if (!isUnicodeOnly) return true
-  return compiler === 'xelatex' || compiler === 'lualatex'
+  return ['xelatex', 'lualatex', 'phitex'].includes(compiler ?? '')
 }
 
 export type DocumentOtType = 'sharejs-text-ot' | 'history-ot'

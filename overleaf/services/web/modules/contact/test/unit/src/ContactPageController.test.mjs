@@ -47,6 +47,7 @@ describe('ContactPageController', function () {
   })
 
   afterEach(function () {
+    vi.unstubAllEnvs()
     Settings.adminEmail = adminEmail
     Settings.email = email
     Settings.nav = nav
@@ -61,22 +62,22 @@ describe('ContactPageController', function () {
     }
 
     beforeEach(function () {
-      Settings.adminEmail = undefined
+      vi.stubEnv('OVERLEAF_SUPPORT_EMAIL', undefined)
       Settings.statusPageUrl = undefined
       Settings.nav = {}
     })
 
     it('omits unconfigured support details', function () {
       expect(render()).to.include({
-        contactEmail: undefined,
+        contactEmail: null,
         statusPageUrl: undefined,
         supportTitle: undefined,
         supportText: undefined,
       })
     })
 
-    it('shows the admin address and the configured support details', function () {
-      Settings.adminEmail = 'help@example.org'
+    it('shows the public contact address and the configured support details', function () {
+      vi.stubEnv('OVERLEAF_SUPPORT_EMAIL', 'help@example.org')
       Settings.statusPageUrl = 'https://status.example.org'
       Settings.nav.login_support_title = 'Need help?'
       Settings.nav.login_support_text = 'Weekdays only'
@@ -88,14 +89,19 @@ describe('ContactPageController', function () {
       })
     })
 
-    it('hides the placeholder address and accepts text without a title', function () {
-      Settings.adminEmail = 'placeholder@example.com'
+    it('hides invalid addresses and accepts text without a title', function () {
+      vi.stubEnv('OVERLEAF_SUPPORT_EMAIL', 'invalid')
       Settings.nav.login_support_text = 'Weekdays only'
       expect(render()).to.include({
-        contactEmail: undefined,
+        contactEmail: null,
         supportTitle: undefined,
         supportText: 'Weekdays only',
       })
+    })
+
+    it('does not show the admin address', function () {
+      Settings.adminEmail = 'admin@example.com'
+      expect(render().contactEmail).to.equal(null)
     })
 
     it('offers the topics that the form accepts', async function () {
@@ -131,11 +137,19 @@ describe('ContactPageController', function () {
   it.each([undefined, 'placeholder@example.com'])(
     'reports an error when the admin address is %s',
     async function (address) {
+      vi.stubEnv('OVERLEAF_SUPPORT_EMAIL', undefined)
       Settings.adminEmail = address
       expect(await send()).to.equal(503)
       expect(sendEmail).not.toHaveBeenCalled()
     }
   )
+
+  it('sends to the public support address when no admin address is set', async function () {
+    Settings.adminEmail = undefined
+    vi.stubEnv('OVERLEAF_SUPPORT_EMAIL', 'help@example.org')
+    expect(await send()).to.equal(200)
+    expect(sendEmail.mock.calls[0][0].to).to.equal('help@example.org')
+  })
 
   it('drops messages from bots', async function () {
     expect(await send({ important_message: 'spam' })).to.equal(200)

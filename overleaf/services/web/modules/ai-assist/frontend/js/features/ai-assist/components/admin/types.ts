@@ -59,7 +59,8 @@ export type ProviderTestResult = {
 }
 
 export type CreditsConfig = {
-  monthlyAllowance: number
+  // null when no limit is set: the default
+  monthlyAllowance: number | null
   topUpExpiryDays: number | null
 }
 
@@ -73,15 +74,16 @@ export type UserCreditRow = {
   userId: string
   email: string
   name: string
-  allowance: number
+  // null when no limit applies
+  allowance: number | null
   customAllowance: number | null
   bonus: number
   used: number
-  monthlyRemaining: number
+  monthlyRemaining: number | null
   topUpRemaining: number
   topUpNextExpiry: string | null
   topUpLotsCount: number
-  remaining: number
+  remaining: number | null
   cycleStart: string
   cycleEnd: string
 }
@@ -99,11 +101,11 @@ export type CreditRequestRow = {
   email: string
   name: string
   usage: {
-    allowance: number
+    allowance: number | null
     bonus: number
     used: number
     topUpRemaining: number
-    remaining: number
+    remaining: number | null
   }
 }
 
@@ -409,7 +411,7 @@ export function validateProviderDraft(
   const maxOutError = validatePositiveIntField(
     draft.maxOutputTokens,
     i18next.t('ai_assist_max_output_tokens', 'Max output tokens'),
-    128000
+    10000000
   )
   if (maxOutError) errors.maxOutputTokens = maxOutError
 
@@ -437,7 +439,7 @@ export function validateProviderDraft(
       const outputError = validatePositiveIntField(
         draft.fastMaxOutputTokens,
         i18next.t('ai_assist_admin_fast_max_output_tokens', 'Fast max output tokens'),
-        128000
+        10000000
       )
       if (contextError) errors.fastContextWindow = contextError
       if (outputError) errors.fastMaxOutputTokens = outputError

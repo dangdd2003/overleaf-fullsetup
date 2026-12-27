@@ -52,6 +52,11 @@ const AuthorizationManager = {
 }
 const UserGetter = { promises: { getUsers: vi.fn() } }
 
+const getAdminFeatureOverride = vi.hoisted(() => vi.fn())
+vi.mock(
+  '../../../../../app/src/Features/Subscription/AdminFeatureOverride.mjs',
+  () => ({ getAdminFeatureOverride })
+)
 vi.mock('../../../../../app/src/Features/Project/ProjectGetter.mjs', () => ({
   default: ProjectGetter,
 }))
@@ -798,6 +803,30 @@ describe('McpProjectsController.updateSettings', () => {
     expect(r.statusCode).toBe(400)
     expect(r.body.details.allowed).toEqual(Settings.safeCompilers)
     expect(EditorController.promises.setSpellCheckLanguage).not.toHaveBeenCalled()
+  })
+
+  it('rejects PhiTeX when the owner may not use it', async () => {
+    const original = Settings.safeCompilers
+    Settings.safeCompilers = [...original, 'phitex']
+    try {
+      getAdminFeatureOverride.mockResolvedValue(false)
+      const request = () => ({
+        mcpUserId: 'u1',
+        params: { projectId: 'p1' },
+        body: { compiler: 'phitex' },
+      })
+      const refused = res()
+      await McpProjectsController.updateSettings(request(), refused)
+      expect(refused.statusCode).toBe(400)
+      expect(refused.body.details.allowed).toEqual(original)
+      expect(EditorController.promises.setCompiler).not.toHaveBeenCalled()
+
+      getAdminFeatureOverride.mockResolvedValue(undefined)
+      await McpProjectsController.updateSettings(request(), res())
+      expect(EditorController.promises.setCompiler).toHaveBeenCalledWith('p1', 'phitex')
+    } finally {
+      Settings.safeCompilers = original
+    }
   })
 
   it('accepts a compiler regardless of letter case', async () => {

@@ -355,7 +355,7 @@ describe('completion: Shift+Space', function () {
     await waitFor(() =>
       expect(view.state.field(inlinePopupField)?.notice).to.include({
         name: 'error',
-        message: 'Couldn’t finish this request.',
+        message: 'The AI provider is having a problem right now. Please try again later.',
         isAdvanced: false,
         canTryWithFast: false,
       })

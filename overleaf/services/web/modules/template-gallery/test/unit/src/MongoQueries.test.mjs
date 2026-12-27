@@ -80,7 +80,7 @@ describe('gallery Mongo queries', function () {
       const union = pipeline.find(stage => stage.$unionWith).$unionWith
       for (const stages of [pipeline, union.pipeline]) {
         expect(stages.slice(1, 3)).toEqual([
-          { $sort: { recentOrder: -1, objectIDNum: -1 } },
+          { $sort: { recentOrder: -1, objectIDNum: -1, token: 1 } },
           { $limit: 18 },
         ])
       }

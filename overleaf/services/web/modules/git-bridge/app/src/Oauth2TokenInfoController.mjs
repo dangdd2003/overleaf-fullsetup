@@ -1,8 +1,9 @@
+import { expressify } from '@overleaf/promise-utils'
 import PersonalAccessTokenManager from '../../../../app/src/Features/PersonalAccessToken/PersonalAccessTokenManager.mjs'
 import { extractToken, hasGitBridgeAccess } from './GitBridgeApiController.mjs'
 
 const Oauth2TokenInfoController = {
-  async getTokenInfo(req, res) {
+  getTokenInfo: expressify(async (req, res) => {
     const rawToken = extractToken(req)
     if (!rawToken) {
       return res.status(401).json({
@@ -39,7 +40,7 @@ const Oauth2TokenInfoController = {
     }
 
     return res.json(tokenInfo)
-  },
+  }),
 }
 
 export default Oauth2TokenInfoController

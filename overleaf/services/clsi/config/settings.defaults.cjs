@@ -29,7 +29,7 @@ module.exports = {
 
   conversionTimeoutSeconds:
     parseInt(process.env.CLSI_CONVERSION_TIMEOUT_SECONDS, 10) || 60,
-  pandocImage: process.env.PANDOC_IMAGE || 'pandoc:3.9',
+  pandocImage: process.env.PANDOC_IMAGE || 'pandoc:3.14',
   enablePandocConversions:
     process.env.PANDOC_CONVERSIONS_ENABLED === 'true' ||
     process.env.ENABLE_PANDOC_CONVERSIONS === 'true',
@@ -117,9 +117,9 @@ module.exports = {
     parseInt(process.env.PDF_CACHING_WORKER_POOL_BACK_LOG_LIMIT, 10) || 40,
   compileConcurrencyLimit: isSpotInstance ? 32 : 64,
   // Continue from pages that the last compile has kept in memory
-  enableFastCompile: process.env.FAST_COMPILE_ENABLED === 'true',
+  enableCurrentPageCompile: process.env.CURRENT_PAGE_COMPILE_ENABLED === 'true',
   // Bytes of the saved pages of all projects together
-  fastCompileMemoryLimit: 2 * 1024 * 1024 * 1024,
+  currentPageCompileMemoryLimit: 2 * 1024 * 1024 * 1024,
   performanceLogSamplingPercentage:
     parseFloat(process.env.CLSI_PERFORMANCE_LOG_SAMPLING, 10) || 0,
 }
@@ -160,7 +160,7 @@ if ((process.env.DOCKER_RUNNER || process.env.SANDBOXED_COMPILES) === 'true') {
       user: process.env.TEXLIVE_IMAGE_USER || 'tex',
     },
     optimiseInDocker: true,
-    expireProjectAfterIdleMs: 24 * 60 * 60 * 1000,
+    expireProjectAfterIdleMs: 60 * 60 * 1000,
     checkProjectsIntervalMs: 10 * 60 * 1000,
   }
 

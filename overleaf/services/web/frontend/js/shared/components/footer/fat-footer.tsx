@@ -84,7 +84,7 @@ function FatFooter() {
       ],
     },
     {
-      title: t('Get Involved'),
+      title: t('get_involved', 'Get involved'),
       links: [
         {
           href: 'https://forms.gle/67PSpN1bLnjGCmPQ9',

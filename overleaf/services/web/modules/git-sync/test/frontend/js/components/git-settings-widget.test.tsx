@@ -21,7 +21,14 @@ const gitea: GitProviderUi = {
 
 // OLButton renders an anchor when it has an href, so match either element.
 function linkControl() {
-  return screen.getByText('Link to your GitHub account').closest('a, button') as HTMLElement
+  return screen.getByText('Link').closest('a, button') as HTMLElement
+}
+
+// Providers without OAuth ask for the server and token in a window
+async function openServerModal(name: string) {
+  const button = screen.getByRole('button', { name }) as HTMLButtonElement
+  await waitFor(() => expect(button.disabled).to.equal(false))
+  fireEvent.click(button)
 }
 
 function setMeta() {
@@ -71,7 +78,7 @@ describe('GitSettingsWidget', function () {
     }
   })
 
-  it('enables linking once the status is known', async function () {
+  it('enables linking', async function () {
     fetchMock.get('/auth/github/status', { linked: false })
     render(<GitSettingsWidget provider={github} />)
     await waitFor(() => expect(linkControl().getAttribute('href')).to.equal('/auth/github/oauth'))
@@ -104,11 +111,47 @@ describe('GitSettingsWidget', function () {
     expect(reconnect.getAttribute('href')).to.equal('/auth/github/oauth')
   })
 
+  describe('a provider with OAuth and own servers', function () {
+    const gitlab: GitProviderUi = {
+      id: 'gitlab',
+      label: 'GitLab',
+      linkUrl: '/auth/gitlab/oauth',
+      ownServer: true,
+      enabled: () => true,
+      Logo: () => null,
+    }
+
+    it('offers the sign-in, and the server form on request', async function () {
+      fetchMock.get('/auth/gitlab/status', { linked: false })
+      fetchMock.post('/auth/gitlab/link', { ok: true })
+      render(<GitSettingsWidget provider={gitlab} />)
+      const link = await screen.findByRole('link', { name: 'Link GitLab' })
+      expect(link.getAttribute('href')).to.equal('/auth/gitlab/oauth')
+      expect(screen.queryByLabelText('Access token')).to.equal(null)
+      await openServerModal('Use your own GitLab server')
+      fireEvent.change(screen.getByLabelText('Server address'), { target: { value: 'https://git.example.org' } })
+      fireEvent.change(screen.getByLabelText('Access token'), { target: { value: 'secret' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Save connection' }))
+      await waitFor(() => expect(fetchMock.callHistory.called('/auth/gitlab/link')).to.equal(true))
+    })
+
+    it('does not send an own server to the OAuth sign-in to reconnect', async function () {
+      fetchMock.get('/auth/gitlab/status', {
+        linked: true, username: 'octo', serverUrl: 'https://git.example.org', reconnectRequired: true,
+      })
+      render(<GitSettingsWidget provider={gitlab} />)
+      expect(await screen.findByText('Your GitLab link needs to be renewed.')).to.exist
+      expect(screen.queryByText('Reconnect GitLab')).to.equal(null)
+    })
+  })
+
   describe('providers without OAuth', function () {
     it('shows a server and token form that never echoes the stored token', async function () {
       fetchMock.get('/auth/gitea/status', { linked: false })
       fetchMock.post('/auth/gitea/link', { ok: true })
       render(<GitSettingsWidget provider={gitea} />)
+      expect(screen.queryByLabelText('Access token')).to.equal(null)
+      await openServerModal('Link Gitea')
       const token = (await screen.findByLabelText('Access token')) as HTMLInputElement
       expect(token.type).to.equal('password')
       expect(token.value).to.equal('')
@@ -119,8 +162,8 @@ describe('GitSettingsWidget', function () {
       fetchMock.get('/auth/gitea/status', { linked: false })
       fetchMock.post('/auth/gitea/link', { ok: true })
       render(<GitSettingsWidget provider={gitea} />)
+      await openServerModal('Link Gitea')
       const server = (await screen.findByLabelText('Server address')) as HTMLInputElement
-      await waitFor(() => expect(server.disabled).to.equal(false))
       fireEvent.change(server, {
         target: { value: 'https://git.example.org' },
       })
@@ -135,18 +178,24 @@ describe('GitSettingsWidget', function () {
     })
 
     it('says that linking failed when the server refuses the token', async function () {
-      fetchMock.get('/auth/gitea/status', { linked: false, planRequired: false })
+      fetchMock.get('/auth/gitea/status', { linked: false })
       fetchMock.post('/auth/gitea/link', {
         status: 401,
         body: { code: 'reconnect_required', message: 'refused' },
       })
       render(<GitSettingsWidget provider={gitea} />)
+      await openServerModal('Link Gitea')
       const server = (await screen.findByLabelText('Server address')) as HTMLInputElement
-      await waitFor(() => expect(server.disabled).to.equal(false))
       fireEvent.change(server, { target: { value: 'https://git.example.org' } })
       fireEvent.change(screen.getByLabelText('Access token'), { target: { value: 'wrong' } })
       fireEvent.click(screen.getByRole('button', { name: 'Save connection' }))
       expect(await screen.findByText('Gitea could not be linked. Try again.')).to.exist
+    })
+
+    it('shows that the account is linked when it has no username', async function () {
+      fetchMock.get('/auth/gitea/status', { linked: true, username: null })
+      render(<GitSettingsWidget provider={gitea} />)
+      expect(await screen.findByText('Connected')).to.exist
     })
 
     it('shows the saved server address for a linked account, not the token', async function () {

@@ -12,6 +12,7 @@ describe('isWritingToolsAvailable', function () {
 
   it('is on when the instance enables AI', function () {
     window.metaAttributesCache.set('ol-aiAssistEnabled', true)
+    window.metaAttributesCache.set('ol-showAiFeatures', true)
 
     expect(isWritingToolsAvailable()).to.equal(true)
   })

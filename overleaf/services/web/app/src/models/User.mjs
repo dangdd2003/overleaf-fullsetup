@@ -135,11 +135,11 @@ export const UserSchema = new Schema(
       gitBridge: { type: Boolean, default: Settings.defaultFeatures.gitBridge },
       compileTimeout: {
         type: Number,
-        default: Settings.defaultFeatures.compileTimeout,
+        default: () => Settings.defaultFeatures.compileTimeout,
       },
       compileGroup: {
         type: String,
-        default: Settings.defaultFeatures.compileGroup,
+        default: () => Settings.defaultFeatures.compileGroup,
       },
       references: {
         type: Boolean,
@@ -163,7 +163,7 @@ export const UserSchema = new Schema(
       aiUsageQuota: { type: String, default: 'basic' },
       offlineMode: {
         type: Boolean,
-        default: Settings.defaultFeatures.offlineMode,
+        default: () => Settings.defaultFeatures.offlineMode,
       },
     },
     featuresOverrides: [

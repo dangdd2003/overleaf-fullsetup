@@ -7,6 +7,7 @@ import type {
   ListItemsParams,
   ListItemsResponse,
   ListSubmissionsResponse,
+  OwnTemplatesResponse,
   PublishSettings,
   SubmissionFilter,
   SubmissionRow,
@@ -17,6 +18,8 @@ import type {
 } from "./types";
 
 export const ADMIN_API = "/admin/templates/api";
+// The signed-in user's own templates
+export const USER_API = "/user/templates/api";
 
 type Method = "GET" | "POST" | "DELETE";
 
@@ -24,6 +27,7 @@ type RequestOptions = {
   method?: Method;
   body?: Record<string, unknown>;
   signal?: AbortSignal;
+  api?: string;
 };
 
 type QueryValue = string | number | boolean | null | undefined;
@@ -45,7 +49,7 @@ async function request<T>(
   path: string,
   options: RequestOptions = {},
 ): Promise<T> {
-  const { method = "GET", body, signal } = options;
+  const { method = "GET", body, signal, api = ADMIN_API } = options;
   const headers: Record<string, string> = {
     Accept: "application/json",
     "X-Csrf-Token": getMeta("ol-csrfToken"),
@@ -56,7 +60,7 @@ async function request<T>(
     requestBody = JSON.stringify(body);
   }
 
-  const response = await fetch(`${ADMIN_API}${path}`, {
+  const response = await fetch(`${api}${path}`, {
     method,
     headers,
     body: requestBody,
@@ -236,6 +240,51 @@ export function submissionFileUrl(
   format: "pdf" | "zip",
 ): string {
   return `${ADMIN_API}${submissionPath(token, `files/${version}/${format}`)}`;
+}
+
+export function listOwnTemplates(
+  signal?: AbortSignal,
+): Promise<OwnTemplatesResponse> {
+  return request<OwnTemplatesResponse>("/templates", { signal, api: USER_API });
+}
+
+function ownTemplatePath(token: string, action?: string): string {
+  const base = `/templates/${encodeURIComponent(token)}`;
+  return action ? `${base}/${action}` : base;
+}
+
+// Takes a template out of the gallery or the review queue. With `updateOnly`,
+// only the pending update of a listed template is dropped.
+export function withdrawOwnTemplate(
+  token: string,
+  expectedVersion: number,
+  updateOnly = false,
+): Promise<unknown> {
+  return request(ownTemplatePath(token, "publication"), {
+    method: "DELETE",
+    body: { expectedVersion, updateOnly },
+    api: USER_API,
+  });
+}
+
+export function deleteOwnTemplate(
+  token: string,
+  expectedVersion: number,
+): Promise<void> {
+  return request(ownTemplatePath(token), {
+    method: "DELETE",
+    body: { expectedVersion },
+    api: USER_API,
+  });
+}
+
+// Link to one file of the user's own template
+export function ownTemplateFileUrl(
+  token: string,
+  version: number,
+  format: "pdf" | "zip",
+): string {
+  return `${USER_API}${ownTemplatePath(token, `files/${version}/${format}`)}`;
 }
 
 export function getPublishSettings(): Promise<PublishSettings> {

@@ -1,3 +1,8 @@
+import type {
+  ProjectTemplate,
+  PublishMode,
+} from '../components/publish/publish-api'
+
 export type SyncDetailStatus =
   | 'ok'
   | 'syncing'
@@ -164,8 +169,14 @@ export interface StatusSummary {
   run: SyncRun | null
 }
 
-// Templates published from projects on this instance (Submissions tab)
-export type SubmissionState = 'pending' | 'published' | 'rejected' | 'unpublished'
+// Templates published on this instance. `uploaded`: a ZIP its owner has not
+// submitted yet.
+export type SubmissionState =
+  | 'uploaded'
+  | 'pending'
+  | 'published'
+  | 'rejected'
+  | 'unpublished'
 export type SubmissionFilter =
   | 'review'
   | 'published'
@@ -182,12 +193,23 @@ export interface SubmissionContent {
   category: string
 }
 
-export interface SubmissionRow extends SubmissionContent {
+// Where a template comes from. `project` is null for an upload, and once the
+// project is deleted.
+export interface TemplateSource {
+  source: 'project' | 'upload'
+  project: { id: string; name: string } | null
+  // Size of an uploaded template
+  size: number | null
+  deletable: boolean
+}
+
+export interface SubmissionRow extends SubmissionContent, TemplateSource {
   id: string
   token: string
   state: SubmissionState
   href: string
   projectId: string | null
+  approvable: boolean
   owner: { id: string | null; email: string | null; name: string }
   draft: (SubmissionContent & { submittedAt: string }) | null
   review: { state: string; reason: string; at: string } | null
@@ -203,6 +225,26 @@ export interface ListSubmissionsResponse {
   totalPages: number
   filter: SubmissionFilter
   counts: { review: number; published: number }
+  // Only when the list is of one owner
+  storage?: TemplateStorage
+}
+
+export interface TemplateStorage {
+  usedBytes: number
+  limitBytes: number | null // null without a limit
+}
+
+// The user's own templates (template management page)
+export interface OwnTemplate extends ProjectTemplate, TemplateSource {
+  id: string
+  updatedAt: string | null
+}
+
+export interface OwnTemplatesResponse {
+  mode: PublishMode
+  templates: OwnTemplate[]
+  storage: TemplateStorage
+  userName: string
 }
 
 export interface PublishSettings {

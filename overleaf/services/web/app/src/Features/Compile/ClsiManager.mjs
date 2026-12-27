@@ -211,9 +211,9 @@ async function sendExternalRequest(submissionId, clsiRequest, options) {
   if (options == null) {
     options = {}
   }
-  // fastCompile and currentPages are for the editor only
+  // currentPageCompile and currentPages are for the editor only
   if (clsiRequest?.compile?.options) {
-    const { fastCompile, currentPages, ...externalOptions } =
+    const { currentPageCompile, currentPages, ...externalOptions } =
       clsiRequest.compile.options
     clsiRequest = {
       ...clsiRequest,
@@ -370,8 +370,8 @@ async function _sendBuiltRequest(projectId, userId, req, options) {
     baseHistoryVersion: compile.baseHistoryVersion,
     instanceType: compile.instanceType,
     ...(compile.currentPages && { currentPages: compile.currentPages }),
-    ...(compile.fastCompileReason && {
-      fastCompileReason: compile.fastCompileReason,
+    ...(compile.currentPageCompileReason && {
+      currentPageCompileReason: compile.currentPageCompileReason,
     }),
   }
 }
@@ -1268,8 +1268,8 @@ function _finaliseRequest(projectId, options, project, docs, files) {
           _imageHasCheckpointing(project.imageName),
         stopOnFirstError: Boolean(options.stopOnFirstError),
         // only set by the editor's compile route, for users with access
-        ...(options.fastCompile && {
-          fastCompile: true,
+        ...(options.currentPageCompile && {
+          currentPageCompile: true,
           ...(options.currentPages && { currentPages: options.currentPages }),
         }),
         check: options.check,

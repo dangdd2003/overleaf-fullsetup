@@ -8,7 +8,6 @@ import { SplitTestProvider } from '@/shared/context/split-test-context'
 
 // For react-google-recaptcha
 window.recaptchaOptions = {
-  enterprise: true,
   useRecaptchaNet: true,
 }
 renderInReactLayout('settings-page-root', () => (

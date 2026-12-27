@@ -1444,6 +1444,20 @@ describe('AiAssistCompaction mid-run tail', () => {
     expect(rendered).to.include('attached editor context was dropped')
   })
 
+  it('keeps the prompt behind a starter label when the context is dropped or masked', () => {
+    const live = user('live', 'Proofread', {
+      prompt: 'Check every section for errors.',
+      contextText: `${HUGE}\n\nCheck every section for errors.`,
+    })
+    const messages = toAgentMessages([
+      user('old', 'hi'),
+      live,
+      { id: 'c', role: 'compact', summary: 's', tailFromId: 'live', tail: true, contextDropped: true },
+    ])
+    expect(messages.at(-1).content).to.equal('Check every section for errors.\n\nProofread')
+    expect(maskBlocks([live])[0]).to.include('Check every section for errors.')
+  })
+
   it('summarizes a live request without an id rather than claiming an unrecoverable tail', async () => {
     const transcript = [
       ...longChat({ turns: 4, size: 6000 }),

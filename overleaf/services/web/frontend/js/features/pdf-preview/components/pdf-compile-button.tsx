@@ -79,6 +79,7 @@ function PdfCompileButton() {
     animateCompileDropdownArrow,
     autoCompile,
     compiling,
+    currentPageCompileAvailable,
     currentPageMode,
     draft,
     hasChanges,
@@ -97,7 +98,8 @@ function PdfCompileButton() {
 
   const { t } = useTranslation()
 
-  // The two compile modes (Normal / Fast [draft]) are mutually exclusive.
+  // The two compile modes (Normal / Fast [draft]) are mutually exclusive, and
+  // Fast [draft] and Current page switch each other off.
   const setCompileMode = useCallback(
     (mode: 'normal' | 'draft') => {
       eventTracking.sendMB('recompile-setting-changed', {
@@ -212,7 +214,7 @@ function PdfCompileButton() {
       />
 
       <OLDropdownMenu>
-        {getMeta('ol-canUseFastCompile') && <WhatToCompileSection />}
+        {currentPageCompileAvailable && <WhatToCompileSection />}
         <OLDropdownHeader>{t('auto_compile')}</OLDropdownHeader>
         <li role="none">
           <OLDropdownItem
@@ -252,8 +254,13 @@ function PdfCompileButton() {
             as="button"
             onClick={() => setCompileMode('draft')}
             trailingIcon={draft ? 'check' : null}
+            description={
+              currentPageCompileAvailable
+                ? t('fast_draft_not_with_current_page')
+                : undefined
+            }
           >
-            {t('fast')}&nbsp;<span className="subdued">[draft]</span>
+            {t('fast_draft')}
           </OLDropdownItem>
         </li>
         <OLDropdownDivider />

@@ -1,5 +1,7 @@
 import { normalizeProjectPath } from "./AiAssistProjectPath.mjs";
 import { redactSystemDetail } from "./AiAssistRedact.mjs";
+import { getAdminFeatureOverrides } from '../../../../app/src/Features/Subscription/AdminFeatureOverride.mjs';
+import { FIX_TOOLS, resolveRunCapabilities } from './AiAssistCapabilities.mjs';
 
 import crypto from "node:crypto";
 import logger from "@overleaf/logger";
@@ -29,10 +31,12 @@ import {
 } from "./AiAssistCompaction.mjs";
 import {
   abortableSleep,
+  classifyRetry,
   planRetry,
   resolveRetryPolicy,
   retryingEvent,
 } from "./AiAssistRetry.mjs";
+import { ProviderError } from "./AiAssistErrors.mjs";
 import {
   connectorOutcome,
   renderToolResult,
@@ -47,7 +51,7 @@ import {
   MAX_HISTORY_IMAGES,
   stripToolImages,
 } from "./AiAssistImages.mjs";
-import { systemBlocksFor, joinSystemBlocks } from "./AiAssistSystemPrompt.mjs";
+import { systemBlocksFor, joinSystemBlocks, withAccessNote } from "./AiAssistSystemPrompt.mjs";
 import { coerceToolArgs } from "./AiAssistToolSchema.mjs";
 import {
   contextBreakdownFor,
@@ -90,8 +94,6 @@ import {
   CONNECTOR_SEARCH_TOOL,
   isConnectorTool,
 } from "./AiAssistModePolicy.mjs";
-import { runPermitsTool, toolRefusal } from "./AiAssistCapabilities.mjs";
-import { getAdminFeatureOverrides } from "../../../../app/src/Features/Subscription/AdminFeatureOverride.mjs";
 import {
   SLASH_COMMAND_SCOPES,
   activeCommandFrom,
@@ -191,7 +193,7 @@ export function toAgentMessages(transcript, contextWindow) {
       ? []
       : transcript.slice(tailIndex, boundary).map((entry, idx) =>
           idx === 0 && compact.contextDropped && entry?.contextText
-            ? { ...entry, contextText: "" }
+            ? { ...entry, contextText: entry.prompt ?? "" }
             : entry,
         );
   return [
@@ -530,6 +532,12 @@ export function toQueuedMessage(message, index = 0) {
 // The model is nudged at the first limit and the run ends at the second.
 const DOOM_NUDGE_LIMIT = 5;
 const DOOM_STOP_LIMIT = 8;
+// The same call with the same result, in different steps and with no edit in
+// between, brings nothing new: the second time the model is told so, and after
+// the third the next step may only write the reply. Not for connector tools:
+// asking again is how a job on another server is waited for (see DOOM_*).
+const SAME_RESULT_NUDGE = 2;
+const SAME_RESULT_LIMIT = 3;
 // A read the model asked for in a batch that does not return in this long is
 // an error for that call alone, not a hung batch
 const READ_CALL_DEADLINE_MS = 120_000;
@@ -1711,12 +1719,12 @@ export class AiAssistRunManager {
     compaction = null,
     timeZone = null,
     reviewOnly = false,
+    viewOnly = false,
   }) {
+    const origin = source === "suggest-fix" ? "suggest-fix" : "chat";
     const controller = new AbortController();
     const approvalPromiseResolvers = { resolve: null };
     const compileResolvers = new Map();
-    // What the ledger names as the source of this run's calls
-    const origin = source === "suggest-fix" ? "suggest-fix" : "chat";
     const initialMode = source === "suggest-fix" ? "manual" : normalizeMode(mode);
     // Messages the user sent while this run was already going. Drained at the
     // top of the loop, which is the only point at which the model is between
@@ -1776,18 +1784,6 @@ export class AiAssistRunManager {
 
     let watchdog = null;
     let connectorSession = null;
-    // What the site admin set for the account (see refreshSwitches)
-    let switches = {};
-    const permitsTool = (name) =>
-      runPermitsTool(name, { source, reviewOnly, switches });
-    const refusal = (name) => toolRefusal(name, { source, switches });
-    const refreshSwitches = async () => {
-      try {
-        switches = await this.loadAdminSwitches(userId);
-      } catch (err) {
-        logger.warn({ err, userId }, "[AiAssist] could not re-read the admin switches");
-      }
-    };
     // Streamed text and thinking are buffered and written in batches: every
     // appendEvent is INCR + RPUSH + PUBLISH, and the provider stream is not
     // read again until the write resolves. Only one kind is buffered at a
@@ -1918,40 +1914,54 @@ export class AiAssistRunManager {
         ...(fallbackFrom ? { fallbackFrom } : {}),
         ...resolvedLimits,
       };
-      // The site admin's switches are read again before every step and after a
-      // wait for approval, so a tool group turned off stops in a run already
-      // going.
-      switches = await this.loadAdminSwitches(userId);
       // Only runs whose user configured web search get the web tools, and the
       // prompt section describing them. Fetched pages are cut to fit the model.
-      const upstreams = [];
-      if (webSearchSettings && kind !== "compact") {
+      // A live re-check happens only after a wait for approval (see
+      // awaitUserApproval). The site admin's switches are also read before
+      // every step, so a tool group turned off stops in a run already going.
+      let switches;
+      let capabilities;
+      const setCapabilities = adminSwitches => {
+        switches = adminSwitches;
+        capabilities = resolveRunCapabilities({ source, reviewOnly, viewOnly, switches });
+      };
+      const refreshSwitches = async () => {
+        try {
+          setCapabilities(await this.loadAdminSwitches(userId));
+        } catch (err) {
+          logger.warn({ err, userId }, "[AiAssist] could not re-read the admin switches");
+        }
+      };
+      setCapabilities(await this.loadAdminSwitches(userId));
+      const webToolsAllowed = Boolean(webSearchSettings) && kind !== "compact"
+        && capabilities.permitsTool("web_search");
+      const maxUpstreams = [];
+      if (webToolsAllowed) {
         const seenUpstreams = new Set();
         for (const candidate of [providerSettings, fallbackUpstreamProvider]) {
           if (!isUpstreamAiSearchSupported(candidate)) continue;
           const idKey = JSON.stringify(upstreamAiSearchCacheIdentity(candidate));
           if (seenUpstreams.has(idKey)) continue;
           seenUpstreams.add(idKey);
-          upstreams.push(candidate);
+          maxUpstreams.push(candidate);
         }
       }
-      const webTools =
-        webSearchSettings && kind !== "compact" && permitsTool("web_fetch")
-          ? this.webToolsFactory(
-              webSearchSettings,
-              {
-                userId,
-                contextWindow: resolvedLimits.contextWindow,
-                ...(upstreams.length > 0 ? { upstreamProvider: upstreams[0] } : {}),
-                ...(upstreams.length > 1 ? { upstreamProviders: upstreams } : {}),
-              },
-            )
-          : null;
+      const webTools = webToolsAllowed
+        ? this.webToolsFactory(
+            webSearchSettings,
+            {
+              userId,
+              contextWindow: resolvedLimits.contextWindow,
+              ...(maxUpstreams.length > 0 ? { upstreamProvider: maxUpstreams[0] } : {}),
+              ...(maxUpstreams.length > 1 ? { upstreamProviders: maxUpstreams } : {}),
+            },
+          )
+        : null;
 
       // Told to the model in the system prompt: a user who connected tools
       // should not get an answer that silently ignores them
       let connectorsFailed = false;
-      if (Settings.aiAssist?.enabled && userId && kind !== "compact" && source !== "suggest-fix" && permitsTool(CONNECTOR_SEARCH_TOOL)) {
+      if (Settings.aiAssist?.enabled && userId && kind !== "compact" && source !== "suggest-fix" && capabilities.permitsTool(CONNECTOR_SEARCH_TOOL)) {
         try {
           connectorSession = await this.connectorSessionFactory({
             userId,
@@ -1978,7 +1988,9 @@ export class AiAssistRunManager {
 
       // The command the run starts under: the newest user turn's, or none. A
       // queued message later takes over (see the queue below).
-      let activeCommandId = activeCommandFrom(findLatestUserEntry(transcript));
+      let activeEntry = findLatestUserEntry(transcript);
+      let activeCommandId = activeCommandFrom(activeEntry);
+      const permitsToolForTurn = (name) => capabilities.permitsTool(name);
 
       // Rebuilt byte for byte from the chat's history, cut where the last run
       // had cut it, so this run's first request reads the whole conversation
@@ -2164,13 +2176,17 @@ export class AiAssistRunManager {
       );
     };
     // The tool list is fixed for the run, so a search the message does not
-    // allow is refused here with a plain result. It is not an error, so it
-    // does not count toward the failing-call guards.
+    // allow is refused here with a plain result. It
+    // is not an error, so it does not count toward the failing-call guards.
+    const searchRefusal = (reason) =>
+      `Web search is not available for this message: ${reason}. Continue with the sources already read.`;
     const dispatchTool = async (call, gate) => {
       if (call.name === "web_search" && !webSearchEnabled) {
-        return { status: "denied", message: "Web search is not available for this message: web search is turned off for it. Continue with the sources already read." };
+        return { status: "denied", message: searchRefusal("web search is turned off for it") };
       }
-      if (!permitsTool(call.name)) return refusal(call.name);
+      if (!permitsToolForTurn(call.name)) {
+        return capabilities.toolRefusal(call.name);
+      }
       if (!webTools && WEB_TOOL_NAMES.has(call.name)) {
         return { status: "denied", error: "Web tools are not available for this run." };
       }
@@ -2189,7 +2205,7 @@ export class AiAssistRunManager {
       }
       const result = await this.tools.execute(call.name, call.args, toolContext(call, { onCommit: gate.onCommit }));
       // A clean compile's hint names the PDF tools; drop it where they are refused
-      if (result?.visualCheck && !permitsTool("view_compiled_pdf_page")) {
+      if (result?.visualCheck && !permitsToolForTurn("view_compiled_pdf_page")) {
         const { visualCheck: _hint, ...rest } = result;
         return rest;
       }
@@ -2265,7 +2281,7 @@ export class AiAssistRunManager {
         const decision = await decisionPromise;
         await cleanupPromise;
         if (controller.signal.aborted) throw abortedError();
-        await refreshSwitches();
+        setCapabilities(await this.loadAdminSwitches(userId));
         await this.store.touchHeartbeat?.(runId, 0);
         return decision;
       } catch (err) {
@@ -2287,6 +2303,7 @@ export class AiAssistRunManager {
           mode: initialMode,
           transcript,
           providerSettings,
+          modelRole,
           limits: resolvedLimits,
           controller,
           closeQueue,
@@ -2318,6 +2335,9 @@ export class AiAssistRunManager {
       // Identical name and arguments, counted whatever the result (see DOOM_*),
       // since the last applied edit and within one user turn
       const doomCalls = new Map();
+      // Per call: the result it gave last and the steps in a row that gave it
+      const sameResults = new Map();
+      let replyOnly = false;
       // Addresses web_fetch may use without asking: the user's own URLs and
       // hosts, the pages search results gave, and the ones the user approved
       const knownUrls = new Set();
@@ -2331,7 +2351,7 @@ export class AiAssistRunManager {
       // An edit to it, or a search backend dropping out, applies from the
       // next run instead of throwing away the cached conversation mid-run.
       // Web search is offered whenever the run has it. A message that turns it
-      // off is refused at dispatch (see dispatchTool).
+      // off, or has used its searches, is refused at dispatch (see searchRefusal).
       const builtInToolSpecs = [
         ...(this.tools?.getToolSpecs ? this.tools.getToolSpecs() : []),
         ...(webTools ? webTools.getToolSpecs() : []),
@@ -2340,11 +2360,14 @@ export class AiAssistRunManager {
       // with search_connector_tools is offered from the next step on. The
       // built-in tools stay first, the connector tools follow as the session
       // lists them, and the mode policy is applied to the whole list.
-      const currentToolSpecs = () =>
-        toolSpecsFor(initialMode, [
+      // The plan tool is left out of a run that could not carry a plan out.
+      const currentToolSpecs = () => {
+        const specs = [
           ...builtInToolSpecs,
           ...connectorToolSpecs(connectorSession),
-        ].filter(spec => permitsTool(spec.name)));
+        ].filter(spec => permitsToolForTurn(spec.name));
+        return capabilities.canCarryOutPlan ? toolSpecsFor(initialMode, specs) : specs;
+      };
       let modeToolSpecs = currentToolSpecs();
       // Named once: the web tools do not change within a run
       const webToolNames = (webTools ? webTools.getToolSpecs() : []).map(
@@ -2353,6 +2376,7 @@ export class AiAssistRunManager {
       // Never advertise a disabled tool: the prompt names only what is offered
       const systemBlocks = systemBlocksFor(initialMode, {
         suggestFix: source === "suggest-fix",
+        limits: capabilities.promptLimits,
         // Named in the prompt only when the tool is actually offered
         pdfTools: modeToolSpecs.some(
           (spec) => spec.name === "view_compiled_pdf_page",
@@ -2362,8 +2386,6 @@ export class AiAssistRunManager {
         ),
         reviewing: modeToolSpecs.some((spec) => REVIEWING_TOOLS.has(spec.name)),
         history: modeToolSpecs.some((spec) => HISTORY_TOOLS.has(spec.name)),
-        reviewOnly,
-        fileEditing: permitsTool("edit_file"),
         webTools: source === "suggest-fix" ? modeToolSpecs.some(spec => spec.name === "web_fetch" || spec.name === "web_search") : Boolean(webTools),
         webSearch: source === "suggest-fix" ? modeToolSpecs.some(spec => spec.name === "web_search") : webTools?.canSearch
           ? webTools.canSearch()
@@ -2380,7 +2402,7 @@ export class AiAssistRunManager {
         },
         projectInstructions: await this._projectInstructions(projectId, userId),
       });
-      const currentSystemPrompt = joinSystemBlocks(systemBlocks);
+      const baseSystemPrompt = joinSystemBlocks(systemBlocks);
 
       // Which provider request a tool call came from, so the stored
       // transcript can be split back into the messages sent (modelSteps)
@@ -2395,12 +2417,17 @@ export class AiAssistRunManager {
       // compaction or a trim), the provider counts the whole request and its
       // count becomes the anchor. Where it has no count API (Ollama) or the
       // count fails, the local count stands (see countRequestTokens).
+      // The messages as they are sent: with the access note, which is not stored
+      const messagesToSend = () =>
+        source === "suggest-fix"
+          ? messages
+          : withAccessNote(messages, capabilities.promptLimits);
       const anchorFromProviderCount = async (system, tools) => {
         if (anchor) return;
         const tokens = await countRequestTokens(client, {
           type: providerSettings?.type,
           system,
-          messages,
+          messages: messagesToSend(),
           tools,
           signal: controller.signal,
         });
@@ -2491,6 +2518,7 @@ export class AiAssistRunManager {
             activeUserMessageId = queued.id;
             activeRun.activeUserMessageId = queued.id;
             // The scope of the turn that is now being answered
+            activeEntry = queued;
             webSearchEnabled = queued.webSearchEnabled ?? true;
             activeCommandId = activeCommandFrom(queued);
             // Everything a tab needs to store the turn byte for byte, even
@@ -2514,12 +2542,15 @@ export class AiAssistRunManager {
                 : {}),
             });
           }
+          if (shouldStop) break;
           userDeclinedEdit = false;
           revisionRequiresApproval = false;
           finalReplyNudged = false;
           failedTurns = 0;
           failedCallSignatures.clear();
           doomCalls.clear();
+          sameResults.clear();
+          replyOnly = false;
           // The next turn gets its own budget of mid-run compactions
           autoCompaction.turns = 0;
           recentCallSignatures.length = 0;
@@ -2539,7 +2570,12 @@ export class AiAssistRunManager {
 
         // The tools offered this step: connector tools loaded since the last
         // step are callable now
+        // No call may be made in this step: only the reply is left
+        const noCalls = replyOnly;
+        // The same tools on every step, so the cached prefix holds. A step for
+        // the reply only forbids calls instead (toolChoice below).
         modeToolSpecs = currentToolSpecs();
+        const currentSystemPrompt = baseSystemPrompt;
 
         // Automatic compaction: once the anchored count reaches autoCompactAt,
         // the chat is compacted and the run goes on with the compacted
@@ -2550,7 +2586,7 @@ export class AiAssistRunManager {
         const countedBefore = anchoredRequestCount({
           system: currentSystemPrompt,
           tools: modeToolSpecs,
-          messages,
+          messages: messagesToSend(),
           provider: providerSettings?.type,
           model: providerSettings?.model,
           anchor,
@@ -2581,6 +2617,7 @@ export class AiAssistRunManager {
               mode: initialMode,
               transcript: runEntries,
               providerSettings,
+              modelRole,
               limits: resolvedLimits,
               controller,
               emitEvent,
@@ -2700,7 +2737,7 @@ export class AiAssistRunManager {
         const counted = anchoredRequestCount({
           system: currentSystemPrompt,
           tools: modeToolSpecs,
-          messages,
+          messages: messagesToSend(),
           provider: providerSettings?.type,
           model: providerSettings?.model,
           anchor,
@@ -2751,6 +2788,8 @@ export class AiAssistRunManager {
         const retryPolicy = resolveRetryPolicy("interactive");
         let streamSucceeded = false;
         let streamAttempts = 0;
+        // The most any failed attempt of this step had streamed
+        let cutText = "";
 
         // "Send now" on a queued message ends this request where it is, not
         // the run: the request has a signal of its own, aborted with the run's
@@ -2779,10 +2818,12 @@ export class AiAssistRunManager {
           try {
             for await (const chunk of client.streamChat({
               system: currentSystemPrompt,
-              messages,
+              messages: messagesToSend(),
               maxTokens,
               contextWindow: resolvedLimits.contextWindow,
               tools: modeToolSpecs,
+              // Reply-only step: the tools are still sent, but no call may be made
+              toolChoice: noCalls ? "none" : undefined,
               cacheHints,
               signal: stepController.signal,
             })) {
@@ -2826,7 +2867,8 @@ export class AiAssistRunManager {
               },
               "[AiAssist] provider stream finished",
             );
-          } catch (streamErr) {
+          } catch (err) {
+            let streamErr = err;
             if (interrupted && !controller.signal.aborted) break;
             // A text-only model refusing a page image is not a failed run:
             // send the step again without images, and render no more of them.
@@ -2858,12 +2900,36 @@ export class AiAssistRunManager {
               throw streamErr;
             }
 
+            // The connection dropped mid-reply: the answer was cut off, which is
+            // not the same as a provider that could not be reached
+            if (
+              text &&
+              streamErr.status == null &&
+              streamErr.code !== "providerStalled" &&
+              classifyRetry(streamErr).retryable
+            ) {
+              streamErr = new ProviderError(
+                "The connection to the provider closed before the reply was finished",
+                { code: "providerStream" },
+              );
+            }
+            if (text.length > cutText.length) cutText = text;
+
             // Retries so far: the attempts made before this one
             const plan = planRetry(streamErr, {
               attempt: streamAttempts - 1,
               policy: retryPolicy,
             });
-            if (!plan.retry) throw plan.error;
+            if (!plan.retry) {
+              // The run ends here: leave the user the longest part of the reply
+              if (
+                cutText.length > text.length &&
+                (source !== "suggest-fix" || fixProposed)
+              ) {
+                await emitEvent({ type: "stepText", text: cutText }).catch(() => {});
+              }
+              throw plan.error;
+            }
 
             logger.warn(
               {
@@ -2907,7 +2973,15 @@ export class AiAssistRunManager {
           continue;
         }
 
-        if (calls.length === 0 && text) {
+        if (noCalls) {
+          // A provider may emit a call even with no tools offered. Never dispatch it.
+          calls.length = 0;
+          if (!text.trim() && !queuedMessages.length) {
+            await finishWithError("toolLoop", "Stopped after the same call gave the same result several times. Send a message to carry on from here.");
+            break;
+          }
+        }
+        if (!noCalls && calls.length === 0 && text) {
           const rescued = extractTextToolCall(text, modeToolSpecs);
           if (rescued) {
             calls.push(rescued.call);
@@ -2918,7 +2992,7 @@ export class AiAssistRunManager {
         }
 
         if (calls.length === 0) {
-          if (source === "suggest-fix" && !fixProposed && !fixNudged && !truncated) {
+          if (source === "suggest-fix" && !fixProposed && !fixNudged && !noCalls && !truncated) {
             fixNudged = true;
             if (text) messages.push({ role: "assistant", content: text });
             messages.push({ role: "user", content: "If a safe fix is possible, call edit_file to propose it for approval. Otherwise say clearly why no safe fix can be proposed; do not claim an edit was made." });
@@ -3009,6 +3083,8 @@ export class AiAssistRunManager {
         // at the start of the turn at the same time. Stop at the first call
         // that is not read-only: a read listed after an edit expects to see it.
         const prefetched = new Map();
+        // Entitlements are checked at dispatch, including for prefetched reads;
+        // don't look them up again while building the candidate batch.
         const leadingReads = [];
         for (const call of calls) {
           if (
@@ -3027,7 +3103,7 @@ export class AiAssistRunManager {
             { ...(connectorDesc || {}), path: call.args?.path },
             { args: call.args, knownUrls },
           );
-          if (!permitsTool(call.name)) break;
+          if (source === "suggest-fix" && !FIX_TOOLS.has(call.name)) break;
           const scopeVerdict = scopeDecision(
             activeCommandId ? SLASH_COMMAND_SCOPES[activeCommandId] : null,
             call.name,
@@ -3191,8 +3267,11 @@ export class AiAssistRunManager {
               error: incompleteCallError(call, incomplete.get(call), maxTokens),
             };
             isError = true;
-          } else if (!permitsTool(call.name)) {
-            result = refusal(call.name);
+          } else if (source === "suggest-fix" && !FIX_TOOLS.has(call.name)) {
+            result = { status: "denied", error: "This tool is not available for suggest-fix runs." };
+            isError = true;
+          } else if (!permitsToolForTurn(call.name)) {
+            result = capabilities.toolRefusal(call.name);
             isError = true;
           } else if (call.name === "web_fetch" && !webTools) {
             result = { status: "denied", error: "Web tools are not available for this run." };
@@ -3270,6 +3349,7 @@ export class AiAssistRunManager {
               if (verdict === "allow" && exactEdit && !revisionRequiresApproval) {
                 // acceptEdits mode: auto-apply directly
                 try {
+                  if (!permitsToolForTurn(call.name)) throw new Error(capabilities.toolRefusal(call.name).error);
                   await raceAbort(this._recordCheckpointBeforeFileChange({
                     projectId,
                     userId,
@@ -3319,7 +3399,7 @@ export class AiAssistRunManager {
                   };
                 } else {
                   try {
-                    if (!permitsTool(call.name)) throw new Error(refusal(call.name).error);
+                    if (!permitsToolForTurn(call.name)) throw new Error(capabilities.toolRefusal(call.name).error);
                     await raceAbort(this._recordCheckpointBeforeFileChange({
                       projectId,
                       userId,
@@ -3438,7 +3518,7 @@ export class AiAssistRunManager {
                 };
               } else {
                 try {
-                  if (!permitsTool(call.name)) throw new Error(refusal(call.name).error);
+                  if (!permitsToolForTurn(call.name)) throw new Error(capabilities.toolRefusal(call.name).error);
                   result = await runWrite(call.name, call.args, call);
                 } catch (err) {
                   rethrowEnded(err, controller);
@@ -3469,7 +3549,7 @@ export class AiAssistRunManager {
               };
             } else {
               try {
-                if (!permitsTool(call.name)) throw new Error(refusal(call.name).error);
+                if (!permitsToolForTurn(call.name)) throw new Error(capabilities.toolRefusal(call.name).error);
                 result = await runWrite(call.name, call.args, call);
               } catch (err) {
                 rethrowEnded(err, controller);
@@ -3486,7 +3566,10 @@ export class AiAssistRunManager {
               plan: planText,
             });
 
-            if (decision?.accepted) {
+            if (decision?.accepted && !capabilities.canCarryOutPlan) {
+              result = { status: 'denied', error: "The user can only view this project. Do not retry; tell the user." };
+              isError = true;
+            } else if (decision?.accepted) {
               const nextMode = normalizeMode(decision.nextMode || "manual");
               activeRun.mode = nextMode;
               await this.store.setMode(runId, nextMode);
@@ -3557,10 +3640,15 @@ export class AiAssistRunManager {
               isError = true;
               if (!decision?.note) declinedWithoutNote = true;
             } else {
-              if (decision.always && permitsTool(call.name)) {
-                await connectorSession.allowAlways(call.name).catch(() => {});
-              }
               try {
+                // Approval can remain open while the admin switches change. Do
+                // not persist an allow-always grant after access is revoked.
+                if (!permitsToolForTurn(call.name)) {
+                  throw new Error(capabilities.toolRefusal(call.name).error);
+                }
+                if (decision.always) {
+                  await connectorSession.allowAlways(call.name).catch(() => {});
+                }
                 result = await runTool(call);
                 if (result?.error) isError = true;
               } catch (err) {
@@ -3686,6 +3774,28 @@ export class AiAssistRunManager {
               `This exact ${call.name} call has now been made ${doomCount} times with the same arguments. Use the result you already have, or take a different approach; ${DOOM_STOP_LIMIT - doomCount} more identical calls end the run.`,
             );
           }
+          if (!isFailed && !isConnectorCallName(call.name)) {
+            const resultDigest = crypto
+              .createHash("sha1")
+              .update(canonicalJson(result ?? null))
+              .digest("base64");
+            const last = sameResults.get(doomDigest);
+            const same = last?.resultDigest === resultDigest;
+            const steps = !same ? 1 : last.step === modelStep ? last.steps : last.steps + 1;
+            sameResults.set(doomDigest, { resultDigest, step: modelStep, steps });
+            if (same && last.step !== modelStep) {
+              if (steps === SAME_RESULT_NUDGE) {
+                notices.push(
+                  "You already had this: the same call gave the same result. Do not make it again. Take the next step only if one of your tools can do it; otherwise write your reply now.",
+                );
+              } else if (steps >= SAME_RESULT_LIMIT) {
+                replyOnly = true;
+                notices.push(
+                  "The same call gave the same result again, so no more calls can be made for this message. Write your reply now: answer with what you have, and say plainly what you could not do.",
+                );
+              }
+            }
+          }
           if (activeRun.modeNotice) {
             notices.push(
               `The user switched to ${modeLabel(activeRun.modeNotice)} mode.`,
@@ -3745,6 +3855,8 @@ export class AiAssistRunManager {
             if (result?.status === "applied" || result?.status === "suggested") {
               failedCallSignatures.clear();
               doomCalls.clear();
+              sameResults.clear();
+              replyOnly = false;
             }
           }
 
@@ -3837,8 +3949,7 @@ export class AiAssistRunManager {
         controller.signal.aborted ||
         err.name === "AbortError" ||
         err.code === "aborted" ||
-        err.code === "ERR_ABORTED" ||
-        err.message?.includes("aborted")
+        err.code === "ERR_ABORTED"
       ) {
         await bestEffort(() =>
           emitEvent({ type: "turnFinished", reason: "aborted" }),
@@ -3857,7 +3968,9 @@ export class AiAssistRunManager {
         emitEvent({
           type: "error",
           code,
-          status: err.status,
+          // Here "network" is a provider that cannot be reached; in the page it
+          // is the page's own connection
+          status: err.status ?? (code === "network" ? 502 : undefined),
           message: redactSystemDetail(err.message),
           ...(modelRole ? { modelRole } : {}),
           ...(fallbackFrom ? { fallbackFrom } : {}),
@@ -3914,6 +4027,7 @@ export class AiAssistRunManager {
     mode,
     transcript,
     providerSettings,
+    modelRole,
     limits,
     controller,
     closeQueue,
@@ -3930,6 +4044,7 @@ export class AiAssistRunManager {
         userId,
         transcript,
         providerSettings,
+        modelRole,
         limits,
         controller,
         emitEvent,
@@ -3983,6 +4098,7 @@ export class AiAssistRunManager {
     mode,
     transcript,
     providerSettings,
+    modelRole,
     limits,
     controller,
     emitEvent,
@@ -4002,6 +4118,7 @@ export class AiAssistRunManager {
       userId,
       transcript,
       providerSettings,
+      modelRole,
       limits,
       controller,
       emitEvent,
@@ -4035,6 +4152,7 @@ export class AiAssistRunManager {
     userId,
     transcript,
     providerSettings,
+    modelRole,
     limits,
     controller,
     emitEvent,

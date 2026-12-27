@@ -104,7 +104,7 @@ describe('GitHubCredentialsManager', function () {
     )
   })
 
-  it('blocks linking and token use when an admin turned it off, without deleting credentials', async function () {
+  it('blocks linking and token use after an admin turns GitHub sync off, without deleting credentials', async function () {
     await manager.promises.storeCredentials('user-1', {
       githubUserId: 42, githubUsername: 'octocat', accessToken: 'secret', scope: [],
     })
@@ -116,13 +116,12 @@ describe('GitHubCredentialsManager', function () {
     expect(await manager.promises.getCredentials('user-1')).to.equal(null)
   })
 
-  it('enforces overrides and allows access by default', async function () {
-    expect(await manager.promises.hasAccess('user-1')).to.equal(true)
-    override = true
+  it('enforces the admin override and grants access by default', async function () {
     expect(await manager.promises.hasAccess('user-1')).to.equal(true)
     override = false
+    expect(await manager.promises.hasAccess('user-1')).to.equal(false)
     await expect(manager.promises.requireAccess('user-1')).to.be.rejected
-    override = undefined
+    override = true
     expect(await manager.promises.hasAccess('user-1')).to.equal(true)
   })
 
@@ -166,6 +165,18 @@ describe('GitHubCredentialsManager', function () {
     await manager.promises.touch('user-1')
     const doc = await manager.promises.getCredentials('user-1')
     expect(doc.lastUsedAt).to.be.instanceOf(Date)
+  })
+
+  it('logs an error for a missing secret only when the feature is on', async function () {
+    for (const enableGithubSync of [false, true]) {
+      vi.resetModules()
+      const error = vi.fn()
+      vi.doMock('@overleaf/logger', () => ({ default: { error } }))
+      vi.doMock('@overleaf/settings', () => ({ default: { enableGithubSync } }))
+      vi.doMock('../../../app/src/models/GithubSyncModels.mjs', () => mockModel)
+      await import('../../../app/src/GitHubCredentialsManager.mjs')
+      expect(error).toHaveBeenCalledTimes(enableGithubSync ? 1 : 0)
+    }
   })
 
   it('throws error when encryption is not configured', async function () {

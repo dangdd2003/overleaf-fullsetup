@@ -38,7 +38,10 @@ vi.mock('../../../../ai-assist/app/src/AiAssistGlobalProviderController.mjs', ()
   default: { adjustCredits: vi.fn() },
 }))
 vi.mock('../../../app/src/AdminUserManagementController.mjs', () => ({ default: {} }))
-vi.mock('../../../app/src/AdminUserSelfServiceEmailsController.mjs', () => ({ default: {} }))
+vi.mock('../../../../../app/src/Features/Captcha/CaptchaMiddleware.mjs', () => ({
+  default: { validateCaptcha: vi.fn(() => (req, res, next) => next()) },
+}))
+vi.mock('../../../../../app/src/Features/User/UserEmailsController.mjs', () => ({ default: {} }))
 vi.mock('../../../app/src/AdminUserAccountRoutes.mjs', () => ({ default: { apply: vi.fn() } }))
 vi.mock('../../../app/src/AdminUserCredentialsRoutes.mjs', () => ({ default: { apply: vi.fn() } }))
 vi.mock('../../../app/src/AdminUserIntegrationsRoutes.mjs', () => ({ default: { apply: vi.fn() } }))

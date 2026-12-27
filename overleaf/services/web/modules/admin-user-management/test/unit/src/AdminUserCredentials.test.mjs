@@ -102,13 +102,15 @@ vi.mock('../../../../github-sync/app/src/GitHubCredentialsManager.mjs', () => ({
   default: { promises: { hasAccess: vi.fn(async () => true) } },
 }))
 
+
 const { deleteCredentials, fireHook } = vi.hoisted(() => ({
   deleteCredentials: vi.fn(),
   fireHook: vi.fn(),
 }))
-vi.mock('../../../app/src/AdminUserIntegrationsController.mjs', () => ({
+const { providerCredentials } = vi.hoisted(() => ({
   providerCredentials: vi.fn(async () => ({ deleteCredentials })),
 }))
+vi.mock('../../../app/src/AdminUserProviders.mjs', () => ({ providerCredentials }))
 vi.mock('../../../../../app/src/infrastructure/Modules.mjs', () => ({
   default: { promises: { hooks: { fire: fireHook } } },
 }))
@@ -181,6 +183,9 @@ describe('AdminUserCredentials', () => {
       [{ collaborators: '5' }, 'invalid_collaborators'],
       [{ compileTimeout: 0 }, 'invalid_compile_timeout'],
       [{ compileTimeout: 601 }, 'invalid_compile_timeout'],
+      [{ templateStorage: 0 }, 'invalid_template_storage'],
+      [{ templateStorage: 10241 }, 'invalid_template_storage'],
+      [{ templateStorage: '50' }, 'invalid_template_storage'],
       [{ trackChanges: 'true' }, 'invalid_features'],
       [{ githubSync: 'false' }, 'invalid_features'],
       [{ unknownKey: true }, 'invalid_features'],
@@ -272,25 +277,45 @@ describe('AdminUserCredentials', () => {
       }
     })
 
-    it('gates the fast compile override on the site flag and saves it', async () => {
-      req.body = { fastCompile: false }
-      settings.enableFastCompile = false
+    it('gates the current page compile override on the site flag and saves it', async () => {
+      req.body = { currentPageCompile: false }
+      settings.enableCurrentPageCompile = false
       await AdminUserCredentialsController.setFeatures(req, res)
       expect(sentStatus()).toBe(400)
       expect(db.users.updateOne).not.toHaveBeenCalled()
       res.status.mockClear()
       res.json.mockClear()
-      settings.enableFastCompile = true
+      settings.enableCurrentPageCompile = true
       try {
-        userWith({ _id: USER_ID, features: {}, featuresOverrides: [{ note: 'admin-panel', features: { fastCompile: false } }] })
+        userWith({ _id: USER_ID, features: {}, featuresOverrides: [{ note: 'admin-panel', features: { currentPageCompile: false } }] })
         await AdminUserCredentialsController.setFeatures(req, res)
         expect(sentStatus()).toBeUndefined()
-        expect(sentBody().features.fastCompile).toBe(false)
+        expect(sentBody().features.currentPageCompile).toBe(false)
         expect(db.users.updateOne.mock.calls[0][1].$set).toEqual({
-          'featuresOverrides.$.features.fastCompile': false,
+          'featuresOverrides.$.features.currentPageCompile': false,
         })
       } finally {
-        settings.enableFastCompile = false
+        settings.enableCurrentPageCompile = false
+      }
+    })
+
+    it('gates the PhiTeX override on the site setting', async () => {
+      req.body = { phitex: true }
+      const original = settings.safeCompilers
+      settings.safeCompilers = ['pdflatex']
+      try {
+        await AdminUserCredentialsController.setFeatures(req, res)
+        expect(sentStatus()).toBe(400)
+        expect(db.users.updateOne).not.toHaveBeenCalled()
+        res.status.mockClear()
+        res.json.mockClear()
+        settings.safeCompilers = ['pdflatex', 'phitex']
+        userWith({ _id: USER_ID, features: {}, featuresOverrides: [{ note: 'admin-panel', features: { phitex: true } }] })
+        await AdminUserCredentialsController.setFeatures(req, res)
+        expect(sentStatus()).toBeUndefined()
+        expect(sentBody().features.phitex).toBe(true)
+      } finally {
+        settings.safeCompilers = original
       }
     })
 
@@ -353,22 +378,24 @@ describe('AdminUserCredentials', () => {
       })
     })
 
-    it('unlinks Google Drive when it is turned off and the account is linked', async () => {
+    it('unlinks Google Drive through its provider when it is turned off', async () => {
       settings.enableGoogleDriveSync = true
       req.body = { googleDrive: false }
-      GoogleDriveOAuthManager.isLinked.mockResolvedValue({ isLinked: true })
       userWith({ _id: 'x', features: {}, featuresOverrides: [] })
 
       await AdminUserCredentialsController.setFeatures(req, res)
 
-      expect(GoogleDriveOAuthManager.unlinkAccount).toHaveBeenCalledWith(USER_ID)
+      expect(providerCredentials).toHaveBeenCalledWith('googleDrive')
+      expect(deleteCredentials).toHaveBeenCalledWith(USER_ID)
       expect(sentStatus()).toBeUndefined()
     })
 
-    it('does not touch Google Drive when the module is off', async () => {
+    it('refuses a Google Drive change when the module is off', async () => {
       req.body = { googleDrive: false }
       await AdminUserCredentialsController.setFeatures(req, res)
-      expect(GoogleDriveOAuthManager.isLinked).not.toHaveBeenCalled()
+      expect(sentStatus()).toBe(400)
+      expect(sentBody()).toEqual({ error: 'invalid_features' })
+      expect(deleteCredentials).not.toHaveBeenCalled()
     })
 
     it('returns 500 when the save fails', async () => {

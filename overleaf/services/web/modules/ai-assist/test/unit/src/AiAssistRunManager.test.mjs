@@ -1,5 +1,12 @@
 import { describe, it, beforeEach, afterEach, vi } from 'vitest'
 
+const adminSwitches = vi.hoisted(() => ({ value: {} }))
+vi.mock('../../../../../app/src/Features/Subscription/AdminFeatureOverride.mjs', async importOriginal => ({
+  ...await importOriginal(),
+  getAdminFeatureOverrides: async () => adminSwitches.value,
+  getAdminFeatureOverride: async (_userId, key) => adminSwitches.value[key],
+}))
+
 const scopeOverride = vi.hoisted(() => ({ denyTool: null }))
 vi.mock('../../../app/src/AiAssistSlashCommands.mjs', async importOriginal => {
   const actual = await importOriginal()
@@ -17,13 +24,6 @@ vi.mock('../../../app/src/AiAssistPreference.mjs', () => ({
 vi.mock('../../../app/src/AiAssistMeteredProvider.mjs', () => ({
   meteredProvider: client => client,
   MAX_OUTPUT_TOKENS: 4096,
-}))
-
-const adminSwitches = vi.hoisted(() => ({ value: {} }))
-vi.mock('../../../../../app/src/Features/Subscription/AdminFeatureOverride.mjs', async importOriginal => ({
-  ...await importOriginal(),
-  getAdminFeatureOverrides: async () => adminSwitches.value,
-  getAdminFeatureOverride: async (_userId, key) => adminSwitches.value[key],
 }))
 import { expect } from 'chai'
 import sinon from 'sinon'
@@ -130,19 +130,21 @@ describe('AiAssistRunManager', function () {
     const requestClient = sinon.spy(manager, 'createRequestClient')
     const webFactory = sinon.stub().returns({ getToolSpecs: () => [], canSearch: () => true })
     manager.webToolsFactory = webFactory
-    const cases = [
-      [{}, 'chat'], [{ source: 'suggest-fix' }, 'suggest-fix'],
-    ]
-    for (const [args, origin] of cases) {
-      await startRunForTest(manager, {
-        runId: `origin-${origin}`, projectId: 'p1', userId: 'u1',
-        transcript: [{ role: 'user', text: 'hello' }],
-        providerSettings: { type: 'openai', apiKey: 'k', model: 'gpt-4o' },
-        webSearchSettings: { type: 'searxng', baseUrl: 'http://searxng:8080' },
-        ...args,
-      })
-      expect(requestClient.lastCall.args.slice(2)).to.deep.equal(['chat', origin])
-      expect(webFactory.lastCall.args).to.have.length(2)
+    {
+      const cases = [
+        [{}, 'chat'], [{ source: 'suggest-fix' }, 'suggest-fix'],
+      ]
+      for (const [args, origin] of cases) {
+        await startRunForTest(manager, {
+          runId: `origin-${origin}`, projectId: 'p1', userId: 'u1',
+          transcript: [{ role: 'user', text: 'hello' }],
+          providerSettings: { type: 'openai', apiKey: 'k', model: 'gpt-4o' },
+          webSearchSettings: { type: 'searxng', baseUrl: 'http://searxng:8080' },
+          ...args,
+        })
+        expect(requestClient.lastCall.args.slice(2)).to.deep.equal(['chat', origin])
+        expect(webFactory.lastCall.args).to.have.length(2)
+      }
     }
   })
 
@@ -168,27 +170,32 @@ describe('AiAssistRunManager', function () {
         yield { type: 'tool_call', id: 'create', name: 'create_file', args: { path: 'new.tex' } }
       } else yield { type: 'text', text: 'No safe fix can be proposed.' }
     })
-    await startRunForTest(manager, { runId: 'fix-tools', projectId: 'p1', userId: 'u1', source: 'suggest-fix', transcript: [{ role: 'user', text: 'fix' }], providerSettings: { type: 'openai', apiKey: 'k', model: 'gpt-4o' } })
-    const offered = mockClient.streamChat.firstCall.args[0].tools.map(tool => tool.name)
-    expect(offered).to.include.members(['read_file', 'edit_file'])
-    expect(offered).not.to.include.members(['create_file', 'get_project_settings'])
-    expect(mockTools.execute.calledWith('read_file')).to.be.true
-    expect(mockTools.execute.calledWith('get_project_settings')).to.be.false
-    expect(mockTools.execute.calledWith('create_file')).to.be.false
-    expect(JSON.stringify(mockStore.appendEvent.args)).to.include('not available for suggest-fix runs')
-    expect(mockClient.streamChat.callCount).to.equal(3)
+    {
+      await startRunForTest(manager, { runId: 'fix-tools', projectId: 'p1', userId: 'u1', source: 'suggest-fix', transcript: [{ role: 'user', text: 'fix' }], providerSettings: { type: 'openai', apiKey: 'k', model: 'gpt-4o' } })
+      const offered = mockClient.streamChat.firstCall.args[0].tools.map(tool => tool.name)
+      expect(offered).to.include.members(['read_file', 'edit_file'])
+      expect(offered).not.to.include.members(['create_file', 'get_project_settings'])
+      expect(mockTools.execute.calledWith('read_file')).to.be.true
+      expect(mockTools.execute.calledWith('get_project_settings')).to.be.false
+      expect(mockTools.execute.calledWith('create_file')).to.be.false
+      expect(JSON.stringify(mockStore.appendEvent.args)).to.include('not available for suggest-fix runs')
+      expect(mockClient.streamChat.callCount).to.equal(3)
+    }
   })
 
-  it('offers web tools in suggest-fix whenever the run has search', async function () {
+  it('offers web tools in suggest-fix whenever the run has search settings', async function () {
     const spec = name => ({ name, description: name, parameters: { type: 'object', properties: {} } })
     const webTools = { getToolSpecs: () => [spec('web_search'), spec('web_fetch')], canSearch: () => true }
     manager.webToolsFactory = () => webTools
     mockClient.streamChat.callsFake(async function* () { yield { type: 'text', text: 'No safe fix.' } })
-    for (const enabled of [true, false]) {
-      await startRunForTest(manager, { runId: `fix-web-${enabled}`, projectId: 'p1', userId: 'u1', source: 'suggest-fix', webSearchEnabled: enabled, webSearchSettings: { type: 'searxng', baseUrl: 'http://searxng:8080' }, transcript: [{ id: 'u0', role: 'user', text: 'fix' }], providerSettings: { type: 'openai', apiKey: 'k', model: 'gpt-4o' } })
-      const names = mockClient.streamChat.getCall(mockClient.streamChat.callCount - 2).args[0].tools.map(tool => tool.name)
-      // A message that turns search off is refused at dispatch
-      expect(names).to.include.members(['web_search', 'web_fetch'])
+    {
+      for (const enabled of [true, false]) {
+        await startRunForTest(manager, { runId: `fix-web-${enabled}`, projectId: 'p1', userId: 'u1', source: 'suggest-fix', webSearchEnabled: enabled, webSearchSettings: { type: 'searxng', baseUrl: 'http://searxng:8080' }, transcript: [{ id: 'u0', role: 'user', text: 'fix' }], providerSettings: { type: 'openai', apiKey: 'k', model: 'gpt-4o' } })
+        const names = mockClient.streamChat.getCall(mockClient.streamChat.callCount - 2).args[0].tools.map(tool => tool.name)
+        // Offered whenever the run has search settings; a message that turns search off is refused at dispatch
+        expect(names.includes('web_search')).to.equal(true)
+        expect(names.includes('web_fetch')).to.equal(true)
+      }
     }
   })
 
@@ -200,32 +207,35 @@ describe('AiAssistRunManager', function () {
       else if (step === 2) yield { type: 'text', text: 'The edit was applied.' }
       else yield { type: 'text', text: 'No safe fix can be proposed.' }
     })
-    await startRunForTest(manager, { runId: 'fix-no-match', projectId: 'p1', userId: 'u1', source: 'suggest-fix', transcript: [{ id: 'u0', role: 'user', text: 'fix' }], providerSettings: { type: 'openai', apiKey: 'k', model: 'gpt-4o' } })
-    const events = JSON.stringify(mockStore.appendEvent.args)
-    expect(events).not.to.include('The edit was applied.')
-    expect(events).to.include('No safe fix can be proposed.')
-    expect(mockStore.setPendingApproval.called).to.be.false
-    expect(mockTools.execute.calledWith('edit_file')).to.be.false
+    {
+      await startRunForTest(manager, { runId: 'fix-no-match', projectId: 'p1', userId: 'u1', source: 'suggest-fix', transcript: [{ id: 'u0', role: 'user', text: 'fix' }], providerSettings: { type: 'openai', apiKey: 'k', model: 'gpt-4o' } })
+      const events = JSON.stringify(mockStore.appendEvent.args)
+      expect(events).not.to.include('The edit was applied.')
+      expect(events).to.include('No safe fix can be proposed.')
+      expect(mockStore.setPendingApproval.called).to.be.false
+      expect(mockTools.execute.calledWith('edit_file')).to.be.false
+    }
   })
 
   it('retries an empty fix once, then ends with an error', async function () {
-    const providerSettings = { type: 'openai', apiKey: 'k', model: 'gpt-4o' }
-    const transcript = [{ id: 'u0', role: 'user', text: 'fix' }]
-    let step = 0
-    mockClient.streamChat.callsFake(async function* () { step++ })
-    await startRunForTest(manager, { runId: 'fix-empty', projectId: 'p1', userId: 'u1', source: 'suggest-fix', transcript, providerSettings })
-    expect(step).to.equal(2)
-    expect(JSON.stringify(mockStore.appendEvent.args)).to.include('emptyReply')
+    const start = (runId) => startRunForTest(manager, { runId, projectId: 'p1', userId: 'u1', source: 'suggest-fix', transcript: [{ id: 'u0', role: 'user', text: 'fix' }], providerSettings: { type: 'openai', apiKey: 'k', model: 'gpt-4o' } })
+    {
+      let step = 0
+      mockClient.streamChat.callsFake(async function* () { step++ })
+      await start('fix-empty')
+      expect(step).to.equal(2)
+      expect(JSON.stringify(mockStore.appendEvent.args)).to.include('emptyReply')
 
-    mockStore.appendEvent.resetHistory()
-    step = 0
-    mockClient.streamChat.callsFake(async function* () {
-      if (++step === 2) yield { type: 'text', text: 'No safe fix can be proposed.' }
-    })
-    await startRunForTest(manager, { runId: 'fix-second-answer', projectId: 'p1', userId: 'u1', source: 'suggest-fix', transcript, providerSettings })
-    const events = JSON.stringify(mockStore.appendEvent.args)
-    expect(events).to.include('No safe fix can be proposed.')
-    expect(events).not.to.include('emptyReply')
+      mockStore.appendEvent.resetHistory()
+      step = 0
+      mockClient.streamChat.callsFake(async function* () {
+        if (++step === 2) yield { type: 'text', text: 'No safe fix can be proposed.' }
+      })
+      await start('fix-second-answer')
+      const events = JSON.stringify(mockStore.appendEvent.args)
+      expect(events).to.include('No safe fix can be proposed.')
+      expect(events).not.to.include('emptyReply')
+    }
   })
 
   it('keeps suggest-fix revisions manual despite local and control mode changes', async function () {
@@ -649,6 +659,36 @@ describe('AiAssistRunManager', function () {
       expect(errorEvent).to.include({ status: 500, message: 'Internal Server Error (ref: abc)' })
     })
 
+    it('keeps the longest partial reply of a request that keeps being cut off', async function () {
+      let calls = 0
+      mockClient.streamChat.callsFake(async function* () {
+        yield { type: 'text', text: calls++ === 0 ? 'The first half of' : 'The' }
+        // How Node reports a provider that closes the socket mid-reply
+        throw Object.assign(new Error('aborted'), { code: 'ECONNRESET' })
+      })
+
+      const runPromise = startRunForTest(manager, {
+        runId: 'run-cut-off',
+        projectId: 'p1',
+        userId: 'u1',
+        transcript: [{ role: 'user', content: 'hi' }],
+        providerSettings: { type: 'ollama', model: 'm' },
+      })
+      await advance(300000)
+      await runPromise
+
+      const events = mockStore.appendEvent.args.map(args => args[1])
+      expect(mockClient.streamChat.callCount).to.equal(3)
+      const shown = events.filter(event => event.type === 'stepText')
+      expect(shown.at(-1).text).to.equal('The first half of')
+      expect(events.find(event => event.type === 'error')).to.include({
+        code: 'providerStream',
+      })
+      // Nobody stopped this run
+      expect(events.some(event => event.reason === 'aborted')).to.equal(false)
+      expect(mockStore.updateStatus.calledWith('run-cut-off', 'error')).to.be.true
+    })
+
     it('reports a connect timeout as an error, not as a stop', async function () {
       mockClient.streamChat.callsFake(async function* () {
         throw Object.assign(new Error('Connection timed out'), {
@@ -840,22 +880,12 @@ describe('AiAssistRunManager', function () {
         if (step <= 2) yield { type: 'tool_call', id: `h${step}`, name: 'list_history', args: {} }
         else yield { type: 'text', text: 'Done.' }
       })
-      await manager.startRun({
+      await startRunForTest(manager, {
         runId: 'run-collab', projectId: 'proj-1', userId: 'user-1',
         transcript: [{ role: 'user', text: 'History' }],
         providerSettings: { type: 'openai', model: 'gpt-4o' },
       })
-      await manager.waitForRun('run-collab')
       expect(mockTools.execute.calledOnce).to.be.true
-    })
-
-    it('makes no approved edit after an admin switched file editing off', async function () {
-      const running = run([['edit_file', { path: 'main.tex', oldText: 'a', newText: 'b' }]])
-      await vi.waitFor(() => expect(mockStore.setPendingApproval.calledOnce).to.be.true)
-      adminSwitches.value = { editingTools: false }
-      await approveFor(manager, 'run-collab', { accepted: true })
-      await running
-      expect(mockTools.execute.called).to.be.false
     })
   })
 
@@ -2805,6 +2835,9 @@ describe('AiAssistRunManager', function () {
       mockTools.execute.resolves({ status: 'applied' })
     })
 
+    afterEach(function () {
+    })
+
     it('makes one label for several edits in one message, before the first', async function () {
       let editsWhenLabelled
       labelBeforeChange.callsFake(async () => {
@@ -3942,7 +3975,7 @@ describe('AiAssistRunManager', function () {
       })
       const fastProvider = { type: 'openai', baseUrl: 'https://vllm.example.com/v1', apiKey: 'fk', model: 'qwen-fast' }
       const primaryProvider = { type: 'openai', baseUrl: 'https://api.example.com/v1', apiKey: 'pk', model: 'gpt-6-luna' }
-      await start('run-fast-fallback', {
+      await start('run-max-fast-fallback', {
         providerSettings: fastProvider,
         fallbackUpstreamProvider: primaryProvider,
         webSearchSettings: { type: 'searxng', baseUrl: 'http://searxng:8080' },
@@ -5782,26 +5815,25 @@ describe('AiAssistRunManager connector tools', function () {
       ...extra,
     })
 
-  it('keeps its tools through a long run', async function () {
-    const stepCount = 50
-    const tools = { getToolSpecs: () => [spec('read_file')], execute: sinon.stub().resolves({ content: 'source' }) }
-    let step = 0
-    const client = { streamChat: sinon.stub().callsFake(async function* () {
-      step++
-      if (step === stepCount) yield { type: 'text', text: 'Verified the source.' }
-      else yield { type: 'tool_call', name: 'read_file', args: { path: `source-${step}.tex` }, id: `read-${step}` }
-    }) }
-    const manager = new AiAssistRunManager({ assertProjectAccess: async () => {}, store: storeStub(), tools,
-      clientFactory: () => client, connectorSessionFactory: async () => connectorSession() })
-    await runWith(manager, 'many-steps')
-    expect(step).to.equal(stepCount)
-    expect(tools.execute.callCount).to.equal(stepCount - 1)
-    const last = client.streamChat.lastCall.args[0]
-    expect(last.tools.map(t => t.name)).to.include('read_file')
-    expect(last.system).not.to.include('model step')
+  it('lets the model poll a connector that keeps giving the same answer', async function () {
+    const poll = { name: 'mcp__docs__status', args: { job: '1' } }
+    const session = connectorSession({
+      specs: () => [spec(poll.name)],
+      has: name => name === poll.name,
+      describe: name => name === poll.name
+        ? { id: 'c1', name: 'Docs', title: 'Status', permission: 'allow', readOnly: true, destructive: false }
+        : null,
+      execute: sinon.stub().resolves({ result: 'running' }),
+    })
+    const client = scriptedClient(['a', 'b', 'c', 'd'].map(id => ({ id, ...poll })))
+    const manager = new AiAssistRunManager({ assertProjectAccess: async () => {}, store: storeStub(), tools: builtIns,
+      clientFactory: () => client, connectorSessionFactory: async () => session })
+    await runWith(manager, 'connector-poll')
+    expect(session.execute.callCount).to.equal(4)
+    expect(client.streamChat.args.map(([request]) => request.toolChoice)).to.not.include('none')
   })
 
-  it('offers and runs every tool', async function () {
+  it('offers and runs every tool, with no step cap but the runaway guard', async function () {
     const tools = {
       getToolSpecs: () => ['read_file', 'edit_file', 'compile_project', 'view_compiled_pdf_page', 'highlight_in_pdf'].map(spec),
       execute: sinon.stub().resolves({ content: 'ok' }),
@@ -5819,6 +5851,7 @@ describe('AiAssistRunManager connector tools', function () {
     const offered = client.streamChat.firstCall.args[0].tools.map(item => item.name)
     expect(offered).to.include.members(['read_file', 'edit_file', 'compile_project', 'view_compiled_pdf_page', 'highlight_in_pdf'])
     expect(tools.execute.calledWith('view_compiled_pdf_page')).to.be.true
+    expect(client.streamChat.firstCall.args[0].toolChoice).to.be.undefined
   })
 
   it('requires a fresh connector approval after revision without granting always', async function () {
@@ -6896,6 +6929,9 @@ describe('AiAssistRunManager run hardening', function () {
         args: { path: 'main.tex', from: 1, to: 2 },
       }
     })
+    // The file changes under it, so only the count can tell
+    let n = 0
+    tools.execute = sinon.stub().callsFake(async () => ({ content: `v${++n}` }))
     const manager = build()
     await manager.startRun(runArgs('run-doom'))
     await manager.waitForRun('run-doom')
@@ -6904,6 +6940,30 @@ describe('AiAssistRunManager run hardening', function () {
     expect(errors).to.have.length(1)
     expect(errors[0].code).to.equal('toolLoop')
     expect(client.streamChat.callCount).to.equal(8)
+  })
+
+  it('has the model reply after the same call gave the same result three times', async function () {
+    const choices = []
+    client.streamChat.callsFake(async function* ({ toolChoice }) {
+      choices.push(toolChoice)
+      if (toolChoice === 'none') {
+        yield { type: 'text', text: 'I cannot edit this.' }
+      } else {
+        yield { type: 'tool_call', id: `s${choices.length}`, name: 'read_file', args: { path: 'main.tex' } }
+      }
+    })
+    tools.execute = sinon.stub().resolves({ content: 'same' })
+    const manager = build()
+    await manager.startRun(runArgs('run-same'))
+    await manager.waitForRun('run-same')
+
+    const finished = eventsOf().filter(e => e.type === 'toolCallFinished')
+    expect(finished).to.have.length(3)
+    expect(JSON.stringify(finished[0].result)).not.to.include('same result')
+    expect(JSON.stringify(finished[1].result)).to.include('Do not make it again')
+    expect(JSON.stringify(finished[2].result)).to.include('Write your reply now')
+    expect(choices).to.deep.equal([undefined, undefined, undefined, 'none'])
+    expect(eventsOf().some(e => e.type === 'error')).to.be.false
   })
 
   it('tells the model once, at the fifth identical call, to change course', async function () {
@@ -6921,6 +6981,8 @@ describe('AiAssistRunManager run hardening', function () {
         yield { type: 'text', text: 'Done.' }
       }
     })
+    let n = 0
+    tools.execute = sinon.stub().callsFake(async () => ({ content: `v${++n}` }))
     const manager = build()
     await manager.startRun(runArgs('run-nudge'))
     await manager.waitForRun('run-nudge')

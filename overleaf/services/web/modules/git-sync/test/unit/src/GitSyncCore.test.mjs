@@ -17,7 +17,7 @@ const state = vi.hoisted(() => ({
   files: new Map(),
   states: [],
   users: {},
-  denied: new Set(),
+  disabled: new Set(),
   ownerId: 'user1',
   tokenRequests: [],
   repoUrlCalls: [],
@@ -56,6 +56,10 @@ vi.mock('../../../../../app/src/Features/Project/ProjectCreationHandler.mjs', ()
 }))
 vi.mock('../../../../../app/src/Features/Project/ProjectDeleter.mjs', () => ({
   default: { promises: {} },
+}))
+const setRootDocAutomatically = vi.hoisted(() => vi.fn(async () => {}))
+vi.mock('../../../../../app/src/Features/Project/ProjectRootDocManager.mjs', () => ({
+  default: { promises: { setRootDocAutomatically } },
 }))
 vi.mock('../../../../../app/src/Features/Project/DeletedProjectReasons.mjs', () => ({
   DeletedProjectReasons: {},
@@ -315,10 +319,10 @@ function makeProvider(overrides = {}) {
     // Complete clones: no lazy fetch can reach the server later
     partialClone: false,
     credentials: {
-      hasAccess: async userId => !state.denied.has(String(userId)),
+      hasAccess: async userId => !state.disabled.has(String(userId)),
       requireAccess: async userId => {
-        if (state.denied.has(String(userId))) {
-          const err = new Error('denied')
+        if (state.disabled.has(String(userId))) {
+          const err = new Error('disabled by administrator')
           err.code = 'disabled_by_admin'
           err.status = 403
           throw err
@@ -430,7 +434,7 @@ beforeEach(async function () {
     user1: { serverUrl: 'https://alpha.forge.test', username: 'carol', email: 'carol@forge.test' },
     user2: { serverUrl: 'https://beta.forge.test', username: 'dan', email: 'dan@forge.test' },
   }
-  state.denied = new Set()
+  state.disabled = new Set()
   state.ownerId = 'user1'
   state.tokenRequests = []
   state.repoUrlCalls = []
@@ -462,7 +466,7 @@ describe('shared git sync core, second provider', function () {
     const bare = remotePath(state.users.user1.serverUrl, 'carol', 'paper')
     await linkProject()
     await remoteChange(bare, { 'extra.tex': 'new\n' })
-    const result = await manager.promises.pull(PROJECT)
+    const result = await manager.promises.sync(PROJECT)
     expect(result.code).to.equal('ok')
     expect(state.docs.get('extra.tex')).to.deep.equal(['new', ''])
     expect(new Set(state.sources)).to.deep.equal(new Set(['forgejo']))
@@ -474,11 +478,69 @@ describe('shared git sync core, second provider', function () {
     await linkProject()
     state.docs.set('main.tex', ['changed'])
     await manager.promises.markProjectModified(PROJECT)
-    const result = await manager.promises.push(PROJECT, 'edit')
+    const result = await manager.promises.sync(PROJECT, 'edit')
     expect(result.code).to.equal('ok')
     const bare = remotePath(state.users.user1.serverUrl, 'carol', 'paper')
     expect(await remoteFile(bare, 'main.tex')).to.equal('changed')
     expect(state.repoUrlCalls.every(call => call.server === state.users.user1.serverUrl)).to.equal(true)
+  })
+
+  it('one sync brings remote commits in and sends local edits with the message', async function () {
+    const manager = managerFor()
+    const bare = remotePath(state.users.user1.serverUrl, 'carol', 'paper')
+    await linkProject({ files: { 'main.tex': 'hello\n', 'other.tex': 'a\n' } })
+    await remoteChange(bare, { 'other.tex': 'remote\n' })
+    state.docs.set('main.tex', ['local'])
+    expect((await manager.promises.sync(PROJECT, 'My message')).code).to.equal('ok')
+    expect(state.docs.get('other.tex')).to.deep.equal(['remote', ''])
+    expect(await remoteFile(bare, 'main.tex')).to.equal('local')
+    expect(await git(['log', '--format=%s', 'main'], bare)).to.contain('My message')
+    expect(state.states[0].lastSyncedCommitSha).to.equal(await git(['rev-parse', 'main'], bare))
+    expect((await manager.promises.sync(PROJECT)).code).to.equal('upToDate')
+  })
+
+  describe('a conflict on a provider with merge requests', function () {
+    async function conflict(openMergeRequest) {
+      const base = makeProvider()
+      const manager = managerFor({ api: { ...base.api, openMergeRequest } })
+      const bare = remotePath(state.users.user1.serverUrl, 'carol', 'paper')
+      await linkProject()
+      await remoteChange(bare, { 'main.tex': 'remote\n' })
+      state.docs.set('main.tex', ['local', ''])
+      return { manager, bare, result: await manager.promises.sync(PROJECT) }
+    }
+
+    it('opens one from the conflict branch and continues after the merge', async function () {
+      const open = vi.fn(async () => 'https://alpha.forge.test/carol/paper/pulls/1')
+      const { manager, bare, result } = await conflict(open)
+      expect(result).to.include({ code: 'conflict', mergeRequestUrl: 'https://alpha.forge.test/carol/paper/pulls/1' })
+      expect(open.mock.calls[0].slice(1)).to.deep.equal([
+        { owner: 'carol', name: 'paper' },
+        { title: 'Update from Overleaf', source: result.branchName, target: 'main' },
+      ])
+      expect((await manager.promises.getStatus(PROJECT)).mergeRequestUrl).to.equal(result.mergeRequestUrl)
+      // Another sync returns the open conflict, not a second merge request
+      expect(await manager.promises.sync(PROJECT)).to.deep.equal(result)
+      expect(open.mock.calls).to.have.length(1)
+      expect((await manager.promises.continueAfterManualMerge(PROJECT)).code).to.equal('notMerged')
+      const work = await fs.mkdtemp(path.join(state.remotesDir, 'merge-'))
+      await git(['clone', bare, work], state.remotesDir)
+      await git(['merge', '-X', 'theirs', `origin/${result.branchName}`], work)
+      await git(['push', 'origin', 'main'], work)
+      expect((await manager.promises.continueAfterManualMerge(PROJECT)).code).to.not.equal('conflict')
+      expect(state.docs.get('main.tex')[0]).to.equal('local')
+      const status = await manager.promises.getStatus(PROJECT)
+      expect(status.syncState).to.equal('idle')
+      expect(status.mergeRequestUrl).to.equal(undefined)
+    })
+
+    it('still reports the conflict when opening it fails', async function () {
+      const { result } = await conflict(async () => {
+        throw new Error('merge requests are disabled')
+      })
+      expect(result.code).to.equal('conflict')
+      expect(result.mergeRequestUrl).to.equal(undefined)
+    })
   })
 
   it('two users on different servers are synced only through their own server', async function () {
@@ -486,7 +548,7 @@ describe('shared git sync core, second provider', function () {
     await linkProject({ userId: 'user1', owner: 'carol', name: 'alpha-paper', projectId: 'p1' })
     state.docs.set('main.tex', ['edit one'])
     await manager.promises.markProjectModified('p1')
-    await manager.promises.push('p1', 'a')
+    await manager.promises.sync('p1', 'a')
     // Second project, its own owner and Overleaf content
     state.ownerId = 'user2'
     state.docs = new Map()
@@ -499,7 +561,7 @@ describe('shared git sync core, second provider', function () {
     })
     state.docs.set('main.tex', ['edit two'])
     await manager.promises.markProjectModified('p2')
-    await manager.promises.push('p2', 'b')
+    await manager.promises.sync('p2', 'b')
     const alpha = remotePath(state.users.user1.serverUrl, 'carol', 'alpha-paper')
     const beta = remotePath(state.users.user2.serverUrl, 'dan', 'beta-paper')
     expect(await remoteFile(alpha, 'main.tex')).to.equal('edit one')
@@ -513,7 +575,7 @@ describe('shared git sync core, second provider', function () {
     await linkProject()
     state.states[0].serverUrl = 'https://old.forge.test'
     state.tokenRequests = []
-    const err = await manager.promises.pull(PROJECT).catch(e => e)
+    const err = await manager.promises.sync(PROJECT).catch(e => e)
     expect(err.code).to.equal('server_changed')
     expect(err.status).to.equal(409)
     expect(state.tokenRequests).to.deep.equal([])
@@ -533,7 +595,7 @@ describe('shared git sync core, second provider', function () {
   it('a complete clone has no partial-clone filter, so no later command can fetch lazily', async function () {
     const manager = managerFor()
     await linkProject()
-    await manager.promises.pull(PROJECT)
+    await manager.promises.sync(PROJECT)
     const repoDir = reposDirFor(PROJECT)
     const filter = await git(['config', '--get', 'remote.origin.partialclonefilter'], repoDir).catch(() => null)
     const promisor = await git(['config', '--get', 'remote.origin.promisor'], repoDir).catch(() => null)
@@ -544,7 +606,7 @@ describe('shared git sync core, second provider', function () {
   it('a provider that allows a blob-less clone gets the blob filter', async function () {
     const manager = managerFor({ partialClone: true })
     await linkProject()
-    await manager.promises.pull(PROJECT)
+    await manager.promises.sync(PROJECT)
     const filter = await git(['config', '--get', 'remote.origin.partialclonefilter'], reposDirFor(PROJECT))
     expect(filter).to.equal('blob:none')
   })
@@ -552,7 +614,7 @@ describe('shared git sync core, second provider', function () {
   it('a fetch of origin obeys the size cap, not only a clone', async function () {
     const bare = remotePath(state.users.user1.serverUrl, 'carol', 'paper')
     await linkProject()
-    await managerFor().promises.pull(PROJECT)
+    await managerFor().promises.sync(PROJECT)
     // Incompressible content, so the pack really grows past the cap
     await remoteChange(bare, { 'big.bin': randomBytes(400 * 1024) })
     const err = await SyncEngine.promises
@@ -568,7 +630,7 @@ describe('shared git sync core, second provider', function () {
   it('a failed sync keeps the outgoing flag that was set before it', async function () {
     const manager = managerFor()
     await linkProject()
-    await manager.promises.pull(PROJECT)
+    await manager.promises.sync(PROJECT)
     state.states[0].outgoing = true
     // The origin disappears, so the next sync fails at its fetch
     await SyncEngine.promises.runGit(reposDirFor(PROJECT), [
@@ -577,7 +639,7 @@ describe('shared git sync core, second provider', function () {
       'origin',
       '/nonexistent/repo.git',
     ])
-    const err = await manager.promises.pull(PROJECT).catch(e => e)
+    const err = await manager.promises.sync(PROJECT).catch(e => e)
     expect(err).to.be.instanceOf(Error)
     expect(state.states[0].outgoing).to.equal(true)
   })
@@ -592,7 +654,7 @@ describe('shared git sync core, second provider', function () {
       const bare = remotePath(state.users.user1.serverUrl, 'carol', 'paper')
       await linkProject()
       await remoteChange(bare, { 'main.tex': 'remote\n', 'extra.tex': 'new\n' })
-      await manager.promises.pull(PROJECT)
+      await manager.promises.sync(PROJECT)
       await edited(manager, ['main.tex', 'extra.tex'])
       expect(outgoing()).to.equal(false)
       state.docs.set('extra.tex', ['mine'])
@@ -604,14 +666,14 @@ describe('shared git sync core, second provider', function () {
       const manager = managerFor()
       await linkProject()
       state.docs.set('main.tex', ['sent'])
-      await manager.promises.push(PROJECT, 'edit')
+      await manager.promises.sync(PROJECT, 'edit')
       await edited(manager, ['main.tex'])
       expect(outgoing()).to.equal(false)
       state.docs.set('main.tex', ['second'])
       state.docCalls = 0
       // After the content was read for the commit
       state.docCallHooks.set(2, () => state.docs.set('main.tex', ['during']))
-      await manager.promises.push(PROJECT, 'edit')
+      await manager.promises.sync(PROJECT, 'edit')
       await edited(manager, ['main.tex'])
       expect(outgoing()).to.equal(true)
     })
@@ -619,7 +681,7 @@ describe('shared git sync core, second provider', function () {
     it('marks a file change made after the last sync only', async function () {
       const manager = managerFor()
       await linkProject()
-      await manager.promises.pull(PROJECT)
+      await manager.promises.sync(PROJECT)
       const { readAt } = state.states[0].localBase
       await edited(manager, [], new Date(readAt.getTime() - 1))
       expect(outgoing()).to.equal(false)
@@ -632,7 +694,7 @@ describe('shared git sync core, second provider', function () {
       await linkProject()
       await edited(manager, ['main.tex'])
       expect(outgoing()).to.equal(true)
-      await manager.promises.pull(PROJECT)
+      await manager.promises.sync(PROJECT)
       state.states[0].outgoing = false
       state.docs.delete('main.tex')
       await edited(manager, ['main.tex'])
@@ -656,7 +718,7 @@ describe('shared git sync core, second provider', function () {
     it('marks the first document of a project that had none at the last sync', async function () {
       const manager = managerFor()
       await linkProject()
-      await manager.promises.pull(PROJECT)
+      await manager.promises.sync(PROJECT)
       // Mongoose drops an empty docs when it creates the link
       delete state.states[0].localBase.docs
       state.docs.set('main.tex', ['mine'])
@@ -677,7 +739,7 @@ describe('shared git sync core, second provider', function () {
   it('a sync that takes over a crashed lock keeps the flag the crashed sync had cleared', async function () {
     const manager = managerFor()
     await linkProject()
-    await manager.promises.pull(PROJECT)
+    await manager.promises.sync(PROJECT)
     // A crashed sync left an expired lock; it had cleared `outgoing`, which was true
     state.states[0].outgoing = false
     state.states[0].syncLock = {
@@ -686,7 +748,7 @@ describe('shared git sync core, second provider', function () {
       outgoingBefore: true,
     }
     await fs.rm(state.remotesDir, { recursive: true })
-    const err = await manager.promises.pull(PROJECT).catch(e => e)
+    const err = await manager.promises.sync(PROJECT).catch(e => e)
     expect(err).to.be.instanceOf(Error)
     expect(state.states[0].outgoing).to.equal(true)
   })
@@ -699,7 +761,7 @@ describe('shared git sync core, second provider', function () {
     state.failApplyOnce.add('x.tex')
     // The editor changes the project while the sync is running
     state.docCallHooks.set(1, () => manager.promises.markProjectModified(PROJECT))
-    const err = await manager.promises.pull(PROJECT).catch(e => e)
+    const err = await manager.promises.sync(PROJECT).catch(e => e)
     expect(err.message).to.match(/disk full/)
     expect(state.states[0].outgoing).to.equal(true)
   })
@@ -712,7 +774,7 @@ describe('shared git sync core, second provider', function () {
     // The editor changes b.tex and old.tex between the snapshot and the apply
     state.conflictOn.add('b.tex')
     state.conflictOn.add('old.tex')
-    const result = await manager.promises.pull(PROJECT)
+    const result = await manager.promises.sync(PROJECT)
     expect(result.code).to.equal('ok')
     expect(state.docs.get('a.tex')).to.deep.equal(['a', ''])
     expect(state.docs.has('b.tex')).to.equal(false)
@@ -730,7 +792,7 @@ describe('shared git sync core, second provider', function () {
     await remoteChange(bare, { 'main.tex': 'remote side\n' })
     state.docs.set('main.tex', ['local side'])
     state.states[0].outgoing = true
-    const result = await manager.promises.push(PROJECT, 'edit')
+    const result = await manager.promises.sync(PROJECT, 'edit')
     expect(result.code).to.equal('conflict')
     expect(state.states[0].outgoing).to.equal(true)
   })
@@ -738,7 +800,7 @@ describe('shared git sync core, second provider', function () {
   it('onProjectInactive keeps a clone that a running sync holds', async function () {
     const manager = managerFor()
     await linkProject()
-    await manager.promises.pull(PROJECT)
+    await manager.promises.sync(PROJECT)
     state.states[0].syncLock = { token: 'busy', expiresAt: new Date(Date.now() + 60000) }
     await manager.promises.onProjectInactive(PROJECT)
     expect(await pathExists(reposDirFor(PROJECT))).to.equal(true)
@@ -747,7 +809,7 @@ describe('shared git sync core, second provider', function () {
   it('removeProjectLink removes an idle clone and the link', async function () {
     const manager = managerFor()
     await linkProject()
-    await manager.promises.pull(PROJECT)
+    await manager.promises.sync(PROJECT)
     await manager.promises.removeProjectLink(PROJECT)
     expect(await pathExists(reposDirFor(PROJECT))).to.equal(false)
     expect(state.states).to.have.length(0)
@@ -758,7 +820,7 @@ describe('shared git sync core, second provider', function () {
     await linkProject()
     // The project expires while the sync is between its first two steps
     state.docCallHooks.set(1, () => manager.promises.removeProjectLink(PROJECT))
-    const err = await manager.promises.pull(PROJECT).catch(e => e)
+    const err = await manager.promises.sync(PROJECT).catch(e => e)
     expect(err.code).to.equal('lock_lost')
     expect(await pathExists(reposDirFor(PROJECT))).to.equal(false)
     expect(state.states).to.have.length(0)
@@ -767,7 +829,7 @@ describe('shared git sync core, second provider', function () {
   it('drops a link left by a previous owner, so the new owner can link their own', async function () {
     const manager = managerFor()
     await linkProject()
-    await manager.promises.pull(PROJECT)
+    await manager.promises.sync(PROJECT)
     state.ownerId = 'user2'
     expect(await manager.promises.getStatus(PROJECT)).to.deep.equal({ linked: false })
     expect(await pathExists(reposDirFor(PROJECT))).to.equal(false)
@@ -780,7 +842,7 @@ describe('shared git sync core, second provider', function () {
     state.ownerId = 'user2'
     state.docs.set('main.tex', ['private to the new owner'])
     state.tokenRequests = []
-    const err = await manager.promises.push(PROJECT, 'x').catch(e => e)
+    const err = await manager.promises.sync(PROJECT, 'x').catch(e => e)
     expect(err.status).to.equal(403)
     expect(state.tokenRequests).to.deep.equal([])
     expect(state.states).to.have.length(0)
@@ -792,7 +854,7 @@ describe('shared git sync core, second provider', function () {
     const bare = remotePath(state.users.user1.serverUrl, 'carol', 'paper')
     await linkProject()
     await remoteChange(bare, { 'bad*name.tex': 'odd\n' })
-    const pull = await manager.promises.pull(PROJECT)
+    const pull = await manager.promises.sync(PROJECT)
     expect(pull.code).to.equal('ok')
     expect(pull.warnings).to.deep.include({ path: 'bad*name.tex', code: 'forgejo_invalid_name_error' })
     expect(state.states[0].lastSyncedCommitSha).to.equal(await git(['rev-parse', 'main'], bare))
@@ -800,12 +862,12 @@ describe('shared git sync core, second provider', function () {
 
     // A later pull is not blocked by it
     await remoteChange(bare, { 'more.tex': 'ok\n' })
-    expect((await manager.promises.pull(PROJECT)).code).to.equal('ok')
+    expect((await manager.promises.sync(PROJECT)).code).to.equal('ok')
 
     // A push of a local edit keeps the rejected file on the remote
     state.docs.set('main.tex', ['local'])
     await manager.promises.markProjectModified(PROJECT)
-    await manager.promises.push(PROJECT, 'edit')
+    await manager.promises.sync(PROJECT, 'edit')
     expect(await remoteFiles(bare)).to.include('bad*name.tex')
     expect(await remoteFile(bare, 'main.tex')).to.equal('local')
   })
@@ -816,12 +878,12 @@ describe('shared git sync core, second provider', function () {
     await linkProject()
     await remoteChange(bare, { 'odd.tex': 'odd\n' })
     state.rejectNames.add('odd.tex')
-    const pull = await manager.promises.pull(PROJECT)
+    const pull = await manager.promises.sync(PROJECT)
     expect(pull.code).to.equal('ok')
     expect(pull.warnings).to.deep.include({ path: 'odd.tex', code: 'forgejo_invalid_name_error' })
     state.docs.set('main.tex', ['local'])
     await manager.promises.markProjectModified(PROJECT)
-    await manager.promises.push(PROJECT, 'edit')
+    await manager.promises.sync(PROJECT, 'edit')
     expect(await remoteFiles(bare)).to.include('odd.tex')
   })
 
@@ -833,13 +895,24 @@ describe('shared git sync core, second provider', function () {
     await manager.promises.importProject('user1', { repoOwner: 'carol', repoName: 'paper' })
     expect(state.states[0].refusedPaths).to.deep.equal(['odd.tex'])
     state.docs.set('main.tex', ['local'])
-    await manager.promises.push(PROJECT)
+    await manager.promises.sync(PROJECT)
     expect(await remoteFiles(bare)).to.include('odd.tex')
     state.rejectNames.clear()
     await remoteChange(bare, { 'odd.tex': 'accepted\n' })
-    await manager.promises.pull(PROJECT)
+    await manager.promises.sync(PROJECT)
     expect(state.states[0].refusedPaths).to.deep.equal([])
     expect(state.docs.get('odd.tex')).to.deep.equal(['accepted', ''])
+  })
+
+  it('sets the main file of an imported project, and keeps the project if that fails', async function () {
+    const manager = managerFor()
+    const bare = remotePath(state.users.user1.serverUrl, 'carol', 'paper')
+    await makeRemote(bare, { 'main.tex': 'hello\n' })
+    setRootDocAutomatically.mockClear()
+    setRootDocAutomatically.mockRejectedValueOnce(new Error('mongo unavailable'))
+    const { projectId } = await manager.promises.importProject('user1', { repoOwner: 'carol', repoName: 'paper' })
+    expect(setRootDocAutomatically).toHaveBeenCalledExactlyOnceWith(projectId)
+    expect(state.docs.has('main.tex')).to.equal(true)
   })
 
   it('clears a refused path deleted remotely', async function () {
@@ -848,18 +921,18 @@ describe('shared git sync core, second provider', function () {
     await linkProject()
     state.rejectNames.add('odd.tex')
     await remoteChange(bare, { 'odd.tex': 'odd\n' })
-    await manager.promises.pull(PROJECT)
+    await manager.promises.sync(PROJECT)
     await remoteChange(bare, { 'odd.tex': null })
-    await manager.promises.pull(PROJECT)
+    await manager.promises.sync(PROJECT)
     expect(state.states[0].refusedPaths).to.deep.equal([])
   })
 
   it('rejects a cached clone whose origin differs from the linked repository', async function () {
     const manager = managerFor()
     await linkProject()
-    await manager.promises.pull(PROJECT)
+    await manager.promises.sync(PROJECT)
     await git(['remote', 'set-url', 'origin', '/other/repository'], reposDirFor(PROJECT))
-    const err = await manager.promises.pull(PROJECT).catch(e => e)
+    const err = await manager.promises.sync(PROJECT).catch(e => e)
     expect(err.code).to.equal('remote_url_changed')
   })
 
@@ -873,7 +946,7 @@ describe('shared git sync core, second provider', function () {
     }
     const manager = createGitSyncManager(provider)
     await linkProject()
-    await manager.promises.pull(PROJECT)
+    await manager.promises.sync(PROJECT)
     expect(seen).to.equal(state.users.user1)
   })
 
@@ -899,21 +972,21 @@ describe('shared git sync core, second provider', function () {
     await linkProject()
     await remoteChange(bare, { 'main.tex': 'remote\n', 'odd.tex': 'odd\n' })
     state.docs.set('main.tex', ['local'])
-    await manager.promises.push(PROJECT)
+    await manager.promises.sync(PROJECT)
     state.rejectNames.add('odd.tex')
     await remoteChange(bare, { 'main.tex': 'resolved\n' })
     const result = await manager.promises.continueAfterManualMerge(PROJECT)
     expect(result.warnings).to.deep.include({ path: 'odd.tex', code: 'forgejo_invalid_name_error' })
     expect(state.states[0].refusedPaths).to.include('odd.tex')
     state.docs.set('main.tex', ['later'])
-    await manager.promises.push(PROJECT)
+    await manager.promises.sync(PROJECT)
     expect(await remoteFiles(bare)).to.include('odd.tex')
   })
 
   it('no token is written into the clone or a temp directory, even while auth is set', async function () {
     const manager = managerFor()
     await linkProject()
-    await manager.promises.pull(PROJECT)
+    await manager.promises.sync(PROJECT)
     const repoDir = reposDirFor(PROJECT)
     expect(await findText(repoDir, 'token-user1')).to.equal(false)
     // While auth is set for a clone, the askpass script must not hold the token

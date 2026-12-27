@@ -11,6 +11,7 @@ export const globalIgnoredWords = new Set([
   'XeLaTeX',
   'LuaTeX',
   'LuaLaTeX',
+  'PhiTeX',
   'http',
   'https',
   'www',

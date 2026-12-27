@@ -20,7 +20,8 @@ export default function CreditUsageBreakdown({
     { label: t('usage_texgpt'), ...features.texgpt },
     { label: t('usage_equation_table'), ...features.generators },
   ]
-  const total = rows.reduce((sum, row) => sum + row.credits, 0)
+  // Sum of the figures as shown, so that the column adds up.
+  const total = rows.reduce((sum, row) => sum + Math.round(row.credits), 0)
   const calls = rows.reduce((sum, row) => sum + row.requests, 0)
   const numbers = (value: number) => formatCreditBalance(value, i18n.language)
   const percent = new Intl.NumberFormat(i18n.language, { style: 'percent' })

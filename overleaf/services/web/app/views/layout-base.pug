@@ -96,9 +96,9 @@ html(
 				content=hasFeature('nextcloud-sync')
 			)
 			meta(
-				name='ol-adminUserManagementEnabled'
+				name='ol-googleDriveSyncEnabled'
 				data-type='boolean'
-				content=hasFeature('admin-user-management')
+				content=hasFeature('google-drive-sync')
 			)
 			meta(
 				name='ol-aiAssistEnabled'
@@ -170,7 +170,11 @@ html(
 		if suppressSkipToContent === false || (typeof suppressSkipToContent == 'undefined' && typeof suppressNavbar == 'undefined')
 			a(class='skip-to-content' href='#main-content') #{translate('skip_to_content')}
 
+		//- Cloudflare's email obfuscation rewrites addresses and decodes them with a
+		//- script our CSP blocks; these comments tell it to leave the page alone
+		//email_off
 		block body
+		///email_off
 
 		if settings.devToolbar.enabled
 			#dev-toolbar

@@ -92,6 +92,8 @@ const httpPermissionsPolicy = {
 }
 
 const safeCompilers = ['xelatex', 'pdflatex', 'latex', 'lualatex']
+// Typesets again only what an edit changes. Needs TeX Live images that have it
+if (process.env.PHITEX_ENABLED === 'true') safeCompilers.push('phitex')
 
 module.exports = {
   env: 'server-ce',
@@ -412,7 +414,7 @@ module.exports = {
     github: true,
     gitBridge: true,
     versioning: true,
-    compileTimeout: 180,
+    compileTimeout: -1, // unlimited, CLSI stops a compile after 60 minutes
     compileGroup: 'standard',
     references: true,
     trackChanges: true,
@@ -824,7 +826,8 @@ module.exports = {
 
     right_footer: [
       {
-        text: '<a href="https://github.com/overleaf/overleaf">Fork on GitHub!</a>',
+        text: 'fork_on_github',
+        url: 'https://github.com/overleaf/overleaf',
       },
     ],
 
@@ -851,10 +854,10 @@ module.exports = {
       : null,
     disabled: {
       invite: true,
-      login: true,
-      passwordReset: true,
+      login: false,
+      passwordReset: false,
       register: false,
-      addEmail: true,
+      addEmail: false,
     },
   },
 
@@ -1259,6 +1262,13 @@ module.exports = {
         __dirname,
         '../modules/gitea-sync/frontend/js/features/gitea-sync/components/gitea-settings-widget.tsx'
       ),
+    ],
+    // Account rows of the three cloud sync services, shown under Project synchronisation
+    cloudSyncSettingsWidgets: [
+      Path.resolve(
+        __dirname,
+        '../modules/google-drive-sync/frontend/js/features/google-drive-sync/components/google-drive-settings-widget.tsx'
+      ),
       Path.resolve(
         __dirname,
         '../modules/dropbox-sync/frontend/js/features/dropbox-sync/components/dropbox-settings-widget.tsx'
@@ -1480,6 +1490,7 @@ module.exports = {
     'dropbox-sync',
     'nextcloud-sync',
     'google-drive-sync',
+    'file-sync',
     'personal-access-token',
     'git-bridge',
     'mcp',
@@ -1539,8 +1550,8 @@ module.exports = {
   enableGoogleDriveSync: process.env.GOOGLE_DRIVE_ENABLED === 'true',
 
   // Current page mode of the Recompile menu (Docker runner only)
-  enableFastCompile:
-    process.env.FAST_COMPILE_ENABLED === 'true' &&
+  enableCurrentPageCompile:
+    process.env.CURRENT_PAGE_COMPILE_ENABLED === 'true' &&
     (process.env.DOCKER_RUNNER || process.env.SANDBOXED_COMPILES) === 'true',
 }
 

@@ -75,7 +75,7 @@ export function sanitizeChatTitle(raw) {
 
 function toTitleCase(str) {
   return str.replace(
-    /\w\S*/g,
+    /[\p{L}\p{N}_]\S*/gu,
     txt => txt.charAt(0).toUpperCase() + txt.slice(1).toLowerCase()
   )
 }

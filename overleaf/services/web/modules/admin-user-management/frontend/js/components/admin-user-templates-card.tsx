@@ -1,7 +1,10 @@
 import { useTranslation } from 'react-i18next'
-import { useCallback } from 'react'
+import { useCallback, useState } from 'react'
 import { listSubmissions, submissionFileUrl } from '@modules/template-gallery/frontend/js/api/client'
 import useAccountPage from './list/use-account-page'
+import SourceBadge from '@modules/template-gallery/frontend/js/components/shared/source-badge'
+import { StorageUsageBar } from '@modules/template-gallery/frontend/js/components/manage/storage-usage'
+import type { TemplateStorage } from '@modules/template-gallery/frontend/js/api/types'
 import SubmissionStatus from '@modules/template-gallery/frontend/js/components/shared/submission-status'
 import { relativeTime } from '../utils/ui-dates'
 import {
@@ -19,11 +22,13 @@ import {
 export default function AdminUserTemplatesCard({ userId }: { userId: string }) {
   const { t } = useTranslation()
   const compact = useCompactTable()
+  const [storage, setStorage] = useState<TemplateStorage>()
   const loadTemplates = useCallback(async (page: number, pageSize: number, signal: AbortSignal) => {
     const result = await listSubmissions(
       { owner: userId, filter: 'all', page: page === 1 ? undefined : page, pageSize },
       signal
     )
+    setStorage(result.storage)
     return { rows: result.items, total: result.total }
   }, [userId])
   const { rows: templates, loading, failed, footer } = useAccountPage(50, loadTemplates)
@@ -35,9 +40,12 @@ export default function AdminUserTemplatesCard({ userId }: { userId: string }) {
       id="admin-user-templates-title"
       title={t('admin_user_gallery_templates')}
       actions={
-        <a href={`/admin/templates?tab=submissions&owner=${encodeURIComponent(userId)}`}>
-          {t('admin_user_gallery_templates_review')}
-        </a>
+        <>
+          {storage && <StorageUsageBar storage={storage} />}
+          <a href={`/admin/templates?tab=submissions&owner=${encodeURIComponent(userId)}`}>
+            {t('admin_user_gallery_templates_review')}
+          </a>
+        </>
       }
     >
       <AdminTable loading={loading} label={t('admin_user_gallery_templates')}>
@@ -70,6 +78,7 @@ export default function AdminUserTemplatesCard({ userId }: { userId: string }) {
                     <a href={preview} target="_blank" rel="noopener noreferrer">
                       {template.draft?.title || template.title}
                     </a>
+                    <SourceBadge row={template} />
                   </div>
                   {compact && (
                     <div className="admin-panel-secondary">

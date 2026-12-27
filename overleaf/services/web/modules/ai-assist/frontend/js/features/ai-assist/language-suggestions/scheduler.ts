@@ -8,7 +8,8 @@ import { editIsSafe, type MaskedEdit } from './edits'
 import type { KeyContext, ResolvedModel } from './model-choice'
 import type { EnglishVariant } from './preferences'
 import type { PromptParagraph, PromptRequest, PromptSentence } from './prompt'
-import { contextFingerprint, contextHolds, moveEdits } from './semantic'
+import { overlaps, type TextRange } from './on-screen'
+import { contextFingerprint, contextHolds, mergeContexts, moveEdits } from './semantic'
 import { LOOKUP_CHUNK, SharedEntry, SharedResults, STORE_CHUNK } from './shared'
 import type { CheckStatus, UnitSuggestions } from './state'
 import type { TabShare } from './tab-share'
@@ -17,8 +18,12 @@ import { buildUnits, Unit, wordCount } from './units'
 /**
  * When the model is asked, decided by what changed in the text, never by a
  * clock:
- * - the whole file is checked once, what is in view first; results are kept
- *   in this browser (cache.ts), so it is not checked again on a reload;
+ * - only what is on screen is checked, once; the rest when the author
+ *   scrolls to it and stops there. Results are kept in this browser
+ *   (cache.ts), so nothing is checked again on a reload or on scrolling back;
+ * - every request repeats the instructions, which are far longer than a
+ *   sentence. Room left in one goes to the sentences just off screen, so
+ *   reading on line by line is not a request per sentence;
  * - after that, a sentence is checked again only when what the model reads
  *   changed (semantic.ts): its own words or punctuation, or its neighbours
  *   by enough to change its meaning. Spacing, line breaks, quotes and the
@@ -80,8 +85,6 @@ export const MAX_BATCH_WORDS = 1200
 /** Ollama's OpenAI-compatible endpoint runs with the model's default context. */
 export const MAX_BATCH_WORDS_OLLAMA = 600
 
-/** The places a repeated sentence keeps a context for. */
-const MAX_CONTEXTS = 4
 const CONCURRENCY: Record<'fast' | 'main', number> = { fast: 2, main: 1 }
 const SENTENCE_END = /[.?!:]$/
 
@@ -97,7 +100,10 @@ export type EditPositions = {
 
 export type SchedulerDeps = {
   getDoc: () => string
-  getViewport: () => { from: number; to: number }
+  /** The text on screen; [] while the editor is hidden. */
+  getOnScreen: () => TextRange[]
+  /** The text on screen and a little around it: what may fill up a request. */
+  getNearby: () => TextRange[]
   getCursor: () => number
   /** Default: no edits made. */
   getEditPositions?: () => EditPositions
@@ -122,6 +128,16 @@ export type SchedulerDeps = {
 type Job = { units: Unit[]; retried: boolean }
 
 /** Decides what to send, from what changed, and keeps the cache and the view in step. */
+/**
+ * The contexts a new result holds in: also those of the one before it when both
+ * found the same (another file has the same sentence). Otherwise the context
+ * matters, and the old result went with the old context.
+ */
+function contextsOf(entry: SharedEntry, before: CacheEntry | undefined) {
+  const same = before && JSON.stringify(before.edits) === JSON.stringify(entry.edits)
+  return same ? mergeContexts(before.contexts, entry.contexts) : entry.contexts
+}
+
 export class Scheduler {
   private timer: ReturnType<typeof setTimeout> | null = null
   private inFlight = new Map<AbortController, Set<string>>()
@@ -129,7 +145,8 @@ export class Scheduler {
   /** A request failed: nothing more is sent until the author edits or the settings change. */
   private failed: string | null = null
   private stoppedMessage: string | null = null
-  /** The stop is the AI credits running out: the toolbar offers asking for more. */
+  private scrolledAt = -Infinity
+  /** The stop is the AI credits running out: the toolbar offers requesting more. */
   private stoppedForCredits = false
   private generation = 0
   private destroyed = false
@@ -168,6 +185,16 @@ export class Scheduler {
   noteEdit({ remote = false }: { remote?: boolean } = {}) {
     if (!remote) this.failed = null
     this.schedule()
+  }
+
+  /** What is on screen changed: nothing is sent until it stays for a moment. */
+  noteScroll() {
+    this.scrolledAt = Date.now()
+    this.schedule()
+  }
+
+  get isChecking(): boolean {
+    return this.inFlight.size > 0
   }
 
   /** The settings changed: drop what is running, forget a stop, check again. */
@@ -284,8 +311,13 @@ export class Scheduler {
     }
     // What collaborators' checks already answered is looked up before asking the model
     if (this.deps.shared) this.lookUp(context)
-    // Another feature needs the model first: what is left waits for it
-    const hold = this.deps.holdFor?.(resolved.model.settings) ?? 0
+    // Another feature needs the model first, or the author is scrolling past:
+    // what is left waits
+    const hold = Math.max(
+      this.deps.holdFor?.(resolved.model.settings) ?? 0,
+      this.scrolledAt + DEBOUNCE_MS - Date.now(),
+      0
+    )
     if (hold > 0 && hold !== Infinity) this.schedule(hold)
     if (!this.failed && this.lookups === 0 && hold === 0) {
       while (this.inFlight.size < CONCURRENCY[resolved.model.slot]) {
@@ -329,7 +361,12 @@ export class Scheduler {
 
   /** A result checked elsewhere (a collaborator, another tab), kept with the author's dismissals. */
   adopt(key: string, entry: SharedEntry) {
-    this.cache.set(key, { ...entry, rejected: this.cache.get(key)?.rejected ?? [] })
+    const before = this.cache.get(key)
+    this.cache.set(key, {
+      ...entry,
+      contexts: contextsOf(entry, before),
+      rejected: before?.rejected ?? [],
+    })
   }
 
   private flushOutbox() {
@@ -344,9 +381,13 @@ export class Scheduler {
   /** Checking (with progress through a large check), failed, or idle. */
   private currentStatus(context: KeyContext): CheckStatus {
     if (this.inFlight.size > 0) {
+      const onScreen = this.deps.getOnScreen()
       const pending = new Set(
         this.units()
-          .filter(unit => !this.known(context, unit) && !this.beingEdited(unit))
+          .filter(
+            unit =>
+              overlaps(onScreen, unit) && !this.known(context, unit) && !this.beingEdited(unit)
+          )
           .map(unit => unit.hash)
       )
       if (!this.pass) this.pass = { total: new Set(), checked: new Set() }
@@ -379,23 +420,28 @@ export class Scheduler {
     const retry = this.retries.shift()
     if (retry) return retry
 
-    const units = this.units()
+    const onScreen = this.deps.getOnScreen()
+    if (onScreen.length === 0) return null
+    const nearby = this.deps.getNearby()
     const busy = new Set<string>()
     for (const hashes of this.inFlight.values()) hashes.forEach(hash => busy.add(hash))
     const tabs = this.deps.tabs
-    const dirty = units.filter(
+    const dirty = this.units().filter(
       unit =>
+        (overlaps(onScreen, unit) || overlaps(nearby, unit)) &&
         !busy.has(unit.hash) &&
         !this.known(context, unit) &&
         !this.beingEdited(unit) &&
         !tabs?.isBusy(cacheKey(context, unit.hash))
     )
-    if (dirty.length === 0) return null
+    // Only text on screen is worth a request; what is near it fills one up
+    if (!dirty.some(unit => overlaps(onScreen, unit))) return null
 
-    // What is in view first, then outwards from it
-    const viewport = this.deps.getViewport()
+    // What is on screen first, then outwards from it
+    const { from } = onScreen[0]
+    const { to } = onScreen[onScreen.length - 1]
     const distance = (unit: Unit) =>
-      Math.max(0, viewport.from - unit.to, unit.from - viewport.to)
+      overlaps(onScreen, unit) ? 0 : Math.max(1, from - unit.to, unit.from - to)
     dirty.sort((a, b) => distance(a) - distance(b) || a.from - b.from)
 
     const maxWords =
@@ -539,18 +585,14 @@ export class Scheduler {
     { share = true }: { share?: boolean } = {}
   ) {
     const key = cacheKey(context, unit.hash)
-    const contexts = [
-      ...new Set(
-        this.units()
-          .filter(other => other.hash === unit.hash)
-          .map(other => this.contextOf(other))
-      ),
-    ].slice(0, MAX_CONTEXTS)
+    const places = this.units().filter(other => other.hash === unit.hash)
+    const contexts = (places.length > 0 ? places : [unit]).map(place => this.contextOf(place))
+    const before = this.cache.get(key)
     this.cache.set(key, {
       edits,
-      rejected: this.cache.get(key)?.rejected ?? [],
+      rejected: before?.rejected ?? [],
       text: unit.masked.text,
-      contexts: contexts.length > 0 ? contexts : [this.contextOf(unit)],
+      contexts: contextsOf({ edits, contexts: mergeContexts([], contexts) }, before),
     })
     if (!share) return
     const { rejected: _rejected, ...entry } = this.cache.get(key)!

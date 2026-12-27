@@ -155,9 +155,10 @@ export async function curlFetch(
     '-o',
     '-',
     // Headers go to stderr, so a child killed at the size cap still says
-    // what the page was
+    // what the page was. curl writes them itself for `%`: Node gives the child a
+    // socket as stderr, which cannot be opened again through /dev/stderr.
     '-D',
-    '/dev/stderr',
+    '%',
     '-w',
     `%{stderr}${metaSentinel}%{json}\n`,
     // End of options: the URL can never be read as a curl flag

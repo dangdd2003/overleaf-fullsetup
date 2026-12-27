@@ -10,6 +10,7 @@ import {
   retryHeaders,
 } from './AiAssistRetry.mjs'
 import { cancelledError, ProviderError } from './AiAssistErrors.mjs'
+import { isImageRejection } from './AiAssistImages.mjs'
 // The connectors' guard against this server, its metadata and its internal
 // services, shared with the MCP connectors rather than copied
 import {
@@ -887,6 +888,7 @@ function parseModelLimits(entry) {
     entry?.context_length, entry?.max_context_length, entry?.max_model_len,
     entry?.top_provider?.context_length, entry?.input_token_limit, entry?.inputTokenLimit,
     entry?.contextWindow, entry?.limits?.context, entry?.limits?.max_context_window_tokens,
+    entry?.meta?.n_ctx,
   )
   const maxOutputTokens = reportedLimit(
     entry?.max_tokens, entry?.max_output_tokens, entry?.details?.max_output_tokens,
@@ -895,8 +897,11 @@ function parseModelLimits(entry) {
     entry?.limits?.max_output_tokens, entry?.limits?.output,
   )
   const inputs = entry?.architecture?.input_modalities ?? entry?.input_modalities
+  const capabilities = entry?.capabilities
+  // Anthropic's object form and LM Studio's object form; the array form stays too
   const supportsImages = (Array.isArray(inputs) && inputs.includes('image')) ||
-    (Array.isArray(entry?.capabilities) && entry.capabilities.includes('vision'))
+    (Array.isArray(capabilities) && capabilities.includes('vision')) ||
+    capabilities?.image_input?.supported === true || capabilities?.vision === true
   return { ...(contextWindow && { contextWindow }), ...(maxOutputTokens && { maxOutputTokens }), ...(supportsImages && { supportsImages: true }) }
 }
 
@@ -1129,6 +1134,49 @@ async function countReplyError(label, res) {
   )
 }
 
+/** The count a count reply reports: a positive safe integer, else the "gave no count" error. */
+function replyCount(reply, field, label) {
+  const count = reply?.[field]
+  if (Number.isSafeInteger(count) && count > 0) return count
+  throw new ProviderError(`${label} gave no count`, { code: 'providerError' })
+}
+
+// A 400 about the request itself refuses only that request, not the route
+const REQUEST_REJECTION = /\b(?:tools?|parameters?|params?|documents?|files?|media|pdf|attachments?)\b/i
+
+/**
+ * True when a count failure says the route does not exist: 404, 405 or 501, or
+ * a 400 that says the route, endpoint, method or model is not found or not
+ * supported. A 400 about images or other request content is not one.
+ */
+export function isCountUnsupported(err) {
+  if ([404, 405, 501].includes(err?.status)) return true
+  const message = String(err?.message ?? '')
+  return (
+    err?.status === 400 &&
+    !isImageRejection(err) &&
+    !REQUEST_REJECTION.test(message) &&
+    /not found|not supported|unsupported/i.test(message)
+  )
+}
+
+// Base URLs of OpenAI-compatible servers that count on /messages/count_tokens
+// (see OpenAiServerClient.countTokens), so the next count asks that route first
+const messagesCountBaseUrls = new Set()
+const MESSAGES_COUNT_BASE_LIMIT = 32
+
+function rememberMessagesCountRoute(baseURL) {
+  messagesCountBaseUrls.delete(baseURL)
+  messagesCountBaseUrls.add(baseURL)
+  if (messagesCountBaseUrls.size > MESSAGES_COUNT_BASE_LIMIT) {
+    messagesCountBaseUrls.delete(messagesCountBaseUrls.keys().next().value)
+  }
+}
+
+export function clearCompatCountRoutes() {
+  messagesCountBaseUrls.clear()
+}
+
 function isOfficialHost(url, host) {
   try {
     return new URL(url).hostname === host
@@ -1328,13 +1376,7 @@ class AnthropicServerClient {
       { fetchFn: this.fetch, maxRetries: 0 }
     )
     if (!res.ok) throw await countReplyError('Anthropic count API', res)
-    const count = Number((await readJsonReply(res))?.input_tokens)
-    if (!Number.isFinite(count)) {
-      throw new ProviderError('Anthropic count API gave no count', {
-        code: 'providerError',
-      })
-    }
-    return count
+    return replyCount(await readJsonReply(res), 'input_tokens', 'Anthropic count API')
   }
 
   async listModels({ signal } = {}) {
@@ -1693,6 +1735,115 @@ function responsesInput(messages, official) {
   })
 }
 
+// Where a model's limits were found, per base URL and model (per base URL for a
+// native source), so the next lookup is one request. 'none' expires: the model may be loaded or configured later.
+const limitSources = new Map()
+const LIMIT_SOURCES_MAX = 64
+const LIMIT_NONE_MS = 60 * 60 * 1000
+// Under the capacity lookup's own 2.5 s, which the catalog request shares
+const LIMIT_PROBE_MS = 1500
+
+export function clearModelLimitSources() {
+  limitSources.clear()
+}
+
+function rememberLimitSource(key, name) {
+  limitSources.delete(key)
+  if (limitSources.size >= LIMIT_SOURCES_MAX) {
+    limitSources.delete(limitSources.keys().next().value)
+  }
+  limitSources.set(key, {
+    name,
+    until: name === 'none' ? Date.now() + LIMIT_NONE_MS : Infinity,
+  })
+}
+
+// Servers outside the OpenAI API, probed after the catalog, in the order they win.
+// A `native` route exists on one kind of server only, so an answer identifies it
+// even while the model is not loaded.
+const rootUrl = baseURL => baseURL.replace(/\/v1$/, '')
+const LIMIT_SOURCES = [
+  {
+    // CLIProxyAPI switches to the Anthropic listing only when asked with this header
+    name: 'catalog',
+    url: client => `${client.baseURL}/models?limit=1000`,
+    headers: client => ({
+      ...client._getHeaders(),
+      ...(client.apiKey && { 'x-api-key': client.apiKey }),
+      'anthropic-version': '2023-06-01',
+    }),
+    list: payload => payload?.data,
+    row: entry => ({ ids: [entry?.id], limits: parseModelLimits(entry) }),
+  },
+  {
+    // Only loaded instances: the model maximum is not what is loaded
+    name: 'lmstudio',
+    native: true,
+    url: client => `${rootUrl(client.baseURL)}/api/v1/models`,
+    headers: client => client._getHeaders(),
+    list: payload => payload?.models,
+    row: model => {
+      const loaded = model?.loaded_instances ?? []
+      return {
+        ids: [model?.key, ...loaded.map(instance => instance?.id)],
+        limits: parseModelLimits({
+          context_length: reportedLimit(
+            ...loaded.map(instance => instance?.config?.context_length)
+          ),
+          capabilities: model?.capabilities,
+        }),
+      }
+    },
+  },
+  {
+    // The context loaded now; /api/show would report the model maximum
+    name: 'ollama',
+    native: true,
+    url: client => `${rootUrl(client.baseURL)}/api/ps`,
+    headers: client => client._getHeaders(),
+    list: payload => payload?.models,
+    row: model => ({
+      ids: [model?.name, model?.model],
+      limits: parseModelLimits({ context_length: model?.context_length }),
+    }),
+  },
+]
+
+// Limits by exact id from one source, or null when it fails, times out or
+// answers in another shape.
+async function probeLimitSource(client, source, signal) {
+  const probeSignal = AbortSignal.any(
+    [signal, AbortSignal.timeout(LIMIT_PROBE_MS)].filter(Boolean)
+  )
+  try {
+    const payload = await fetchModelList(
+      client.fetch,
+      source.url(client),
+      source.headers(client),
+      probeSignal
+    )
+    const list = source.list(payload)
+    if (!Array.isArray(list)) return null
+    const byId = new Map()
+    for (const { ids, limits } of list.map(source.row)) {
+      for (const id of ids) {
+        if (typeof id === 'string' && id && !byId.has(id)) byId.set(id, limits)
+      }
+    }
+    return byId
+  } catch (err) {
+    if (signal?.aborted) throw err
+    return null
+  }
+}
+
+// Fills only the fields the catalog row lacks; ids are never changed.
+function fillLimits(row, found) {
+  for (const field of ['contextWindow', 'maxOutputTokens', 'supportsImages']) {
+    if (!row[field] && found?.[field]) row[field] = found[field]
+  }
+}
+
 export class OpenAiServerClient {
   constructor({
     apiKey,
@@ -1737,23 +1888,66 @@ export class OpenAiServerClient {
 
   /**
    * The input tokens the Responses API counts for a request
-   * (POST /responses/input_tokens; see the Anthropic client).
+   * (POST /responses/input_tokens; see the Anthropic client). A compatible
+   * server may lack that route: then the Anthropic count route is asked, and
+   * remembered for its base URL so later counts make one request.
    */
   async countTokens({ system = '', messages, tools = [], signal } = {}) {
-    const body = {
+    const countMessages = messages?.length ? messages : COUNT_BASE_MESSAGES
+    const official = isOfficialOpenAiUrl(this.baseURL)
+    const responsesBody = {
       model: this.model,
-      input: responsesInput(
-        messages?.length ? messages : COUNT_BASE_MESSAGES,
-        isOfficialOpenAiUrl(this.baseURL)
-      ),
+      input: responsesInput(countMessages, official),
       ...(system ? { instructions: system } : {}),
       ...(tools.length ? { tools: tools.map(t => toolWireSpec('openai', t)) } : {}),
     }
+    const responsesCount = () =>
+      this._postCount(
+        `${this.baseURL}/responses/input_tokens`,
+        responsesBody,
+        this._getHeaders(),
+        signal
+      )
+    if (official) return responsesCount()
+    if (!messagesCountBaseUrls.has(this.baseURL)) {
+      try {
+        return await responsesCount()
+      } catch (err) {
+        if (!isCountUnsupported(err)) throw err
+      }
+    }
+    // Anthropic's headers: a key goes as Bearer and as x-api-key, both optional
+    const headers = { 'content-type': 'application/json', 'anthropic-version': '2023-06-01' }
+    if (this.apiKey) {
+      headers.Authorization = `Bearer ${this.apiKey}`
+      headers['x-api-key'] = this.apiKey
+    }
+    try {
+      const count = await this._postCount(
+        `${this.baseURL}/messages/count_tokens`,
+        {
+          model: this.model,
+          messages: anthropicWireMessages(countMessages),
+          ...(system ? { system } : {}),
+          ...(tools.length ? { tools: tools.map(t => toolWireSpec('anthropic', t)) } : {}),
+        },
+        headers,
+        signal
+      )
+      rememberMessagesCountRoute(this.baseURL)
+      return count
+    } catch (err) {
+      if (isCountUnsupported(err)) messagesCountBaseUrls.delete(this.baseURL)
+      throw err
+    }
+  }
+
+  async _postCount(url, body, headers, signal) {
     const res = await fetchWithRetry(
-      `${this.baseURL}/responses/input_tokens`,
+      url,
       {
         method: 'POST',
-        headers: this._getHeaders(),
+        headers,
         body: JSON.stringify(body),
         signal,
         providerRequest: true,
@@ -1761,23 +1955,24 @@ export class OpenAiServerClient {
       { fetchFn: this.fetch, maxRetries: 0 }
     )
     if (!res.ok) throw await countReplyError('OpenAI count API', res)
-    const count = Number((await readJsonReply(res))?.input_tokens)
-    if (!Number.isFinite(count)) {
-      throw new ProviderError('OpenAI count API gave no count', {
-        code: 'providerError',
-      })
-    }
-    return count
+    return replyCount(await readJsonReply(res), 'input_tokens', 'OpenAI count API')
   }
 
   async listModels({ signal } = {}) {
+    const rows = await this._listWithLimits(signal)
+    return rows.sort((a, b) => a.label.localeCompare(b.label))
+  }
+
+  // Step 1: the catalog. `stop` when it already reports what the selected model needs.
+  async _catalog(signal) {
     const payload = await fetchModelList(
       this.fetch,
       this._getModelsEndpoint(),
       this._getHeaders(),
       signal,
     )
-    return (Array.isArray(payload?.data) ? payload.data : [])
+    const data = Array.isArray(payload?.data) ? payload.data : []
+    const rows = data
       .filter(entry => entry && typeof entry.id === 'string')
       .map(entry => ({
         id: entry.id,
@@ -1789,7 +1984,62 @@ export class OpenAiServerClient {
           entry.id,
         ...parseModelLimits(entry),
       }))
-      .sort((a, b) => a.label.localeCompare(b.label))
+    const selected = rows.find(row => row.id === this.model)
+    // vLLM and llama.cpp put their limits in this same reply
+    const reports = data.some(entry =>
+      ['vllm', 'llamacpp'].includes(entry?.owned_by)
+    )
+    const stop =
+      !rows.length ||
+      reports ||
+      (selected ? !!selected.contextWindow : rows.some(row => row.contextWindow))
+    return { rows, stop }
+  }
+
+  // Step 2 is skipped for api.openai.com, which never reports limits.
+  async _listWithLimits(signal) {
+    const { rows, stop } = await this._catalog(signal)
+    if (!stop && !isOfficialOpenAiUrl(this.baseURL)) {
+      await this._fillLimits(rows, signal)
+    }
+    return rows
+  }
+
+  get _limitKey() {
+    return `${this.baseURL}|${this.model}`
+  }
+
+  // Step 2: every source at once. The one that knows the selected model is remembered.
+  async _fillLimits(rows, signal) {
+    const probes = await Promise.all(
+      LIMIT_SOURCES.map(source => probeLimitSource(this, source, signal))
+    )
+    const answered =
+      LIMIT_SOURCES.find((source, i) => probes[i]?.get(this.model)?.contextWindow) ??
+      LIMIT_SOURCES.find((source, i) => source.native && probes[i])
+    rememberLimitSource(
+      answered?.native ? this.baseURL : this._limitKey,
+      answered?.name ?? 'none'
+    )
+    for (const row of rows) {
+      for (const probe of probes) fillLimits(row, probe?.get(row.id))
+    }
+  }
+
+  async getModelLimits({ signal } = {}) {
+    // api.openai.com never reports limits, so it is not asked at all.
+    if (isOfficialOpenAiUrl(this.baseURL)) return undefined
+    const known = limitSources.get(this.baseURL) ?? limitSources.get(this._limitKey)
+    let rows
+    if (known?.name === 'none' && known.until > Date.now()) {
+      rows = (await this._catalog(signal)).rows
+    } else {
+      const source = LIMIT_SOURCES.find(({ name }) => name === known?.name)
+      const found = source && (await probeLimitSource(this, source, signal))
+      if (found) return found.get(this.model)
+      rows = await this._listWithLimits(signal)
+    }
+    return rows.find(row => row.id === this.model)
   }
 
   async *streamChat({
@@ -2140,13 +2390,7 @@ export class GoogleServerClient {
       { fetchFn: this.fetch, maxRetries: 0 }
     )
     if (!res.ok) throw await countReplyError('Google count API', res)
-    const count = Number((await readJsonReply(res))?.totalTokens)
-    if (!Number.isFinite(count)) {
-      throw new ProviderError('Google count API gave no count', {
-        code: 'providerError',
-      })
-    }
-    return count
+    return replyCount(await readJsonReply(res), 'totalTokens', 'Google count API')
   }
 
   async getModelLimits({ signal } = {}) {

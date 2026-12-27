@@ -93,7 +93,7 @@ type ProviderSlotFieldsProps = {
   onDismissTestStatus(): void
 }
 
-/** Provider credential and model fields for either the Primary or Fast slot. */
+/** Provider credential, model, and pricing fields for either the Primary or Fast slot. */
 export default function ProviderSlotFields({
   slot,
   draft,

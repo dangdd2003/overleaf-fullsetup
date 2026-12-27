@@ -472,7 +472,8 @@ const INFO_LABELS: Record<string, (t: TFunction) => string> = {
   pandocConversions: (t) => t("document_conversion", "Document conversion"),
   bulkImport: (t) => t("bulk_project_import", "Bulk project import"),
   pythonRunner: (t) => t("python_runner", "Python runner"),
-  fastCompile: (t) => t("fast_compile", "Fast compile"),
+  currentPageCompile: (t) => t("current_page_compile", "Current page compile"),
+  phitex: () => "PhiTeX",
   library: (t) => t("my_library", "My Library"),
   visualBibEditor: (t) => t("visual_bib_editor", "Visual .bib editor"),
   citeAutocomplete: (t) => t("cite_autocomplete_with_library", "Citation suggestions from your library"),
@@ -483,7 +484,7 @@ const INFO_LABELS: Record<string, (t: TFunction) => string> = {
   liveReferenceSearch: (t) => t("live_reference_search", "Live search in reference managers"),
   ai: (t) => t("ai_features", "AI features"),
   autoVersionLabels: (t) => t("automatic_version_labels", "Automatic version labels"),
-  mcp: (t) => t("personal_access_token_scope_mcp", "AI assistant (MCP)"),
+  mcp: (t) => t("homepage_app_mcp_title", "MCP server"),
   readingTools: (t) => t("ai_reading_tools", "AI reading tools"),
   editingTools: (t) => t("ai_editing_tools", "AI file editing tools"),
   compileTools: (t) => t("ai_compile_tools", "AI compile tools"),
@@ -496,13 +497,15 @@ const INFO_LABELS: Record<string, (t: TFunction) => string> = {
   tagTools: (t) => t("mcp_tag_tools", "MCP tag tools"),
   collaborators: (t) => t("collaborators_per_project", "Collaborators per project"),
   compileTimeout: (t) => t("compile_timeout", "Compile timeout"),
+  templatePublishing: (t) => t("admin_feature_template_publishing", "Template publishing"),
+  templateStorage: (t) => t("admin_feature_template_storage", "Template storage (MB)"),
 };
 
 // Coded values written by other features
 // Project roles, as the share dialog names them
 const ROLE_VALUES: Record<string, (t: TFunction) => string> = {
   owner: (t) => t("owner", "Owner"),
-  readAndWrite: (t) => t("editor", "Editor"),
+  readAndWrite: (t) => t("role_editor", "Editor"),
   readOnly: (t) => t("viewer", "Viewer"),
   review: (t) => t("reviewer", "Reviewer"),
 };

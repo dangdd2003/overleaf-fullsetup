@@ -172,6 +172,19 @@ describe('DockerRunner', () => {
       })
     })
 
+    describe('unlimited compile', () => {
+      it('caps the CPU limit and wall clock at 60 minutes', async ctx => {
+        ctx.DockerRunner._runAndWaitForContainer = sinon
+          .stub()
+          .callsArgWith(3, null, { stdout: '' })
+        await new Promise(resolve =>
+          ctx.DockerRunner.run(ctx.project_id, ctx.command, ctx.directory, ctx.image, -1, ctx.env, ctx.compileGroup, null, resolve)
+        )
+        expect(ctx.DockerRunner._getContainerOptions.firstCall.args[3]).to.equal(3600000)
+        expect(ctx.DockerRunner._runAndWaitForContainer.firstCall.args[2]).to.equal(3600000)
+      })
+    })
+
     describe('standard compile', () => {
       beforeEach(ctx => {
         ctx.directory = '/var/lib/overleaf/data/compiles/xyz'
@@ -1026,6 +1039,51 @@ describe('DockerRunner', () => {
     })
   })
 
+  describe('container names', () => {
+    beforeEach(ctx => {
+      ctx.Settings.clsi.docker.compileGroupConfig = {
+        'synctex-output': { 'HostConfig.AutoRemove': true },
+      }
+      ctx.DockerRunner._runAndWaitForContainer = sinon
+        .stub()
+        .callsArgWith(3, null, { stdout: '' })
+      ctx.DockerRunner._pruneSiblingContainers = sinon.stub()
+      ctx.runTwice = async compileGroup => {
+        for (let i = 0; i < 2; i++) {
+          await new Promise(resolve =>
+            ctx.DockerRunner.run(
+              ctx.project_id,
+              ['mock-command'],
+              ctx.directory,
+              ctx.image,
+              ctx.timeout,
+              ctx.env,
+              compileGroup,
+              null,
+              resolve
+            )
+          )
+        }
+        return ctx.DockerRunner._runAndWaitForContainer.args.map(
+          ([options]) => options.name
+        )
+      }
+    })
+
+    it('should not use the name of an auto-removed container again', async ctx => {
+      const [first, second] = await ctx.runTwice('synctex-output')
+      // the format that destroyOldContainers looks for
+      expect(first).to.match(/^sandbox-compiler-project-id-123-[a-f0-9]{32}$/)
+      expect(second).to.match(/^sandbox-compiler-project-id-123-[a-f0-9]{32}$/)
+      expect(second).to.not.equal(first)
+    })
+
+    it('should reuse the container of a compile', async ctx => {
+      const [first, second] = await ctx.runTwice('standard')
+      expect(second).to.equal(first)
+    })
+  })
+
   describe('when the docker daemon does not respond', () => {
     beforeEach(ctx => {
       vi.useFakeTimers()
@@ -1269,6 +1327,21 @@ describe('DockerRunner', () => {
       ctx.container.kill = sinon.stub().yields()
     })
 
+    it('waits without a timer for the unlimited sentinel', ctx => {
+      const clock = sinon.useFakeTimers()
+      try {
+        ctx.container.wait = sinon.stub()
+        ctx.DockerRunner.waitForContainer(ctx.containerId, -1, {}, ctx.callback)
+        clock.tick(1_000_000)
+        expect(ctx.container.kill).not.to.have.been.called
+        expect(ctx.callback).not.to.have.been.called
+        ctx.container.wait.firstCall.args[0](null, { StatusCode: 0 })
+        expect(ctx.callback).to.have.been.calledWith(null, 0)
+      } finally {
+        clock.restore()
+      }
+    })
+
     describe('when the container returns in time', () => {
       beforeEach(ctx => {
         ctx.DockerRunner.waitForContainer(
@@ -1400,16 +1473,18 @@ describe('DockerRunner', () => {
             Id: 'some-random-id',
             Created: nowInSeconds - 2 * oneHourInSeconds,
           },
-          ...[
-            ['created', 2],
-            ['created', 0.5],
-            ['running', 2],
-          ].map(([State, hours]) => ({
-            Name: `/fast-compile-${ctx.recentlyAccessProjectId}-${'a'.repeat(16)}`,
-            Id: `fast-compile-${State}-${hours}`,
+          ...['running', 'exited'].map(State => ({
+            Name: `/sandbox-compiler-${'9'.repeat(24)}-${'8'.repeat(24)}-${'a'.repeat(32)}`,
+            Id: `idle-${State}`,
             State,
-            Created: nowInSeconds - hours * oneHourInSeconds,
+            Created: nowInSeconds - 2 * oneHourInSeconds,
           })),
+          {
+            Name: `/sandbox-compiler-${ctx.recentlyAccessProjectId}-${'8'.repeat(24)}-${'a'.repeat(32)}`,
+            Id: 'used-exited',
+            State: 'exited',
+            Created: nowInSeconds - 2 * oneHourInSeconds,
+          },
         ]
         ctx.DockerRunner.MAX_CONTAINER_AGE = oneHourInMilliseconds
         ctx.listContainers.callsArgWith(1, null, ctx.containers)
@@ -1432,11 +1507,11 @@ describe('DockerRunner', () => {
         .should.equal(true)
     })
 
-    it('should only destroy fast compile containers that never started', ctx => {
-      const ids = ctx.DockerRunner._destroyContainer.args
-        .map(([id]) => id)
-        .filter(id => id.startsWith('fast-compile-'))
-      expect(ids).to.deep.equal(['fast-compile-created-2'])
+    it('should leave containers that run or whose project is in use', ctx => {
+      const ids = ctx.DockerRunner._destroyContainer.args.map(([id]) => id)
+      expect(ids).to.include('idle-exited')
+      expect(ids).not.to.include('idle-running')
+      expect(ids).not.to.include('used-exited')
     })
 
     it('should not destroy new containers', ctx => {
@@ -1739,8 +1814,9 @@ describe('DockerRunner', () => {
     })
   })
 
-  describe('toHostDirectory for the files of fast compiles', () => {
-    const directory = '/var/lib/overleaf/data/compiles/.fcp/0123456789abcdef'
+  describe('toHostDirectory for the files of current page compiles', () => {
+    const directory =
+      '/var/lib/overleaf/data/compiles/.compiler-init/0123456789abcdef'
     const inspect = (ctx, err, Mounts) => {
       ctx.container.inspect = sinon.stub().yields(err, { Mounts })
     }
@@ -1749,7 +1825,7 @@ describe('DockerRunner', () => {
       inspect(ctx, new Error('podman'))
       expect(
         await ctx.DockerRunner.promises.toHostDirectory(directory)
-      ).to.equal('/some/host/dir/compiles/.fcp/0123456789abcdef')
+      ).to.equal('/some/host/dir/compiles/.compiler-init/0123456789abcdef')
     })
 
     it('uses the mounts of the clsi container', async ctx => {
@@ -1760,15 +1836,17 @@ describe('DockerRunner', () => {
       ])
       expect(
         await ctx.DockerRunner.promises.toHostDirectory(directory)
-      ).to.equal('/volumes/data/data/compiles/.fcp/0123456789abcdef')
+      ).to.equal('/volumes/data/data/compiles/.compiler-init/0123456789abcdef')
     })
 
     it('keeps the path when clsi runs on the host', async ctx => {
       ctx.Settings.path = { compilesDir: '/srv/compiles' }
       inspect(ctx, { statusCode: 404 })
       expect(
-        await ctx.DockerRunner.promises.toHostDirectory('/srv/compiles/.fcp/x')
-      ).to.equal('/srv/compiles/.fcp/x')
+        await ctx.DockerRunner.promises.toHostDirectory(
+          '/srv/compiles/.compiler-init/x'
+        )
+      ).to.equal('/srv/compiles/.compiler-init/x')
     })
 
     it('fails when a container path has no host path', async ctx => {

@@ -24,6 +24,14 @@ logger.debug('using standard command runner')
 // can detect termination even when the child exits with a numeric code instead
 // of being reported as killed by a signal (e.g. exit code 4 from latexmk).
 const killedPids = new Set()
+const unlimitedPids = new Set()
+// Unlimited (-1) commands still stop here: an endless TeX loop must not run forever
+const UNLIMITED_COMMAND_CEILING_MS = 60 * 60 * 1000
+// The container's settings are in our environment. A document can read the
+// environment of its compile (e.g. os.getenv in LuaLaTeX), so leave out those
+// that hold a secret. This does not replace sandboxed compiles: the command
+// still runs as our own user.
+const SECRET_VARIABLE = /PASS|SECRET|TOKEN|KEY|CREDENTIAL|CRYPTO|MONGO|REDIS|URL/i
 
 export default CommandRunner = {
   run(
@@ -52,6 +60,7 @@ export default CommandRunner = {
     // merge environment settings
     const env = {}
     for (key in process.env) {
+      if (SECRET_VARIABLE.test(key)) continue
       value = process.env[key]
       env[key] = value
     }
@@ -72,12 +81,15 @@ export default CommandRunner = {
       detached: true,
     })
 
+    if (timeout === -1 && proc.pid) unlimitedPids.add(proc.pid)
+
     let stdout = ''
     let timedOut = false
     // A descendant can keep stdout open after the leader exits. Always kill
     // the whole group: a PGID cannot be reused while any member is alive.
+    const limit = timeout === -1 ? UNLIMITED_COMMAND_CEILING_MS : timeout
     const timer =
-      Number.isFinite(timeout) && timeout > 0
+      Number.isFinite(limit) && limit > 0
         ? setTimeout(() => {
             timedOut = true
             if (proc.pid) {
@@ -95,7 +107,7 @@ export default CommandRunner = {
             const err = new Error('command timed out')
             err.timedout = true
             callback(err)
-          }, timeout)
+          }, limit)
         : null
     timer?.unref()
     proc.stdout.setEncoding('utf8').on('data', data => (stdout += data))
@@ -103,6 +115,7 @@ export default CommandRunner = {
     proc.stderr?.setEncoding('utf8').on('data', data => (stderr += data))
 
     proc.on('error', function (err) {
+      unlimitedPids.delete(proc.pid)
       clearTimeout(timer)
       killedPids.delete(proc.pid)
       logger.err(
@@ -115,6 +128,7 @@ export default CommandRunner = {
     proc.on('close', function (code, signal) {
       let err
       logger.debug({ code, signal, projectId }, 'command exited')
+      unlimitedPids.delete(proc.pid)
       clearTimeout(timer)
       const wasKilled = killedPids.delete(proc.pid)
       if (timedOut) {
@@ -146,7 +160,8 @@ export default CommandRunner = {
     }
     try {
       killedPids.add(pid)
-      process.kill(-pid) // kill all processes in group
+      // An unlimited compile has no deadline to stop a SIGTERM-ignoring child.
+      process.kill(-pid, unlimitedPids.has(pid) ? 'SIGKILL' : 'SIGTERM')
     } catch (err) {
       killedPids.delete(pid)
       return callback(err)

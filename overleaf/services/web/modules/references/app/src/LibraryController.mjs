@@ -1,5 +1,6 @@
 import Path from 'node:path'
 import { expressify } from '@overleaf/promise-utils'
+import { BibtexItemTooLargeError } from '../../../../shared/bibtex/parser/bibtex-stream-parser.mts'
 import SessionManager from '../../../../app/src/Features/Authentication/SessionManager.mjs'
 import UserGetter from '../../../../app/src/Features/User/UserGetter.mjs'
 import TagsHandler from '../../../../app/src/Features/Tags/TagsHandler.mjs'
@@ -95,7 +96,18 @@ const LibraryController = {
   parse: answer(async (req, res) => {
     const text = typeof req.body?.text === 'string' ? req.body.text : ''
     if (!text.trim()) throw new LibraryError('invalid_entry')
-    const { entries, errors } = await LibraryManager.parseInput(text)
+    let parsed
+    try {
+      parsed = await LibraryManager.parseInput(text)
+    } catch (err) {
+      if (!(err instanceof BibtexItemTooLargeError)) throw err
+      // The parser gives up on one huge entry before the size is checked
+      const { librarySizeBytes } = req.referencesAccess
+      throw Buffer.byteLength(text) > librarySizeBytes
+        ? new LibraryError('library_size_limit_reached', 409)
+        : new LibraryError('invalid_entry')
+    }
+    const { entries, errors } = parsed
     res.json({
       entries: entries.map(entry => ({
         ...entry,

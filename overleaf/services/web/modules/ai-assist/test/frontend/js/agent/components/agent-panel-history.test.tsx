@@ -65,7 +65,7 @@ describe('AgentPanel chat history', function () {
 
     await waitFor(() =>
       expect(
-        customLocalStorage.getItem(`ai-assist:chat-id:${PROJECT_ID}`)
+        customLocalStorage.getItem(`ai-assist:chat-id:anonymous:${PROJECT_ID}`)
       ).to.equal('chat_old')
     )
 
@@ -102,7 +102,7 @@ describe('AgentPanel chat history', function () {
   })
 
   it('restores chosen mode persistently on open chat panel rather than defaulting to manual', async function () {
-    customLocalStorage.setItem(`ai-assist:chat-id:${PROJECT_ID}`, 'chat_custom')
+    customLocalStorage.setItem(`ai-assist:chat-id:anonymous:${PROJECT_ID}`, 'chat_custom')
     setStoredChatMode(PROJECT_ID, 'chat_custom', 'acceptEdits')
     fetchMock.get(`/ai-assist/projects/${PROJECT_ID}/chats/chat_custom`, {
       id: 'chat_custom',
@@ -131,7 +131,7 @@ describe('AgentPanel chat history', function () {
       apiKey: 'k',
       model: 'gpt-4o',
     })
-    customLocalStorage.setItem(`ai-assist:chat-id:${PROJECT_ID}`, 'chat_1')
+    customLocalStorage.setItem(`ai-assist:chat-id:anonymous:${PROJECT_ID}`, 'chat_1')
     setStoredChatMode(PROJECT_ID, 'chat_1', 'manual')
 
     fetchMock.get(`/ai-assist/projects/${PROJECT_ID}/chats/chat_1`, {

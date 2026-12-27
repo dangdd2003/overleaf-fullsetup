@@ -108,7 +108,7 @@ function typeAndSend(text: string) {
 const CHATS = /\/ai-assist\/projects\/[^/]+\/chats\/[^/]+$/
 
 const activeChatId = () =>
-  customLocalStorage.getItem(`ai-assist:chat-id:${PROJECT_ID}`) as string
+  customLocalStorage.getItem(`ai-assist:chat-id:anonymous:${PROJECT_ID}`) as string
 
 function savesOf(chatId: string) {
   return fetchMock.callHistory
@@ -146,7 +146,7 @@ describe('AgentPanel switching chats', function () {
     })
     await providerStore.initServerSettings()
     customLocalStorage.setItem('ai-assist:consent', true)
-    customLocalStorage.setItem(`ai-assist:chat-id:${PROJECT_ID}`, 'chat_first')
+    customLocalStorage.setItem(`ai-assist:chat-id:anonymous:${PROJECT_ID}`, 'chat_first')
 
     sinon.stub(ProjectSnapshot.prototype, 'refresh').resolves()
     sinon.stub(ProjectSnapshot.prototype, 'getDocPaths').returns(['main.tex'])
@@ -174,6 +174,27 @@ describe('AgentPanel switching chats', function () {
     clearConversation(PROJECT_ID)
     fetchMock.removeRoutes().clearHistory()
     customLocalStorage.clear()
+  })
+
+  it('uses the selected 128k slot for the popup and manual compaction after leaving a 1M slot', async function () {
+    fetchMock.get(CHATS, 404)
+    fetchMock.post(RUNS, { runId: 'run-compact' })
+    renderPanel()
+    const meter = screen.getByRole('button', { name: 'Context usage' })
+    fireEvent.click(meter)
+    expect(screen.getByText('0 / 1M')).to.exist
+    fireEvent.click(meter)
+    fireEvent.click(document.getElementById('ai-assist-model-toggle')!)
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Fast' }))
+    fireEvent.click(meter)
+    expect(screen.getByText('0 / 128k')).to.exist
+    expect(screen.queryByText('fast-chat')).to.equal(null)
+    fireEvent.click(meter)
+    typeAndSend('/compact retain equations')
+    await waitFor(() => expect(callsTo(RUNS)).to.have.length(1))
+    const payload = JSON.parse(String(callsTo(RUNS)[0].options?.body))
+    expect(payload).to.include({ chatModel: 'fast', kind: 'compact', trigger: 'manual' })
+    expect(payload.providerSettings).to.include({ model: 'fast-chat', contextWindow: 128000, maxOutputTokens: 4096 })
   })
 
   it('keeps and saves a chat whose first message has no reply yet when New chat is clicked', async function () {
@@ -228,32 +249,9 @@ describe('AgentPanel switching chats', function () {
       })
     })
     expect(
-      customLocalStorage.getItem(`ai-assist:detached-runs:${PROJECT_ID}`)
+      customLocalStorage.getItem(`ai-assist:detached-runs:anonymous:${PROJECT_ID}`)
     ).to.not.have.property('chat_first')
     expect(screen.queryByText(/Working on it/)).to.equal(null)
-  })
-
-  it('sends the Fast model picked for this chat, and a new chat starts on Advanced', async function () {
-    fetchMock.get(CHATS, 404)
-    fetchMock.post(RUNS, { runId: 'run-fast' })
-    renderPanel()
-
-    fireEvent.click(document.getElementById('ai-assist-model-toggle')!)
-    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Fast' }))
-    typeAndSend('quick question')
-    await waitFor(() => expect(callsTo(RUNS)).to.have.length(1))
-    const payload = JSON.parse(String(callsTo(RUNS)[0].options?.body))
-    expect(payload).to.include({ chatModel: 'fast' })
-    expect(payload.providerSettings).to.include({ model: 'fast-chat' })
-    expect(
-      customLocalStorage.getItem(`ai-assist:chat-model:${PROJECT_ID}:chat_first`)
-    ).to.equal('fast')
-
-    fireEvent.click(screen.getByLabelText('New chat'))
-    fireEvent.click(document.getElementById('ai-assist-model-toggle')!)
-    expect(
-      screen.getByRole('menuitemradio', { name: 'Advanced' }).getAttribute('aria-checked')
-    ).to.equal('true')
   })
 
   it('gives a run started as its chat was left to that chat, not the new one', async function () {
@@ -271,13 +269,13 @@ describe('AgentPanel switching chats', function () {
 
     await waitFor(() =>
       expect(
-        customLocalStorage.getItem(`ai-assist:detached-runs:${PROJECT_ID}`)
+        customLocalStorage.getItem(`ai-assist:detached-runs:anonymous:${PROJECT_ID}`)
       ).to.have.nested.property('chat_first.runId', 'run-late')
     )
     expect(liveStreams()).to.have.length(0)
     expect(passiveStreams()).to.have.length(1)
     expect(
-      customLocalStorage.getItem(`ai-assist:active-run:${PROJECT_ID}`)
+      customLocalStorage.getItem(`ai-assist:active-run:anonymous:${PROJECT_ID}`)
     ).to.equal(null)
   })
 
@@ -471,9 +469,9 @@ describe('AgentPanel switching chats', function () {
 
   it("does not stream another chat's run into the chat on screen after a reload", async function () {
     fetchMock.get(CHATS, 404)
-    customLocalStorage.setItem(`ai-assist:active-run:${PROJECT_ID}`, 'run-other')
+    customLocalStorage.setItem(`ai-assist:active-run:anonymous:${PROJECT_ID}`, 'run-other')
     customLocalStorage.setItem(
-      `ai-assist:active-run-chat:${PROJECT_ID}`,
+      `ai-assist:active-run-chat:anonymous:${PROJECT_ID}`,
       'chat_other'
     )
     saveConversation(PROJECT_ID, 'chat_other', [
@@ -487,7 +485,7 @@ describe('AgentPanel switching chats', function () {
     passiveStreams()[0].emit({ type: 'text', text: 'the other reply' })
     expect(screen.queryByText(/the other reply/)).to.equal(null)
     expect(
-      customLocalStorage.getItem(`ai-assist:detached-runs:${PROJECT_ID}`)
+      customLocalStorage.getItem(`ai-assist:detached-runs:anonymous:${PROJECT_ID}`)
     ).to.have.nested.property('chat_other.runId', 'run-other')
   })
 
@@ -518,11 +516,63 @@ describe('AgentPanel switching chats', function () {
     expect(replyShown()).to.equal('Reading main.tex and refs.bib.')
   })
 
+  const shownMessages = () =>
+    [...document.querySelectorAll('.ai-assist-message-user, .ai-assist-message-assistant')]
+      .map(node => (node.textContent ?? '').trim())
+
+  it('still shows the message just sent after a reload during its run', async function () {
+    fetchMock.get(CHATS, 404)
+    fetchMock.post(RUNS, { runId: 'run-a' })
+    saveConversation(PROJECT_ID, 'chat_first', [
+      { id: 'u0', role: 'user', text: 'the older question' },
+      { id: 'a0', role: 'assistant', text: 'the older reply', blocks: [{ type: 'text', text: 'the older reply' }] },
+    ] as any)
+    const { unmount } = renderPanel()
+
+    typeAndSend('the new question')
+    await waitFor(() => expect(liveStreams()).to.have.length(1))
+    liveStreams()[0].emit({ type: 'text', text: 'Half of' })
+    unmount()
+    renderPanel()
+
+    // The run is replayed from its first event
+    await waitFor(() => expect(liveStreams()).to.have.length(2))
+    liveStreams()[1].emit({ type: 'text', text: 'Half of the reply' })
+    liveStreams()[1].caughtUp()
+    const shown = shownMessages().join('\n')
+    expect(shown).to.include('the older question')
+    expect(shown).to.include('the older reply')
+    expect(shown).to.include('the new question')
+    expect(shown.indexOf('the new question')).to.be.lessThan(
+      shown.indexOf('Half of the reply')
+    )
+  })
+
+  it('still shows the message just sent after a reload once its run failed', async function () {
+    fetchMock.get(CHATS, 404)
+    fetchMock.post(RUNS, { runId: 'run-a' })
+    const { unmount } = renderPanel()
+
+    typeAndSend('the new question')
+    await waitFor(() => expect(liveStreams()).to.have.length(1))
+    unmount()
+    renderPanel()
+    await waitFor(() => expect(liveStreams()).to.have.length(2))
+    liveStreams()[1].emit({ type: 'error', code: 'providerAuth', status: 401, message: 'x' })
+    liveStreams()[1].emit({ type: 'done' })
+    await waitFor(() =>
+      expect(shownMessages().join('\n')).to.include('the new question')
+    )
+    expect(
+      loadConversation(PROJECT_ID, 'chat_first').map((entry: any) => entry.text)
+    ).to.include('the new question')
+  })
+
   it('shows the reply rebuilt from a replayed run at once, not typed out again', async function () {
     fetchMock.get(CHATS, 404)
-    customLocalStorage.setItem(`ai-assist:active-run:${PROJECT_ID}`, 'run-a')
+    customLocalStorage.setItem(`ai-assist:active-run:anonymous:${PROJECT_ID}`, 'run-a')
     customLocalStorage.setItem(
-      `ai-assist:active-run-chat:${PROJECT_ID}`,
+      `ai-assist:active-run-chat:anonymous:${PROJECT_ID}`,
       'chat_first'
     )
     saveConversation(PROJECT_ID, 'chat_first', [

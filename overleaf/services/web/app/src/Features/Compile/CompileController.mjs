@@ -21,7 +21,7 @@ import Features from '../../infrastructure/Features.mjs'
 import ClsiCacheController from './ClsiCacheController.mjs'
 import { prepareZipAttachment } from '../../infrastructure/Response.mjs'
 import ClsiCacheHandler from './ClsiCacheHandler.mjs'
-import { hasFastCompileAccess } from './FastCompileAccess.mjs'
+import { hasCurrentPageCompileAccess } from './CurrentPageCompileAccess.mjs'
 import {
   getFilePath,
   getOutputFileURL,
@@ -394,6 +394,11 @@ const syncTeXBaseQuery = {
   editorId: z.uuid().optional(),
   buildId: zz.buildId(),
   clsiserverid: zz.clsiServerId().optional(),
+  // a page of Current page mode, which has its own SyncTeX file
+  pageFile: z
+    .string()
+    .regex(/^page-[0-9a-f]{16}\.pdf$/)
+    .optional(),
 }
 
 const proxySyncPdfSchema = z.object({
@@ -440,7 +445,10 @@ function exceptPageFiles(rateLimit) {
   return (req, res, next) => {
     // rate limiting runs before validation, as in RateLimiterMiddleware
     const { file } = getRawReqInput(req).params
-    if (Settings.enableFastCompile && /^page-[0-9a-f]{16}\.pdf$/.test(file)) {
+    if (
+      Settings.enableCurrentPageCompile &&
+      /^page-[0-9a-f]{16}\.pdf$/.test(file)
+    ) {
       return next()
     }
     return rateLimit(req, res, next)
@@ -451,7 +459,7 @@ function exceptPageFiles(rateLimit) {
 // compile() will treat as one skip the limit for whole-document compiles.
 function exceptPageCompiles(rateLimit) {
   return async (req, res, next) => {
-    if (Settings.enableFastCompile) {
+    if (Settings.enableCurrentPageCompile) {
       const { body } = getRawReqInput(req)
       if (
         body?.currentPageMode === true &&
@@ -459,7 +467,7 @@ function exceptPageCompiles(rateLimit) {
         _getPageRange(body.currentPages)
       ) {
         const userId = SessionManager.getLoggedInUserId(req.session)
-        if (await hasFastCompileAccess(userId)) return next()
+        if (await hasCurrentPageCompileAccess(userId)) return next()
       }
     }
     return rateLimit(req, res, next)
@@ -525,15 +533,15 @@ const _CompileController = {
     if (body.incrementalCompilesEnabled) {
       options.incrementalCompilesEnabled = true
     }
-    // Only this route may ask CLSI for a fast compile, and only in Current page
-    // mode: a compile in Whole document mode keeps no container.
+    // Only this route may ask CLSI for a current page compile, and only in
+    // Current page mode: a compile in Whole document mode keeps no container.
     if (
-      Settings.enableFastCompile &&
+      Settings.enableCurrentPageCompile &&
       body.currentPageMode === true &&
       !body.draft
     ) {
-      if (await hasFastCompileAccess(userId)) {
-        options.fastCompile = true
+      if (await hasCurrentPageCompileAccess(userId)) {
+        options.currentPageCompile = true
         const currentPages = _getPageRange(body.currentPages)
         if (currentPages) options.currentPages = currentPages
       }
@@ -590,7 +598,7 @@ const _CompileController = {
       clsiCacheShard,
       instanceType,
       currentPages,
-      fastCompileReason,
+      currentPageCompileReason,
     } = compileResult
 
     Metrics.inc('compile-status', 1, { status })
@@ -694,7 +702,7 @@ const _CompileController = {
       pdfDownloadDomain,
       pdfCachingMinChunkSize,
       ...(currentPages && { currentPages }),
-      ...(fastCompileReason && { fastCompileReason }),
+      ...(currentPageCompileReason && { currentPageCompileReason }),
     }
     if (res.headersSent) res.end(JSON.stringify(result))
     else res.json(result)
@@ -938,7 +946,15 @@ const _CompileController = {
   async proxySyncPdf(req, res) {
     const {
       params: { Project_id: projectId },
-      query: { page, h, v, editorId, buildId, clsiserverid: clsiServerId },
+      query: {
+        page,
+        h,
+        v,
+        editorId,
+        buildId,
+        clsiserverid: clsiServerId,
+        pageFile,
+      },
     } = parseReq(req, proxySyncPdfSchema, { logOnly: true })
     if (!editorId?.match(/^[a-f0-9-]+$/)) throw new Error('invalid ?editorId')
     if (!buildId?.match(/^[a-f0-9-]+$/)) throw new Error('invalid ?buildId')
@@ -959,7 +975,7 @@ const _CompileController = {
       buildId,
       clsiServerId,
       'pdf',
-      { page, h, v }
+      { page, h, v, ...(pageFile && { pageFile }) }
     )
   },
 
@@ -973,6 +989,7 @@ const _CompileController = {
         editorId,
         buildId,
         clsiserverid: clsiServerId,
+        pageFile,
       },
     } = parseReq(req, proxySyncCodeSchema, { logOnly: true })
     if (!editorId?.match(/^[a-f0-9-]+$/)) throw new Error('invalid ?editorId')
@@ -1003,7 +1020,7 @@ const _CompileController = {
       buildId,
       clsiServerId,
       'code',
-      { file, line, column }
+      { file, line, column, ...(pageFile && { pageFile }) }
     )
   },
 

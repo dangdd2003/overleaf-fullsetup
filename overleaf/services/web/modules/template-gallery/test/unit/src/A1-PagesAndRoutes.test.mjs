@@ -372,8 +372,10 @@ describe('A1 GalleryReadService', function () {
       family: 'template',
       'tags.name': 'cv',
       duplicateOf: null,
+      // an item without its detail page is not listed
+      'mirror.detailAt': { $ne: null },
     })
-    expect(cursor._sort).toEqual({ recentOrder: -1, objectIDNum: -1 })
+    expect(cursor._sort).toEqual({ recentOrder: -1, objectIDNum: -1, token: 1 })
     expect(cursor._skip).toBe(9)
     expect(cursor._limit).toBe(9)
     expect(page2).toEqual({
@@ -525,7 +527,10 @@ describe('A1 GalleryReadService', function () {
     const requests = ['ensureDetail', 'ensureTag', 'ensureMedia', 'ensurePdf'].map(name =>
       vi.spyOn(MirrorService, name).mockResolvedValue(null)
     )
-    expect(await GalleryReadService.getItemByToken(item.token)).toEqual(item)
+    expect(await GalleryReadService.getItemByToken(item.token)).toBeNull()
+    expect(
+      await GalleryReadService.getItemByToken(item.token, { includeUnpublished: true })
+    ).toEqual(item)
     await GalleryReadService.getTagView({ scope: 'templates', tagName: 'book', count: 1 })
     expect(await GalleryReadService.ensureMedia(item, 'thumb')).toBeNull()
     expect(await GalleryReadService.ensurePdf(item)).toBeNull()
@@ -769,6 +774,26 @@ describe('A1 TemplateGalleryRouter & GalleryController', function () {
       '/latex/templates/lecture-notes/fqrcrzrkynpp/open'
     )
     expect(res.locals.item.tags[0].href).toBe('/gallery/tagged/cv')
+
+    // Category tags are app text, shown in the page language
+    draft.tags = [
+      { name: 'report', title: 'report' },
+      { name: 'physics', title: 'Physics' },
+    ]
+    const translated = makeRes()
+    await GalleryController.renderDetail(
+      {
+        params: { slug: 'lecture-notes', token: 'fqrcrzrkynpp' },
+        session: {},
+        i18n: { translate: key => `vi:${key}` },
+      },
+      translated,
+      vi.fn()
+    )
+    expect(translated.locals.item.tags.map(tag => tag.title)).toEqual([
+      'vi:reports',
+      'Physics',
+    ])
 
     // Uppercase token falls through to 404
     const nextUpper = vi.fn()

@@ -20,7 +20,8 @@ export function sendSyncError(res, err) {
   const body = { code: err.code || 'error', message: err.message }
   if (err.retryAt) body.retryAt = err.retryAt
   if (err.repo) body.repo = err.repo
-  return res.status(status).json(body)
+  // Cloudflare replaces the body of a 502 or 504, so the code would be lost
+  return res.status(status > 500 ? 503 : status).json(body)
 }
 
 // The app's own limits answer in the same shape as a provider's rate limit
@@ -94,21 +95,11 @@ export function createGitSyncRouter(provider, manager) {
     res.json(await manager.promises.getStatus(req.params.projectId))
   }
 
-  async function pull(req, res) {
+  async function sync(req, res) {
     const stateDoc = await _requireLinkedOwner(req, res)
     if (!stateDoc) return
     try {
-      res.json(await manager.promises.pull(req.params.projectId))
-    } catch (err) {
-      sendSyncError(res, err)
-    }
-  }
-
-  async function push(req, res) {
-    const stateDoc = await _requireLinkedOwner(req, res)
-    if (!stateDoc) return
-    try {
-      res.json(await manager.promises.push(req.params.projectId, req.body?.message))
+      res.json(await manager.promises.sync(req.params.projectId, req.body?.message))
     } catch (err) {
       sendSyncError(res, err)
     }
@@ -169,8 +160,7 @@ export function createGitSyncRouter(provider, manager) {
       const createRepoRateLimit = _rateLimit(`${provider.rateLimitPrefix}-create-repo`, CREATE_REPO_RATE_LIMIT)
       const base = provider.routeBase
       webRouter.get(`${base}/status`, requireLogin, expressify(status))
-      webRouter.post(`${base}/pull`, requireLogin, syncRateLimit, expressify(pull))
-      webRouter.post(`${base}/push`, requireLogin, syncRateLimit, expressify(push))
+      webRouter.post(`${base}/sync`, requireLogin, syncRateLimit, expressify(sync))
       webRouter.post(`${base}/unlink`, requireLogin, expressify(unlinkProject))
       webRouter.post(`${base}/continue-merge`, requireLogin, syncRateLimit, expressify(continueMerge))
       webRouter.post(`${base}/create-repo`, requireLogin, createRepoRateLimit, expressify(createRepo))
@@ -181,7 +171,7 @@ export function createGitSyncRouter(provider, manager) {
 /**
  * Account routes for one git provider: status, repository list and search,
  * organisations, branches, import and unlink. The connect step (OAuth, or the
- * server and token form for Gitea) stays with the provider.
+ * server and token form) stays with the provider.
  * provider.routePrefixes lists the account paths; the first is primary, and
  * the others are aliases that serve everything except branches. manager is the
  * object returned by createGitSyncManager(provider).

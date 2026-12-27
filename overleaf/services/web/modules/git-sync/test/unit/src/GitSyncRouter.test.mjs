@@ -27,7 +27,7 @@ vi.mock('../../../../admin-user-management/app/src/AdminUserFeatures.mjs', () =>
   },
 }))
 
-const { createGitSyncRouter, createGitAccountRouter } = await import(
+const { createGitSyncRouter, createGitAccountRouter, sendSyncError } = await import(
   '../../../app/src/GitSyncRouter.mjs'
 )
 
@@ -56,6 +56,18 @@ function routesOf(router) {
 
 // Express 4 ignores a rejected promise; the error must reach next()
 describe('git sync routers', function () {
+  it.each([
+    [500, 500],
+    [502, 503],
+    [504, 503],
+    [429, 429],
+  ])('answers a provider status %i with %i and keeps the code', function (status, sent) {
+    const res = { status: vi.fn().mockReturnThis(), json: vi.fn() }
+    sendSyncError(res, { code: 'forge_api_error', message: 'failed', status })
+    expect(res.status).toHaveBeenCalledWith(sent)
+    expect(res.json).toHaveBeenCalledWith({ code: 'forge_api_error', message: 'failed' })
+  })
+
   it('passes a failing account lookup to next instead of hanging', async function () {
     const routes = routesOf(createGitAccountRouter(provider, { promises: {} }))
     const next = vi.fn()

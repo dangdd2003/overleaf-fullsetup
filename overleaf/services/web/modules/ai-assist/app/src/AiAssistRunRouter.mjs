@@ -102,6 +102,9 @@ export default {
     webRouter.get('/admin/ai/api/credit-requests', requireSiteAdminJson, expressify(GlobalProviderController.listCreditRequests))
     webRouter.post('/admin/ai/api/credit-requests/:requestId/approve', requireSiteAdminJson, expressify(GlobalProviderController.approveCreditRequest))
     webRouter.post('/admin/ai/api/credit-requests/:requestId/decline', requireSiteAdminJson, expressify(GlobalProviderController.declineCreditRequest))
+    webRouter.get('/ai-assist/admin/provider', AuthenticationController.requireLogin(), admin, expressify(GlobalProviderController.legacyPage))
+    webRouter.get('/ai-assist/admin/provider/config', AuthenticationController.requireLogin(), admin, expressify(GlobalProviderController.get))
+    webRouter.put('/ai-assist/admin/provider/config', AuthenticationController.requireLogin(), admin, expressify(GlobalProviderController.save))
     const { getCredits, getCreditHistory } = await import('./AiAssistCredits.mjs')
     const { default: creditRequests } = await import('./AiAssistCreditRequests.mjs')
     webRouter.get('/ai-assist/credits', AuthenticationController.requireLogin(), expressify(async (req, res) => {
@@ -242,7 +245,7 @@ export default {
       webRouter.get(
         '/ai-assist/favicon',
         AuthenticationController.requireLogin(),
-        requireAiEnabled,
+      requireAiEnabled,
         faviconLimit,
         expressify(AiAssistFavicon.serve)
       )
@@ -264,7 +267,7 @@ export default {
       webRouter.post(
         '/ai-assist/projects/:Project_id/web-tools',
         AuthenticationController.requireLogin(),
-        requireAiEnabled,
+      requireAiEnabled,
         AuthorizationMiddleware.ensureUserCanReadProject,
         webToolsLimit,
         whenOpen(AiAssistWebToolsController.specs, { feature: 'models' })
@@ -272,21 +275,22 @@ export default {
       webRouter.post(
         '/ai-assist/projects/:Project_id/web-tools/:name',
         AuthenticationController.requireLogin(),
-        requireAiEnabled,
+      requireAiEnabled,
         AuthorizationMiddleware.ensureUserCanReadProject,
         webToolsLimit,
         whenOpen(AiAssistWebToolsController.execute, { feature: 'web_search' })
       )
     }
 
-    // 1. Primary project-scoped routes with strict authorization. A Reviewer may
-    // run the chat, to comment and suggest changes: such a run has no tool that
-    // edits the project (reviewOnly), and the gateway checks every write.
+    // 1. Primary project-scoped routes with strict authorization. Everyone who
+    // can open the project may run the chat. The run of a Reviewer or a viewer
+    // has no tool that edits the project (reviewOnly, viewOnly), and the
+    // gateway checks every write.
     webRouter.post(
       '/ai-assist/projects/:Project_id/runs',
       AuthenticationController.requireLogin(),
       requireAiEnabled,
-      AuthorizationMiddleware.ensureUserCanWriteOrReviewProjectContent,
+      AuthorizationMiddleware.ensureUserCanReadProject,
       runLimit,
       whenOpen(AiAssistRunController.createRun, { feature: 'run' })
     )
@@ -302,7 +306,7 @@ export default {
     webRouter.post(
       '/ai-assist/projects/:Project_id/runs/:runId/stop',
       AuthenticationController.requireLogin(),
-      AuthorizationMiddleware.ensureUserCanWriteOrReviewProjectContent,
+      AuthorizationMiddleware.ensureUserCanReadProject,
       expressify(AiAssistRunController.stopRun)
     )
 
@@ -310,7 +314,7 @@ export default {
       '/ai-assist/projects/:Project_id/runs/:runId/approve',
       AuthenticationController.requireLogin(),
       requireAiEnabled,
-      AuthorizationMiddleware.ensureUserCanWriteOrReviewProjectContent,
+      AuthorizationMiddleware.ensureUserCanReadProject,
       whenOpen(AiAssistRunController.approve)
     )
 
@@ -320,7 +324,7 @@ export default {
       '/ai-assist/projects/:Project_id/runs/:runId/message',
       AuthenticationController.requireLogin(),
       requireAiEnabled,
-      AuthorizationMiddleware.ensureUserCanWriteOrReviewProjectContent,
+      AuthorizationMiddleware.ensureUserCanReadProject,
       chatWriteLimit,
       whenOpen(AiAssistRunController.queueMessage)
     )
@@ -330,7 +334,7 @@ export default {
       '/ai-assist/projects/:Project_id/runs/:runId/message/:messageId',
       AuthenticationController.requireLogin(),
       requireAiEnabled,
-      AuthorizationMiddleware.ensureUserCanWriteOrReviewProjectContent,
+      AuthorizationMiddleware.ensureUserCanReadProject,
       expressify(AiAssistRunController.unqueueMessage)
     )
 
@@ -340,7 +344,7 @@ export default {
       '/ai-assist/projects/:Project_id/runs/:runId/message/:messageId/now',
       AuthenticationController.requireLogin(),
       requireAiEnabled,
-      AuthorizationMiddleware.ensureUserCanWriteOrReviewProjectContent,
+      AuthorizationMiddleware.ensureUserCanReadProject,
       whenOpen(AiAssistRunController.sendQueuedNow)
     )
 
@@ -348,7 +352,7 @@ export default {
       '/ai-assist/projects/:Project_id/runs/:runId/mode',
       AuthenticationController.requireLogin(),
       requireAiEnabled,
-      AuthorizationMiddleware.ensureUserCanWriteOrReviewProjectContent,
+      AuthorizationMiddleware.ensureUserCanReadProject,
       expressify(AiAssistRunController.setMode)
     )
 
@@ -357,7 +361,7 @@ export default {
       '/ai-assist/projects/:Project_id/runs/:runId/compile',
       AuthenticationController.requireLogin(),
       requireAiEnabled,
-      AuthorizationMiddleware.ensureUserCanWriteOrReviewProjectContent,
+      AuthorizationMiddleware.ensureUserCanReadProject,
       expressify(AiAssistRunController.compileResult)
     )
 
@@ -425,7 +429,7 @@ export default {
       '/ai-assist/projects/:Project_id/chats/:chatId/rewind/check',
       AuthenticationController.requireLogin(),
       requireAiEnabled,
-      AuthorizationMiddleware.ensureUserCanWriteProjectContent,
+      AuthorizationMiddleware.ensureUserCanReadProject,
       expressify(AiAssistCheckpointController.check)
     )
 

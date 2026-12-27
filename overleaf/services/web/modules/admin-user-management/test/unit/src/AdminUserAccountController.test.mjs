@@ -190,9 +190,8 @@ describe('AdminUserAccountController', () => {
       expect(res.json).toHaveBeenCalledWith({ success: true, suspended: true })
     })
 
-    it('unlinks Google Drive when the sync is enabled and the account is linked', async () => {
+    it('unlinks Google Drive when the sync is enabled', async () => {
       settings.enableGoogleDriveSync = true
-      GoogleDriveOAuthManager.isLinked.mockResolvedValue({ isLinked: true })
       req.body = { suspended: true }
       await AdminUserAccountController.setUserSuspended(req, res)
       expect(GoogleDriveOAuthManager.unlinkAccount).toHaveBeenCalledWith(targetId)
@@ -201,7 +200,7 @@ describe('AdminUserAccountController', () => {
 
     it('still suspends when the Google Drive unlink fails', async () => {
       settings.enableGoogleDriveSync = true
-      GoogleDriveOAuthManager.isLinked.mockRejectedValue(new Error('drive down'))
+      GoogleDriveOAuthManager.unlinkAccount.mockRejectedValueOnce(new Error('drive down'))
       req.body = { suspended: true }
       await AdminUserAccountController.setUserSuspended(req, res)
       expect(UserUpdater.promises.suspendUser).toHaveBeenCalled()

@@ -21,6 +21,10 @@ const PROJECT_ID = '012345678901234567890123'
 const USER_ID = '123456789012345678901234'
 const RUN_TIMEOUT_MS = 600_000
 
+// Every run is metered, so the harness gives the provider a nominal rate; the
+// cost figures it reports are not real provider prices.
+const EVAL_RATES = { inputUsdPerMillion: 1, outputUsdPerMillion: 1 }
+
 // PDF inspection tools need a real compiled PDF; they are left out of the eval
 const PDF_TOOLS = new Set([
   'view_compiled_pdf_page',
@@ -255,13 +259,12 @@ async function runTask(task, { makeClient, providerSettings, timeoutMs }, index)
     assertProjectAccess: async () => {},
     store: fakeStore(record),
     tools,
+    clientFactory: () => instrument(makeClient(task), stats),
     chatHistoryStore: fakeChatHistory,
     checkpointStore: { saveCheckpoint: async () => ({}) },
     loadAdminSwitches: async () => ({}),
     labelBeforeChange: async () => {},
   })
-  // An eval has no user account, so its model calls are not charged
-  manager.createRequestClient = () => instrument(makeClient(task), stats)
 
   const runId = `eval-${task.id}-${index}`
   const started = Date.now()
@@ -318,8 +321,8 @@ async function runTask(task, { makeClient, providerSettings, timeoutMs }, index)
   }
 }
 
-// The harness overrides auth for the run and restores it after: auth
-// passes for the in-memory project.
+// The harness overrides auth for the run and restores it after: it passes
+// for the in-memory project.
 function harnessOverrides() {
   const savedPromises = AuthorizationManager.promises
   AuthorizationManager.promises = {
@@ -339,7 +342,7 @@ function harnessOverrides() {
  */
 export async function runEval({
   makeClient,
-  providerSettings = { type: 'fake', model: 'fake' },
+  providerSettings = { type: 'fake', model: 'fake', ...EVAL_RATES },
   taskIds = [],
   repeat = 1,
   out = null,
@@ -411,7 +414,7 @@ export function parseArgs(argv) {
 async function main() {
   const opts = parseArgs(process.argv.slice(2))
   // The provider comes from the JSON file only, never from env vars
-  const providerSettings = JSON.parse(fs.readFileSync(opts.provider, 'utf8'))
+  const providerSettings = { ...EVAL_RATES, ...JSON.parse(fs.readFileSync(opts.provider, 'utf8')) }
   if (!providerSettings?.type || !providerSettings?.model) {
     throw new Error('The provider file needs "type" and "model" (same shape as the module provider settings)')
   }

@@ -1,4 +1,3 @@
-import Settings from '@overleaf/settings'
 import logger from '@overleaf/logger'
 import SessionManager from '../../../../app/src/Features/Authentication/SessionManager.mjs'
 import UserUpdater from '../../../../app/src/Features/User/UserUpdater.mjs'
@@ -60,18 +59,16 @@ async function closeEditors(userId) {
   }
 }
 
-// Stops the background Google Drive sync of a suspended account
-async function unlinkGoogleDrive(userId) {
-  if (!Settings.enableGoogleDriveSync) return
-  try {
-    const { default: GoogleDriveOAuthManager } = await import(
-      '../../../google-drive-sync/app/src/GoogleDriveOAuthManager.mjs'
-    )
-    if ((await GoogleDriveOAuthManager.isLinked(userId)).isLinked) {
-      await GoogleDriveOAuthManager.unlinkAccount(userId)
+// Stops the background cloud sync of a suspended account, as an admin unlink does
+async function unlinkCloudSyncs(userId) {
+  const { providerCredentials } = await import('./AdminUserProviders.mjs')
+  for (const provider of ['googleDrive', 'dropbox', 'nextcloud']) {
+    try {
+      const credentials = await providerCredentials(provider)
+      await credentials?.deleteCredentials(userId)
+    } catch (err) {
+      logger.error({ err, userId, provider }, 'failed to unlink cloud sync on suspension')
     }
-  } catch (err) {
-    logger.error({ err, userId }, 'failed to unlink Google Drive on suspension')
   }
 }
 
@@ -89,7 +86,7 @@ async function applySuspended(callerUserId, userId, suspended, ip) {
         ip,
       })
       await closeEditors(user._id)
-      await unlinkGoogleDrive(user._id)
+      await unlinkCloudSyncs(user._id)
       await UserAuditLogHandler.promises.addEntry(
         user._id,
         'admin-suspend-user',

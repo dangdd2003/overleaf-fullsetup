@@ -48,7 +48,7 @@ export async function getAdminFeatureOverrides(userId) {
 
 /**
  * The value a site admin set for one feature of an account, or undefined when
- * the admin did not set it.
+ * the admin left it at the default.
  *
  * @param {string|ObjectId} userId
  * @param {string} key

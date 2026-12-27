@@ -1,4 +1,5 @@
 import { TFunction } from 'i18next'
+import { FetchError } from '@/infrastructure/fetch-json'
 
 // Maps backend error codes (returned as `error` in the response body) to
 // translated messages. Falls back to the request error message, then to the
@@ -31,11 +32,17 @@ export function adminErrorMessage(t: TFunction, err: any, fallback: string) {
         'admin_cannot_modify_last_admin',
         'At least one active site administrator is required.'
       )
+    case 'email_already_registered':
+      return t('email_already_registered')
+    case 'invalid_email':
+      return t('admin_provide_valid_email')
     case 'email_already_in_use_by_active_user':
       return t(
         'admin_restore_email_in_use_error',
         'This account cannot be restored while one of its email addresses is used by another active account. Remove that email address from the deleted account, then restore it again.'
       )
   }
+  // a FetchError message is the raw HTTP status text, e.g. "Not Found"
+  if (err instanceof FetchError) return fallback
   return err?.message || fallback
 }

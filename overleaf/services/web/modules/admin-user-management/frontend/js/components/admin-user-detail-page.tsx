@@ -128,7 +128,11 @@ export default function AdminUserDetailPage() {
   )
   const bulkImportEnabled = hasMeta('ol-admin-bulk-import-enabled')
   const pythonRunnerEnabled = hasMeta('ol-admin-python-runner-enabled')
-  const fastCompileEnabled = hasMeta('ol-admin-fast-compile-enabled')
+  const currentPageCompileEnabled = hasMeta(
+    'ol-admin-current-page-compile-enabled'
+  )
+  const phitexEnabled = hasMeta('ol-admin-phitex-enabled')
+  const templateGalleryEnabled = hasMeta('ol-admin-template-gallery-enabled')
   const offlineEditingEnabled = hasMeta('ol-admin-offline-editing-enabled')
   const gitBridgeEnabled = hasMeta('ol-admin-git-bridge-enabled')
   const mcpEnabled = hasMeta('ol-admin-mcp-enabled')
@@ -218,7 +222,10 @@ export default function AdminUserDetailPage() {
   }, [targetUserId, t])
 
   const handleError = useCallback((err: string) => setError(err), [])
-  const handleSuccess = useCallback((msg: string) => setSuccessMessage(msg), [])
+  const handleSuccess = useCallback((msg: string) => {
+    setError(null)
+    setSuccessMessage(msg)
+  }, [])
 
   useEffect(() => {
     fetchUser()
@@ -552,7 +559,7 @@ export default function AdminUserDetailPage() {
                 setUser(updatedUser)
               }
               onError={(err: string) => setError(err)}
-              onSuccess={(msg: string) => setSuccessMessage(msg)}
+              onSuccess={handleSuccess}
             />
           </div>
         </OLCard>
@@ -643,7 +650,7 @@ export default function AdminUserDetailPage() {
                   setUser(updatedUser)
                 }
                 onError={(err: string) => setError(err)}
-                onSuccess={(msg: string) => setSuccessMessage(msg)}
+                onSuccess={handleSuccess}
               />
             </div>
           </OLCard>
@@ -770,7 +777,9 @@ export default function AdminUserDetailPage() {
         pandocConversionsEnabled={pandocConversionsEnabled}
         bulkImportEnabled={bulkImportEnabled}
         pythonRunnerEnabled={pythonRunnerEnabled}
-        fastCompileEnabled={fastCompileEnabled}
+        currentPageCompileEnabled={currentPageCompileEnabled}
+        phitexEnabled={phitexEnabled}
+        templateGalleryEnabled={templateGalleryEnabled}
         offlineEditingEnabled={offlineEditingEnabled}
         gitBridgeEnabled={gitBridgeEnabled}
         mcpEnabled={mcpEnabled}

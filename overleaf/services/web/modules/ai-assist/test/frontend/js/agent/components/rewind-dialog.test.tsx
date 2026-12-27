@@ -17,16 +17,16 @@ describe('RewindDialog Component', function () {
     checkRewindStub.restore()
   })
 
-  it('allows code rewind', async function () {
-    checkRewindStub.resolves({ filesChanged: ['main.tex'] })
+  it('leaves a viewer the conversation rewind only', async function () {
+    checkRewindStub.resolves({ filesChanged: [] })
     const onConfirm = sinon.stub().resolves()
     render(<RewindDialog isOpen projectId="p" chatId="c" userMessageId="u0"
-      onClose={() => {}} onConfirm={onConfirm} />)
+      canEdit={false} onClose={() => {}} onConfirm={onConfirm} />)
     const code = screen.getByRole('button', { name: /^Restore code and conversation/ }) as HTMLButtonElement
-    expect(code.disabled).to.be.false
+    expect(code.disabled).to.be.true
     await waitFor(() => expect(screen.queryByText('Checking code changes...')).not.to.exist)
     fireEvent.click(screen.getByRole('button', { name: 'Rewind' }))
-    expect(onConfirm.calledOnceWithExactly('both')).to.be.true
+    expect(onConfirm.calledOnceWithExactly('conversation')).to.be.true
   })
 
   it('renders nothing when isOpen is false', function () {
@@ -84,8 +84,10 @@ describe('RewindDialog Component', function () {
       expect(screen.queryByText('Checking code changes...')).to.not.exist
     })
 
-    expect(screen.getByText(/12 lines/)).to.exist
-    expect(screen.getByText(/5 lines/)).to.exist
+    // Rewinding undoes the edits: lines they inserted are removed and lines
+    // they deleted come back
+    expect(document.querySelector('.ai-assist-rewind-deletions')?.textContent).to.equal('5 lines')
+    expect(document.querySelector('.ai-assist-rewind-additions')?.textContent).to.equal('12 lines')
     expect(screen.getByText('main.tex')).to.exist
     expect(screen.getByText('references.bib')).to.exist
   })

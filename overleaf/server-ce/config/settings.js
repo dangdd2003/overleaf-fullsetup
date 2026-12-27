@@ -410,11 +410,11 @@ const settings = {
     collaborators: -1,
     dropbox: true,
     versioning: true,
-    compileTimeout: parseIntOrFail(process.env.COMPILE_TIMEOUT || 180),
+    compileTimeout: parseIntOrFail(process.env.COMPILE_TIMEOUT || -1),
     compileGroup: 'standard',
     trackChanges: true,
     references: true,
-    // Keep typing for 10 minutes after losing the connection, not 2
+    // Keep typing for 30 minutes after losing the connection, not 2
     offlineMode: true,
   },
 }

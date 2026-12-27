@@ -1,3 +1,5 @@
+import { useTranslation } from 'react-i18next'
+import { getUppyLocale } from '@/shared/utils/uppy-locale'
 import { useEffect, useState } from 'react'
 import Uppy, { ErrorResponse } from '@uppy/core'
 import XHRUpload from '@uppy/xhr-upload'
@@ -27,9 +29,11 @@ export function useProjectUploader({
   const { maxUploadSize, projectUploadTimeout } = getMeta('ol-ExposedSettings')
   const [ableToUpload, setAbleToUpload] = useState(false)
 
+  const { t } = useTranslation()
   const [uppy] = useState(() => {
     return new Uppy({
       allowMultipleUploadBatches: false,
+      locale: getUppyLocale(t),
       restrictions: {
         maxNumberOfFiles: 1,
         maxFileSize: maxUploadSize,

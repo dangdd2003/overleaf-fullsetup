@@ -3,6 +3,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import Settings from '@overleaf/settings'
 import { getAdminOverride } from '../../../../../modules/admin-user-management/app/src/AdminUserFeatures.mjs'
 import { DropboxSyncUserCredentials } from '../../../app/src/models/DropboxSyncModels.mjs'
+import { projects } from '../../../app/src/DropboxProjects.mjs'
 import DropboxCredentialsManager, {
   encryptToken,
   decryptToken,
@@ -21,6 +22,9 @@ async function rejectionOf(promise) {
 
 vi.mock('../../../../../modules/admin-user-management/app/src/AdminUserFeatures.mjs', () => ({
   getAdminOverride: vi.fn(),
+}))
+vi.mock('../../../app/src/DropboxProjects.mjs', () => ({
+  projects: { accountUnlinked: vi.fn(async () => {}) },
 }))
 vi.mock('../../../app/src/models/DropboxSyncModels.mjs', () => ({
   DropboxSyncUserCredentials: {
@@ -115,17 +119,17 @@ describe('DropboxCredentialsManager', function () {
       expect(await DropboxCredentialsManager.hasAccess(userId)).to.equal(false)
     })
 
-    it('allows access with an admin grant', async function () {
+    it('lets an admin grant override', async function () {
       getAdminOverride.mockResolvedValue({ dropboxSync: true })
       expect(await DropboxCredentialsManager.hasAccess(userId)).to.equal(true)
     })
 
-    it('denies access when an admin turned it off', async function () {
+    it('lets an admin deny override', async function () {
       getAdminOverride.mockResolvedValue({ dropboxSync: false })
       expect(await DropboxCredentialsManager.hasAccess(userId)).to.equal(false)
     })
 
-    it('allows access without an override', async function () {
+    it('allows the account without an override', async function () {
       expect(await DropboxCredentialsManager.hasAccess(userId)).to.equal(true)
     })
 
@@ -276,6 +280,16 @@ describe('DropboxCredentialsManager', function () {
       await DropboxCredentialsManager.deleteCredentials(userId)
       expect(revokedWith()).to.deep.equal(['Bearer current', 'Bearer renewed'])
       expect(DropboxSyncUserCredentials.deleteOne).toHaveBeenCalledTimes(2)
+    })
+
+    it('stops the account checks and drops the cursor before the credentials go', async function () {
+      DropboxSyncUserCredentials.findOne.mockResolvedValue(await storedDoc())
+      await DropboxCredentialsManager.deleteCredentials(userId)
+      expect(projects.accountUnlinked).toHaveBeenCalledTimes(1)
+      expect(projects.accountUnlinked).toHaveBeenCalledWith(userId)
+      expect(projects.accountUnlinked.mock.invocationCallOrder[0]).toBeLessThan(
+        DropboxSyncUserCredentials.deleteOne.mock.invocationCallOrder[0]
+      )
     })
 
     it('revokes the old grant when the account is linked again', async function () {

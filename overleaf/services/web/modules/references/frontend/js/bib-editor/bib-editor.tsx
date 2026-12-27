@@ -30,6 +30,8 @@ import { LibrarySearch } from '../library/library-parts'
 import { getProjectEntries } from '../citations/project-entries'
 import type { CitationHit } from '../citations/types'
 import { downloadBib } from '../shared/bib-file-name'
+import { foldLetters } from '../../../shared/fold-letters.mts'
+import { escapeLatexValue } from '../../../shared/latex-escape.mts'
 import { baseCitationKey } from '../shared/citation-key'
 import type { EntryFormValue } from '../shared/entry-form'
 import { duplicateKeys, entryProblem } from '../shared/entry-problems'
@@ -63,7 +65,7 @@ const toEditable = (name: string, value: string) =>
     : value.replaceAll('#', '##')
 
 function searchTextOf(fields: Record<string, string>, key: string) {
-  return [
+  const text = [
     key,
     fields.author,
     fields.editor,
@@ -73,9 +75,46 @@ function searchTextOf(fields: Record<string, string>, key: string) {
     fields.year,
     fields.date,
   ]
-    .map(value => plainText(value).toLowerCase())
+    .map(value => plainText(value))
     .join(' ')
+  return foldLetters(text).toLowerCase()
 }
+
+/**
+ * A value the user wrote with lone special characters escaped. In editable
+ * text "##" is a "#" and "#name#" is a macro, which stays as it is.
+ */
+const escapeField = (name: string, value: string) => {
+  // Text at the even places, macros at the odd ones. Read left to right with
+  // "##" first, so that the second half of one never opens a macro.
+  const parts = ['']
+  for (const [token] of value.matchAll(/##|#[^#\s]+#|[^#]+|#/g)) {
+    if (/^#[^#]+#$/.test(token)) parts.push(token, '')
+    else parts[parts.length - 1] += token
+  }
+  return parts
+    .map((part, index) =>
+      index % 2
+        ? part
+        : escapeLatexValue(name, part.replaceAll('##', '#')).replaceAll(
+            '#',
+            '##'
+          )
+    )
+    .join('')
+}
+
+/** The fields escaped, except those that are the same in `before`. */
+const escapeFields = (
+  fields: Record<string, string>,
+  before: Record<string, string> = {}
+) =>
+  Object.fromEntries(
+    Object.entries(fields).map(([name, value]) => [
+      name,
+      value === before[name] ? value : escapeField(name, value),
+    ])
+  )
 
 function downloadFileName(openDocName: string | null | undefined) {
   return (openDocName ?? '').split('/').pop() || 'references.bib'
@@ -132,12 +171,19 @@ export default function BibEditor() {
   const [projectEntries, setProjectEntries] = useState<CitationHit[]>([])
   const searchRef = useRef<HTMLInputElement>(null)
 
-  const open = (id: string | null) =>
+  // Edits that cannot be saved yet keep their panel open
+  const invalidDraft = useRef(false)
+  const open = (id: string | null) => {
+    if (invalidDraft.current) return
     setOpened(({ panel }) => ({ id, panel: panel + 1 }))
+  }
   const close = useCallback(
     () => setOpened(({ panel }) => ({ id: null, panel })),
     []
   )
+  const closePanel = useCallback(() => {
+    if (!invalidDraft.current) close()
+  }, [close])
 
   // The toolbar's search button opens the code view's search, which is hidden
   const searchOpen = searchPanelOpen(state)
@@ -148,7 +194,11 @@ export default function BibEditor() {
   }, [searchOpen, view])
 
   const filtered = useMemo(() => {
-    const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
+    const words = foldLetters(query)
+      .trim()
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean)
     return cards.filter((_, index) =>
       words.every(word => searchable[index].includes(word))
     )
@@ -188,7 +238,11 @@ export default function BibEditor() {
     const index = cards.findIndex(card => card.id === id)
     if (!canEdit || index === -1) return
     const item = items[index]
-    const next = changedValue(value, before, cards[index])
+    const next = changedValue(
+      { ...value, fields: escapeFields(value.fields, before.fields) },
+      before,
+      cards[index]
+    )
     const changes = updateEntryChanges(text, item, next)
     if (changes.length === 0) return
     view.dispatch({ changes })
@@ -237,7 +291,7 @@ export default function BibEditor() {
         entry.key ||
         pickAvailableKey(baseCitationKey(entry.fields) || 'ref', taken)
       taken.push(key)
-      return { ...entry, key }
+      return { ...entry, key, fields: escapeFields(entry.fields) }
     })
     const change = appendEntriesChange(text, named)
     if (change) view.dispatch({ changes: [change] })
@@ -376,6 +430,7 @@ export default function BibEditor() {
         <EntryPreviewPanel
           entry={openCard}
           entryKey={opened.panel}
+          invalidDraft={invalidDraft}
           readOnly={!canEdit}
           takenKeys={otherKeys}
           missingFields={openCard ? missingFields(openIndex) : []}
@@ -383,7 +438,7 @@ export default function BibEditor() {
           hasNext={openPosition !== -1 && openPosition < filtered.length - 1}
           onPrev={() => open(filtered[openPosition - 1].id)}
           onNext={() => open(filtered[openPosition + 1].id)}
-          onClose={close}
+          onClose={closePanel}
           onSave={saveEntry}
           onDelete={({ id }) => deleteEntries([id])}
           downloadProps={{

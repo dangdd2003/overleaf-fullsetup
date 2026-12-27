@@ -14,6 +14,7 @@ import HistoryManager from '../../../../app/src/Features/History/HistoryManager.
 import DocstoreManager from '../../../../app/src/Features/Docstore/DocstoreManager.mjs'
 import DocumentUpdaterHandler from '../../../../app/src/Features/DocumentUpdater/DocumentUpdaterHandler.mjs'
 import EditorController from '../../../../app/src/Features/Editor/EditorController.mjs'
+import { docHash } from '../../../git-sync/app/src/ProjectContentIO.mjs'
 import Errors from '../../../../app/src/Features/Errors/Errors.js'
 import McpErrors from './McpErrors.mjs'
 import { MAX_BINARY_BYTES, limitBinaryStream, tooLargeMessage } from './McpBinaryLimit.mjs'
@@ -328,6 +329,14 @@ async function getTree(req, res) {
   })
 }
 
+// Edits wait in the document updater before they are saved. Docstore only has
+// them once they are flushed, so every read of a document starts with one.
+async function readDocLines(projectId, docId) {
+  await DocumentUpdaterHandler.promises.flushDocToMongo(projectId, docId)
+  const { lines } = await DocstoreManager.promises.getDoc(projectId, docId)
+  return lines
+}
+
 async function getDoc(req, res) {
   const projectId = req.params.projectId
   const target = normalise(req.query?.path)
@@ -346,10 +355,7 @@ async function getDoc(req, res) {
     }
     return notFound(res, target, pathsOf(docs, files))
   }
-  const { lines } = await DocstoreManager.promises.getDoc(
-    projectId,
-    match.doc._id
-  )
+  const lines = await readDocLines(projectId, match.doc._id)
   const all = Array.isArray(lines) && lines.length > 0 ? lines : ['']
   const total = all.length
   const start = parseIntParam(req.query?.startLine, 1, { min: 1 })
@@ -464,6 +470,7 @@ async function readDocs(req, res) {
   // fetched one by one.
   const linesById = new Map()
   if (selected.length > 0) {
+    await DocumentUpdaterHandler.promises.flushProjectToMongo(projectId)
     const all = await DocstoreManager.promises.getAllDocs(projectId)
     for (const d of all || []) linesById.set(String(d._id), d.lines)
     const absent = [
@@ -546,11 +553,9 @@ async function writeDoc(req, res) {
   if (variant) return folderCaseConflict(res, target, variant)
   const existing = docs.find(d => normalise(d.path) === target)
   let previousLineCount
+  let expected
   if (existing) {
-    const { lines: previous } = await DocstoreManager.promises.getDoc(
-      projectId,
-      existing.doc._id
-    )
+    const previous = await readDocLines(projectId, existing.doc._id)
     previousLineCount = Array.isArray(previous) ? previous.length : 0
     if (expectedHash != null) {
       const current = Array.isArray(previous) && previous.length > 0 ? previous : ['']
@@ -562,6 +567,8 @@ async function writeDoc(req, res) {
           { hint: 'Read the document again, reapply the edit, then write it.' }
         )
       }
+      // Checked again under the document's lock, for an edit made meanwhile
+      expected = { id: String(existing.doc._id), hash: docHash(current) }
     }
   } else if (expectedHash != null) {
     return McpErrors.send(
@@ -572,13 +579,25 @@ async function writeDoc(req, res) {
     )
   }
   const lines = splitLines(content)
-  const { doc } = await EditorController.promises.upsertDocWithPath(
-    projectId,
-    target,
-    lines,
-    'mcp',
-    req.mcpUserId
-  )
+  let doc
+  try {
+    ;({ doc } = await EditorController.promises.upsertDocWithPath(
+      projectId,
+      target,
+      lines,
+      'mcp',
+      req.mcpUserId,
+      ...(expected ? [expected] : [])
+    ))
+  } catch (err) {
+    if (!(err instanceof Errors.UploadConflictError)) throw err
+    return McpErrors.send(
+      res,
+      McpErrors.CODES.CONFLICT,
+      `${target} changed since it was read; nothing was written`,
+      { hint: 'Read the document again, reapply the edit, then write it.' }
+    )
+  }
   const docId = doc?._id || doc?.id
   res.json({
     status: 'ok',
@@ -836,14 +855,7 @@ async function downloadProjectZip(req, res) {
     return McpErrors.send(res, McpErrors.CODES.NOT_FOUND)
   }
 
-  try {
-    await DocumentUpdaterHandler.promises.flushProjectToMongo(projectId)
-  } catch (err) {
-    logger.warn(
-      { err, projectId },
-      'failed to flush project before zip download'
-    )
-  }
+  await DocumentUpdaterHandler.promises.flushProjectToMongo(projectId)
 
   // Refused before headers are sent: once streaming starts, the cap can only
   // cut the zip off, and the client never sees the error envelope.
@@ -880,7 +892,7 @@ async function downloadProjectZip(req, res) {
  *
  * A bundle has no project name to borrow, so the export time identifies it,
  * written the way someone reading their downloads folder would want to read
- * it. It keeps Overleaf's own "Overleaf Projects (N items)" phrasing, dates
+ * it. It keeps the dashboard's "Overleaf Projects (N items)" phrasing, dates
  * first so the names still sort chronologically, and says UTC out loud
  * because the server has no idea what clock the reader is on. The clock uses
  * hyphens rather than colons: a colon is illegal in a Windows filename.
@@ -937,10 +949,8 @@ async function downloadMultipleProjectsZip(req, res) {
     )
   }
 
-  await Promise.allSettled(
-    projectIds.map(pid =>
-      DocumentUpdaterHandler.promises.flushProjectToMongo(pid)
-    )
+  await promiseMapWithLimit(5, projectIds, pid =>
+    DocumentUpdaterHandler.promises.flushProjectToMongo(pid)
   )
 
   // Refused before headers are sent (see downloadProjectZip).
@@ -1025,10 +1035,7 @@ async function downloadFile(req, res) {
   // 2. Check if it is a text document in Docstore
   const docMatch = docs.find(d => normalise(d.path) === target)
   if (docMatch) {
-    const { lines } = await DocstoreManager.promises.getDoc(
-      projectId,
-      docMatch.doc._id
-    )
+    const lines = await readDocLines(projectId, docMatch.doc._id)
     const content = (lines || []).join('\n')
     const filename = path.basename(target)
     const contentType = lookupMimeType(filename) || 'text/plain; charset=utf-8'
@@ -1047,6 +1054,9 @@ async function downloadFile(req, res) {
  */
 async function linesReader(projectId, count) {
   const linesById = new Map()
+  if (count > 0) {
+    await DocumentUpdaterHandler.promises.flushProjectToMongo(projectId)
+  }
   if (count > 2) {
     const all = await DocstoreManager.promises.getAllDocs(projectId)
     for (const d of all || []) linesById.set(String(d._id), d.lines)

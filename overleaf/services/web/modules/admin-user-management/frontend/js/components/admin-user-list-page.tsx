@@ -131,7 +131,10 @@ export default function AdminUserListPage() {
   // The SSO-only account option needs an external login to sign in with
   const ssoEnabled =
     enabledLogins.ldap || enabledLogins.saml || providers.some(p => p.configured)
-  const [transferUser, setTransferUser] = useState<ActiveUser | null>(null)
+  const [transferUser, setTransferUser] = useState<{
+    user: ActiveUser
+    projectCount: number
+  } | null>(null)
   const [resetLink, setResetLink] = useState<{
     email: string
     link: string
@@ -401,6 +404,23 @@ export default function AdminUserListPage() {
     } catch (err) {
       setActionError(true)
       setError(adminErrorMessage(t, err, t('admin_account_status_failed', 'Failed to update account status')))
+    }
+  }
+
+  async function handleTransferProjects(user: ActiveUser) {
+    try {
+      const { total } = await getJSON<{ total: number }>(
+        `/admin/users/api/users/${user._id}/projects?limit=1`
+      )
+      if (total > 0) {
+        setTransferUser({ user, projectCount: total })
+      } else {
+        setActionError(true)
+        setError(t('admin_no_owned_projects', 'This user does not own any projects.'))
+      }
+    } catch (err) {
+      setActionError(true)
+      setError(adminErrorMessage(t, err, t('admin_load_projects_failed', 'Failed to load user projects')))
     }
   }
 
@@ -996,7 +1016,7 @@ export default function AdminUserListPage() {
                                         ),
                                         icon: 'drive_file_move',
                                         disabled: isSelf,
-                                        onClick: () => setTransferUser(user),
+                                        onClick: () => handleTransferProjects(user),
                                       },
                                       {
                                         key: 'send-account-email',
@@ -1248,8 +1268,10 @@ export default function AdminUserListPage() {
           <TransferProjectModal
             show
             onHide={() => setTransferUser(null)}
-            fromUserId={transferUser._id}
-            fromUserEmail={transferUser.email}
+            fromUserId={transferUser.user._id}
+            fromUserEmail={transferUser.user.email}
+            isBulk
+            totalProjectCount={transferUser.projectCount}
             onSuccess={message => {
               setSuccessMessage(message)
               fetchData()

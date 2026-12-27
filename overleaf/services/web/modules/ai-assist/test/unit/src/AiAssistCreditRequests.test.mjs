@@ -62,7 +62,13 @@ describe('requests for more AI credits', () => {
     failGrant = false
     now = new Date('2026-03-15T00:00:00Z')
     const cycles = cycleCollection()
-    credits = createCreditService({ collection: async () => cycles, isEnabled: async () => true, now: () => now })
+    // A site that saved 100 monthly credits and 365 days for extra credits
+    credits = createCreditService({
+      collection: async () => cycles,
+      isEnabled: async () => true,
+      now: () => now,
+      getCreditsConfig: async () => ({ monthlyAllowance: 100, topUpExpiryDays: 365 }),
+    })
     let lastTransaction = Promise.resolve()
     const session = {
       inTransaction: () => true,

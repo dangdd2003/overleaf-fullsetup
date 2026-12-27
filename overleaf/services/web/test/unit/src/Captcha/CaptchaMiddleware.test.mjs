@@ -107,4 +107,63 @@ describe('CaptchaMiddleware', function () {
       })
     })
   })
+
+  describe('with a site key', function () {
+    const ACTIONS = ['login', 'passwordReset', 'register', 'addEmail']
+
+    beforeEach(function (ctx) {
+      Object.assign(ctx.Settings.recaptcha, {
+        siteKey: 'site-key',
+        secretKey: 'secret-key',
+        endpoint: 'https://recaptcha.test/siteverify',
+        trustedUsers: ['trusted@example.com'],
+      })
+      ctx.run = async (action, body) => {
+        ctx.req = {
+          body: { email: 'user@example.com', ...body },
+          cookies: {},
+          i18n: { translate: key => key },
+        }
+        await ctx.CaptchaMiddleware.validateCaptcha(action)(
+          ctx.req,
+          ctx.res,
+          ctx.next
+        )
+      }
+    })
+
+    for (const action of ACTIONS) {
+      it(`refuses ${action} without a token`, async function (ctx) {
+        await ctx.run(action, {})
+        expect(ctx.next).to.not.have.been.called
+        expect(ctx.fetchJson).to.not.have.been.called
+        expect(ctx.res.status).to.have.been.calledWith(400)
+        expect(ctx.res.json.firstCall.args[0].errorReason).to.equal(
+          'cannot_verify_user_not_robot'
+        )
+      })
+
+      it(`refuses ${action} when Google rejects the token`, async function (ctx) {
+        ctx.fetchJson.resolves({ success: false })
+        await ctx.run(action, { 'g-recaptcha-response': 'token' })
+        expect(ctx.next).to.not.have.been.called
+        expect(ctx.res.status).to.have.been.calledWith(400)
+      })
+
+      it(`allows ${action} when Google accepts the token`, async function (ctx) {
+        ctx.fetchJson.resolves({ success: true })
+        await ctx.run(action, { 'g-recaptcha-response': 'token' })
+        expect(ctx.next).to.have.been.calledWithExactly()
+        const [url, { body }] = ctx.fetchJson.firstCall.args
+        expect(url).to.equal('https://recaptcha.test/siteverify')
+        expect(body.toString()).to.equal('secret=secret-key&response=token')
+      })
+    }
+
+    it('does not check trusted users', async function (ctx) {
+      await ctx.run('login', { email: 'trusted@example.com' })
+      expect(ctx.next).to.have.been.calledWithExactly()
+      expect(ctx.fetchJson).to.not.have.been.called
+    })
+  })
 })

@@ -66,12 +66,21 @@ const isSelected = (index: number) =>
   screen.getAllByRole('option')[index].getAttribute('aria-selected')
 
 describe('reference picker', function () {
+  let toasts: Record<string, unknown>[]
+  const recordToast = (event: Event) => {
+    const { handle, ...toast } = (event as CustomEvent).detail
+    toasts.push(toast)
+  }
+
   beforeEach(function () {
     clearSearchCaches()
     setProjectEntries(hits)
+    toasts = []
+    window.addEventListener('ide:show-toast', recordToast)
   })
 
   afterEach(function () {
+    window.removeEventListener('ide:show-toast', recordToast)
     setProjectEntries([])
     fetchMock.removeRoutes().clearHistory()
   })
@@ -194,7 +203,69 @@ describe('reference picker', function () {
     expect(view.state.doc.toString()).to.equal(
       `\\cite{${bodies.map(({ key }) => key).join(', ')}}`
     )
+    expect(toasts).to.deep.equal([
+      { key: 'references-added', filePath: '/references.bib', count: 2 },
+    ])
   })
+
+  for (const { name, answers, expected } of [
+    {
+      name: 'names the source when only one entry was added',
+      answers: [{ added: true }, { added: false }],
+      expected: [
+        {
+          key: 'reference-added-library',
+          filePath: '/references.bib',
+          provider: 'library',
+        },
+      ],
+    },
+    {
+      name: 'shows nothing when the project had every entry',
+      answers: [{ added: false }, { added: false }],
+      expected: [],
+    },
+    {
+      name: 'still says what was added before one failed',
+      answers: [{ added: true }, { added: true }, null],
+      expected: [
+        { key: 'reference-not-saved' },
+        { key: 'references-added', filePath: '/references.bib', count: 2 },
+      ],
+    },
+  ]) {
+    it(name, async function () {
+      fetchMock.get('/library/references/search?q=', {
+        hits: answers.map((_, id) => ({
+          source: 'library',
+          id: `${id}`,
+          key: `new${id}`,
+          fields: { title: `Title ${id}` },
+        })),
+      })
+      fetchMock.post(/\/references\/add/, ({ options }) => {
+        const { id, key } = JSON.parse(options.body as string)
+        const answer = answers[Number(id)]
+        return answer ? { path: '/references.bib', key, ...answer } : 500
+      })
+      renderPicker('', 0, { includeLibrary: true })
+      await waitFor(() =>
+        expect(screen.getAllByRole('option')).to.have.length(2 + answers.length)
+      )
+      answers.forEach((_, id) =>
+        fireEvent.click(screen.getAllByRole('option')[2 + id])
+      )
+      const insert = screen.getByRole('button', { name: 'Insert' })
+      fireEvent.click(insert)
+      await waitFor(() =>
+        expect(
+          fetchMock.callHistory.calls(/\/references\/add/)
+        ).to.have.length(answers.length)
+      )
+      await fetchMock.callHistory.flush(true)
+      await waitFor(() => expect(toasts).to.deep.equal(expected))
+    })
+  }
 
   it('always shows a reference manager, and says why it has no rows', async function () {
     fetchMock.get('/library/references/search?q=', { hits: [] })

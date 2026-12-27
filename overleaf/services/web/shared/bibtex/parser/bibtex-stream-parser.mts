@@ -26,6 +26,13 @@ import {
 export type BibtexEntryItem = {
   kind: 'entry'
   entry: BibtexEntry
+  /** Set when the input ended, or went wrong, before the entry was closed */
+  unclosed?: boolean
+}
+
+export type BibtexParserOptions = {
+  /** Also report an entry written without a key, with an empty one */
+  keepKeyless?: boolean
 }
 
 /** A `@string` definition, which the parser records rather than expands. */
@@ -188,6 +195,12 @@ export class BibtexStreamParser {
 
   private items: BibtexItem[] = []
 
+  private options: BibtexParserOptions
+
+  constructor(options: BibtexParserOptions = {}) {
+    this.options = options
+  }
+
   /** Parses a chunk, returning the items it completed. */
   write(chunk: string): BibtexItem[] {
     let i = 0
@@ -312,7 +325,7 @@ export class BibtexStreamParser {
         this.emitComment()
         break
     }
-    this.endEntry()
+    this.endEntry(true)
     this.state = TOP
     this.consumed = 0
     return this.takeItems()
@@ -443,6 +456,11 @@ export class BibtexStreamParser {
   }
 
   private parseExpectKey(chunk: string, i: number): number {
+    if (this.options.keepKeyless && chunk.charCodeAt(i) === COMMA) {
+      this.entryKey = ''
+      this.state = AFTER_KEY
+      return i
+    }
     if (isBibtexIdentifierCharCode(chunk.charCodeAt(i))) {
       this.state = IN_KEY
       return i
@@ -731,7 +749,7 @@ export class BibtexStreamParser {
    * again is what lets an unclosed entry hand the next "@" to a fresh one.
    */
   private recover(i: number): number {
-    this.endEntry()
+    this.endEntry(true)
     this.state = TOP
     return i
   }
@@ -740,7 +758,7 @@ export class BibtexStreamParser {
    * Completes the entry in progress, reporting it if it has both a type and a
    * citation key.
    */
-  private endEntry() {
+  private endEntry(unclosed = false) {
     this.commitField()
     if (
       this.bodyKind === REGULAR &&
@@ -754,6 +772,7 @@ export class BibtexStreamParser {
           key: this.entryKey,
           fields: this.fields,
         }),
+        ...(unclosed && { unclosed: true }),
       })
     }
     this.entryType = null
@@ -770,8 +789,11 @@ export class BibtexStreamParser {
 }
 
 /** Parses a whole .bib file held in memory. */
-export function parseBibtexItems(text: string): BibtexItem[] {
-  const parser = new BibtexStreamParser()
+export function parseBibtexItems(
+  text: string,
+  options?: BibtexParserOptions
+): BibtexItem[] {
+  const parser = new BibtexStreamParser(options)
   const items = parser.write(text)
   return items.concat(parser.end())
 }

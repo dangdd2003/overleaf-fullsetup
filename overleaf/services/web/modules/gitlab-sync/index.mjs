@@ -71,6 +71,10 @@ const GitlabSyncModule = {
         if (!isEnabled()) return
         await (await _provider()).manager.promises.markProjectModified(projectId)
       },
+      listSyncedProjects: async userId => {
+        if (!isEnabled()) return []
+        return (await _provider()).manager.promises.listProjects(userId)
+      },
       removeGitlab: async userId => {
         if (!isEnabled()) return
         await (await _provider()).manager.promises.unlinkAccount(userId)

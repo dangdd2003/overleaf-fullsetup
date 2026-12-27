@@ -97,6 +97,11 @@ export function typesetNodeIntoElement(
         from = childNode.from
       }
 
+      // math is typeset from its source by MathJax
+      if (childNode.type.is('$MathContainer')) {
+        return false
+      }
+
       // commands defined in the grammar
       const markup = textFormattingMarkupMap.get(childNode.type.name)
       if (markup) {
@@ -121,7 +126,7 @@ export function typesetNodeIntoElement(
 
         const symbol = COMMAND_SUBSTITUTIONS.get(commandName)
         if (symbol) {
-          ancestor().append(document.createTextNode(symbol))
+          ancestor().append(createSymbolNode(symbol))
           from = childNode.to
           return false
         }
@@ -152,6 +157,18 @@ export function typesetNodeIntoElement(
   return element
 }
 
+const createSymbolNode = (symbol: string): Node => {
+  if (symbol !== '$') {
+    return document.createTextNode(symbol)
+  }
+
+  // stop MathJax from reading an escaped dollar sign as a math delimiter
+  const element = document.createElement('span')
+  element.classList.add('mathjax_ignore')
+  element.textContent = symbol
+  return element
+}
+
 const chooseFrom = (node: SyntaxNode) =>
   node.getChild('TextArgument')?.getChild('LongArg')?.from ?? node.to
 
@@ -172,7 +189,9 @@ const unknownCommandName = (
   getText: (from: number, to: number) => string
 ): string | undefined => {
   if (node.type.is('UnknownCommand')) {
-    const commandNameNode = node.getChild('$CtrlSeq')
+    // control symbols such as \& are not part of the $CtrlSeq group
+    const commandNameNode =
+      node.getChild('$CtrlSeq') ?? node.getChild('CtrlSym')
     if (commandNameNode) {
       return getText(commandNameNode.from, commandNameNode.to).trim()
     }

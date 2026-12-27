@@ -58,7 +58,10 @@ const modelsMock = () => ({
       state.doc = null
       return { deletedCount: 1 }
     },
-    find: async () => (state.doc ? [state.doc] : []),
+    find: () => {
+      const docs = state.doc ? [state.doc] : []
+      return Object.assign(Promise.resolve(docs), { lean: async () => docs })
+    },
     deleteMany: async () => {
       state.doc = null
       return { deletedCount: 1 }
@@ -123,6 +126,9 @@ vi.doMock('../../../../../app/src/Features/Project/ProjectCreationHandler.mjs', 
   default: { promises: { createBlankProject: async () => ({ _id: 'newproj' }) } },
   __esModule: true,
 }))
+vi.doMock('../../../../../app/src/Features/Project/ProjectRootDocManager.mjs', () => ({
+  default: { promises: { setRootDocAutomatically: async () => {} } },
+}))
 vi.doMock('../../../../../app/src/Features/Project/ProjectDeleter.mjs', () => ({
   default: { promises: { deleteProject: async () => {} } },
   __esModule: true,
@@ -147,6 +153,7 @@ function resetEngine() {
     mergeOrigin: async () => ({ merged: true, conflict: false }),
     getHeadSha: async () => 'sha-merged',
     diffChangeSet: async () => [{ type: 'A', path: 'x.tex' }],
+    sameTree: async () => false,
     pushRef: async () => {},
     pushRescueBranch: async () => 'overleaf-sync-2026-08-28-00-00-00',
     cloneRepo: async () => {},
@@ -193,18 +200,18 @@ describe('GitHubSyncManager', function () {
     manager = (await import('../../../app/src/GitHubSyncManager.mjs')).default
   })
 
-  it('rejects sync when the owner has no access without changing state', async function () {
+  it('rejects sync when the owner lacks access without changing state', async function () {
     state.creds.requireAccess = async () => {
-      throw Object.assign(new Error('access denied'), { status: 403 })
+      throw Object.assign(new Error('disabled by administrator'), { status: 403 })
     }
-    await expect(manager.promises.pull('proj1')).to.be.rejectedWith('access denied')
+    await expect(manager.promises.sync('proj1')).to.be.rejectedWith('disabled by administrator')
     expect(state.doc.syncState).to.equal('idle')
     expect(state.doc.syncLock).to.equal(undefined)
   })
 
   it('pull merges, applies the change set and stores the new sha', async function () {
     state.engine.runGit = async () => ({ stdout: 'sha-merged\n', stderr: '' })
-    const result = await manager.promises.pull('proj1')
+    const result = await manager.promises.sync('proj1')
     expect(result.code).to.equal('ok')
     expect(result.sha).to.equal('sha-merged')
     // A successful pull stores origin's commit as the base
@@ -215,7 +222,7 @@ describe('GitHubSyncManager', function () {
 
   it('pull on conflict pushes a rescue branch and marks conflict', async function () {
     state.engine.mergeOrigin = async () => ({ merged: false, conflict: true })
-    const result = await manager.promises.pull('proj1')
+    const result = await manager.promises.sync('proj1')
     expect(result.code).to.equal('conflict')
     expect(result.branchName).to.match(/^overleaf-sync-/)
     expect(state.doc.syncState).to.equal('conflict')
@@ -226,7 +233,7 @@ describe('GitHubSyncManager', function () {
     state.engine.getHeadSha = async () => 'sha-base'
     state.engine.runGit = async () => ({ stdout: 'sha-base\n', stderr: '' })
     state.engine.diffChangeSet = async () => []
-    const result = await manager.promises.push('proj1', null)
+    const result = await manager.promises.sync('proj1', null)
     expect(result.code).to.equal('upToDate')
   })
 
@@ -245,14 +252,14 @@ describe('GitHubSyncManager', function () {
 
   it('pull throws if project is not linked', async function () {
     state.doc = null
-    await expect(manager.promises.pull('missing')).to.be.rejectedWith(
+    await expect(manager.promises.sync('missing')).to.be.rejectedWith(
       'project is not linked to GitHub'
     )
   })
 
   it('pull throws busy if sync lock is already held', async function () {
     state.mockBusy = true
-    await expect(manager.promises.pull('proj1')).to.be.rejectedWith(
+    await expect(manager.promises.sync('proj1')).to.be.rejectedWith(
       'a sync is already in progress'
     )
   })
@@ -263,7 +270,7 @@ describe('GitHubSyncManager', function () {
       err.code = 'ENOSPC'
       throw err
     }
-    await expect(manager.promises.pull('proj1')).to.be.rejectedWith('disk full')
+    await expect(manager.promises.sync('proj1')).to.be.rejectedWith('disk full')
     expect(state.doc.syncState).to.equal('error')
     expect(state.doc.lastError.code).to.equal('ENOSPC')
     expect(state.doc.lastError.message).to.equal('disk full')
@@ -275,7 +282,7 @@ describe('GitHubSyncManager', function () {
       err.code = 'TOKEN_DECRYPT_FAILED'
       throw err
     }
-    await expect(manager.promises.pull('proj1')).to.be.rejectedWith('token decryption failed')
+    await expect(manager.promises.sync('proj1')).to.be.rejectedWith('token decryption failed')
     expect(state.doc.syncState).to.equal('error')
     expect(state.doc.lastError.code).to.equal('TOKEN_DECRYPT_FAILED')
     expect(state.doc.syncLock).to.equal(null)
@@ -289,7 +296,7 @@ describe('GitHubSyncManager', function () {
     state.engine.commitAll = async () => 'sha-new'
     state.engine.getHeadSha = async () => 'sha-head'
     state.engine.runGit = async () => ({ stdout: 'sha-origin\n', stderr: '' })
-    const result = await manager.promises.push('proj1', 'my commit message')
+    const result = await manager.promises.sync('proj1', 'my commit message')
     expect(result.code).to.equal('ok')
     expect(result.sha).to.equal('sha-head')
     expect(pushed).to.equal(true)
@@ -299,7 +306,7 @@ describe('GitHubSyncManager', function () {
 
   it('push on conflict creates rescue branch and returns conflict', async function () {
     state.engine.mergeOrigin = async () => ({ merged: false, conflict: true })
-    const result = await manager.promises.push('proj1', 'commit')
+    const result = await manager.promises.sync('proj1', 'commit')
     expect(result.code).to.equal('conflict')
     expect(result.branchName).to.match(/^overleaf-sync-/)
     expect(state.doc.syncState).to.equal('conflict')
@@ -454,10 +461,10 @@ describe('GitHubSyncManager', function () {
     expect(status.incoming).to.equal(3)
   })
 
-  it('getStatus preserves linked details when the credential holder has no access', async function () {
+  it('getStatus preserves linked details when the access token cannot be read', async function () {
     state.doc.status = { incomingCommits: 2, checkedAt: new Date(0) }
     state.creds.getAccessToken = async () => {
-      throw new Error('access denied')
+      throw new Error('access token unavailable')
     }
     const status = await manager.promises.getStatus('proj1')
     expect(status.linked).to.equal(true)
@@ -465,7 +472,7 @@ describe('GitHubSyncManager', function () {
     expect(status.incoming).to.equal(2)
   })
 
-  it('getStatus blocks sync when the credential holder has no access', async function () {
+  it('getStatus reports canSync false when an admin disabled the credential holder', async function () {
     state.doc.status = { incomingCommits: 2, checkedAt: new Date() }
     state.doc.lastSyncedCommitSha = 'sha-1'
     access.allowed = false
@@ -476,6 +483,50 @@ describe('GitHubSyncManager', function () {
     } finally {
       access.allowed = true
     }
+  })
+
+  it('listProjects gives the state of each link without asking GitHub', async function () {
+    state.api.compareCommits = async () => {
+      throw new Error('no request expected')
+    }
+    const readAt = new Date()
+    Object.assign(state.doc, {
+      project_id: 'proj1',
+      repo: { owner: 'ada', name: 'thesis' },
+      repoDefaultBranch: 'main',
+      serverUrl: 'https://github.com',
+      syncState: 'idle',
+      syncLock: null,
+      outgoing: false,
+      lastError: null,
+      localBase: { readAt },
+    })
+    const list = async () => (await manager.promises.listProjects('user1'))[0]
+    expect(await list()).to.deep.include({
+      provider: 'github',
+      projectId: 'proj1',
+      folder: 'ada/thesis',
+      branch: 'main',
+      url: 'https://github.com/ada/thesis',
+      state: 'up_to_date',
+      lastSyncedAt: readAt,
+      canSync: false,
+    })
+    state.doc.outgoing = true
+    expect((await list()).state).to.equal('pending')
+    state.doc.syncState = 'conflict'
+    expect(await list()).to.deep.include({ state: 'conflict', lastSyncedAt: readAt })
+    Object.assign(state.doc, { syncState: 'error', lastError: { code: 'repo_not_found' } })
+    expect(await list()).to.deep.include({
+      state: 'failed',
+      error: { code: 'repo_not_found' },
+      lastSyncedAt: readAt,
+    })
+    state.doc.syncLock = { expiresAt: new Date(Date.now() + 60_000) }
+    expect((await list()).state).to.equal('syncing')
+    // An account unlinked on purpose leaves no errors in the list
+    state.creds.getCredentials = async () => null
+    expect(await list()).to.equal(undefined)
   })
 
   it('getStatus returns linked: false when project has no state', async function () {

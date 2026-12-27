@@ -14,6 +14,11 @@ import {
   AdminTable,
   EmptyRow,
 } from '@/shared/components/admin-panel'
+import {
+  formatCreditAmount,
+  formatCreditBalance,
+  shownCredits,
+} from '@/shared/utils/format-credit-balance'
 import type {
   UserCreditHistoryResponse,
   UserCreditRow,
@@ -21,7 +26,8 @@ import type {
 
 // Balance from AiAssistCredits.getCredits (served as { balance }).
 type AiBalance = {
-  allowance?: number
+  // null: no monthly limit, the default
+  allowance?: number | null
   customAllowance?: number | null
   bonus?: number
   used?: number
@@ -87,7 +93,7 @@ export default function AdminUserAiTab({
     userId,
     email: userEmail,
     name: '',
-    allowance: balance?.allowance ?? 0,
+    allowance: balance?.allowance ?? null,
     customAllowance: balance?.customAllowance ?? null,
     bonus: balance?.bonus ?? 0,
     used: balance?.used ?? 0,
@@ -123,6 +129,7 @@ export default function AdminUserAiTab({
   }, [base, t])
 
   const locale = i18n.language
+  const shown = shownCredits(row)
   const date = (v: string | null | undefined) =>
     v ? new Date(v).toLocaleString(locale) : '-'
 
@@ -193,8 +200,10 @@ export default function AdminUserAiTab({
                 {t('ai_assist_monthly_allowance', 'Monthly allowance')}
               </dt>
               <dd className="col-sm-8">
-                {row.allowance}
-                {balance?.customAllowance != null && (
+                {row.allowance == null
+                  ? t('unlimited')
+                  : row.allowance}
+                {row.allowance != null && balance?.customAllowance != null && (
                   <span className="text-muted">
                     {' '}({t('admin_ai_allowance_custom', 'custom')})
                   </span>
@@ -204,16 +213,22 @@ export default function AdminUserAiTab({
                 {t('admin_ai_monthly_used_cap', 'Monthly used / cap:')}
               </dt>
               <dd className="col-sm-8">
-                {row.used} / {row.allowance + row.bonus}
+                {row.allowance == null
+                  ? formatCreditBalance(shown.used, locale)
+                  : `${formatCreditBalance(shown.used, locale)} / ${formatCreditBalance(shown.limit, locale)}`}
               </dd>
               <dt className="col-sm-4 admin-panel-muted">
                 {t('ai_assist_admin_topup_wallet', 'Top-up wallet')}
               </dt>
-              <dd className="col-sm-8">{row.topUpRemaining}</dd>
+              <dd className="col-sm-8">
+                {formatCreditBalance(shown.topUpRemaining, locale)}
+              </dd>
               <dt className="col-sm-4 admin-panel-muted">
                 {t('ai_assist_admin_total_remaining', 'Total remaining')}
               </dt>
-              <dd className="col-sm-8 mb-0">{row.remaining}</dd>
+              <dd className="col-sm-8 mb-0">
+                {formatCreditBalance(shown.remaining, locale)}
+              </dd>
             </dl>
           </AdminSection>
 
@@ -247,7 +262,7 @@ export default function AdminUserAiTab({
                         </div>
                       </td>
                       <td className="d-none d-md-table-cell">{bucketLabel(entry.bucket, t)}</td>
-                      <td>{entry.amount}</td>
+                      <td>{formatCreditAmount(entry.amount, locale)}</td>
                       <td className="admin-panel-cell-break d-none d-md-table-cell">{entry.note}</td>
                     </tr>
                   ))

@@ -1,3 +1,4 @@
+import { getUppyLocale } from '@/shared/utils/uppy-locale'
 import { FC, useCallback, useEffect, useState } from 'react'
 import { useFigureModalContext } from '../figure-modal-context'
 import { useCurrentProjectFolders } from '../../../hooks/use-current-project-folders'
@@ -53,6 +54,7 @@ export const FigureModalUploadFileSource: FC = () => {
         allowedFileTypes: ['image/*', '.pdf', '.eps', '.svg'],
       },
       autoProceed: false,
+      locale: getUppyLocale(t),
     })
       // use the basic XHR uploader
       .use(XHRUpload, {

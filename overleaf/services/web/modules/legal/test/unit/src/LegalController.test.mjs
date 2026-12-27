@@ -60,11 +60,12 @@ describe('LegalController', function () {
     expect(Path.isAbsolute(view)).to.equal(true)
     expect(view).to.match(/[\\/]views[\\/]legal$/)
     expect(locals).to.deep.equal({
-      title: 'privacy_and_terms',
-      lastModified: '2026-12-23',
+      title: 'Privacy & Terms',
+      lastModified: '2026-12-27',
       appName: 'Acme Overleaf',
       sourceUrl: SOURCE_URL,
       cookieName: 'acme.sid',
+      deviceCookieName: 'deviceHistory',
       driveFolderName: 'Acme Drive',
       usesHttps: true,
     })

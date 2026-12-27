@@ -34,14 +34,14 @@ function ImportDocumentModal({
       docx: {
         allowedFileTypes: ['.docx'],
         title: t('choose_word_document'),
-        browseLabel: 'Select .docx file',
-        dragLabel: '%{browseFiles} or \n\n Drag .docx file',
+        browseLabel: t('uploader_select_docx_file'),
+        dragLabel: `%{browseFiles} \n\n ${t('uploader_drag_docx_file')}`,
       },
       markdown: {
         allowedFileTypes: ['.md'],
         title: t('choose_markdown_file'),
-        browseLabel: 'Select .md file',
-        dragLabel: '%{browseFiles} or \n\n Drag .md file',
+        browseLabel: t('uploader_select_md_file'),
+        dragLabel: `%{browseFiles} \n\n ${t('uploader_drag_md_file')}`,
       },
     }),
     [t]

@@ -4,12 +4,20 @@ const services = require('./services')
 const retry = command =>
   `for i in 1 2 3; do ${command} && break; [ $i -lt 3 ] || exit 1; sleep 15; done`
 
+// Yarn keeps the archives of packages that it no longer installs (webpack,
+// Storybook, ...), over 1 GB. Remove those that .pnp.cjs does not name
+const removeUnusedArchives = String.raw`(cd .yarn/cache && ls | grep -vxFf <(grep -oE '\.yarn/cache/[^/"\\]+\.zip' ../../.pnp.cjs | cut -d/ -f3) | xargs -r rm)`
+
 console.log('#!/bin/bash')
 console.log('set -ex')
 
 switch (process.argv.pop()) {
   case 'install':
+    // .yarnrc.yml asks for the binaries of macOS and both architectures, for
+    // development. The image needs its own only
+    console.log('yarn config unset supportedArchitectures')
     console.log(retry('yarn workspaces focus --all --production'))
+    console.log(removeUnusedArchives)
     break
   case 'compile':
     for (const service of services) {
@@ -40,6 +48,7 @@ switch (process.argv.pop()) {
       }
       console.log('popd')
     }
+    console.log(removeUnusedArchives)
     break
   default:
     console.error('unknown command')

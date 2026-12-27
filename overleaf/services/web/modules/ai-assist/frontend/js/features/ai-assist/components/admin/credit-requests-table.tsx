@@ -385,7 +385,9 @@ export default function CreditRequestsTable({
               '__used__ / __cap__ monthly, __wallet__ wallet',
               {
                 used: formatCreditBalance(usage.used, i18n.language),
-                cap: formatCreditBalance(usage.allowance + usage.bonus, i18n.language),
+                cap: usage.allowance == null
+                  ? t('unlimited', 'Unlimited')
+                  : formatCreditBalance(usage.allowance + usage.bonus, i18n.language),
                 wallet: formatCreditBalance(usage.topUpRemaining, i18n.language),
               }
             )

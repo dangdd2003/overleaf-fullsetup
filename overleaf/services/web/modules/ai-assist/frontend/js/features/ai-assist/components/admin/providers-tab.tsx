@@ -144,10 +144,17 @@ export default function ProvidersTab({
         next.baseUrl !== primary.baseUrl ||
         next.apiKey !== primary.apiKey ||
         next.clearApiKey !== primary.clearApiKey
+      // The limits belong to the model, which a new address does not change
+      const limitsOutdated =
+        next.type !== primary.type ||
+        next.apiKey !== primary.apiKey ||
+        next.clearApiKey !== primary.clearApiKey
       if (connectionChanged) {
         catalogEpoch.current.primary++
         setFetchingPrimaryModels(false)
-        next = { ...next, contextWindow: '', maxOutputTokens: '', fastContextWindow: '', fastMaxOutputTokens: '' }
+        if (limitsOutdated) {
+          next = { ...next, contextWindow: '', maxOutputTokens: '', fastContextWindow: '', fastMaxOutputTokens: '' }
+        }
         setPrimaryModels([])
         setPrimaryFetchError(null)
         setPrimaryTestStatus(null)
@@ -174,10 +181,17 @@ export default function ProvidersTab({
         next.baseUrl !== fast.baseUrl ||
         next.apiKey !== fast.apiKey ||
         next.clearApiKey !== fast.clearApiKey
+      // The limits belong to the model, which a new address does not change
+      const limitsOutdated =
+        next.type !== fast.type ||
+        next.apiKey !== fast.apiKey ||
+        next.clearApiKey !== fast.clearApiKey
       if (connectionChanged) {
         catalogEpoch.current.fast++
         setFetchingFastModels(false)
-        next = { ...next, contextWindow: '', maxOutputTokens: '' }
+        if (limitsOutdated) {
+          next = { ...next, contextWindow: '', maxOutputTokens: '' }
+        }
         setFastModels([])
         setFastFetchError(null)
         setFastTestStatus(null)

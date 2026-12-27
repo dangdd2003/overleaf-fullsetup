@@ -1,7 +1,10 @@
 import { useTranslation } from 'react-i18next'
 import HoverHint from '@/shared/components/hover-hint'
 import OLSpinner from '@/shared/components/ol/ol-spinner'
-import { formatCreditBalance } from '@/shared/utils/format-credit-balance'
+import {
+  formatCreditBalance,
+  shownCredits,
+} from '@/shared/utils/format-credit-balance'
 import {
   formatCreditDeadline,
   type CreditBalanceSnapshot,
@@ -11,7 +14,7 @@ import CreditRequestStatus from './credit-request-status'
 import RequestCreditsButton from './request-credits-button'
 
 function monthlyUsage(balance: CreditBalanceSnapshot | null) {
-  if (!balance) return null
+  if (!balance || balance.allowance === null) return null
   const limit = balance.allowance + balance.bonus
   if (limit <= 0) return null
   return { limit, fraction: Math.min(1, balance.used / limit) }
@@ -74,10 +77,11 @@ export function MonthlyUsageLimit({
 }) {
   const { t, i18n } = useTranslation()
   const usage = monthlyUsage(balance)
+  const shown = shownCredits(balance)
   const used = usage
     ? t('usage_credits_used', {
-        used: formatCreditBalance(balance.used, i18n.language),
-        limit: formatCreditBalance(usage.limit, i18n.language),
+        used: formatCreditBalance(shown.used, i18n.language),
+        limit: formatCreditBalance(shown.limit, i18n.language),
       })
     : undefined
   const reset = formatCreditDeadline(balance.cycleEnd)
@@ -127,9 +131,11 @@ export function EditorCreditUsage(props: BalanceProps & { loading: boolean }) {
   return (
     <div className="px-2">
       <CreditUsage {...props} />
-      <div className="mt-3 text-end">
-        <RequestCreditsButton />
-      </div>
+      {props.balance?.allowance !== null && (
+        <div className="mt-3 text-end">
+          <RequestCreditsButton />
+        </div>
+      )}
     </div>
   )
 }
@@ -150,36 +156,42 @@ export function CreditUsage({
   if (!balance) return <div role="alert">{t('usage_load_error')}</div>
 
   const expiry = formatCreditDeadline(balance.topUpNextExpiry)
+  const shown = shownCredits(balance)
 
+  // With no limit there is no balance to show, so only the usage breakdown is left
   return (
     <section className="credit-usage" aria-label={t('ai_credits')}>
       <h3 className="h4 mb-3">{t('ai_credits')}</h3>
-      <MonthlyUsageLimit balance={balance} />
-      <div className="credit-usage-section">
-        <div className="credit-usage-row mb-2">
-          <span>{t('ai_assist_monthly_remaining')}</span>
-          <span>{formatCreditBalance(balance.monthlyRemaining, i18n.language)}</span>
-        </div>
-        <div className="credit-usage-row">
-          <span>{t('ai_assist_topup_wallet')}</span>
-          <span>{formatCreditBalance(balance.topUpRemaining, i18n.language)}</span>
-        </div>
-        {expiry && (
-          <div className="credit-usage-note">
-            {t('ai_assist_next_expiry', { date: expiry })}
+      {balance.allowance !== null && (
+        <>
+          <MonthlyUsageLimit balance={balance} />
+          <div className="credit-usage-section">
+            <div className="credit-usage-row mb-2">
+              <span>{t('ai_assist_monthly_remaining')}</span>
+              <span>{formatCreditBalance(shown.monthlyRemaining, i18n.language)}</span>
+            </div>
+            <div className="credit-usage-row">
+              <span>{t('ai_assist_topup_wallet')}</span>
+              <span>{formatCreditBalance(balance.topUpRemaining, i18n.language)}</span>
+            </div>
+            {expiry && (
+              <div className="credit-usage-note">
+                {t('ai_assist_next_expiry', { date: expiry })}
+              </div>
+            )}
           </div>
-        )}
-      </div>
-      <div className="credit-usage-section">
-        <div className="credit-usage-row fw-bold">
-          <span>{t('ai_assist_total_remaining')}</span>
-          <span>{formatCreditBalance(balance.remaining, i18n.language)}</span>
-        </div>
-        <div className="credit-usage-note">
-          {t('credit_monthly_spent_first')}
-        </div>
-      </div>
-      <CreditRequestStatus balance={balance} />
+          <div className="credit-usage-section">
+            <div className="credit-usage-row fw-bold">
+              <span>{t('ai_assist_total_remaining')}</span>
+              <span>{formatCreditBalance(balance.remaining ?? 0, i18n.language)}</span>
+            </div>
+            <div className="credit-usage-note">
+              {t('credit_monthly_spent_first')}
+            </div>
+          </div>
+          <CreditRequestStatus balance={balance} />
+        </>
+      )}
       {balance.featureUsage && (
         <CreditUsageBreakdown usage={balance.featureUsage} />
       )}

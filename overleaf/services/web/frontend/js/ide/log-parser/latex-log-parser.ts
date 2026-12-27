@@ -114,13 +114,17 @@ export default class LatexParser {
           .linesUpToNextMatchingLine(/^l\.[0-9]+/)
           .join('\n')
         this.currentError.content += '\n'
-        this.currentError.content += this.log
-          .linesUpToNextWhitespaceLine(true)
-          .join('\n')
-        this.currentError.content += '\n'
-        this.currentError.content += this.log
-          .linesUpToNextWhitespaceLine(true)
-          .join('\n')
+        const context = this.log.linesUpToNextWhitespaceLine(true)
+        this.currentError.content += context.join('\n')
+        // TeX shows the rest of the source line below, then the help text. When
+        // that rest is not blank, the help text has been read already, and what
+        // comes next can close or open a file.
+        if (context.length === 1) {
+          this.currentError.content += '\n'
+          this.currentError.content += this.log
+            .linesUpToNextWhitespaceLine(true)
+            .join('\n')
+        }
         this.currentError.raw += this.currentError.content
         const lineNo = this.currentError.raw.match(/l\.([0-9]+)/)
         if (lineNo && this.currentError.line === null) {
@@ -424,7 +428,7 @@ class LogText {
         this.lines.push(currentLine)
       }
     }
-    this.row = 0
+    this.row = -1 // nextLine() starts with the first line: PhiTeX writes no banner
   }
 
   nextLine(): string | false {

@@ -15,12 +15,22 @@ import { UseAsyncReturnType } from '../../../../../../shared/hooks/use-async'
 import { ssoAvailableForInstitution } from '../../../../utils/sso'
 import ConfirmationModal from './confirmation-modal'
 import OLTooltip from '@/shared/components/ol/ol-tooltip'
+import getMeta from '@/utils/meta'
+
+// With LDAP or SAML the user could not log in with the new primary email
+const hasExternalLogin = () =>
+  !getMeta('ol-ExposedSettings').hasAffiliationsFeature &&
+  getMeta('ol-isExternalAuthenticationSystemUsed')
 
 const getDescription = (
   t: (s: string) => string,
   state: State,
   userEmailData: UserEmailData
 ) => {
+  if (hasExternalLogin()) {
+    return t('primary_email_external_login')
+  }
+
   if (inReconfirmNotificationPeriod(userEmailData)) {
     return t('please_reconfirm_your_affiliation_before_making_this_primary')
   }
@@ -85,6 +95,7 @@ function MakePrimary({
   }
 
   const isConfirmDisabled = Boolean(
+    hasExternalLogin() ||
     !userEmailData.confirmedAt ||
     state.isLoading ||
     inReconfirmNotificationPeriod(userEmailData)

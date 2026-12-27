@@ -103,6 +103,15 @@ export function findExisting(
   }
 }
 
+/** Where new keywords go: right after the abstract. Null when the open file has none. */
+export function afterAbstract(text: string): number | null {
+  const body = findEnvironmentBody(text, 'abstract')
+  // `to` is the start of \end{abstract}
+  if (body) return text.indexOf('}', body.to) + 1
+  const command = findCommandArgument(text, 'abstract')
+  return command && command.to + 1
+}
+
 function keywordList(value: string | string[]): string[] {
   return Array.isArray(value)
     ? value

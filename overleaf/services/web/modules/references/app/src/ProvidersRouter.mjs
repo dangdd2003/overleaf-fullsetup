@@ -9,6 +9,7 @@ const rateLimiters = {
     points: 20,
     duration: 60,
   }),
+  status: new RateLimiter('references-status', { points: 20, duration: 60 }),
   // One request for each pause in typing
   search: new RateLimiter('references-search', { points: 120, duration: 60 }),
   sync: new RateLimiter('references-sync', { points: 20, duration: 60 }),
@@ -48,6 +49,12 @@ const ProvidersRouter = {
       requireLogin,
       limit('search'),
       ProvidersController.search
+    )
+    webRouter.get(
+      '/references/:provider(zotero|mendeley)/status',
+      requireLogin,
+      limit('status'),
+      ProvidersController.getStatus
     )
     webRouter.get('/library/sync', requireLogin, ProvidersController.getSync)
     webRouter.put(

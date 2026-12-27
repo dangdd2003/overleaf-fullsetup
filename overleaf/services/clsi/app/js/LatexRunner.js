@@ -23,6 +23,28 @@ const COMPILER_FLAGS = {
   xelatex: '-xelatex',
 }
 
+// The steps of the `dvipdf` script, with a filter between dvips and Ghostscript.
+// dvips copies a JPEG, PNG or PDF image into the PostScript as it is, where
+// Ghostscript stops: that page and all after it would be missing. The filter
+// leaves the data out. A latexmkrc with a command of its own keeps that command.
+// latexmk reads a percent sign as a placeholder, so the filter has "." for it.
+const DVIPDF_CODE =
+  '$dvipdf = "dvips -Ppdf -q -f %S | perl -ne \'" . q~' +
+  'if ($skip) { next unless s/^.*(?=..EndDocument$)//s; $skip = 0 } ' +
+  'elsif ($begin && /^(?:\\xff\\xd8\\xff|\\x89PNG|.PDF-)/) { $skip = 1; next } ' +
+  '$begin = /^..BeginDocument: /; print' +
+  '~ . "\' | gs -q -P- -dSAFER -dNOPAUSE -dBATCH -sDEVICE=pdfwrite -sOutputFile=%D$1 %O -" ' +
+  'if $dvipdf =~ /^dvipdf((?: -[\\w=]+)*) %O %S %D$/;'
+
+// Runs PhiTeX with the arguments of latexmk, see server-ce/texlive/phitex. An
+// image that does not have it yet uses pdfLaTeX.
+const PHITEX_COMMAND = [
+  'sh',
+  '-c',
+  '[ ! -x "$0" ] || exec "$0" "$@"; exec "$@" -pdf',
+  '/opt/phitex/compile.sh',
+]
+
 function runLatex(projectId, options, callback) {
   const {
     directory,
@@ -58,7 +80,7 @@ function runLatex(projectId, options, callback) {
       compiler,
       stopOnFirstError,
       flags,
-      extraOptions: options.warmContainer?.latexmkOptions(compiler),
+      extraOptions: options.container?.latexmkOptions(compiler),
     })
   } catch (err) {
     return callback(err)
@@ -67,7 +89,7 @@ function runLatex(projectId, options, callback) {
   const id = `${projectId}` // record running project under this id
 
   let finished = false
-  const runId = (options.warmContainer || CommandRunner).run(
+  const runId = (options.container || CommandRunner).run(
     projectId,
     command,
     directory,
@@ -162,7 +184,7 @@ function killLatex(projectId, callback) {
     logger.warn({ id }, 'no such project to kill')
     callback(null)
   } else {
-    // the id is the runner itself for a warm container
+    // the id is the runner itself for a TeX Live container
     const runner = ProcessTable[id].kill ? ProcessTable[id] : CommandRunner
     runner.kill(ProcessTable[id], callback)
   }
@@ -177,6 +199,10 @@ function _buildLatexCommand(mainFile, opts = {}) {
 
   if (Settings.clsi?.latexmkCommandPrefix) {
     command.push(...Settings.clsi.latexmkCommandPrefix)
+  }
+
+  if (opts.compiler === 'phitex') {
+    command.push(...PHITEX_COMMAND)
   }
 
   // Basic command and flags
@@ -208,8 +234,12 @@ function _buildLatexCommand(mainFile, opts = {}) {
   const compilerFlag = COMPILER_FLAGS[opts.compiler]
   if (compilerFlag) {
     command.push(compilerFlag)
-  } else {
+  } else if (opts.compiler !== 'phitex') {
     throw new Error(`unknown compiler: ${opts.compiler}`)
+  }
+
+  if (opts.compiler === 'latex') {
+    command.push('-e', DVIPDF_CODE)
   }
 
   if (opts.extraOptions) {

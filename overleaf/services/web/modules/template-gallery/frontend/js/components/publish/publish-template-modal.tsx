@@ -20,8 +20,10 @@ import {
   CATEGORIES,
   LICENSES,
   LIMITS,
+  TEMPLATE_MANAGEMENT_PATH,
   publishErrorMessage,
   publishProjectTemplate,
+  publishUploadedTemplate,
   withdrawProjectTemplate,
   type License,
   type ProjectTemplate,
@@ -32,11 +34,14 @@ import {
 type PublishTemplateModalProps = {
   show: boolean
   onHide(): void
-  projectId: string
+  // The project to publish, or the token of an uploaded template
+  source: { projectId: string } | { token: string }
   projectName: string
   userName: string
   data: ProjectTemplateResponse
   onChanged(data: ProjectTemplateResponse): void
+  // Opened from the template management page, which has its own actions
+  inManagement?: boolean
 }
 
 function initialFields(
@@ -46,11 +51,13 @@ function initialFields(
 ): PublishFields {
   const content = template?.draft || template
   if (content) {
+    // An upload that was never submitted only has a title
+    const isNew = template?.state === 'uploaded'
     return {
       title: content.title,
-      author: content.author,
+      author: isNew ? userName.slice(0, LIMITS.author) : content.author,
       description: content.description,
-      license: content.license,
+      license: isNew ? 'cc_by_4.0' : content.license,
       category: content.category,
     }
   }
@@ -109,6 +116,16 @@ function TemplateStatus({ template }: { template: ProjectTemplate }) {
   if (template.state === 'rejected') {
     return <Notification type="warning" className="mb-3" content={rejected} />
   }
+  if (template.state === 'uploaded') return null
+  if (template.review?.state === 'withdrawn') {
+    return (
+      <Notification
+        type="info"
+        className="mb-3"
+        content={t('template_gallery_publish_withdrawn')}
+      />
+    )
+  }
   return (
     <Notification
       type="warning"
@@ -121,11 +138,12 @@ function TemplateStatus({ template }: { template: ProjectTemplate }) {
 export default function PublishTemplateModal({
   show,
   onHide,
-  projectId,
+  source,
   projectName,
   userName,
   data,
   onChanged,
+  inManagement = false,
 }: PublishTemplateModalProps) {
   const { t } = useTranslation()
   const { mode, template } = data
@@ -137,6 +155,11 @@ export default function PublishTemplateModal({
 
   const valid = fields.title.trim().length > 0
   const expectedVersion = template?.draft?.version ?? template?.version ?? 0
+  const projectId = 'projectId' in source ? source.projectId : null
+  const withdrawable =
+    !inManagement &&
+    template &&
+    (template.state === 'published' || template.state === 'pending')
 
   function update<K extends keyof PublishFields>(key: K, value: PublishFields[K]) {
     setFields(current => ({ ...current, [key]: value }))
@@ -147,14 +170,19 @@ export default function PublishTemplateModal({
     if (!valid || !mode || inFlight) return
     setError(null)
     setInFlight('publish')
-    publishProjectTemplate(projectId, { ...fields, expectedVersion })
+    const body = { ...fields, expectedVersion }
+    const request =
+      'projectId' in source
+        ? publishProjectTemplate(source.projectId, body)
+        : publishUploadedTemplate(source.token, body)
+    request
       .then(onChanged)
       .catch(err => setError(publishErrorMessage(t, err)))
       .finally(() => setInFlight(null))
   }
 
   function handleWithdraw() {
-    if (inFlight) return
+    if (inFlight || !projectId) return
     setError(null)
     setInFlight('withdraw')
     withdrawProjectTemplate(projectId, expectedVersion)
@@ -178,7 +206,11 @@ export default function PublishTemplateModal({
   return (
     <OLModal show={show} onHide={onHide} id="publish-template-modal">
       <OLModalHeader>
-        <OLModalTitle>{t('publish_as_template')}</OLModalTitle>
+        <OLModalTitle>
+          {inManagement && projectId && !template
+            ? t('template_management_publish_project')
+            : t('publish_as_template')}
+        </OLModalTitle>
       </OLModalHeader>
 
       <OLModalBody>
@@ -190,7 +222,7 @@ export default function PublishTemplateModal({
             content={t('template_gallery_publish_submissions_disabled')}
           />
         )}
-        {mode && (
+        {mode && projectId && (
           <Notification
             type="info"
             className="mb-3"
@@ -266,11 +298,20 @@ export default function PublishTemplateModal({
           </OLFormGroup>
         </OLForm>
 
-        {error && <Notification type="error" content={error} />}
+        {!inManagement && (
+          <a
+            href={TEMPLATE_MANAGEMENT_PATH}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            {t('template_management_view_all')}
+          </a>
+        )}
+        {error && <Notification type="error" className="mt-3" content={error} />}
       </OLModalBody>
 
       <OLModalFooter>
-        {template && (
+        {withdrawable && (
           <OLButton
             variant="danger"
             className="me-auto"

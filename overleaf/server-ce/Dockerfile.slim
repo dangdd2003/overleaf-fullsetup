@@ -62,18 +62,20 @@ ENV COREPACK_ENABLE_NETWORK=0
 
 # Install yarn dependencies
 # -------------------------
-RUN --mount=type=cache,target=/root/.cache,sharing=locked \
-    --mount=type=cache,target=/root/.yarn/berry/cache,id=server-ce-yarn-cache-pnp,sharing=locked \
-    --mount=type=cache,target=/usr/local/share/.cache/yarn,id=server-ce-yarn-fallback-cache,sharing=locked \
+# Each architecture has caches of its own
+ARG TARGETARCH
+RUN --mount=type=cache,target=/root/.cache,id=server-ce-root-cache-$TARGETARCH,sharing=locked \
+    --mount=type=cache,target=/root/.yarn/berry/cache,id=server-ce-yarn-cache-pnp-$TARGETARCH,sharing=locked \
+    --mount=type=cache,target=/usr/local/share/.cache/yarn,id=server-ce-yarn-fallback-cache-$TARGETARCH,sharing=locked \
     --mount=type=tmpfs,target=/tmp node genScript install | bash
 
 # Add the actual source files
 # ---------------------------
 COPY --parents libraries/ services/ tools/migrations/ /overleaf/
-RUN --mount=type=cache,target=/root/.cache,sharing=locked \
-    --mount=type=cache,target=/root/.yarn/berry/cache,id=server-ce-yarn-cache-pnp,sharing=locked \
-    --mount=type=cache,target=/usr/local/share/.cache/yarn,id=server-ce-yarn-fallback-cache,sharing=locked \
-    --mount=type=cache,target=/overleaf/services/web/.cache,id=server-ce-webpack-cache,sharing=locked \
+RUN --mount=type=cache,target=/root/.cache,id=server-ce-root-cache-$TARGETARCH,sharing=locked \
+    --mount=type=cache,target=/root/.yarn/berry/cache,id=server-ce-yarn-cache-pnp-$TARGETARCH,sharing=locked \
+    --mount=type=cache,target=/usr/local/share/.cache/yarn,id=server-ce-yarn-fallback-cache-$TARGETARCH,sharing=locked \
+    --mount=type=cache,target=/overleaf/services/web/.cache,id=server-ce-webpack-cache-$TARGETARCH,sharing=locked \
     --mount=type=tmpfs,target=/tmp \
     node genScript compile | bash
 

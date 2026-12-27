@@ -43,12 +43,10 @@ const READ_ONLY_TOOLS = [
   'list_comments',
   'list_reviews',
   'list_tags',
-  // compile_project builds the project but never changes its content: the
-  // only thing it writes is Overleaf's own output directory, which clearCache
-  // discards. Annotating it read-only is what stops clients that gate on
-  // readOnlyHint (Gemini, Gemini Enterprise) from asking the user to confirm
-  // every compile in an edit-compile-read-log loop.
-  'compile_project',
+  'get_profile',
+  'search',
+  'fetch',
+  // Not compile_project: it starts a job and writes build files.
 ]
 
 function fakeServer() {
@@ -64,7 +62,7 @@ function fakeServer() {
   }
 }
 
-/** Tool configs as each module declares them, before registration strips them. */
+/** Tool configs as each module declares them, before registration converts them. */
 function declaredTools() {
   const server = fakeServer()
   for (const register of [
@@ -103,9 +101,8 @@ describe('tool metadata', function () {
     for (const [name, { config }] of server.tools) {
       expect(config.title, `${name} title`).to.be.a('string').and.not.be.empty
       expect(config.inputSchema, `${name} inputSchema`).to.exist
-      // Tool definitions are resent on every turn; the output schemas were
-      // most of their size, so they are declared but not advertised.
-      expect(config.outputSchema, `${name} outputSchema`).to.be.undefined
+      // ChatGPT validates structuredContent against the advertised schema.
+      expect(config.outputSchema, `${name} outputSchema`).to.exist
       expect(config.description, `${name} description`).to.be.a('string')
       expect(
         config.description.length,

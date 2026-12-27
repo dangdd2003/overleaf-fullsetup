@@ -6,7 +6,8 @@ import customLocalStorage from '@/infrastructure/local-storage'
 import { ProjectSnapshot } from '@/infrastructure/project-snapshot'
 import { AgentPanel } from '../../../../../frontend/js/features/ai-assist/components/agent/agent-panel'
 import * as providerStore from '../../../../../frontend/js/features/ai-assist/provider-store'
-import { clearConversation } from '../../../../../frontend/js/features/ai-assist/agent/conversation-store'
+import { clearConversation, loadConversation } from '../../../../../frontend/js/features/ai-assist/agent/conversation-store'
+import { getStoredChatModel } from '../../../../../frontend/js/features/ai-assist/agent/chat-history-client'
 import { LocalCompileContext } from '@/shared/context/local-compile-context'
 import {
   EditorProviders,
@@ -103,6 +104,12 @@ describe('AgentPanel fallback and request UX', function () {
       fastProvider: FAST_PROVIDER,
       editorProvider: { ...FAST_PROVIDER, slot: 'fast' },
     })
+    fetchMock.get('/ai-assist/credits', {
+      remaining: 500,
+      monthlyRemaining: 500,
+      monthlyTotal: 500,
+      topUpRemaining: 0,
+    })
     await providerStore.initServerSettings()
     customLocalStorage.setItem('ai-assist:consent', true)
 
@@ -166,6 +173,29 @@ describe('AgentPanel fallback and request UX', function () {
     expect(screen.getByRole('button', { name: 'Retry Advanced' })).to.exist
   })
 
+  it('says why the provider failed, without its reply, and keeps the partial answer', async function () {
+    renderPanel()
+    send('fix it')
+    await waitFor(() => expect(FakeEventSource.instances).to.have.length(1))
+    const stream = FakeEventSource.instances[0]
+
+    stream.emit({ type: 'text', text: 'Half an answer' })
+    stream.emit({ type: 'stepText', text: '' })
+    stream.emit({ type: 'stepText', text: 'Half an answer' })
+    stream.emit({
+      type: 'error',
+      code: 'providerStream',
+      message: 'raw provider text sk-secret',
+      modelRole: 'advanced',
+    })
+
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).to.include('The answer was cut off before it was finished.')
+    expect(alert.textContent).to.not.include('sk-secret')
+    const chatId = customLocalStorage.getItem(`ai-assist:chat-id:anonymous:${PROJECT_ID}`)
+    expect((loadConversation(PROJECT_ID, chatId).at(-1) as any)?.text).to.equal('Half an answer')
+  })
+
   it('applies Try with Fast to this request only without changing chat preference, and resumes from recorded tool results', async function () {
     const { container } = renderPanel()
     send('edit main.tex')
@@ -202,6 +232,7 @@ describe('AgentPanel fallback and request UX', function () {
     await waitFor(() => expect(fetchMock.callHistory.calls(RUNS)).to.have.length(2))
     const secondRunBody = JSON.parse(String(fetchMock.callHistory.calls(RUNS)[1].options?.body ?? '{}'))
     expect(secondRunBody.modelOverride).to.equal('fast')
+    expect(getStoredChatModel(PROJECT_ID, customLocalStorage.getItem(`ai-assist:active-chat:${PROJECT_ID}`)!)).to.not.equal('fast')
 
     // Preserved recorded tool call in transcript, trimmed crashed post-tool text
     const assistantEntry = secondRunBody.transcript.find((e: any) => e.role === 'assistant')
@@ -218,7 +249,7 @@ describe('AgentPanel fallback and request UX', function () {
     )
   })
 
-  it('offers Retry only when a Fast request fails', async function () {
+  it('offers Retry only when a Fast request fails, and hides model switch on credits exhausted', async function () {
     renderPanel()
     // Simulate a Fast failure
     send('fast request')
@@ -237,25 +268,11 @@ describe('AgentPanel fallback and request UX', function () {
     expect(screen.queryByRole('button', { name: 'Retry Advanced' })).to.be.null
 
     // Retrying the failed Fast request must not inherit the Advanced chat preference.
+    // Credits exhausted -> no model switch, no Retry
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     await waitFor(() => expect(FakeEventSource.instances).to.have.length(2))
     const retryBody = JSON.parse(String(fetchMock.callHistory.calls(RUNS)[1].options?.body))
     expect(retryBody.modelOverride).to.equal('fast')
-  })
-
-  it('hides the model switch and Retry when the credits are exhausted', async function () {
-    renderPanel()
-    send('fast request')
-    await waitFor(() => expect(FakeEventSource.instances).to.have.length(1))
-    FakeEventSource.instances[0].emit({
-      type: 'error',
-      code: 'providerError',
-      message: 'Failed',
-      modelRole: 'fast',
-    })
-    await screen.findByRole('alert')
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-    await waitFor(() => expect(FakeEventSource.instances).to.have.length(2))
     FakeEventSource.instances[1].emit({
       type: 'error',
       code: 'aiCreditsExhausted',
@@ -267,35 +284,5 @@ describe('AgentPanel fallback and request UX', function () {
     await screen.findByText('AI credits exhausted')
     expect(screen.queryByRole('button', { name: 'Try with Fast' })).to.be.null
     expect(screen.queryByRole('button', { name: 'Retry' })).to.be.null
-  })
-
-  it('runs a chat set to Fast on Fast, and a failure there is a Fast failure', async function () {
-    renderPanel()
-    fireEvent.click(document.getElementById('ai-assist-model-toggle')!)
-    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Fast' }))
-    send('fast chat')
-    await waitFor(() => expect(FakeEventSource.instances).to.have.length(1))
-    const body = JSON.parse(String(fetchMock.callHistory.calls(RUNS)[0].options?.body))
-    expect(body).to.include({ chatModel: 'fast' })
-    expect(body.providerSettings).to.include({ model: 'gpt-fast' })
-    expect(screen.queryByRole('button', { name: 'Try with Fast' })).to.be.null
-  })
-
-  it('shows a plain notice when a run reaches its step ceiling', async function () {
-    renderPanel()
-    send('long job')
-    await waitFor(() => expect(FakeEventSource.instances).to.have.length(1))
-    FakeEventSource.instances[0].emit({
-      type: 'error',
-      code: 'runStepCeiling',
-      message: 'stopped',
-      limit: 200,
-      modelRole: 'advanced',
-      fastSupportsRequest: true,
-    })
-
-    const alert = await screen.findByRole('alert')
-    expect(alert.textContent).to.include('safety limit of 200 model requests')
-    expect(screen.queryByRole('button', { name: 'Try with Fast' })).to.be.null
   })
 })

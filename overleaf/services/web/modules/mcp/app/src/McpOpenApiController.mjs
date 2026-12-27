@@ -193,7 +193,7 @@ const OPENAPI_SPEC = {
       post: {
         summary: 'Trigger project compile',
         operationId: 'compileProject',
-        description: 'Body fields draft and stopOnFirstError must be JSON booleans (true or false); any other value, including the strings "true" and "false", gets 400 validation_error. compiler must be one of xelatex, pdflatex, latex, lualatex; it is applied to this build only (the stored project compiler is unchanged) and reported as compiler. Compile failures return 200 with status failure, timedout or unavailable.',
+        description: 'Body fields draft and stopOnFirstError must be JSON booleans (true or false); any other value, including the strings "true" and "false", gets 400 validation_error. compiler must be one of xelatex, pdflatex, latex, lualatex, or phitex where the server has it; it is applied to this build only (the stored project compiler is unchanged) and reported as compiler. Compile failures return 200 with status failure, timedout or unavailable.',
         responses: { '200': { description: 'Compile output' } },
       },
     },

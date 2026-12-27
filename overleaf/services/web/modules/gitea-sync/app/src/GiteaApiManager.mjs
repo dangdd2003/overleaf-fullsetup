@@ -191,6 +191,20 @@ export function createGiteaApiManager(client) {
     return Array.isArray(body?.commits) ? body.commits.length : 0
   }
 
+  // Returns the address of the pull request, built from its number
+  async function openPullRequest(serverUrl, accessToken, repo, { title, source, target }) {
+    validateRepoRef({ ...repo, branch: target })
+    const body = await _request(
+      serverUrl,
+      accessToken,
+      'POST',
+      `/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}/pulls`,
+      { title, head: source, base: target }
+    )
+    if (!Number.isInteger(body?.number)) throw _error('gitea_api_error', 502, 'Gitea returned no pull request')
+    return `${serverUrl}/${repo.owner}/${repo.name}/pulls/${body.number}`
+  }
+
   return {
     getUser,
     listRepos,
@@ -199,6 +213,7 @@ export function createGiteaApiManager(client) {
     getRepo,
     createRepo,
     countIncoming,
+    openPullRequest,
   }
 }
 

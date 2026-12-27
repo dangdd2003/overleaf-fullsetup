@@ -44,7 +44,6 @@ type EditorProviderSettings = Omit<ProviderSettings, "slot"> & {
 };
 let cachedProvider: ProviderSettings | null = null;
 let cachedFastProvider: ProviderSettings | null = null;
-let cachedEditorProvider: EditorProviderSettings | null | undefined;
 let cachedWebSearch: MultiWebSearchSettings | null = null;
 let isInitialized = false;
 let syncPromise: Promise<void> | null = null;
@@ -52,7 +51,6 @@ let syncPromise: Promise<void> | null = null;
 export function _resetCachedSettings() {
   cachedProvider = null;
   cachedFastProvider = null;
-  cachedEditorProvider = undefined;
   cachedWebSearch = null;
   isInitialized = false;
   syncPromise = null;
@@ -101,7 +99,6 @@ const origClear = customLocalStorage.clear;
 customLocalStorage.clear = () => {
   cachedProvider = null;
   cachedFastProvider = null;
-  cachedEditorProvider = undefined;
   cachedWebSearch = null;
   return origClear();
 };
@@ -130,18 +127,11 @@ export async function initServerSettings({ refresh = false } = {}): Promise<void
       if (res) {
         cachedProvider = normalizeProviderSettings(res.provider);
         cachedFastProvider = normalizeProviderSettings(res.fastProvider ?? null);
-        cachedEditorProvider = undefined;
-        if (res.editorProvider !== undefined) {
-          // The resolved slot is authoritative (also for a legacy fastModel).
-          // An editor fallback to Main is not a configured Fast chat model.
-          cachedEditorProvider = null;
-          if (res.fastProvider === undefined) cachedFastProvider = null;
-          const slot = res.editorProvider?.slot;
+        // A legacy fastModel comes only as the editor's fast slot. An editor
+        // fallback to Main is not a configured Fast chat model.
+        if (res.fastProvider === undefined && res.editorProvider?.slot === "fast") {
           const settings = normalizeProviderSettings(res.editorProvider);
-          if (settings?.model && (slot === "main" || slot === "fast")) {
-            cachedEditorProvider = { ...settings, slot };
-            if (slot === "fast" && res.fastProvider === undefined) cachedFastProvider = settings;
-          }
+          if (settings?.model) cachedFastProvider = settings;
         }
         if (res.webSearch) cachedWebSearch = res.webSearch;
       }
@@ -174,11 +164,6 @@ if (
  */
 export function readSettings(): ProviderSettings | null {
   return cachedProvider;
-}
-
-/** Undefined until the server reports its editor routing; null if no model is configured. */
-export function readEditorSettings(): EditorProviderSettings | null | undefined {
-  return cachedEditorProvider;
 }
 
 /**

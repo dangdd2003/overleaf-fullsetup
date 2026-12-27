@@ -117,6 +117,7 @@ describe('<ShareProjectModal/>', function () {
     window.metaAttributesCache.set('ol-user', { allowedFreeTrial: true })
     window.metaAttributesCache.set('ol-showUpgradePrompt', true)
     window.metaAttributesCache.set('ol-preventCompileOnLoad', true)
+    window.metaAttributesCache.set('ol-hasTrackChangesFeature', true)
   })
 
   afterEach(function () {

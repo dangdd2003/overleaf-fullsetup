@@ -2,7 +2,7 @@ import { FC, useMemo } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 import Notification from '@/shared/components/notification'
 import OLFormCheckbox from '@/shared/components/ol/ol-form-checkbox'
-import { formatTime, relativeDate } from '@/features/utils/format-date'
+import { formatDate } from '@/utils/dates'
 import type {
   ProviderLibrary,
   ReferencesProvider,
@@ -114,8 +114,7 @@ export const LibraryPicker: FC<{
       {tree('')}
       {synced?.lastSyncedAt && (
         <p className="small">
-          {t('last_synced')} {formatTime(synced.lastSyncedAt)} (
-          {relativeDate(synced.lastSyncedAt)})
+          {t('last_synced')} {formatDate(synced.lastSyncedAt)}
         </p>
       )}
     </fieldset>

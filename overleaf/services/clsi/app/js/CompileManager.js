@@ -1,7 +1,8 @@
 import fsPromises from 'node:fs/promises'
 import os from 'node:os'
 import Path from 'node:path'
-import { callbackify } from 'node:util'
+import { callbackify, promisify } from 'node:util'
+import zlib from 'node:zlib'
 import Settings from '@overleaf/settings'
 import logger from '@overleaf/logger'
 import Metrics from '@overleaf/metrics'
@@ -26,13 +27,14 @@ import { callbackifyMultiResult } from '@overleaf/promise-utils'
 import * as HistoryResourceWriter from './HistoryResourceWriter.js'
 import Png2Pdf from './Png2Pdf.js'
 import RequestParser from './RequestParser.js'
-import FastCompileManager from './FastCompileManager.js'
+import TexLiveContainer from './TexLiveContainer.js'
 
 const { downloadLatestCompileCache, downloadOutputDotSynctexFromCompileCache } =
   CLSICacheHandler
 const { emitPdfStats } = ContentCacheMetrics
 const { enableLatexMkMetrics, addLatexFdbMetrics } = LatexMetrics
 const { shouldSkipMetrics } = ClsiMetrics
+const gunzip = promisify(zlib.gunzip)
 
 const KNOWN_LATEXMK_RULES = new Set([
   'biber',
@@ -83,14 +85,15 @@ async function doCompileWithLock(request, stats, timings) {
     return await doPageCompileWithLock(request, stats, timings)
   }
   const compileDir = getCompileDir(request.project_id, request.user_id)
+  if (request.admissionSignal?.aborted) throw compileCancelled()
   // A refused request must not create the directory: its creation triggers cache restore.
-  const lock = Settings.enableFastCompile
+  const lock = Settings.enableCurrentPageCompile
     ? await takeOverLock(request)
     : LockManager.acquire(compileDir)
   try {
     request.isInitialCompile =
       (await fsPromises.mkdir(compileDir, { recursive: true })) !== undefined
-    if (lock.stopRequested) {
+    if (lock.stopRequested || request.admissionSignal?.aborted) {
       // Undo only our empty directory, never an existing project's files.
       if (request.isInitialCompile) await fsPromises.rmdir(compileDir)
       throw compileCancelled()
@@ -102,9 +105,15 @@ async function doCompileWithLock(request, stats, timings) {
   const compile = doCompile(request, stats, timings, lock)
   // the lock follows the work in compileDir, not the caller: it is released
   // once doCompile settles, even when the caller gave up at the deadline
-  const release = () => lock.release()
+  const release = () => {
+    lock.release()
+  }
   compile.then(release, release)
   if (Settings.clsi?.dockerRunner !== true) {
+    if (request.timeout === -1) {
+      request.onLatexStart = () => lock.extend(Infinity)
+      request.onLatexEnd = () => lock.resumeExpiry(COMPILE_UNWIND_MS)
+    }
     return await compile
   }
   const compileName = getCompileName(request.project_id, request.user_id)
@@ -129,8 +138,20 @@ async function doCompileWithLock(request, stats, timings) {
       }, ms)
     }
     arm(COMPILE_DEADLINE_MS)
-    request.onLatexStart = () =>
-      arm((request.timeout || 0) + COMPILE_DEADLINE_MARGIN_MS)
+    request.onLatexStart = () => {
+      if (request.timeout === -1) {
+        clearTimeout(timer)
+        lock.extend(Infinity)
+      } else {
+        arm((request.timeout || 0) + COMPILE_DEADLINE_MARGIN_MS)
+      }
+    }
+    if (request.timeout === -1) {
+      request.onLatexEnd = () => {
+        lock.resumeExpiry(COMPILE_UNWIND_MS)
+        arm(COMPILE_UNWIND_MS - COMPILE_DEADLINE_MARGIN_MS)
+      }
+    }
   })
   try {
     return await Promise.race([compile, deadline])
@@ -150,14 +171,14 @@ async function takeOverLock(request) {
       current &&
       !current.isExpired() &&
       (current.isPageCompile ||
-        (request.currentPages && FastCompileManager.isFinishing(compileName)))
+        (request.currentPages && TexLiveContainer.isFinishing(compileName)))
     if (!canReplace) {
       const lock = LockManager.acquire(compileDir)
       lock.isPageCompile = Boolean(request.currentPages)
       return lock
     }
     current.superseded = true
-    FastCompileManager.supersede(compileName)
+    TexLiveContainer.supersede(compileName)
     await current.waitForRelease()
   }
 }
@@ -166,6 +187,7 @@ async function doPageCompileWithLock(request, stats, timings) {
   const compileName = getCompileName(request.project_id, request.user_id)
   let lock
   try {
+    if (request.admissionSignal?.aborted) throw compileCancelled()
     lock = await takeOverLock(request)
     return await doPageCompile(request, stats, timings, lock)
   } catch (error) {
@@ -175,11 +197,11 @@ async function doPageCompileWithLock(request, stats, timings) {
     if (error instanceof Errors.FilesOutOfSyncError || error.terminated) {
       throw error
     }
-    FastCompileManager.log(compileName, error.message)
+    TexLiveContainer.log(compileName, error.message)
     return {
       status: 'page-unavailable',
-      ...(error.fastCompileReason && {
-        fastCompileReason: error.fastCompileReason,
+      ...(error.currentPageCompileReason && {
+        currentPageCompileReason: error.currentPageCompileReason,
       }),
     }
   } finally {
@@ -191,19 +213,19 @@ async function doPageCompile(request, stats, timings, lock) {
   const compileName = getCompileName(request.project_id, request.user_id)
   const compileDir = getCompileDir(request.project_id, request.user_id)
   const start = Date.now()
-  const refusal = FastCompileManager.getRefusal(request)
+  const refusal = TexLiveContainer.getRefusal(request)
   if (refusal) {
     throw Object.assign(new Error(refusal.reason), {
-      fastCompileReason: refusal.code,
+      currentPageCompileReason: refusal.code,
     })
   }
-  if (!(await FastCompileManager.promises.prepareSync(compileName))) {
+  if (!(await TexLiveContainer.promises.prepareSync(compileName, request))) {
     throw new Error('no saved pages')
   }
   await _syncResources(request, compileDir, stats, timings)
   if (lock.stopRequested) throw compileCancelled()
   const env = _getEnvironment(request)
-  const { pages, buildId } = await FastCompileManager.promises.makePages(
+  const { pages, synctex, buildId } = await TexLiveContainer.promises.makePages(
     compileName,
     request,
     env,
@@ -214,7 +236,8 @@ async function doPageCompile(request, stats, timings, lock) {
   const outputFiles = await OutputCacheManager.promises.savePageFiles(
     getOutputDir(request.project_id, request.user_id),
     buildId,
-    pages
+    pages,
+    synctex
   )
   timings.compileE2E = Date.now() - start
   const { from } = request.currentPages
@@ -253,22 +276,8 @@ async function doCompile(request, stats, timings, lock) {
   }
 
   const compileName = getCompileName(request.project_id, request.user_id)
-  let useFastCompile = false
-  if (request.isInitialCompile || !request.fastCompile) {
-    // Only Current page mode keeps a container. With a new directory, it would
-    // still have the old one.
-    await FastCompileManager.promises.destroy(compileName, 'not used any more')
-  }
-  if (request.fastCompile) {
-    const refusal = FastCompileManager.getRefusal(request)
-    if (refusal) {
-      FastCompileManager.log(compileName, refusal.reason)
-      await FastCompileManager.promises.destroy(compileName, refusal.reason)
-    } else {
-      useFastCompile = true
-      await FastCompileManager.promises.prepareSync(compileName)
-    }
-  }
+  // Nothing in the container may use the project while its files change
+  await TexLiveContainer.promises.prepareSync(compileName, request)
 
   const { resourceList, baseHistoryVersion } = await _syncResources(
     request,
@@ -292,7 +301,7 @@ async function doCompile(request, stats, timings, lock) {
   enableLatexMkMetrics(stats)
 
   // Stop may arrive during resource sync, before there is a process to kill.
-  if (lock.stopRequested) throw compileCancelled()
+  if (lock.stopRequested || request.admissionSignal?.aborted) throw compileCancelled()
 
   try {
     if (request.compileDeadlineExceeded) {
@@ -302,30 +311,40 @@ async function doCompile(request, stats, timings, lock) {
       throw error
     }
     request.onLatexStart?.()
-    const latexOptions = {
-      directory: compileDir,
-      mainFile: request.rootResourcePath,
-      compiler: request.compiler,
-      timeout: request.timeout,
-      image: request.imageName,
-      flags: request.flags,
-      environment: env,
-      compileGroup: request.compileGroup,
-      stopOnFirstError: request.stopOnFirstError,
-      stats,
-      timings,
+    let kill
+    const abortLatex = () => {
+      kill = LatexRunner.promises.killLatex(compileName).catch(err => {
+        logger.warn({ err, compileName }, 'failed to kill disconnected compile')
+      })
     }
-    if (useFastCompile) {
-      await _runFastLatex(
-        compileName,
-        compileDir,
-        request,
-        env,
-        lock,
-        latexOptions
-      )
-    } else {
-      await LatexRunner.promises.runLatex(compileName, latexOptions)
+    try {
+      const latexOptions = {
+        directory: compileDir,
+        mainFile: request.rootResourcePath,
+        compiler: request.compiler,
+        timeout: request.timeout,
+        image: request.imageName,
+        flags: request.flags,
+        environment: env,
+        compileGroup: request.compileGroup,
+        stopOnFirstError: request.stopOnFirstError,
+        stats,
+        timings,
+      }
+      const latex =
+        Settings.clsi?.dockerRunner === true
+          ? _runLatexInContainer(compileName, request, env, lock, latexOptions)
+          : LatexRunner.promises.runLatex(compileName, latexOptions)
+      if (request.timeout === -1 && request.admissionSignal) {
+        request.admissionSignal.addEventListener('abort', abortLatex, { once: true })
+        if (request.admissionSignal.aborted) abortLatex()
+      }
+      await latex
+    } finally {
+      request.admissionSignal?.removeEventListener('abort', abortLatex)
+      // A delayed kill must finish before the lock permits a subsequent compile.
+      await kill
+      request.onLatexEnd?.()
     }
 
     // We use errors to return the validation state. It would be nice to use a
@@ -421,7 +440,7 @@ async function doCompile(request, stats, timings, lock) {
     stats,
     timings,
   })
-  FastCompileManager.setBuild(compileName, buildId)
+  TexLiveContainer.setBuild(compileName, buildId)
   timings.compileE2E = Date.now() - e2eCompileStart
 
   const status = stats['latexmk-errors'] ? 'error' : 'success'
@@ -467,13 +486,13 @@ async function doCompile(request, stats, timings, lock) {
       'sampled performance log'
     )
   }
-  const fastCompileReason =
-    request.fastCompile && FastCompileManager.getRefusal(request)?.code
+  const currentPageCompileReason =
+    request.currentPageCompile && TexLiveContainer.getRefusal(request)?.code
   return {
     outputFiles,
     buildId,
     baseHistoryVersion,
-    ...(fastCompileReason && { fastCompileReason }),
+    ...(currentPageCompileReason && { currentPageCompileReason }),
   }
 }
 
@@ -582,43 +601,53 @@ function _getEnvironment(request) {
   return { ...env, ...imageVariantSettings.env }
 }
 
-// Returns to a normal compile when anything in the warm container fails
-async function _runFastLatex(
-  compileName,
-  compileDir,
-  request,
-  env,
-  lock,
-  options
-) {
-  const warmContainer = await FastCompileManager.promises.getContainer(
-    compileName,
-    request,
-    env,
-    compileDir
-  )
+async function _runLatexInContainer(compileName, request, env, lock, options) {
   // Stop may arrive while there is no process to kill
-  const checkCancelled = async () => {
-    if (lock.stopRequested || request.compileDeadlineExceeded) {
-      await FastCompileManager.promises.destroy(compileName, 'cancelled')
+  const checkCancelled = () => {
+    if (
+      lock.stopRequested ||
+      request.admissionSignal?.aborted ||
+      request.compileDeadlineExceeded
+    ) {
       throw compileCancelled()
     }
   }
-  await checkCancelled()
-  if (warmContainer) {
-    try {
-      return await LatexRunner.promises.runLatex(compileName, {
-        ...options,
-        warmContainer,
-      })
-    } catch (error) {
-      if (error.superseded || error.terminated || error.timedout) throw error
-      FastCompileManager.log(compileName, error.message)
-    }
-    await checkCancelled()
+  const runPlain = async () => {
+    // one from an image that has compiler-init may still use the project
+    await TexLiveContainer.promises.destroy(
+      compileName,
+      'image without compiler-init'
+    )
+    checkCancelled()
+    return await LatexRunner.promises.runLatex(compileName, options)
   }
+  if (TexLiveContainer.isPlainImage(request.imageName)) return await runPlain()
+  const run = async () => {
+    const container = await TexLiveContainer.promises.getContainer(
+      compileName,
+      request,
+      env
+    )
+    checkCancelled()
+    return await LatexRunner.promises.runLatex(compileName, {
+      ...options,
+      container,
+    })
+  }
+  try {
+    return await run()
+  } catch (error) {
+    if (!error.terminated && !error.timedout) checkCancelled()
+    if (error.noCompiler) {
+      request.onLatexStart?.()
+      return await runPlain()
+    }
+    if (!error.retryWithoutPages) throw error
+    TexLiveContainer.log(compileName, error.message)
+  }
+  // once more, in a new container that does not save pages
   request.onLatexStart?.()
-  return await LatexRunner.promises.runLatex(compileName, options)
+  return await run()
 }
 
 async function _saveOutputFiles({
@@ -651,6 +680,9 @@ async function _saveOutputFiles({
 // as fdb files are typically much smaller and only metrics are extracted from them.
 const MAX_FDB_FILE_SIZE = 1024 * 1024 // 1 MB
 
+// Unpacked. Comes from the container of a compile, so it can be a gzip bomb
+const MAX_SYNCTEX_SIZE = 64 * 1024 * 1024
+
 const STOP_COMPILE_TIMEOUT_MS = 30 * 1000
 
 async function _readFdbFile(compileDir) {
@@ -672,9 +704,7 @@ async function stopCompile(projectId, userId) {
     lock.stopRequested = true
     lockReleased = lock.waitForRelease()
   }
-  await FastCompileManager.promises.destroy(compileName, 'stopped', {
-    terminated: true,
-  })
+  await TexLiveContainer.promises.stop(compileName)
   if (!lock) {
     if (!LatexRunner.isRunning(compileName)) return
     logger.warn({ projectId, userId }, 'found running compile without lock')
@@ -703,7 +733,7 @@ async function clearProject(projectId, userId) {
   // and keeps a new compile from starting mid-removal
   const lock = LockManager.acquire(compileDir)
   try {
-    await FastCompileManager.promises.destroy(
+    await TexLiveContainer.promises.destroy(
       getCompileName(projectId, userId),
       'project cleared'
     )
@@ -721,10 +751,7 @@ async function clearProjectWithListing(projectId, userId, allEntries) {
     // skip removal if no directory present
     return
   }
-  await FastCompileManager.promises.destroy(
-    getCompileName(projectId, userId),
-    'project cleared'
-  )
+  await TexLiveContainer.promises.release(getCompileName(projectId, userId))
 
   for (const pathInProject of allEntries) {
     const path = Path.join(compileDir, pathInProject)
@@ -741,7 +768,7 @@ async function _findAllDirs() {
   const root = Settings.path.compilesDir
   const files = await fsPromises.readdir(root)
   const allDirs = files
-    .filter(file => file !== FastCompileManager.FILES_DIR)
+    .filter(file => file !== TexLiveContainer.FILES_DIR)
     .map(file => Path.join(root, file))
   return allDirs
 }
@@ -769,11 +796,14 @@ async function clearExpiredProjects(maxCacheAgeMs) {
         continue
       }
       try {
-        await FastCompileManager.promises.destroy(
+        await TexLiveContainer.promises.destroy(
           Path.basename(dir),
           'project expired'
         )
         await fsPromises.rm(dir, { force: true, recursive: true })
+      } catch (err) {
+        // e.g. a folder that only the user of the container can write
+        logger.warn({ err, dir }, 'could not clear expired project')
       } finally {
         lock.release()
       }
@@ -811,7 +841,14 @@ async function syncFromCode(projectId, userId, filename, line, column, opts) {
   const compileName = getCompileName(projectId, userId)
   const baseDir = Settings.path.synctexBaseDir(compileName)
   const inputFilePath = Path.join(baseDir, filename)
-  const outputFilePath = Path.join(baseDir, 'output.pdf')
+  const pageSynctex = await _findPageSynctex(projectId, userId, opts)
+  // synctex would place code behind the last page of the file on that page
+  const usePageFile =
+    pageSynctex && line <= (await _getLastLine(pageSynctex, inputFilePath))
+  const outputFilePath = Path.join(
+    _getSynctexOutputDir(baseDir, opts),
+    usePageFile ? opts.pageFile : 'output.pdf'
+  )
   const command = [
     'synctex',
     'view',
@@ -839,7 +876,8 @@ async function syncFromCode(projectId, userId, filename, line, column, opts) {
 async function syncFromPdf(projectId, userId, page, h, v, opts) {
   const compileName = getCompileName(projectId, userId)
   const baseDir = Settings.path.synctexBaseDir(compileName)
-  const outputFilePath = `${baseDir}/output.pdf`
+  const pageSynctex = await _findPageSynctex(projectId, userId, opts)
+  const outputFilePath = `${_getSynctexOutputDir(baseDir, opts)}/${pageSynctex ? opts.pageFile : 'output.pdf'}`
   const command = [
     'synctex',
     'edit',
@@ -857,6 +895,105 @@ async function syncFromPdf(projectId, userId, page, h, v, opts) {
     pdfPositions: SynctexOutputParser.parseEditOutput(stdout, baseDir),
     downloadedFromCache,
   }
+}
+
+// Where synctex finds the PDF. The TeX Live container has all builds.
+function _getSynctexOutputDir(baseDir, { buildId }) {
+  if (Settings.clsi?.dockerRunner !== true || !buildId) return baseDir
+  return _getContainerBuildDir(buildId)
+}
+
+function _getContainerBuildDir(buildId) {
+  return Path.join(
+    TexLiveContainer.OUTPUT_DIR,
+    OutputCacheManager.CACHE_SUBDIR,
+    buildId
+  )
+}
+
+// Runs a short TeX Live program for a project
+async function _runHelper(compileName, command, directory, imageName, group) {
+  const timeout = 60 * 1000 // for large projects
+  if (Settings.clsi?.dockerRunner === true) {
+    if (!TexLiveContainer.isPlainImage(imageName)) {
+      try {
+        return await TexLiveContainer.promises.run(
+          compileName,
+          command,
+          imageName,
+          timeout
+        )
+      } catch (error) {
+        if (!error.noCompiler) throw error
+        await TexLiveContainer.promises.destroy(compileName, error.message)
+      }
+    }
+    // A container of its own has only this directory, not all builds
+    const buildDir = _getContainerBuildDir(Path.basename(directory))
+    command = command.map(arg => arg.replace(buildDir, '$COMPILE_DIR'))
+  }
+  return await CommandRunner.promises.run(
+    compileName,
+    command,
+    directory,
+    imageName,
+    timeout,
+    {},
+    group,
+    null
+  )
+}
+
+// Pages of Current page mode are newer than the SyncTeX file of their build.
+// They have their own, for all pages up to the last one that was made.
+async function _findPageSynctex(projectId, userId, { buildId, pageFile }) {
+  if (!pageFile || !buildId || !CommandRunner.canRunSyncTeXInOutputDir()) {
+    return null
+  }
+  if (!OutputCacheManager.PAGE_FILE_REGEX.test(pageFile)) {
+    throw new Errors.InvalidParameter('invalid pageFile')
+  }
+  if (!OutputCacheManager.BUILD_REGEX.test(buildId)) {
+    throw new Errors.InvalidParameter('invalid buildId')
+  }
+  const dir = Path.join(
+    getOutputDir(projectId, userId),
+    OutputCacheManager.CACHE_SUBDIR,
+    buildId
+  )
+  const file = OutputCacheManager.pageSynctexFile(pageFile)
+  try {
+    await _checkFileExists(dir, file)
+  } catch (err) {
+    if (err instanceof Errors.NotFoundError) return null
+    throw err
+  }
+  return Path.join(dir, file)
+}
+
+// The last line of a source file that a SyncTeX file knows, 0 if none
+async function _getLastLine(synctexPath, inputFilePath) {
+  let content
+  try {
+    content = await gunzip(await fsPromises.readFile(synctexPath), {
+      maxOutputLength: MAX_SYNCTEX_SIZE,
+    })
+  } catch (err) {
+    logger.warn({ err, synctexPath }, 'could not read SyncTeX file of a page')
+    return 0
+  }
+  const text = content.toString('latin1')
+  const path = Buffer.from(Path.normalize(inputFilePath)).toString('latin1')
+  const tags = new Set()
+  for (const [, tag, input] of text.matchAll(/^Input:(\d+):(.+)$/gm)) {
+    if (Path.normalize(input) === path) tags.add(tag)
+  }
+  let last = 0
+  // such as "h1,42:4736286,5328281:0,0,0": source file 1, line 42
+  for (const [, tag, line] of text.matchAll(/^[^\d\n](\d+),(\d+)/gm)) {
+    if (tags.has(tag)) last = Math.max(last, parseInt(line, 10))
+  }
+  return last
 }
 
 async function _checkFileExists(dir, filename) {
@@ -903,7 +1040,6 @@ async function _runSynctex(projectId, userId, command, opts) {
   const directory = runInOutputDir
     ? Path.join(outputDir, OutputCacheManager.CACHE_SUBDIR, buildId)
     : getCompileDir(projectId, userId)
-  const timeout = 60 * 1000 // increased to allow for large projects
   const compileName = getCompileName(projectId, userId)
   const compileGroup = runInOutputDir ? 'synctex-output' : 'synctex'
   const defaultImageName =
@@ -953,15 +1089,12 @@ async function _runSynctex(projectId, userId, command, opts) {
         }
       }
       try {
-        const { stdout } = await CommandRunner.promises.run(
+        const { stdout } = await _runHelper(
           compileName,
           command,
           directory,
           imageName || defaultImageName,
-          timeout,
-          {},
-          compileGroup,
-          null
+          compileGroup
         )
         return {
           stdout,
@@ -1019,7 +1152,6 @@ async function wordcount(projectId, userId, filename, image, request) {
   const filePath = `$COMPILE_DIR/${filename}`
   const command = ['texcount', '-nocol', '-inc', filePath]
   const compileDir = getCompileDir(projectId, userId)
-  const timeout = 60 * 1000
   const compileName = getCompileName(projectId, userId)
   const compileGroup = 'wordcount'
 
@@ -1063,15 +1195,12 @@ async function wordcount(projectId, userId, filename, image, request) {
   }
 
   try {
-    const { stdout } = await CommandRunner.promises.run(
+    const { stdout } = await _runHelper(
       compileName,
       command,
       compileDir,
       image,
-      timeout,
-      {},
-      compileGroup,
-      null
+      compileGroup
     )
     const results = _parseWordcountFromOutput(stdout)
     logger.debug(

@@ -27,6 +27,7 @@ import { setAutoPair } from '../extensions/auto-pair'
 import { setAutoComplete } from '../extensions/auto-complete'
 import { usePhrases } from './use-phrases'
 import { setPhrases } from '../extensions/phrases'
+import { focusEditorAutomatically } from '../utils/focus-editor'
 import { setSpellCheckLanguage } from '../extensions/spelling'
 import { setKeybindings } from '../extensions/keybindings'
 import { Highlight } from '../../../../../types/highlight'
@@ -266,7 +267,7 @@ function useCodeMirrorScope(view: EditorView) {
 
       if (!isNewDoc) {
         window.setTimeout(() => {
-          view.focus()
+          focusEditorAutomatically(view)
         }, 0)
       }
     }
@@ -433,7 +434,7 @@ function useCodeMirrorScope(view: EditorView) {
       if (!showVisualRef.current) {
         window.setTimeout(() => {
           view.dispatch(restoreScrollPosition())
-          view.focus()
+          focusEditorAutomatically(view)
         })
       }
     }

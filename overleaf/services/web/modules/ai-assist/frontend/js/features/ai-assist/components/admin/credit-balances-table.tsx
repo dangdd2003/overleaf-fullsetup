@@ -17,6 +17,7 @@ import {
   RowActions,
   useDebouncedSearch,
 } from '@/shared/components/admin-panel'
+import { formatCreditBalance, shownCredits } from '@/shared/utils/format-credit-balance'
 import ConfirmActionModal from './confirm-action-modal'
 import CreditHistoryModal from './credit-history-modal'
 import CreditTablePagination from './credit-table-pagination'
@@ -42,6 +43,9 @@ const label = (user: UserCreditRow) => user.email || user.userId
 
 export default function CreditBalancesTable({ onFlash, refreshKey }: Props) {
   const { t, i18n } = useTranslation()
+  const unlimitedText = t('unlimited', 'Unlimited')
+  const orUnlimited = (value: number | null) =>
+    value == null ? unlimitedText : formatCreditBalance(value, i18n.language)
   const compact = useCompactTable()
   const [query, setQuery] = useState('')
   const [page, setPage] = useState(1)
@@ -394,7 +398,9 @@ export default function CreditBalancesTable({ onFlash, refreshKey }: Props) {
               )}
             </EmptyRow>
           )}
-          {users.map(user => (
+          {users
+            .map(user => ({ user, shown: shownCredits(user) }))
+            .map(({ user, shown }) => (
             <tr
               key={user.userId}
               className={
@@ -421,20 +427,20 @@ export default function CreditBalancesTable({ onFlash, refreshKey }: Props) {
                 )}
                 {compact && (
                   <div className="admin-panel-secondary">
-                    {t('ai_assist_admin_monthly_credits', 'Monthly credits')}: {user.allowance}{' '}
-                    {t('ai_assist_admin_col_total_remaining', 'Total Remaining')}: <strong>{user.remaining}</strong>
+                    {t('ai_assist_admin_monthly_credits', 'Monthly credits')}: {orUnlimited(user.allowance)}{' '}
+                    {t('ai_assist_admin_col_total_remaining', 'Total Remaining')}: <strong>{user.remaining == null ? unlimitedText : formatCreditBalance(shown.remaining, i18n.language)}</strong>
                   </div>
                 )}
-                <div className="admin-panel-secondary d-md-none">{t('ai_assist_admin_col_monthly_used_cap', 'Monthly (Used / Cap)')}: {user.used} / {user.allowance + user.bonus}</div>
-                <div className="admin-panel-secondary d-lg-none">{t('ai_assist_admin_col_topup_wallet', 'Top-Up Wallet')}: {user.topUpRemaining}</div>
+                <div className="admin-panel-secondary d-md-none">{t('ai_assist_admin_col_monthly_used_cap', 'Monthly (Used / Cap)')}: {formatCreditBalance(shown.used, i18n.language)} / {user.allowance == null ? unlimitedText : formatCreditBalance(shown.limit, i18n.language)}</div>
+                <div className="admin-panel-secondary d-lg-none">{t('ai_assist_admin_col_topup_wallet', 'Top-Up Wallet')}: {formatCreditBalance(shown.topUpRemaining, i18n.language)}</div>
                 <div className="admin-panel-secondary d-xl-none">{t('ai_assist_admin_col_next_reset', 'Next reset (local time)')}: {formatCycleDate(user.cycleEnd, i18n.language)}</div>
               </td>
-              <td className="d-none d-md-table-cell admin-panel-cell-nowrap">{user.allowance}</td>
+              <td className="d-none d-md-table-cell admin-panel-cell-nowrap">{orUnlimited(user.allowance)}</td>
               <td className="d-none d-md-table-cell admin-panel-cell-nowrap">
-                {user.used} / {user.allowance + user.bonus}
+                {formatCreditBalance(shown.used, i18n.language)} / {user.allowance == null ? unlimitedText : formatCreditBalance(shown.limit, i18n.language)}
               </td>
-              <td className="d-none d-lg-table-cell">{user.topUpRemaining}</td>
-              {!compact && <td><strong>{user.remaining}</strong></td>}
+              <td className="d-none d-lg-table-cell">{formatCreditBalance(shown.topUpRemaining, i18n.language)}</td>
+              {!compact && <td><strong>{user.remaining == null ? unlimitedText : formatCreditBalance(shown.remaining, i18n.language)}</strong></td>}
               <td className="d-none d-xl-table-cell admin-panel-cell-nowrap">
                 <time dateTime={user.cycleEnd}>
                   {formatCycleDate(user.cycleEnd, i18n.language)}

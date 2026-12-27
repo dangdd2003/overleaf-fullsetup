@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import Settings from '@overleaf/settings'
 
 const { request } = vi.hoisted(() => ({ request: vi.fn() }))
 vi.mock('../../../../file-sync/app/src/GuardedHttpClient.mjs', () => ({ request }))
@@ -8,7 +9,9 @@ const root = '/cloud/remote.php/dav/files/alice/Linked'
 const prop = (href, kind = 'file', version = '&quot;v1&quot;') => `<d:response><d:href>${href}</d:href><d:propstat><d:prop><d:resourcetype>${kind === 'folder' ? '<d:collection/>' : ''}</d:resourcetype><d:getetag>${version}</d:getetag></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>`
 const xml = (...responses) => Buffer.from(`<?xml version="1.0"?><d:multistatus xmlns:d="DAV:">${responses.join('')}</d:multistatus>`)
 const response = body => ({ status: 207, headers: {}, body })
-const adapter = () => createNextcloudDav({ serverUrl: 'https://cloud.example.org/cloud', loginName: 'alice', appPassword: 'secret' }, 'Linked')
+const adapter = (user = {}) => createNextcloudDav({ serverUrl: 'https://cloud.example.org/cloud', loginName: 'alice', appPassword: 'secret', userId: 'alice', ...user }, { folder: 'Linked' })
+// Sabre's encodePath: lower-case escapes, and ( ) : @ are left as they are
+const sabre = path => [...Buffer.from(path)].map(b => /[A-Za-z0-9_\-.~()/:@]/.test(String.fromCharCode(b)) ? String.fromCharCode(b) : `%${b.toString(16).padStart(2, '0')}`).join('')
 const listing = () => request.mockResolvedValueOnce(response(xml(prop(root, 'folder'), prop(`${root}/test.tex`))))
 
 async function rejection(promise) {
@@ -39,11 +42,43 @@ describe('Nextcloud DAV', () => {
   })
   it('reports a file over the size limit as too large', async () => {
     const dav = adapter()
-    expect(await rejection(dav.writeRemote('a.bin', Buffer.alloc(16 * 1024 * 1024 + 1), { expectedVersion: null }))).toMatchObject({ code: 'too_large' })
+    expect(await rejection(dav.writeRemote('a.bin', Buffer.alloc(Settings.maxUploadSize + 1), { expectedVersion: null }))).toMatchObject({ code: 'too_large' })
     listing()
     await dav.listRemote()
     request.mockRejectedValueOnce(Object.assign(new Error(), { code: 'response_too_large' }))
     expect(await rejection(dav.readRemote('test.tex'))).toMatchObject({ code: 'too_large' })
+  })
+  it.each(['chương 1', "Bob's", 'a, b', 'x@y', 'fig (1)'])('walks, creates and writes to the folder "%s"', async name => {
+    const folder = prop(sabre(`${root}/${name}/`), 'folder')
+    request.mockResolvedValueOnce(response(xml(prop(`${root}/`, 'folder'), folder)))
+    request.mockResolvedValueOnce(response(xml(folder, prop(sabre(`${root}/${name}/é.tex`)))))
+    expect([...(await adapter().listRemote()).entries.keys()]).toEqual([name, `${name}/é.tex`])
+    request.mockResolvedValueOnce({ status: 201, headers: {}, body: Buffer.alloc(0) })
+    request.mockResolvedValueOnce(response(xml(folder)))
+    request.mockResolvedValueOnce({ status: 201, headers: { etag: '"v1"' }, body: Buffer.alloc(0) })
+    expect(await adapter().writeRemote(`${name}/a.tex`, Buffer.from('x'), { expectedVersion: null })).toEqual({ id: `${name}/a.tex`, version: '"v1"' })
+  })
+  it('uses the user ID in paths and the login name to sign in', async () => {
+    const home = '/cloud/remote.php/dav/files/u@id/Linked'
+    request.mockResolvedValueOnce(response(xml(prop(home, 'folder'))))
+    expect((await adapter({ loginName: 'alice@example.org', userId: 'u@id' }).listRemote()).entries.size).toBe(0)
+    const [url, { headers }] = request.mock.calls[0]
+    expect(decodeURIComponent(new URL(url).pathname)).toBe(home)
+    expect(headers.Authorization).toBe(`Basic ${Buffer.from('alice@example.org:secret').toString('base64')}`)
+  })
+  it('tells a missing linked folder from a folder that vanished during the walk', async () => {
+    const missing = Object.assign(new Error(), { code: 'http_error', status: 404 })
+    request.mockRejectedValueOnce(missing)
+    expect(await rejection(adapter().listRemote())).toMatchObject({ code: 'folder_missing' })
+    request.mockResolvedValueOnce(response(xml(prop(root, 'folder'), prop(`${root}/sub`, 'folder'))))
+    request.mockRejectedValueOnce(missing)
+    expect(await rejection(adapter().listRemote())).toMatchObject({ code: 'http_error' })
+    request.mockRejectedValueOnce(missing)
+    expect(await adapter().folderMissing()).toBe(true)
+    request.mockResolvedValueOnce(response(xml(prop(root, 'folder'))))
+    expect(await adapter().folderMissing()).toBe(false)
+    request.mockRejectedValueOnce(Object.assign(new Error(), { status: 503 }))
+    expect(await rejection(adapter().folderMissing())).toMatchObject({ status: 503 })
   })
   it('fails a partial walk rather than declaring deletions', async () => {
     request.mockResolvedValueOnce(response(xml(prop(root, 'folder'), prop(`${root}/sub`, 'folder'))))
@@ -121,5 +156,98 @@ describe('Nextcloud DAV', () => {
     request.mockResolvedValueOnce(response(xml(prop(`${root}/new.tex`, 'file', '&quot;v1&quot;'))))
     expect(await dav.moveRemote('test.tex', 'new.tex')).toEqual({ id: 'new.tex', version: '"v1"' })
     expect(request.mock.calls[1][1].headers).toMatchObject({ Overwrite: 'F', 'If-Match': '"v1"', Destination: `https://cloud.example.org${root}/new.tex` })
+  })
+  it('creates the parent folder before moving into it', async () => {
+    const dav = adapter()
+    listing()
+    await dav.listRemote()
+    request.mockResolvedValueOnce({ status: 201, headers: {}, body: Buffer.alloc(0) })
+    request.mockResolvedValueOnce(response(xml(prop(`${root}/sub`, 'folder'))))
+    request.mockResolvedValueOnce({ status: 201, headers: {}, body: Buffer.alloc(0) })
+    request.mockResolvedValueOnce(response(xml(prop(`${root}/sub/test.tex`))))
+    expect(await dav.moveRemote('test.tex', 'sub/test.tex')).toEqual({ id: 'sub/test.tex', version: '"v1"' })
+    expect(request.mock.calls.slice(1).map(([, opts]) => opts.method)).toEqual(['MKCOL', 'PROPFIND', 'MOVE', 'PROPFIND'])
+  })
+  describe('folders below the root folder', () => {
+    const home = 'https://cloud.example.org/cloud/remote.php/dav/files/alice'
+    const path = name => `/cloud/remote.php/dav/files/alice/Overleaf/${name}`
+    const open = folder => createNextcloudDav({ serverUrl: 'https://cloud.example.org/cloud', loginName: 'alice', appPassword: 'secret', userId: 'alice' }, { folder })
+    const nested = () => open('Overleaf/Luận án')
+    const status = code => Object.assign(new Error(), { code: 'http_error', status: code })
+    const done = () => request.mockResolvedValueOnce({ status: 201, headers: {}, body: Buffer.alloc(0) })
+    const fails = code => request.mockRejectedValueOnce(status(code))
+    const finds = (name, kind = 'folder') => request.mockResolvedValueOnce(response(xml(prop(sabre(path(name)), kind))))
+    const calls = () => request.mock.calls.map(([url, { method }]) => `${method} ${decodeURIComponent(url.slice(home.length))}`)
+
+    it('creates each level, keeping those that exist', async () => {
+      fails(405)
+      done()
+      finds('Luận án')
+      await nested().ensureFolder()
+      expect(calls()).toEqual(['MKCOL /Overleaf', 'MKCOL /Overleaf/Luận án', 'PROPFIND /Overleaf/Luận án'])
+    })
+    it.each(['../x', 'Overleaf/../x', 'Overleaf//x', '/x'])('refuses the folder name "%s"', folder => {
+      expect(() => open(folder)).toThrow('invalid_path')
+    })
+    it('moves the folder without overwriting and then works in the new one', async () => {
+      const dav = nested()
+      fails(405)
+      done()
+      expect(await dav.moveFolder('Overleaf/Bản cuối')).toEqual({ status: 'moved' })
+      expect(calls()).toEqual(['MKCOL /Overleaf', 'MOVE /Overleaf/Luận án'])
+      expect(request.mock.lastCall[1].headers).toMatchObject({ Overwrite: 'F', Destination: `${home}/Overleaf/${encodeURIComponent('Bản cuối')}` })
+      request.mockResolvedValueOnce(response(xml(prop(sabre(path('Bản cuối/')), 'folder'), prop(sabre(path('Bản cuối/é.tex'))))))
+      expect([...(await dav.listRemote()).entries.keys()]).toEqual(['é.tex'])
+    })
+    it('reports a taken name while the folder is still there', async () => {
+      const dav = nested()
+      done()
+      fails(412)
+      finds('Luận án')
+      expect(await dav.moveFolder('Overleaf/x', { resume: true })).toEqual({ status: 'taken' })
+      finds('Luận án')
+      expect(await dav.folderMissing()).toBe(false)
+      expect(calls().at(-1)).toBe('PROPFIND /Overleaf/Luận án')
+    })
+    // A server may check the target before the source
+    it.each([404, 412])('adopts the target of an earlier move only when resuming (%i)', async code => {
+      const dav = nested()
+      done()
+      fails(code)
+      fails(404)
+      expect(await dav.moveFolder('Overleaf/x')).toEqual({ status: 'missing' })
+      done()
+      fails(code)
+      fails(404)
+      finds('x')
+      expect(await dav.moveFolder('Overleaf/x', { resume: true })).toEqual({ status: 'adopted' })
+      finds('x')
+      expect(await dav.containerAccessible()).toBe(true)
+      expect(calls().at(-1)).toBe('PROPFIND /Overleaf/x')
+    })
+    it('reports a missing folder when a resumed move left no folder behind', async () => {
+      for (const target of [() => fails(404), () => finds('x', 'file')]) {
+        done()
+        fails(404)
+        fails(404)
+        target()
+        expect(await nested().moveFolder('Overleaf/x', { resume: true })).toEqual({ status: 'missing' })
+      }
+    })
+    it.each([403, 409, 423, 502])('fails on status %i, leaving the result open', async code => {
+      done()
+      fails(code)
+      expect(await rejection(nested().moveFolder('Overleaf/x'))).toMatchObject({ status: code })
+    })
+    it('fails when the folder cannot be checked, or is there after a 404', async () => {
+      done()
+      fails(404)
+      fails(503)
+      expect(await rejection(nested().moveFolder('Overleaf/x'))).toMatchObject({ status: 503 })
+      done()
+      fails(404)
+      finds('Luận án')
+      expect(await rejection(nested().moveFolder('Overleaf/x'))).toMatchObject({ status: 404 })
+    })
   })
 })

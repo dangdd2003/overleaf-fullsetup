@@ -90,6 +90,11 @@ const GithubSyncModule = {
         const { default: GitHubSyncManager } = await import('./app/src/GitHubSyncManager.mjs')
         await GitHubSyncManager.promises.markProjectModified(projectId)
       },
+      listSyncedProjects: async userId => {
+        if (!isEnabled()) return []
+        const { default: GitHubSyncManager } = await import('./app/src/GitHubSyncManager.mjs')
+        return GitHubSyncManager.promises.listProjects(userId)
+      },
       removeGithub: async userId => {
         if (!isEnabled()) return
         const { default: GitHubSyncManager } = await import('./app/src/GitHubSyncManager.mjs')

@@ -1,5 +1,6 @@
 import { getAdminFeatureOverrides, toolGroupSwitches } from '../Subscription/AdminFeatureOverride.mjs'
-import { hasFastCompileAccess } from '../Compile/FastCompileAccess.mjs'
+import { hasCurrentPageCompileAccess } from '../Compile/CurrentPageCompileAccess.mjs'
+import { getSafeCompilers } from '../Compile/PhitexAccess.mjs'
 import _ from 'lodash'
 import OError from '@overleaf/o-error'
 import crypto from 'node:crypto'
@@ -767,7 +768,7 @@ const _ProjectController = {
         affiliations,
       } = userValues
 
-      const canUseFastCompile = await hasFastCompileAccess(userId)
+      const canUseCurrentPageCompile = await hasCurrentPageCompileAccess(userId)
 
       let inEnterpriseCommons = false
       for (const affiliation of affiliations || []) {
@@ -1199,13 +1200,13 @@ const _ProjectController = {
         imageNames,
         gitBridgePublicBaseUrl: Settings.gitBridgePublicBaseUrl,
         gitBridgeEnabled: Features.hasFeature('git-bridge'),
-        googleDriveSyncEnabled: Features.hasFeature('google-drive-sync'),
         wsUrl,
         showSupport: Features.hasFeature('support'),
         showTemplatesServerPro,
         debugPdfDetach,
         showSymbolPalette,
-        canUseFastCompile,
+        canUseCurrentPageCompile,
+        safeCompilers: await getSafeCompilers(project.owner_ref),
         symbolPaletteAvailable:
           Features.hasFeature('symbol-palette') &&
           userValues.adminOverrides.symbolPalette !== false,

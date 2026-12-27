@@ -54,6 +54,8 @@ function AddEmail() {
   } = useUserEmailsContext()
 
   const emailAddressLimit = getMeta('ol-emailAddressLimit') || 10
+  const { hasAffiliationsFeature, recaptchaSiteKey, recaptchaDisabled } =
+    getMeta('ol-ExposedSettings')
   const { ref: recaptchaRef, getReCaptchaToken } = useRecaptcha()
 
   useEffect(() => {
@@ -117,6 +119,12 @@ function AddEmail() {
       .catch(() => {})
   }
 
+  const closeForm = () => {
+    setConfirmationStep(false)
+    setIsFormVisible(false)
+    setNewEmail('')
+  }
+
   if (confirmationStep) {
     return (
       <ConfirmEmailForm
@@ -124,12 +132,12 @@ function AddEmail() {
         resendEndpoint="/user/emails/resend-secondary-confirmation"
         flow="secondary"
         email={newEmail}
-        onSuccessfulConfirmation={getEmails}
-        interstitial={false}
-        onCancel={() => {
-          setConfirmationStep(false)
-          setIsFormVisible(false)
+        onSuccessfulConfirmation={() => {
+          closeForm()
+          getEmails()
         }}
+        interstitial={false}
+        onCancel={closeForm}
       />
     )
   }
@@ -169,15 +177,16 @@ function AddEmail() {
       />
     </>
   )
-  const recaptchaConditions = (
-    <OLCol>
-      <Cell>
-        <div className="affiliations-table-cell-tabbed">
-          <RecaptchaConditions />
-        </div>
-      </Cell>
-    </OLCol>
-  )
+  const recaptchaConditions = recaptchaSiteKey &&
+    !recaptchaDisabled?.addEmail && (
+      <OLCol>
+        <Cell>
+          <div className="affiliations-table-cell-tabbed">
+            <RecaptchaConditions />
+          </div>
+        </Cell>
+      </OLCol>
+    )
 
   if (!isValidEmail(newEmail)) {
     return (
@@ -217,7 +226,7 @@ function AddEmail() {
         <OLCol lg={8}>
           <Cell>
             {InputComponent}
-            {!isSsoAvailableForDomain ? (
+            {hasAffiliationsFeature && !isSsoAvailableForDomain ? (
               <div className="affiliations-table-cell-tabbed">
                 <InstitutionFields
                   countryCode={countryCode}

@@ -22,9 +22,9 @@ describe('GithubSync', function () {
       body.linked.should.equal(false)
     })
 
-    it('returns 404 pull for an unlinked project', async function () {
+    it('returns 404 sync for an unlinked project', async function () {
       const { response, body } = await this.owner.doRequest('POST', {
-        url: `/project/${this.projectId}/github/pull`,
+        url: `/project/${this.projectId}/github/sync`,
         json: true,
       })
       response.statusCode.should.equal(404)

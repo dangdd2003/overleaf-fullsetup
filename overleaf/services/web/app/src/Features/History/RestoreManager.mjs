@@ -199,7 +199,8 @@ const RestoreManager = {
           parentFolderId,
           basename,
           fsPath,
-          fileMetadata,
+          // Without a provider the file is not linked, so it has nothing to refresh
+          isLinkedFile ? fileMetadata : null,
           options.origin,
           userId
         )

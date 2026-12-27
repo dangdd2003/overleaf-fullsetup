@@ -4,7 +4,6 @@ import McpOptions, {
   isSensitiveHeaderKey,
   draftFromMcp,
   mcpOptionsFromDraft,
-  DraftMcpConfig,
 } from '../../../../frontend/js/features/ai-assist/components/mcp-options'
 
 describe('McpOptions', function () {
@@ -41,10 +40,8 @@ describe('McpOptions', function () {
       }
 
       const draft = draftFromMcp(config)
-      expect(draft.serverUrls).to.deep.equal(['https://mcp.lan/search'])
-      expect(draft.headers).to.deep.equal([
-        { key: 'Content-Type', value: 'application/json' },
-      ])
+      expect(draft.serverUrls).to.equal('https://mcp.lan/search')
+      expect(draft.headers).to.equal('Content-Type: application/json')
 
       const options = mcpOptionsFromDraft(draft)
       expect(options.serverUrls).to.deep.equal(['https://mcp.lan/search'])
@@ -61,9 +58,7 @@ describe('McpOptions', function () {
         serverUrls: ['https://search.lan/v1/search'],
         bearerToken: 'legacy-token',
       })
-      expect(draft.headers).to.deep.equal([
-        { key: 'Authorization', value: 'Bearer legacy-token' },
-      ])
+      expect(draft.headers).to.equal('Authorization: Bearer legacy-token')
       expect(mcpOptionsFromDraft(draft).headers).to.deep.equal([
         { key: 'Authorization', value: 'Bearer legacy-token' },
       ])
@@ -76,109 +71,49 @@ describe('McpOptions', function () {
         bearerToken: 'legacy-token',
         headers: [{ key: 'authorization', value: 'Bearer header-token' }],
       })
-      expect(draft.headers).to.deep.equal([
-        { key: 'authorization', value: 'Bearer header-token' },
-      ])
+      expect(draft.headers).to.equal('authorization: Bearer header-token')
+    })
+
+    it('stays the saved token while it is masked', function () {
+      const draft = draftFromMcp({
+        enabled: true,
+        serverUrls: ['https://search.lan/v1/search'],
+        bearerToken: '••••••••',
+      })
+      expect(mcpOptionsFromDraft(draft)).to.deep.equal({
+        serverUrls: ['https://search.lan/v1/search'],
+        bearerToken: '••••••••',
+      })
+      draft.headers = 'Authorization: Bearer new'
+      expect(mcpOptionsFromDraft(draft)).to.deep.equal({
+        serverUrls: ['https://search.lan/v1/search'],
+        headers: [{ key: 'Authorization', value: 'Bearer new' }],
+      })
     })
   })
 
-  describe('component UI rendering and header masking', function () {
-    it('reveals non-sensitive header while hiding sensitive header', function () {
-      const draft: DraftMcpConfig = {
-        serverUrls: ['https://mcp.example.com'],
-        headers: [
-          { key: 'Content-Type', value: 'application/json' },
-          { key: 'Authorization', value: 'Bearer secret-header-456' },
-        ],
-      }
-
-      const { container } = render(
-        <McpOptions value={draft} onChange={() => {}} />
-      )
-
-      // Content-Type value is non-sensitive: rendered as type="text" (revealed, no hiding)
-      const contentTypeInput = container.querySelector(
-        '#ai-web-search-mcp-header-value-0'
-      ) as HTMLInputElement
-      expect(contentTypeInput).to.exist
-      expect(contentTypeInput.type).to.equal('text')
-      expect(contentTypeInput.value).to.equal('application/json')
-
-      // Authorization value is sensitive: rendered as type="password" (hidden)
-      const authHeaderInput = container.querySelector(
-        '#ai-web-search-mcp-header-value-1'
-      ) as HTMLInputElement
-      expect(authHeaderInput).to.exist
-      expect(authHeaderInput.type).to.equal('password')
-      expect(authHeaderInput.value).to.equal('Bearer secret-header-456')
-
-      // Toggling visibility reveals the sensitive header
-      const toggleBtn = container.querySelector(
-        '#ai-web-search-mcp-header-toggle-btn-1'
-      )
-      expect(toggleBtn).to.exist
-      fireEvent.click(toggleBtn!)
-      expect(authHeaderInput.type).to.equal('text')
-    })
-
-    it('maintains revealed state of remaining headers when an earlier header is removed', function () {
-      let draft: DraftMcpConfig = {
-        serverUrls: ['https://mcp.example.com'],
-        headers: [
-          { key: 'Content-Type', value: 'application/json' },
-          { key: 'Authorization', value: 'Bearer token-1' },
-          { key: 'X-Api-Key', value: 'secret-key-2' },
-        ],
-      }
-
-      const { container, rerender } = render(
-        <McpOptions
-          value={draft}
-          onChange={updated => {
-            draft = updated
-          }}
-        />
-      )
-
-      // Reveal header 1 (Authorization)
-      const toggleBtn1 = container.querySelector(
-        '#ai-web-search-mcp-header-toggle-btn-1'
-      )
-      expect(toggleBtn1).to.exist
-      fireEvent.click(toggleBtn1!)
-
-      const authInput = container.querySelector(
-        '#ai-web-search-mcp-header-value-1'
-      ) as HTMLInputElement
-      expect(authInput.type).to.equal('text')
-
-      // Remove header 0 (Content-Type)
-      const removeBtn0 = screen.getByLabelText('Remove header 1')
-      expect(removeBtn0).to.exist
-      fireEvent.click(removeBtn0)
-
-      rerender(
-        <McpOptions
-          value={draft}
-          onChange={updated => {
-            draft = updated
-          }}
-        />
-      )
-
-      // Header 0 is now Authorization, and it MUST still be revealed (type="text")
-      const newHeader0Input = container.querySelector(
-        '#ai-web-search-mcp-header-value-0'
-      ) as HTMLInputElement
-      expect(newHeader0Input.value).to.equal('Bearer token-1')
-      expect(newHeader0Input.type).to.equal('text')
-
-      // Header 1 is now X-Api-Key, and it MUST still be masked (type="password")
-      const newHeader1Input = container.querySelector(
-        '#ai-web-search-mcp-header-value-1'
-      ) as HTMLInputElement
-      expect(newHeader1Input.value).to.equal('secret-key-2')
-      expect(newHeader1Input.type).to.equal('password')
+  it('takes pasted addresses and headers', function () {
+    let draft = draftFromMcp()
+    const { rerender } = render(
+      <McpOptions value={draft} onChange={next => (draft = next)} />
+    )
+    const paste = (label: string, value: string) => {
+      fireEvent.input(screen.getByLabelText(label), {
+        target: { value },
+        inputType: 'insertFromPaste',
+      })
+      rerender(<McpOptions value={draft} onChange={next => (draft = next)} />)
+    }
+    paste('Instance URLs', 'https://a.lan/mcp, https://b.lan/mcp')
+    paste('Custom headers', 'Accept: text/html, */*, X-Api-Key: abc')
+    expect(draft.serverUrls).to.equal('https://a.lan/mcp\nhttps://b.lan/mcp')
+    expect(screen.getByText('2 endpoints')).to.exist
+    expect(mcpOptionsFromDraft(draft)).to.deep.equal({
+      serverUrls: ['https://a.lan/mcp', 'https://b.lan/mcp'],
+      headers: [
+        { key: 'Accept', value: 'text/html, */*' },
+        { key: 'X-Api-Key', value: 'abc' },
+      ],
     })
   })
 })

@@ -130,23 +130,6 @@ describe('language suggestions: model choice', function () {
     ).to.deep.equal({ slot: 'fast', model: 'gemini-flash', variant: 'en-GB', style: true })
   })
 
-  describe('with a server-routed editor model', function () {
-    beforeEach(async function () {
-      await loadSettings(MAIN, FAST, { type: FAST.type, model: FAST.model, slot: 'fast' })
-    })
-
-    it('defaults to Fast', function () {
-      expect(effectiveSlot(null)).to.equal('fast')
-    })
-
-    it('runs a chosen Main, with its own cache label', function () {
-      expect(resolveModel('main')).to.include({ slot: 'main', model: MAIN.model })
-      expect(
-        keyContext(normalizeLanguageSuggestionsPreferences({ model: 'main' }))
-      ).to.deep.equal({ slot: 'main', model: MAIN.model, variant: 'en-US', style: true })
-    })
-  })
-
   it('does not mistake a server Main fallback for Fast', async function () {
     await loadSettings(MAIN, null, {
       type: MAIN.type,

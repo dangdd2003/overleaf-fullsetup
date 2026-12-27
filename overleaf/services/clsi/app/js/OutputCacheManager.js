@@ -128,9 +128,10 @@ async function queueDirOperation(dir, fn) {
  * @param {string} outputDir
  * @param {string} buildId
  * @param {Buffer[]} buffers
+ * @param {Buffer} [synctex] for the pages up to the last one, kept next to it
  * @return {Promise<{path: string, type: string, build: string, size: number}[]>}
  */
-async function savePageFiles(outputDir, buildId, buffers) {
+async function savePageFiles(outputDir, buildId, buffers, synctex) {
   if (!OutputCacheManager.BUILD_REGEX.test(buildId)) {
     throw new Error('invalid build id')
   }
@@ -143,10 +144,17 @@ async function savePageFiles(outputDir, buildId, buffers) {
       size: buffer.length,
     }))
     const files = outputFiles.map(({ path }) => Path.join(buildDir, path))
+    const contents = [...buffers]
+    if (synctex) {
+      files.push(
+        OutputCacheManager.pageSynctexFile(files[files.length - 1])
+      )
+      contents.push(synctex)
+    }
     try {
       for (const [i, file] of files.entries()) {
         // wx: never overwrite a file or follow a symlink
-        await fs.promises.writeFile(file, buffers[i], { flag: 'wx' })
+        await fs.promises.writeFile(file, contents[i], { flag: 'wx' })
       }
     } catch (err) {
       await removePageFiles(files)
@@ -176,11 +184,16 @@ export default OutputCacheManager = {
   // build id is HEXDATE-HEXRANDOM from Date.now() and RandomBytes
   BUILD_REGEX: /^[0-9a-f]+-[0-9a-f]+$/,
   CONTENT_REGEX: /^[0-9a-f]+-[0-9a-f]+$/,
+  PAGE_FILE_REGEX: /^page-[0-9a-f]{16}\.pdf$/, // from savePageFiles
   CACHE_LIMIT: 2, // maximum number of cache directories
   CACHE_AGE: 90 * 60 * 1000, // up to 90 minutes old
 
   init,
   queueDirOperation: callbackify(queueDirOperation),
+
+  pageSynctexFile(pageFile) {
+    return pageFile.replace(/\.pdf$/, '.synctex.gz')
+  },
 
   path(buildId, file) {
     // used by static server, given build id return '.cache/clsi/buildId'

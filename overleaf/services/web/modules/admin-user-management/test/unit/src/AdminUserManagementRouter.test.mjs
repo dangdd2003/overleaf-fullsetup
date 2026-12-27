@@ -14,7 +14,7 @@ import AdminUserManagementRouter from "../../../app/src/AdminUserManagementRoute
 import Features from "../../../../../app/src/infrastructure/Features.mjs";
 import AuthenticationController from "../../../../../app/src/Features/Authentication/AuthenticationController.mjs";
 import AuthorizationMiddleware from "../../../../../app/src/Features/Authorization/AuthorizationMiddleware.mjs";
-import AdminUserSelfServiceEmailsController from "../../../app/src/AdminUserSelfServiceEmailsController.mjs";
+import UserEmailsController from "../../../../../app/src/Features/User/UserEmailsController.mjs";
 import AdminUserAccountRoutes from "../../../app/src/AdminUserAccountRoutes.mjs";
 import AdminUserCredentialsRoutes from "../../../app/src/AdminUserCredentialsRoutes.mjs";
 import AdminUserIntegrationsRoutes from "../../../app/src/AdminUserIntegrationsRoutes.mjs";
@@ -45,14 +45,22 @@ vi.mock(
   }),
 );
 
-vi.mock("../../../app/src/AdminUserSelfServiceEmailsController.mjs", () => ({
+vi.mock("../../../app/src/AdminUserAiController.mjs", () => ({
+  default: { getAiCredits: vi.fn(), getAiHistory: vi.fn(), adjustAiCredits: vi.fn() },
+}));
+
+vi.mock("../../../../../app/src/Features/User/UserEmailsController.mjs", () => ({
   default: {
-    addSecondaryEmail: vi.fn(),
-    confirmSecondaryEmail: vi.fn(),
-    resendSecondaryEmailConfirmationCode: vi.fn(),
-    setDefaultEmail: vi.fn(),
-    deleteSecondaryEmail: vi.fn(),
+    addWithConfirmationCode: vi.fn(),
+    checkNewSecondaryEmailConfirmationCode: vi.fn(),
+    resendNewSecondaryEmailConfirmationCode: vi.fn(),
+    setDefault: vi.fn(),
+    remove: vi.fn(),
   },
+}));
+
+vi.mock("../../../../../app/src/Features/Captcha/CaptchaMiddleware.mjs", () => ({
+  default: { validateCaptcha: vi.fn(() => (req, res, next) => next()) },
 }));
 
 vi.mock(
@@ -73,6 +81,7 @@ vi.mock("../../../../../app/src/infrastructure/RateLimiter.mjs", () => {
 vi.mock("../../../../../app/src/infrastructure/Features.mjs", () => ({
   default: {
     hasFeature: vi.fn(),
+    externalAuthenticationSystemUsed: vi.fn(),
   },
 }));
 
@@ -165,7 +174,6 @@ describe("AdminUserManagementRouter", () => {
     expect(getPaths).toContain("/admin/user");
     expect(getPaths).toContain("/admin/users");
     expect(getPaths).toContain("/admin/users/overview");
-    expect(getPaths).toContain("/admin/users/api/stats");
     expect(getPaths).toContain("/admin/users/api/users");
     expect(getPaths).toContain("/admin/users/api/deleted-users");
     expect(getPaths).toContain("/admin/users/api/search-users");
@@ -204,84 +212,67 @@ describe("AdminUserManagementRouter", () => {
     );
   });
 
-  it("registers self-service email routes with requireLogin when admin-user-management is enabled and affiliations is disabled", () => {
-    Features.hasFeature.mockImplementation((feature) => {
-      if (feature === "admin-user-management") return true;
-      if (feature === "affiliations") return false;
-      return false;
-    });
-    const mockWebRouter = {
-      get: vi.fn(),
-      post: vi.fn(),
-      use: vi.fn(),
-      param: vi.fn(),
-    };
-
-    AdminUserManagementRouter.apply(mockWebRouter);
-
-    const postCalls = mockWebRouter.post.mock.calls;
-    const postPaths = postCalls.map((call) => call[0]);
-
-    expect(postPaths).toContain("/user/emails/secondary");
-    expect(postPaths).toContain("/user/emails/confirm-secondary");
-    expect(postPaths).toContain("/user/emails/resend-secondary-confirmation");
-    expect(postPaths).toContain("/user/emails/default");
-    expect(postPaths).toContain("/user/emails/delete");
-
-    expect(mockWebRouter.post).toHaveBeenCalledWith(
+  describe("self-service email routes", () => {
+    const emailPaths = [
       "/user/emails/secondary",
-      expect.anything(),
-      expect.anything(),
-      AdminUserSelfServiceEmailsController.addSecondaryEmail,
-    );
-    expect(mockWebRouter.post).toHaveBeenCalledWith(
       "/user/emails/confirm-secondary",
-      expect.anything(),
-      expect.anything(),
-      AdminUserSelfServiceEmailsController.confirmSecondaryEmail,
-    );
-    expect(mockWebRouter.post).toHaveBeenCalledWith(
       "/user/emails/resend-secondary-confirmation",
-      expect.anything(),
-      expect.anything(),
-      AdminUserSelfServiceEmailsController.resendSecondaryEmailConfirmationCode,
-    );
-    expect(mockWebRouter.post).toHaveBeenCalledWith(
       "/user/emails/default",
-      expect.anything(),
-      expect.anything(),
-      AdminUserSelfServiceEmailsController.setDefaultEmail,
-    );
-    expect(mockWebRouter.post).toHaveBeenCalledWith(
       "/user/emails/delete",
-      expect.anything(),
-      expect.anything(),
-      AdminUserSelfServiceEmailsController.deleteSecondaryEmail,
-    );
-    expect(AuthenticationController.requireLogin).toHaveBeenCalled();
-  });
+    ];
 
-  it("does not register default and delete email routes when affiliations is enabled", () => {
-    Features.hasFeature.mockImplementation((feature) => {
-      if (feature === "admin-user-management") return true;
-      if (feature === "affiliations") return true;
-      return false;
+    function emailRoutes(...features) {
+      Features.hasFeature.mockImplementation((feature) =>
+        ["admin-user-management", ...features].includes(feature),
+      );
+      const webRouter = { get: vi.fn(), post: vi.fn(), use: vi.fn(), param: vi.fn() };
+      AdminUserManagementRouter.apply(webRouter);
+      return new Map(
+        webRouter.post.mock.calls
+          .filter(([path]) => path.startsWith("/user/emails/"))
+          .map(([path, ...handlers]) => [path, handlers]),
+      );
+    }
+
+    it("are core's handlers, behind login", () => {
+      const requireLogin = vi.fn();
+      AuthenticationController.requireLogin.mockReturnValue(requireLogin);
+      const routes = emailRoutes("multiple-emails");
+      expect([...routes.keys()]).toEqual(emailPaths);
+      for (const handlers of routes.values()) expect(handlers[0]).toBe(requireLogin);
+      expect([...routes.values()].map((handlers) => handlers.at(-1))).toEqual([
+        UserEmailsController.addWithConfirmationCode,
+        UserEmailsController.checkNewSecondaryEmailConfirmationCode,
+        UserEmailsController.resendNewSecondaryEmailConfirmationCode,
+        UserEmailsController.setDefault,
+        UserEmailsController.remove,
+      ]);
     });
-    const mockWebRouter = {
-      get: vi.fn(),
-      post: vi.fn(),
-      use: vi.fn(),
-      param: vi.fn(),
-    };
 
-    AdminUserManagementRouter.apply(mockWebRouter);
+    it("are not registered when emails cannot be confirmed", () => {
+      expect(emailRoutes().size).toBe(0);
+    });
 
-    const postCalls = mockWebRouter.post.mock.calls;
-    const postPaths = postCalls.map((call) => call[0]);
+    it("leave default and delete to the core router with affiliations", () => {
+      const routes = emailRoutes("multiple-emails", "affiliations");
+      expect([...routes.keys()]).toEqual(emailPaths.slice(0, 3));
+    });
 
-    expect(postPaths).toContain("/user/emails/secondary");
-    expect(postPaths).not.toContain("/user/emails/default");
-    expect(postPaths).not.toContain("/user/emails/delete");
+    it("refuse to change the primary email with LDAP or SAML login", () => {
+      const guard = emailRoutes("multiple-emails").get("/user/emails/default").at(-2);
+      const req = { i18n: { translate: (key) => key } };
+      const res = { status: vi.fn().mockReturnThis(), json: vi.fn() };
+      const next = vi.fn();
+
+      Features.externalAuthenticationSystemUsed.mockReturnValue(true);
+      guard(req, res, next);
+      expect(res.status).toHaveBeenCalledWith(403);
+      expect(next).not.toHaveBeenCalled();
+
+      Features.externalAuthenticationSystemUsed.mockReturnValue(false);
+      guard(req, res, next);
+      expect(next).toHaveBeenCalledOnce();
+    });
   });
 
   describe("admin API guards", () => {

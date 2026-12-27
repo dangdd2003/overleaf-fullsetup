@@ -53,6 +53,7 @@ export const ProjectSchema = new Schema(
     deletedDocs: [DeletedDocSchema],
     imageName: { type: String },
     png2pdf: { type: Boolean },
+    temporaryTemplateImport: { type: Boolean },
     brandVariationId: { type: String },
     track_changes: { type: Object },
     tokens: {

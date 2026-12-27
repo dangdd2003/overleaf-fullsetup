@@ -3,9 +3,10 @@ import Settings from '@overleaf/settings'
 import AuthenticationController from '../../../../app/src/Features/Authentication/AuthenticationController.mjs'
 import UserAuditLogHandler from '../../../../app/src/Features/User/UserAuditLogHandler.mjs'
 import { createGitAccountRouter, createGitSyncRouter, sendSyncError } from '../../../git-sync/app/src/GitSyncRouter.mjs'
+import { normalizeServerUrl } from '../../../gitea-sync/app/src/GiteaServerUrl.mjs'
 import GitLabSync from './GitLabSyncProvider.mjs'
 import Credentials from './GitLabCredentialsManager.mjs'
-import Api from './GitLabApiManager.mjs'
+import Api, { GITLAB_COM } from './GitLabApiManager.mjs'
 import OAuth from './GitLabOAuth.mjs'
 
 const { provider, manager } = GitLabSync
@@ -35,21 +36,40 @@ async function callback(req, res) {
     }
     await Credentials.promises.requireAccess(req.user._id)
     const tokens = await OAuth.exchangeCode({ code: req.query.code, verifier: pending.verifier })
-    const user = await Api.promises.getUser(tokens.accessToken)
+    const user = await Api.promises.getUser({ token: tokens.accessToken, serverUrl: GITLAB_COM })
     await Credentials.promises.storeCredentials(req.user._id, {
       gitlabUserId: user.id, gitlabUsername: user.username, email: user.email || `${user.username}@users.noreply.gitlab.com`, ...tokens,
     })
     await UserAuditLogHandler.promises.addEntry(req.user._id, 'link-gitlab', req.user._id, req.ip, {})
-    return res.redirect('/user/settings')
+    return res.redirect('/user/settings#project-sync')
   } catch (err) {
     // A page load, not an API call: back to the settings, which show the error
     logger.warn({ code: err.code }, '[GitLabSync] OAuth callback failed')
-    return res.redirect('/user/settings?gitlab=error')
+    return res.redirect('/user/settings?gitlab=error#project-sync')
   }
+}
+
+// Links the user's own GitLab server with an access token
+async function link(req, res) {
+  try {
+    await Credentials.promises.requireAccess(req.user._id)
+    const accessToken = req.body?.accessToken
+    if (typeof accessToken !== 'string' || accessToken.length < 1 || accessToken.length > 256) {
+      throw Object.assign(new Error('invalid access token'), { code: 'invalidParameters', status: 400 })
+    }
+    const serverUrl = normalizeServerUrl(req.body?.serverUrl)
+    const user = await Api.promises.getUser({ token: accessToken, serverUrl })
+    await Credentials.promises.storeCredentials(req.user._id, {
+      gitlabUserId: user.id, gitlabUsername: user.username, email: user.email || `${user.username}@users.noreply.${new URL(serverUrl).hostname}`, serverUrl, accessToken,
+    })
+    await UserAuditLogHandler.promises.addEntry(req.user._id, 'link-gitlab', req.user._id, req.ip, {})
+    res.json({ ok: true })
+  } catch (err) { sendSyncError(res, err) }
 }
 
 export default {
   apply(router) {
+    router.post('/auth/gitlab/link', AuthenticationController.requireLogin(), link)
     router.get('/auth/gitlab/oauth', AuthenticationController.requireLogin(), start)
     accountRouter.apply(router)
     syncRouter.apply(router)
@@ -58,4 +78,4 @@ export default {
     router.get('/auth/gitlab/callback', AuthenticationController.requireLogin(), callback)
   },
 }
-export { start, callback }
+export { start, callback, link }

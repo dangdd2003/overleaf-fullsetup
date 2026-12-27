@@ -162,7 +162,7 @@ const DocManager = {
     return await MongoManager.getProjectsDocs(
       projectId,
       { include_deleted: false },
-      { _id: true, version: true }
+      { _id: true, version: true, rev: true }
     )
   },
 

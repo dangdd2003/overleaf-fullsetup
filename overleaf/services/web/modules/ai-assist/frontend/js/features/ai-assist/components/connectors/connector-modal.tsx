@@ -36,6 +36,7 @@ import {
 } from '../../connectors/types'
 import {
   connectorErrorMessage,
+  connectorErrorText,
   createConnector,
   notifyConnectorsChanged,
   probeConnector,
@@ -267,7 +268,7 @@ export function ConnectorModal({
       }
       if (!result.ok) {
         setProbeError(
-          result.error ||
+          connectorErrorText(result.error, result.code) ||
             t('connector_probe_server_error', 'Server responded with an error')
         )
       }
@@ -285,7 +286,7 @@ export function ConnectorModal({
 
   // Saving verifies the server at once. The dialog only closes once it
   // connects; a server that needs sign-in is signed in to from here, and one
-  // that fails stays open (as an edit of what was saved) to be fixed.
+  // that fails stays open to be fixed. A new one is not saved until it works.
   const handleSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault()
     if (!name.trim() || !url.trim()) return
@@ -310,7 +311,10 @@ export function ConnectorModal({
         setSignInFor(res.connector)
       } else if (enabled && decision === 'error') {
         setError(
-          res.connector.lastError?.message ||
+          connectorErrorText(
+            res.connector.lastError?.message,
+            res.connector.lastError?.code
+          ) ||
             t('connector_test_unreachable', 'Could not reach the server.')
         )
       } else {

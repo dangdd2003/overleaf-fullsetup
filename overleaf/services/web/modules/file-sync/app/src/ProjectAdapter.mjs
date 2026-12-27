@@ -82,10 +82,16 @@ export function createProjectAdapter(projectId, userId, source, signal) {
         if (kind === 'folder' && row.path === '/') continue
         if (typeof row.path !== 'string' || !row.path.startsWith('/'))
           fail('local_changed')
-        const key = validPath(row.path.slice(1))
+        const key = row.path.slice(1)
         const entity = row[kind]
         if (!entity?._id || entries.has(key)) fail('local_changed')
         const id = String(entity._id)
+        // A name the sync cannot use is listed without content. The sync reports it as skipped
+        // and touches nothing at that path, so it does not block the other entries.
+        if (!SafePath.isCleanPath(key)) {
+          entries.set(key, { id, version: 'invalid_name', kind, entity, doc: null })
+          continue
+        }
         if (isTarget && kind === 'doc' && !isTarget(key, id)) {
           entries.set(key, { id, kind, entity })
           continue
@@ -132,22 +138,24 @@ export function createProjectAdapter(projectId, userId, source, signal) {
       fail('local_changed')
   }
 
+  // The entries of the last listLocal, by entity id. readLocal serves from them.
+  let listed = new Map()
   async function listLocal() {
+    const entries = await snapshot()
+    listed = new Map([...entries.values()].map(entry => [entry.id, entry]))
     return new Map(
-      [...(await snapshot())].map(([key, entry]) => [key, publicEntry(entry)])
+      [...entries].map(([key, entry]) => [key, publicEntry(entry)])
     )
   }
   async function statLocal(relPath) {
     const entry = (await snapshot()).get(validPath(relPath))
     return entry ? publicEntry(entry) : null
   }
+  // Serves the content of the last listing, which is the version the sync
+  // records. Binary files are read from history at that version.
   async function readLocal(id) {
-    const found = byId(
-      await snapshot((key, docId) => docId === String(id)),
-      id
-    )
-    if (!found || found[1].kind === 'folder') fail('local_changed')
-    const entry = found[1]
+    const entry = listed.get(String(id))
+    if (!entry || entry.kind === 'folder') fail('local_changed')
     if (entry.kind === 'doc') return Buffer.from(entry.doc.lines.join('\n'))
     const { stream } = await HistoryManager.promises.requestBlobWithProjectId(
       projectId,

@@ -46,9 +46,9 @@ describe('RequestParser', () => {
     tk.reset()
   })
 
-  describe('fast compile', () => {
+  describe('current page compile', () => {
     beforeEach(ctx => {
-      ctx.settings.enableFastCompile = true
+      ctx.settings.enableCurrentPageCompile = true
       ctx.settings.clsi = {
         dockerRunner: true,
         docker: { allowedImages: ['basicImageName/here:2017-1'] },
@@ -63,20 +63,20 @@ describe('RequestParser', () => {
     it('adds nothing without the new options', ctx => {
       const [err, enabled] = ctx.parse()
       expect(err).to.equal(null)
-      expect(enabled).to.not.have.any.keys('fastCompile', 'currentPages')
-      ctx.settings.enableFastCompile = false
+      expect(enabled).to.not.have.any.keys('currentPageCompile', 'currentPages')
+      ctx.settings.enableCurrentPageCompile = false
       expect(ctx.parse()[1]).to.deep.equal(enabled)
     })
 
-    it('parses fastCompile alone', ctx => {
-      ctx.options.fastCompile = true
+    it('parses currentPageCompile alone', ctx => {
+      ctx.options.currentPageCompile = true
       const [, request] = ctx.parse()
-      expect(request.fastCompile).to.equal(true)
+      expect(request.currentPageCompile).to.equal(true)
       expect(request).to.not.have.property('currentPages')
     })
 
     it('parses currentPages', ctx => {
-      ctx.options.fastCompile = true
+      ctx.options.currentPageCompile = true
       for (const currentPages of [
         { from: 1, to: 1 },
         { from: 3, to: 7 },
@@ -92,11 +92,11 @@ describe('RequestParser', () => {
     it('ignores the options with draft, without the setting or without Docker', ctx => {
       const plain = ctx.parse()[1]
       // also when they are not valid
-      ctx.options.fastCompile = 'yes'
+      ctx.options.currentPageCompile = 'yes'
       ctx.options.currentPages = { from: 0, to: 99 }
-      ctx.settings.enableFastCompile = false
+      ctx.settings.enableCurrentPageCompile = false
       expect(ctx.parse()).to.deep.equal([null, plain])
-      ctx.settings.enableFastCompile = true
+      ctx.settings.enableCurrentPageCompile = true
       ctx.settings.clsi.dockerRunner = false
       expect(ctx.parse()).to.deep.equal([null, plain])
       ctx.settings.clsi.dockerRunner = true
@@ -104,23 +104,23 @@ describe('RequestParser', () => {
       expect(ctx.parse()).to.deep.equal([null, { ...plain, draft: true }])
     })
 
-    it('ignores currentPages without fastCompile', ctx => {
+    it('ignores currentPages without currentPageCompile', ctx => {
       const plain = ctx.parse()[1]
       ctx.options.currentPages = { from: 1, to: 2 }
       expect(ctx.parse()).to.deep.equal([null, plain])
-      ctx.options.fastCompile = false
+      ctx.options.currentPageCompile = false
       expect(ctx.parse()).to.deep.equal([null, plain])
     })
 
-    it('rejects a fastCompile that is not a boolean', ctx => {
-      ctx.options.fastCompile = 'true'
+    it('rejects a currentPageCompile that is not a boolean', ctx => {
+      ctx.options.currentPageCompile = 'true'
       expect(ctx.parse()[0].message).to.equal(
-        'fastCompile attribute should be a boolean'
+        'currentPageCompile attribute should be a boolean'
       )
     })
 
     it('rejects invalid currentPages', ctx => {
-      ctx.options.fastCompile = true
+      ctx.options.currentPageCompile = true
       for (const currentPages of [
         { from: 0, to: 1 },
         { from: 2, to: 1 },
@@ -177,7 +177,7 @@ describe('RequestParser', () => {
       ctx.callback
         .calledWithMatch({
           message:
-            'compiler attribute should be one of: pdflatex, latex, xelatex, lualatex',
+            'compiler attribute should be one of: pdflatex, latex, xelatex, lualatex, phitex',
         })
         .should.equal(true)
     })
@@ -416,10 +416,8 @@ describe('RequestParser', () => {
       }
     })
 
-    it('uses the maximum when no limit is requested', async ctx => {
-      expect((await parseWith(ctx, -1)).timeout).to.equal(
-        ctx.RequestParser.MAX_TIMEOUT * 1000
-      )
+    it('keeps the unlimited sentinel', async ctx => {
+      expect((await parseWith(ctx, -1)).timeout).to.equal(-1)
     })
   })
 

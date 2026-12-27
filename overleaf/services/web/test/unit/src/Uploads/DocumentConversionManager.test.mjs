@@ -382,7 +382,11 @@ describe('DocumentConversionManager', function () {
         sinon.assert.calledWith(
           ctx.fetchUtils.fetchJsonWithResponse,
           sinon.match(url => url.toString() === expectedUrl.toString()),
-          { method: 'POST', json: { some: 'clsi-request' } }
+          {
+            method: 'POST',
+            json: { some: 'clsi-request' },
+            signal: sinon.match.instanceOf(AbortSignal),
+          }
         )
       })
 

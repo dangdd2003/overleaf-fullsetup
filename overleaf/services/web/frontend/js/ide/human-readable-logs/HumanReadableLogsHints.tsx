@@ -189,6 +189,9 @@ const hints: { [ruleId: string]: LogHint } = {
       <Trans i18nKey="log_hint_unknown_graphics_extension" components={[<WikiLink url="https://www.overleaf.com/learn/Errors/LaTeX_Error:_Unknown_graphics_extension:_.gif." key="link" />]} />
     ),
   },
+  hint_no_bounding_box: {
+    formattedContent: () => <Trans i18nKey="log_hint_no_bounding_box" />,
+  },
   hint_unknown_float_option_h: {
     extraInfoURL:
       'https://www.overleaf.com/learn/Errors/LaTeX_Error:_Unknown_float_option_%60H%27',

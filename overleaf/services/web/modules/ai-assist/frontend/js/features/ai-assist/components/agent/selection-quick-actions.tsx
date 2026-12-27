@@ -276,22 +276,22 @@ export function SelectionQuickActions({
           variant="secondary"
           size="sm"
           disabled={disabled}
-          className="ai-assist-starter ai-assist-selection-action ai-assist-suggestion-enter"
-          style={{ animationDelay: `${index * 40}ms` }}
-          leadingIcon={
-            action.edits ? (
-              <PencilSimpleLine
-                size={16}
-                className="ai-assist-empty-state-icon"
-              />
-            ) : (
-              <Lightbulb size={16} className="ai-assist-empty-state-icon" />
-            )
-          }
-          onClick={() => !disabled && onPick(action)}
-        >
-          {actionLabelFor(action.id)}
-        </OLButton>
+            className="ai-assist-starter ai-assist-selection-action ai-assist-suggestion-enter"
+            style={{ animationDelay: `${index * 40}ms` }}
+            leadingIcon={
+              action.edits ? (
+                <PencilSimpleLine
+                  size={16}
+                  className="ai-assist-empty-state-icon"
+                />
+              ) : (
+                <Lightbulb size={16} className="ai-assist-empty-state-icon" />
+              )
+            }
+            onClick={() => !disabled && onPick(action)}
+          >
+            {actionLabelFor(action.id)}
+          </OLButton>
       ))}
     </>
   )

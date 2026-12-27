@@ -356,7 +356,7 @@ describe('ClsiManager', function () {
       }
     })
 
-    describe('fast compile', function () {
+    describe('current page compile', function () {
       const pages = { from: 2, to: 3 }
       const base = { compileBackendClass: 'free', compileGroup: 'standard' }
       async function send(ctx, options) {
@@ -370,25 +370,25 @@ describe('ClsiManager', function () {
         return { result, json }
       }
 
-      it('adds nothing to the request without fastCompile', async function (ctx) {
+      it('adds nothing to the request without currentPageCompile', async function (ctx) {
         const today = (await send(ctx, {})).json
         const { json } = await send(ctx, {
-          fastCompile: false,
+          currentPageCompile: false,
           currentPages: pages,
         })
         expect(json).to.deep.equal(today)
         expect(json.compile.options).to.not.have.any.keys(
-          'fastCompile',
+          'currentPageCompile',
           'currentPages'
         )
       })
 
-      it('sends fastCompile and currentPages', async function (ctx) {
-        const whole = (await send(ctx, { fastCompile: true })).json
-        expect(whole.compile.options.fastCompile).to.equal(true)
+      it('sends currentPageCompile and currentPages', async function (ctx) {
+        const whole = (await send(ctx, { currentPageCompile: true })).json
+        expect(whole.compile.options.currentPageCompile).to.equal(true)
         expect(whole.compile.options).to.not.have.property('currentPages')
         const page = (
-          await send(ctx, { fastCompile: true, currentPages: pages })
+          await send(ctx, { currentPageCompile: true, currentPages: pages })
         ).json
         expect(page.compile.options.currentPages).to.deep.equal(pages)
       })
@@ -396,7 +396,7 @@ describe('ClsiManager', function () {
       it('returns the page answer with the page files', async function (ctx) {
         const path = 'page-0123456789abcdef.pdf'
         ctx.responseBody.compile.currentPages = [2]
-        ctx.responseBody.compile.fastCompileReason = 'compiler'
+        ctx.responseBody.compile.currentPageCompileReason = 'compiler'
         ctx.responseBody.compile.outputFiles = [
           {
             path,
@@ -407,11 +407,11 @@ describe('ClsiManager', function () {
           },
         ]
         const { result } = await send(ctx, {
-          fastCompile: true,
+          currentPageCompile: true,
           currentPages: pages,
         })
         expect(result.currentPages).to.deep.equal([2])
-        expect(result.fastCompileReason).to.equal('compiler')
+        expect(result.currentPageCompileReason).to.equal('compiler')
         expect(result.outputFiles[0]).to.deep.equal({
           path,
           url: `/project/p/build/b/output/${path}`,
@@ -428,7 +428,7 @@ describe('ClsiManager', function () {
           null,
           ctx.project._id,
           ctx.user_id,
-          { ...base, fastCompile: true, currentPages: pages }
+          { ...base, currentPageCompile: true, currentPages: pages }
         )
         expect(result.status).to.equal('page-unavailable')
         sinon.assert.calledOnce(ctx.FetchUtils.fetchStringWithResponse)
@@ -1791,13 +1791,13 @@ describe('ClsiManager', function () {
       expect(request.compile.options.timeout).to.equal(-1)
     })
 
-    it('does not let an external request ask for a fast compile', async function (ctx) {
-      const request = { compile: { options: { fastCompile: true, currentPages: { from: 1, to: 2 } }, resources: [] } }
+    it('does not let an external request ask for a current page compile', async function (ctx) {
+      const request = { compile: { options: { currentPageCompile: true, currentPages: { from: 1, to: 2 } }, resources: [] } }
       await ctx.ClsiManager.promises.sendExternalRequest(ctx.submissionId, request, {
         compileBackendClass: 'free', compileGroup: 'standard',
       })
       const options = ctx.FetchUtils.fetchStringWithResponse.firstCall.args[1].json.compile.options
-      expect(options).to.not.have.any.keys('fastCompile', 'currentPages')
+      expect(options).to.not.have.any.keys('currentPageCompile', 'currentPages')
     })
 
     describe('with a successful compile', function () {

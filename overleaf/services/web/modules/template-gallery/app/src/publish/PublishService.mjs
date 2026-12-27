@@ -1,7 +1,9 @@
 // Templates published from projects on this instance.
 //
 // Each project has at most one gallery template (keyed by sourceProjectId),
-// like the upstream "Manage template" flow. Publishing archives the inputs
+// like the upstream "Manage template" flow. A template can also come from an
+// uploaded ZIP (see TemplateUploads.mjs): it has no sourceProjectId, and
+// `size` counts toward its owner's storage. Publishing archives the inputs
 // and PDF of one fresh compile, stores both in filestore (see
 // TemplateFiles.mjs) and keeps the gallery fields in templateGalleryUploads,
 // in the same shape as a mirrored item so the public pages can show both.
@@ -10,6 +12,9 @@
 // setting allows it): a new template stays `pending` until an admin approves
 // it, and an update of a listed template is kept as a `draft` while the
 // listed version stays live.
+//
+// An owner who unpublishes keeps the template; publishing it again is a new
+// submission, which an admin approves again.
 import archiver from 'archiver'
 import fs from 'node:fs'
 import { Readable } from 'node:stream'
@@ -19,12 +24,13 @@ import Path from 'node:path'
 import { randomInt } from 'node:crypto'
 import { pipeline } from 'node:stream/promises'
 import Settings from '@overleaf/settings'
-import { ObjectId } from '../../../../../app/src/infrastructure/mongodb.mjs'
+import { db, ObjectId } from '../../../../../app/src/infrastructure/mongodb.mjs'
 import ProjectGetter from '../../../../../app/src/Features/Project/ProjectGetter.mjs'
 import CompileManager from '../../../../../app/src/Features/Compile/CompileManager.mjs'
 import HistoryManager from '../../../../../app/src/Features/History/HistoryManager.mjs'
 import ClsiManager from '../../../../../app/src/Features/Compile/ClsiManager.mjs'
 import UserGetter from '../../../../../app/src/Features/User/UserGetter.mjs'
+import { isTurnedOff } from '../../../../admin-user-management/app/src/AdminUserFeatures.mjs'
 import { itemsCol, tagsCol, uploadsCol } from '../persistence/Collections.mjs'
 import { CATEGORIES } from '../util/GalleryCopy.mjs'
 import { itemHref } from '../util/GalleryUrls.mjs'
@@ -33,7 +39,18 @@ import PublishSettings from './PublishSettings.mjs'
 import { LICENSES } from './Licenses.mjs'
 import { logInfo } from '../observability/Log.mjs'
 
-export const STATES = Object.freeze(['pending', 'published', 'rejected', 'unpublished'])
+// `uploaded`: an uploaded ZIP its owner has not submitted yet
+export const STATES = Object.freeze([
+  'uploaded',
+  'pending',
+  'published',
+  'rejected',
+  'unpublished',
+])
+
+// review.state of a template that its owner took out of the gallery. Only the
+// owner can submit it again.
+const WITHDRAWN = 'withdrawn'
 
 export { LICENSES }
 
@@ -45,7 +62,11 @@ export const LIMITS = Object.freeze({
   mainText: 200_000,
 })
 
-const CATEGORY_SLUGS = new Set(CATEGORIES.map(category => category.slug))
+// The gallery home page has no tile for reports, the New project menu does
+const CATEGORY_SLUGS = new Set([
+  ...CATEGORIES.map(category => category.slug),
+  'report',
+])
 const TOKEN_LETTERS = 'abcdefghijklmnopqrstuvwxyz'
 const PDF_MAGIC = '%PDF'
 
@@ -64,14 +85,14 @@ const CONTENT_FIELDS = Object.freeze([
   'mainText',
 ])
 
-function codedError(code, message = code, status = 400) {
+export function codedError(code, message = code, status = 400) {
   const err = new Error(message)
   err.code = code
   err.status = status
   return err
 }
 
-function toObjectId(value) {
+export function toObjectId(value) {
   if (value instanceof ObjectId) return value
   if (typeof value === 'string' && ObjectId.isValid(value)) return new ObjectId(value)
   return null
@@ -129,7 +150,7 @@ function randomToken() {
 }
 
 // A token that no mirrored or published item uses
-async function newToken() {
+export async function newToken() {
   const [items, uploads] = await Promise.all([itemsCol(), uploadsCol()])
   for (let attempt = 0; attempt < 10; attempt++) {
     const token = randomToken()
@@ -174,7 +195,7 @@ async function* fileContents(historyId, hash) {
   yield* stream
 }
 
-async function writeProjectZip({ docs, files, historyId }, path) {
+export async function writeProjectZip({ docs, files, historyId }, path) {
   const archive = archiver('zip')
   for (const [name, doc] of Object.entries(docs)) {
     archive.append(doc.lines.join('\n'), { name: name.replace(/^\//, '') })
@@ -189,7 +210,7 @@ async function writeProjectZip({ docs, files, historyId }, path) {
   await written
 }
 
-async function compileSnapshot(projectId, userId, path) {
+export async function compileSnapshot(projectId, userId, path) {
   let snapshot
   const compile = () => CompileManager.promises.compile(String(projectId), userId, {
     stopOnFirstError: true,
@@ -236,14 +257,15 @@ async function writeCompiledPdf({ projectId, userId, build, clsiServerId }, path
   }
 }
 
-async function assertSize(path) {
+export async function assertSize(path) {
   const { size } = await fs.promises.stat(path)
   if (size > Settings.maxUploadSize) {
     throw codedError('template_too_large', `${size} bytes`, 413)
   }
+  return size
 }
 
-function snapshotMetadata({ docs, rootResourcePath, compiler, imageName }) {
+export function snapshotMetadata({ docs, rootResourcePath, compiler, imageName }) {
   const doc = docs[`/${rootResourcePath}`] ?? docs[rootResourcePath]
   const text = doc?.lines.join('\n')
   return {
@@ -272,10 +294,17 @@ async function getProject(projectId) {
 /**
  * What the given user may do with the project's template: 'direct' for an
  * admin, 'review' for its owner when submissions are on, otherwise null.
+ * Null too when an admin switched publishing off for the user.
  */
 export async function publishModeFor({ project, userId, isAdmin }) {
+  if (!isAdmin && !sameId(project.owner_ref, userId)) return null
+  return ownPublishMode({ userId, isAdmin })
+}
+
+/** The publish mode for the user's own templates. */
+export async function ownPublishMode({ userId, isAdmin }) {
+  if (await isTurnedOff(userId, 'templatePublishing')) return null
   if (isAdmin) return 'direct'
-  if (!sameId(project.owner_ref, userId)) return null
   const { allowUserSubmissions } = await PublishSettings.get()
   return allowUserSubmissions ? 'review' : null
 }
@@ -499,8 +528,8 @@ export async function changeOwner(projectId, newOwnerId) {
 }
 
 /**
- * The project owner withdraws: a pending update is dropped, otherwise the
- * template is removed from the gallery and deleted.
+ * The project owner withdraws a pending update, or else takes the template out
+ * of the gallery or the review queue.
  */
 export async function withdrawForProject({ projectId, userId, isAdmin, expectedVersion }) {
   const project = await getProject(projectId)
@@ -511,12 +540,200 @@ export async function withdrawForProject({ projectId, userId, isAdmin, expectedV
   const doc = await col.findOne({ sourceProjectId: project._id })
   if (!doc) throw codedError('template_not_found', 'no template', 404)
   checkVersion(doc, expectedVersion)
-  if (doc.draft) {
+  return withdraw(doc, { userId, updateOnly: Boolean(doc.draft) })
+}
+
+// `updateOnly` drops the pending update of a listed template, which stays
+// listed. Otherwise the template is unpublished, with any pending update.
+async function withdraw(doc, { userId, updateOnly }) {
+  const col = await uploadsCol()
+  if (updateOnly) {
+    if (!doc.draft) throw codedError('invalid_state', 'no pending update', 409)
     await dropDraft(doc)
   } else {
-    await remove(doc)
+    if (doc.state !== 'published' && doc.state !== 'pending') {
+      throw codedError('invalid_state', `cannot unpublish a ${doc.state} template`, 409)
+    }
+    const now = new Date()
+    await updateCurrent(col, doc, {
+      $set: {
+        state: 'unpublished',
+        review: { state: WITHDRAWN, by: toObjectId(userId), at: now },
+        updatedAt: now,
+      },
+      $unset: { draft: '' },
+    })
+    await TemplateFiles.removeVersion(doc._id, doc.draft?.version)
   }
   return { template: ownerView(await col.findOne({ _id: doc._id })) }
+}
+
+// ---------------------------------------------------------------------------
+// the user's own templates (template management page)
+
+async function findOwn(token, userId) {
+  const doc = await findByToken(token)
+  if (!sameId(doc.owner, userId)) {
+    throw codedError('template_not_found', 'not the owner', 404)
+  }
+  return doc
+}
+
+const isUpload = doc => !doc.sourceProjectId
+
+// The projects the templates come from, by id. A deleted project is absent.
+async function sourceProjectsOf(docs) {
+  const ids = docs.map(doc => toObjectId(doc.sourceProjectId)).filter(Boolean)
+  if (ids.length === 0) return new Map()
+  const projects = await db.projects
+    .find({ _id: { $in: ids } }, { projection: { name: 1 } })
+    .toArray()
+  return new Map(projects.map(project => [String(project._id), project]))
+}
+
+// Where a template comes from. The template of an existing project can only be
+// unpublished, not deleted.
+function sourceView(doc, projects) {
+  const project = projects.get(String(doc.sourceProjectId))
+  return {
+    source: isUpload(doc) ? 'upload' : 'project',
+    project: project ? { id: String(project._id), name: project.name } : null,
+    size: isUpload(doc) ? doc.size || 0 : null,
+    deletable: !project,
+  }
+}
+
+/** Every template of the user, newest activity first. */
+export async function listOwn(userId) {
+  const col = await uploadsCol()
+  const docs = await col
+    .find({ owner: toObjectId(userId) }, { projection: VIEW_PROJECTION })
+    .sort({ updatedAt: -1, _id: -1 })
+    .toArray()
+  const projects = await sourceProjectsOf(docs)
+  return docs.map(doc => ({
+    id: String(doc._id),
+    ...ownerView(doc),
+    ...sourceView(doc, projects),
+    updatedAt: doc.updatedAt || null,
+  }))
+}
+
+/**
+ * Publishes (admin) or submits for review an uploaded template that is not in
+ * the gallery or the review queue.
+ */
+export async function publishUpload({ token, userId, isAdmin, fields, expectedVersion }) {
+  const doc = await findOwn(token, userId)
+  if (!isUpload(doc)) throw codedError('invalid_state', 'not an upload', 409)
+  const mode = await ownPublishMode({ userId, isAdmin })
+  if (!mode) throw codedError('submissions_disabled', 'not allowed', 403)
+  const form = parseFields(fields)
+  checkVersion(doc, expectedVersion)
+  if (doc.state === 'published' || doc.state === 'pending') {
+    throw codedError('invalid_state', `the template is ${doc.state}`, 409)
+  }
+  const col = await uploadsCol()
+  // Read before the copy, so that a failure here leaves no copied files
+  const tags = await tagsFor(form.category)
+  const recentOrder = await nextRecentOrder()
+  // An admin reviews one version. Give every submission its own, so that an
+  // approval of the previous one cannot list this one.
+  const version = doc.state === 'uploaded' ? doc.version : await copyVersion(col, doc)
+  const now = new Date()
+  const set = {
+    version,
+    title: form.title,
+    slug: slugify(form.title),
+    author: form.author,
+    description: form.description,
+    license: form.license,
+    tags,
+    lastUpdatedAt: now,
+    updatedAt: now,
+  }
+  const update = { $set: set }
+  if (mode === 'direct') {
+    Object.assign(set, {
+      state: 'published',
+      review: { state: 'approved', by: toObjectId(userId), at: now },
+      recentOrder,
+      publishedAt: now,
+    })
+  } else {
+    Object.assign(set, { state: 'pending', submittedAt: now })
+    update.$unset = { review: '' }
+  }
+  try {
+    await updateCurrent(col, doc, update)
+  } catch (err) {
+    if (err.code === 'submission_changed' && version !== doc.version) {
+      await TemplateFiles.removeVersion(doc._id, version)
+    }
+    throw err
+  }
+  if (version !== doc.version) await TemplateFiles.removeVersion(doc._id, doc.version)
+  logInfo('tg.publish.published', {
+    templateId: String(doc._id),
+    userId: String(userId),
+    mode,
+    version,
+  })
+  return { mode, template: ownerView(await col.findOne({ _id: doc._id })) }
+}
+
+// Copies the files of the current version to a new one and returns its number
+async function copyVersion(col, doc) {
+  const version = doc.lastVersion + 1
+  await updateCurrent(col, doc, { $set: { lastVersion: version } })
+  doc.lastVersion = version
+  const dir = await fs.promises.mkdtemp(Path.join(os.tmpdir(), 'tg-publish-'))
+  try {
+    for (const format of TemplateFiles.FORMATS) {
+      const path = Path.join(dir, format)
+      await TemplateFiles.downloadTo(doc._id, doc.version, format, path)
+      await TemplateFiles.upload(doc._id, version, format, path)
+    }
+  } catch (err) {
+    await TemplateFiles.removeVersion(doc._id, version)
+    throw err
+  } finally {
+    await fs.promises.rm(dir, { recursive: true, force: true })
+  }
+  return version
+}
+
+export async function withdrawOwn({ token, userId, expectedVersion, updateOnly = false }) {
+  const doc = await findOwn(token, userId)
+  checkVersion(doc, expectedVersion)
+  return withdraw(doc, { userId, updateOnly })
+}
+
+export async function removeOwn({ token, userId, expectedVersion }) {
+  const doc = await findOwn(token, userId)
+  checkVersion(doc, expectedVersion)
+  await removeDeletable(doc)
+}
+
+/** One file of the user's own template: the live version or its update. */
+export async function ownFile({ token, userId, version, format }) {
+  return versionFile(await findOwn(token, userId), version, format)
+}
+
+/**
+ * Deletes what a removed account uploaded but did not have in the gallery.
+ * Published templates stay, as those from projects do.
+ */
+export async function removeUnlistedUploads(userId) {
+  const col = await uploadsCol()
+  const docs = await col
+    .find({
+      owner: toObjectId(userId),
+      sourceProjectId: { $exists: false },
+      state: { $ne: 'published' },
+    })
+    .toArray()
+  for (const doc of docs) await remove(doc)
 }
 
 // ---------------------------------------------------------------------------
@@ -561,6 +778,14 @@ async function dropDraft(doc, review = null) {
   await TemplateFiles.removeVersion(doc._id, doc.draft?.version)
 }
 
+async function removeDeletable(doc) {
+  const projects = await sourceProjectsOf([doc])
+  if (!sourceView(doc, projects).deletable) {
+    throw codedError('template_of_project', 'its project still exists', 409)
+  }
+  await remove(doc)
+}
+
 async function remove(doc) {
   const col = await uploadsCol()
   const result = await col.deleteOne(current(doc))
@@ -569,12 +794,26 @@ async function remove(doc) {
   if (doc.draft) await TemplateFiles.removeVersion(doc._id, doc.draft.version)
 }
 
+// Only what its owner submitted can be listed: not an upload that was never
+// submitted, nor a template its owner took out of the gallery.
+function isApprovable(doc) {
+  return Boolean(
+    doc.draft ||
+      doc.state === 'pending' ||
+      doc.state === 'rejected' ||
+      (doc.state === 'unpublished' && doc.review?.state !== WITHDRAWN)
+  )
+}
+
 /**
  * Lists the template, or its pending update, in the gallery.
  */
 export async function approve(token, adminId, expectedVersion) {
   const doc = await findByToken(token)
   checkVersion(doc, expectedVersion)
+  if (!isApprovable(doc)) {
+    throw codedError('invalid_state', `cannot approve a ${doc.state} template`, 409)
+  }
   const col = await uploadsCol()
   const now = new Date()
   const set = {
@@ -592,7 +831,7 @@ export async function approve(token, adminId, expectedVersion) {
   }
   await updateCurrent(col, doc, { $set: set, $unset: { draft: '' } })
   if (doc.draft) await TemplateFiles.removeVersion(doc._id, doc.version)
-  return adminView({ ...doc, ...set, draft: null })
+  return adminItem({ ...doc, ...set, draft: null })
 }
 
 /**
@@ -620,7 +859,7 @@ export async function reject(token, adminId, expectedVersion, reason) {
   } else {
     throw codedError('invalid_state', `cannot reject a ${doc.state} template`, 409)
   }
-  return adminView(await col.findOne({ _id: doc._id }))
+  return adminItem(await col.findOne({ _id: doc._id }))
 }
 
 /**
@@ -644,13 +883,13 @@ export async function unpublish(token, adminId, expectedVersion) {
       },
     }
   )
-  return adminView(await col.findOne({ _id: doc._id }))
+  return adminItem(await col.findOne({ _id: doc._id }))
 }
 
 export async function removeByToken(token, expectedVersion) {
   const doc = await findByToken(token)
   checkVersion(doc, expectedVersion)
-  await remove(doc)
+  await removeDeletable(doc)
 }
 
 // ---------------------------------------------------------------------------
@@ -666,7 +905,7 @@ const ADMIN_FILTERS = Object.freeze({
 
 export const ADMIN_FILTER_NAMES = Object.freeze(Object.keys(ADMIN_FILTERS))
 
-function adminView(doc, owners = new Map()) {
+function adminView(doc, owners = new Map(), projects = new Map()) {
   const owner = owners.get(String(doc.owner))
   return {
     id: String(doc._id),
@@ -674,6 +913,8 @@ function adminView(doc, owners = new Map()) {
     state: doc.state,
     href: itemHref(doc),
     projectId: doc.sourceProjectId ? String(doc.sourceProjectId) : null,
+    ...sourceView(doc, projects),
+    approvable: isApprovable(doc),
     owner: {
       id: doc.owner ? String(doc.owner) : null,
       email: owner?.email || null,
@@ -694,6 +935,10 @@ function adminView(doc, owners = new Map()) {
     updatedAt: doc.updatedAt || null,
     opens: doc.stats?.opens || 0,
   }
+}
+
+async function adminItem(doc) {
+  return adminView(doc, undefined, await sourceProjectsOf([doc]))
 }
 
 async function ownersOf(docs) {
@@ -726,9 +971,12 @@ export async function listForAdmin({ filter = 'review', ownerId, page = 1, pageS
     .skip((page - 1) * pageSize)
     .limit(pageSize)
     .toArray()
-  const owners = await ownersOf(docs)
+  const [owners, projects] = await Promise.all([
+    ownersOf(docs),
+    sourceProjectsOf(docs),
+  ])
   return {
-    items: docs.map(doc => adminView(doc, owners)),
+    items: docs.map(doc => adminView(doc, owners, projects)),
     total,
     page,
     totalPages: Math.ceil(total / pageSize),
@@ -748,11 +996,14 @@ export async function countsForAdmin() {
 }
 
 /**
- * Streams one file of a template version for the admin review. Only the live
- * version and the pending update can be read.
+ * One file of a template version for the admin review. Only the live version
+ * and the pending update can be read.
  */
 export async function adminFile(token, version, format) {
-  const doc = await findByToken(token)
+  return versionFile(await findByToken(token), version, format)
+}
+
+function versionFile(doc, version, format) {
   const v = Number(version)
   if (v !== doc.version && v !== doc.draft?.version) {
     throw codedError('template_not_found', 'unknown version', 404)
@@ -765,6 +1016,7 @@ export default {
   LICENSES,
   LIMITS,
   ADMIN_FILTER_NAMES,
+  toObjectId,
   parseFields,
   slugify,
   publishModeFor,
@@ -773,6 +1025,13 @@ export default {
   publishFromProject,
   changeOwner,
   withdrawForProject,
+  ownPublishMode,
+  listOwn,
+  publishUpload,
+  withdrawOwn,
+  removeOwn,
+  ownFile,
+  removeUnlistedUploads,
   approve,
   reject,
   unpublish,

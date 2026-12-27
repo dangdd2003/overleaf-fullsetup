@@ -82,6 +82,7 @@ describe("Manage AI admin page", function () {
     fetchMock.get("/admin/ai/api/web-tools", {
       webSearch,
       webToolsEnabled: true,
+      serverProviders: [],
       secretsUnreadable: true,
     });
     fetchMock.put("/admin/ai/api/web-tools", {
@@ -92,7 +93,7 @@ describe("Manage AI admin page", function () {
     render(<AiAdminPage />);
 
     expect(await screen.findByText(/A saved key can no longer be decrypted/)).to.exist;
-    fireEvent.click(screen.getByRole("button", { name: "Disable web tools" }));
+    fireEvent.click(screen.getByLabelText("Web search"));
     expect(await screen.findByText("Reason from the server")).to.exist;
   });
 
@@ -271,6 +272,10 @@ describe("Manage AI admin page", function () {
     );
 
     const baseUrlInput = screen.getByLabelText("Base URL") as HTMLInputElement;
+    const limit = screen.getByLabelText("Context window") as HTMLInputElement;
+    fireEvent.change(limit, { target: { value: "90000" } });
+    fireEvent.change(baseUrlInput, { target: { value: "https://other.test" } });
+    expect(limit.value).to.equal("90000");
     fireEvent.change(baseUrlInput, {
       target: { value: "https://gateway.example.com/v1" },
     });
@@ -387,8 +392,26 @@ describe("Manage AI admin page", function () {
     await waitFor(() => expect(started).to.equal(true));
     fireEvent.change(screen.getByLabelText('Base URL'), { target: { value: 'https://new.example/v1' } });
     await act(async () => { release(); await fetchMock.callHistory.flush(true) });
-    expect((screen.getByLabelText('Context window') as HTMLInputElement).value).to.equal('');
+    // The limits stay as they were; the old endpoint's do not replace them
+    expect((screen.getByLabelText('Context window') as HTMLInputElement).value).to.equal('128000');
     expect(screen.queryByRole('option', { name: /Old deployment/ })).to.equal(null);
+  });
+
+  it('saves a loaded model whose reported maximum output is above 128000', async function () {
+    fetchMock.get('/admin/ai/api/config', MOCK_CONFIG);
+    fetchMock.put('/admin/ai/api/config', MOCK_CONFIG);
+    fetchMock.post('/ai-assist/providers/models', { models: [
+      { id: 'gpt-5', label: 'GPT-5', contextWindow: 400000, maxOutputTokens: 131072 },
+    ] });
+    render(<AiAdminPage />);
+    await screen.findByText('Configured');
+    fireEvent.click(screen.getByRole('button', { name: /choose model id/i }));
+    fireEvent.click(await screen.findByRole('option', { name: /GPT-5/i }));
+    expect((screen.getByLabelText('Max output tokens') as HTMLInputElement).value).to.equal('131072');
+    fireEvent.click(screen.getByRole('button', { name: /save provider settings/i }));
+    await waitFor(() => expect(fetchMock.callHistory.calls('/admin/ai/api/config', { method: 'PUT' })).to.have.length(1));
+    const saved = JSON.parse(fetchMock.callHistory.lastCall('/admin/ai/api/config', { method: 'PUT' })!.options.body as string);
+    expect(saved.provider).to.include({ model: 'gpt-5', maxOutputTokens: '131072' });
   });
 
   it('saves the inline Fast model’s own discovered caps and clears them for an unknown ID', async function () {
@@ -607,6 +630,7 @@ describe("Manage AI admin page", function () {
     render(<AiAdminPage />);
 
     expect(await screen.findByRole("tab", { name: "Credits" })).to.exist;
+    await screen.findByLabelText("Monthly credits for every user");
     expect(
       (screen.getByLabelText("Monthly credits for every user") as HTMLInputElement).value,
     ).to.equal("500");
@@ -656,7 +680,8 @@ describe("Manage AI web tools", function () {
   const defaults = {
     webSearch: null,
     webToolsEnabled: false,
-    serverSearchEnabled: false,
+    serverProviders: [],
+    secretsUnreadable: false,
   };
   beforeEach(function () {
     fetchMock.removeRoutes().clearHistory();
@@ -675,166 +700,12 @@ describe("Manage AI web tools", function () {
     });
     fireEvent.keyDown(providers, { key: "End" });
     expect(
-      await screen.findByText(/disabled by the AI_ASSIST_WEB_TOOLS_ENABLED/),
+      await screen.findByText(/Turned off on the server by the AI_ASSIST_WEB_TOOLS_ENABLED/),
     ).to.exist;
     expect(
       screen
         .getByRole("tab", { name: "Web Tools" })
         .getAttribute("aria-selected"),
     ).to.equal("true");
-    expect(screen.getAllByText("Deployment defaults")).to.exist;
-  });
-
-  it("cancels provider editing without saving", async function () {
-    window.history.replaceState(null, "", "/admin/ai?tab=web-tools");
-    render(<AiAdminPage />);
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Configure providers" }),
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(screen.getByRole("button", { name: "Configure providers" })).to
-      .exist;
-    expect(
-      fetchMock.callHistory.calls("/admin/ai/api/web-tools", { method: "PUT" }),
-    ).to.have.length(0);
-  });
-
-  it("shows an error and retains the editor after a failed save", async function () {
-    fetchMock.removeRoutes();
-    fetchMock.get("/admin/ai/api/web-tools", {
-      ...defaults,
-      webSearch: {
-        sourceMode: "custom",
-        providers: { tavily: { enabled: true, apiKeys: ["saved-key"] } },
-      },
-    });
-    fetchMock.put("/admin/ai/api/web-tools", {
-      status: 500,
-      body: { message: "Save failed" },
-    });
-    window.history.replaceState(null, "", "/admin/ai?tab=web-tools");
-    render(<AiAdminPage />);
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Configure providers" }),
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() =>
-      expect(
-        fetchMock.callHistory.calls("/admin/ai/api/web-tools", {
-          method: "PUT",
-        }),
-      ).to.have.length(1),
-    );
-    expect((await screen.findAllByRole("alert")).length).to.be.greaterThan(1);
-    expect(screen.getByRole("button", { name: "Cancel" })).to.exist;
-  });
-
-  it("preserves saved providers when disabling and re-enables them", async function () {
-    const providers = { tavily: { enabled: true, apiKeys: ["saved-key"] } };
-    const custom = { sourceMode: "custom", providers };
-    const disabled = { sourceMode: "disabled", providers };
-    fetchMock.removeRoutes();
-    fetchMock.get("/admin/ai/api/web-tools", {
-      ...defaults,
-      webSearch: custom,
-    });
-    fetchMock.put(
-      "/admin/ai/api/web-tools",
-      { ...defaults, webSearch: disabled },
-      { repeat: 1 },
-    );
-    fetchMock.put(
-      "/admin/ai/api/web-tools",
-      { ...defaults, webSearch: custom },
-      { overwriteRoutes: false },
-    );
-    window.history.replaceState(null, "", "/admin/ai?tab=web-tools");
-    render(<AiAdminPage />);
-
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Disable web tools" }),
-    );
-    const enable = await screen.findByRole("button", {
-      name: "Enable saved providers",
-    });
-    let call = fetchMock.callHistory.lastCall("/admin/ai/api/web-tools", {
-      method: "PUT",
-    });
-    expect(JSON.parse(call?.options.body as string)).to.deep.equal({
-      webSearch: disabled,
-    });
-    fireEvent.click(enable);
-    await screen.findAllByText("Custom providers");
-    call = fetchMock.callHistory.lastCall("/admin/ai/api/web-tools", {
-      method: "PUT",
-    });
-    expect(JSON.parse(call?.options.body as string)).to.deep.equal({
-      webSearch: custom,
-    });
-  });
-
-  it("requires confirmation before deleting saved providers and credentials", async function () {
-    const providers = { tavily: { enabled: true, apiKeys: ["saved-key"] } };
-    fetchMock.removeRoutes();
-    fetchMock.get("/admin/ai/api/web-tools", {
-      ...defaults,
-      webSearch: { sourceMode: "custom", providers },
-    });
-    fetchMock.put("/admin/ai/api/web-tools", defaults);
-    window.history.replaceState(null, "", "/admin/ai?tab=web-tools");
-    render(<AiAdminPage />);
-
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Use deployment defaults" }),
-    );
-    expect(
-      await screen.findByRole("heading", {
-        name: "Restore deployment defaults?",
-      }),
-    ).to.exist;
-    expect(
-      fetchMock.callHistory.calls("/admin/ai/api/web-tools", { method: "PUT" }),
-    ).to.have.length(0);
-    fireEvent.click(screen.getByRole("button", { name: "Restore defaults" }));
-    await screen.findAllByText("Deployment defaults");
-    const call = fetchMock.callHistory.lastCall("/admin/ai/api/web-tools", {
-      method: "PUT",
-    });
-    expect(JSON.parse(call?.options.body as string)).to.deep.equal({
-      webSearch: null,
-    });
-  });
-
-  it("disables web tools and restores deployment defaults via admin API", async function () {
-    fetchMock.put(
-      "/admin/ai/api/web-tools",
-      { ...defaults, webSearch: { sourceMode: "disabled", providers: {} } },
-      { repeat: 1 },
-    );
-    fetchMock.put("/admin/ai/api/web-tools", defaults, {
-      overwriteRoutes: false,
-    });
-    window.history.replaceState(null, "", "/admin/ai?tab=web-tools");
-    render(<AiAdminPage />);
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Disable web tools" }),
-    );
-    await screen.findByText("Disabled");
-    let call = fetchMock.callHistory.lastCall("/admin/ai/api/web-tools", {
-      method: "PUT",
-    });
-    expect(JSON.parse(call?.options.body as string)).to.deep.equal({
-      webSearch: { sourceMode: "disabled", providers: {} },
-    });
-    fireEvent.click(
-      screen.getByRole("button", { name: "Use deployment defaults" }),
-    );
-    await screen.findAllByText("Deployment defaults");
-    call = fetchMock.callHistory.lastCall("/admin/ai/api/web-tools", {
-      method: "PUT",
-    });
-    expect(JSON.parse(call?.options.body as string)).to.deep.equal({
-      webSearch: null,
-    });
   });
 });

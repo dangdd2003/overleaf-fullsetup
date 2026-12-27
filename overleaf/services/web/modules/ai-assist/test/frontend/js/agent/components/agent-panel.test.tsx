@@ -579,7 +579,7 @@ describe('AgentPanel', function () {
 
   it('seeds the transcript from a previously saved conversation on mount', function () {
     // The chat open in the panel, with turns this browser already holds
-    customLocalStorage.setItem(`ai-assist:chat-id:${PROJECT_ID}`, 'chat_seeded')
+    customLocalStorage.setItem(`ai-assist:chat-id:anonymous:${PROJECT_ID}`, 'chat_seeded')
     saveConversation(PROJECT_ID, 'chat_seeded', [
       { id: 'u0', role: 'user', text: 'what did we talk about last time?' },
     ])
@@ -594,12 +594,12 @@ describe('AgentPanel', function () {
   })
 
   it('keeps the active background run going when New chat is clicked', async function () {
-    customLocalStorage.setItem('ai-assist:active-run:' + PROJECT_ID, 'run-123')
+    customLocalStorage.setItem('ai-assist:active-run:anonymous:' + PROJECT_ID, 'run-123')
     customLocalStorage.setItem(
-      'ai-assist:active-run-start:' + PROJECT_ID,
+      'ai-assist:active-run-start:anonymous:' + PROJECT_ID,
       String(Date.now())
     )
-    customLocalStorage.setItem(`ai-assist:chat-id:${PROJECT_ID}`, 'chat_left')
+    customLocalStorage.setItem(`ai-assist:chat-id:anonymous:${PROJECT_ID}`, 'chat_left')
     saveConversation(PROJECT_ID, 'chat_left', [
       { id: 'u0', role: 'user', text: 'tell me about quantum computing' },
     ])
@@ -632,17 +632,17 @@ describe('AgentPanel', function () {
       .find(c => String(c.args[0]).includes('/runs/run-123/stop'))
     expect(stopCall, 'New chat must leave the run going').to.equal(undefined)
     expect(
-      customLocalStorage.getItem(`ai-assist:detached-runs:${PROJECT_ID}`)
+      customLocalStorage.getItem(`ai-assist:detached-runs:anonymous:${PROJECT_ID}`)
     ).to.have.nested.property('chat_left.runId', 'run-123')
     expect(
-      customLocalStorage.getItem(`ai-assist:chat-id:${PROJECT_ID}`)
+      customLocalStorage.getItem(`ai-assist:chat-id:anonymous:${PROJECT_ID}`)
     ).to.not.equal('chat_left')
   })
 
   it('does not repopulate transcript with stream events arriving after New chat', async function () {
-    customLocalStorage.setItem('ai-assist:active-run:' + PROJECT_ID, 'run-123')
+    customLocalStorage.setItem('ai-assist:active-run:anonymous:' + PROJECT_ID, 'run-123')
     customLocalStorage.setItem(
-      'ai-assist:active-run-start:' + PROJECT_ID,
+      'ai-assist:active-run-start:anonymous:' + PROJECT_ID,
       String(Date.now())
     )
 
@@ -688,7 +688,7 @@ describe('AgentPanel', function () {
 
   it('shows jump to latest button when scrolled up and clicking it scrolls to bottom', function () {
     // The chat open in the panel, with turns this browser already holds
-    customLocalStorage.setItem(`ai-assist:chat-id:${PROJECT_ID}`, 'chat_seeded')
+    customLocalStorage.setItem(`ai-assist:chat-id:anonymous:${PROJECT_ID}`, 'chat_seeded')
     saveConversation(PROJECT_ID, 'chat_seeded', [
       { id: 'u1', role: 'user', text: 'turn 1' },
       { id: 'a1', role: 'assistant', text: 'turn 1 reply', toolCalls: [] },
@@ -742,7 +742,7 @@ describe('AgentPanel', function () {
       model: 'gpt-4o-mini',
     })
     // The chat open in the panel, with turns this browser already holds
-    customLocalStorage.setItem(`ai-assist:chat-id:${PROJECT_ID}`, 'chat_seeded')
+    customLocalStorage.setItem(`ai-assist:chat-id:anonymous:${PROJECT_ID}`, 'chat_seeded')
     saveConversation(PROJECT_ID, 'chat_seeded', [
       { id: 'u1', role: 'user', text: 'turn 1' },
       { id: 'a1', role: 'assistant', text: 'turn 1 reply', toolCalls: [] },

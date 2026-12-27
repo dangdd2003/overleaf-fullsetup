@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import {
+  runPool,
   ACTIONS,
   LOCK_LOST,
   canRemoveFolder,
@@ -9,7 +10,6 @@ import {
   decideEntry,
   hasDeletionProof,
   runAccounts,
-  runDelta,
   runListing,
   withProjectLock,
 } from '../../../app/src/FileSyncCore.mjs'
@@ -34,16 +34,13 @@ async function errorOf(promise) {
 const versionOf = e => (e.kind === 'folder' ? 'folder' : `v:${e.text}`)
 
 /**
- * In-memory world: one Overleaf project and one remote folder. The remote side
- * records a feed entry for every change it makes (as a provider change feed
- * does, including the echo of our own writes) so the delta source can be tested.
+ * In-memory world: one Overleaf project and one remote folder.
  */
 function createWorld({ complete = true, containerOk = true } = {}) {
   let seq = 0
   const world = {
     local: new Map(),
     remote: new Map(),
-    feed: [],
     calls: [],
     lost: new Set(),
     complete,
@@ -59,21 +56,14 @@ function createWorld({ complete = true, containerOk = true } = {}) {
       world.remote.set(id, { id, path, kind, text, trashed: false })
       return id
     },
-    change(id) {
-      const e = world.remote.get(id)
-      world.feed.push({ id, path: e.path, kind: e.kind, version: versionOf(e), removed: false })
-    },
     touchRemote(id, text) {
       world.remote.get(id).text = text
-      world.change(id)
     },
     trashRemote(id) {
       world.remote.get(id).trashed = true
-      world.feed.push({ id, removed: true })
     },
     vanishRemote(id) {
       world.remote.delete(id)
-      world.feed.push({ id, removed: true })
     },
     localAt(path) {
       return [...world.local.values()].find(e => e.path === path)
@@ -133,7 +123,6 @@ function makeAdapter(world, { failListing = false } = {}) {
       let entry = current
       if (entry) entry.text = content.toString()
       else entry = world.remote.get(world.addRemote(path, content.toString()))
-      world.change(entry.id)
       return { id: entry.id, version: versionOf(entry) }
     },
     deleteLocal: async (id, path, { expectedVersion } = {}) => {
@@ -162,7 +151,6 @@ function makeAdapter(world, { failListing = false } = {}) {
       const e = world.remote.get(id)
       e.path = path
       world.calls.push(['moveRemote', path])
-      world.change(id)
       return { id, version: versionOf(e) }
     },
     probeRemote: async id => {
@@ -174,50 +162,25 @@ function makeAdapter(world, { failListing = false } = {}) {
     containerAccessible: async () => world.containerOk,
     sameContent: async (local, remote) =>
       world.local.get(local.id).text === world.remote.get(remote.id).text,
-    changes: async cursor => {
-      if (cursor === 'stale') throw coded('cursor_reset')
-      const changes = world.feed.splice(0)
-      return { changes, cursor: 'c-next' }
-    },
-    latestCursor: async () => 'c-latest',
-    statLocal: async path => {
-      const e = [...world.local.values()].find(x => x.path === path)
-      return e ? { id: e.id, version: versionOf(e), kind: e.kind } : null
-    },
   }
 }
 
-/**
- * One sync pass with the chosen source. The delta source gets every local path
- * and mapped path as a local change, which is what a caller's pending-change
- * queue would give it.
- */
-async function sync(world, mode, files, opts = {}) {
+/** One sync pass. */
+async function sync(world, files, opts = {}) {
   const adapter = makeAdapter(world, opts)
-  const common = {
+  return runListing({
     adapter,
     files,
     label: LABEL,
     save: opts.save ?? null,
     assertHeld: opts.assertHeld,
-  }
-  if (mode === 'listing') {
-    return runListing({ ...common, folders: opts.folders ?? {} })
-  }
-  const localChanged = [...new Set([...world.local.values()].map(e => e.path).concat(Object.keys(files)))]
-  return runDelta({
-    ...common,
-    cursor: opts.cursor ?? 'c0',
-    localChanged: [...new Set([...localChanged, ...Object.keys(opts.folders ?? {})])],
     folders: opts.folders ?? {},
-    localMoves: opts.localMoves ?? [],
   })
 }
 
-/** Brings both sides into step with a listing pass and clears the feed. */
+/** Brings both sides into step with a listing pass . */
 async function establish(world, files = {}) {
-  const res = await sync(world, 'listing', files)
-  world.feed.length = 0
+  const res = await sync(world, files)
   return { files: res.files, folders: res.folders }
 }
 
@@ -352,7 +315,7 @@ describe('queue, lock and accounts', function () {
   })
 })
 
-describe.each(['listing', 'delta'])('sync core, %s source', function (mode) {
+describe('sync core', function () {
   it('pulls an edit made on the remote side', async function () {
     const world = createWorld()
     const lid = world.addLocal('main.tex', 'a')
@@ -360,7 +323,7 @@ describe.each(['listing', 'delta'])('sync core, %s source', function (mode) {
     const files = (await establish(world)).files
     expect(Object.keys(files)).toEqual(['main.tex'])
     world.touchRemote(rid, 'b')
-    const res = await sync(world, mode, files)
+    const res = await sync(world, files)
     expect(world.local.get(lid).text).toBe('b')
     expect(res.conflicts).toEqual([])
   })
@@ -371,7 +334,7 @@ describe.each(['listing', 'delta'])('sync core, %s source', function (mode) {
     const rid = world.addRemote('main.tex', 'a')
     const files = (await establish(world)).files
     world.local.get(lid).text = 'b'
-    await sync(world, mode, files)
+    await sync(world, files)
     expect(world.remote.get(rid).text).toBe('b')
   })
 
@@ -382,7 +345,7 @@ describe.each(['listing', 'delta'])('sync core, %s source', function (mode) {
     const files = (await establish(world)).files
     world.local.get(lid).text = 'overleaf edit'
     world.touchRemote(rid, 'drive edit')
-    const res = await sync(world, mode, files)
+    const res = await sync(world, files)
     expect(res.conflicts).toHaveLength(1)
     expect(world.localAt('main.tex').text).toBe('overleaf edit')
     expect(world.remote.get(rid).text).toBe('overleaf edit')
@@ -397,7 +360,7 @@ describe.each(['listing', 'delta'])('sync core, %s source', function (mode) {
     const rid = world.addRemote('main.tex', 'a')
     const files = (await establish(world)).files
     world.trashRemote(rid)
-    await sync(world, mode, files)
+    await sync(world, files)
     expect(world.localAt('main.tex')).toBeUndefined()
   })
 
@@ -407,7 +370,7 @@ describe.each(['listing', 'delta'])('sync core, %s source', function (mode) {
     const rid = world.addRemote('main.tex', 'a')
     const files = (await establish(world)).files
     world.vanishRemote(rid)
-    await sync(world, mode, files)
+    await sync(world, files)
     expect(world.localAt('main.tex')).toBeUndefined()
   })
 
@@ -417,7 +380,7 @@ describe.each(['listing', 'delta'])('sync core, %s source', function (mode) {
     const rid = world.addRemote('main.tex', 'a')
     const files = (await establish(world)).files
     world.vanishRemote(rid)
-    await sync(world, mode, files)
+    await sync(world, files)
     expect(world.localAt('main.tex').text).toBe('a')
     expect(world.calls.some(([op]) => op === 'deleteLocal')).toBe(false)
     expect(world.remoteAt('main.tex')).toBeUndefined()
@@ -432,7 +395,7 @@ describe.each(['listing', 'delta'])('sync core, %s source', function (mode) {
     const files = (await establish(world)).files
     world.vanishRemote(rid)
     world.local.get(lid).text = 'edited'
-    await sync(world, mode, files)
+    await sync(world, files)
     expect(world.localAt('main.tex').text).toBe('edited')
     expect(world.remoteAt('main.tex').text).toBe('edited')
   })
@@ -443,7 +406,7 @@ describe.each(['listing', 'delta'])('sync core, %s source', function (mode) {
     const rid = world.addRemote('main.tex', 'a')
     const files = (await establish(world)).files
     world.local.delete(lid)
-    await sync(world, mode, files)
+    await sync(world, files)
     expect(world.remote.has(rid)).toBe(false)
   })
 
@@ -454,7 +417,7 @@ describe.each(['listing', 'delta'])('sync core, %s source', function (mode) {
     const files = (await establish(world)).files
     world.local.delete(lid)
     world.touchRemote(rid, 'remote edit')
-    await sync(world, mode, files)
+    await sync(world, files)
     expect(world.localAt('main.tex').text).toBe('remote edit')
     expect(world.remote.has(rid)).toBe(true)
   })
@@ -466,8 +429,7 @@ describe.each(['listing', 'delta'])('sync core, %s source', function (mode) {
     const files = (await establish(world)).files
     world.touchRemote(rid, 'g2')
     const badId = world.addRemote('bad*.tex', 'x')
-    world.change(badId)
-    const res = await sync(world, mode, files)
+    const res = await sync(world, files)
     expect(res.skipped).toContainEqual({ path: 'bad*.tex', reason: 'invalid_name' })
     expect(world.localAt('good.tex').text).toBe('g2')
     expect(world.localAt('bad*.tex')).toBeUndefined()
@@ -487,11 +449,11 @@ describe.each(['listing', 'delta'])('sync core, %s source', function (mode) {
       }
       persisted = { ...persisted, [path]: entry ?? undefined }
     }
-    const first = await sync(world, mode, structuredClone(persisted), { save })
+    const first = await sync(world, structuredClone(persisted), { save })
     expect(first.errors).toHaveLength(1)
     expect(world.remoteAt('main.tex').text).toBe('b')
 
-    const retry = await sync(world, mode, structuredClone(persisted))
+    const retry = await sync(world, structuredClone(persisted))
     expect(retry.conflicts).toEqual([])
     expect(world.localAt('main.tex').text).toBe('b')
     expect(world.remoteAt('main.tex').text).toBe('b')
@@ -508,9 +470,9 @@ describe.each(['listing', 'delta'])('sync core, %s source', function (mode) {
       world.local.get(lid).text = 'B'
       delete world.hooks.beforeWriteRemote
     }
-    await sync(world, mode, files)
+    await sync(world, files)
     expect(world.localAt('main.tex').text).toBe('B')
-    await sync(world, mode, files)
+    await sync(world, files)
     expect(world.remote.get(rid).text).toBe('B')
   })
 
@@ -524,16 +486,11 @@ describe.each(['listing', 'delta'])('sync core, %s source', function (mode) {
       world.local.get(lid).text = 'B'
       delete world.hooks.beforeWriteLocal
     }
-    const first = await sync(world, mode, files)
+    const first = await sync(world, files)
     expect(first.skipped).toContainEqual({ path: 'main.tex', reason: 'changed_during_sync' })
     expect(world.localAt('main.tex').text).toBe('B')
     expect(world.remote.get(rid).text).toBe('R')
-    if (mode === 'delta') {
-      // The cursor was held, so the feed delivers the change again.
-      expect(first.cursor).toBe('c0')
-      world.feed.push({ id: rid, path: 'main.tex', version: 'v:R', removed: false })
-    }
-    const second = await sync(world, mode, files)
+    const second = await sync(world, files)
     expect(second.conflicts).toHaveLength(1)
     expect(world.localAt('main.tex').text).toBe('B')
     expect(world.localAt(second.conflicts[0].conflictPath).text).toBe('R')
@@ -545,8 +502,7 @@ describe.each(['listing', 'delta'])('sync core, %s source', function (mode) {
     const rid = world.addRemote('main.tex', 'a')
     const files = (await establish(world)).files
     world.remote.get(rid).path = 'renamed.tex'
-    world.change(rid)
-    await sync(world, mode, files)
+    await sync(world, files)
     expect(world.localAt('renamed.tex').id).toBe(lid)
     expect(world.localAt('main.tex')).toBeUndefined()
     expect(world.calls.map(([op]) => op)).not.toContain('deleteLocal')
@@ -559,8 +515,7 @@ describe.each(['listing', 'delta'])('sync core, %s source', function (mode) {
     const rid = world.addRemote('main.tex', 'a')
     const files = (await establish(world)).files
     world.local.get(lid).path = 'renamed.tex'
-    const localMoves = mode === 'delta' ? [{ id: lid, from: 'main.tex', to: 'renamed.tex' }] : []
-    await sync(world, mode, files, { localMoves })
+    await sync(world, files)
     expect(world.remote.get(rid).path).toBe('renamed.tex')
     expect(world.calls.map(([op]) => op)).toContain('moveRemote')
     expect(world.calls.map(([op]) => op)).not.toContain('deleteRemote')
@@ -572,7 +527,7 @@ describe.each(['listing', 'delta'])('sync core, %s source', function (mode) {
     world.addLocal('chapters', '', 'folder')
     world.addRemote('chapters', '', 'folder')
     const first = await establish(world)
-    const res = await sync(world, mode, first.files, { folders: first.folders })
+    const res = await sync(world, first.files, { folders: first.folders })
     expect(res.skipped).toEqual([])
   })
 
@@ -585,7 +540,7 @@ describe.each(['listing', 'delta'])('sync core, %s source', function (mode) {
     const first = await establish(world)
     world.local.delete(childL)
     world.local.delete(folderL)
-    await sync(world, mode, first.files, { folders: first.folders })
+    await sync(world, first.files, { folders: first.folders })
     expect(world.remote.has(childR)).toBe(false)
     expect(world.remote.has(folderR)).toBe(false)
   })
@@ -600,7 +555,7 @@ describe.each(['listing', 'delta'])('sync core, %s source', function (mode) {
     world.local.delete(childL)
     world.local.delete(folderL)
     world.touchRemote(childR, 'remote edit')
-    const res = await sync(world, mode, first.files, { folders: first.folders })
+    const res = await sync(world, first.files, { folders: first.folders })
     expect(world.remote.has(folderR)).toBe(true)
     expect(res.skipped).toContainEqual({ path: 'chapters', reason: 'folder_has_unsynced_content' })
     expect(world.localAt('chapters/a.tex').text).toBe('remote edit')
@@ -615,7 +570,7 @@ describe.each(['listing', 'delta'])('sync core, %s source', function (mode) {
     const first = await establish(world)
     world.trashRemote(childR)
     world.trashRemote(folderR)
-    await sync(world, mode, first.files, { folders: first.folders })
+    await sync(world, first.files, { folders: first.folders })
     expect(world.local.has(childL)).toBe(false)
     expect(world.local.has(folderL)).toBe(false)
   })
@@ -630,7 +585,7 @@ describe.each(['listing', 'delta'])('sync core, %s source', function (mode) {
     world.trashRemote(childR)
     world.trashRemote(folderR)
     world.local.get(childL).text = 'edited here'
-    await sync(world, mode, first.files, { folders: first.folders })
+    await sync(world, first.files, { folders: first.folders })
     expect(world.local.has(folderL)).toBe(true)
     expect(world.localAt('chapters/a.tex').text).toBe('edited here')
   })
@@ -646,7 +601,7 @@ describe.each(['listing', 'delta'])('sync core, %s source', function (mode) {
     const assertHeld = () => {
       if (world.calls.some(([op]) => op === 'writeLocal')) throw coded(LOCK_LOST)
     }
-    const lost = await errorOf(sync(world, mode, files, { assertHeld }))
+    const lost = await errorOf(sync(world, files, { assertHeld }))
     expect(lost.code).toBe(LOCK_LOST)
     expect(world.calls.filter(([op]) => op === 'writeLocal')).toHaveLength(1)
   })
@@ -660,7 +615,7 @@ describe('listing source only', function () {
     const files = (await establish(world)).files
     world.complete = false
     world.remote.delete(rid)
-    const res = await sync(world, 'listing', files)
+    const res = await sync(world, files)
     expect(res.skipped).toContainEqual({ path: 'main.tex', reason: 'listing_incomplete' })
     expect(world.localAt('main.tex').text).toBe('a')
     expect(world.calls).toEqual([])
@@ -672,27 +627,12 @@ describe('listing source only', function () {
     world.addRemote('main.tex', 'a')
     const files = (await establish(world)).files
     world.remote.clear()
-    const failed = await errorOf(sync(world, 'listing', files, { failListing: true }))
+    const failed = await errorOf(sync(world, files, { failListing: true }))
     expect(failed.message).toBe('listing failed')
     expect(world.localAt('main.tex').text).toBe('a')
     expect(world.calls).toEqual([])
   })
 })
-
-describe('delta source only', function () {
-  it('on a cursor reset, falls back to a full listing and returns the new cursor', async function () {
-    const world = createWorld()
-    world.addLocal('main.tex', 'a')
-    const rid = world.addRemote('main.tex', 'a')
-    const files = (await establish(world)).files
-    world.remote.get(rid).text = 'changed while the cursor was stale'
-    const res = await sync(world, 'delta', files, { cursor: 'stale' })
-    expect(res.reset).toBe(true)
-    expect(res.cursor).toBe('c-latest')
-    expect(world.localAt('main.tex').text).toBe('changed while the cursor was stale')
-  })
-})
-
 
 describe('sync safety regressions', function () {
   it('blocks remote deletion during an incomplete listing', async function () {
@@ -702,19 +642,19 @@ describe('sync safety regressions', function () {
     const files = (await establish(world)).files
     world.local.delete(lid)
     world.complete = false
-    const result = await sync(world, 'listing', files)
+    const result = await sync(world, files)
     expect(world.remote.has(rid)).toBe(true)
     expect(result.skipped).toContainEqual({ path: 'a.tex', reason: 'listing_incomplete' })
   })
 
-  it.each(['listing', 'delta'])('protects a concurrent local edit during deletion (%s)', async function (mode) {
+  it('protects a concurrent local edit during deletion', async function () {
     const world = createWorld()
     const lid = world.addLocal('a.tex', 'a')
     const rid = world.addRemote('a.tex', 'a')
     const files = (await establish(world)).files
     world.trashRemote(rid)
     world.hooks.beforeDeleteLocal = () => { world.local.get(lid).text = 'new' }
-    const result = await sync(world, mode, files)
+    const result = await sync(world, files)
     expect(world.local.get(lid).text).toBe('new')
     expect(result.skipped).toContainEqual({ path: 'a.tex', reason: 'changed_during_sync' })
   })
@@ -726,7 +666,7 @@ describe('sync safety regressions', function () {
     const files = (await establish(world)).files
     world.local.delete(lid)
     world.hooks.beforeDeleteRemote = () => { world.remote.get(rid).text = 'new' }
-    const result = await sync(world, 'listing', files)
+    const result = await sync(world, files)
     expect(world.remote.get(rid).text).toBe('new')
     expect(result.skipped).toContainEqual({ path: 'a.tex', reason: 'changed_during_sync' })
   })
@@ -740,21 +680,20 @@ describe('sync safety regressions', function () {
     world.touchRemote(rid, 'remote')
     const occupied = conflictPathFor('a.tex', LABEL)
     world.addLocal(occupied, 'keep')
-    const result = await sync(world, 'listing', files)
+    const result = await sync(world, files)
     expect(world.localAt(occupied).text).toBe('keep')
     expect(result.conflicts[0].conflictPath).not.toBe(occupied)
     expect(world.localAt(result.conflicts[0].conflictPath).text).toBe('remote')
   })
 
-  it.each(['listing', 'delta'])('preserves local edits across a remote move (%s)', async function (mode) {
+  it('preserves local edits across a remote move', async function () {
     const world = createWorld()
     const lid = world.addLocal('a.tex', 'base')
     const rid = world.addRemote('a.tex', 'base')
     const files = (await establish(world)).files
     world.local.get(lid).text = 'edited'
     world.remote.get(rid).path = 'b.tex'
-    world.change(rid)
-    await sync(world, mode, files)
+    await sync(world, files)
     expect(world.remote.get(rid).text).toBe('edited')
   })
 
@@ -767,7 +706,7 @@ describe('sync safety regressions', function () {
     const first = await establish(world)
     world.local.delete(parentL)
     world.local.delete(childL)
-    await sync(world, 'listing', first.files, { folders: first.folders })
+    await sync(world, first.files, { folders: first.folders })
     expect(world.calls.filter(([op]) => op === 'deleteRemote')).toEqual([
       ['deleteRemote', childR], ['deleteRemote', parentR],
     ])
@@ -792,7 +731,7 @@ describe('sync safety regressions', function () {
     const { files } = await establish(world)
     world.local.delete(oldA)
     world.local.get(draft).path = 'a.tex'
-    const result = await sync(world, 'listing', files)
+    const result = await sync(world, files)
     expect(result).toMatchObject({ errors: [], skipped: [], conflicts: [] })
     expect(world.remoteAt('a.tex').text).toBe('draft')
     expect(world.remoteAt('draft.tex')).toBeUndefined()
@@ -808,7 +747,7 @@ describe('sync safety regressions', function () {
     world.remote.delete(world.remoteAt('a.tex').id)
     renamed.path = 'a.tex'
     if (edited) world.local.get(draft).text = 'edited'
-    const result = await sync(world, 'listing', files)
+    const result = await sync(world, files)
     expect(result).toMatchObject({ errors: [], skipped: [], conflicts: [] })
     expect(world.localAt('a.tex').text).toBe('draft')
     expect(world.localAt('draft.tex')?.text).toBe(edited ? 'edited' : undefined)
@@ -841,7 +780,7 @@ describe('sync safety regressions', function () {
     const first = await establish(world)
     world.local.delete(folderL)
     world.addRemote('dir/bad*.tex', 'keep')
-    const result = await sync(world, 'listing', first.files, { folders: first.folders })
+    const result = await sync(world, first.files, { folders: first.folders })
     expect(world.remote.has(folderR)).toBe(true)
     expect(result.skipped).toContainEqual({ path: 'dir', reason: 'folder_has_unsynced_content' })
   })
@@ -857,21 +796,11 @@ describe('sync safety regressions', function () {
     expect(world.calls).toEqual([])
   })
 
-  it('acquires reset cursor before listing', async function () {
-    const world = createWorld()
-    const adapter = makeAdapter(world)
-    const order = []
-    adapter.latestCursor = async () => { order.push('cursor'); return 'next' }
-    adapter.listRemote = async () => { order.push('list'); return { complete: true, entries: [] } }
-    await runDelta({ adapter, cursor: 'stale', label: LABEL })
-    expect(order).toEqual(['cursor', 'list'])
-  })
-
   it('awaits asynchronous state saves', async function () {
     const world = createWorld()
     world.addLocal('a.tex', 'a')
     let saved = false
-    await sync(world, 'listing', {}, { save: async () => { await new Promise(resolve => setTimeout(resolve, 5)); saved = true } })
+    await sync(world, {}, { save: async () => { await new Promise(resolve => setTimeout(resolve, 5)); saved = true } })
     expect(saved).toBe(true)
   })
 
@@ -886,5 +815,123 @@ describe('sync safety regressions', function () {
     }, { deadlineMs: 1000, concurrency: 2 })
     expect(peak).toBe(2)
     expect(result.every(r => r.ok)).toBe(true)
+  })
+})
+
+describe('listing options', function () {
+  it('a complete listing proves a deletion, so no probe and no container check', async function () {
+    const world = createWorld()
+    world.addLocal('a.tex', 'a')
+    const rid = world.addRemote('a.tex', 'a')
+    const files = (await establish(world)).files
+    world.remote.delete(rid)
+    const adapter = makeAdapter(world)
+    adapter.listingProvesDeletion = true
+    const probe = vi.spyOn(adapter, 'probeRemote')
+    const container = vi.spyOn(adapter, 'containerAccessible')
+    await runListing({ adapter, files, label: LABEL })
+    expect(probe).not.toHaveBeenCalled()
+    expect(container).not.toHaveBeenCalled()
+    expect(world.localAt('a.tex')).toBeUndefined()
+  })
+
+  it('asks the container at most once per run, however many 404s there are', async function () {
+    const world = createWorld()
+    for (const name of ['a.tex', 'b.tex', 'c.tex']) world.addLocal(name, name)
+    const rids = ['a.tex', 'b.tex', 'c.tex'].map(name => world.addRemote(name, name))
+    const files = (await establish(world)).files
+    for (const rid of rids) world.lost.add(rid)
+    for (const rid of rids) world.remote.delete(rid)
+    const adapter = makeAdapter(world)
+    adapter.listingProvesDeletion = false
+    const container = vi.spyOn(adapter, 'containerAccessible')
+    await runListing({ adapter, files, label: LABEL })
+    expect(container).toHaveBeenCalledTimes(1)
+  })
+
+  it('reports remote paths listed as skipped and touches nothing at them on either side', async function () {
+    const world = createWorld()
+    const lid = world.addLocal('Doc.tex', 'local')
+    const files = {}
+    const adapter = makeAdapter(world)
+    adapter.listRemote = async () => ({ complete: true, entries: new Map(), skipped: [{ path: 'Doc.tex', reason: 'not_syncable' }] })
+    const res = await runListing({ adapter, files, label: LABEL })
+    expect(res.skipped).toEqual([{ path: 'Doc.tex', reason: 'not_syncable' }])
+    expect(world.calls).toEqual([])
+    expect(world.local.get(lid).text).toBe('local')
+  })
+
+  it('with no local edits, stops after the remote listing when the remote is the stored state', async function () {
+    const world = createWorld()
+    world.addLocal('a.tex', 'a')
+    world.addRemote('a.tex', 'a')
+    const files = (await establish(world)).files
+    const adapter = makeAdapter(world)
+    const listLocal = vi.spyOn(adapter, 'listLocal')
+    const res = await runListing({ adapter, files, label: LABEL, noLocalEdits: true })
+    expect(listLocal).not.toHaveBeenCalled()
+    expect(res.actions).toEqual([])
+  })
+
+  it('with no local edits, still reads the project when the remote differs', async function () {
+    const world = createWorld()
+    world.addLocal('a.tex', 'a')
+    const rid = world.addRemote('a.tex', 'a')
+    const files = (await establish(world)).files
+    world.touchRemote(rid, 'remote edit')
+    const adapter = makeAdapter(world)
+    const listLocal = vi.spyOn(adapter, 'listLocal')
+    await runListing({ adapter, files, label: LABEL, noLocalEdits: true })
+    expect(listLocal).toHaveBeenCalled()
+    expect(world.localAt('a.tex').text).toBe('remote edit')
+  })
+
+  it('uploads run concurrently up to the adapter concurrency, and each one is recorded', async function () {
+    const world = createWorld()
+    for (const name of ['a.tex', 'b.tex', 'c.tex', 'd.tex']) world.addLocal(name, name)
+    const adapter = makeAdapter(world)
+    adapter.concurrency = 2
+    let inFlight = 0
+    let peak = 0
+    const write = adapter.writeRemote
+    adapter.writeRemote = async (...args) => {
+      inFlight++
+      peak = Math.max(peak, inFlight)
+      await new Promise(resolve => setTimeout(resolve, 5))
+      inFlight--
+      return write(...args)
+    }
+    const res = await runListing({ adapter, files: {}, label: LABEL })
+    expect(peak).toBe(2)
+    expect(Object.keys(res.files).sort()).toEqual(['a.tex', 'b.tex', 'c.tex', 'd.tex'])
+  })
+})
+
+describe('runPool', function () {
+  it('after one job fails, no other worker starts a new one, and the rejection waits for the running ones', async function () {
+    const started = []
+    let release
+    const gate = new Promise(resolve => { release = resolve })
+    let finished = 0
+    const job = async item => {
+      started.push(item)
+      if (item === 1) throw new Error('boom')
+      await gate
+      finished++
+    }
+    const done = runPool([1, 2, 3, 4, 5, 6], 3, job)
+    let settled = false
+    done.catch(() => {
+      settled = true
+    })
+    // Let the failing job reject while 2 and 3 still run
+    for (let i = 0; i < 10; i++) await Promise.resolve()
+    expect(settled).toBe(false)
+    release()
+    const err = await done.catch(e => e)
+    expect(err.message).toBe('boom')
+    // Only the three already running were started, and all of them had finished
+    expect(started).toEqual([1, 2, 3])
+    expect(finished).toBe(2)
   })
 })

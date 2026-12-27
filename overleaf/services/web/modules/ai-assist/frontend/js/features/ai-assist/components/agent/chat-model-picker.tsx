@@ -1,5 +1,6 @@
-import {
+import React, {
   KeyboardEvent,
+  RefObject,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -28,19 +29,22 @@ import {
   REASONING_EFFORTS,
   ReasoningEffort,
 } from "../../providers/types";
-import { RequestCreditsModal } from "@/features/subscription/components/shared/request-credits-button";
 import {
   CreditBalanceMeter,
   type CreditBalanceSnapshot,
 } from "./credit-balance-meter";
 import { CreditBalancePopover } from "./credit-balance-popover";
+import { RequestCreditsModal } from "@/features/subscription/components/shared/request-credits-button";
 
 export type ChatModelPickerProps = {
   selectedModel: "fast" | "advanced";
   advancedConfigured?: boolean;
   disabled?: boolean;
   onSelectModel: (model: "fast" | "advanced") => void;
-  creditBalance?: CreditBalanceSnapshot | null;
+  creditBalance: CreditBalanceSnapshot | null;
+  creditPopoverOpen: boolean;
+  onCreditPopoverOpenChange: (open: boolean) => void;
+  creditMeterRef: RefObject<HTMLButtonElement>;
 };
 
 const SUBMENU_CLOSE_DELAY_MS = 120;
@@ -77,15 +81,16 @@ export function ChatModelPicker({
   advancedConfigured = true,
   disabled = false,
   onSelectModel,
-  creditBalance = null,
+  creditBalance,
+  creditPopoverOpen,
+  onCreditPopoverOpenChange,
+  creditMeterRef,
 }: ChatModelPickerProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
-  const [effortOpen, setEffortOpen] = useState(false);
   // Kept here, not in the menu: the menu unmounts on an outside click
-  const [creditPopoverOpen, setCreditPopoverOpen] = useState(false);
   const [showRequest, setShowRequest] = useState(false);
-  const creditMeterRef = useRef<HTMLButtonElement | null>(null);
+  const [effortOpen, setEffortOpen] = useState(false);
   const [activeProvider, setActiveProvider] = useState(() =>
     readChatProviderSettings(selectedModel),
   );
@@ -240,11 +245,11 @@ export function ChatModelPicker({
     (returnFocus = false) => {
       clearCloseTimer();
       setEffortOpen(false);
-      setCreditPopoverOpen(false);
+      onCreditPopoverOpenChange(false);
       setOpen(false);
       if (returnFocus) toggleRef.current?.focus();
     },
-    [clearCloseTimer],
+    [clearCloseTimer, onCreditPopoverOpenChange],
   );
 
   const closeEffortOnly = useCallback(
@@ -260,10 +265,10 @@ export function ChatModelPicker({
     (focusFirst: boolean) => {
       clearCloseTimer();
       focusEffortOnOpenRef.current = focusFirst;
-      setCreditPopoverOpen(false);
+      onCreditPopoverOpenChange(false);
       setEffortOpen(true);
     },
-    [clearCloseTimer],
+    [clearCloseTimer, onCreditPopoverOpenChange],
   );
 
   const scheduleCloseEffort = useCallback(
@@ -307,11 +312,6 @@ export function ChatModelPicker({
       ) {
         return;
       }
-      if (creditPopoverOpen) {
-        setCreditPopoverOpen(false);
-        creditMeterRef.current?.focus();
-        return;
-      }
       closeAll(false);
     };
 
@@ -323,7 +323,7 @@ export function ChatModelPicker({
         return;
       }
       if (creditPopoverOpen) {
-        setCreditPopoverOpen(false);
+        onCreditPopoverOpenChange(false);
         creditMeterRef.current?.focus();
         return;
       }
@@ -340,6 +340,8 @@ export function ChatModelPicker({
     open,
     effortOpen,
     creditPopoverOpen,
+    onCreditPopoverOpenChange,
+    creditMeterRef,
     closeAll,
     closeEffortOnly,
   ]);
@@ -591,18 +593,19 @@ export function ChatModelPicker({
             onKeyDown={(event) => {
               if (event.key === "Escape" && creditPopoverOpen) {
                 event.stopPropagation();
-                setCreditPopoverOpen(false);
+                onCreditPopoverOpenChange(false);
                 creditMeterRef.current?.focus();
               }
             }}
           >
             <CreditBalanceMeter
+              variant="menu-row"
               ref={creditMeterRef}
               balance={creditBalance}
               open={creditPopoverOpen}
               onToggle={() => {
                 setEffortOpen(false);
-                setCreditPopoverOpen(!creditPopoverOpen);
+                onCreditPopoverOpenChange(!creditPopoverOpen);
               }}
             />
           </div>
@@ -709,7 +712,7 @@ export function ChatModelPicker({
       {creditBalance && (
         <CreditBalancePopover
           show={creditPopoverOpen}
-          onHide={() => setCreditPopoverOpen(false)}
+          onHide={() => onCreditPopoverOpenChange(false)}
           targetRef={creditMeterRef}
           balance={creditBalance}
           placement="left-end"

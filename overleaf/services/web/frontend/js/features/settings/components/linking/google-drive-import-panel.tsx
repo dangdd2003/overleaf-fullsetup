@@ -1,3 +1,4 @@
+import { pageLanguage } from '@/utils/dates'
 import HoverHint from '@/shared/components/hover-hint'
 import { useAutoDismiss, ACTION_NOTICE_MS } from '@/shared/hooks/use-auto-dismiss'
 import { useState, useEffect, useCallback, useRef } from 'react'
@@ -9,12 +10,13 @@ import OLSpinner from '@/shared/components/ol/ol-spinner'
 import MaterialIcon from '@/shared/components/material-icon'
 import { getJSON, postJSON } from '@/infrastructure/fetch-json'
 import LinkingStatus from './status'
+import { describeSyncErrorCode } from '@modules/file-sync/frontend/js/cloud-sync-messages'
 
 export type ImportFolderStatus = 'queued' | 'importing' | 'synced' | 'failed'
 
 export interface ImportJob {
   id: string
-  status: 'queued' | 'running' | 'completed' | 'cancelled' | 'failed'
+  status: 'queued' | 'running' | 'paused' | 'completed' | 'cancelled' | 'failed'
   total: number
   importedCount: number
   failedCount: number
@@ -39,14 +41,18 @@ export interface DriveFolder {
 const POLL_INTERVAL_MS = 3000
 
 export function isImportActive(job: ImportJob | null) {
-  return job?.status === 'queued' || job?.status === 'running'
+  return (
+    job?.status === 'queued' ||
+    job?.status === 'running' ||
+    job?.status === 'paused'
+  )
 }
 
 function formatDate(dateInput?: string | null): string {
   if (!dateInput) return ''
   const date = new Date(dateInput)
   if (isNaN(date.getTime())) return ''
-  return date.toLocaleDateString(undefined, {
+  return date.toLocaleDateString(pageLanguage(), {
     year: 'numeric',
     month: 'short',
     day: 'numeric',
@@ -57,6 +63,7 @@ function formatDate(dateInput?: string | null): string {
  * Tracks the user's background "scan and import folders from Google Drive" job.
  */
 export function useGoogleDriveImport(
+  providerId: string,
   isLinked: boolean,
   onFinished: (job: ImportJob) => void
 ) {
@@ -78,13 +85,13 @@ export function useGoogleDriveImport(
   const refresh = useCallback(async () => {
     try {
       const data = await getJSON<{ job: ImportJob | null }>(
-        '/auth/google-drive/import-job'
+        `/auth/${providerId}/import-job`
       )
       applyJob(data.job)
     } catch {
       // Retried on next poll
     }
-  }, [applyJob])
+  }, [applyJob, providerId])
 
   useEffect(() => {
     if (isLinked) {
@@ -108,12 +115,16 @@ export function useGoogleDriveImport(
 }
 
 type GoogleDriveImportPanelProps = {
+  providerId: string
+  providerLabel: string
   job: ImportJob | null
   onJobChange: (job: ImportJob | null) => void
   onClose: () => void
 }
 
 export function GoogleDriveImportPanel({
+  providerId,
+  providerLabel,
   job,
   onJobChange,
   onClose,
@@ -133,13 +144,16 @@ export function GoogleDriveImportPanel({
     try {
       // Fast query: fetches top-level folder names only
       const data = await getJSON<{ folders: DriveFolder[] }>(
-        '/auth/google-drive/import-folders'
+        `/auth/${providerId}/import-folders`
       )
       setLoadError('')
       setFolders(data.folders)
-      // Pre-select all folders that are not yet imported
+      // Pre-select the folders not yet imported. A project the user unlinked keeps its
+      // folder (projectId stays set), so it is not pre-selected
       const initialSelected = new Set(
-        (data.folders || []).filter(f => !f.linked).map(f => f.folderId)
+        (data.folders || [])
+          .filter(f => !f.linked && !f.projectId)
+          .map(f => f.folderId)
       )
       setSelected(initialSelected)
     } catch (err: any) {
@@ -147,8 +161,9 @@ export function GoogleDriveImportPanel({
       setLoadError(
         err?.data?.message ||
           t(
-            'google_drive_scan_folders_failed',
-            'Failed to scan Google Drive folders'
+            'cloud_sync_scan_folders_failed',
+            'Failed to scan __provider__ folders',
+            { provider: providerLabel }
           )
       )
     }
@@ -209,16 +224,21 @@ export function GoogleDriveImportPanel({
     setError('')
     try {
       const data = await postJSON<{ job: ImportJob }>(
-        '/auth/google-drive/import-job',
+        `/auth/${providerId}/import-job`,
         { body: { folderIds: [...selected] } }
       )
       onJobChange(data.job)
     } catch (err: any) {
+      if (err?.data?.code === 'disabled_by_admin') {
+        setError(describeSyncErrorCode('disabled_by_admin', t, providerLabel))
+        return
+      }
       setError(
         err?.data?.message ||
           t(
-            'google_drive_import_failed',
-            'Failed to start importing projects from Google Drive'
+            'cloud_sync_import_failed',
+            'Failed to start importing projects from __provider__',
+            { provider: providerLabel }
           )
       )
     } finally {
@@ -231,15 +251,16 @@ export function GoogleDriveImportPanel({
       setCancelling(true)
       try {
         const data = await postJSON<{ job: ImportJob | null }>(
-          '/auth/google-drive/import-job/cancel'
+          `/auth/${providerId}/import-job/cancel`
         )
         onJobChange(data.job)
       } catch (err: any) {
         setError(
           err?.data?.message ||
             t(
-              'google_drive_import_cancel_failed',
-              'Failed to cancel the Google Drive import'
+              'cloud_sync_import_cancel_failed',
+              'Failed to cancel the import from __provider__',
+              { provider: providerLabel }
             )
         )
         setCancelling(false)
@@ -271,7 +292,13 @@ export function GoogleDriveImportPanel({
         )
       case 'failed':
         return (
-          <HoverHint description={entry.error || undefined}>
+          <HoverHint
+            description={
+              entry.error
+                ? describeSyncErrorCode(entry.error, t, providerLabel)
+                : undefined
+            }
+          >
             <span
               className="google-drive-bulk-sync-status text-danger"
               tabIndex={entry.error ? 0 : undefined}
@@ -290,9 +317,13 @@ export function GoogleDriveImportPanel({
         </span>
       )
     }
+    // The folder of a project the user stopped syncing
+    if (folder.projectId) {
+      return <span className="text-muted">{t('cloud_sync_not_syncing', 'Not syncing')}</span>
+    }
     return (
       <span className="text-primary">
-        {t('new_in_drive', 'New in Google Drive')}
+        {t('cloud_sync_new_folder', 'New in __provider__', { provider: providerLabel })}
       </span>
     )
   }
@@ -308,6 +339,24 @@ export function GoogleDriveImportPanel({
         </div>
       ) : null}
 
+      {job?.status === 'paused' ? (
+        <div className="mb-2">
+          <LinkingStatus
+            status="pending"
+            description={describeSyncErrorCode('paused', t, providerLabel)}
+          />
+        </div>
+      ) : null}
+
+      {job?.status === 'failed' ? (
+        <div className="mb-2">
+          <LinkingStatus
+            status="error"
+            description={describeSyncErrorCode(job.error ?? undefined, t, providerLabel)}
+          />
+        </div>
+      ) : null}
+
       {error ? (
         <div className="mb-2">
           <LinkingStatus status="error" description={error} />
@@ -317,13 +366,14 @@ export function GoogleDriveImportPanel({
       {folders === null ? (
         <div className="d-flex align-items-center gap-2 py-3">
           <OLSpinner size="sm" />
-          <span>{t('scanning_drive_folders', 'Scanning Google Drive folders…')}</span>
+          <span>{t('cloud_sync_scanning', 'Scanning __provider__ folders…', { provider: providerLabel })}</span>
         </div>
       ) : loadError ? null : folders.length === 0 ? (
         <p className="small text-muted py-2 mb-0">
           {t(
-            'google_drive_no_folders_found',
-            'No project folders found in your Google Drive Overleaf directory.'
+            'cloud_sync_no_folders_found',
+            'No project folders found in your __provider__ folder.',
+            { provider: providerLabel }
           )}
         </p>
       ) : (
@@ -372,7 +422,7 @@ export function GoogleDriveImportPanel({
         </div>
       )}
 
-      <div className="google-drive-bulk-sync-actions">
+      <div className="google-drive-bulk-sync-actions mt-2">
         <OLButton
           variant="secondary"
           size="sm"

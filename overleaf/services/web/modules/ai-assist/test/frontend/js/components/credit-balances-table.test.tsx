@@ -81,6 +81,29 @@ describe('Admin credit balance table', function () {
     }))
   })
 
+  it('shows fractional balances as the same whole figures as the user pages', async function () {
+    fetchMock.removeRoutes().clearHistory()
+    fetchMock.get(`${endpoint}?page=1&limit=20`, {
+      users: [
+        {
+          ...users[0],
+          allowance: 6000,
+          used: 7.177,
+          monthlyRemaining: 5992.823,
+          remaining: 5992.823,
+        },
+      ],
+      page: 1,
+      limit: 20,
+      total: 1,
+    })
+    render(<CreditBalancesTable refreshKey={0} onFlash={() => {}} />)
+    const row = (await screen.findByText(users[0].email)).closest('tr')!
+    expect(row.textContent).to.include('7 / 6,000')
+    expect(row.textContent).to.include('5,993')
+    expect(row.textContent).not.to.include('7.177')
+  })
+
   it('opens the more-actions menu in the clicked user’s action cell', async function () {
     render(<CreditBalancesTable refreshKey={0} onFlash={() => {}} />)
     await screen.findByText(users[0].email)

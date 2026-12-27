@@ -174,6 +174,8 @@ const LATEX_EXPORT_CONFIGS = {
       'html',
       '--standalone',
       '--mathml',
+      '--citeproc',
+      '--number-sections',
     ],
   },
 }
@@ -211,6 +213,15 @@ async function convertLaTeXToDocumentInDir(
   const timeoutMs = Settings.conversionTimeoutSeconds * 1000
   const outputId = crypto.randomUUID()
 
+  // Run in the folder of the root doc, as latexmk -cd does for compiles:
+  // pandoc looks for included files, bibliographies and images without an
+  // extension in its cwd.
+  const rootDir = Path.dirname(rootDocPath)
+  const cwd = rootDir === '.' ? null : rootDir
+  const pathToCompileDir = Path.relative(rootDir, '.')
+  // The prefix keeps a file named like an option (--lua-filter=x.tex) a file
+  const rootDoc = `./${Path.basename(rootDocPath)}`
+
   logger.debug(
     { compileDir, rootDocPath, type },
     'running pandoc latex-to-document in compile dir'
@@ -222,8 +233,10 @@ async function convertLaTeXToDocumentInDir(
       conversionId,
       [
         'pandoc',
-        rootDocPath,
-        ...config.getPandocArgs({ outputPath: outputName }),
+        rootDoc,
+        ...config.getPandocArgs({
+          outputPath: Path.join(pathToCompileDir, outputName),
+        }),
         '--resource-path=.',
       ],
       compileDir,
@@ -231,7 +244,7 @@ async function convertLaTeXToDocumentInDir(
       timeoutMs,
       {},
       'conversions',
-      null
+      cwd
     )
 
     if (exitCode !== 0) {
@@ -250,39 +263,36 @@ async function convertLaTeXToDocumentInDir(
     return Path.join(compileDir, outputName)
   }
 
-  // For compressed outputs  we stage everything inside a uuid subdir so
+  // For compressed outputs we stage everything inside a uuid subdir so
   // the archive root ends up flat:
-  //   - pandoc runs with cwd=<outputId>, --extract-media=. drops images flat
-  //     alongside main.<ext>, and --resource-path=.. lets it find originals
-  //     in the parent compile dir.
-  //   - zip runs with the same cwd, so `zip -r ../<id>.zip .` produces an
+  //   - pandoc writes main.<ext> and, with --extract-media, the images into it.
+  //     Its links to the images start with that path, which we then remove.
+  //   - zip runs with cwd=<outputId>, so `zip -r ../<id>.zip .` produces an
   //     archive whose root is main.<ext> + the media files (no uuid leak,
   //     no collision with anything already in compileDir).
   await fs.mkdir(Path.join(compileDir, outputId), { recursive: true })
 
   const outputName = `main.${config.fileExtension}`
   const finalOutputName = `${outputId}.zip`
+  const stagingPath = Path.join(pathToCompileDir, outputId)
 
   const { exitCode, stdout, stderr } = await CommandRunner.promises.run(
     conversionId,
     [
       'pandoc',
-      Path.join('..', rootDocPath),
-      ...config.getPandocArgs({ outputPath: outputName }),
-      '--resource-path=..',
-      '--extract-media=.',
+      rootDoc,
+      ...config.getPandocArgs({
+        outputPath: Path.join(stagingPath, outputName),
+      }),
+      '--resource-path=.',
+      `--extract-media=${stagingPath}`,
     ],
     compileDir,
     Settings.pandocImage,
     timeoutMs,
-    {
-      // By default pandoc uses cwd for resolving \input, \include, etc.
-      // Setting TEXINPUTS allows us to override that to look in the actual
-      // compileDir rather than the output directory.
-      TEXINPUTS: '..:',
-    },
+    {},
     'conversions',
-    outputId
+    cwd
   )
 
   if (exitCode !== 0) {
@@ -297,6 +307,10 @@ async function convertLaTeXToDocumentInDir(
     { stdout, stderr, exitCode },
     'pandoc latex-to-document conversion completed'
   )
+
+  const outputPath = Path.join(compileDir, outputId, outputName)
+  const output = await fs.readFile(outputPath, 'utf8')
+  await fs.writeFile(outputPath, output.replaceAll(`${stagingPath}/`, ''))
 
   const {
     exitCode: zipExitCode,

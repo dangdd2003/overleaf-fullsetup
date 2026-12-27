@@ -12,6 +12,7 @@ const DEFAULT_LIMIT = 20
 const MAX_LIMIT = 1000
 // Pages read in one request when a path filter leaves a page short.
 const MAX_FILTER_PAGES = 10
+const REQUEST_TIMEOUT_MS = 60_000
 
 /** project-history paths have no leading slash; MCP paths do. */
 function historyPath(path) {
@@ -40,6 +41,13 @@ async function flush(projectId) {
   } catch (err) {
     logger.warn({ err, projectId }, 'mcp history flush failed')
   }
+}
+
+async function readHistory(url, userId) {
+  return await fetchJson(url, {
+    headers: { 'X-User-Id': String(userId) },
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  })
 }
 
 function userName(user) {
@@ -110,7 +118,7 @@ async function listHistory(req, res) {
     url.searchParams.set('min_count', String(Math.min(limit, MAX_LIMIT)))
     if (cursor != null) url.searchParams.set('before', String(cursor))
     const body = await HistoryManager.promises.injectUserDetails(
-      await fetchJson(url, { headers: { 'X-User-Id': String(req.mcpUserId) } })
+      await readHistory(url, req.mcpUserId)
     )
     const pageEntries = entriesOf(body.updates)
     entries = entries.concat(filter ? pageEntries.filter(touches) : pageEntries)
@@ -188,7 +196,7 @@ async function getDiff(req, res) {
   url.searchParams.set('from', String(from))
   url.searchParams.set('to', String(to))
   const body = await HistoryManager.promises.injectUserDetails(
-    await fetchJson(url, { headers: { 'X-User-Id': String(req.mcpUserId) } })
+    await readHistory(url, req.mcpUserId)
   )
 
   if (!Array.isArray(body.diff)) {

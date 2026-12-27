@@ -1,5 +1,6 @@
 import { expect } from 'chai'
 import {
+  afterAbstract,
   blockReplacement,
   findExisting,
   generatorTask,
@@ -89,5 +90,15 @@ describe('texgpt: generators', function () {
   it('asks for titles that differ in style and an abstract from the body of the paper', function () {
     expect(generatorTask('title')).to.include('real alternatives')
     expect(generatorTask('abstract')).to.include('not on an abstract it may already have')
+  })
+})
+
+describe('afterAbstract', function () {
+  it('is the end of the abstract, or null without one', function () {
+    const env = '\\begin{abstract}\nText\n\\end{abstract}'
+    expect(afterAbstract(`${env}\n\\section{A}`)).to.equal(env.length)
+    const command = '\\abstract{Text}'
+    expect(afterAbstract(`${command}\n`)).to.equal(command.length)
+    expect(afterAbstract('\\section{A}')).to.equal(null)
   })
 })

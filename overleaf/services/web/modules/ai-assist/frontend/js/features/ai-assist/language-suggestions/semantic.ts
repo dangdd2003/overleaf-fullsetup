@@ -169,3 +169,21 @@ export function contextChanged(checked: string, now: string): boolean {
 export function contextHolds(checked: string[] | undefined, now: string): boolean {
   return !checked || checked.some(context => !contextChanged(context, now))
 }
+
+/** The contexts a result is kept for, one by one; past this it holds in any. */
+export const MAX_CONTEXTS = 4
+
+/**
+ * Contexts a result holds in, added to those it already held in. A sentence
+ * met in more places than are kept is one that reads the same anywhere: none
+ * is kept, so its result holds in all of them. Dropping some instead would
+ * leave their places unchecked, and checked again without end.
+ */
+export function mergeContexts(
+  known: string[] | undefined,
+  added: string[] | undefined
+): string[] | undefined {
+  if (!known || !added) return undefined
+  const merged = [...new Set([...known, ...added])]
+  return merged.length > MAX_CONTEXTS ? undefined : merged
+}

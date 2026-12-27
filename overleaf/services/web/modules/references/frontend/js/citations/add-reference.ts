@@ -9,6 +9,7 @@ export type AddResult = { path: string; key: string; added: boolean }
  * Copies an entry from outside the project into the project's .bib file, where
  * everyone who edits the project can edit it. Only now is the whole entry
  * loaded, by the server. Failures are shown as a toast and resolve to undefined.
+ * Callers show what was added with showAddedToast, once for all of it.
  */
 export async function addReferenceToProject(
   hit: CitationHit,
@@ -23,12 +24,6 @@ export async function addReferenceToProject(
     if (result.added) {
       addProjectEntry(hit, result.key)
       window.dispatchEvent(new Event('reference:added'))
-      showToast(
-        source === 'library'
-          ? 'reference-added-library'
-          : 'reference-added-provider',
-        { filePath: result.path, provider: source }
-      )
     }
     return result
   } catch (error) {
@@ -42,7 +37,25 @@ export async function addReferenceToProject(
   }
 }
 
-function showToast(key: string, params: Record<string, string>) {
+/** Shows one toast, however many references were added. */
+export function showAddedToast(
+  added: { source: CitationHit['source']; path: string }[]
+) {
+  if (added.length === 0) return
+  const { source, path } = added[0]
+  if (added.length > 1) {
+    showToast('references-added', { filePath: path, count: added.length })
+  } else {
+    showToast(
+      source === 'library'
+        ? 'reference-added-library'
+        : 'reference-added-provider',
+      { filePath: path, provider: source }
+    )
+  }
+}
+
+function showToast(key: string, params: Record<string, string | number>) {
   window.dispatchEvent(
     new CustomEvent('ide:show-toast', {
       detail: { key, handle: `${key}-${Date.now()}`, ...params },

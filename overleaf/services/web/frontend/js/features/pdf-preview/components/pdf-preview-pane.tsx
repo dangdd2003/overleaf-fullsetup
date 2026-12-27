@@ -39,7 +39,9 @@ function PdfPreviewPane() {
         <PdfPreviewHybridToolbar />
         <PdfCodeCheckFailedBanner />
         <PdfPreviewMessages>
-          {compileTimeout < 60 && <CompileTimeWarningUpgradePrompt />}
+          {compileTimeout !== -1 && compileTimeout < 60 && (
+            <CompileTimeWarningUpgradePrompt />
+          )}
         </PdfPreviewMessages>
         <Suspense fallback={<FullSizeLoadingSpinner delay={500} />}>
           <div className="pdf-viewer" data-testid="pdf-viewer">

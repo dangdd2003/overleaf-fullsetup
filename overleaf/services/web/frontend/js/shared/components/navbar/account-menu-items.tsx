@@ -37,6 +37,16 @@ export function AccountMenuItems({
       <NavDropdownLinkItem href="/user/settings">
         {t('account_settings')}
       </NavDropdownLinkItem>
+      {getMeta('ol-ExposedSettings')?.templateManagementEnabled && (
+        <NavDropdownLinkItem href="/user/templates">
+          {t('template_gallery_admin_title')}
+        </NavDropdownLinkItem>
+      )}
+      {getMeta('ol-ExposedSettings')?.syncManagementEnabled && (
+        <NavDropdownLinkItem href="/user/sync">
+          {t('sync_management_title')}
+        </NavDropdownLinkItem>
+      )}
       {getMeta('ol-aiAssistEnabled') && (
         <DropdownListItem>
           <UsageMenuItem menuOpen={menuOpen} />

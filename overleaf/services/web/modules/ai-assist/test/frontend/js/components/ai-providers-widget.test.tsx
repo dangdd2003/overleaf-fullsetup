@@ -30,6 +30,12 @@ describe('AI account settings', function () {
 
   it('renders the official enable/disable AI features toggle', function () {
     render(<AiProvidersWidget />)
+    // The heading is in the row, so the button is centred against both
+    expect(
+      screen
+        .getByRole('heading', { name: 'AI features' })
+        .closest('.unboxed-setting-description')
+    ).to.exist
     expect(
       screen.getByText(
         /this setting controls overleaf ai, including ai assistant and error assist\./i
@@ -47,9 +53,11 @@ describe('AI account settings', function () {
     expect(enableBtn).to.exist
     expect(enableBtn.className).to.include('btn-secondary')
     expect(enableBtn.className).to.not.include('btn-danger-ghost')
+    expect(screen.queryByText(/credits remaining/i)).to.equal(null)
     expect(screen.queryByRole('button', { name: /add provider/i })).to.equal(
       null
     )
+    expect(fetchMock.callHistory.calls('/ai-assist/credits')).to.have.length(0)
   })
 
   for (const preference of [true, false]) {

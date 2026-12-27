@@ -30,6 +30,7 @@ import {
 } from '../agent/agent-messages'
 import { readSettings } from '../provider-store'
 import { canOfferTryWithFast } from '../providers/model-fallback'
+import { describeRequestFailure } from '../providers/request-failure'
 import { RequestFailureActions, UsingFastBadge } from './retry-status'
 import { renderFixHandoff } from '../agent/context/fix-handoff'
 import { requestChatHandoff } from '../agent/chat-handoff'
@@ -627,10 +628,7 @@ export default function SuggestFixPanel({
               <p className="ai-assist-error-message">
                 {error.code === 'revisionNotProposed'
                   ? t('ai_assist_revision_not_proposed')
-                  : t(
-                      'ai_assist_request_failed',
-                      'Couldn’t finish this request.'
-                    )}
+                  : describeRequestFailure(error)}
               </p>
             </div>
             <RequestFailureActions

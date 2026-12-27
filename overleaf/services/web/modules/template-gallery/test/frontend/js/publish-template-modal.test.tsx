@@ -23,7 +23,7 @@ describe('Editor template submission', function () {
       <PublishTemplateModal
         show
         onHide={() => {}}
-        projectId={projectId}
+        source={{ projectId }}
         projectName="Thesis"
         userName="Author"
         data={{ mode: 'review', template: null }}

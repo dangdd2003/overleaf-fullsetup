@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
+import Settings from '@overleaf/settings'
 import { AiAssistGlobalProviderController } from '../../../app/src/AiAssistGlobalProviderController.mjs'
 import { ConnectorSecretUnavailableError } from '../../../app/src/connectors/ConnectorCrypto.mjs'
 
@@ -55,6 +56,29 @@ describe('global provider admin API', () => {
     const res = response()
     await controller.getWebTools({}, res)
     expect(res.body.secretsUnreadable).toBe(true)
+  })
+
+  it('names the search providers the server settings turn on, without their keys', async () => {
+    const providerStore = {
+      saveWebSearch: vi.fn(async webSearch => webSearch),
+      hasUnreadableWebSearch: vi.fn().mockResolvedValue(false),
+    }
+    const controller = new AiAssistGlobalProviderController({ providerStore })
+    const saved = Settings.aiAssist
+    const webSearch = { sourceMode: 'server', providers: {} }
+    try {
+      for (const [serverWebSearch, serverProviders] of [
+        [null, []],
+        [{ enabled: true, providers: { tavily: { enabled: true, apiKeys: ['secret'] }, exa: { enabled: false }, searxng: { enabled: true, baseUrls: ['http://a', 'http://b'] } } }, [{ type: 'tavily', credentials: 1 }, { type: 'searxng', credentials: 2 }]],
+      ]) {
+        Settings.aiAssist = { webToolsEnabled: true, serverWebSearch }
+        const res = response()
+        await controller.saveWebTools({ body: { webSearch } }, res)
+        expect(res.body).toEqual({ webSearch, webToolsEnabled: true, serverProviders, secretsUnreadable: false })
+      }
+    } finally {
+      Settings.aiAssist = saved
+    }
   })
 
   it('accepts explicit null for deletion', async () => {

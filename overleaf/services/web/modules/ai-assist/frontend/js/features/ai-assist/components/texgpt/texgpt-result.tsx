@@ -382,8 +382,6 @@ export function TexGptResult(props: TexGptResultProps) {
 
         {phase.name === 'empty' && <InlineNotice notice={phase} />}
 
-        {phase.name === 'creditsExhausted' && <InlineNotice notice={phase} />}
-
         {phase.name === 'error' && (
           <InlineNotice
             notice={phase}
@@ -391,6 +389,10 @@ export function TexGptResult(props: TexGptResultProps) {
             onRetryAdvanced={props.onRetryAdvanced}
             onRetry={props.onRetry}
           />
+        )}
+
+        {phase.name === 'creditsExhausted' && (
+          <InlineNotice notice={phase} />
         )}
 
         {props.note && <p className="ai-texgpt-note">{props.note}</p>}

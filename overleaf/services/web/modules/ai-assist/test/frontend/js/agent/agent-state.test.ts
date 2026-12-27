@@ -140,6 +140,16 @@ describe('reduceAgentEvent', function () {
     expect(state.error).to.deep.include({ code: 'providerAuth' })
   })
 
+  it('keeps the step ceiling of a run error', function () {
+    const state = reduceAgentEvent(emptyAgentState([]), {
+      type: 'error',
+      code: 'runStepCeiling',
+      message: 'limit reached',
+      limit: 16,
+    })
+    expect(state.error).to.deep.include({ code: 'runStepCeiling', limit: 16 })
+  })
+
   it('records a contextExhausted error on the state', function () {
     const state = reduceAgentEvent(emptyAgentState([]), {
       type: 'error',

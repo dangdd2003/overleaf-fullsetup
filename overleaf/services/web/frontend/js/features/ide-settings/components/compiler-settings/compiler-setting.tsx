@@ -9,8 +9,14 @@ import { useSetCompilationSettingWithEvent } from '@/features/ide-settings/hooks
 import getMeta from '@/utils/meta'
 import _ from 'lodash'
 
+const canUsePhitex = () =>
+  Boolean(getMeta('ol-safeCompilers')?.includes('phitex'))
+
 function getCompilerOptions(): Option<ProjectCompiler>[] {
   const compilerOptions = ['pdfLaTeX', 'LaTeX', 'XeLaTeX', 'LuaLaTeX']
+  if (canUsePhitex()) {
+    compilerOptions.push('PhiTeX')
+  }
   const defaultCompiler = getMeta('ol-defaultLatexCompiler') as ProjectCompiler
   const sortedOptions = _.sortBy(
     compilerOptions,
@@ -40,7 +46,12 @@ export default function CompilerSetting() {
       disabled={!write}
       options={compilerOptions}
       onChange={changeCompiler}
-      value={compiler}
+      // what the server compiles with when PhiTeX is off for the project
+      value={
+        compiler === 'phitex' && !canUsePhitex()
+          ? (getMeta('ol-defaultLatexCompiler') as ProjectCompiler)
+          : compiler
+      }
       translateOptions="no"
     />
   )

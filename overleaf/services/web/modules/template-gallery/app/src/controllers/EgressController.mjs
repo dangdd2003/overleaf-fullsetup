@@ -14,6 +14,7 @@ const PROBE_MAX_BYTES = 64 * 1024
 const STATUS_BY_CODE = Object.freeze({
   invalid_scheme: 400,
   invalid_host: 400,
+  private_address: 400,
   invalid_port: 400,
   invalid_label: 400,
   invalid_flag: 400,

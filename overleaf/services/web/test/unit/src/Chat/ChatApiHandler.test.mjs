@@ -55,6 +55,7 @@ describe('ChatApiHandler', function () {
           ),
           {
             method: 'POST',
+            signal: sinon.match.instanceOf(AbortSignal),
             json: {
               content: ctx.content,
               user_id: ctx.user_id,
@@ -109,7 +110,8 @@ describe('ChatApiHandler', function () {
             url =>
               url.toString() ===
               `${ctx.settings.apis.chat.internal_url}/project/${ctx.project_id}/messages?limit=${ctx.limit}&before=${ctx.before}`
-          )
+          ),
+          { signal: sinon.match.instanceOf(AbortSignal) }
         )
       })
 
@@ -161,6 +163,7 @@ describe('ChatApiHandler', function () {
         ),
         {
           method: 'POST',
+          signal: sinon.match.instanceOf(AbortSignal),
           json: {
             threads: ctx.threads,
           },
@@ -215,6 +218,7 @@ describe('ChatApiHandler', function () {
         ),
         {
           method: 'POST',
+          signal: sinon.match.instanceOf(AbortSignal),
           json: {
             threads: ctx.threads,
           },

@@ -48,9 +48,24 @@ const compileSchema = z.object({
 function compile(req, res, next) {
   const { params, body } = parseReq(req, compileSchema, { logOnly: true })
   const timer = new Metrics.Timer('compile-request')
+  const abort = new AbortController()
+  if (res.once) {
+    res.once('close', () => abort.abort())
+    if (res.destroyed) abort.abort()
+  }
   RequestParser.parse(body, function (error, request) {
+    if (abort.signal.aborted) return
     if (error) {
       return next(error)
+    }
+    // Only a parsed and permitted unlimited compile may disable socket timeouts.
+    if (request.timeout === -1) {
+      req.setTimeout(0)
+      res.setTimeout(0)
+    }
+    // An unlimited compile has no deadline, so it stops with its request
+    if (request.timeout === -1) {
+      request.admissionSignal = abort.signal
     }
     timer.opts = request.metricsOpts
     request.project_id = params.project_id
@@ -71,7 +86,7 @@ function compile(req, res, next) {
           timings,
           (error, result) => {
             let { buildId, outputFiles, baseHistoryVersion } = result || {}
-            const { currentPages, fastCompileReason } = result || {}
+            const { currentPages, currentPageCompileReason } = result || {}
             // Set for answers to a page request, which have no output.pdf
             const pageStatus =
               result?.status || (currentPages ? 'success' : undefined)
@@ -205,7 +220,7 @@ function compile(req, res, next) {
                 buildId,
                 clsiCacheShard,
                 ...(currentPages && { currentPages }),
-                ...(fastCompileReason && { fastCompileReason }),
+                ...(currentPageCompileReason && { currentPageCompileReason }),
                 instanceType: Settings.apis.clsi.instanceType,
                 zone: Settings.apis.clsi.zone,
                 isSpotInstance: Settings.apis.clsi.isSpotInstance,
@@ -278,6 +293,7 @@ const syncFromCodeSchema = z.object({
     imageName: z.string().optional(),
     editorId: z.uuid().optional(),
     buildId: zz.buildId().optional(),
+    pageFile: z.string().optional(),
     compileFromClsiCache: z.stringbool().default(false),
     ...clsiRoutingQueryFields,
   }),
@@ -298,6 +314,7 @@ const syncFromCodeFallbackSchema = z.object({
     imageName: z.string().optional(),
     editorId: z.string().optional(),
     buildId: z.string().optional(),
+    pageFile: z.string().optional(),
     compileFromClsiCache: z.stringbool().default(false),
   }),
 })
@@ -308,7 +325,7 @@ function syncFromCode(req, res, next) {
     fallbackSchema: syncFromCodeFallbackSchema,
   })
   const { file, editorId, buildId, compileFromClsiCache, line, column } = query
-  const { imageName } = query
+  const { imageName, pageFile } = query
   const { project_id: projectId, user_id: userId } = params
   CompileManager.syncFromCode(
     projectId,
@@ -316,7 +333,7 @@ function syncFromCode(req, res, next) {
     file,
     line,
     column,
-    { imageName, editorId, buildId, compileFromClsiCache },
+    { imageName, editorId, buildId, pageFile, compileFromClsiCache },
     function (error, pdfPositions, downloadedFromCache) {
       if (error) {
         return next(error)
@@ -338,6 +355,7 @@ const syncFromPdfSchema = z.object({
     imageName: z.string().optional(),
     editorId: z.uuid().optional(),
     buildId: zz.buildId().optional(),
+    pageFile: z.string().optional(),
     compileFromClsiCache: z.stringbool().default(false),
     ...clsiRoutingQueryFields,
   }),
@@ -358,6 +376,7 @@ const syncFromPdfFallbackSchema = z.object({
     imageName: z.string().optional(),
     editorId: z.string().optional(),
     buildId: z.string().optional(),
+    pageFile: z.string().optional(),
     compileFromClsiCache: z.stringbool().default(false),
   }),
 })
@@ -368,7 +387,7 @@ function syncFromPdf(req, res, next) {
     fallbackSchema: syncFromPdfFallbackSchema,
   })
   const { page, h, v, editorId, buildId, compileFromClsiCache } = query
-  const { imageName } = query
+  const { imageName, pageFile } = query
   const { project_id: projectId, user_id: userId } = params
   CompileManager.syncFromPdf(
     projectId,
@@ -376,7 +395,7 @@ function syncFromPdf(req, res, next) {
     page,
     h,
     v,
-    { imageName, editorId, buildId, compileFromClsiCache },
+    { imageName, editorId, buildId, pageFile, compileFromClsiCache },
     function (error, codePositions, downloadedFromCache) {
       if (error) {
         return next(error)

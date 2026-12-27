@@ -107,7 +107,11 @@ export function usePdfViewerAvailable(): boolean {
  */
 export function usePdfContext(): void {
   const { projectId } = useProjectContext()
-  const { setHighlights, clsiServerId } = useLocalCompileContext()
+  const { setHighlights, clsiServerId, compiledPages } =
+    useLocalCompileContext()
+  // Read when a box is released: new pages must not end a drag
+  const compiledPagesRef = useRef(compiledPages)
+  compiledPagesRef.current = compiledPages
   // Only box selection needs the viewer as state; the others read it on demand
   const bridge = useSyncExternalStore(subscribePdfViewer, getPdfViewer)
   const { boxSelecting } = usePdfTurnContext()
@@ -144,7 +148,6 @@ export function usePdfContext(): void {
       return
     }
     const { wrapper, editorId, buildId } = bridge
-    const context: SynctexContext = { clsiServerId, editorId, buildId }
     return startBoxDrag(
       wrapper,
       (box, canvas) => {
@@ -167,6 +170,12 @@ export function usePdfContext(): void {
         updatePdfTurnContext({ boxSelecting: false, areas: nextAreas })
 
         // Resolve synctex source line numbers in the background without blocking UI
+        const context: SynctexContext = {
+          clsiServerId,
+          editorId,
+          buildId,
+          compiledPages: compiledPagesRef.current,
+        }
         areaFromBox(wrapper, box, projectId, context, {
           image,
           signal: lifetime.current?.signal,

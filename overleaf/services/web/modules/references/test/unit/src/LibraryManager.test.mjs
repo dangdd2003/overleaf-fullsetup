@@ -163,7 +163,7 @@ describe('resolveDoi', () => {
     })
     vi.stubGlobal('fetch', async () => new Response(body, { status: 200 }))
     const error = await LibraryManager.resolveDoi('10.1000/big').catch(e => e)
-    expect(error).toMatchObject({ code: 'doi_unavailable', status: 502 })
+    expect(error).toMatchObject({ code: 'doi_unavailable', status: 503 })
     expect(pulled).toBeLessThan(10)
     vi.unstubAllGlobals()
   })

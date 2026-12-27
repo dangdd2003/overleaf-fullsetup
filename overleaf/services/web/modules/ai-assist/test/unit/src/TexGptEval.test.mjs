@@ -1,6 +1,18 @@
-import { describe, it } from 'vitest'
+import { describe, it, vi } from 'vitest'
 import { expect } from 'chai'
 import { runEval, claimsCompile } from '../../eval/run.mjs'
+
+// The eval meters each run; the in-memory harness has no credit database,
+// so credits always succeed here (the CLI runs against the real database).
+vi.mock('../../../app/src/AiAssistCredits.mjs', () => ({
+  reserveCredits: vi.fn(async () => ({ reservation: { id: 'eval' } })),
+  markReservationDispatched: vi.fn(async () => {}),
+  settleReservation: vi.fn(async () => {}),
+  refundCredits: vi.fn(async () => {}),
+  debitCredits: vi.fn(async () => {}),
+  getCredits: vi.fn(async () => ({ remaining: null })),
+}))
+vi.mock('../../../app/src/AiAssistPreference.mjs', () => ({ isAiEnabled: async () => true }))
 
 // Scripted provider: each run gets the steps for its task, one entry per model call
 function scripted(steps) {

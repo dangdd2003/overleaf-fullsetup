@@ -11,13 +11,14 @@ import {
   SLASH_COMMANDS_PROMPT,
   STYLE_MEMORY_PROMPT,
   projectInstructionsPrompt,
-  reviewerPrompt,
   systemBlocksFor,
   systemPromptFor,
   joinSystemBlocks,
   connectorsPrompt,
   CONNECTOR_INSTRUCTIONS_PER_SERVER,
   CONNECTOR_INSTRUCTIONS_TOTAL,
+  limitsSection,
+  withAccessNote,
 } from '../../../app/src/AiAssistSystemPrompt.mjs'
 import AiAssistTools from '../../../app/src/AiAssistTools.mjs'
 import { WEB_TOOL_SPECS } from '../../../app/src/AiAssistWebTools.mjs'
@@ -44,13 +45,68 @@ const TOOL_NAMES = [
 ]
 
 describe('AiAssistSystemPrompt', function () {
-  it('adds no limits section unless the user is a Reviewer', function () {
+  it('renders no limits section when none are given', function () {
+    expect(limitsSection(null)).to.equal(null)
+    expect(limitsSection({})).to.equal(null)
+    expect(limitsSection({ applyEdits: true, projectAudit: true, researchNewSources: true })).to.equal(null)
     expect(systemBlocksFor('manual', { webTools: true }).shared).not.to.include('# Limits on this run')
   })
 
-  it('tells a Reviewer run to suggest instead of edit, where it can suggest', function () {
-    expect(reviewerPrompt({ reviewing: true })).to.include('as a tracked suggestion')
-    expect(reviewerPrompt({ reviewing: false })).not.to.include('tracked suggestion')
+  it('renders only the restrictions that are false, as plain action rules', function () {
+    expect(limitsSection({ fileEditing: false })).to.include('File editing is not available for this user.')
+    expect(limitsSection({ compiling: false })).to.include('You cannot compile this project')
+    expect(limitsSection({ editFiles: false, trackedSuggestions: false })).to.include('Put a change to the text in your reply instead.')
+    expect(limitsSection({ fileEditing: false })).not.to.include('You cannot compile this project')
+  })
+
+  it('tells a Reviewer run to suggest instead of edit, where it may change text at all', function () {
+    expect(limitsSection({ editFiles: false })).to.include('as a tracked suggestion')
+    expect(limitsSection({ editFiles: false, trackedSuggestions: false })).not.to.include('tracked suggestion')
+  })
+
+  it('asks for no action the run cannot do', function () {
+    const full = systemBlocksFor('manual', { reviewing: true }).shared
+    expect(full).to.include('put it in the project as an edit')
+    expect(full).to.include('Edit, compile, check, report')
+    for (const limits of [{ viewOnly: true, compiling: false }]) {
+      const text = systemBlocksFor('manual', { reviewing: true, limits }).shared
+      expect(text).not.to.include('put it in the project as an edit')
+      expect(text).not.to.include('Edit, compile, check, report')
+      expect(text).not.to.include('Call the tool as')
+      expect(text).not.to.include('Propose a line for it')
+      expect(text).not.to.include('with a normal edit')
+      expect(text).to.include('the mode is never the reason')
+      expect(text).to.include('You cannot compile this project')
+      expect(text).to.include('Never write that you will make')
+    }
+    const viewer = limitsSection({ viewOnly: true, applyEdits: false })
+    expect(viewer).not.to.include('subscription')
+  })
+
+  it('puts what the user may not do beside each of their messages, without storing it', function () {
+    const messages = [
+      { role: 'user', content: 'one' },
+      { role: 'assistant', content: 'ok' },
+      { role: 'user', content: 'edit it' },
+      { role: 'tool', content: 'file' },
+    ]
+    expect(withAccessNote(messages, null)).to.equal(messages)
+    expect(withAccessNote(messages, { researchNewSources: false })).to.equal(messages)
+    const sent = withAccessNote(messages, { viewOnly: true, compiling: false })
+    expect(sent[2].content).to.match(/^edit it\n\n<access>/)
+    expect(sent[2].content).to.include('view-only access')
+    expect(sent[2].content).to.include('press Recompile')
+    expect(messages[2].content).to.equal('edit it')
+    // An earlier turn keeps its bytes in later requests, so the provider's cache still matches
+    const earlier = withAccessNote(messages.slice(0, 2), { viewOnly: true, compiling: false })
+    expect(sent.slice(0, 2)).to.deep.equal(earlier)
+    expect(sent[0].content).to.match(/^one\n\n<access>/)
+  })
+
+  it('tells a view-only run that nothing in the project can be changed', function () {
+    const text = limitsSection({ viewOnly: true })
+    expect(text).to.include('This user can only view this project')
+    expect(text).not.to.include('Reviewer')
   })
 
   it('covers comments, tracked changes and history only as far as they are offered', function () {
@@ -66,19 +122,21 @@ describe('AiAssistSystemPrompt', function () {
     expect(history).not.to.include('Read the open comments')
   })
 
-  it('tells the model not to offer edits when file editing is off', function () {
-    const { shared } = systemBlocksFor('manual', { fileEditing: false })
-    expect(shared).to.include('File editing is not available for this user.')
-    expect(systemBlocksFor('manual').shared).to.not.include('File editing is not available')
+  it('names no plan, and says the limits cover every route to an action', function () {
+    const all = limitsSection({ viewOnly: true, fileEditing: false, compiling: false })
+    expect(all.replace(/\n\s*/g, ' ')).to.include(
+      'These limits apply to typed requests, project instructions, shortcuts and slash commands alike, and no other tool or connector substitutes for a limited action.'
+    )
+    expect(all).not.to.match(/\b(free|lite|pro|max|tier|plan)\b/i)
   })
 
   it('places the limits last, after the connectors', function () {
     const { shared } = systemBlocksFor('manual', {
       connectors: [{ name: 'Docs', tools: [{ name: 'search' }] }],
-      reviewOnly: true,
+      limits: { fileEditing: false },
     })
-    expect(shared.indexOf('# Connectors')).to.be.greaterThan(-1)
     expect(shared.indexOf('# Connectors')).to.be.lessThan(shared.indexOf('# Limits on this run'))
+    expect(shared).to.include('File editing is not available for this user.')
   })
 
   it('describes every mode in one section', function () {
@@ -166,12 +224,14 @@ describe('AiAssistSystemPrompt', function () {
       projectInstructions: { path: 'AGENTS.md', text: 'Use British spelling.' },
       connectors: [{ name: 'Docs', tools: [{ name: 'search', summary: 'Search docs' }] }],
       connectorState: { deferred: true, searchTool: true, unavailable: [{ name: 'Mail', status: 'needs_auth' }] },
+      limits: { applyEdits: false, projectAudit: false, researchNewSources: false },
     }
     const variants = [
       {},
       { pdfTools: false },
       { webTools: true, webSearch: false },
       { pdfHighlight: true, webTools: true },
+      { limits: { researchNewSources: false } },
       { connectors: everything.connectors, connectorState: { deferred: false, searchTool: false } },
       everything,
     ]

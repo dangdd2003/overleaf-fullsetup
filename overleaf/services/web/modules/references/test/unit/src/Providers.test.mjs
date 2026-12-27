@@ -180,6 +180,55 @@ describe('Zotero requests', () => {
   })
 })
 
+describe('Zotero account status', () => {
+  const account = { userId: 'status', accountId: '7', apiKey: 'k' }
+  const library = { libraryType: 'user', libraryId: '7' }
+
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('counts the references without loading them', async () => {
+    const fetchMock = vi.fn(
+      async () =>
+        new Response('ABCD2345', {
+          headers: { 'total-results': '1562', 'last-modified-version': '9' },
+        })
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    expect(await ZoteroClient.countItems(account, library, {})).toEqual({
+      total: 1562,
+      version: 9,
+    })
+    const url = new URL(fetchMock.mock.calls[0][0])
+    expect(url.pathname).toBe('/users/7/items/top')
+    expect(url.searchParams.get('format')).toBe('keys')
+    expect(url.searchParams.get('limit')).toBe('1')
+  })
+
+  it('only asks for changes when the version is known', async () => {
+    const fetchMock = vi.fn(async () => new Response(null, { status: 304 }))
+    vi.stubGlobal('fetch', fetchMock)
+    const result = await ZoteroClient.countItems(account, library, { version: 9 })
+    expect(result.notModified).toBe(true)
+    expect(fetchMock.mock.calls[0][1].headers['If-Modified-Since-Version']).toBe('9')
+  })
+
+  it('reads what the key may do, and that it is gone', async () => {
+    vi.stubGlobal('fetch', async () =>
+      Response.json({
+        userID: 7,
+        username: 'ada',
+        access: { groups: { all: { library: true } } },
+      })
+    )
+    expect(await ZoteroClient.getKey(account, {})).toEqual({
+      username: 'ada',
+      canReadLibrary: false,
+    })
+    vi.stubGlobal('fetch', async () => new Response('Forbidden', { status: 403 }))
+    expect((await rejection(ZoteroClient.getKey(account, {}))).code).toBe('relink')
+  })
+})
+
 describe('Mendeley live search', () => {
   afterEach(() => vi.unstubAllGlobals())
 
@@ -201,6 +250,40 @@ describe('Mendeley live search', () => {
     // The default view is the one with the fewest fields
     expect(url.searchParams.has('view')).toBe(false)
     expect(headers.Authorization).toBe('Bearer token')
+  })
+})
+
+describe('Mendeley account status', () => {
+  const account = { userId: 'u1', accountId: 'a' }
+
+  beforeEach(() => {
+    store.credentials = {
+      accountId: 'a',
+      tokens: { accessToken: 'token', expiresAt: Date.now() + 600_000 },
+    }
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('counts the documents by asking for one', async () => {
+    const fetchMock = vi.fn(async () =>
+      Response.json([{ id: '1' }], { headers: { 'Mendeley-Count': '1234' } })
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    expect(await MendeleyClient.countDocuments(account)).toBe(1234)
+    const [url] = fetchMock.mock.calls[0]
+    expect(url.pathname + url.search).toBe('/documents?limit=1')
+  })
+
+  it('does not make up a count that Mendeley left out', async () => {
+    vi.stubGlobal('fetch', async () => Response.json([]))
+    expect(await MendeleyClient.countDocuments(account)).toBeUndefined()
+  })
+
+  it('reads the name of the account', async () => {
+    vi.stubGlobal('fetch', async () =>
+      Response.json({ id: 'a', display_name: 'Ada Lovelace' })
+    )
+    expect(await MendeleyClient.getAccountName(account)).toBe('Ada Lovelace')
   })
 })
 

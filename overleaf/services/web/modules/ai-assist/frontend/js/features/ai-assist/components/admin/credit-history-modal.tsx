@@ -16,6 +16,7 @@ import {
   AdminBadge,
   AdminTable,
 } from '@/shared/components/admin-panel'
+import { formatCreditAmount } from '@/shared/utils/format-credit-balance'
 import {
   formatCycleDate,
   type UserCreditHistoryResponse,
@@ -127,7 +128,7 @@ export default function CreditHistoryModal({
                         </td>
                         <td className="d-none d-md-table-cell">{entryTypeLabel(lot.source, t)}</td>
                         <td>
-                          {lot.remaining} / {lot.initial}
+                          {formatCreditAmount(lot.remaining, i18n.language)} / {formatCreditAmount(lot.initial, i18n.language)}
                         </td>
                         <td className="d-none d-md-table-cell">
                           {lot.expiresAt
@@ -185,7 +186,8 @@ export default function CreditHistoryModal({
                               : 'text-danger fw-semibold'
                           }
                         >
-                          {entry.amount >= 0 ? `+${entry.amount}` : entry.amount}
+                          {entry.amount >= 0 && '+'}
+                          {formatCreditAmount(entry.amount, i18n.language)}
                         </td>
                         <td className="small text-muted d-none d-md-table-cell admin-panel-cell-break">
                           {[entry.feature, entry.model, entry.note]

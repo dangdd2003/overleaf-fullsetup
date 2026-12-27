@@ -25,7 +25,7 @@ import OLTag from '@/shared/components/ol/ol-tag'
 import MaterialIcon from '@/shared/components/material-icon'
 import { useFeatureFlag } from '@/shared/context/split-test-context'
 import LibraryLoadError, { noRowsMessage } from '../providers/library-load-error'
-import { addReferenceToProject } from './add-reference'
+import { addReferenceToProject, showAddedToast } from './add-reference'
 import { citeTargetAt, insertKeys } from './cite-target'
 import { highlightSegments, journalOf, yearOf } from './match'
 import {
@@ -168,6 +168,7 @@ export default function ReferencePickerDialog({
     if (busy) return
     setBusy(true)
     const chosen = new Set<string>()
+    const added: Parameters<typeof showAddedToast>[0] = []
     for (const selected of selection) {
       // Compared again: the ones before it are in the project now
       const hit =
@@ -179,11 +180,15 @@ export default function ReferencePickerDialog({
       }
       const result = await addReferenceToProject(hit)
       if (!result) {
+        // The ones before it are in the project already
+        showAddedToast(added)
         setBusy(false)
         return
       }
+      if (result.added) added.push({ source: hit.source, path: result.path })
       chosen.add(result.key)
     }
+    showAddedToast(added)
     const keys = [...chosen]
     // Read again: others may have edited the document meanwhile
     const target = citeTargetAt(view.state, isProjectKey)

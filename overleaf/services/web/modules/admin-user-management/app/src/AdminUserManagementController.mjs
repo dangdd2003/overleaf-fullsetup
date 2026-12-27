@@ -763,13 +763,17 @@ export const AdminUserManagementController = {
       if (!targetUser) {
         return res.status(404).json({ error: 'user_not_found' })
       }
+      if (!targetUser.emails?.some(e => e.email === parsedEmail)) {
+        return res.status(404).json({ error: 'email_not_found' })
+      }
 
       const userUpdater = UserUpdater.promises || UserUpdater
       await userUpdater.setDefaultEmailAddress(
         userId,
         parsedEmail,
         true,
-        { initiatorId: callerUserId, ipAddress: req.ip || '0.0.0.0', info: {} }
+        { initiatorId: callerUserId, ipAddress: req.ip || '0.0.0.0', info: {} },
+        true
       )
 
       await UserAuditLogHandler.promises.addEntry(
@@ -781,8 +785,20 @@ export const AdminUserManagementController = {
       )
 
       // the session keeps a copy of the own email, as on the settings page
-      if (String(userId) === String(callerUserId)) {
+      const isSelf = String(userId) === String(callerUserId)
+      if (isSelf) {
         SessionManager.setInSessionUser(req.session, { email: parsedEmail })
+      }
+      try {
+        await UserSessionsManager.promises.removeSessionsFromRedis(
+          { _id: userId },
+          isSelf ? req.sessionID : null
+        )
+      } catch (err) {
+        logger.warn(
+          { err, userId },
+          'Failed to revoke sessions after setting primary email'
+        )
       }
 
       const updatedUser = await getUserById(userId)

@@ -8,6 +8,7 @@ import { FlashNotification, type Flash } from '../shared/flash'
 import { NestedSectionContext } from '../shared/section-card'
 import ItemsTab from './items-tab'
 import MonitorTab from './monitor-tab'
+import MyTemplates from '../manage/my-templates'
 import SettingsTab from './settings-tab'
 import SubmissionsTab from './submissions-tab'
 import {
@@ -18,9 +19,10 @@ import {
 } from './tab-urls'
 
 const TAB_LABEL_KEYS: Record<AdminTab, string> = {
-  sync: 'template_gallery_admin_tab_sync',
-  templates: 'template_gallery_admin_tab_templates',
   submissions: 'template_gallery_admin_tab_submissions',
+  mine: 'template_management_my_templates',
+  templates: 'template_mirror',
+  sync: 'template_gallery_admin_tab_sync',
   settings: 'template_gallery_admin_tab_settings',
 }
 
@@ -101,6 +103,8 @@ export default function TemplateGalleryAdminPage() {
         )
       case 'submissions':
         return <SubmissionsTab onFlash={setFlash} />
+      case 'mine':
+        return <MyTemplates onFlash={setFlash} />
       case 'settings':
         return <SettingsTab onFlash={setFlash} />
     }
@@ -154,7 +158,7 @@ export default function TemplateGalleryAdminPage() {
                 tabIndex={0}
               >
                 {/* The subtitle describes the mirror, not published templates */}
-                {tab !== 'submissions' && (
+                {(tab === 'templates' || tab === 'sync') && (
                   <p className="text-muted mb-4">
                     {t('template_gallery_admin_subtitle')}
                   </p>

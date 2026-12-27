@@ -63,6 +63,7 @@ describe('AiAssistVersionLabels', () => {
         automatic: kind,
         validate_exists: false,
       },
+      signal: expect.any(AbortSignal),
     })
   })
 

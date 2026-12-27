@@ -26,25 +26,25 @@ export const WordCounts: FC<{
         </Row>
       )}
       <Row>
-        <Col xs={4}>
+        <Col xs={6}>
           <div className="float-end">{t('total_words')}:</div>
         </Col>
         <Col xs={6}>{data.textWords}</Col>
       </Row>
       <Row>
-        <Col xs={4}>
+        <Col xs={6}>
           <div className="float-end">{t('headers')}:</div>
         </Col>
         <Col xs={6}>{data.headers}</Col>
       </Row>
       <Row>
-        <Col xs={4}>
+        <Col xs={6}>
           <div className="float-end">{t('math_inline')}:</div>
         </Col>
         <Col xs={6}>{data.mathInline}</Col>
       </Row>
       <Row>
-        <Col xs={4}>
+        <Col xs={6}>
           <div className="float-end">{t('math_display')}:</div>
         </Col>
         <Col xs={6}>{data.mathDisplay}</Col>

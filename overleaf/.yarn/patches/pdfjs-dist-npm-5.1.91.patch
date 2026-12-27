@@ -20,3 +20,16 @@ index 6c5c6f1..bb6b7d1 100644
      }
      function getBinarySync(file) {
        if (file == wasmBinaryFile && wasmBinary) {
+diff --git a/web/pdf_viewer.mjs b/web/pdf_viewer.mjs
+index a78f366..9f2acdc 100644
+--- a/web/pdf_viewer.mjs
++++ b/web/pdf_viewer.mjs
+@@ -5886,7 +5886,7 @@ class TextLayerBuilder {
+         return;
+       }
+       const range = selection.getRangeAt(0);
+-      const modifyStart = prevRange && (range.compareBoundaryPoints(Range.END_TO_END, prevRange) === 0 || range.compareBoundaryPoints(Range.START_TO_END, prevRange) === 0);
++      const modifyStart = prevRange && range.startContainer.getRootNode() === prevRange.startContainer.getRootNode() && (range.compareBoundaryPoints(Range.END_TO_END, prevRange) === 0 || range.compareBoundaryPoints(Range.START_TO_END, prevRange) === 0);
+       let anchor = modifyStart ? range.startContainer : range.endContainer;
+       if (anchor.nodeType === Node.TEXT_NODE) {
+         anchor = anchor.parentNode;

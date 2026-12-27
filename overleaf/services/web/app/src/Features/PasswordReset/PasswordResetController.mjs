@@ -9,7 +9,6 @@ import OError from '@overleaf/o-error'
 import EmailsHelper from '../Helpers/EmailHelper.mjs'
 import { expressify } from '@overleaf/promise-utils'
 import { z, parseReq } from '../../infrastructure/Validation.mjs'
-import Features from '../../infrastructure/Features.mjs'
 
 const setNewUserPasswordSchema = z.object({
   body: z.strictObject({
@@ -235,14 +234,11 @@ async function renderSetPasswordForm(req, res, next) {
   const passwordResetToken = req.session.resetToken
   delete req.session.resetToken
 
-  res.render(
-    Features.hasFeature('saas') ? 'user/setPasswordCiam' : 'user/setPassword',
-    {
-      title: 'set_password',
-      email,
-      passwordResetToken,
-    }
-  )
+  res.render('user/setPasswordCiam', {
+    title: 'set_password',
+    email,
+    passwordResetToken,
+  })
 }
 
 const renderRequestResetFormSchema = z.object({
@@ -259,15 +255,10 @@ async function renderRequestResetForm(req, res) {
     error = 'password_reset_token_expired'
   }
 
-  res.render(
-    Features.hasFeature('saas')
-      ? 'user/passwordResetCiam'
-      : 'user/passwordReset',
-    {
-      title: 'reset_password',
-      error,
-    }
-  )
+  res.render('user/passwordResetCiam', {
+    title: 'reset_password',
+    error,
+  })
 }
 
 export default {

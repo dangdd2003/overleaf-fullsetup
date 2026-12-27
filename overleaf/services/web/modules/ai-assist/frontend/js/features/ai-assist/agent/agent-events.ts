@@ -161,7 +161,7 @@ export type AgentEvent =
       message: string
       status?: number
       hint?: string
-      /** The number of model requests allowed, for runStepCeiling */
+      /** The model-step ceiling of the run */
       limit?: number | null
       modelRole?: 'fast' | 'advanced'
       fallbackFrom?: 'advanced'

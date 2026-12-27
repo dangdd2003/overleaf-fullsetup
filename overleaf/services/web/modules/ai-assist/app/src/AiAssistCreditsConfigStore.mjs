@@ -12,10 +12,10 @@ const Model =
   mongoose.models.AiAssistCreditsConfig ||
   mongoose.model('AiAssistCreditsConfig', schema)
 
-// A site that saved nothing has these. `topUpExpiryDays` null: extra credits
-// never expire.
+// A site that saved nothing has these. `monthlyAllowance` null: no monthly
+// limit. `topUpExpiryDays` null: extra credits never expire.
 export const DEFAULT_CREDITS_CONFIG = Object.freeze({
-  monthlyAllowance: 100,
+  monthlyAllowance: null,
   topUpExpiryDays: 365,
 })
 
@@ -36,9 +36,9 @@ function wholeNumber(value, name, min, max) {
   return n
 }
 
-/** Whole monthly credits from 0 to 1,000,000. Zero leaves only extra credits. */
+/** Whole monthly credits from 0 to 1,000,000. Zero leaves only extra credits; empty means no limit. */
 export const normalizeAllowance = value =>
-  wholeNumber(value, 'monthly credits', 0, MAX_ALLOWANCE)
+  isBlank(value) ? null : wholeNumber(value, 'monthly credits', 0, MAX_ALLOWANCE)
 
 /** Whole days until extra credits expire; null or empty for never. */
 export const normalizeExpiryDays = value =>
@@ -52,7 +52,9 @@ export class CreditsConfigStore {
   async getCreditsConfig() {
     const doc = await this.model.findById(CONFIG_ID).lean().exec()
     return {
-      monthlyAllowance: doc?.monthlyAllowance ?? DEFAULT_CREDITS_CONFIG.monthlyAllowance,
+      monthlyAllowance: doc && Object.hasOwn(doc, 'monthlyAllowance')
+        ? doc.monthlyAllowance
+        : DEFAULT_CREDITS_CONFIG.monthlyAllowance,
       topUpExpiryDays:
         doc?.topUpExpiryDays === undefined
           ? DEFAULT_CREDITS_CONFIG.topUpExpiryDays

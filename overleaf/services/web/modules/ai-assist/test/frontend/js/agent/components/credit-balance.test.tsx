@@ -19,6 +19,22 @@ describe('chat credit control', function () {
     expect(screen.getByText('1,410')).to.exist
   })
 
+  it('shows the same formatted balance on hover and in the accessible name', async function () {
+    render(<CreditBalanceMeter balance={balance} open={false} onToggle={() => {}} />)
+    const button = screen.getByRole('button', { name: '1,410 AI credits left' })
+    fireEvent.mouseOver(button)
+    expect((await screen.findByRole('tooltip')).textContent).to.equal('1,410 AI credits left')
+  })
+
+  it('shows no meter and no request without a monthly limit', function () {
+    const unlimited = { ...balance, allowance: null, monthlyRemaining: null, remaining: null }
+    render(<CreditBalanceMeter balance={unlimited} open={false} onToggle={() => {}} />)
+    expect(screen.queryByRole('button')).to.equal(null)
+    render(<CreditBalancePopover show balance={unlimited} targetRef={createRef()} onHide={() => {}} onRequestCredits={() => {}} />)
+    expect(screen.queryByRole('meter')).to.equal(null)
+    expect(screen.queryByRole('button', { name: 'Request more credits' })).to.equal(null)
+  })
+
   it('renders both dates rather than interpolation placeholders', function () {
     render(<CreditBalancePopover show balance={balance} targetRef={createRef()} onHide={() => {}} onRequestCredits={() => {}} />)
     const shortDate = (value: string) => new Date(value).toLocaleString(undefined, {

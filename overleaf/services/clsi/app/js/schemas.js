@@ -30,7 +30,13 @@ import editorCoreSchemas from 'overleaf-editor-core/lib/schemas.js'
 // from there isn't viable, as many unit tests mock the RequestParser module
 // down to an empty object, and this schema module is loaded transitively
 // through those mocks.
-const VALID_COMPILERS = ['pdflatex', 'latex', 'xelatex', 'lualatex']
+const VALID_COMPILERS = [
+  'pdflatex',
+  'latex',
+  'xelatex',
+  'lualatex',
+  'phitex',
+]
 
 // Kept in sync explicitly with services/clsi-perf/app/js/Variants.js's
 // setup(), which derives one variant per services/clsi-perf/app/js/variants/
@@ -67,7 +73,7 @@ const compileOptionsSchema = z.strictObject({
   enablePdfCaching: z.boolean().optional(),
   pdfCachingMinChunkSize: z.number().optional(),
   enableCheckpoint: z.boolean().optional(),
-  fastCompile: z.boolean().optional(),
+  currentPageCompile: z.boolean().optional(),
   // RequestParser checks the range
   currentPages: z
     .strictObject({ from: z.number().int(), to: z.number().int() })

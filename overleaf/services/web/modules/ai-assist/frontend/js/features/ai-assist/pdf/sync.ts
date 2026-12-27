@@ -1,5 +1,7 @@
 import { getJSON } from '@/infrastructure/fetch-json'
 import type { HighlightData } from '@/features/pdf-preview/util/types'
+import { getSynctexPageFile } from '@/features/pdf-preview/util/output-files'
+import type { CompiledPages } from '@/shared/context/local-compile-context'
 import { isFiniteBox } from './result-highlights'
 
 /** What synctex needs to find the build the user is looking at. */
@@ -7,6 +9,8 @@ export type SynctexContext = {
   clsiServerId?: string | null
   editorId?: string | null
   buildId?: string | null
+  /** The newest pages of Current page mode, which are newer than the build. */
+  compiledPages?: CompiledPages
 }
 
 /** A source position, as synctex reports it. */
@@ -37,11 +41,16 @@ export function normalizeSynctexFile(file: string): string {
   return file.replace(/^\.\//, '').replace(/\/\.\//g, '/')
 }
 
-function contextParams(context: SynctexContext): URLSearchParams {
+function contextParams(
+  context: SynctexContext,
+  page?: number
+): URLSearchParams {
   const params = new URLSearchParams()
   if (context.clsiServerId) params.set('clsiserverid', context.clsiServerId)
   if (context.editorId) params.set('editorId', context.editorId)
   if (context.buildId) params.set('buildId', context.buildId)
+  const pageFile = getSynctexPageFile(context.compiledPages, page)
+  if (pageFile) params.set('pageFile', pageFile)
   return params
 }
 
@@ -55,7 +64,7 @@ export async function sourceAtPdfPoint(
   context: SynctexContext,
   signal?: AbortSignal
 ): Promise<SourcePosition | null> {
-  const params = contextParams(context)
+  const params = contextParams(context, point.page)
   params.set('page', String(point.page))
   params.set('h', point.h.toFixed(2))
   params.set('v', point.v.toFixed(2))

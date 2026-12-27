@@ -59,8 +59,8 @@ export function resolvePreferredEditorModel({
 }
 
 /**
- * Error codes where switching models will not fix the problem (cancellation, the
- * run's step ceiling, or request size/media limits).
+ * Error codes where switching models will not fix the problem (credits,
+ * cancellation, the run's step ceiling, or request size/media limits).
  */
 export const NON_SWITCHABLE_ERROR_CODES = new Set([
   'aborted',
@@ -110,4 +110,21 @@ export function canOfferTryWithFast({
   if (hasImage && fast.supportsImages !== true) return false
 
   return true
+}
+
+export type FailureKind =
+  | 'credits'
+  | 'context'
+  | 'imageUnsupported'
+  | 'compact'
+  | 'revisionNotProposed'
+  | 'request'
+
+export function classifyFailureKind(code?: string | null): FailureKind {
+  if (code === 'aiCreditsExhausted') return 'credits'
+  if (code === 'contextExhausted') return 'context'
+  if (code === 'imageUnsupported') return 'imageUnsupported'
+  if (code === 'compactFailed' || code === 'compactNothing') return 'compact'
+  if (code === 'revisionNotProposed') return 'revisionNotProposed'
+  return 'request'
 }

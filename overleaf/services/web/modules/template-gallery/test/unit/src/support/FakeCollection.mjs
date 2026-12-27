@@ -3,7 +3,14 @@
 // (a null match also matches a missing field) and nothing more.
 import { randomUUID } from 'node:crypto'
 
-const clone = value => (value === undefined ? undefined : structuredClone(value))
+// structuredClone would drop the class of an ObjectId, which the driver keeps
+function clone(value) {
+  if (value === null || typeof value !== 'object') return value
+  if (typeof value.toHexString === 'function') return value
+  if (Array.isArray(value)) return value.map(clone)
+  if (Object.getPrototypeOf(value) !== Object.prototype) return structuredClone(value)
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, clone(item)]))
+}
 
 function getPath(doc, dotted) {
   let value = doc

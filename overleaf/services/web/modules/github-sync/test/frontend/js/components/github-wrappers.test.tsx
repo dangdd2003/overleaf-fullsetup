@@ -63,14 +63,14 @@ describe('GitHub sync wrappers', function () {
     )
     fireEvent.click(await screen.findByRole('button', { name: /Sync with a GitHub repository\./ }))
     expect(await screen.findByText('octo/paper (main)')).to.exist
-    expect(screen.getByRole('button', { name: 'Pull changes from GitHub' })).to.exist
+    expect(screen.getByRole('button', { name: 'Sync' })).to.exist
   })
 
   it('offers GitHub account linking through the OAuth route', async function () {
     setMeta(true)
     fetchMock.get('/auth/github/status', { linked: false })
     render(<GithubSettingsWidget />)
-    await waitFor(() => expect(screen.getByText('Link to your GitHub account').closest('a')?.getAttribute('href')).to.equal('/auth/github/oauth'))
+    await waitFor(() => expect(screen.getByRole('link', { name: 'Link GitHub' }).getAttribute('href')).to.equal('/auth/github/oauth'))
   })
 
   it('lists GitHub in the new project menu', async function () {

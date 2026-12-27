@@ -33,6 +33,9 @@ import { resetDockerHostCache } from '../../../app/src/DockerHost.mjs'
 import { webError } from '../../../app/src/web-fetch/util.mjs'
 
 const unmeteredTestBilling = { fresh: (_user, run) => run(), cached: async () => {} }
+function makeWebTools(settings, options) {
+  return new AiAssistWebTools(settings, { billing: unmeteredTestBilling, ...options })
+}
 
 function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -76,55 +79,18 @@ describe('AiAssistWebTools', function () {
     clearEndpointHealth()
   })
 
-  describe('web tools of a run', function () {
+  describe('personal web tool access', function () {
     const userId = 'aaaaaaaaaaaaaaaaaaaaaaaa'
-    function toolsForUser() {
-      const tools = new AiAssistWebTools(
+    function metered() {
+      const tools = makeWebTools(
         normalizeWebSearchSettings({ type: 'ollama', apiKey: 'key' }),
-        { cacheOwner: userId, userId, isAiEnabled: async () => true, prefetch: 3, billing: unmeteredTestBilling }
+        { cacheOwner: userId, userId, isAiEnabled: async () => true, prefetch: 3 }
       )
       return { tools }
     }
 
-    it('shares an in-flight search, and reads a page from the working set', async function () {
-      const { tools } = toolsForUser()
-      const args = { query: 'search once' }
-      const search = sinon.stub(tools, 'searchEndpoint').resolves({ results: [{ title: 'Source', url: 'https://example.com/' }] })
-      const results = await Promise.all([tools.execute('web_search', args), tools.execute('web_search', args)])
-      expect(results[0].results).to.have.length(1)
-      await tools.execute('web_search', args)
-      expect(search.callCount).to.equal(1)
-      keepWorkingDocument(userId, 'https://example.com/', { url: 'https://example.com/', text: 'kept read' })
-      expect((await tools.execute('web_fetch', { url: 'https://example.com/' })).error).to.equal(undefined)
-    })
-
-    for (const [label, first, next, cachedUrl] of [
-      ['failed retry then success', 'fail', 'hit', null],
-      ['successful empty fallback then success', 'empty', 'hit', null],
-      ['failures with eligible cached pages', 'fail', 'fail', 'https://example.com/page'],
-    ]) {
-      it(`answers a search after ${label}`, async function () {
-        const { tools } = toolsForUser()
-        sinon.stub(tools.caches.documents, 'search').returns(cachedUrl ? [{ url: cachedUrl, title: 'Cached', snippet: 'found' }] : [])
-        try {
-          sinon.stub(tools.rotator, 'plan').returns(['ollama', 'exa'].map(provider => ({ provider, endpoints: [{ id: provider, provider }] })))
-          sinon.stub(tools.rotator, 'failure').returns({ class: 'other' })
-          const search = sinon.stub(tools, 'searchEndpoint')
-          for (const [i, outcome] of [first, next].entries()) {
-            if (outcome === 'fail') search.onCall(i).rejects(new Error('temporarily unavailable'))
-            else search.onCall(i).resolves({ results: outcome === 'hit' ? [{ url: 'https://example.org/hit', title: 'Found' }] : [] })
-          }
-          const result = await tools.execute('web_search', { query: label })
-          expect(search.callCount).to.equal(2)
-          expect(result.results).to.have.length(1)
-        } finally {
-          tools.caches.documents.search.restore()
-        }
-      })
-    }
-
     it('charges a shared in-flight search once, repeat searches at the cache rate, and fetches nothing', async function () {
-      const { tools } = toolsForUser()
+      const { tools } = metered()
       const fresh = sinon.spy((_uid, run) => run())
       const cached = sinon.stub().resolves()
       tools.billing = { fresh, cached }
@@ -136,6 +102,8 @@ describe('AiAssistWebTools', function () {
       expect(cached.called).to.equal(false)
       await tools.execute('web_search', args)
       expect(cached.calledOnceWith(userId)).to.equal(true)
+      keepWorkingDocument(userId, 'https://example.com/', { url: 'https://example.com/', text: 'free read' })
+      expect((await tools.execute('web_fetch', { url: 'https://example.com/' })).error).to.equal(undefined)
       expect(fresh.callCount).to.equal(1)
       expect(cached.callCount).to.equal(1)
     })
@@ -144,13 +112,13 @@ describe('AiAssistWebTools', function () {
       ['failed retry then success', 'fail', 'hit', null, [0, 1], 0],
       ['successful empty fallback then success', 'empty', 'hit', null, [1, 1], 0],
       ['failures with eligible cached pages', 'fail', 'fail', 'https://example.com/page', [0, 0], 1],
+      ['failures with cached academic pages', 'fail', 'fail', 'https://arxiv.org/abs/2401.00001', [0, 0], 1],
     ]) {
       it(`settles the correct amount for ${label}`, async function () {
-        const { tools } = toolsForUser()
+        const { tools } = metered()
         const ledger = {
           reserveCredits: sinon.stub().resolves({ reservation: { id: 'held' } }),
-          markReservationDispatched: sinon.stub().resolves(),
-          settleReservation: sinon.stub().resolves(),
+          markReservationDispatched: sinon.stub().resolves(), settleReservation: sinon.stub().resolves(),
           debitCredits: sinon.stub().resolves(),
         }
         tools.billing = createSearchBilling(ledger)
@@ -177,7 +145,7 @@ describe('AiAssistWebTools', function () {
     }
 
     it('passes the run source to fresh and cached search billing, defaulting to chat', async function () {
-      const { tools } = toolsForUser()
+      const { tools } = metered()
       const ledger = {
         reserveCredits: sinon.stub().resolves({ reservation: { id: 'held' } }),
         markReservationDispatched: sinon.stub().resolves(),
@@ -200,25 +168,26 @@ describe('AiAssistWebTools', function () {
       ])
     })
 
-    it('offers search and fetch, and returns every result a provider sends', async function () {
-      const tools = new AiAssistWebTools(normalizeWebSearchSettings({ type: 'ollama', apiKey: 'key' }), {})
-      expect(tools.getToolSpecs().map(spec => spec.name)).to.deep.equal(['web_search', 'web_fetch'])
+    it('offers every web tool and returns every result without a limit', async function () {
+      const config = normalizeWebSearchSettings({ type: 'ollama', apiKey: 'key' })
+      const unlimited = new AiAssistWebTools(config, { billing: unmeteredTestBilling })
+      expect(unlimited.getToolSpecs().map(spec => spec.name)).to.deep.equal(['web_search', 'web_fetch'])
       const results = Array.from({ length: 14 }, (_, i) => ({ url: `https://example.org/${i}`, title: `${i}` }))
-      sinon.stub(tools, 'searchEndpoint').resolves({ results })
-      expect((await tools.execute('web_search', { query: 'many' })).results).to.have.length(14)
+      sinon.stub(unlimited, 'searchEndpoint').resolves({ results })
+      expect((await unlimited.execute('web_search', { query: 'many' })).results).to.have.length(14)
     })
 
-    it('tries the next endpoint of a provider after a failure', async function () {
-      const { tools } = toolsForUser()
+    it('checks access before searching and trying fallback endpoints', async function () {
+      const { tools } = metered()
       sinon.stub(tools.rotator, 'plan').returns([{ provider: 'ollama', endpoints: [{ id: 'one', provider: 'ollama' }, { id: 'two', provider: 'ollama' }] }])
       sinon.stub(tools.rotator, 'failure').returns({ class: 'other' })
       const search = sinon.stub(tools, 'searchEndpoint').rejects(new Error('unavailable'))
-      await tools.execute('web_search', { query: 'unique query' })
+      await tools.execute('web_search', { query: 'unique credit query' })
       expect(search.callCount).to.equal(2)
     })
 
-    it('reads a working-set page without fetching it again', async function () {
-      const { tools } = toolsForUser()
+    it('checks access before a working-set fetch', async function () {
+      const { tools } = metered()
       const url = 'https://example.com/'
       keepWorkingDocument(userId, url, { url, text: 'cached content' })
       const result = await tools.execute('web_fetch', { url })
@@ -226,7 +195,7 @@ describe('AiAssistWebTools', function () {
     })
 
     it('stops an existing run after the user disables AI', async function () {
-      const { tools } = toolsForUser()
+      const { tools } = metered()
       tools.isAiEnabled = sinon.stub().resolves(false)
       const search = sinon.stub(tools, 'searchEndpoint')
       const read = sinon.stub(tools.fetcher, 'read')
@@ -236,7 +205,7 @@ describe('AiAssistWebTools', function () {
     })
 
     it('rechecks opt-out before falling back to another search provider', async function () {
-      const { tools } = toolsForUser()
+      const { tools } = metered()
       tools.isAiEnabled = sinon.stub().resolves(true)
       tools.isAiEnabled.onThirdCall().resolves(false)
       sinon.stub(tools.rotator, 'plan').returns([{ provider: 'ollama', endpoints: [{ id: 'one', provider: 'ollama' }, { id: 'two', provider: 'ollama' }] }])
@@ -247,8 +216,8 @@ describe('AiAssistWebTools', function () {
       expect(search.calledOnce).to.equal(true)
     })
 
-    it('reports a failed page read', async function () {
-      const { tools } = toolsForUser()
+    it('checks access even when a page read fails', async function () {
+      const { tools } = metered()
       const read = sinon.stub(tools.fetcher, 'read').rejects(new Error('unavailable'))
       await tools.execute('web_fetch', { url: 'https://example.com' })
       expect(read.calledOnce).to.equal(true)
@@ -256,24 +225,13 @@ describe('AiAssistWebTools', function () {
       expect(result.error).to.match(/unavailable/)
       expect(read.calledTwice).to.equal(true)
     })
-
-    it('asks a provider for 10 results by default, and caches all it returns', async function () {
-      const { tools } = toolsForUser()
-      const results = Array.from({ length: 15 }, (_, i) => ({ title: `${i}`, url: `https://example.org/${i}` }))
-      const dispatch = sinon.stub(tools, 'searchEndpoint').resolves({ results })
-      expect((await tools.execute('web_search', { query: 'counts' })).results).to.have.length(15)
-      expect(dispatch.firstCall.args[0].maxResults).to.equal(10)
-      expect((await tools.execute('web_search', { query: 'counts' })).results).to.have.length(15)
-      expect(dispatch.calledOnce).to.equal(true)
-    })
-
     it('keeps explicit settings below the provider defaults', async function () {
       for (const [provider, cap, field] of [['exa', 2, 'numResults'], ['firecrawl', 4, 'limit'], ['parallel', 5, 'advanced_settings.max_results']]) {
         const settings = normalizeWebSearchSettings({ providers: {
           [provider]: { enabled: true, apiKeys: ['key'], search: { maxResults: cap } },
         } })
         const fetchFn = sinon.stub().resolves(jsonResponse({ results: [], data: [] }))
-        const tools = new AiAssistWebTools(settings, { cacheOwner: `smaller-${provider}`, fetchFn })
+        const tools = makeWebTools(settings, { cacheOwner: `smaller-${provider}`, fetchFn })
         await tools.execute('web_search', { query: 'smaller setting' })
         expect(fetchFn.calledOnce).to.equal(true)
         expect(JSON.parse(fetchFn.firstCall.args[1].body)).to.have.nested.property(field, cap)
@@ -281,7 +239,7 @@ describe('AiAssistWebTools', function () {
     })
 
     it('does not raise a smaller configured provider limit', async function () {
-      const tools = new AiAssistWebTools(normalizeWebSearchSettings({ type: 'ollama', apiKey: 'key', maxResults: 2 }))
+      const tools = makeWebTools(normalizeWebSearchSettings({ type: 'ollama', apiKey: 'key', maxResults: 2 }))
       const search = sinon.stub(tools, 'searchEndpoint').resolves({ results: [] })
       await tools.execute('web_search', { query: 'smaller limit' })
       expect(search.firstCall.args[0].maxResults).to.equal(2)
@@ -577,7 +535,7 @@ describe('AiAssistWebTools', function () {
           results: [{ title: 'T', url: 'https://example.org/a', content: 's' }],
         })
       )
-      const tools = new AiAssistWebTools(
+      const tools = makeWebTools(
         { type: 'searxng', baseUrl: 'https://search.example.org' },
         { fetchFn, cacheOwner: 'repeat-test-1' }
       )
@@ -599,7 +557,7 @@ describe('AiAssistWebTools', function () {
       const fetchFn = sinon.stub().callsFake(async () =>
         jsonResponse({ results: [] })
       )
-      const tools = new AiAssistWebTools(
+      const tools = makeWebTools(
         { type: 'searxng', baseUrl: 'https://search.example.org' },
         { fetchFn, cacheOwner: 'repeat-test-2' }
       )
@@ -642,7 +600,7 @@ describe('AiAssistWebTools', function () {
           ],
         })
       )
-      const tools = new AiAssistWebTools(
+      const tools = makeWebTools(
         { type: 'searxng', baseUrl: 'https://search.example.org' },
         { fetchFn }
       )
@@ -670,7 +628,7 @@ describe('AiAssistWebTools', function () {
 
     it('refuses a user-set search address that points at this server or its metadata, by default', async function () {
       // No fetchFn: the default is the guarded dialer, which refuses before connecting
-      const tools = new AiAssistWebTools({
+      const tools = makeWebTools({
         type: 'searxng',
         baseUrl: 'http://169.254.169.254',
       })
@@ -695,7 +653,7 @@ describe('AiAssistWebTools', function () {
           { headers: { 'content-type': 'application/json' } }
         )
       )
-      const tools = new AiAssistWebTools(
+      const tools = makeWebTools(
         { type: 'searxng', baseUrl: 'https://search.example.org' },
         { fetchFn }
       )
@@ -712,7 +670,7 @@ describe('AiAssistWebTools', function () {
       const fetchFn = sinon
         .stub()
         .resolves(new Response('<html>403 Forbidden</html>', { status: 403 }))
-      const tools = new AiAssistWebTools(
+      const tools = makeWebTools(
         { type: 'searxng', baseUrl: 'https://search.example.org' },
         { fetchFn }
       )
@@ -730,7 +688,7 @@ describe('AiAssistWebTools', function () {
           results: [{ title: 'T', url: 'https://a.org', content: 'c' }],
         })
       )
-      const tools = new AiAssistWebTools(
+      const tools = makeWebTools(
         { type: 'ollama', apiKey: 'secret' },
         { fetchFn }
       )
@@ -758,7 +716,7 @@ describe('AiAssistWebTools', function () {
           },
         },
       })
-      const tools = new AiAssistWebTools(settings, { fetchFn })
+      const tools = makeWebTools(settings, { fetchFn })
 
       await tools.search({ query: 'tikz' }, { useCache: false })
 
@@ -796,7 +754,7 @@ describe('AiAssistWebTools', function () {
           },
         },
       })
-      const tools = new AiAssistWebTools(settings, { fetchFn })
+      const tools = makeWebTools(settings, { fetchFn })
 
       const result = await tools.search({ query: 'x' }, { useCache: false })
 
@@ -807,13 +765,128 @@ describe('AiAssistWebTools', function () {
         formats: ['markdown'],
         onlyMainContent: true,
         excludeTags: ['nav'],
-        parsers: [{ type: 'pdf', mode: 'fast' }],
+        parsers: [{ type: 'pdf', mode: 'fast' }, 'image'],
         location: { country: 'DE' },
       })
       expect(result.results.map(r => r.url)).to.deep.equal([
         'https://w.org',
         'https://n.org',
       ])
+    })
+
+    describe('provider options in the request', function () {
+      async function requestOf(name, search, body = {}) {
+        const fetchFn = sinon.stub().callsFake(async () => jsonResponse(body))
+        const provider = { enabled: true, apiKeys: ['k'], search }
+        const settings = normalizeWebSearchSettings({
+          providers: { [name]: provider },
+        })
+        const result = await makeWebTools(settings, { fetchFn }).search(
+          { query: 'x' },
+          { useCache: false }
+        )
+        const [url, init] = fetchFn.firstCall.args
+        return {
+          url: new URL(url),
+          body: init.body ? JSON.parse(init.body) : null,
+          result,
+        }
+      }
+
+      it('sends a Firecrawl date range in place of the time range', async function () {
+        const { body } = await requestOf(
+          'firecrawl',
+          {
+            startDate: '2026-01-01',
+            endDate: '2026-02-01',
+            timeRange: 'week',
+            sortByDate: true,
+            highlightCharacters: 500,
+            ignoreInvalidUrls: true,
+            retention: 'zdr',
+          },
+          { success: true, data: { web: [] } }
+        )
+        expect(body).to.deep.include({
+          date: { from: '2026-01-01', to: '2026-02-01' },
+          highlights: { maxCharacters: 500 },
+          ignoreInvalidURLs: true,
+          enterprise: ['zdr'],
+        })
+        expect(body).to.not.have.property('tbs')
+      })
+
+      it('sends the Tavily cache age and drops a range that ends before it starts', async function () {
+        const { body } = await requestOf(
+          'tavily',
+          { maxAgeHours: 24, startDate: '2026-02-01', endDate: '2026-01-01' },
+          { results: [] }
+        )
+        expect(body.max_age_hours).to.equal(24)
+        expect(body).to.not.have.property('start_date')
+        expect(body).to.not.have.property('end_date')
+      })
+
+      it('sends the Jina engine, fallback and file type', async function () {
+        const { url, body } = await requestOf(
+          'jina',
+          { provider: 'bing', fallback: false, fileType: 'PDF' },
+          { data: [] }
+        )
+        const sent = body ?? Object.fromEntries(url.searchParams)
+        expect(sent).to.deep.include({
+          provider: 'bing',
+          fallback: false,
+          filetype: ['pdf'],
+        })
+      })
+
+      it('sends a LangSearch date range as its freshness', async function () {
+        const { body } = await requestOf(
+          'langsearch',
+          {
+            freshness: 'oneWeek',
+            startDate: '2026-01-01',
+            endDate: '2026-02-01',
+            highlights: true,
+          },
+          { data: { webPages: { value: [] } } }
+        )
+        expect(body.freshness).to.equal('2026-01-01..2026-02-01')
+        expect(body.contents).to.deep.equal({ highlights: true })
+      })
+
+      it('returns the page TinyFish sends with a result', async function () {
+        const { url, result } = await requestOf(
+          'tinyfish',
+          { includeContent: true },
+          {
+            results: [
+              {
+                title: 'T',
+                url: 'https://t.org',
+                snippet: 'short',
+                fetch: { text: 'The whole page' },
+              },
+            ],
+          }
+        )
+        expect(url.searchParams.get('fetch')).to.equal('{}')
+        expect(result.results[0].snippet).to.equal('The whole page')
+      })
+
+      it('sends an Exa system prompt only with a deep search', async function () {
+        const search = { systemPrompt: 'Prefer papers', userLocation: 'de' }
+        const plain = await requestOf('exa', search, { results: [] })
+        expect(plain.body).to.not.have.property('systemPrompt')
+        expect(plain.body.userLocation).to.equal('DE')
+        const deep = await requestOf(
+          'exa',
+          { ...search, type: 'deep-lite' },
+          { results: [] }
+        )
+        expect(deep.body.systemPrompt).to.equal('Prefer papers')
+      })
     })
 
     it('keeps the WebSearchAPI.ai search filters and scrape token budget', function () {
@@ -864,7 +937,7 @@ describe('AiAssistWebTools', function () {
       const fetchPage = sinon
         .stub()
         .callsFake(async url => htmlPage(url, longPage()))
-      const tools = new AiAssistWebTools(
+      const tools = makeWebTools(
         { type: 'searxng', baseUrl: 'https://s.org' },
         { fetchPage }
       )
@@ -902,7 +975,7 @@ describe('AiAssistWebTools', function () {
       const fetchPage = sinon
         .stub()
         .callsFake(async url => htmlPage(url, longPage()))
-      const tools = new AiAssistWebTools(
+      const tools = makeWebTools(
         { type: 'searxng', baseUrl: 'https://s.org' },
         { fetchPage }
       )
@@ -930,7 +1003,7 @@ describe('AiAssistWebTools', function () {
         })
       )
       const fetchPage = refusingSite()
-      const tools = new AiAssistWebTools(
+      const tools = makeWebTools(
         { type: 'ollama', apiKey: 'k' },
         { fetchFn, fetchPage }
       )
@@ -954,7 +1027,7 @@ describe('AiAssistWebTools', function () {
 
     it('returns an error for the model instead of throwing', async function () {
       const fetchPage = sinon.stub().rejects(new Error('boom'))
-      const tools = new AiAssistWebTools(
+      const tools = makeWebTools(
         { type: 'searxng', baseUrl: 'https://s.org' },
         { fetchPage }
       )
@@ -972,11 +1045,11 @@ describe('AiAssistWebTools', function () {
         .stub()
         .callsFake(async url => htmlPage(url, longPage()))
       const settings = { type: 'searxng', baseUrl: 'https://s.org' }
-      const small = new AiAssistWebTools(settings, {
+      const small = makeWebTools(settings, {
         fetchPage,
         contextWindow: 8192,
       })
-      const large = new AiAssistWebTools(settings, {
+      const large = makeWebTools(settings, {
         fetchPage,
         contextWindow: 200000,
       })
@@ -995,7 +1068,7 @@ describe('AiAssistWebTools', function () {
       const fetchPage = sinon
         .stub()
         .callsFake(async url => htmlPage(url, longPage()))
-      const tools = new AiAssistWebTools(
+      const tools = makeWebTools(
         { type: 'searxng', baseUrl: 'https://s.org' },
         { fetchPage }
       )
@@ -1028,7 +1101,7 @@ describe('AiAssistWebTools', function () {
         .stub()
         .callsFake(async url => htmlPage(url, longPage()))
       // Small pages, so the document has several
-      const tools = new AiAssistWebTools(
+      const tools = makeWebTools(
         { type: 'searxng', baseUrl: 'https://s.org' },
         { fetchPage, contextWindow: 8192 }
       )
@@ -1050,7 +1123,7 @@ describe('AiAssistWebTools', function () {
       )
 
       // A later run picks up what the transcript already showed
-      const later = new AiAssistWebTools(
+      const later = makeWebTools(
         { type: 'searxng', baseUrl: 'https://s.org' },
         { fetchPage, contextWindow: 8192 }
       )
@@ -1078,7 +1151,7 @@ describe('AiAssistWebTools', function () {
       const fetchPage = sinon
         .stub()
         .callsFake(async url => htmlPage(url, longPage()))
-      const tools = new AiAssistWebTools(
+      const tools = makeWebTools(
         { type: 'searxng', baseUrl: 'https://s.org' },
         { fetchPage }
       )
@@ -1100,7 +1173,7 @@ describe('AiAssistWebTools', function () {
       const fetchPage = sinon
         .stub()
         .callsFake(async url => htmlPage(url, longPage()))
-      const tools = new AiAssistWebTools(
+      const tools = makeWebTools(
         { type: 'searxng', baseUrl: 'https://s.org' },
         { fetchPage }
       )
@@ -1114,7 +1187,7 @@ describe('AiAssistWebTools', function () {
     })
 
     it('offers only web_fetch when no search backend is set up', async function () {
-      const tools = new AiAssistWebTools(fetchOnlyWebSettings(), {
+      const tools = makeWebTools(fetchOnlyWebSettings(), {
         fetchPage: sinon
           .stub()
           .callsFake(async url => htmlPage(url, longPage())),
@@ -1231,7 +1304,7 @@ describe('AiAssistWebTools', function () {
           ],
         })
       )
-      const tools = new AiAssistWebTools(
+      const tools = makeWebTools(
         { type: 'ollama', apiKey: 'k', cacheHours: 0 },
         { fetchFn }
       )
@@ -1257,17 +1330,17 @@ describe('AiAssistWebTools', function () {
         )
         const settings = { type: 'ollama', apiKey: 'k', cacheHours: 24 }
         const owner = { fetchFn, cacheOwner: 'user-ttl' }
-        await new AiAssistWebTools(settings, owner).execute('web_search', {
+        await makeWebTools(settings, owner).execute('web_search', {
           query: 'q',
         })
         clock.tick(3 * 60 * 60 * 1000)
 
-        await new AiAssistWebTools(settings, owner).execute('web_search', {
+        await makeWebTools(settings, owner).execute('web_search', {
           query: 'q',
         })
         expect(fetchFn.callCount).to.equal(1)
 
-        await new AiAssistWebTools(
+        await makeWebTools(
           { ...settings, cacheHours: 2 },
           owner
         ).execute('web_search', { query: 'q' })
@@ -1279,11 +1352,11 @@ describe('AiAssistWebTools', function () {
 
     it("asks Ollama for the user's max results, or 10 when unset", async function () {
       const fetchFn = sinon.stub().resolves(jsonResponse({ results: [] }))
-      const unset = new AiAssistWebTools(
+      const unset = makeWebTools(
         { providers: { ollama: { enabled: true, apiKeys: ['k'] } } },
         { fetchFn }
       )
-      const chosen = new AiAssistWebTools(
+      const chosen = makeWebTools(
         normalizeWebSearchSettings({
           providers: {
             ollama: { enabled: true, apiKeys: ['k'], maxResults: 3 },
@@ -1305,7 +1378,7 @@ describe('AiAssistWebTools', function () {
 
     it('ignores a result count the model asks for', async function () {
       const fetchFn = sinon.stub().resolves(jsonResponse({ results: [] }))
-      const tools = new AiAssistWebTools(
+      const tools = makeWebTools(
         { providers: { ollama: { enabled: true, apiKeys: ['k'] } } },
         { fetchFn }
       )
@@ -1322,7 +1395,7 @@ describe('AiAssistWebTools', function () {
         docCount++
         return htmlPage('https://test.org', '<html><body>content</body></html>')
       })
-      const tools = new AiAssistWebTools(
+      const tools = makeWebTools(
         {
           type: 'searxng',
           baseUrl: 'http://search.local',
@@ -1357,11 +1430,11 @@ describe('AiAssistWebTools', function () {
         })
       )
 
-      const toolsUser1 = new AiAssistWebTools(
+      const toolsUser1 = makeWebTools(
         { type: 'ollama', apiKey: 'k' },
         { fetchFn, cacheOwner: 'user1' }
       )
-      const toolsUser2 = new AiAssistWebTools(
+      const toolsUser2 = makeWebTools(
         { type: 'ollama', apiKey: 'k' },
         { fetchFn, cacheOwner: 'user2' }
       )
@@ -1455,7 +1528,7 @@ describe('AiAssistWebTools', function () {
             ],
           })
         )
-        const tools = new AiAssistWebTools(
+        const tools = makeWebTools(
           { type: 'searxng', baseUrl: 'http://search.local', cacheHours: 24 },
           { fetchFn, cacheOwner: 'test-search-spelling' }
         )
@@ -1500,7 +1573,7 @@ describe('AiAssistWebTools', function () {
 
     describe('pages already read', function () {
       function toolsWithReadPages(fetchFn) {
-        const tools = new AiAssistWebTools(
+        const tools = makeWebTools(
           { type: 'searxng', baseUrl: 'http://search.local', cacheHours: 24 },
           { fetchFn, cacheOwner: 'test-read-pages' }
         )
@@ -1603,7 +1676,7 @@ describe('AiAssistWebTools', function () {
         { type: 'ollama', apiKey: 'k' },
         { providers: { websearchapi: { enabled: true, apiKeys: ['w'] } } },
       ]) {
-        const specs = new AiAssistWebTools(settings).getToolSpecs()
+        const specs = makeWebTools(settings).getToolSpecs()
         const params = name =>
           Object.keys(specs.find(s => s.name === name).parameters.properties)
         expect(params('web_search')).to.deep.equal(['query'])
@@ -1612,13 +1685,13 @@ describe('AiAssistWebTools', function () {
     })
 
     it('describes web_fetch without web_search, for runs that cannot search', function () {
-      const [spec] = new AiAssistWebTools(fetchOnlyWebSettings()).getToolSpecs()
+      const [spec] = makeWebTools(fetchOnlyWebSettings()).getToolSpecs()
       expect(JSON.stringify(spec)).not.to.include('web_search')
       expect(spec.description).to.include('source number')
     })
 
     it('leaves when to search to the system prompt', function () {
-      const specs = new AiAssistWebTools({
+      const specs = makeWebTools({
         type: 'ollama',
         apiKey: 'k',
       }).getToolSpecs()
@@ -1641,7 +1714,7 @@ describe('AiAssistWebTools', function () {
           ],
         })
       )
-      const tools = new AiAssistWebTools(
+      const tools = makeWebTools(
         { type: 'searxng', baseUrl: 'http://search.local', cacheHours: 24 },
         { fetchFn, cacheOwner: 'test-shared-search' }
       )
@@ -1717,7 +1790,7 @@ describe('AiAssistWebTools', function () {
         })
       })
 
-      const tools = new AiAssistWebTools(multiSettings, { fetchFn })
+      const tools = makeWebTools(multiSettings, { fetchFn })
       const result = await tools.search({ query: 'latex' }, { useCache: false })
       expect(callCount).to.equal(2)
       expect(result.results).to.have.lengthOf(1)
@@ -1739,7 +1812,7 @@ describe('AiAssistWebTools', function () {
         })
       })
 
-      const tools = new AiAssistWebTools(
+      const tools = makeWebTools(
         {
           providers: {
             searxng: {
@@ -1775,7 +1848,7 @@ describe('AiAssistWebTools', function () {
         .stub()
         .resolves(jsonResponse({ results: twentyResults }))
 
-      const tools = new AiAssistWebTools(
+      const tools = makeWebTools(
         normalizeWebSearchSettings({
           providers: {
             searxng: { enabled: true, baseUrls: ['http://searx-test:8080'] },
@@ -1808,7 +1881,7 @@ describe('AiAssistWebTools', function () {
         })
       })
 
-      const tools = new AiAssistWebTools(multiSettings, { fetchFn })
+      const tools = makeWebTools(multiSettings, { fetchFn })
       const result = await tools.search({ query: 'latex' }, { useCache: false })
       expect(fetchFn.callCount).to.be.at.least(2)
       expect(result.provider).to.equal('ollama')
@@ -1818,7 +1891,7 @@ describe('AiAssistWebTools', function () {
 
     it('returns empty results if all providers answer with zero results without throwing', async function () {
       const fetchFn = sinon.stub().resolves(jsonResponse({ results: [] }))
-      const tools = new AiAssistWebTools(multiSettings, { fetchFn })
+      const tools = makeWebTools(multiSettings, { fetchFn })
       const result = await tools.search(
         { query: 'nonexistent-xyz' },
         { useCache: false }
@@ -1833,7 +1906,7 @@ describe('AiAssistWebTools', function () {
         return jsonResponse({ results: [] })
       })
 
-      const tools = new AiAssistWebTools(
+      const tools = makeWebTools(
         normalizeWebSearchSettings({
           providers: {
             ollama: { enabled: true, apiKeys: ['k1'], maxResults: 50 },
@@ -1864,7 +1937,7 @@ describe('AiAssistWebTools', function () {
         })
       })
 
-      const tools = new AiAssistWebTools(
+      const tools = makeWebTools(
         {
           providers: {
             ollama: { enabled: true, apiKeys: ['k1', 'k2'] },
@@ -1922,7 +1995,7 @@ describe('AiAssistWebTools', function () {
             ],
           })
         })
-        const tools = new AiAssistWebTools(websearchapiOnly, { fetchFn })
+        const tools = makeWebTools(websearchapiOnly, { fetchFn })
         const result = await tools.search(
           { query: 'siunitx' },
           { useCache: false }
@@ -1958,7 +2031,7 @@ describe('AiAssistWebTools', function () {
             data: { title: 'Scraped', content: '# Scraped\n\nBody text' },
           })
         })
-        const tools = new AiAssistWebTools(websearchapiOnly, {
+        const tools = makeWebTools(websearchapiOnly, {
           fetchFn,
           fetchPage: refusingSite(),
         })
@@ -2005,7 +2078,6 @@ describe('AiAssistWebTools', function () {
         expect(settings.providers.websearchapi.scrape).to.deep.equal({
           engine: 'browser',
           timeout: 120,
-          proxy: 'auto',
           removeSelector: 'nav, footer',
         })
       })
@@ -2016,7 +2088,7 @@ describe('AiAssistWebTools', function () {
           body = JSON.parse(init.body)
           return jsonResponse({ organic: [] })
         })
-        const tools = new AiAssistWebTools(
+        const tools = makeWebTools(
           {
             providers: {
               websearchapi: {
@@ -2051,7 +2123,7 @@ describe('AiAssistWebTools', function () {
           body = JSON.parse(init.body)
           return jsonResponse({ code: 200, data: { content: 'Text' } })
         })
-        const tools = new AiAssistWebTools(
+        const tools = makeWebTools(
           {
             providers: {
               websearchapi: {
@@ -2069,6 +2141,7 @@ describe('AiAssistWebTools', function () {
           returnFormat: 'markdown',
           engine: 'browser',
           retainImages: 'none',
+          retain_images: false,
         })
       })
 
@@ -2087,7 +2160,7 @@ describe('AiAssistWebTools', function () {
               '<html><head><title>Direct</title></head><body><p>Direct body</p></body></html>'
             )
           )
-        const tools = new AiAssistWebTools(websearchapiOnly, {
+        const tools = makeWebTools(websearchapiOnly, {
           fetchFn,
           fetchPage,
         })
@@ -2174,7 +2247,7 @@ describe('AiAssistWebTools', function () {
             ],
           })
         })
-        const tools = new AiAssistWebTools(
+        const tools = makeWebTools(
           {
             providers: {
               tavily: {
@@ -2232,7 +2305,7 @@ describe('AiAssistWebTools', function () {
           })
         })
         const fetchPage = refusingSite()
-        const tools = new AiAssistWebTools(
+        const tools = makeWebTools(
           {
             providers: {
               tavily: {
@@ -2278,7 +2351,7 @@ describe('AiAssistWebTools', function () {
         const extracts = () =>
           fetchFn.getCalls().filter(call => call.args[0].endsWith('/extract'))
             .length
-        const tools = new AiAssistWebTools(tavilyOnly, {
+        const tools = makeWebTools(tavilyOnly, {
           fetchFn,
           fetchPage: refusingSite(),
           prefetch: 1,
@@ -2317,7 +2390,7 @@ describe('AiAssistWebTools', function () {
             failed_results: [],
           })
         })
-        const tools = new AiAssistWebTools(tavilyOnly, {
+        const tools = makeWebTools(tavilyOnly, {
           fetchFn,
           fetchPage: refusingSite(),
         })
@@ -2365,8 +2438,9 @@ describe('AiAssistWebTools', function () {
           apiKeys: ['fc-1'],
           search: {
             maxResults: 100,
-            categories: ['developer', 'pdf'],
+            categories: ['developer'],
             includeDomains: ['arxiv.org'],
+            excludeDomains: ['pinterest.com'],
             country: 'DE',
             timeout: 1000,
           },
@@ -2405,7 +2479,7 @@ describe('AiAssistWebTools', function () {
             },
           })
         })
-        const tools = new AiAssistWebTools(
+        const tools = makeWebTools(
           normalizeWebSearchSettings({
             providers: {
               firecrawl: {
@@ -2463,7 +2537,7 @@ describe('AiAssistWebTools', function () {
                 ],
               })
         })
-        const tools = new AiAssistWebTools(
+        const tools = makeWebTools(
           normalizeWebSearchSettings({
             providers: {
               firecrawlSelfHosted: {
@@ -2492,7 +2566,7 @@ describe('AiAssistWebTools', function () {
         expect(result.provider).to.equal('firecrawlSelfHosted')
         expect(result.results[0].url).to.equal('https://ctan.org')
 
-        const failing = new AiAssistWebTools(
+        const failing = makeWebTools(
           normalizeWebSearchSettings({
             providers: {
               firecrawlSelfHosted: {
@@ -2524,7 +2598,7 @@ describe('AiAssistWebTools', function () {
             },
           })
         })
-        const tools = new AiAssistWebTools(
+        const tools = makeWebTools(
           normalizeWebSearchSettings({
             providers: {
               firecrawl: {
@@ -2624,7 +2698,7 @@ describe('AiAssistWebTools', function () {
           normalizeWebSearchSettings({
             providers: { jina: { enabled: true, apiKeys: ['jina_1'], search } },
           })
-        const tools = new AiAssistWebTools(
+        const tools = makeWebTools(
           settingsFor({ includeDomains: ['ctan.org'], language: 'en' }),
           { fetchFn }
         )
@@ -2652,7 +2726,7 @@ describe('AiAssistWebTools', function () {
           published: '2026-03-05',
         })
 
-        await new AiAssistWebTools(settingsFor({ includeContent: true }), {
+        await makeWebTools(settingsFor({ includeContent: true }), {
           fetchFn,
         }).search({ query: 'siunitx' }, { useCache: false })
         expect(requests[1].init.headers).to.not.have.property('X-Respond-With')
@@ -2724,7 +2798,7 @@ describe('AiAssistWebTools', function () {
           })
         })
 
-        const tools = new AiAssistWebTools(langsearchOnly, { fetchFn })
+        const tools = makeWebTools(langsearchOnly, { fetchFn })
         const result = await tools.search(
           { query: 'siunitx package' },
           { useCache: false }
@@ -2771,7 +2845,7 @@ describe('AiAssistWebTools', function () {
           })
         })
 
-        const tools = new AiAssistWebTools(
+        const tools = makeWebTools(
           normalizeWebSearchSettings({
             providers: {
               langsearch: {
@@ -2816,7 +2890,7 @@ describe('AiAssistWebTools', function () {
               '<html><head><title>Native Page</title></head><body><p>Native body content</p></body></html>'
             )
           )
-        const tools = new AiAssistWebTools(langsearchOnly, { fetchPage })
+        const tools = makeWebTools(langsearchOnly, { fetchPage })
         const result = await tools.execute('web_fetch', {
           url: 'https://example.com/doc',
         })
@@ -2834,7 +2908,7 @@ describe('AiAssistWebTools', function () {
         },
       }
 
-      it('keeps valid Exa search and read options and drops invalid values', function () {
+      it('keeps valid Exa options, reads the renamed ones and drops the rest', function () {
         const settings = normalizeWebSearchSettings({
           providers: {
             exa: {
@@ -2885,8 +2959,7 @@ describe('AiAssistWebTools', function () {
           apiKeys: ['exa-1'],
           search: {
             maxResults: 100,
-            type: 'neural',
-            category: 'research paper',
+            category: 'publication',
             includeDomains: ['arxiv.org'],
             excludeDomains: ['pinterest.com'],
             startPublishedDate: '2025-01-01T00:00:00.000Z',
@@ -2898,22 +2971,18 @@ describe('AiAssistWebTools', function () {
             maxCharacters: 4000,
             includeHtmlTags: false,
             highlights: true,
-            numSentences: 3,
-            highlightsPerUrl: 2,
+            highlightCharacters: 3999,
             highlightsQuery: 'SI units syntax',
             summary: true,
             summaryQuery: 'Summary of the paper',
-            livecrawl: 'always',
+            maxAgeHours: 0,
             livecrawlTimeout: 10000,
-            subpages: 3,
-            subpageTarget: 'documentation',
           },
           read: {
             maxCharacters: 8000,
             includeHtmlTags: true,
             highlights: true,
             summary: true,
-            livecrawl: 'fallback',
             livecrawlTimeout: 20000,
             subpages: 2,
           },
@@ -2939,7 +3008,7 @@ describe('AiAssistWebTools', function () {
           })
         })
 
-        const tools = new AiAssistWebTools(exaOnly, { fetchFn })
+        const tools = makeWebTools(exaOnly, { fetchFn })
         const result = await tools.search(
           { query: 'siunitx latex' },
           { useCache: false }
@@ -2982,7 +3051,7 @@ describe('AiAssistWebTools', function () {
           })
         })
 
-        const tools = new AiAssistWebTools(
+        const tools = makeWebTools(
           normalizeWebSearchSettings({
             providers: {
               exa: {
@@ -3017,16 +3086,14 @@ describe('AiAssistWebTools', function () {
           query: 'quantum error correction',
           numResults: 15,
           type: 'deep',
-          category: 'research paper',
+          category: 'publication',
           includeDomains: ['arxiv.org'],
           excludeDomains: ['spam.com'],
           contents: {
             text: true,
-            highlights: { numSentences: 2 },
-            summary: true,
-            livecrawl: 'auto',
+            highlights: { maxCharacters: 2666 },
+            summary: {},
             livecrawlTimeout: 8000,
-            subpages: 2,
           },
         })
         expect(result.results[0].snippet).to.equal(
@@ -3051,7 +3118,7 @@ describe('AiAssistWebTools', function () {
           })
         })
 
-        const tools = new AiAssistWebTools(exaOnly, {
+        const tools = makeWebTools(exaOnly, {
           fetchFn,
           fetchPage: refusingSite(),
         })
@@ -3154,7 +3221,6 @@ describe('AiAssistWebTools', function () {
             excludeDomains: ['spam.com'],
             afterDate: '2026-01-01',
             maxCharsTotal: 15000,
-            maxCharsPerResult: 3000,
             maxAgeSeconds: 3600,
             timeoutSeconds: 25,
             disableCacheFallback: true,
@@ -3189,7 +3255,7 @@ describe('AiAssistWebTools', function () {
           })
         })
 
-        const tools = new AiAssistWebTools(parallelOnly, { fetchFn })
+        const tools = makeWebTools(parallelOnly, { fetchFn })
         const result = await tools.search(
           { query: 'siunitx latex' },
           { useCache: false }
@@ -3236,7 +3302,7 @@ describe('AiAssistWebTools', function () {
           })
         })
 
-        const tools = new AiAssistWebTools(
+        const tools = makeWebTools(
           normalizeWebSearchSettings({
             providers: {
               parallel: {
@@ -3284,9 +3350,6 @@ describe('AiAssistWebTools', function () {
               timeout_seconds: 20,
               disable_cache_fallback: true,
             },
-            excerpt_settings: {
-              max_chars_per_result: 2000,
-            },
           },
         })
         expect(result.results[0].snippet).to.equal(
@@ -3312,7 +3375,7 @@ describe('AiAssistWebTools', function () {
           })
         })
 
-        const tools = new AiAssistWebTools(parallelOnly, {
+        const tools = makeWebTools(parallelOnly, {
           fetchFn,
           fetchPage: refusingSite(),
         })
@@ -3381,6 +3444,23 @@ describe('AiAssistWebTools', function () {
         expect(singleOutcome.activeEndpoints).to.equal(1)
       })
 
+      it('reports the HTTP status every provider refused a key with, and when none answered', async function () {
+        const names = ['ollama', 'websearchapi', 'tavily', 'firecrawl', 'jina', 'langsearch', 'exa', 'tinyfish', 'parallel']
+        const providers = Object.fromEntries(names.map(name => [name, { enabled: true, apiKeys: ['test-key'] }]))
+        const settings = normalizeWebSearchSettings({ providers })
+        const refused = await testWebSearch(settings, { fetchFn: async () => new Response('{}', { status: 401 }) })
+        expect(refused.providers.map(p => p.provider)).to.have.members(names)
+        for (const { provider, keys } of refused.providers) {
+          expect(keys[0].httpStatus, provider).to.equal(401)
+        }
+        const one = await testWebSearch(settings, { only: 'exa', fetchFn: async () => new Response('{}', { status: 401 }) })
+        expect(one.providers.map(p => p.provider)).to.deep.equal(['exa'])
+        const silent = await testWebSearch(settings, { fetchFn: async () => { throw new TypeError('fetch failed') } })
+        for (const { provider, keys } of silent.providers) {
+          expect(keys[0].noAnswer, provider).to.equal(true)
+        }
+      })
+
       it('reports HTTP status without exposing upstream validation details', async function () {
         const fetchFn = sinon.stub().callsFake(async () => {
           return new Response(
@@ -3413,6 +3493,7 @@ describe('AiAssistWebTools', function () {
         const res = outcome.providers.find(p => p.provider === 'parallel')
         expect(res.searchable).to.be.false
         expect(res.error).to.include('Search failed (HTTP 422)')
+        expect(res.keys[0]).to.include({ status: 'dead', httpStatus: 422 })
         expect(res.error).to.not.include('Request validation error')
         expect(res.error).to.not.include('search_queries')
       })
@@ -3469,7 +3550,7 @@ describe('AiAssistWebTools', function () {
           })
         })
 
-        const tools = new AiAssistWebTools(
+        const tools = makeWebTools(
           {
             providers: {
               tinyfish: {
@@ -3602,7 +3683,7 @@ describe('AiAssistWebTools', function () {
           )
         }
 
-        const tools = new AiAssistWebTools(
+        const tools = makeWebTools(
           {
             providers: {
               mcp: {
@@ -3644,7 +3725,7 @@ describe('AiAssistWebTools', function () {
           )
         }
 
-        const tools = new AiAssistWebTools(
+        const tools = makeWebTools(
           {
             providers: {
               mcp: {
@@ -3675,7 +3756,7 @@ describe('AiAssistWebTools', function () {
           )
         }
 
-        const tools = new AiAssistWebTools(
+        const tools = makeWebTools(
           {
             providers: {
               mcp: {
@@ -3724,7 +3805,7 @@ describe('AiAssistWebTools', function () {
           )
         }
 
-        const tools = new AiAssistWebTools(
+        const tools = makeWebTools(
           {
             providers: {
               mcp: {
@@ -3787,7 +3868,7 @@ describe('AiAssistWebTools', function () {
           )
         }
 
-        const tools = new AiAssistWebTools(
+        const tools = makeWebTools(
           {
             providers: {
               mcp: {
@@ -3818,7 +3899,7 @@ describe('AiAssistWebTools', function () {
           )
         }
 
-        const tools = new AiAssistWebTools(
+        const tools = makeWebTools(
           {
             providers: {
               tinyfish: {
@@ -3847,7 +3928,7 @@ describe('AiAssistWebTools', function () {
           )
         }
 
-        const tools = new AiAssistWebTools(
+        const tools = makeWebTools(
           {
             providers: {
               searxng: {
@@ -3892,7 +3973,7 @@ describe('AiAssistWebTools', function () {
 
         expect(normalized.providers.mcp.bearerToken).to.equal('my-secret-token-123')
 
-        const tools = new AiAssistWebTools(normalized, { fetchFn })
+        const tools = makeWebTools(normalized, { fetchFn })
         const res = await tools.search({ query: 'authenticated search' }, { useCache: false })
         expect(res.results).to.have.lengthOf(1)
         expect(capturedRequest.init.headers['Authorization']).to.equal('Bearer my-secret-token-123')
@@ -3907,7 +3988,7 @@ describe('AiAssistWebTools', function () {
             headers: { 'Content-Type': 'application/json' },
           })
         }
-        const tools = new AiAssistWebTools(
+        const tools = makeWebTools(
           {
             providers: {
               mcp: {
@@ -3964,7 +4045,7 @@ describe('AiAssistWebTools', function () {
           )
         }
 
-        const tools = new AiAssistWebTools(
+        const tools = makeWebTools(
           {
             providers: {
               mcp: { enabled: true, serverUrls: ['https://search.open.lan/q'] },
@@ -3988,7 +4069,7 @@ describe('AiAssistWebTools', function () {
             status: 200,
             headers: { 'Content-Type': 'application/json' },
           })
-        const tools = new AiAssistWebTools(
+        const tools = makeWebTools(
           {
             providers: {
               mcp: { enabled: true, serverUrls: ['https://search.internal.lan/v1/search'] },
@@ -4030,7 +4111,7 @@ describe('AiAssistWebTools', function () {
             { status: 200, headers: { 'Content-Type': 'application/json' } }
           )
         }
-        const tools = new AiAssistWebTools(
+        const tools = makeWebTools(
           { providers: { mcp: { enabled: true, serverUrls: ['https://search.internal.lan/v1/search'] } } },
           { fetchFn }
         )
@@ -4077,7 +4158,7 @@ describe('AiAssistWebTools', function () {
         })
       })
 
-      const tools = new AiAssistWebTools(
+      const tools = makeWebTools(
         {
           providers: {
             searxng: {
@@ -4338,5 +4419,27 @@ describe('searchCacheText on crafted queries', function () {
     const started = Date.now()
     searchCacheText('.'.repeat(200000) + 'x')
     expect(Date.now() - started).to.be.below(1000)
+  })
+})
+
+describe('testWebSearch with an MCP tool that is not there', function () {
+  it('reports the name of the missing tool', async function () {
+    const fetchFn = async (url, init = {}) => {
+      const message = init.body ? JSON.parse(init.body) : {}
+      if (message.method === 'server/discover' || init.method === 'GET') {
+        return new Response('', { status: 404 })
+      }
+      if (message.id === undefined) return new Response('', { status: 202 })
+      const result = message.method === 'tools/list'
+        ? { tools: [{ name: 'web_search', inputSchema: { type: 'object', properties: { query: { type: 'string' } } } }] }
+        : { protocolVersion: '2025-06-18', capabilities: {}, serverInfo: { name: 's', version: '1' } }
+      return Response.json({ jsonrpc: '2.0', id: message.id, result })
+    }
+    const settings = normalizeWebSearchSettings({
+      sourceMode: 'custom',
+      providers: { mcp: { enabled: true, serverUrls: ['https://mcp.example.com/'], searchTool: 'gone' } },
+    })
+    const outcome = await testWebSearch(settings, { fetchFn })
+    expect(outcome.providers[0].keys[0]).to.include({ status: 'dead', missingTool: 'gone' })
   })
 })

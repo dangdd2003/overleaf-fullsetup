@@ -12,6 +12,7 @@ import { parser } from '../../lezer-latex/latex.mjs'
 import { useTableContext } from './contexts/table-context'
 import { CellInput, CellInputRef } from './cell-input'
 import { useCodeMirrorViewContext } from '../codemirror-context'
+import { escapeCellInput } from './utils'
 
 export const Cell: FC<{
   cellData: CellData
@@ -128,18 +129,6 @@ export const Cell: FC<{
     }
   }, [editing, cellData.content.length])
 
-  const filterInput = useCallback((input: string) => {
-    // TODO: Are there situations where we don't want to filter the input?
-    return input
-      .replaceAll(/(^&|[^\\]&)/g, match =>
-        match.length === 1 ? '\\&' : `${match[0]}\\&`
-      )
-      .replaceAll(/(^%|[^\\]%)/g, match =>
-        match.length === 1 ? '\\%' : `${match[0]}\\%`
-      )
-      .replaceAll('\\\\', '')
-  }, [])
-
   const isFocused =
     selection?.to.row === rowIndex &&
     selection?.to.cell >= columnIndex &&
@@ -177,9 +166,9 @@ export const Cell: FC<{
 
   const onInput = useCallback(
     (e: React.FormEvent<HTMLTextAreaElement>) => {
-      update(filterInput((e.target as HTMLTextAreaElement).value))
+      update(escapeCellInput((e.target as HTMLTextAreaElement).value))
     },
-    [update, filterInput]
+    [update]
   )
 
   let body = <div ref={renderDiv} className="table-generator-cell-render" />

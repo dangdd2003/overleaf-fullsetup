@@ -18,6 +18,29 @@ it('matches the exact deployment and coalesces lookups without caching admin ove
   expect(listModels).toHaveBeenCalledTimes(4)
 })
 
+it('caches a lookup with a reported context window for five minutes, and one without for a minute', async () => {
+  let time = 0
+  const getModelLimits = vi.fn(async () => ({ supportsImages: true }))
+  const resolve = createCapacityResolver({ clientFactory: () => ({ getModelLimits }), now: () => time })
+  expect((await resolve(base)).supportsImages).toBe(true)
+  time += 59999
+  await resolve(base)
+  expect(getModelLimits).toHaveBeenCalledTimes(1)
+  time += 2
+  await resolve(base)
+  expect(getModelLimits).toHaveBeenCalledTimes(2)
+
+  const withWindow = vi.fn(async () => ({ contextWindow: 128000 }))
+  const sized = createCapacityResolver({ clientFactory: () => ({ getModelLimits: withWindow }), now: () => time })
+  await sized(base)
+  time += 299999
+  await sized(base)
+  expect(withWindow).toHaveBeenCalledTimes(1)
+  time += 2
+  await sized(base)
+  expect(withWindow).toHaveBeenCalledTimes(2)
+})
+
 it('keeps the known lower limit during failure, retries later, and never borrows another slot on a cold miss', async () => {
   let time = 0
   const getModelLimits = vi.fn().mockResolvedValueOnce({ contextWindow: 128000 })

@@ -389,6 +389,29 @@ describe('Work Package B1: Catalogue, Scheduler, Persistence & Lifecycle', () =>
       expect(report.failed.map(f => f.keys)).toEqual([{ token: 1 }, { sourceProjectId: 1 }])
     })
 
+    it('rebuilds an index that exists with other options (conflict code 85)', async () => {
+      const uploads = makeMockCollection()
+      uploads.createIndex.mockRejectedValueOnce(
+        Object.assign(new Error('index options differ'), { code: 85 })
+      )
+      setCollectionOverrideForTests({
+        templateGalleryItems: makeMockCollection(),
+        templateGalleryJobs: makeMockCollection(),
+        templateGalleryUploads: uploads,
+      })
+      const report = await Indexes.ensureUploads()
+      expect(report.essentialOk).toBe(true)
+      expect(uploads.dropIndex).toHaveBeenCalledWith('token_unique')
+      expect(uploads.createIndex).toHaveBeenNthCalledWith(
+        2,
+        { token: 1 },
+        { name: 'token_unique', unique: true }
+      )
+      expect(uploads.dropIndex.mock.invocationCallOrder[0]).toBeLessThan(
+        uploads.createIndex.mock.invocationCallOrder[1]
+      )
+    })
+
     it('Indexes.ensureMirror creates admin_list_title and admin_summary_counts compound indexes', async () => {
       const itemsMock = makeMockCollection()
       const jobsMock = makeMockCollection()

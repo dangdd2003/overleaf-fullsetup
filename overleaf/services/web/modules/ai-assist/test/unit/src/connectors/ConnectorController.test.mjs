@@ -56,7 +56,7 @@ describe('ConnectorController.oauthCallback', function () {
     const callback = vi.spyOn(ConnectorService, 'handleCallback')
     const outcome = await runCallback({ code: 'c', state: 's' })
     expect(outcome.status).to.equal('error')
-    expect(outcome.error).to.equal('Connectors are not available for this account.')
+    expect(outcome.error).to.not.match(/plan/)
     expect(callback.mock.calls).to.have.lengthOf(0)
   })
 

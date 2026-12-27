@@ -9,7 +9,7 @@ import * as CommandProvider from '@/features/ide-react/hooks/use-command-provide
 import * as StopOnFirstError from '@/shared/hooks/use-stop-on-first-error'
 import * as eventTracking from '@/infrastructure/event-tracking'
 
-// the items of the dropdown without the fast compile section
+// the items of the dropdown without the current page compile section
 const ITEMS = [
   'On',
   'Off',
@@ -64,11 +64,10 @@ describe('<PdfCompileButton/>', function () {
 
   afterEach(function () {
     sinon.restore()
-    window.metaAttributesCache.delete('ol-canUseFastCompile')
   })
 
-  function renderButton({ allowed = true }: { allowed?: boolean } = {}) {
-    window.metaAttributesCache.set('ol-canUseFastCompile', allowed)
+  function renderButton({ available = true }: { available?: boolean } = {}) {
+    context.currentPageCompileAvailable = available
     render(<PdfCompileButton />)
     fireEvent.click(
       screen.getByRole('button', { name: 'Toggle compile options menu' })
@@ -89,8 +88,8 @@ describe('<PdfCompileButton/>', function () {
   const isChecked = (name: RegExp) =>
     item(name).querySelector('.dropdown-item-trailing-icon') !== null
 
-  it('is unchanged when the user may not use fast compile', function () {
-    renderButton({ allowed: false })
+  it('is unchanged when current page compile is not available', function () {
+    renderButton({ available: false })
 
     expect(itemTexts()).to.deep.equal(ITEMS)
     expect(screen.queryByText('What to compile')).to.be.null
@@ -115,8 +114,17 @@ describe('<PdfCompileButton/>', function () {
 
     const texts = itemTexts()
     screen.getByText('Compile mode')
-    expect(texts.slice(4, 6)).to.deep.equal(['Normal', 'Fast [draft]'])
+    expect(texts[4]).to.equal('Normal')
+    expect(texts[5]).to.match(/^Fast \[draft\]/)
     expect(texts[0]).to.match(/^Whole document/)
+  })
+
+  it('says that Fast [draft] and Current page exclude each other', function () {
+    renderButton()
+
+    expect(item(/^Fast \[draft\]/).textContent).to.contain(
+      'Can’t be used together with Current page.'
+    )
   })
 
   it('switches the mode', function () {

@@ -562,7 +562,9 @@ async function updateUserSettings(req, res, next) {
   if (
     newEmail == null ||
     newEmail === user.email ||
-    req.externalAuthenticationSystemUsed()
+    req.externalAuthenticationSystemUsed() ||
+    // the primary email is then changed from the list of confirmed emails
+    Features.hasFeature('multiple-emails')
   ) {
     // end here, don't update email
     SessionManager.setInSessionUser(req.session, {

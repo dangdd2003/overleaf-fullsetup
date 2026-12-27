@@ -177,6 +177,42 @@ describe('admin user features tab', function () {
     )
   })
 
+  it('sets template publishing and storage when the gallery is on', async function () {
+    const user = makeUser({
+      features: {
+        ...makeUser().features,
+        templatePublishing: true,
+        templateStorage: 10,
+      },
+    })
+    let body: unknown
+    fetchMock.post(endpoint, ({ options }) => {
+      body = JSON.parse(options.body as string)
+      return { features: user.features, adminFeatures: {} }
+    })
+    const { unmount } = renderTab({ user })
+    expect(input('templatePublishing')).to.not.exist
+    expect(input('templateStorage')).to.not.exist
+    unmount()
+
+    renderTab({ user, templateGalleryEnabled: true })
+    expect(input('templatePublishing').checked).to.be.true
+    expect(input('templateStorage').value).to.equal('10')
+    fireEvent.click(input('templatePublishing'))
+    for (const value of ['0', '10241', '']) {
+      fireEvent.change(input('templateStorage'), { target: { value } })
+      expect((saveButton() as HTMLButtonElement).disabled).to.be.true
+    }
+    fireEvent.change(input('templateStorage'), { target: { value: '25' } })
+    fireEvent.click(saveButton())
+    await waitFor(() =>
+      expect(body).to.deep.equal({
+        templatePublishing: false,
+        templateStorage: 25,
+      })
+    )
+  })
+
   it('switches the Python runner when it is enabled', async function () {
     const user = makeUser({
       features: { ...makeUser().features, pythonRunner: true },
@@ -197,9 +233,9 @@ describe('admin user features tab', function () {
     await waitFor(() => expect(body).to.deep.equal({ pythonRunner: false }))
   })
 
-  it('switches fast compile when it is enabled', async function () {
+  it('switches current page compile when it is enabled', async function () {
     const user = makeUser({
-      features: { ...makeUser().features, fastCompile: true },
+      features: { ...makeUser().features, currentPageCompile: true },
     })
     let body: unknown
     fetchMock.post(endpoint, ({ options }) => {
@@ -207,14 +243,36 @@ describe('admin user features tab', function () {
       return { features: user.features, adminFeatures: {} }
     })
     const { unmount } = renderTab({ user })
-    expect(input('fastCompile')).to.not.exist
+    expect(input('currentPageCompile')).to.not.exist
     unmount()
 
-    renderTab({ user, fastCompileEnabled: true })
-    expect(input('fastCompile').checked).to.be.true
-    fireEvent.click(input('fastCompile'))
+    renderTab({ user, currentPageCompileEnabled: true })
+    expect(input('currentPageCompile').checked).to.be.true
+    fireEvent.click(input('currentPageCompile'))
     fireEvent.click(saveButton())
-    await waitFor(() => expect(body).to.deep.equal({ fastCompile: false }))
+    await waitFor(() =>
+      expect(body).to.deep.equal({ currentPageCompile: false })
+    )
+  })
+
+  it('switches PhiTeX when it is enabled', async function () {
+    const user = makeUser({
+      features: { ...makeUser().features, phitex: true },
+    })
+    let body: unknown
+    fetchMock.post(endpoint, ({ options }) => {
+      body = JSON.parse(options.body as string)
+      return { features: user.features, adminFeatures: {} }
+    })
+    const { unmount } = renderTab({ user })
+    expect(input('phitex')).to.not.exist
+    unmount()
+
+    renderTab({ user, phitexEnabled: true })
+    expect(input('phitex').checked).to.be.true
+    fireEvent.click(input('phitex'))
+    fireEvent.click(saveButton())
+    await waitFor(() => expect(body).to.deep.equal({ phitex: false }))
   })
 
   it('switches offline editing when it is enabled, and shows an unset one as off', async function () {
@@ -333,9 +391,38 @@ describe('admin user features tab', function () {
     expect(input('ai').checked).to.be.true
   })
 
-  it('switches the tool groups the site offers', async function () {
+  it('shows only the tool groups the site offers', function () {
+    renderTab({
+      user: makeUser({
+        features: { ...makeUser().features, editingTools: true, tagTools: false },
+      }),
+    })
+    expect(input('editingTools').checked).to.be.true
+    expect(input('tagTools').checked).to.be.false
+    expect(input('webTools')).to.be.null
+  })
+
+  it('saves a clicked tool group even when it shows the same value', async function () {
     const user = makeUser({
-      features: { ...makeUser().features, editingTools: true, tagTools: false },
+      features: { ...makeUser().features, editingTools: true },
+    })
+    let body: unknown
+    fetchMock.post(endpoint, ({ options }) => {
+      body = JSON.parse(options.body as string)
+      return { features: user.features, adminFeatures: { editingTools: true } }
+    })
+    const { onSuccess } = renderTab({ user })
+    fireEvent.click(input('editingTools'))
+    fireEvent.click(input('editingTools'))
+    fireEvent.click(saveButton())
+    await waitFor(() => expect(onSuccess.calledOnce).to.be.true)
+    expect(body).to.deep.equal({ editingTools: true })
+    expect((saveButton() as HTMLButtonElement).disabled).to.be.true
+  })
+
+  it('saves a switch when the site has no compile timeout', async function () {
+    const user = makeUser({
+      features: { ...makeUser().features, compileTimeout: -1 },
     })
     let body: unknown
     fetchMock.post(endpoint, ({ options }) => {
@@ -343,14 +430,9 @@ describe('admin user features tab', function () {
       return { features: user.features, adminFeatures: {} }
     })
     renderTab({ user })
-    expect(input('tagTools').checked).to.be.false
-    expect(input('webTools')).to.be.null
-    fireEvent.click(input('editingTools'))
-    fireEvent.click(input('tagTools'))
+    fireEvent.click(input('trackChanges'))
     fireEvent.click(saveButton())
-    await waitFor(() =>
-      expect(body).to.deep.equal({ editingTools: false, tagTools: true })
-    )
+    await waitFor(() => expect(body).to.deep.equal({ trackChanges: false }))
   })
 
   it('shows what a saved switch changed in other rows, and keeps unsaved edits', async function () {

@@ -75,14 +75,14 @@ export default ProjectEditorHandler = {
       entry => entry.note === ADMIN_OVERRIDE_NOTE
     )?.features
 
-    // A site admin's collaborator limit applies first
+    // A site admin's collaborator limit applies over the owner's own
     if (typeof adminOverride?.collaborators === 'number') {
       result.features.collaborators = adminOverride.collaborators
       result.features.collaboratorsSetByAdmin = true
     }
 
-    // The self-hosted collaboration module includes reviewing, unless a site
-    // admin turned it off for the owner.
+    // The self-hosted collaboration module includes reviewing for everyone,
+    // unless a site admin turned it off for the owner.
     if (Settings.enableCollaboration) {
       result.features.trackChanges = adminOverride?.trackChanges !== false
     }

@@ -12,6 +12,18 @@ import {
 
 const COMMIT_CHARACTERS = ['c', 'l', 'r', 'p', 'm', 'b', '>']
 
+export function escapeCellInput(input: string) {
+  // TODO: Are there situations where we don't want to filter the input?
+  return input
+    .replaceAll(/(^&|[^\\]&)/g, match =>
+      match.length === 1 ? '\\&' : `${match[0]}\\&`
+    )
+    .replaceAll(/(^%|[^\\]%)/g, match =>
+      match.length === 1 ? '\\%' : `${match[0]}\\%`
+    )
+    .replaceAll('\\\\', '')
+}
+
 export type CellPosition = { from: number; to: number }
 export type RowPosition = {
   from: number

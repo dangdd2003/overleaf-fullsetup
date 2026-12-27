@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import sinon from 'sinon'
 import { RequestFailedError } from '@overleaf/fetch-utils'
 import Errors from '../../../../app/src/Features/Errors/Errors.js'
@@ -181,6 +181,7 @@ describe('HistoryController', function () {
           headers: {
             'X-User-Id': ctx.user_id,
           },
+          signal: sinon.match.instanceOf(AbortSignal),
         }
       )
     })
@@ -198,6 +199,48 @@ describe('HistoryController', function () {
         'Content-Length',
         ctx.contentLength
       )
+    })
+  })
+
+  describe('proxyToHistoryApi (with a slow history api)', function () {
+    beforeEach(function (ctx) {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      ctx.req = {
+        url: '/mock/url',
+        method: 'GET',
+        session: sinon.stub(),
+        params: { Project_id: ctx.project_id },
+      }
+      ctx.res = { set: sinon.stub() }
+    })
+
+    afterEach(function () {
+      vi.useRealTimers()
+    })
+
+    it('ends a request that gets no response', async function (ctx) {
+      ctx.fetchStreamWithResponse.callsFake(
+        (_url, { signal }) =>
+          new Promise((resolve, reject) =>
+            signal.addEventListener('abort', () => reject(new Error('late')))
+          )
+      )
+      const done = ctx.HistoryController.proxyToHistoryApi(
+        ctx.req,
+        ctx.res,
+        ctx.next
+      )
+      await vi.advanceTimersByTimeAsync(5 * 60 * 1000)
+      await done
+      expect(ctx.next.firstCall.args[0].message).to.equal('late')
+    })
+
+    it('gives a response that has started all the time it needs', async function (ctx) {
+      await ctx.HistoryController.proxyToHistoryApi(ctx.req, ctx.res, ctx.next)
+      const { signal } = ctx.fetchStreamWithResponse.firstCall.args[1]
+      await vi.advanceTimersByTimeAsync(60 * 60 * 1000)
+      expect(signal.aborted).to.equal(false)
+      expect(vi.getTimerCount()).to.equal(0)
     })
   })
 
@@ -253,6 +296,7 @@ describe('HistoryController', function () {
           headers: {
             'X-User-Id': ctx.user_id,
           },
+          signal: sinon.match.instanceOf(AbortSignal),
         }
       )
     })
@@ -565,7 +609,8 @@ describe('HistoryController', function () {
       ctx.req = { params: { Project_id: ctx.project_id } }
       await ctx.HistoryController.getLabels(ctx.req, ctx.res, ctx.next)
       ctx.fetchJson.should.have.been.calledWith(
-        `${ctx.settings.apis.project_history.url}/project/${ctx.project_id}/labels`
+        `${ctx.settings.apis.project_history.url}/project/${ctx.project_id}/labels`,
+        { signal: sinon.match.instanceOf(AbortSignal) }
       )
       ctx.res.json.should.have.been.calledWith(ctx.labels)
     })
@@ -598,6 +643,7 @@ describe('HistoryController', function () {
         {
           method: 'POST',
           json: { comment: 'a label', version: 3, user_id: ctx.user_id },
+          signal: sinon.match.instanceOf(AbortSignal),
         }
       )
       ctx.res.json.should.have.been.calledWith(
@@ -637,7 +683,7 @@ describe('HistoryController', function () {
       await ctx.HistoryController.deleteLabel(ctx.req, ctx.res, ctx.next)
       ctx.fetchNothing.should.have.been.calledWith(
         `${ctx.settings.apis.project_history.url}/project/${ctx.project_id}/labels/${ctx.labelId}`,
-        { method: 'DELETE' }
+        { method: 'DELETE', signal: sinon.match.instanceOf(AbortSignal) }
       )
       ctx.res.sendStatus.should.have.been.calledWith(204)
     })

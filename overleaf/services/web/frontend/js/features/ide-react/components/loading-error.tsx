@@ -5,6 +5,7 @@ import getMeta from '@/utils/meta'
 const errorMessages = {
   'io-not-loaded': 'ol-translationIoNotLoaded',
   'unable-to-join': 'ol-translationUnableToJoin',
+  'unable-to-connect': 'ol-translationUnableToConnect',
   'i18n-error': 'ol-translationLoadErrorMessage',
 } as const
 

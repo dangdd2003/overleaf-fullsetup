@@ -6,6 +6,7 @@ import ProjectRootDocManager from '../Project/ProjectRootDocManager.mjs'
 import UserGetter from '../User/UserGetter.mjs'
 import ClsiManager from './ClsiManager.mjs'
 import { trackCompile } from './CompileStats.mjs'
+import { hasPhitexAccess } from './PhitexAccess.mjs'
 import Metrics from '@overleaf/metrics'
 import { RateLimiter } from '../../infrastructure/RateLimiter.mjs'
 import { callbackify, callbackifyMultiResult } from '@overleaf/promise-utils'
@@ -31,8 +32,17 @@ function generateBuildId() {
 async function compile(projectId, userId, options = {}) {
   // A compile of the pages on screen has its own limit instead of the checks
   // for whole-document compiles.
-  const isPageRequest = Boolean(options.fastCompile && options.currentPages)
-  if (isPageRequest) {
+  const isPageRequest = Boolean(
+    options.currentPageCompile && options.currentPages
+  )
+  // So has PhiTeX, which only typesets what an edit changes
+  const usesPhitex = await _usesPhitex(projectId, options.compiler)
+  const isPhitex = usesPhitex && !isPageRequest
+  if (isPhitex) {
+    if (!(await CompileManager._checkPhitexLimit(userId || projectId))) {
+      return { status: 'too-recently-compiled', outputFiles: [] }
+    }
+  } else if (isPageRequest) {
     if (!(await CompileManager._checkPageCompileLimit(userId))) {
       return { status: 'page-unavailable', outputFiles: [] }
     }
@@ -90,6 +100,13 @@ async function compile(projectId, userId, options = {}) {
   if (project == null) {
     throw new Errors.NotFoundError(`project does not exist: ${projectId}`)
   }
+  if (!usesPhitex) {
+    // a site admin may have switched it off for the owner
+    if (options.compiler === 'phitex') delete options.compiler
+    if (project.compiler === 'phitex') {
+      project.compiler = Settings.defaultLatexCompiler
+    }
+  }
   const limits = await _getProjectCompileLimits(project)
   options.onCompileLimits?.(limits)
   for (const key in limits) {
@@ -99,7 +116,7 @@ async function compile(projectId, userId, options = {}) {
 
   try {
     const canCompile = await CompileManager._checkCompileGroupAutoCompileLimit(
-      options.isAutoCompile && !isPageRequest,
+      options.isAutoCompile && !isPageRequest && !isPhitex,
       limits.compileGroup
     )
     if (!canCompile) {
@@ -124,7 +141,7 @@ async function compile(projectId, userId, options = {}) {
     baseHistoryVersion,
     instanceType,
     currentPages,
-    fastCompileReason,
+    currentPageCompileReason,
   } = await (isPageRequest
     ? // page compiles are not counted in the compile statistics
       ClsiManager.promises.sendRequest(project, projectId, compileAsUser, options)
@@ -146,11 +163,23 @@ async function compile(projectId, userId, options = {}) {
     baseHistoryVersion,
     instanceType,
     ...(currentPages && { currentPages }),
-    ...(fastCompileReason && { fastCompileReason }),
+    ...(currentPageCompileReason && { currentPageCompileReason }),
   }
 }
 
 const instrumentedCompile = instrumentWithTimer(compile, 'editor.compile')
+
+async function _usesPhitex(projectId, compiler) {
+  if (!Settings.safeCompilers.includes('phitex')) return false
+  const project = await ProjectGetter.promises.getProject(projectId, {
+    compiler: 1,
+    owner_ref: 1,
+  })
+  // as in ClsiManager, the compiler of a request comes first
+  if (!Settings.safeCompilers.includes(compiler)) compiler = project?.compiler
+  if (!project || compiler !== 'phitex') return false
+  return await hasPhitexAccess(project.owner_ref)
+}
 
 async function getProjectCompileLimits(projectId) {
   const project = await ProjectGetter.promises.getProject(projectId, {
@@ -307,9 +336,13 @@ export default CompileManager = {
     return ok !== 'OK'
   },
 
-  async _checkPageCompileLimit(userId) {
+  _checkPhitexLimit(userId) {
+    return CompileManager._checkPageCompileLimit(userId, phitexRateLimiter)
+  },
+
+  async _checkPageCompileLimit(userId, rateLimiter = pageCompileRateLimiter) {
     try {
-      await pageCompileRateLimiter.consume(userId, 1, { method: 'userId' })
+      await rateLimiter.consume(userId, 1, { method: 'userId' })
       return true
     } catch (e) {
       // as for auto compiles, an error counts as the limit
@@ -354,8 +387,14 @@ export default CompileManager = {
   syncTeX: callbackify(syncTeX),
 }
 
-const pageCompileRateLimiter = new RateLimiter('fast-compile-page', {
+const pageCompileRateLimiter = new RateLimiter('current-page-compile', {
   points: 60,
+  duration: 20,
+})
+
+// The editor compiles at most four times a second while the user types
+const phitexRateLimiter = new RateLimiter('phitex-compile', {
+  points: 100,
   duration: 20,
 })
 

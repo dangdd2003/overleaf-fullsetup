@@ -11,17 +11,13 @@ import {
 } from '../../../../frontend/js/features/ai-assist/provider-store'
 import customLocalStorage from '@/infrastructure/local-storage'
 
-const balance = {
-  allowance: 100, bonus: 0, used: 10, monthlyRemaining: 90, topUpRemaining: 0,
-  remaining: 90, cycleStart: '2026-01-01T00:00:00Z', cycleEnd: '2026-02-01T00:00:00Z',
-  topUpNextExpiry: null, topUpLotsCount: 0,
-}
+const balance = { allowance: 100, bonus: 0, used: 10, monthlyRemaining: 90, topUpRemaining: 0, remaining: 90, request: null }
 
 describe('chat model picker', function () {
   let fetchStub: sinon.SinonStub
   let settingsPayload: {
     provider: any
-    fastProvider?: any
+    editorProvider?: any
     webSearch?: any
   }
 
@@ -32,7 +28,7 @@ describe('chat model picker', function () {
     customLocalStorage.removeItem('ai-assist:thinking')
     settingsPayload = {
       provider: { type: 'anthropic', model: 'claude-sonnet-4-6', modelName: 'Sonnet 4.6' },
-      fastProvider: { type: 'google', model: 'gemini-2.5-flash', modelName: 'Gemini Flash' },
+      editorProvider: { slot: 'fast', type: 'google', model: 'gemini-2.5-flash', modelName: 'Gemini Flash' },
       webSearch: null,
     }
     fetchStub = sinon.stub(globalThis, 'fetch').callsFake(async (input: RequestInfo | URL) => {
@@ -54,7 +50,7 @@ describe('chat model picker', function () {
       return {
         ok: true,
         headers: new Headers({ 'Content-Type': 'application/json' }),
-        json: async () => (url.includes('/ai-assist/credits') ? balance : {}),
+        json: async () => balance,
       } as Response
     })
   })
@@ -84,20 +80,18 @@ describe('chat model picker', function () {
     )
   }
 
-  it('selects Advanced by default and shows the effort picker in the model menu', async function () {
-    await setup()
-    expect(document.getElementById('ai-assist-effort-toggle')).to.equal(null)
-    fireEvent.click(document.getElementById('ai-assist-model-toggle')!)
-    expect(screen.getByRole('menuitemradio', { name: 'Advanced' }).getAttribute('aria-checked')).to.equal('true')
-    expect(screen.getByRole('menuitemradio', { name: 'Fast' }).getAttribute('aria-checked')).to.equal('false')
-    expect(screen.getByRole('menuitem', { name: /Effort/i })).to.exist
-  })
-
-  it('shows the credit meter in the model menu next to the effort picker', async function () {
+  it('locks unconfigured Advanced and selects Fast', async function () {
+    settingsPayload.provider = null
     await setup('advanced')
     fireEvent.click(document.getElementById('ai-assist-model-toggle')!)
-    expect(await screen.findByRole('button', { name: /AI credits left/i })).to.exist
-    expect(screen.getByRole('menuitem', { name: /Effort/i })).to.exist
+    const advanced = screen.getByRole('menuitemradio', { name: 'Advanced' }) as HTMLButtonElement
+    expect(advanced.getAttribute('aria-disabled')).to.equal('true')
+    expect(advanced.title).to.equal('')
+    expect(document.getElementById('ai-assist-model-disabled-reason')?.textContent).to.equal('Advanced model is not available now.')
+    fireEvent.mouseOver(advanced)
+    const tooltip = await screen.findByRole('tooltip')
+    expect(tooltip.textContent).to.equal('Advanced model is not available now.')
+    expect(screen.getByRole('menuitemradio', { name: 'Fast' }).getAttribute('aria-checked')).to.equal('true')
   })
 
   it('keeps credit details interactive and resets them when the menu closes', async function () {
@@ -116,35 +110,22 @@ describe('chat model picker', function () {
     expect(screen.queryByRole('dialog', { name: 'AI Credits' })).to.equal(null)
   })
 
-  it('locks unconfigured Advanced with its reason and falls back to Fast', async function () {
-    settingsPayload.provider = null
-    await setup('advanced')
+  it('opens the credit request outside the menu, which closes', async function () {
+    await setup()
     fireEvent.click(document.getElementById('ai-assist-model-toggle')!)
-    const advanced = screen.getByRole('menuitemradio', { name: 'Advanced' }) as HTMLButtonElement
-    expect(advanced.getAttribute('aria-disabled')).to.equal('true')
-    expect(advanced.title).to.equal('')
-    expect(document.getElementById('ai-assist-model-disabled-reason')?.textContent).to.equal('Advanced model is not available now.')
-    fireEvent.mouseOver(advanced)
-    const tooltip = await screen.findByRole('tooltip')
-    expect(tooltip.textContent).to.equal('Advanced model is not available now.')
-    expect(screen.getByRole('menuitemradio', { name: 'Fast' }).getAttribute('aria-checked')).to.equal('true')
+    fireEvent.click(await screen.findByRole('button', { name: /AI credits left/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Request more credits' }))
+    expect(await screen.findByRole('dialog', { name: 'Request more credits' })).to.exist
+    expect(screen.queryByRole('menuitemradio', { name: 'Advanced' })).to.equal(null)
   })
 
-  it('shows Fast as unavailable when no Fast model is configured', async function () {
-    settingsPayload.fastProvider = null
-    await setup('advanced')
-    fireEvent.click(document.getElementById('ai-assist-model-toggle')!)
-    const fastRow = screen.getByRole('menuitemradio', { name: 'Fast' })
-    expect(fastRow.classList.contains('disabled')).to.equal(true)
-    expect((fastRow as HTMLButtonElement).disabled).to.equal(true)
-    expect(within(fastRow).getByText('Unavailable')).to.exist
-  })
-
-  it('closes the popover on model selection and reports the choice', async function () {
+  it('closes the popover on model selection and updates active state', async function () {
     const onSelect = sinon.spy()
     await setup('advanced', onSelect)
-    fireEvent.click(document.getElementById('ai-assist-model-toggle')!)
-    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Fast' }))
+    const toggle = document.getElementById('ai-assist-model-toggle')!
+    fireEvent.click(toggle)
+    const fastRow = screen.getByRole('menuitemradio', { name: 'Fast' })
+    fireEvent.click(fastRow)
     expect(onSelect.calledOnceWith('fast')).to.equal(true)
     expect(screen.queryByRole('menu', { name: 'Model' })).to.equal(null)
   })
@@ -205,7 +186,7 @@ describe('chat model picker', function () {
   it('hides Thinking for OpenAI and adapts effort options to the active slot provider type', async function () {
     settingsPayload = {
       provider: { type: 'openai', model: 'gpt-5', modelName: 'GPT-5' },
-      fastProvider: { type: 'google', model: 'gemini-2.5-flash', modelName: 'Gemini Flash' },
+      editorProvider: { slot: 'fast', type: 'google', model: 'gemini-2.5-flash', modelName: 'Gemini Flash' },
       webSearch: null,
     }
     const { rerender } = await setup('advanced')
@@ -251,5 +232,18 @@ describe('chat model picker', function () {
     fireEvent.keyDown(document, { key: 'Escape' })
     expect(screen.queryByRole('menu', { name: 'Model' })).to.equal(null)
     expect(document.activeElement).to.equal(toggle)
+  })
+
+  it('disables Fast when editorProvider is explicitly null', async function () {
+    settingsPayload = {
+      provider: { type: 'anthropic', model: 'claude-sonnet-4-6', modelName: 'Sonnet 4.6' },
+      editorProvider: null,
+      webSearch: null,
+    }
+    await setup('advanced')
+    fireEvent.click(document.getElementById('ai-assist-model-toggle')!)
+    const fastRow = screen.getByRole('menuitemradio', { name: 'Fast' })
+    expect(fastRow.classList.contains('disabled')).to.equal(true)
+    expect((fastRow as HTMLButtonElement).disabled).to.equal(true)
   })
 })

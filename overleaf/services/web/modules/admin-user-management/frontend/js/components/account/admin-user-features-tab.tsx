@@ -36,7 +36,9 @@ type SwitchKey =
   | 'pandocConversions'
   | 'bulkImport'
   | 'pythonRunner'
-  | 'fastCompile'
+  | 'currentPageCompile'
+  | 'phitex'
+  | 'templatePublishing'
   | 'library'
   | 'visualBibEditor'
   | 'citeAutocomplete'
@@ -49,7 +51,7 @@ type SwitchKey =
   | 'autoVersionLabels'
   | 'mcp'
   | ToolGroupKey
-type NumberKey = 'collaborators' | 'compileTimeout'
+type NumberKey = 'collaborators' | 'compileTimeout' | 'templateStorage'
 type Form = Record<SwitchKey, boolean> & Record<NumberKey, string>
 
 export function featureLabels(
@@ -70,7 +72,12 @@ export function featureLabels(
     pandocConversions: t('document_conversion', 'Document conversion'),
     bulkImport: t('bulk_project_import', 'Bulk project import'),
     pythonRunner: t('python_runner', 'Python runner'),
-    fastCompile: t('fast_compile', 'Fast compile'),
+    currentPageCompile: t('current_page_compile', 'Current page compile'),
+    phitex: 'PhiTeX',
+    templatePublishing: t(
+      'admin_feature_template_publishing',
+      'Template publishing'
+    ),
     library: t('my_library', 'My Library'),
     visualBibEditor: t('visual_bib_editor', 'Visual .bib editor'),
     citeAutocomplete: t(
@@ -93,7 +100,7 @@ export function featureLabels(
       'automatic_version_labels',
       'Automatic version labels'
     ),
-    mcp: t('personal_access_token_scope_mcp', 'AI assistant (MCP)'),
+    mcp: t('homepage_app_mcp_title', 'MCP server'),
     readingTools: t('ai_reading_tools', 'AI reading tools'),
     editingTools: t('ai_editing_tools', 'AI file editing tools'),
     compileTools: t('ai_compile_tools', 'AI compile tools'),
@@ -106,6 +113,10 @@ export function featureLabels(
     tagTools: t('mcp_tag_tools', 'MCP tag tools'),
     collaborators: t('collaborators_per_project', 'Collaborators per project'),
     compileTimeout: t('compile_timeout', 'Compile timeout'),
+    templateStorage: t(
+      'admin_feature_template_storage',
+      'Template storage (MB)'
+    ),
   }
 }
 
@@ -171,7 +182,9 @@ const SWITCHES: SwitchKey[] = [
   'pandocConversions',
   'bulkImport',
   'pythonRunner',
-  'fastCompile',
+  'currentPageCompile',
+  'phitex',
+  'templatePublishing',
   'library',
   'visualBibEditor',
   'citeAutocomplete',
@@ -196,6 +209,8 @@ const validCollaborators = (value: string) =>
   /^-?\d+$/.test(value) && (Number(value) === -1 || Number(value) >= 1)
 const validCompileTimeout = (value: string) =>
   /^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 600
+const validTemplateStorage = (value: string) =>
+  /^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 10240
 
 function formFrom(user: any): Form {
   const f = user.features ?? {}
@@ -214,7 +229,9 @@ function formFrom(user: any): Form {
     pandocConversions: isOn(f, 'pandocConversions'),
     bulkImport: isOn(f, 'bulkImport'),
     pythonRunner: isOn(f, 'pythonRunner'),
-    fastCompile: isOn(f, 'fastCompile'),
+    currentPageCompile: isOn(f, 'currentPageCompile'),
+    phitex: isOn(f, 'phitex'),
+    templatePublishing: isOn(f, 'templatePublishing'),
     library: isOn(f, 'library'),
     visualBibEditor: isOn(f, 'visualBibEditor'),
     citeAutocomplete: isOn(f, 'citeAutocomplete'),
@@ -238,14 +255,23 @@ function formFrom(user: any): Form {
     tagTools: isOn(f, 'tagTools'),
     collaborators: String(f.collaborators ?? ''),
     compileTimeout: String(f.compileTimeout ?? ''),
+    templateStorage: String(f.templateStorage ?? ''),
   }
 }
 
-// only the values that differ from the effective ones
-function changesFrom(form: Form, features: Record<string, any>) {
+// Only the values that differ from the effective ones. A tool group can be on
+// over MCP and off in the AI assistant, or the other way around, so one the
+// admin clicked is sent even when it shows the same value.
+function changesFrom(
+  form: Form,
+  features: Record<string, any>,
+  clickedGroups: Set<string>
+) {
   const body: Record<string, unknown> = {}
   for (const key of SWITCHES) {
-    if (form[key] !== isOn(features, key)) body[key] = form[key]
+    if (form[key] !== isOn(features, key) || clickedGroups.has(key)) {
+      body[key] = form[key]
+    }
   }
   if (
     validCollaborators(form.collaborators) &&
@@ -258,6 +284,12 @@ function changesFrom(form: Form, features: Record<string, any>) {
     Number(form.compileTimeout) !== features.compileTimeout
   ) {
     body.compileTimeout = Number(form.compileTimeout)
+  }
+  if (
+    validTemplateStorage(form.templateStorage) &&
+    Number(form.templateStorage) !== features.templateStorage
+  ) {
+    body.templateStorage = Number(form.templateStorage)
   }
   return body
 }
@@ -274,7 +306,9 @@ export default function AdminUserFeaturesTab({
   pandocConversionsEnabled = false,
   bulkImportEnabled = false,
   pythonRunnerEnabled = false,
-  fastCompileEnabled = false,
+  currentPageCompileEnabled = false,
+  phitexEnabled = false,
+  templateGalleryEnabled = false,
   offlineEditingEnabled = false,
   gitBridgeEnabled = false,
   mcpEnabled = false,
@@ -296,7 +330,9 @@ export default function AdminUserFeaturesTab({
   pandocConversionsEnabled?: boolean
   bulkImportEnabled?: boolean
   pythonRunnerEnabled?: boolean
-  fastCompileEnabled?: boolean
+  currentPageCompileEnabled?: boolean
+  phitexEnabled?: boolean
+  templateGalleryEnabled?: boolean
   offlineEditingEnabled?: boolean
   gitBridgeEnabled?: boolean
   mcpEnabled?: boolean
@@ -313,15 +349,21 @@ export default function AdminUserFeaturesTab({
   // The server reports a tool group only where the AI chat or MCP can offer it
   const toolGroups = TOOL_GROUPS.filter(key => features[key] !== undefined)
   const hints = toolGroupHints(t)
+  const [clickedGroups, setClickedGroups] = useState<Set<string>>(new Set())
   const [form, setForm] = useState<Form>(() => formFrom(user))
   const [saving, setSaving] = useState(false)
 
-  // The site's own timeout can be out of range; only a value the admin types is checked
+  // The site's own timeout can be -1; only a value the admin types is checked
   const timeoutValid =
     form.compileTimeout === String(features.compileTimeout ?? '') ||
     validCompileTimeout(form.compileTimeout)
-  const validForm = validCollaborators(form.collaborators) && timeoutValid
-  const body = changesFrom(form, features)
+  const templateStorageValid =
+    !templateGalleryEnabled || validTemplateStorage(form.templateStorage)
+  const validForm =
+    validCollaborators(form.collaborators) &&
+    timeoutValid &&
+    templateStorageValid
+  const body = changesFrom(form, features, clickedGroups)
   const dirty = Object.keys(body).length > 0
 
   const submit = async (body: Record<string, unknown>) => {
@@ -343,12 +385,15 @@ export default function AdminUserFeaturesTab({
       setForm(prev => {
         const next: Record<string, unknown> = { ...prev }
         for (const key of Object.keys(prev) as (keyof Form)[]) {
-          if (Object.hasOwn(body, key) || prev[key] === shown[key]) {
+          if (Object.hasOwn(body, key) || (prev[key] === shown[key] && !clickedGroups.has(key))) {
             next[key] = fromServer[key]
           }
         }
         return next as Form
       })
+      setClickedGroups(
+        prev => new Set([...prev].filter(key => !Object.hasOwn(body, key)))
+      )
       onUserUpdated(updated)
       onSuccess(t('admin_features_saved', 'Features updated.'))
     } catch (err: any) {
@@ -360,8 +405,16 @@ export default function AdminUserFeaturesTab({
 
   const useDefault = (key: string) => submit({ [key]: null })
 
-  const setSwitch = (key: SwitchKey, checked: boolean) =>
+  const setSwitch = (key: SwitchKey, checked: boolean) => {
     setForm(prev => ({ ...prev, [key]: checked }))
+    // an override already saved has one value everywhere
+    if (
+      (TOOL_GROUPS as readonly string[]).includes(key) &&
+      adminFeatures[key] == null
+    ) {
+      setClickedGroups(prev => new Set(prev).add(key))
+    }
+  }
   const setNumber = (key: NumberKey, value: string) =>
     setForm(prev => ({ ...prev, [key]: value }))
 
@@ -461,7 +514,8 @@ export default function AdminUserFeaturesTab({
           timeoutValid,
           t('admin_features_compile_timeout_hint', 'Seconds, from 1 to 600')
         ),
-        ...(fastCompileEnabled ? [switchRow('fastCompile')] : []),
+        ...(currentPageCompileEnabled ? [switchRow('currentPageCompile')] : []),
+        ...(phitexEnabled ? [switchRow('phitex')] : []),
         switchRow('symbolPalette'),
         ...(offlineEditingEnabled
           ? [
@@ -499,6 +553,30 @@ export default function AdminUserFeaturesTab({
         ...(bulkImportEnabled ? [switchRow('bulkImport')] : []),
       ],
     },
+    ...(templateGalleryEnabled
+      ? [
+          {
+            title: t('templates', 'Templates'),
+            rows: [
+              switchRow(
+                'templatePublishing',
+                t(
+                  'admin_feature_template_publishing_hint',
+                  'Uploading and submitting templates, while user submissions are on. Published templates stay in the gallery.'
+                )
+              ),
+              numberRow(
+                'templateStorage',
+                templateStorageValid,
+                t(
+                  'admin_features_template_storage_hint',
+                  'Space for uploaded templates, from 1 to 10240 MB'
+                )
+              ),
+            ],
+          },
+        ]
+      : []),
     ...(referencesEnabled
       ? [
           {
@@ -581,6 +659,11 @@ function errorMessage(code: string | undefined, t: TFunction) {
       return t(
         'admin_features_invalid_compile_timeout',
         'Compile timeout must be a whole number of seconds from 1 to 600.'
+      )
+    case 'invalid_template_storage':
+      return t(
+        'admin_features_invalid_template_storage',
+        'Template storage must be a whole number of MB from 1 to 10240.'
       )
     case 'cannot_change_own_account':
       return t(

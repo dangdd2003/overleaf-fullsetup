@@ -1,7 +1,11 @@
 import { expect } from 'chai'
+import { render, screen } from '@testing-library/react'
 import i18next from 'i18next'
 import vi from '../../../../../../../locales/vi.json'
-import { summarise } from '../../../../../frontend/js/features/ai-assist/components/agent/tool-call-card'
+import {
+  ToolCallCard,
+  summarise,
+} from '../../../../../frontend/js/features/ai-assist/components/agent/tool-call-card'
 
 describe('ToolCallCard activity summaries', function () {
   it('uses interpolated English defaults when resources are missing', function () {
@@ -67,5 +71,18 @@ describe('ToolCallCard activity summaries', function () {
         i18n.t.bind(i18n)
       ).target
     ).to.equal('3 (phía dưới)')
+  })
+})
+
+describe('ToolCallCard failed settings change', function () {
+  it('shows a change that returned an error as failed', function () {
+    const call = {
+      id: 'c1',
+      name: 'configure_editor_settings',
+      args: { editorTheme: 'monokai' },
+      result: { error: 'User not found' },
+    }
+    const { container } = render(<ToolCallCard call={call as any} />)
+    expect(container.textContent).to.match(/failed/i)
   })
 })

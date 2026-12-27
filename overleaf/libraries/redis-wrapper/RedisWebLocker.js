@@ -11,6 +11,10 @@ const RND = crypto.randomBytes(4).toString('hex')
 let COUNT = 0
 
 const LOCK_QUEUES = new Map() // queue lock requests for each name/id so they get the lock on a first-come first-served basis
+const RETRY_NOW = new Map() // the request at the head of each queue, while it waits to test the lock again
+const HAND_OVERS = new Map() // how often in a row each lock stayed in this process
+// Then the lock is free until the next test, for requests in other processes
+const MAX_HAND_OVERS = 10
 
 const UNLOCK_SCRIPT =
   'if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("del", KEYS[1]) else return 0 end'
@@ -162,6 +166,7 @@ module.exports = class RedisWebLocker {
     const testInterval = this.LOCK_TEST_INTERVAL
     let attempts = 0
     const attempt = () => {
+      RETRY_NOW.delete(key)
       if (Date.now() - startTime > this.MAX_LOCK_WAIT_TIME) {
         metrics.inc(`lock.${namespace}.get.failed`)
         return callback(new Error('Timeout'))
@@ -176,7 +181,13 @@ module.exports = class RedisWebLocker {
           metrics.gauge(`lock.${namespace}.get.success.tries`, attempts)
           callback(null, lockValue)
         } else {
-          setTimeout(attempt, testInterval)
+          const timer = setTimeout(attempt, testInterval)
+          // Most often the lock is held by this process: do not wait for the
+          // next test then, but try again as soon as it is released
+          RETRY_NOW.set(key, () => {
+            clearTimeout(timer)
+            attempt()
+          })
         }
       })
     }
@@ -185,6 +196,14 @@ module.exports = class RedisWebLocker {
 
   _releaseLock(key, lockValue, callback) {
     this.rclient.eval(this.unlockScript, 1, key, lockValue, (err, result) => {
+      const retryNow = RETRY_NOW.get(key)
+      const handOvers = HAND_OVERS.get(key) ?? 0
+      if (retryNow && handOvers < MAX_HAND_OVERS) {
+        HAND_OVERS.set(key, handOvers + 1)
+        retryNow()
+      } else {
+        HAND_OVERS.delete(key)
+      }
       if (err != null) {
         callback(err)
       } else if (result != null && result !== 1) {

@@ -122,8 +122,7 @@ describe('GitHubSyncRouter', function () {
   })
 
   for (const route of [
-    'post /project/:projectId/github/pull',
-    'post /project/:projectId/github/push',
+    'post /project/:projectId/github/sync',
     'post /project/:projectId/github/create-repo',
   ]) {
     it(`${route} answers 429 and does no work when the user is over the limit`, async function () {
@@ -136,8 +135,7 @@ describe('GitHubSyncRouter', function () {
         expect(res.body.code).to.equal('rate_limited')
         expect(new Date(res.body.retryAt).getTime()).to.be.greaterThan(Date.now())
         expect(syncManager.promises.getState).not.toHaveBeenCalled()
-        expect(syncManager.promises.pull).not.toHaveBeenCalled()
-        expect(syncManager.promises.push).not.toHaveBeenCalled()
+        expect(syncManager.promises.sync).not.toHaveBeenCalled()
         expect(syncManager.promises.createRepoAndLink).not.toHaveBeenCalled()
       } finally {
         rateLimitState.reject = false
@@ -156,8 +154,7 @@ describe('GitHubSyncRouter', function () {
       promises: {
         getState: vi.fn().mockResolvedValue({ user_id: OWNER_ID }),
         getStatus: vi.fn().mockResolvedValue({ linked: true }),
-        pull: vi.fn().mockResolvedValue({ ok: true }),
-        push: vi.fn().mockResolvedValue({ ok: true }),
+        sync: vi.fn().mockResolvedValue({ ok: true }),
         unlinkProject: vi.fn().mockResolvedValue(undefined),
         continueAfterManualMerge: vi.fn().mockResolvedValue({ ok: true }),
         createRepoAndLink: vi.fn().mockResolvedValue({ ok: true }),
@@ -166,8 +163,7 @@ describe('GitHubSyncRouter', function () {
   })
 
   const MUTATING = [
-    ['post /project/:projectId/github/pull', 'pull'],
-    ['post /project/:projectId/github/push', 'push'],
+    ['post /project/:projectId/github/sync', 'sync'],
     ['post /project/:projectId/github/unlink', 'unlinkProject'],
     ['post /project/:projectId/github/continue-merge', 'continueAfterManualMerge'],
   ]
@@ -245,7 +241,7 @@ describe('GitHubSyncRouter', function () {
       await loadRouter()
 
       const res = fakeRes()
-      await handler('post /project/:projectId/github/pull')(fakeReq(), res)
+      await handler('post /project/:projectId/github/sync')(fakeReq(), res)
 
       expect(res.statusCode).to.equal(403)
       expect(res.body.code).to.equal('only_project_owner_can_link_github')
@@ -256,7 +252,7 @@ describe('GitHubSyncRouter', function () {
       await loadRouter()
 
       const res = fakeRes()
-      await handler('post /project/:projectId/github/pull')(fakeReq(), res)
+      await handler('post /project/:projectId/github/sync')(fakeReq(), res)
 
       expect(res.statusCode).to.equal(404)
       expect(res.body.code).to.equal('notLinked')

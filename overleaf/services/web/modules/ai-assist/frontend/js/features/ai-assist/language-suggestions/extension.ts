@@ -15,6 +15,7 @@ import { resolveModel } from './model-choice'
 import { readLanguageSuggestionsPreferences, wantsStyle } from './preferences'
 import { onPageAttention, pageAttended } from '../inline-context/page-attention'
 import { backgroundHold, onModelReleased } from '../inline-context/model-priority'
+import { onScreenRanges } from './on-screen'
 import { EditPositions, type Resolved, Scheduler } from './scheduler'
 import { projectSharedResults } from './shared'
 import { TabShare } from './tab-share'
@@ -35,10 +36,16 @@ function checkingKey(): string {
   return JSON.stringify([enabled, englishVariant, model, wantsStyle(preferences)])
 }
 
+/** The model checks are sent to, as a string to compare. */
+function modelKey(): string {
+  return JSON.stringify(resolveModel(readLanguageSuggestionsPreferences().model))
+}
+
 const languageSuggestionsPlugin = ViewPlugin.fromClass(
   class {
     scheduler: Scheduler
     private lastKey = checkingKey()
+    private lastModel = modelKey()
     /** Where the author and collaborators last edited, mapped through every change. */
     private edits: EditPositions = { local: null, remote: null }
 
@@ -51,7 +58,14 @@ const languageSuggestionsPlugin = ViewPlugin.fromClass(
       }
     }
 
-    private onProvider = () => this.scheduler.reset()
+    private onProvider = () => {
+      const model = modelKey()
+      // Settings also reload when the chat switches model: a check already
+      // paid for goes on when its own model is the same
+      if (model === this.lastModel && this.scheduler.isChecking) return
+      this.lastModel = model
+      this.scheduler.reset()
+    }
 
     private destroyed = false
 
@@ -59,6 +73,10 @@ const languageSuggestionsPlugin = ViewPlugin.fromClass(
       if (this.destroyed) return
       this.view.dispatch({ effects: refreshFilters.of(null) })
     }
+
+    /** Scrolled, resized, or shown after being hidden. */
+    private onScreenChange = () => this.scheduler.noteScroll()
+    private resizeObserver: ResizeObserver | null = null
 
     private stopWatchingPage: () => void
     private stopResuming: () => void
@@ -74,7 +92,8 @@ const languageSuggestionsPlugin = ViewPlugin.fromClass(
         shared: projectSharedResults(),
         tabs: this.tabs,
         getDoc: () => view.state.doc.toString(),
-        getViewport: () => view.viewport,
+        getOnScreen: () => onScreenRanges(view),
+        getNearby: () => [...view.visibleRanges],
         getCursor: () => view.state.selection.main.head,
         getEditPositions: () => this.edits,
         isActive: () =>
@@ -110,6 +129,14 @@ const languageSuggestionsPlugin = ViewPlugin.fromClass(
       // The account's choices, for a browser that has none yet; it fires the
       // changed event when it brings language suggestions settings
       loadComposerPreferences()
+      view.scrollDOM.addEventListener('scroll', this.onScreenChange, { passive: true })
+      if ('ResizeObserver' in window) {
+        this.resizeObserver = new ResizeObserver(this.onScreenChange)
+        this.resizeObserver.observe(view.scrollDOM)
+      }
+      // The file opens at its top, then moves to where the author left it:
+      // what is known shows at once, nothing is sent before that
+      this.scheduler.noteScroll()
       this.scheduler.schedule(0)
     }
 
@@ -162,6 +189,8 @@ const languageSuggestionsPlugin = ViewPlugin.fromClass(
       this.tabs.close()
       this.stopWatchingPage()
       this.stopResuming()
+      this.view.scrollDOM.removeEventListener('scroll', this.onScreenChange)
+      this.resizeObserver?.disconnect()
       window.removeEventListener(LANGUAGE_SUGGESTIONS_CHANGED_EVENT, this.onPreferences)
       window.removeEventListener('aiAssist:providerChanged', this.onProvider)
       window.removeEventListener('aiAssist:fastProviderChanged', this.onProvider)

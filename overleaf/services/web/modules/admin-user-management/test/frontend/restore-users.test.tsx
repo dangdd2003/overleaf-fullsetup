@@ -90,9 +90,9 @@ describe('admin account recovery', function () {
       fireEvent.click(screen.getByRole('button', { name: 'Restore Account' }))
       const flush = () => new Promise<void>(resolve => setImmediate(resolve))
       for (let i = 0; i < 20; i++) await act(flush)
-      expect(screen.getByText('Internal Server Error')).to.exist
+      expect(screen.getByText('Failed to restore account')).to.exist
       await act(async () => { clock.tick(6000); await flush() })
-      expect(screen.queryByText('Internal Server Error')).to.equal(null)
+      expect(screen.queryByText('Failed to restore account')).to.equal(null)
     } finally {
       clock.restore()
     }

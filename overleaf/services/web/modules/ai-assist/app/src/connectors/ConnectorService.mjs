@@ -1,3 +1,4 @@
+import logger from '@overleaf/logger'
 import {
   ConnectorModel,
   OAuthStateModel,
@@ -115,11 +116,37 @@ function iso(date) {
   return date ? new Date(date).toISOString() : null
 }
 
-/** The last error a connector keeps: the error's own, else the fallbacks. */
-function lastErrorFrom(err, fallbackMessage, fallbackCode) {
+/**
+ * Node's system and TLS error codes: ENOTFOUND, ECONNREFUSED, CERT_HAS_EXPIRED…
+ * Not our own two, whose messages are already plain.
+ */
+const NETWORK_ERROR_CODE =
+  /^(E(?!RR_|ADDRBLOCKED|REDIRECTREFUSED)[A-Z_]+|ERR_(TLS|SSL|SOCKET)_\w+|CERT_\w+|\w*SELF_SIGNED\w*|UNABLE_TO_\w+)$/
+
+/**
+ * What the user is told about a failure. A raw network error says nothing to
+ * them, so it goes to the log and they get a plain message, which the page
+ * translates by its code.
+ */
+function readableError(err, fallbackMessage, fallbackCode) {
+  const code = String(err.code || err.cause?.code || '')
+  if (NETWORK_ERROR_CODE.test(code)) {
+    logger.warn({ err }, '[AiAssist] connector server could not be reached')
+    return {
+      message: 'Could not reach the server.',
+      code: 'SERVER_UNREACHABLE',
+    }
+  }
   return {
     message: err.message || fallbackMessage,
     code: err.code || fallbackCode,
+  }
+}
+
+/** The last error a connector keeps: the error's own, else the fallbacks. */
+function lastErrorFrom(err, fallbackMessage, fallbackCode) {
+  return {
+    ...readableError(err, fallbackMessage, fallbackCode),
     at: new Date(),
   }
 }
@@ -300,8 +327,7 @@ export class ConnectorService {
     })
 
     // Verified straight away: the server connects, or says it needs sign-in.
-    // It is saved already, so a check that breaks leaves it as an error to
-    // fix, never stuck pending.
+    // One that fails is not kept: the dialog stays open to fix and save again.
     let next
     try {
       next = await this.connect(connector)
@@ -312,8 +338,14 @@ export class ConnectorService {
         'Connection failed',
         'CONNECT_ERROR'
       )
-      await connector.save()
       next = 'error'
+    }
+    if (next === 'error') {
+      await this.remove(connector._id, userId)
+      const err = new Error(connector.lastError.message)
+      err.status = 422
+      err.code = connector.lastError.code
+      throw err
     }
     await withSecretFlags(connector)
     return { connector: toView(connector), next }
@@ -327,7 +359,11 @@ export class ConnectorService {
       try {
         created.push(await this.create(userId, input))
       } catch (err) {
-        skipped.push({ name: input.name, reason: err.message })
+        skipped.push({
+          name: input.name,
+          reason: err.message,
+          code: err.code,
+        })
       }
     }
     return { created, skipped }
@@ -508,7 +544,8 @@ export class ConnectorService {
         }
         connector.status = 'error'
         connector.lastError = {
-          message: `The server rejected the request (${err.status || 401}) and offers no sign-in. If it needs an API key, add it as a header in the connector's settings.`,
+          message:
+            'The server refused the connection and offers no sign-in. If it needs an API key, add it as a header and save again.',
           code: 'SIGN_IN_NOT_OFFERED',
           at: new Date(),
         }
@@ -593,13 +630,14 @@ export class ConnectorService {
           },
         }
       }
+      const { message, code } = readableError(err, 'Probe failed', 'PROBE_ERROR')
       return {
         ok: false,
         reachable: false,
         requiresAuth: false,
         preset,
-        error: err.message || 'Probe failed',
-        code: err.code || 'PROBE_ERROR',
+        error: message,
+        code,
       }
     } finally {
       await client.close().catch(() => {})

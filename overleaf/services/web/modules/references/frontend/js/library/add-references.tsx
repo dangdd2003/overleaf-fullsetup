@@ -162,7 +162,7 @@ export function AddEntryModal({
       </OLModalHeader>
       <OLModalBody className="bibtex-entry-form-modal">
         <EntryForm value={value} onChange={setValue} takenKeys={takenKeys} />
-        {isPresent(value) && <PresentBadge label={presentLabel} />}
+        {isPresent(value) && <WarningBadge label={presentLabel} />}
         {error && <Notification type="error" content={error} />}
       </OLModalBody>
       <OLModalFooter>
@@ -492,6 +492,7 @@ function ImportCard({
   checked: boolean
   onChange: () => void
 }) {
+  const { t } = useTranslation()
   const authors = formatAuthors(entry.fields)
   const year = displayYear(entry.fields)
   const title = displayTitle(entry.fields)
@@ -517,14 +518,17 @@ function ImportCard({
           {title && <div className="bibtex-import-preview-card-field">{title}</div>}
         </div>
         <div className="bibtex-import-preview-card-tags">
-          {warning && <PresentBadge label={warning} />}
+          {entry.unclosed && (
+            <WarningBadge label={t('entry_may_be_incomplete')} />
+          )}
+          {warning && <WarningBadge label={warning} />}
         </div>
       </div>
     </div>
   )
 }
 
-function PresentBadge({ label }: { label: string }) {
+function WarningBadge({ label }: { label: string }) {
   return (
     <OLBadge
       bg="warning-light-bg"

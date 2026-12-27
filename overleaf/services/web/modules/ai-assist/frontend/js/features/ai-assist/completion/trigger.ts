@@ -27,6 +27,7 @@ import { indentUnit } from './layout'
 import { CursorSituation, describeCursor } from './placement'
 import { cacheKey, completionCache, completionCredits, completionGate } from './rate'
 import { claimModel } from '../inline-context/model-priority'
+import { describeRequestFailure } from '../providers/request-failure'
 import { ProviderError, type ProviderSettings } from '../providers/types'
 
 /**
@@ -239,7 +240,7 @@ function runCompletion(view: EditorView, run: CompletionRun) {
       }
       showNotice(view, pos, {
         name: 'error',
-        message: i18next.t('ai_assist_request_failed', 'Couldn’t finish this request.'),
+        message: describeRequestFailure(error instanceof ProviderError ? error : {}),
         isAdvanced: false,
         canTryWithFast: false,
       })

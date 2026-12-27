@@ -37,6 +37,7 @@ export function trackPdfDownload(
   const deliveryLatencies: DeliveryLatencies = {
     compileTimeClientE2E,
     compileTimeServerE2E: timings?.compileE2E,
+    compilerRuntimeMs: timings?.compile,
   }
 
   // There can be multiple "first" renderings with two pdf viewers.

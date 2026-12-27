@@ -1,9 +1,11 @@
 export type AccessToken = {
   _id: string
-  accessTokenPartial: string
-  createdAt: Date
-  accessTokenExpiresAt: Date
-  lastUsedAt?: Date
+  name: string
+  tokenPrefix: string
+  createdAt: string
+  lastUsedAt?: string
+  expiresAt?: string
+  scopes?: string[]
 }
 
 export type SAMLError = {

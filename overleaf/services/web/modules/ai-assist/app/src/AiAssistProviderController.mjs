@@ -1,10 +1,10 @@
 import globalProviderStore from './AiAssistGlobalProviderStore.mjs'
 import registry from './AiAssistRequestRegistry.mjs'
-import { getAdminFeatureOverrides } from '../../../../app/src/Features/Subscription/AdminFeatureOverride.mjs'
-import { runPermitsTool } from './AiAssistCapabilities.mjs'
-import { MAX_OUTPUT_TOKENS } from '../../shared/model-limits.mjs'
+import { MAX_OUTPUT_TOKENS } from './AiAssistMeteredProvider.mjs'
 import { createRequestClientFactory } from './AiAssistRequestClient.mjs'
 import { getCredits as defaultGetCredits } from './AiAssistCredits.mjs'
+import { getAdminFeatureOverrides } from '../../../../app/src/Features/Subscription/AdminFeatureOverride.mjs'
+import { resolveRunCapabilities } from './AiAssistCapabilities.mjs'
 import logger from '@overleaf/logger'
 import Settings from '@overleaf/settings'
 import './ModuleSettings.mjs'
@@ -41,6 +41,8 @@ import {
  * reach: mixed content, Private Network Access and CORS all block it.
  */
 
+/** What the page shows in place of a stored API key it must not see again. */
+
 function errorPayload(err) {
   return {
     code:
@@ -51,7 +53,10 @@ function errorPayload(err) {
 }
 
 function settingsErrorPayload(req, err) {
-  return { ...errorPayload(err), message: adminErrorMessage(req, err) }
+  const message = err?.i18nKey && req.i18n
+    ? req.i18n.translate(err.i18nKey, err.i18nValues)
+    : adminErrorMessage(req, err)
+  return { ...errorPayload(err), message }
 }
 
 function sendMissingProviderSettings(res) {
@@ -205,7 +210,7 @@ export class AiAssistProviderController {
     return this.providerStore.getInternal({ fast: slot === 'fast' })
   }
 
-  /** One small search through the configured web search backend. */
+  /** One small search through every configured provider, or only through `provider`. */
   testWebSearch = async (req, res) => {
     let settings
     try {
@@ -219,11 +224,7 @@ export class AiAssistProviderController {
         Settings.aiAssist?.serverWebSearch?.enabled
       ) {
         settings = Settings.aiAssist.serverWebSearch
-      } else if (
-        clientSettings?.sourceMode === 'server' &&
-        (!clientSettings?.providers ||
-          Object.keys(clientSettings.providers).length === 0)
-      ) {
+      } else if (clientSettings?.sourceMode === 'server') {
         throw new ProviderError('Server web search is not enabled.', {
           code: 'serverWebSearchDisabled',
           status: 400,
@@ -246,6 +247,7 @@ export class AiAssistProviderController {
     try {
       const outcome = await this.webSearchTester(settings, {
         signal,
+        only: req.body?.provider,
       })
       res.json(outcome)
     } catch (err) {
@@ -424,16 +426,24 @@ export class AiAssistProviderController {
     }
     if (editor) registry.editorFeature(feature)
     // The page may request a role, never a model ID, endpoint or capacity.
-    const fast = modelOverride === 'fast' || (editor && (
-      feature === 'completion' ||
-      (feature === 'language' && req.body?.chatModel !== 'advanced')
-    ))
-    let primarySettings = await this.providerStore.getInternal({ fast, strictFast: fast })
+    const advancedPreferred = modelOverride !== 'fast' && (
+      editor
+        ? feature !== 'completion' && (feature !== 'language' || req.body?.chatModel === 'advanced')
+        : true
+    )
+    const fast = modelOverride === 'fast' || (editor
+      ? feature === 'completion' ||
+        (feature === 'language' && req.body?.chatModel !== 'advanced')
+      : false)
+    let primarySettings = await this.providerStore.getInternal({
+      fast,
+      strictFast: fast && (editor || modelOverride === 'fast'),
+    })
     // Advanced requests can still run when only Fast is configured.
     let fallbackFrom = null
     if (!fast && !primarySettings) {
       primarySettings = await this.providerStore.getInternal({ fast: true, strictFast: true })
-      if (primarySettings) {
+      if (primarySettings && advancedPreferred) {
         fallbackFrom = 'advanced'
       }
     }
@@ -500,6 +510,12 @@ export class AiAssistProviderController {
     }
     const withImages = hasImages(request.messages)
     const tools = Array.isArray(request.tools) ? request.tools : []
+    // The page offers tools; the site admin's switches decide which ones the
+    // model sees
+    const capabilities = resolveRunCapabilities({
+      switches: tools.length > 0 ? await getAdminFeatureOverrides(userId) : {},
+    })
+    const permittedTools = tools.filter(tool => capabilities.permitsTool(tool?.name))
     const contextWindow =
       Number(primarySettings.contextWindow) > 0 ? Number(primarySettings.contextWindow) : undefined
     if (!toolsAllowed && tools.length > 0) {
@@ -510,20 +526,19 @@ export class AiAssistProviderController {
         },
       })
     }
-    // The page offers tools; the site admin's switches decide which ones the
-    // model sees
-    const switches = tools.length > 0 ? await getAdminFeatureOverrides(userId) : {}
-    const permittedTools = tools.filter(tool => runPermitsTool(tool?.name, { switches }))
 
-    const credits = await this.creditService.getCredits(userId)
-    if ((credits?.remaining ?? 0) <= 0) {
-      return res.status(402).json({
-        error: {
-          code: 'aiCreditsExhausted',
-          message: 'Your AI credits have been exhausted',
-        },
-        credits,
-      })
+    if (userId) {
+      const credits = await this.creditService.getCredits(userId)
+      const remaining = credits?.remaining
+      if (remaining !== null && (remaining ?? 0) <= 0) {
+        return res.status(402).json({
+          error: {
+            code: 'aiCreditsExhausted',
+            message: 'Your AI credits have been exhausted',
+          },
+          credits,
+        })
+      }
     }
 
     const releaseStream = editor
@@ -639,7 +654,12 @@ export class AiAssistProviderController {
           },
           '[AiAssist] provider chat failed'
         )
-        write({ type: 'error', error: errorPayload(error) })
+        // The reply is already a 200, so the provider's status goes in the line:
+        // the page words a rate limit or an outage by it
+        write({
+          type: 'error',
+          error: { ...errorPayload(error), status: error?.status },
+        })
       }
     } finally {
       clearTimeout(totalTimer)

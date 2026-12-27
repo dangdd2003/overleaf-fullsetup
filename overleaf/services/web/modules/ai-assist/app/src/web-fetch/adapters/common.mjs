@@ -36,10 +36,7 @@ export function adapterContext({ fetchPage, signal, fresh = false, ladder }) {
     },
     /** GETs a text API, such as arXiv's Atom feed. */
     getText: async (target, headers = {}) => {
-      const response = await fetchPage(target, {
-        signal,
-        headers: { 'User-Agent': USER_AGENT, ...headers },
-      })
+      const response = await fetchPage(target, { signal, headers: { 'User-Agent': USER_AGENT, ...headers } })
       noteSearchResponse(response.status)
       return response.body.toString('utf8')
     },

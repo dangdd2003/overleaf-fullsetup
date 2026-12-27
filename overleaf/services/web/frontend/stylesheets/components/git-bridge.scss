@@ -74,24 +74,25 @@
     }
   }
 
-  .git-tokens-hints {
-    margin-bottom: var(--spacing-05);
-
-    &:last-child {
-      margin-bottom: var(--spacing-00);
-    }
-  }
-
   // Keep "Generate token" in place next to the heading at desktop widths
   // (unchanged from upstream), and only fold it onto its own line below
   // the heading below the same breakpoint the Google Drive widget's
   // action column collapses at (`settings-widget-container` in
   // account-settings.scss), rather than reflowing based on content width.
   .git-tokens-header-row {
+    margin: var(--spacing-08) 0 var(--spacing-05);
+
+    // The heading sets the height of the row, not the taller button
+    @include media-breakpoint-up(md) {
+      > .btn {
+        margin-block: calc(-1 * var(--spacing-02));
+      }
+    }
+
     @include media-breakpoint-down(md) {
       flex-direction: column;
-      align-items: flex-start !important;
-      gap: var(--spacing-03);
+      align-items: stretch !important;
+      gap: var(--spacing-05);
     }
   }
 
@@ -140,6 +141,7 @@
 
     .date-text {
       color: var(--content-secondary, #495365) !important;
+      white-space: nowrap;
     }
   }
 

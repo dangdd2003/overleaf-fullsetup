@@ -221,7 +221,10 @@ describe('ProjectGetter', function () {
       ctx.projectTokenRW = { _id: 'mock-token-rw-projects' }
       ctx.projectTokenRO = { _id: 'mock-token-ro-projects' }
       ctx.Project.find
-        .withArgs({ owner_ref: ctx.userId }, ctx.fields)
+        .withArgs(
+          { owner_ref: ctx.userId, temporaryTemplateImport: { $ne: true } },
+          ctx.fields
+        )
         .returns({ exec: sinon.stub().resolves([ctx.projectOwned]) })
     })
 

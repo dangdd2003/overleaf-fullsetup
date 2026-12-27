@@ -1,6 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const saveCredentials = vi.hoisted(() => vi.fn(async () => {}))
+const searchProvider = vi.hoisted(() => vi.fn())
+const getProviderStatus = vi.hoisted(() => vi.fn())
+const access = vi.hoisted(() => ({
+  accountLinking: true,
+  liveReferenceSearch: true,
+  providers: { zotero: true, mendeley: true },
+}))
 const unlinkMocks = vi.hoisted(() => ({
   deleteCredentials: vi.fn(),
   removeProvider: vi.fn(),
@@ -12,10 +19,7 @@ vi.mock('../../../../../app/src/Features/Authentication/SessionManager.mjs', () 
 }))
 vi.mock('../../../app/src/ReferencesAccess.mjs', () => ({
   PROVIDERS: ['zotero', 'mendeley'],
-  getAccess: async () => ({
-    accountLinking: true,
-    providers: { zotero: true, mendeley: true },
-  }),
+  getAccess: async () => access,
 }))
 vi.mock('../../../app/src/ReferencesCredentials.mjs', () => ({
   saveCredentials,
@@ -26,11 +30,14 @@ vi.mock('../../../app/src/ZoteroOAuth.mjs', () => ({
 }))
 vi.mock('../../../app/src/ReferencesSearch.mjs', () => ({
   dropSearchCache: unlinkMocks.dropSearchCache,
+  searchProvider,
 }))
+vi.mock('../../../app/src/ProviderStatus.mjs', () => ({ getProviderStatus }))
 vi.mock('../../../app/src/ReferencesSyncManager.mjs', () => ({
   removeProvider: unlinkMocks.removeProvider,
 }))
 
+const { ProviderError } = await import('../../../app/src/ProviderError.mjs')
 const { default: ProvidersController, unlinkAccount } = await import(
   '../../../app/src/ProvidersController.mjs'
 )
@@ -63,6 +70,8 @@ describe('ProvidersController.finishLinking', () => {
       apiKey: 'key',
       userId: '1',
     })
+    // Or a search would still be refused as with the old key
+    expect(unlinkMocks.dropSearchCache).toHaveBeenCalledWith('user-1', 'zotero')
     expect(req.session.referenceLinkingSuccessMessage).toBe(
       'reference_manager_linked'
     )
@@ -114,4 +123,68 @@ describe('ProvidersController.unlink', () => {
     expect(res.sendStatus).toHaveBeenCalledWith(204)
     expect(res.redirect).not.toHaveBeenCalled()
   })
+})
+
+describe('ProvidersController.getStatus', () => {
+  beforeEach(() => {
+    access.accountLinking = true
+    access.providers.zotero = true
+    getProviderStatus.mockReset().mockResolvedValue({ linked: false })
+  })
+
+  async function getStatus(query = {}) {
+    const req = { params: { provider: 'zotero' }, query, session: {} }
+    const res = {
+      json: vi.fn(),
+      status: vi.fn().mockReturnThis(),
+      sendStatus: vi.fn(),
+    }
+    const next = vi.fn()
+    await ProvidersController.getStatus(req, res, next)
+    return { res, next }
+  }
+
+  it('answers with the status of the own account', async () => {
+    const { res } = await getStatus()
+    expect(getProviderStatus).toHaveBeenCalledWith('user-1', 'zotero', {
+      force: false,
+    })
+    expect(res.json).toHaveBeenCalledWith({ linked: false })
+    await getStatus({ force: 'true' })
+    expect(getProviderStatus).toHaveBeenLastCalledWith('user-1', 'zotero', {
+      force: true,
+    })
+  })
+
+  it.each([
+    ['linking is off', () => (access.accountLinking = false)],
+    ['the provider is off', () => (access.providers.zotero = false)],
+  ])('asks nothing when %s', async (_reason, turnOff) => {
+    turnOff()
+    const { res } = await getStatus()
+    expect(getProviderStatus).not.toHaveBeenCalled()
+    expect(res.json).not.toHaveBeenCalledWith({ linked: false })
+  })
+
+  it('refuses other values of force', async () => {
+    const { next } = await getStatus({ force: 'yes' })
+    expect(next).toHaveBeenCalledWith(expect.any(Error))
+    expect(getProviderStatus).not.toHaveBeenCalled()
+  })
+})
+
+describe('ProvidersController errors', () => {
+  it.each(['provider_error', 'timeout'])(
+    'answers %s with 503, whose body a proxy keeps',
+    async code => {
+      searchProvider.mockRejectedValueOnce(new ProviderError(code))
+      const req = { params: { provider: 'zotero' }, query: { q: 'x' }, session: {} }
+      const res = { on: vi.fn(), status: vi.fn().mockReturnThis(), json: vi.fn() }
+      await ProvidersController.search(req, res, vi.fn())
+      expect(res.status).toHaveBeenCalledWith(503)
+      expect(res.json).toHaveBeenCalledWith(
+        expect.objectContaining({ error: code })
+      )
+    }
+  )
 })

@@ -23,15 +23,17 @@ const DEAD_GRANT_ERRORS = new Set([
 // Same defensive pattern as CollaboratorsInviteHelper.mjs:32-42 —
 // a missing token encryption secret must not crash boot.
 let accessTokenEncryptor
-try {
-  accessTokenEncryptor = new AccessTokenEncryptor(
-    Settings.githubSyncEncryptorOptions
-  )
-} catch (error) {
-  logger.error(
-    { err: error },
-    'Failed to initialise GitHub sync token encryption. The GitHub token encryption secret is missing.'
-  )
+if (Settings.enableGithubSync) {
+  try {
+    accessTokenEncryptor = new AccessTokenEncryptor(
+      Settings.githubSyncEncryptorOptions
+    )
+  } catch (error) {
+    logger.error(
+      { err: error },
+      'Failed to initialise GitHub sync token encryption. The GitHub token encryption secret is missing.'
+    )
+  }
 }
 
 function _requireEncryptor() {

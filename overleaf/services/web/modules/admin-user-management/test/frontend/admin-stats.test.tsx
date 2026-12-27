@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -174,6 +175,8 @@ describe('admin statistics', function () {
     expect(calls(`${STATS}?section=userCounts`)).to.equal(1)
     expect(calls(`${STATS}?section=collaboration`)).to.equal(1)
 
+    // let the effect that starts the cooldown timer run before the clock passes it
+    await act(async () => {})
     clock.tick(5 * 60 * 1000 + 1)
     await waitFor(() => expect(button().disabled).to.equal(false))
   })

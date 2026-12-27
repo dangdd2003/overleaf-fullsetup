@@ -41,7 +41,9 @@ function harness(
   options: {
     slot?: 'fast' | 'main'
     storedType?: ProviderType
-    viewport?: { from: number; to: number }
+    /** Default: the whole text. */
+    onScreen?: { from: number; to: number }
+    nearby?: { from: number; to: number }
     cursor?: number
     holdFor?: SchedulerDeps['holdFor']
   } = {}
@@ -51,6 +53,8 @@ function harness(
     active: true,
     attended: true,
     cursor: options.cursor ?? -1,
+    /** undefined: the whole text; null: the editor is hidden. */
+    onScreen: options.onScreen as { from: number; to: number } | null | undefined,
     edits: { local: null as number | null, remote: null as number | null },
   }
   const calls: Call[] = []
@@ -65,7 +69,9 @@ function harness(
   }
   const deps: SchedulerDeps = {
     getDoc: () => box.doc,
-    getViewport: () => options.viewport ?? { from: 0, to: box.doc.length },
+    getOnScreen: () =>
+      box.onScreen === null ? [] : [box.onScreen ?? { from: 0, to: box.doc.length }],
+    getNearby: () => (options.nearby ? [options.nearby] : []),
     getCursor: () => box.cursor,
     getEditPositions: () => box.edits,
     isActive: () => box.active,
@@ -112,30 +118,93 @@ describe('language suggestions: scheduler', function () {
     clock.restore()
   })
 
-  it('checks the whole file once, what is in view first, and never again unchanged', async function () {
-    const doc = `${numbered('Alpha', 12)}\n\nBeta sentence one is here. Beta sentence two is here.`
-    const { scheduler, calls } = harness(doc, {
+  /** The range of `text` in `doc`. */
+  const rangeOf = (doc: string, text: string) => {
+    const from = doc.indexOf(text)
+    return { from, to: from + text.length }
+  }
+
+  it('checks only what is on screen, once, however long the page stays open', async function () {
+    const beta = numbered('Beta', 12)
+    const doc = `${numbered('Alpha', 12)}\n\n${beta}\n\n${numbered('Gamma', 12)}`
+    const { scheduler, calls, statuses } = harness(doc, {
       slot: 'main',
-      viewport: { from: doc.indexOf('Beta'), to: doc.length },
+      onScreen: rangeOf(doc, beta),
     })
     scheduler.schedule(0)
     await clock.tickAsync(0)
-    expect(calls).to.have.length(1)
-    expect(targetTexts(calls[0])).to.include.members([
-      'Beta sentence one is here.',
-      'Beta sentence two is here.',
-    ])
+    expect(statuses.at(-1)).to.deep.equal({ kind: 'checking', progress: { checked: 0, total: 12 } })
     answer(calls[0])
     await clock.tickAsync(0)
-    expect(calls).to.have.length(2)
     answer(calls[1])
     await clock.tickAsync(0)
-    expect(calls).to.have.length(2)
-    // No timer brings it back, however long the page stays open
+    expect(calls.flatMap(targetTexts).every(text => text.startsWith('Beta'))).to.equal(true)
+    expect(calls.flatMap(targetTexts)).to.have.length(12)
+    expect(statuses.at(-1)).to.deep.equal({ kind: 'idle' })
     await clock.tickAsync(60 * 60 * 1000)
     scheduler.schedule(0)
     await clock.tickAsync(0)
     expect(calls).to.have.length(2)
+  })
+
+  it('checks what the author scrolls to once they stop, never what they pass', async function () {
+    const doc = ['Alpha', 'Beta', 'Gamma'].map(name => numbered(name, 5)).join('\n\n')
+    const { scheduler, calls, box } = harness(doc, { onScreen: rangeOf(doc, numbered('Alpha', 5)) })
+    scheduler.schedule(0)
+    await clock.tickAsync(0)
+    expect(calls).to.have.length(1)
+
+    box.onScreen = rangeOf(doc, numbered('Beta', 5))
+    scheduler.noteScroll()
+    await clock.tickAsync(400)
+    // A reply arriving mid-scroll sends nothing for the text passing by
+    answer(calls[0])
+    await clock.tickAsync(0)
+    expect(calls).to.have.length(1)
+    box.onScreen = rangeOf(doc, numbered('Gamma', 5))
+    scheduler.noteScroll()
+    await clock.tickAsync(799)
+    expect(calls).to.have.length(1)
+    await clock.tickAsync(1)
+    expect(calls).to.have.length(2)
+    expect(targetTexts(calls[1])).to.have.length(5)
+    expect(targetTexts(calls[1]).every(text => text.startsWith('Gamma'))).to.equal(true)
+    answer(calls[1])
+
+    // Scrolling back to checked text asks nothing
+    box.onScreen = rangeOf(doc, numbered('Alpha', 5))
+    scheduler.noteScroll()
+    await clock.tickAsync(800)
+    expect(calls).to.have.length(2)
+  })
+
+  it('fills a request up with the text nearest the screen, but sends none for it alone', async function () {
+    const doc = numbered('Alpha', 30)
+    const { scheduler, calls, box } = harness(doc, {
+      slot: 'main',
+      onScreen: rangeOf(doc, numbered('Alpha', 3)),
+      nearby: rangeOf(doc, numbered('Alpha', 20)),
+    })
+    scheduler.schedule(0)
+    await clock.tickAsync(0)
+    expect(targetTexts(calls[0])).to.have.length(10)
+    expect(targetTexts(calls[0]).at(-1)).to.equal('Alpha sentence number 10 is here.')
+    answer(calls[0])
+    await clock.tickAsync(0)
+    expect(calls).to.have.length(1)
+    // Reading on through what was filled in costs nothing
+    box.onScreen = { from: 0, to: numbered('Alpha', 10).length }
+    scheduler.noteScroll()
+    await clock.tickAsync(800)
+    expect(calls).to.have.length(1)
+  })
+
+  it('sends nothing while the editor is hidden', async function () {
+    const { scheduler, calls, box } = harness('The results shows a gain.')
+    box.onScreen = null
+    scheduler.schedule(0)
+    await clock.tickAsync(1000)
+    expect(calls).to.have.length(0)
   })
 
   it('shows results as they arrive and does not ask twice', async function () {
@@ -328,6 +397,67 @@ describe('language suggestions: scheduler', function () {
     answer(calls[0], { 'The results shows a gain.': 'The results show a gain.' })
     await clock.tickAsync(0)
     expect(delivered.at(-1)!.map(u => u.from)).to.deep.equal([0, doc.lastIndexOf('The results')])
+  })
+
+  it('checks a sentence repeated in many places once, not without end', async function () {
+    const doc = [
+      'Cats sleep all day long.',
+      'Rockets burn liquid oxygen fuel.',
+      'Markets fell sharply last week.',
+      'Children enjoy reading short stories.',
+      'Glaciers carve deep mountain valleys.',
+    ]
+      .map(before => `${before} The results shows a gain.`)
+      .join('\n\n')
+    const { scheduler, calls, delivered, statuses } = harness(doc, { slot: 'main' })
+    scheduler.schedule(0)
+    await clock.tickAsync(0)
+    for (let i = 0; i < 3 && calls[i]; i++) {
+      answer(calls[i], { 'The results shows a gain.': 'The results show a gain.' })
+      await clock.tickAsync(0)
+    }
+    expect(calls).to.have.length(1)
+    expect(delivered.at(-1)).to.have.length(5)
+    expect(statuses.at(-1)).to.deep.equal({ kind: 'idle' })
+  })
+
+  it('asks nothing again when going back to a file that shares a sentence with another', async function () {
+    const first = 'Cats sleep all day long. The results shows a gain.'
+    const second = 'Markets fell sharply last week. The results shows a gain.'
+    const h = await checked(first)
+    const count = h.calls.length
+    await edit(h, second)
+    answer(h.calls.at(-1)!)
+    await clock.tickAsync(0)
+    expect(h.calls).to.have.length(count + 1)
+    await edit(h, first)
+    await edit(h, second)
+    expect(h.calls).to.have.length(count + 1)
+  })
+
+  it('checks again when a neighbour goes back and the results differed', async function () {
+    const before = 'Cats sleep all day long. The results shows a gain.'
+    const after = 'Markets fell sharply last week. The results shows a gain.'
+    const h = await checked(before)
+    const count = h.calls.length
+    await edit(h, after)
+    answer(h.calls.at(-1)!, { 'The results shows a gain.': 'The results show a gain.' })
+    await clock.tickAsync(0)
+    expect(h.calls).to.have.length(count + 1)
+    await edit(h, before)
+    expect(h.calls).to.have.length(count + 2)
+  })
+
+  it("keeps a result's own contexts when another tab sends one for the same sentence", async function () {
+    const h = await checked(PARAGRAPH)
+    const key = cacheKey(
+      { slot: 'main', model: 'tiny', variant: 'en-US', style: false },
+      hashUnit('text', 'The results shows a clear gain.')
+    )
+    h.scheduler.adopt(key, { edits: [], contexts: ['markets fell sharply last week|nobody knew why it happened'] })
+    h.scheduler.schedule(0)
+    await clock.tickAsync(0)
+    expect(h.calls).to.have.length(1)
   })
 
   it('caps batches at 600 words for an Ollama fast model', async function () {

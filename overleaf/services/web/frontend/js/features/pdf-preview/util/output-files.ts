@@ -12,6 +12,7 @@ import { CompileResponseData, PDFFile } from '@ol-types/compile'
 import { LatexLogEntry } from '@/ide/log-parser/latex-log-parser'
 import { Annotation } from '@ol-types/annotation'
 import { Folder } from '@ol-types/folder'
+import type { CompiledPages } from '@/shared/context/local-compile-context'
 
 // Warnings that may disappear after a second LaTeX pass
 const TRANSIENT_WARNING_REGEX = /^(Reference|Citation).+undefined on input line/
@@ -76,6 +77,18 @@ export function handlePageOutputFiles(data: CompileResponseData) {
     const url = `${buildURL(file, data.pdfDownloadDomain)}?${params}`
     return [{ page, url }]
   })
+}
+
+// Current page mode: the newest page answer has its own SyncTeX file, for all
+// pages up to its last one. Undefined where that of the whole document applies
+export function getSynctexPageFile(
+  compiledPages: CompiledPages | undefined,
+  page = 1
+) {
+  const last = compiledPages?.pages.at(-1)
+  return last && page <= last.page
+    ? last.url.match(/\/(page-[0-9a-f]{16}\.pdf)/)?.[1]
+    : undefined
 }
 
 let nextEntryId = 1

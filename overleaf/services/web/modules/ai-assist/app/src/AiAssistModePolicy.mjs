@@ -107,20 +107,6 @@ export const SETTINGS_TOOLS = new Set([
 
 export const PLAN_TOOL = 'present_plan'
 
-/** The tools a suggest-fix run may use */
-export const FIX_TOOLS = new Set([
-  'edit_file',
-  'get_compile_result',
-  'get_outline',
-  'get_packages',
-  'get_references',
-  'list_files',
-  'read_file',
-  'search_text',
-  'web_search',
-  'web_fetch',
-])
-
 /** Tools that act on the PDF of the last compile. */
 export const PDF_TOOLS = new Set([
   'view_compiled_pdf_page',

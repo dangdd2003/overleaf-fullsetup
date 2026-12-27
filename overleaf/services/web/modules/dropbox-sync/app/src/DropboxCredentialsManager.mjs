@@ -81,12 +81,13 @@ export async function decryptToken(stored) {
 }
 
 /**
- * The site flag must be on, and a site admin must not have turned Dropbox off
- * for the account.
+ * Same gate as GitHub sync: the site flag, then the admin override (true grants,
+ * false denies).
  */
 export async function hasAccess(userId, user) {
   if (!userId || !Settings.enableDropboxSync) return false
-  return (await getAdminOverride(user ?? userId)).dropboxSync !== false
+  const override = (await getAdminOverride(user ?? userId)).dropboxSync
+  return typeof override === 'boolean' ? override : true
 }
 
 export async function requireAccess(userId) {
@@ -260,6 +261,9 @@ async function revokeGrant(doc) {
 
 /** Revokes the grant (best effort), then removes the stored tokens. */
 export async function deleteCredentials(userId) {
+  // Lazy: the project module imports this one
+  const { projects } = await import('./DropboxProjects.mjs')
+  await projects.accountUnlinked(userId)
   await revokeGrant(await getCredentials(userId))
   await DropboxSyncUserCredentials.deleteOne({ user_id: userId })
 }

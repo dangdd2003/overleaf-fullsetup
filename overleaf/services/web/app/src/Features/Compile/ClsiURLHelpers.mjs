@@ -45,7 +45,7 @@ export function getOutputZipURL(
  * @param {string|null} userId
  * @param {string} buildId
  * @param {string} file
- * @param {string} clsiServerId
+ * @param {string|null} [clsiServerId]
  * @return {URL}
  */
 export function getOutputFileURL(
@@ -55,7 +55,8 @@ export function getOutputFileURL(
   file,
   clsiServerId
 ) {
-  clsiServerId = schema.optionalClsiServerId.parse(clsiServerId)
+  // Stored builds have null when there is a single CLSI
+  clsiServerId = schema.optionalClsiServerId.parse(clsiServerId ?? undefined)
   const url = new URL(Settings.apis.clsi.downloadHost)
   url.pathname = getFilePath(projectIdOrSubmissionId, userId, buildId, file)
   if (clsiServerId) url.searchParams.set('clsiserverid', clsiServerId)

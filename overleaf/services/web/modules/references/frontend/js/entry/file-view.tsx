@@ -1,7 +1,10 @@
 import { useTranslation } from 'react-i18next'
 import { LinkedFileIcon } from '@/features/file-view/components/file-view-icons'
 import type { BinaryFile } from '@/features/file-view/types/binary-file'
-import { formatTime, relativeDate } from '@/features/utils/format-date'
+import {
+  formatHistoryDayHeading,
+  formatHistoryTime,
+} from '@/features/history/utils/format-history-date'
 import OLButton from '@/shared/components/ol/ol-button'
 import Notification from '@/shared/components/notification'
 import getMeta from '@/utils/meta'
@@ -32,8 +35,8 @@ export function TPRFileViewInfo({ file }: { file: BinaryFile }) {
   }
 
   const values = {
-    formattedDate: formatTime(file.created),
-    relativeDate: relativeDate(file.created),
+    formattedDate: formatHistoryTime(file.created),
+    relativeDate: formatHistoryDayHeading(file.created),
   }
   return (
     <p>

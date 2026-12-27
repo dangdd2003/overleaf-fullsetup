@@ -72,7 +72,7 @@ const ProjectGetter = {
    */
   async findAllUsersProjects(userId, fields) {
     const ownedProjects = await Project.find(
-      { owner_ref: userId },
+      { owner_ref: userId, temporaryTemplateImport: { $ne: true } },
       fields
     ).exec()
 

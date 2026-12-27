@@ -716,7 +716,12 @@ const GitBridgeSnapshotManager = {
     }
     const postback = async json => {
       if (!trustedPostbackUrl) return
-      await fetchNothing(trustedPostbackUrl, { method: 'POST', json })
+      await fetchNothing(trustedPostbackUrl, {
+        method: 'POST',
+        json,
+        // The project's push lock is held until this returns
+        signal: AbortSignal.timeout(30_000),
+      })
     }
     logger.info(
       { projectId, userId, fileCount: files?.length },

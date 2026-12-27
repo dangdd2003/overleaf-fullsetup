@@ -1,5 +1,5 @@
 import logger from '@overleaf/logger'
-import { expressify } from '@overleaf/promise-utils'
+import { expressify, promiseMapWithLimit } from '@overleaf/promise-utils'
 import SessionManager from '../../../../app/src/Features/Authentication/SessionManager.mjs'
 import ProjectGetter from '../../../../app/src/Features/Project/ProjectGetter.mjs'
 import ProjectEntityHandler from '../../../../app/src/Features/Project/ProjectEntityHandler.mjs'
@@ -32,7 +32,11 @@ const realDeps = {
     ProjectGetter.promises.getProject(projectId, {
       mainBibliographyDoc_id: 1,
     }),
-  getAllDocs: projectId => ProjectEntityHandler.promises.getAllDocs(projectId),
+  // Without their text: only the .bib files are read, and those live
+  getAllDocs: async projectId => {
+    const { docs } = await ProjectEntityHandler.promises.getAllEntities(projectId)
+    return Object.fromEntries(docs.map(({ path, doc }) => [path, doc]))
+  },
   getAllFiles: projectId => ProjectEntityHandler.promises.getAllFiles(projectId),
   getLiveDocument: (projectId, docId) =>
     DocumentUpdaterHandler.promises.getDocument(projectId, docId),
@@ -119,11 +123,10 @@ async function addOnce({ projectId, userId, bibtex, path }, deps) {
   const bibDocPaths = Object.keys(docs).filter(p => /\.bib$/i.test(p))
   const docIdOf = p => String(docs[p]._id)
 
-  const existingEntries = []
-  for (const p of bibDocPaths) {
+  const existingEntries = await promiseMapWithLimit(5, bibDocPaths, async p => {
     const live = await deps.getLiveDocument(projectId, docIdOf(p))
-    existingEntries.push({ path: p, ...live, text: live.lines.join('\n') })
-  }
+    return { path: p, ...live, text: live.lines.join('\n') }
+  })
   const existing = existingEntries.flatMap(({ path, text }) =>
     parseBibtex(text).map(other => ({ path, other }))
   )
@@ -238,7 +241,7 @@ const ProjectReferencesController = {
       }
       if (err instanceof ProviderError) {
         logger.warn({ err, userId, source }, 'could not load the reference')
-        return res.status(502).json({ error: err.code })
+        return res.status(503).json({ error: err.code })
       }
       throw err
     }

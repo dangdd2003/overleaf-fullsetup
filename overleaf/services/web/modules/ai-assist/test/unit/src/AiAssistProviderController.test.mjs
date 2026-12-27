@@ -1,14 +1,17 @@
 import { describe, it, beforeEach, afterEach, vi } from 'vitest'
 
-vi.mock('../../../app/src/AiAssistMeteredProvider.mjs', async importOriginal => ({
-  ...(await importOriginal()),
-  meteredProvider: client => client,
+const adminSwitches = vi.hoisted(() => ({ value: {} }))
+vi.mock('../../../../../app/src/Features/Subscription/AdminFeatureOverride.mjs', async importOriginal => ({
+  ...await importOriginal(),
+  getAdminFeatureOverrides: async () => adminSwitches.value,
+  getAdminFeatureOverride: async (_userId, key) => adminSwitches.value[key],
 }))
-vi.mock('../../../app/src/AiAssistCredits.mjs', () => ({ getCredits: async () => ({ remaining: 100 }) }))
-
 import globalProviderStore from '../../../app/src/AiAssistGlobalProviderStore.mjs'
+vi.mock('../../../app/src/AiAssistMeteredProvider.mjs', () => ({ meteredProvider: client => client, MAX_OUTPUT_TOKENS: 4096 }))
+vi.mock('../../../app/src/AiAssistCredits.mjs', () => ({ getCredits: async () => ({ remaining: 100 }) }))
 import { expect } from 'chai'
 import sinon from 'sinon'
+import Settings from '@overleaf/settings'
 import { EventEmitter } from 'node:events'
 import { AiAssistProviderController } from '../../../app/src/AiAssistProviderController.mjs'
 import { createProviderClient } from '../../../app/src/AiAssistProviders.mjs'
@@ -121,6 +124,34 @@ describe('AiAssistProviderController', function () {
     expect(res.statusCode).to.equal(400)
   })
 
+  it('tests one provider of the server settings, with the settings themselves', async function () {
+    const saved = Settings.aiAssist
+    const serverWebSearch = { enabled: true, providers: { exa: { enabled: true } } }
+    const webSearchTester = sinon.stub().resolves({ providers: [] })
+    const controller = new AiAssistProviderController({ clientFactory: sinon.stub(), webSearchTester })
+    try {
+      Settings.aiAssist = { ...saved, serverWebSearch }
+      const body = { webSearchSettings: { sourceMode: 'server', providers: {} }, provider: 'exa' }
+      await controller.testWebSearch({ body, on() {}, off() {}, once() {} }, fakeRes())
+    } finally {
+      Settings.aiAssist = saved
+    }
+    // Private addresses are allowed for this very object only
+    expect(webSearchTester.firstCall.args[0]).to.equal(serverWebSearch)
+    expect(webSearchTester.firstCall.args[1].only).to.equal('exa')
+  })
+
+  it('does not test the saved providers in place of server settings that have none', async function () {
+    const webSearchTester = sinon.stub()
+    const controller = new AiAssistProviderController({ clientFactory: sinon.stub(), webSearchTester })
+    const webSearchSettings = { sourceMode: 'server', providers: { tavily: { enabled: true, apiKeys: ['k'] } } }
+    const res = fakeRes()
+    await controller.testWebSearch({ body: { webSearchSettings } }, res)
+    expect(res.statusCode).to.equal(400)
+    expect(res.body.error.code).to.equal('serverWebSearchDisabled')
+    expect(webSearchTester.called).to.equal(false)
+  })
+
   it('answers a saved key that cannot be opened with a 400 and the reason, which proxies pass on', async function () {
     const controller = new AiAssistProviderController({ clientFactory: sinon.stub() })
     globalProviderStore.getInternal.rejects(new ConnectorSecretUnavailableError())
@@ -187,16 +218,16 @@ describe('AiAssistProviderController', function () {
     expect(res.body.error.code).to.equal('restrictedProviderUrl')
   })
 
-  it('tests an admin connection with the transport itself, not the request client', async function () {
-    globalProviderStore.getInternal.resolves(settings)
+  it('tests a priced admin connection without using the personal credit client', async function () {
+    globalProviderStore.getInternal.resolves({ ...settings, inputUsdPerMillion: 2, outputUsdPerMillion: 10 })
     const controller = new AiAssistProviderController({
       clientFactory: () => ({ async *streamChat() { yield { type: 'text', text: 'ok' } } }),
     })
-    const requestClient = sinon.spy(controller, 'createRequestClient')
+    const metered = sinon.spy(controller, 'createRequestClient')
     const res = fakeRes()
     await controller.test({ session: { user: { _id: 'user-1' } }, body: {} }, res)
     expect(res.body.ok).to.equal(true)
-    expect(requestClient.called).to.equal(false)
+    expect(metered.called).to.equal(false)
   })
 
   it('tests the connection with a lightweight tool-free model response check', async function () {
@@ -396,18 +427,18 @@ describe('AiAssistProviderController', function () {
     expect(clientFactory.firstCall.args[0].model).to.equal('gpt-4o-mini')
   })
 
-  it('uses the Fast slot on the in-page relay when modelOverride is fast, ignoring a stale main window', async function () {
+  it('keeps the Advanced slot on the in-page relay, ignoring chatModel fast', async function () {
     globalProviderStore.getInternal.callsFake(async ({ fast }) => ({
       ...settings, model: fast ? 'fast' : 'advanced', contextWindow: fast ? 128000 : 1000000,
     }))
     const streamChat = sinon.spy(async function* () { yield { type: 'text', text: 'ok' } })
     const clientFactory = sinon.stub().returns({ streamChat })
     const controller = new AiAssistProviderController({ clientFactory })
-    await controller.chat({ body: { modelOverride: 'fast', providerSettings: { model: 'advanced' },
+    await controller.chat({ body: { chatModel: 'fast', providerSettings: { model: 'advanced' },
       request: { messages: [{ role: 'user', content: 'hi' }], contextWindow: 1000000, maxTokens: 32 } } }, fakeRes())
-    expect(globalProviderStore.getInternal.firstCall.args[0]).to.deep.equal({ fast: true, strictFast: true })
-    expect(clientFactory.firstCall.args[0].model).to.equal('fast')
-    expect(streamChat.firstCall.args[0].contextWindow).to.equal(128000)
+    expect(globalProviderStore.getInternal.firstCall.args[0]).to.deep.equal({ fast: false, strictFast: false })
+    expect(clientFactory.firstCall.args[0].model).to.equal('advanced')
+    expect(streamChat.firstCall.args[0].contextWindow).to.equal(1000000)
   })
 
   it('falls back to Fast for chat when Advanced is not configured', async function () {
@@ -605,12 +636,13 @@ describe('AiAssistProviderController', function () {
       ['language', undefined, true],
       ['language', 'advanced', false],
       ['writing', undefined, false],
-      ['texgpt', undefined, false],
-      ['equation', undefined, false],
-      ['table', undefined, false],
+      ['writing', 'advanced', false],
       ['writing', 'fast', false],
+      ['texgpt', undefined, false],
       ['texgpt', 'fast', false],
+      ['equation', undefined, false],
       ['equation', 'fast', false],
+      ['table', undefined, false],
       ['table', 'fast', false],
     ]) {
       it(`routes ${editorFeature} with ${chatModel} to ${fast ? 'Fast' : 'Advanced'}`, async function () {
@@ -875,6 +907,33 @@ describe('AiAssistProviderController', function () {
     expect(lines.at(-1)).to.deep.equal({
       type: 'error',
       error: { code: 'network', message: 'Could not reach Ollama' },
+    })
+  })
+
+  it('sends the status of the provider with the error line', async function () {
+    const streamChat = async function* () {
+      yield { type: 'text', text: 'par' }
+      throw new ProviderError('Slow down', { status: 429 })
+    }
+    const controller = new AiAssistProviderController({
+      clientFactory: () => ({ streamChat }),
+    })
+    const res = fakeRes()
+
+    await controller.chat(
+      {
+        body: {
+          providerSettings: settings,
+          request: { messages: [], maxTokens: 10 },
+        },
+      },
+      res
+    )
+
+    const lines = res.written.map(line => JSON.parse(line))
+    expect(lines.at(-1)).to.deep.equal({
+      type: 'error',
+      error: { code: 'providerError', message: 'Slow down', status: 429 },
     })
   })
 
@@ -1386,6 +1445,18 @@ describe('AiAssistProviderController', function () {
       expect(res.statusCode).to.equal(402)
       expect(res.body.error.code).to.equal('aiCreditsExhausted')
       expect(clientFactory.called).to.equal(false)
+    })
+
+    it('checks credits for every account, and streams when the site has no limit', async function () {
+      const getCredits = sinon.stub().resolves({ remaining: null })
+      const streamChat = sinon.spy(async function* () { yield { type: 'text', text: 'ok' } })
+      const clientFactory = sinon.stub().returns({ streamChat })
+      const controller = new AiAssistProviderController({ clientFactory, creditService: { getCredits } })
+      const res = fakeRes()
+      await controller.chat({ session: SESSION, body: { request: { messages: [{ role: 'user', content: 'hi' }] } } }, res)
+      expect(getCredits.calledOnce).to.equal(true)
+      expect(streamChat.calledOnce).to.equal(true)
+      expect(res.statusCode).to.equal(200)
     })
 
     it('forwards validated reasoningEffort and thinking on chat while keeping global credentials', async function () {

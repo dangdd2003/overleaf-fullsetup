@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   OLModal,
@@ -8,8 +8,13 @@ import {
   OLModalTitle,
 } from '@/shared/components/ol/ol-modal'
 import OLButton from '@/shared/components/ol/ol-button'
+import OLFormControl from '@/shared/components/ol/ol-form-control'
+import OLFormGroup from '@/shared/components/ol/ol-form-group'
+import OLFormLabel from '@/shared/components/ol/ol-form-label'
+import OLFormText from '@/shared/components/ol/ol-form-text'
 import Notification from '@/shared/components/notification'
 import { useLocation } from '@/shared/hooks/use-location'
+import { useHeldSize } from '@/features/settings/hooks/use-held-size'
 import LinkingStatus from '@/features/settings/components/linking/status'
 import type { GitAccountStatus, GitProviderUi } from '../types/git-sync-types'
 import {
@@ -31,6 +36,7 @@ function GitSettingsWidgetInner({ provider }: Props) {
   // null until the first status response, so locked controls render disabled from the first frame.
   const [status, setStatus] = useState<GitAccountStatus | null>(null)
   const [showUnlinkModal, setShowUnlinkModal] = useState(false)
+  const [showServerModal, setShowServerModal] = useState(false)
   const [working, setWorking] = useState(false)
   const [error, setError] = useState<string | null>(() => {
     const result = new URLSearchParams(window.location.search).get(provider.id)
@@ -72,6 +78,12 @@ function GitSettingsWidgetInner({ provider }: Props) {
   const linked = Boolean(status?.linked)
   const turnedOff = Boolean(status?.turnedOff)
 
+  const descriptionRef = useHeldSize(`${provider.id}.description`, loading)
+  const actionRef = useHeldSize(`${provider.id}.action`, loading)
+
+  const titleId = `${provider.id}-sync`
+  const linkId = `${provider.id}-link`
+
   // Nothing to link or unlink when an admin turned the integration off
   if (turnedOff && !linked) return null
 
@@ -80,9 +92,9 @@ function GitSettingsWidgetInner({ provider }: Props) {
       <div>
         <provider.Logo size={40} />
       </div>
-      <div className="description-container">
+      <div className="description-container" ref={descriptionRef}>
         <div className="title-row">
-          <h4>{provider.label}</h4>
+          <h4 id={titleId}>{provider.label}</h4>
         </div>
         <p className="small">
           {t(
@@ -90,9 +102,29 @@ function GitSettingsWidgetInner({ provider }: Props) {
             'With __provider__ Sync you can link your __appName__ projects to __provider__ repositories, create new commits from __appName__, and merge commits from __provider__.',
             { provider: provider.label }
           )}
+          {!linked && provider.linkUrl && provider.ownServer ? (
+            <>
+              {' '}
+              <button
+                type="button"
+                className="btn-link p-0 border-0 bg-transparent"
+                onClick={() => setShowServerModal(true)}
+                disabled={loading}
+              >
+                {t('git_sync_own_server', 'Use your own __provider__ server', {
+                  provider: provider.label,
+                })}
+              </button>
+            </>
+          ) : null}
         </p>
-        {linked && status?.username ? (
-          <LinkingStatus status="success" description={`@${status.username}`} />
+        {linked && (status?.username || !status?.reconnectRequired) ? (
+          <LinkingStatus
+            status="success"
+            description={
+              status?.username ? `@${status.username}` : t('connected', 'Connected')
+            }
+          />
         ) : null}
         {linked && status?.serverUrl ? (
           <p className="small text-muted">{status.serverUrl}</p>
@@ -114,21 +146,25 @@ function GitSettingsWidgetInner({ provider }: Props) {
     return (
       <div className="settings-widget-container" aria-busy={loading}>
         {header}
-        <div>
-          {provider.linkUrl ? (
-            <OLButton
-              variant="secondary"
-              href={loading ? undefined : provider.linkUrl}
-              disabled={loading}
-            >
-              {t('git_sync_link_to_provider', 'Link to your __provider__ account', {
-                provider: provider.label,
-              })}
-            </OLButton>
-          ) : (
-            <GiteaLinkForm provider={provider} disabled={loading} />
-          )}
+        <div ref={actionRef}>
+          <OLButton
+            id={linkId}
+            variant="secondary"
+            href={loading ? undefined : provider.linkUrl}
+            onClick={
+              provider.linkUrl ? undefined : () => setShowServerModal(true)
+            }
+            disabled={loading}
+            aria-labelledby={`${linkId} ${titleId}`}
+          >
+            {t('link', 'Link')}
+          </OLButton>
         </div>
+        <ServerLinkModal
+          provider={provider}
+          show={showServerModal}
+          onHide={() => setShowServerModal(false)}
+        />
       </div>
     )
   }
@@ -136,13 +172,12 @@ function GitSettingsWidgetInner({ provider }: Props) {
   return (
     <div className="settings-widget-container" aria-busy={loading}>
       {header}
-      <div className="gap-2">
-        {status?.reconnectRequired && provider.linkUrl && !turnedOff ? (
+      <div className="gap-2" ref={actionRef}>
+        {status?.reconnectRequired && provider.linkUrl && !status.serverUrl && !turnedOff ? (
           <OLButton
             variant="secondary"
             href={provider.linkUrl}
             disabled={loading}
-            className="me-2"
           >
             {t('git_sync_reconnect', 'Reconnect __provider__', { provider: provider.label })}
           </OLButton>
@@ -185,14 +220,16 @@ function GitSettingsWidgetInner({ provider }: Props) {
   )
 }
 
-// Server address and access token for providers without OAuth (Gitea).
+// Server address and access token, to link a server of the user's choice.
 // The token is write-only: it is cleared after saving and never read back.
-function GiteaLinkForm({
+function ServerLinkModal({
   provider,
-  disabled,
+  show,
+  onHide,
 }: {
   provider: GitProviderUi
-  disabled: boolean
+  show: boolean
+  onHide: () => void
 }) {
   const { t } = useTranslation()
   const location = useLocation()
@@ -200,81 +237,96 @@ function GiteaLinkForm({
   const [accessToken, setAccessToken] = useState('')
   const [working, setWorking] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const id = `${provider.id}-link`
+  const id = `${provider.id}-server-link`
+
+  const handleHide = () => {
+    if (working) return
+    setAccessToken('')
+    setError(null)
+    onHide()
+  }
+
+  const handleSubmit = async (event: FormEvent) => {
+    event.preventDefault()
+    setWorking(true)
+    setError(null)
+    try {
+      await gitSyncRequest(`/auth/${provider.id}/link`, {
+        method: 'POST',
+        body: { serverUrl, accessToken },
+      })
+      setAccessToken('')
+      location.reload()
+    } catch (err) {
+      setAccessToken('')
+      setError(
+        isReconnectError(err)
+          ? t('git_sync_link_failed', '__provider__ could not be linked. Try again.', {
+              provider: provider.label,
+            })
+          : describeGitSyncError(err, t, provider)
+      )
+    } finally {
+      setWorking(false)
+    }
+  }
 
   return (
-    <form
-      className="git-sync-link-form"
-      style={{ display: 'grid', gap: '8px' }}
-      onSubmit={async e => {
-        e.preventDefault()
-        setWorking(true)
-        setError(null)
-        try {
-          await gitSyncRequest(`/auth/${provider.id}/link`, {
-            method: 'POST',
-            body: { serverUrl, accessToken },
-          })
-          setAccessToken('')
-          location.reload()
-        } catch (err) {
-          setAccessToken('')
-          setError(
-            isReconnectError(err)
-              ? t('git_sync_link_failed', '__provider__ could not be linked. Try again.', {
-                  provider: provider.label,
-                })
-              : describeGitSyncError(err, t, provider)
-          )
-        } finally {
-          setWorking(false)
-        }
-      }}
-    >
-      <div className="form-group">
-        <label htmlFor={`${id}-server`}>
-          {t('git_sync_server_address', 'Server address')}
-        </label>
-        <input
-          id={`${id}-server`}
-          type="url"
-          className="form-control"
-          placeholder="https://"
-          required
-          disabled={disabled}
-          value={serverUrl}
-          onChange={e => setServerUrl(e.target.value)}
-          aria-describedby={`${id}-https-hint`}
-        />
-        <small id={`${id}-https-hint`} className="form-text">
-          {t('git_sync_https_required', 'The server address must start with https://.')}
-        </small>
-      </div>
-      <div className="form-group">
-        <label htmlFor={`${id}-token`}>
-          {t('git_sync_access_token', 'Access token')}
-        </label>
-        <input
-          id={`${id}-token`}
-          type="password"
-          className="form-control"
-          autoComplete="off"
-          required
-          disabled={disabled}
-          value={accessToken}
-          onChange={e => setAccessToken(e.target.value)}
-        />
-      </div>
-      <div>
-        <OLButton
-          type="submit"
-          variant="secondary"
-          disabled={disabled || working || !serverUrl || !accessToken}
-        >
-          {t('git_sync_save_connection', 'Save connection')}
-        </OLButton>
-      </div>
-      {error ? <Notification type="error" content={error} /> : null}
-    </form>
+    <OLModal show={show} onHide={handleHide} aria-labelledby={`${id}-title`}>
+      <form onSubmit={handleSubmit}>
+        <OLModalHeader>
+          <OLModalTitle id={`${id}-title`}>
+            {t('git_sync_link_to_provider', 'Link to your __provider__ account', {
+              provider: provider.label,
+            })}
+          </OLModalTitle>
+        </OLModalHeader>
+        <OLModalBody>
+          {error ? (
+            <div className="notification-list">
+              <Notification type="error" content={error} />
+            </div>
+          ) : null}
+          <OLFormGroup controlId={`${id}-address`}>
+            <OLFormLabel>
+              {t('git_sync_server_address', 'Server address')}
+            </OLFormLabel>
+            <OLFormControl
+              type="url"
+              placeholder="https://"
+              required
+              value={serverUrl}
+              onChange={e => setServerUrl(e.target.value)}
+              aria-describedby={`${id}-https-hint`}
+            />
+            <OLFormText id={`${id}-https-hint`}>
+              {t('git_sync_https_required', 'The server address must start with https://.')}
+            </OLFormText>
+          </OLFormGroup>
+          <OLFormGroup controlId={`${id}-token`}>
+            <OLFormLabel>{t('git_sync_access_token', 'Access token')}</OLFormLabel>
+            <OLFormControl
+              type="password"
+              autoComplete="off"
+              required
+              value={accessToken}
+              onChange={e => setAccessToken(e.target.value)}
+            />
+          </OLFormGroup>
+        </OLModalBody>
+        <OLModalFooter>
+          <OLButton variant="secondary" onClick={handleHide} disabled={working}>
+            {t('cancel', 'Cancel')}
+          </OLButton>
+          <OLButton
+            type="submit"
+            variant="primary"
+            disabled={working || !serverUrl || !accessToken}
+          >
+            {t('git_sync_save_connection', 'Save connection')}
+          </OLButton>
+        </OLModalFooter>
+      </form>
+    </OLModal>
   )
 }

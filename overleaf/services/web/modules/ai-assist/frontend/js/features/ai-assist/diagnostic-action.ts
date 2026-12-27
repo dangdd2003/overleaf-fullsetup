@@ -1,6 +1,7 @@
 import getMeta from '@/utils/meta'
 import i18next from 'i18next'
-import { Tooltip } from 'bootstrap'
+// Only the tooltip: all of Bootstrap would also handle the keys of the editor's menus
+import Tooltip from 'bootstrap/js/dist/tooltip'
 import type { DiagnosticAction } from '@/features/source-editor/extensions/annotations'
 import { isFixableLogEntry } from './log-entry-levels'
 import { AiAssistant } from './assistant'

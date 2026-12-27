@@ -1,4 +1,5 @@
 import logger from '@overleaf/logger'
+import { RequestFailedError } from '@overleaf/fetch-utils'
 import { ObjectId } from '../../../../app/src/infrastructure/mongodb.mjs'
 import AuthorizationManager from '../../../../app/src/Features/Authorization/AuthorizationManager.mjs'
 import ChatApiHandler from '../../../../app/src/Features/Chat/ChatApiHandler.mjs'
@@ -88,7 +89,14 @@ async function findThread(projectId, threadId) {
   for (const doc of docs) {
     const comment = doc.comments.find(({ op }) => String(op.t) === threadId)
     if (!comment) continue
-    const thread = await ChatApiHandler.promises.getThread(projectId, threadId)
+    let thread
+    try {
+      thread = await ChatApiHandler.promises.getThread(projectId, threadId)
+    } catch (err) {
+      // The range outlived its messages
+      if (err instanceof RequestFailedError && err.response.status === 404) break
+      throw err
+    }
     await ChatManager.promises.injectUserInfoIntoThreads({ [threadId]: thread })
     const found = describeThread(doc, comment.op, thread)
     if (found) {
@@ -183,11 +191,11 @@ async function planComment({
   await assertAccess(userId, projectId, 'comment')
   const content = checkedComment(comment)
   const target = normalisePath(path)
-  const docs = await ProjectEntityHandler.promises.getAllDocs(projectId)
-  const doc = docs[target]
-  if (!doc) throw documentNotFound(target)
+  const { docs } = await ProjectEntityHandler.promises.getAllEntities(projectId)
+  const entity = docs.find(({ path: docPath }) => docPath === target)
+  if (!entity) throw documentNotFound(target)
 
-  const docId = String(doc._id)
+  const docId = String(entity.doc._id)
   const { lines } = await DocumentUpdaterHandler.promises.getDocument(
     projectId,
     docId,

@@ -39,6 +39,43 @@
     margin-bottom: var(--spacing-03);
   }
 
+  // In line with the text around them
+  .integration-modal-status,
+  .integration-modal-details {
+    .btn-link {
+      padding: 0;
+    }
+  }
+
+  .integration-modal-details {
+    margin-bottom: var(--spacing-06);
+    border-top: 1px solid var(--border-divider-themed);
+  }
+
+  .integration-modal-detail {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0 var(--spacing-05);
+    min-height: var(--spacing-10);
+    padding: var(--spacing-02) 0;
+    border-bottom: 1px solid var(--border-divider-themed);
+
+    dt {
+      font-weight: normal;
+      color: var(--content-secondary-themed);
+    }
+
+    dd {
+      display: flex;
+      align-items: center;
+      gap: var(--spacing-03);
+      margin: 0;
+      color: var(--content-primary-themed);
+    }
+  }
+
   .integration-modal-actions {
     display: flex;
     flex-wrap: wrap;

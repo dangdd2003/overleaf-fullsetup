@@ -51,6 +51,29 @@ const STALE_WHILE_REVALIDATE_SECONDS = 365 * 86400 // 1 year
 
 const MAX_HISTORY_ZIP_ATTEMPTS = 40
 
+// Reading a large history is slow; this only ends a request that hangs
+const HISTORY_REQUEST_TIMEOUT_MS = 5 * 60 * 1000
+
+/**
+ * Ends a request whose response does not start in time. AbortSignal.timeout
+ * would also cut off a body that takes longer, such as a large zip.
+ *
+ * @template T
+ * @param {(url: string, opts: any) => Promise<T>} fetch
+ * @param {string} url
+ * @param {object} opts
+ * @param {number} timeoutMs
+ */
+async function fetchUnlessLate(fetch, url, opts, timeoutMs) {
+  const late = new AbortController()
+  const timer = globalThis.setTimeout(() => late.abort(), timeoutMs)
+  try {
+    return await fetch(url, { ...opts, signal: late.signal })
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 /**
  * @param {Request} req
  * @param {Response} res
@@ -176,10 +199,12 @@ async function proxyToHistoryApi(req, res, next) {
   const userId = SessionManager.getLoggedInUserId(req.session)
   const url = settings.apis.project_history.url + req.url
 
-  const { stream, response } = await fetchStreamWithResponse(url, {
-    method: req.method,
-    headers: { 'X-User-Id': userId },
-  })
+  const { stream, response } = await fetchUnlessLate(
+    fetchStreamWithResponse,
+    url,
+    { method: req.method, headers: { 'X-User-Id': userId } },
+    HISTORY_REQUEST_TIMEOUT_MS
+  )
 
   const contentType = response.headers.get('Content-Type')
   const contentLength = response.headers.get('Content-Length')
@@ -229,6 +254,7 @@ async function proxyToHistoryApiAndInjectUserDetails(req, res, next) {
   const body = await fetchJson(url, {
     method: req.method,
     headers: { 'X-User-Id': userId },
+    signal: AbortSignal.timeout(HISTORY_REQUEST_TIMEOUT_MS),
   })
   const data = await HistoryManager.promises.injectUserDetails(body)
   res.json(data)
@@ -492,7 +518,8 @@ async function getLabels(req, res, next) {
   const projectId = params.Project_id
 
   let labels = await fetchJson(
-    `${settings.apis.project_history.url}/project/${projectId}/labels`
+    `${settings.apis.project_history.url}/project/${projectId}/labels`,
+    { signal: AbortSignal.timeout(HISTORY_REQUEST_TIMEOUT_MS) }
   )
   labels = await _enrichLabels(labels)
 
@@ -539,6 +566,7 @@ async function createLabel(req, res, next) {
     {
       method: 'POST',
       json: { comment, version, user_id: userId },
+      signal: AbortSignal.timeout(HISTORY_REQUEST_TIMEOUT_MS),
     }
   )
   label = await _enrichLabel(label)
@@ -666,6 +694,7 @@ async function deleteLabel(req, res, next) {
 
   await fetchNothing(deleteEndpointUrl, {
     method: 'DELETE',
+    signal: AbortSignal.timeout(HISTORY_REQUEST_TIMEOUT_MS),
   })
   res.sendStatus(204)
 }
@@ -743,7 +772,12 @@ async function _pipeHistoryZipToResponse(v1ProjectId, version, name, req, res) {
   if (!Features.hasFeature('saas')) {
     let stream
     try {
-      stream = await fetchStream(url, { basicAuth })
+      stream = await fetchUnlessLate(
+        fetchStream,
+        url,
+        { basicAuth },
+        6 * 60 * 1000
+      )
     } catch (/** @type {any} */ err) {
       if (err instanceof RequestFailedError && err.response.status === 404) {
         return res.sendStatus(404)

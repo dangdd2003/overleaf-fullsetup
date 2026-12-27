@@ -1,851 +1,398 @@
 import crypto from 'node:crypto'
 import Settings from '@overleaf/settings'
 import logger from '@overleaf/logger'
-import OError from '@overleaf/o-error'
-import { fetchJson, fetchNothing, fetchStream } from '@overleaf/fetch-utils'
+import {
+  fetchJson,
+  fetchNothing,
+  fetchStream,
+} from '@overleaf/fetch-utils'
 import { db, ObjectId } from '../../../../app/src/infrastructure/mongodb.mjs'
 import GoogleDriveOAuthManager from './GoogleDriveOAuthManager.mjs'
 import GoogleDriveRateLimiter from './GoogleDriveRateLimiter.mjs'
 
-const DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3'
-const DRIVE_UPLOAD_BASE = 'https://www.googleapis.com/upload/drive/v3'
-
-const DEFAULT_RETRY_CONFIG = {
-  maxRetries: 5,
-  initialDelayMs: 100,
-  backoffFactor: 2,
-  maxDelayMs: 32000,
-}
-
-// fetch-utils sets no request timeout of its own. Without one, a stalled Drive
-// connection would hold a worker and its project lock indefinitely.
+const API = 'https://www.googleapis.com/drive/v3'
+const UPLOAD = 'https://www.googleapis.com/upload/drive/v3'
+const FOLDER_TYPE = 'application/vnd.google-apps.folder'
+const CONTENT_TYPE = 'application/octet-stream'
+export const MULTIPART_LIMIT_BYTES = 5 * 1024 * 1024
+export const FILE_FIELDS =
+  'id,name,mimeType,parents,trashed,md5Checksum,createdTime'
+const REQUEST_ID_KEY = 'overleafRequestId'
 const REQUEST_TIMEOUT_MS = 60 * 1000
 const DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000
-
-// Upper bound on how long a Retry-After header can park a worker.
+const MAX_RETRIES = 5
+const MAX_BACKOFF_MS = 32 * 1000
 const MAX_RETRY_AFTER_MS = 5 * 60 * 1000
-
-/**
- * Raised when a Drive file is bigger than the caller allows to be buffered.
- */
-class DriveFileTooLargeError extends OError {}
-
-/**
- * Drive-bound wrappers around fetch-utils that always carry a timeout.
- * Callers may still pass their own signal to override it.
- */
-function driveJson(url, opts = {}) {
-  return fetchJson(url, {
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    ...opts,
-  })
-}
-
-function driveNothing(url, opts = {}) {
-  return fetchNothing(url, {
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    ...opts,
-  })
-}
-
-function driveStream(url, opts = {}) {
-  return fetchStream(url, {
-    signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
-    ...opts,
-  })
-}
-
-// 403 reasons that mean "slow down" rather than "you may not do this".
-// Anything else with a 403 is permanent, and retrying it only burns quota.
-const RATE_LIMIT_403_REASONS = new Set([
+const TRANSIENT_CODES = new Set(['ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN'])
+// 403 reasons that mean "slow down", not "you may not do this"
+const RATE_LIMIT_REASONS = new Set([
   'rateLimitExceeded',
   'userRateLimitExceeded',
   'sharingRateLimitExceeded',
 ])
 
-/**
- * Extracts Google's machine-readable error reason from a failed request.
- *
- * @param {any} err
- * @returns {string|null}
- */
-function _driveErrorReason(err) {
-  const body = err.body ?? err.response?.body ?? err.info?.body
-  return body?.error?.errors?.[0]?.reason ?? body?.error?.status ?? null
+function fail(code, status, extra = {}) {
+  return Object.assign(new Error(code), { code, status }, extra)
 }
 
-/**
- * True when the failure is Google asking us to back off.
- *
- * @param {number|null} status
- * @param {any} err
- * @returns {boolean}
- */
-function _isRateLimitError(status, err) {
-  if (status === 429) return true
-  if (status === 403) {
-    return RATE_LIMIT_403_REASONS.has(_driveErrorReason(err))
-  }
-  return false
+function statusOf(err) {
+  return err?.status ?? err?.response?.status ?? null
 }
 
-/**
- * Safely converts string / ObjectId to an ObjectId instance if valid.
- *
- * @param {string|ObjectId} id
- * @returns {ObjectId|string}
- */
-function _toObjectId(id) {
-  if (!id) return null
-  if (typeof id === 'object' && id._bsontype === 'ObjectID') {
-    return id
-  }
-  if (typeof id === 'string' && ObjectId?.isValid?.(id)) {
+function errorReason(err) {
+  let body = err?.body
+  if (typeof body === 'string') {
     try {
-      return new ObjectId(id)
+      body = JSON.parse(body)
     } catch {
-      return id
+      return null
     }
   }
-  return id
+  const detail = body?.error
+  return detail?.errors?.[0]?.reason ?? detail?.status ?? null
 }
 
-/**
- * Escapes characters in search strings for Google Drive API queries.
- *
- * @param {string} str
- * @returns {string}
- */
-function escapeQueryString(str) {
-  if (!str) return ''
-  return String(str).replace(/\\/g, '\\\\').replace(/'/g, "\\'")
+function isRateLimited(err) {
+  const status = statusOf(err)
+  return (
+    status === 429 || (status === 403 && RATE_LIMIT_REASONS.has(errorReason(err)))
+  )
 }
 
-/**
- * Reads a Node.js Stream, Buffer, or string and returns a Buffer.
- *
- * @param {import('node:stream').Readable|Buffer|string} streamOrBuffer
- * @returns {Promise<Buffer>}
- */
-async function streamToBuffer(streamOrBuffer) {
-  if (!streamOrBuffer) return Buffer.alloc(0)
-  if (Buffer.isBuffer(streamOrBuffer)) return streamOrBuffer
-  if (typeof streamOrBuffer === 'string')
-    return Buffer.from(streamOrBuffer, 'utf8')
-  if (
-    typeof streamOrBuffer[Symbol.asyncIterator] === 'function' ||
-    typeof streamOrBuffer.on === 'function'
-  ) {
-    const chunks = []
-    for await (const chunk of streamOrBuffer) {
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
-    }
-    return Buffer.concat(chunks)
-  }
-  return Buffer.from(streamOrBuffer)
+function retryAfterMs(err) {
+  const seconds = Number.parseInt(err?.response?.headers?.get?.('Retry-After'), 10)
+  return Number.isFinite(seconds)
+    ? Math.min(seconds * 1000, MAX_RETRY_AFTER_MS)
+    : null
 }
 
-/**
- * Constructs a multipart/related body buffer for Google Drive file uploads.
- *
- * @param {object} metadata
- * @param {Buffer} fileBuffer
- * @param {string} [mimeType]
- * @returns {{ boundary: string, bodyBuffer: Buffer, contentType: string }}
- */
-function buildMultipartBody(
-  metadata,
-  fileBuffer,
-  mimeType = 'application/octet-stream'
-) {
-  const boundary = `-------overleaf_gdrive_${crypto.randomBytes(16).toString('hex')}`
-  const delimiter = `\r\n--${boundary}\r\n`
-  const closeDelimiter = `\r\n--${boundary}--`
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
-  const metadataPart = `${delimiter}Content-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}`
-  const mediaHeader = `${delimiter}Content-Type: ${mimeType || 'application/octet-stream'}\r\n\r\n`
-
-  const bodyBuffer = Buffer.concat([
-    Buffer.from(metadataPart, 'utf8'),
-    Buffer.from(mediaHeader, 'utf8'),
-    fileBuffer,
-    Buffer.from(closeDelimiter, 'utf8'),
-  ])
-
-  return {
-    boundary,
-    bodyBuffer,
-    contentType: `multipart/related; boundary=${boundary}`,
-  }
-}
-
-/**
- * Executes an asynchronous request function with exponential backoff retry for
- * transient network or rate-limiting errors (429, 5xx, ECONNRESET, etc.).
- *
- * @template T
- * @param {() => Promise<T>} fn
- * @param {object} [options]
- * @returns {Promise<T>}
- */
-async function _requestWithRetry(fn, options = {}) {
-  const maxRetries = options.maxRetries ?? DEFAULT_RETRY_CONFIG.maxRetries
-  const initialDelayMs =
-    options.initialDelayMs ?? DEFAULT_RETRY_CONFIG.initialDelayMs
-  const backoffFactor =
-    options.backoffFactor ?? DEFAULT_RETRY_CONFIG.backoffFactor
-  const maxDelayMs = options.maxDelayMs ?? DEFAULT_RETRY_CONFIG.maxDelayMs
-
-  let attempt = 0
-  let delay = initialDelayMs
-
-  while (true) {
+// Retries throttling, server errors and dropped connections with backoff.
+// Throttling that outlasts the retries becomes a 429 with retryAfterMs.
+async function withRetry(fn) {
+  let delay = 100
+  for (let attempt = 0; ; attempt++) {
+    await GoogleDriveRateLimiter.acquire()
     try {
-      await GoogleDriveRateLimiter.acquire()
       return await fn()
     } catch (err) {
-      attempt++
-      const status =
-        err.response?.status ??
-        err.info?.status ??
-        err.status ??
-        (typeof err.statusCode === 'number' ? err.statusCode : null)
-
-      const rateLimited = _isRateLimitError(status, err)
-
-      const isRetryable =
-        rateLimited ||
-        (status >= 500 && status <= 599) ||
-        err.code === 'ECONNRESET' ||
-        err.code === 'ETIMEDOUT' ||
-        err.code === 'EAI_AGAIN'
-
-      if (!isRetryable || attempt > maxRetries) {
-        if (rateLimited) {
-          err.rateLimited = true
+      const status = statusOf(err)
+      const limited = isRateLimited(err)
+      const transient =
+        limited || status >= 500 || TRANSIENT_CODES.has(err.code)
+      if (!transient) {
+        if (err.status === undefined) err.status = status
+        throw err
+      }
+      const wait = retryAfterMs(err) ?? delay + Math.random() * delay * 0.2
+      if (attempt >= MAX_RETRIES) {
+        if (limited) {
+          throw fail('rate_limited', 429, { retryAfterMs: wait })
         }
         throw err
       }
-
-      let waitTime = delay + Math.random() * (delay * 0.2)
-      let retryAfterHeader = null
-
-      if (err.response?.headers) {
-        if (typeof err.response.headers.get === 'function') {
-          retryAfterHeader = err.response.headers.get('Retry-After')
-        } else if (err.response.headers instanceof Map) {
-          retryAfterHeader = err.response.headers.get('Retry-After')
-        } else if (typeof err.response.headers === 'object') {
-          retryAfterHeader =
-            err.response.headers['retry-after'] ||
-            err.response.headers['Retry-After']
-        }
-      }
-
-      if (retryAfterHeader) {
-        const parsedSeconds = parseInt(retryAfterHeader, 10)
-        if (!isNaN(parsedSeconds)) {
-          waitTime = Math.min(parsedSeconds * 1000, MAX_RETRY_AFTER_MS)
-        }
-      }
-
-      logger.warn(
-        { attempt, maxRetries, waitTime, status, err: err.message },
-        'Retrying Google Drive API request'
-      )
-
-      if (waitTime > 0) {
-        await new Promise(resolve => setTimeout(resolve, waitTime))
-      }
-      delay = Math.min(delay * backoffFactor, maxDelayMs)
+      logger.warn({ attempt, status, waitMs: wait }, 'retrying Google Drive request')
+      await sleep(wait)
+      delay = Math.min(delay * 2, MAX_BACKOFF_MS)
     }
   }
 }
 
-// appProperties key stamped on every file this module creates. Retried creates
-// look for it so a 5xx after the server already created the file reuses that
-// file instead of creating a duplicate.
-const REQUEST_ID_PROPERTY = 'overleafRequestId'
-
-/**
- * Finds a file that an earlier attempt of the same create request made.
- *
- * @param {string} accessToken
- * @param {object} params
- * @param {string} params.name
- * @param {string} [params.parentId]
- * @param {string} params.requestId
- * @param {string} [params.fields]
- * @returns {Promise<object|null>}
- */
-async function _findCreatedByRequest(
-  accessToken,
-  { name, parentId, requestId, fields = 'id,name,trashed' }
-) {
-  const parentClause = parentId
-    ? `'${escapeQueryString(parentId)}' in parents and `
-    : ''
-  const q = `name = '${escapeQueryString(name)}' and ${parentClause}appProperties has { key='${REQUEST_ID_PROPERTY}' and value='${requestId}' } and trashed = false`
-  const url = `${DRIVE_API_BASE}/files?q=${encodeURIComponent(q)}&fields=${encodeURIComponent(`files(${fields})`)}`
-  const res = await driveJson(url, {
-    headers: { Authorization: `Bearer ${accessToken}` },
+// Runs fn with an access token. A 401 forces one refresh; a second 401 means
+// the grant is gone.
+async function call(userId, fn, { cleanup = false } = {}) {
+  return withRetry(async () => {
+    const token = cleanup
+      ? GoogleDriveOAuthManager.getCleanupAccessToken
+      : GoogleDriveOAuthManager.getValidAccessToken
+    try {
+      return await fn(await token(userId))
+    } catch (err) {
+      if (statusOf(err) !== 401) throw err
+    }
+    try {
+      return await fn(await GoogleDriveOAuthManager.refreshAccessToken(userId))
+    } catch (err) {
+      if (statusOf(err) === 401) {
+        throw fail('reconnect_required', 401)
+      }
+      throw err
+    }
   })
-  return res?.files?.[0] ?? null
 }
 
-/**
- * Runs a Drive create with retries that cannot duplicate the file. The request
- * ID is generated once per logical create, and every retry first looks for a
- * file carrying that ID before sending the create again.
- *
- * @template T
- * @param {object} params
- * @param {string} params.accessToken
- * @param {string} params.name
- * @param {string} [params.parentId]
- * @param {string} [params.fields]
- * @param {(requestId: string) => Promise<T>} params.create
- * @returns {Promise<T | object>}
- */
-async function _createIdempotently({
-  accessToken,
-  name,
-  parentId,
-  fields,
-  create,
-}) {
+function api(userId, url, { method, json, body, headers, cleanup } = {}) {
+  return call(
+    userId,
+    token =>
+      fetchJson(url, {
+        method,
+        json,
+        body,
+        headers: { Authorization: `Bearer ${token}`, ...headers },
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      }),
+    { cleanup }
+  )
+}
+
+function escapeQuery(value) {
+  return String(value).replace(/\\/g, '\\\\').replace(/'/g, "\\'")
+}
+
+function toObjectId(id) {
+  return typeof id === 'string' && ObjectId.isValid(id) ? new ObjectId(id) : id
+}
+
+function buildMultipartBody(metadata, buffer, mimeType) {
+  const boundary = `-------overleaf_gdrive_${crypto.randomBytes(16).toString('hex')}`
+  const delimiter = `\r\n--${boundary}\r\n`
+  const bodyBuffer = Buffer.concat([
+    Buffer.from(
+      `${delimiter}Content-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}` +
+        `${delimiter}Content-Type: ${mimeType}\r\n\r\n`,
+      'utf8'
+    ),
+    buffer,
+    Buffer.from(`\r\n--${boundary}--`, 'utf8'),
+  ])
+  return { bodyBuffer, contentType: `multipart/related; boundary=${boundary}` }
+}
+
+// Creates or updates a file's content. Up to MULTIPART_LIMIT_BYTES go in one
+// request; larger files use a resumable session.
+async function sendContent(userId, { method, path, metadata, buffer }) {
+  if (buffer.length <= MULTIPART_LIMIT_BYTES) {
+    const { bodyBuffer, contentType } = buildMultipartBody(metadata, buffer, CONTENT_TYPE)
+    return api(userId, `${UPLOAD}/${path}?uploadType=multipart&fields=${encodeURIComponent(FILE_FIELDS)}`, {
+      method,
+      body: bodyBuffer,
+      headers: { 'Content-Type': contentType, 'Content-Length': String(bodyBuffer.length) },
+    })
+  }
+  return withRetry(async () => {
+    const session = await call(userId, token =>
+      fetchNothing(`${UPLOAD}/${path}?uploadType=resumable&fields=${encodeURIComponent(FILE_FIELDS)}`, {
+        method,
+        json: metadata,
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'X-Upload-Content-Type': CONTENT_TYPE,
+          'X-Upload-Content-Length': String(buffer.length),
+        },
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      })
+    )
+    const location = session.headers.get('location')
+    if (!location) throw fail('upload_failed', 502)
+    return fetchJson(location, {
+      method: 'PUT',
+      body: buffer,
+      headers: { 'Content-Type': CONTENT_TYPE, 'Content-Length': String(buffer.length) },
+      signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+    })
+  })
+}
+
+// A create that a retry may repeat: the request id stamped on the file lets a
+// retry find the file the first attempt made, instead of making a duplicate.
+async function createOnce(userId, { name, parentId, send }) {
   const requestId = crypto.randomUUID()
   let attempted = false
-  return _requestWithRetry(async () => {
+  return withRetry(async () => {
     if (attempted) {
-      const existing = await _findCreatedByRequest(accessToken, {
-        name,
-        parentId,
-        requestId,
-        fields,
-      })
-      if (existing) {
-        return existing
-      }
+      const q = `name = '${escapeQuery(name)}' and '${escapeQuery(parentId)}' in parents and appProperties has { key='${REQUEST_ID_KEY}' and value='${requestId}' } and trashed = false`
+      const found = await api(userId, `${API}/files?${new URLSearchParams({ q, fields: `files(${FILE_FIELDS})` })}`)
+      if (found.files?.[0]) return found.files[0]
     }
     attempted = true
-    return create(requestId)
+    return send(requestId)
   })
 }
 
 /**
- * Finds or creates the dedicated Overleaf root folder in Google Drive and caches its ID.
- *
- * @param {string|ObjectId} userId
- * @param {string} [folderName]
- * @returns {Promise<string>} Google Drive Folder ID
+ * Google Drive calls for one user. Each method is one request, except
+ * listChildren, which reads every page of one query.
  */
-async function getOrCreateRootFolder(userId, folderName) {
-  const userObjectId = _toObjectId(userId)
+export function createDriveClient(userId) {
+  async function cachedRoot() {
+    const doc = await db.googleDriveUserCredentials.findOne(
+      { user_id: toObjectId(userId) },
+      { projection: { rootFolderId: 1 } }
+    )
+    return doc?.rootFolderId ?? null
+  }
 
-  // If credentials already record a valid root folder, reuse it directly
-  if (!folderName) {
-    try {
-      const creds = await db.googleDriveUserCredentials.findOne({
-        user_id: userObjectId,
+  const client = {
+    async startPageToken() {
+      const res = await api(userId, `${API}/changes/startPageToken`)
+      return res.startPageToken
+    },
+
+    async listChanges(pageToken) {
+      const params = new URLSearchParams({
+        pageToken,
+        pageSize: '1000',
+        includeRemoved: 'true',
+        fields: `nextPageToken,newStartPageToken,changes(fileId,removed,file(${FILE_FIELDS}))`,
       })
-      if (creds?.rootFolderId) {
-        const meta = await getFileMetadata(
-          userId,
-          creds.rootFolderId,
-          'id,name,trashed'
-        )
-        if (meta && !meta.trashed) {
-          return creds.rootFolderId
+      const res = await api(userId, `${API}/changes?${params}`)
+      return {
+        changes: res.changes ?? [],
+        nextPageToken: res.nextPageToken ?? null,
+        newStartPageToken: res.newStartPageToken ?? null,
+      }
+    },
+
+    async listChildren(parentIds) {
+      const q = `(${parentIds.map(id => `'${escapeQuery(id)}' in parents`).join(' or ')}) and trashed = false`
+      const files = []
+      let pageToken
+      do {
+        const params = new URLSearchParams({
+          q,
+          pageSize: '1000',
+          fields: `nextPageToken,files(${FILE_FIELDS})`,
+        })
+        if (pageToken) params.set('pageToken', pageToken)
+        const res = await api(userId, `${API}/files?${params}`)
+        files.push(...(res.files ?? []))
+        pageToken = res.nextPageToken
+      } while (pageToken)
+      return files
+    },
+
+    getFile(fileId, fields = FILE_FIELDS) {
+      return api(userId, `${API}/files/${encodeURIComponent(fileId)}?fields=${encodeURIComponent(fields)}`)
+    },
+
+    /** Oldest first. */
+    async findFolders(name, parentId) {
+      const q = `mimeType = '${FOLDER_TYPE}' and name = '${escapeQuery(name)}' and '${escapeQuery(parentId)}' in parents and trashed = false`
+      const res = await api(userId, `${API}/files?${new URLSearchParams({ q, orderBy: 'createdTime', fields: `files(${FILE_FIELDS})` })}`)
+      return res.files ?? []
+    },
+
+    createFolder(name, parentId) {
+      return createOnce(userId, {
+        name,
+        parentId,
+        send: requestId =>
+          api(userId, `${API}/files?fields=${encodeURIComponent(FILE_FIELDS)}`, {
+            method: 'POST',
+            json: {
+              name,
+              mimeType: FOLDER_TYPE,
+              parents: [parentId],
+              appProperties: { [REQUEST_ID_KEY]: requestId },
+            },
+          }),
+      })
+    },
+
+    createFile(name, parentId, buffer) {
+      return createOnce(userId, {
+        name,
+        parentId,
+        send: requestId =>
+          sendContent(userId, {
+            method: 'POST',
+            path: 'files',
+            buffer,
+            metadata: {
+              name,
+              parents: [parentId],
+              appProperties: { [REQUEST_ID_KEY]: requestId },
+            },
+          }),
+      })
+    },
+
+    updateFile(fileId, buffer) {
+      return sendContent(userId, {
+        method: 'PATCH',
+        path: `files/${encodeURIComponent(fileId)}`,
+        buffer,
+        metadata: {},
+      })
+    },
+
+    /** Renames, trashes, or moves one item. addParents/removeParents are ids. */
+    patchFile(fileId, body, { addParents, removeParents } = {}) {
+      const params = new URLSearchParams({ fields: FILE_FIELDS })
+      if (addParents) params.set('addParents', addParents)
+      if (removeParents) params.set('removeParents', removeParents)
+      return api(userId, `${API}/files/${encodeURIComponent(fileId)}?${params}`, {
+        method: 'PATCH',
+        json: body,
+      })
+    },
+
+    /** Content of a file; fails with too_large past maxBytes. */
+    async download(fileId, maxBytes) {
+      const stream = await call(userId, token =>
+        fetchStream(`${API}/files/${encodeURIComponent(fileId)}?alt=media`, {
+          headers: { Authorization: `Bearer ${token}` },
+          signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+        })
+      )
+      const chunks = []
+      let total = 0
+      try {
+        for await (const chunk of stream) {
+          total += chunk.length
+          if (total > maxBytes) throw fail('too_large', 413)
+          chunks.push(chunk)
         }
+      } catch (err) {
+        stream.destroy?.()
+        throw err
       }
-    } catch {
-      // If verification fails or folder was deleted, fall through to lookup/create
-    }
-  }
+      return Buffer.concat(chunks)
+    },
 
-  const name = folderName || Settings.googleDrive?.folderName || 'Overleaf'
-  const accessToken = await GoogleDriveOAuthManager.getValidAccessToken(userId)
+    knownRootFolder: cachedRoot,
 
-  const escapedName = escapeQueryString(name)
-  const q = `mimeType = 'application/vnd.google-apps.folder' and name = '${escapedName}' and trashed = false and 'root' in parents`
-  const queryUrl = `${DRIVE_API_BASE}/files?q=${encodeURIComponent(q)}&fields=files(id,name,trashed)`
+    /** The Overleaf folder: cached on the credentials, else found or created. */
+    async rootFolder() {
+      const cached = await cachedRoot()
+      if (cached) return cached
+      const name = Settings.googleDrive.folderName
+      const [existing] = await client.findFolders(name, 'root')
+      const folder = existing ?? (await client.createFolder(name, 'root'))
+      await db.googleDriveUserCredentials.updateOne(
+        { user_id: toObjectId(userId) },
+        { $set: { rootFolderId: folder.id, updatedAt: new Date() } }
+      )
+      return folder.id
+    },
 
-  const listResponse = await _requestWithRetry(() =>
-    driveJson(queryUrl, {
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-      },
-    })
-  )
+    async forgetRoot() {
+      await db.googleDriveUserCredentials.updateOne(
+        { user_id: toObjectId(userId) },
+        { $unset: { rootFolderId: '' } }
+      )
+    },
 
-  let rootFolderId
-  if (listResponse?.files && listResponse.files.length > 0) {
-    rootFolderId = listResponse.files[0].id
-  } else {
-    const createResponse = await _createIdempotently({
-      accessToken,
-      name,
-      parentId: 'root',
-      create: requestId =>
-        driveJson(`${DRIVE_API_BASE}/files`, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-          },
-          json: {
-            name,
-            mimeType: 'application/vnd.google-apps.folder',
-            parents: ['root'],
-            appProperties: { [REQUEST_ID_PROPERTY]: requestId },
-          },
-        }),
-    })
-    rootFolderId = createResponse.id
-  }
-
-  await db.googleDriveUserCredentials.updateOne(
-    { user_id: userObjectId },
-    {
-      $set: {
-        rootFolderId,
-        updatedAt: new Date(),
-      },
-    }
-  )
-
-  return rootFolderId
-}
-
-/**
- * Finds or creates a subfolder within a parent Google Drive folder.
- *
- * @param {string|ObjectId} userId
- * @param {string} parentFolderId
- * @param {string} subfolderName
- * @returns {Promise<string>} Google Drive Folder ID
- */
-async function getOrCreateSubfolder(userId, parentFolderId, subfolderName) {
-  const accessToken = await GoogleDriveOAuthManager.getValidAccessToken(userId)
-
-  const escapedName = escapeQueryString(subfolderName)
-  const q = `mimeType = 'application/vnd.google-apps.folder' and name = '${escapedName}' and '${escapeQueryString(parentFolderId)}' in parents and trashed = false`
-  const queryUrl = `${DRIVE_API_BASE}/files?q=${encodeURIComponent(q)}&fields=files(id,name,trashed)`
-
-  const listResponse = await _requestWithRetry(() =>
-    driveJson(queryUrl, {
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-      },
-    })
-  )
-
-  if (listResponse?.files && listResponse.files.length > 0) {
-    return listResponse.files[0].id
-  }
-
-  const createResponse = await _createIdempotently({
-    accessToken,
-    name: subfolderName,
-    parentId: parentFolderId,
-    create: requestId =>
-      driveJson(`${DRIVE_API_BASE}/files`, {
+    watchChanges(pageToken, channel) {
+      const params = new URLSearchParams({ pageToken })
+      return api(userId, `${API}/changes/watch?${params}`, {
         method: 'POST',
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-        },
-        json: {
-          name: subfolderName,
-          mimeType: 'application/vnd.google-apps.folder',
-          parents: [parentFolderId],
-          appProperties: { [REQUEST_ID_PROPERTY]: requestId },
-        },
-      }),
-  })
-
-  return createResponse.id
-}
-
-/**
- * Finds or creates the project folder inside the root Overleaf folder.
- *
- * @param {string|ObjectId} userId
- * @param {string} rootFolderId
- * @param {string} projectName
- * @returns {Promise<string>} Google Drive Folder ID
- */
-async function getOrCreateProjectFolder(userId, rootFolderId, projectName) {
-  return getOrCreateSubfolder(userId, rootFolderId, projectName)
-}
-
-/**
- * Uploads a file (create new or update existing) using Google Drive multipart upload.
- *
- * @param {string|ObjectId} userId
- * @param {string} [parentFolderId]
- * @param {string} fileName
- * @param {import('node:stream').Readable|Buffer|string} contentStreamOrBuffer
- * @param {string} [mimeType='text/plain']
- * @param {string} [existingFileId=null]
- * @returns {Promise<{ id: string, name: string, md5Checksum: string, modifiedTime: string, size: string, mimeType: string }>}
- */
-async function uploadFile(
-  userId,
-  parentFolderId,
-  fileName,
-  contentStreamOrBuffer,
-  mimeType = 'text/plain',
-  existingFileId = null
-) {
-  const accessToken = await GoogleDriveOAuthManager.getValidAccessToken(userId)
-  const fileBuffer = await streamToBuffer(contentStreamOrBuffer)
-
-  const fields = 'id,name,md5Checksum,modifiedTime,size,mimeType'
-
-  const send = (url, method, metadata) => {
-    const { bodyBuffer, contentType } = buildMultipartBody(
-      metadata,
-      fileBuffer,
-      mimeType
-    )
-    return driveJson(url, {
-      method,
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        'Content-Type': contentType,
-        'Content-Length': String(bodyBuffer.length),
-      },
-      body: bodyBuffer,
-    })
-  }
-
-  if (existingFileId) {
-    const url = `${DRIVE_UPLOAD_BASE}/files/${encodeURIComponent(existingFileId)}?uploadType=multipart&fields=${encodeURIComponent(fields)}`
-    return _requestWithRetry(() =>
-      send(url, 'PATCH', {
-        name: fileName,
-        mimeType: mimeType || 'text/plain',
+        json: channel,
       })
-    )
+    },
+
+    stopChannel(channel) {
+      return api(userId, `${API}/channels/stop`, {
+        method: 'POST',
+        json: channel,
+        cleanup: true,
+      })
+    },
   }
-
-  const url = `${DRIVE_UPLOAD_BASE}/files?uploadType=multipart&fields=${encodeURIComponent(fields)}`
-  return _createIdempotently({
-    accessToken,
-    name: fileName,
-    parentId: parentFolderId,
-    fields,
-    create: requestId =>
-      send(url, 'POST', {
-        name: fileName,
-        mimeType: mimeType || 'text/plain',
-        ...(parentFolderId ? { parents: [parentFolderId] } : {}),
-        appProperties: { [REQUEST_ID_PROPERTY]: requestId },
-      }),
-  })
+  return client
 }
 
-/**
- * Downloads a file from Google Drive as a Readable stream.
- *
- * @param {string|ObjectId} userId
- * @param {string} fileId
- * @returns {Promise<import('node:stream').Readable>}
- */
-async function downloadFile(userId, fileId) {
-  const accessToken = await GoogleDriveOAuthManager.getValidAccessToken(userId)
-  const url = `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?alt=media`
-
-  const stream = await _requestWithRetry(() =>
-    driveStream(url, {
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-      },
-    })
-  )
-
-  return stream
-}
-
-/**
- * Downloads a file from Google Drive and returns its contents as a Buffer.
- *
- * When maxBytes is given, the download is aborted as soon as it exceeds that
- * size, so a huge Drive file cannot exhaust process memory.
- *
- * @param {string|ObjectId} userId
- * @param {string} fileId
- * @param {number|null} [maxBytes]
- * @returns {Promise<Buffer>}
- * @throws {DriveFileTooLargeError}
- */
-async function downloadFileBuffer(userId, fileId, maxBytes = null) {
-  const stream = await downloadFile(userId, fileId)
-  if (!maxBytes) {
-    return streamToBuffer(stream)
-  }
-
-  const chunks = []
-  let total = 0
-  try {
-    for await (const chunk of stream) {
-      total += chunk.length
-      if (total > maxBytes) {
-        throw new DriveFileTooLargeError(
-          'Google Drive file exceeds the maximum size',
-          { fileId, maxBytes }
-        )
-      }
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
-    }
-  } catch (err) {
-    stream.destroy?.()
-    throw err
-  }
-  return Buffer.concat(chunks)
-}
-
-async function moveFile(userId, fileId, name, parentFolderId, oldParents = []) {
-  const accessToken = await GoogleDriveOAuthManager.getValidAccessToken(userId)
-  const params = new URLSearchParams({ fields: 'id,name,parents,md5Checksum,modifiedTime' })
-  if (!oldParents.includes(parentFolderId)) {
-    params.set('addParents', parentFolderId)
-    if (oldParents.length) params.set('removeParents', oldParents.join(','))
-  }
-  const url = `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?${params}`
-  return _requestWithRetry(() => driveJson(url, {
-    method: 'PATCH',
-    headers: { Authorization: `Bearer ${accessToken}` },
-    json: { name },
-  }))
-}
-
-/**
- * Deletes a file or folder in Google Drive.
- *
- * @param {string|ObjectId} userId
- * @param {string} fileId
- * @returns {Promise<{ success: boolean }>}
- */
-async function deleteFile(userId, fileId) {
-  const accessToken = await GoogleDriveOAuthManager.getValidAccessToken(userId)
-  const url = `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}`
-
-  await _requestWithRetry(() =>
-    driveNothing(url, {
-      method: 'DELETE',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-      },
-    })
-  )
-
-  return { success: true }
-}
-
-/**
- * Retrieves the current start page token for incremental change tracking.
- *
- * @param {string|ObjectId} userId
- * @returns {Promise<string>}
- */
-async function getStartPageToken(userId, { persist = true } = {}) {
-  const accessToken = await GoogleDriveOAuthManager.getValidAccessToken(userId)
-  const url = `${DRIVE_API_BASE}/changes/startPageToken`
-
-  const response = await _requestWithRetry(() =>
-    driveJson(url, {
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-      },
-    })
-  )
-
-  const startPageToken = response.startPageToken
-
-  if (startPageToken && persist) {
-    const userObjectId = _toObjectId(userId)
-    await db.googleDriveUserCredentials.updateOne(
-      { user_id: userObjectId },
-      {
-        $set: {
-          startPageToken,
-          updatedAt: new Date(),
-        },
-      }
-    )
-  }
-
-  return startPageToken
-}
-
-/**
- * Fetches incremental changes starting from a page token.
- *
- * @param {string|ObjectId} userId
- * @param {string} pageToken
- * @returns {Promise<{ changes: Array<object>, nextPageToken: string|null, newStartPageToken: string|null }>}
- */
-async function getChanges(userId, pageToken) {
-  const accessToken = await GoogleDriveOAuthManager.getValidAccessToken(userId)
-  const fields =
-    'nextPageToken,newStartPageToken,changes(fileId,removed,file(id,name,mimeType,parents,trashed,md5Checksum,modifiedTime,size))'
-  const url = `${DRIVE_API_BASE}/changes?pageToken=${encodeURIComponent(pageToken)}&includeRemoved=true&fields=${encodeURIComponent(fields)}`
-
-  const response = await _requestWithRetry(() =>
-    driveJson(url, {
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-      },
-    })
-  )
-
-  return {
-    changes: response.changes || [],
-    nextPageToken: response.nextPageToken || null,
-    newStartPageToken: response.newStartPageToken || null,
-  }
-}
-
-/**
- * Fetches metadata for a specific Google Drive file.
- *
- * @param {string|ObjectId} userId
- * @param {string} fileId
- * @param {string} [fields]
- * @returns {Promise<object>}
- */
-async function getFileMetadata(
-  userId,
-  fileId,
-  fields = 'id,name,mimeType,parents,trashed,md5Checksum,modifiedTime,size'
-) {
-  const accessToken = await GoogleDriveOAuthManager.getValidAccessToken(userId)
-  const url = `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?fields=${encodeURIComponent(fields)}`
-
-  return _requestWithRetry(() =>
-    driveJson(url, {
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-      },
-    })
-  )
-}
-
-/**
- * Lists files matching a query.
- *
- * @param {string|ObjectId} userId
- * @param {string} query
- * @param {string} [fields]
- * @param {string} [pageToken]
- * @returns {Promise<{ files: Array<object>, nextPageToken?: string|null }>}
- */
-async function listFiles(
-  userId,
-  query,
-  fields = 'files(id,name,mimeType,parents,trashed,md5Checksum,modifiedTime,size),nextPageToken',
-  pageToken = null
-) {
-  const accessToken = await GoogleDriveOAuthManager.getValidAccessToken(userId)
-  let url = `${DRIVE_API_BASE}/files?q=${encodeURIComponent(query)}&fields=${encodeURIComponent(fields)}`
-  if (pageToken) {
-    url += `&pageToken=${encodeURIComponent(pageToken)}`
-  }
-
-  return _requestWithRetry(() =>
-    driveJson(url, {
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-      },
-    })
-  )
-}
-
-/**
- * Sets up a watch channel for changes on Google Drive.
- *
- * @param {string|ObjectId} userId
- * @param {string} pageToken
- * @param {{ id: string, type: string, address: string, token?: string, expiration?: number }} channelData
- * @returns {Promise<object>} Google Drive channel response
- */
-async function watchChanges(userId, pageToken, channelData) {
-  const accessToken = await GoogleDriveOAuthManager.getValidAccessToken(userId)
-  const url = `${DRIVE_API_BASE}/changes/watch?pageToken=${encodeURIComponent(pageToken)}`
-
-  return _requestWithRetry(() =>
-    driveJson(url, {
-      method: 'POST',
-      json: channelData,
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-      },
-    })
-  )
-}
-
-/**
- * Stops an active watch channel on Google Drive.
- *
- * @param {string|ObjectId} userId
- * @param {string} channelId
- * @param {string} resourceId
- * @returns {Promise<void>}
- */
-async function stopChannel(userId, channelId, resourceId) {
-  const accessToken = await GoogleDriveOAuthManager.getCleanupAccessToken(userId)
-  const url = `${DRIVE_API_BASE}/channels/stop`
-
-  return _requestWithRetry(() =>
-    driveNothing(url, {
-      method: 'POST',
-      json: {
-        id: channelId,
-        resourceId,
-      },
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-      },
-    })
-  )
-}
-
-const GoogleDriveClient = {
-  DriveFileTooLargeError,
-  escapeQueryString,
-  getOrCreateRootFolder,
-  getOrCreateSubfolder,
-  getOrCreateProjectFolder,
-  uploadFile,
-  downloadFile,
-  downloadFileBuffer,
-  moveFile,
-  deleteFile,
-  getStartPageToken,
-  getChanges,
-  getFileMetadata,
-  listFiles,
-  watchChanges,
-  stopChannel,
-}
-
-export default GoogleDriveClient
-export {
-  DriveFileTooLargeError,
-  escapeQueryString,
-  getOrCreateRootFolder,
-  getOrCreateSubfolder,
-  getOrCreateProjectFolder,
-  uploadFile,
-  downloadFile,
-  downloadFileBuffer,
-  moveFile,
-  deleteFile,
-  getStartPageToken,
-  getChanges,
-  getFileMetadata,
-  listFiles,
-  watchChanges,
-  stopChannel,
-}
+export default createDriveClient
+export { buildMultipartBody, escapeQuery }

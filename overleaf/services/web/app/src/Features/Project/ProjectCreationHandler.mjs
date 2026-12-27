@@ -16,6 +16,7 @@ import { callbackify } from 'node:util'
 import _ from 'lodash'
 import AnalyticsManager from '../Analytics/AnalyticsManager.mjs'
 import TpdsUpdateSender from '../ThirdPartyDataStore/TpdsUpdateSender.mjs'
+import Modules from '../../infrastructure/Modules.mjs'
 import SplitTestHandler from '../SplitTests/SplitTestHandler.mjs'
 import SplitTestUserGetter from '../SplitTests/SplitTestUserGetter.mjs'
 import ClsiCacheManager from '../Compile/ClsiCacheManager.mjs'
@@ -239,7 +240,7 @@ async function _createBlankProject(
   ownerId,
   projectName,
   attributes = {},
-  { skipCreatingInTPDS = false } = {}
+  { skipCreatingInTPDS = false, skipCloudLink = false } = {}
 ) {
   metrics.inc('project-creation')
   const timer = new metrics.Timer('project-creation')
@@ -301,6 +302,12 @@ async function _createBlankProject(
       ownerId,
       userId: ownerId,
     })
+  }
+  // Modules may link the new project, in the background so creation never waits
+  if (!skipCloudLink) {
+    Modules.promises.hooks
+      .fire('projectCreated', String(project._id), String(ownerId))
+      .catch(err => logger.warn({ err, projectId: project._id }, 'projectCreated hook failed'))
   }
   timer.done()
   return project

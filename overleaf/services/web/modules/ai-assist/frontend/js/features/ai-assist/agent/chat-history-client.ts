@@ -8,6 +8,7 @@ import customLocalStorage from '@/infrastructure/local-storage'
 import getMeta from '@/utils/meta'
 import { TranscriptEntry } from './agent-messages'
 import { AgentMode, isAgentMode } from './agent-mode'
+import { userScope } from './user-storage'
 
 export type ChatStats = {
   totalSteps?: number
@@ -32,12 +33,14 @@ export type StoredChat = ChatSummary & {
   stats?: ChatStats
 }
 
-const activeKeyFor = (projectId: string) => `ai-assist:chat-id:${projectId}`
+const activeKeyFor = (projectId: string) =>
+  `ai-assist:chat-id:${userScope(projectId)}`
 const modeKeyFor = (projectId: string, chatId: string) =>
-  `ai-assist:chat-mode:${projectId}:${chatId}`
-const modelKeyFor = (projectId: string, chatId: string) =>
-  `ai-assist:chat-model:${projectId}:${chatId}`
+  `ai-assist:chat-mode:${userScope(projectId)}:${chatId}`
 const base = (projectId: string) => `/ai-assist/projects/${projectId}/chats`
+
+const modelKeyFor = (projectId: string, chatId: string) =>
+  `ai-assist:chat-model:${userScope(projectId)}:${chatId}`
 
 const searchKeyFor = (projectId: string, chatId: string) =>
   `ai-assist:chat-search:${getMeta('ol-user_id') ?? 'anonymous'}:${projectId}:${chatId}`
@@ -48,6 +51,17 @@ export function getStoredChatSearch(projectId: string, chatId: string): boolean 
 
 export function setStoredChatSearch(projectId: string, chatId: string, enabled: boolean) {
   customLocalStorage.setItem(searchKeyFor(projectId, chatId), String(enabled))
+}
+
+export type ChatModel = 'fast' | 'advanced'
+
+export function getStoredChatModel(projectId: string, chatId: string): ChatModel | undefined {
+  const model = customLocalStorage.getItem(modelKeyFor(projectId, chatId))
+  return model === 'fast' || model === 'advanced' ? model : undefined
+}
+
+export function setStoredChatModel(projectId: string, chatId: string, model: ChatModel) {
+  customLocalStorage.setItem(modelKeyFor(projectId, chatId), model)
 }
 
 export function getStoredChatMode(
@@ -64,24 +78,6 @@ export function setStoredChatMode(
   mode: AgentMode
 ) {
   customLocalStorage.setItem(modeKeyFor(projectId, chatId), mode)
-}
-
-export type ChatModel = 'fast' | 'advanced'
-
-export function getStoredChatModel(
-  projectId: string,
-  chatId: string
-): ChatModel | undefined {
-  const model = customLocalStorage.getItem(modelKeyFor(projectId, chatId))
-  return model === 'fast' || model === 'advanced' ? model : undefined
-}
-
-export function setStoredChatModel(
-  projectId: string,
-  chatId: string,
-  model: ChatModel
-) {
-  customLocalStorage.setItem(modelKeyFor(projectId, chatId), model)
 }
 
 function clearStoredChatMode(projectId: string, chatId: string) {
@@ -121,7 +117,9 @@ export function saveChat(
   transcript: TranscriptEntry[],
   mode: AgentMode = 'manual',
   title?: string,
-  stats?: ChatStats
+  stats?: ChatStats,
+  /** The title is final: the first message does not rename the chat. */
+  titleGenerated?: boolean
 ) {
   return putJSON<ChatSummary>(`${base(projectId)}/${chatId}`, {
     body: {
@@ -129,6 +127,7 @@ export function saveChat(
       mode,
       ...(title ? { title } : {}),
       ...(stats ? { stats } : {}),
+      ...(titleGenerated ? { titleGenerated } : {}),
     },
   })
 }

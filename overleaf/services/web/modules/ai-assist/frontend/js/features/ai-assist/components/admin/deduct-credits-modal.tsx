@@ -13,6 +13,7 @@ import {
   OLModalHeader,
   OLModalTitle,
 } from '@/shared/components/ol/ol-modal'
+import { formatCreditAmount } from '@/shared/utils/format-credit-balance'
 import type { UserCreditRow } from './types'
 
 type DeductCreditsModalProps = {
@@ -34,7 +35,7 @@ export default function DeductCreditsModal({
   onSubmit,
   onHide,
 }: DeductCreditsModalProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const inputId = useId()
   const noteId = useId()
   const [amountInput, setAmountInput] = useState('')
@@ -97,7 +98,12 @@ export default function DeductCreditsModal({
                     ? t(
                         'ai_assist_admin_topup_wallet_available',
                         'Top-up wallet (__available__ available)',
-                        { available: user.topUpRemaining }
+                        {
+                          available: formatCreditAmount(
+                            user.topUpRemaining,
+                            i18n.language
+                          ),
+                        }
                       )
                     : t('ai_assist_admin_topup_wallet', 'Top-up wallet')}
                 </span>

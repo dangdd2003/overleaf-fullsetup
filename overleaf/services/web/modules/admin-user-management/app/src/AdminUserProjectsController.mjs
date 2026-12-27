@@ -1,5 +1,6 @@
 import logger from '@overleaf/logger'
 import Settings from '@overleaf/settings'
+import { promiseMapWithLimit } from '@overleaf/promise-utils'
 import EditorController from '../../../../app/src/Features/Editor/EditorController.mjs'
 import SessionManager from '../../../../app/src/Features/Authentication/SessionManager.mjs'
 import UserAuditLogHandler from '../../../../app/src/Features/User/UserAuditLogHandler.mjs'
@@ -382,7 +383,7 @@ export const AdminUserProjectsController = {
       })
       const succeeded = []
       const failed = []
-      for (const projectId of [...new Set(projectIds)]) {
+      await promiseMapWithLimit(5, [...new Set(projectIds)], async projectId => {
         try {
           await transferOne({
             ...target,
@@ -405,7 +406,7 @@ export const AdminUserProjectsController = {
             error: code || 'failed_to_transfer_project',
           })
         }
-      }
+      })
       return res.json({ succeeded, failed, newOwnerId: destinationUserId })
     } catch (err) {
       if (err instanceof BadRequestError || err instanceof NotFoundError) {

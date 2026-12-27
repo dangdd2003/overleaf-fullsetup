@@ -29,7 +29,10 @@ const ProjectEntityHandler = {
   },
   getAllEntitiesFromProject: vi.fn(),
 }
-const DocstoreManager = { promises: { getAllDocs: vi.fn() } }
+const DocstoreManager = { promises: { getAllDocVersions: vi.fn() } }
+const DocumentUpdaterHandler = {
+  promises: { flushProjectToMongo: vi.fn(async () => {}) },
+}
 
 /** Puts docs ({ path: rev }) and files ({ path: id }) in the project. */
 function projectHolds(docs, files = {}) {
@@ -37,13 +40,17 @@ function projectHolds(docs, files = {}) {
     docs: Object.keys(docs).map(path => ({ path, doc: { _id: `id:${path}` } })),
     files: Object.entries(files).map(([path, _id]) => ({ path, file: { _id } })),
   })
-  DocstoreManager.promises.getAllDocs.mockResolvedValue(
+  DocstoreManager.promises.getAllDocVersions.mockResolvedValue(
     Object.entries(docs).map(([path, rev]) => ({ _id: `id:${path}`, rev }))
   )
 }
 
 vi.mock('../../../../../app/src/Features/Compile/CompileManager.mjs', () => ({
   default: CompileManager,
+}))
+const getSafeCompilers = vi.hoisted(() => vi.fn())
+vi.mock('../../../../../app/src/Features/Compile/PhitexAccess.mjs', () => ({
+  getSafeCompilers,
 }))
 vi.mock('../../../../../app/src/Features/Compile/ClsiManager.mjs', () => ({
   default: ClsiManager,
@@ -54,6 +61,10 @@ vi.mock('../../../../../app/src/Features/Project/ProjectGetter.mjs', () => ({
 vi.mock('../../../../../app/src/Features/Docstore/DocstoreManager.mjs', () => ({
   default: DocstoreManager,
 }))
+vi.mock(
+  '../../../../../app/src/Features/DocumentUpdater/DocumentUpdaterHandler.mjs',
+  () => ({ default: DocumentUpdaterHandler })
+)
 vi.mock('../../../../../app/src/Features/Project/ProjectLocator.mjs', () => ({
   default: ProjectLocator,
 }))
@@ -1175,7 +1186,7 @@ describe('McpCompileController staleness', () => {
       { mcpUserId: 'u1', params: { projectId: 'p1' }, body: {} },
       res()
     )
-    DocstoreManager.promises.getAllDocs.mockRejectedValue(new Error('docstore down'))
+    DocstoreManager.promises.getAllDocVersions.mockRejectedValue(new Error('docstore down'))
     const r = res()
     await McpCompileController.getPdfPage(
       { mcpUserId: 'u1', params: { projectId: 'p1' }, query: { buildId: BUILD_ID, page: '1' } },
@@ -1198,7 +1209,7 @@ describe('McpCompileController staleness', () => {
   it('records the build as compiled when its PDF was written', async () => {
     const r = await compileThenView()
     expect(r.body.page).toBe(1)
-    expect(DocstoreManager.promises.getAllDocs).toHaveBeenCalledWith('p1')
+    expect(DocstoreManager.promises.getAllDocVersions).toHaveBeenCalledWith('p1')
   })
 
   it('fingerprints each doc by its rev and each file by its id', async () => {
@@ -1374,6 +1385,19 @@ describe('McpCompileController compile input and write guards', () => {
     )
     expect(r.statusCode).toBe(400)
     expect(r.body.code).toBe('validation_error')
+    expect(CompileManager.promises.compile).not.toHaveBeenCalled()
+  })
+
+  it('rejects PhiTeX when the owner may not use it', async () => {
+    ProjectGetter.promises.getProject.mockResolvedValue({ owner_ref: 'owner' })
+    getSafeCompilers.mockResolvedValue(['pdflatex'])
+    const r = res()
+    await McpCompileController.compile(
+      { mcpUserId: 'u1', params: { projectId: 'p1' }, body: { compiler: 'phitex' } },
+      r
+    )
+    expect(getSafeCompilers).toHaveBeenCalledWith('owner')
+    expect(r.statusCode).toBe(400)
     expect(CompileManager.promises.compile).not.toHaveBeenCalled()
   })
 

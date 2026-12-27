@@ -96,6 +96,24 @@ describe('visual .bib editor', function () {
     expect(text().match(/@book/g)).to.have.length(1)
   })
 
+  it('escapes lone special characters of a pasted entry', async function () {
+    setup('')
+    fireEvent.click(screen.getByRole('button', { name: /Add/ }))
+    fireEvent.click(screen.getByRole('menuitem', { name: /Paste references/ }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.change(within(dialog).getByLabelText('Reference'), {
+      target: {
+        value:
+          '@misc{k, title = {R&D 100% \\& $x_1$ #2}, url = {http://a.test/a_b}}',
+      },
+    })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Preview' }))
+    fireEvent.click(await within(dialog).findByRole('button', { name: 'Save' }))
+    await screen.findByText('k')
+    expect(text()).to.contain('title = {R\\&D 100\\% \\& $x_1$ \\#2}')
+    expect(text()).to.contain('url = {http://a.test/a_b}')
+  })
+
   it('edits only the changed field when the form loses the focus', async function () {
     setup()
     fireEvent.click(screen.getByText('Attention Is All You Need'))
@@ -106,6 +124,27 @@ describe('visual .bib editor', function () {
       fireEvent.blur(title)
     })
     expect(text()).to.equal(SOURCE.replace('Attention Is All You Need', 'New title'))
+  })
+
+  it('escapes lone special characters typed into a field, and only there', async function () {
+    const source = '@misc{k,\n  title = {Old},\n  note = {A & B},\n  url = {http://a.test/a}\n}\n'
+    setup(source)
+    fireEvent.click(screen.getByText('Old'))
+    const type = async (label: string, value: string) => {
+      const field = within(panel()).getByLabelText(label)
+      fireEvent.change(field, { target: { value } })
+      await act(async () => {
+        fireEvent.blur(field)
+      })
+    }
+    await type('Title', 'R&D 5% \\& $x_1$')
+    expect(text()).to.equal(source.replace('Old', 'R\\&D 5\\% \\& $x_1$'))
+    // Edited again from what the form shows: nothing is escaped twice
+    await type('Title', 'R&D 6% \\& $x_1$')
+    expect(text()).to.equal(source.replace('Old', 'R\\&D 6\\% \\& $x_1$'))
+    // Two "#" in one word are text, not a macro between them
+    await type('Title', 'C##/F## guide')
+    expect(text()).to.equal(source.replace('Old', 'C\\#/F\\# guide'))
   })
 
   it('stays on the entry when its key is edited', async function () {

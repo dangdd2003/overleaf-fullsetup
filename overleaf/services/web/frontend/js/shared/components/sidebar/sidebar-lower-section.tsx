@@ -42,41 +42,6 @@ export function SidebarLowerSection({
       {children}
       <nav aria-label={t('account_help')}>
         <ul className="list-unstyled ds-nav-dropdown-list">
-          {helpItem && (
-            <OLDropdown
-              as="li"
-              role="none"
-              className="ds-nav-dropdown"
-              align="end"
-              onToggle={show => {
-                if (show) {
-                  sendMB('menu-expand', { item: 'help', location: 'sidebar' })
-                }
-              }}
-            >
-              <OLDropdownToggle
-                role="menuitem"
-                className="ds-nav-page-switcher-item"
-              >
-                <Question size={20} />
-                <span className="ds-nav-page-switcher-item-label">
-                  {t('help')}
-                </span>
-                <MaterialIcon type="more_vert" />
-              </OLDropdownToggle>
-              <OLDropdownMenu
-                popperConfig={{
-                  modifiers: [{ name: 'offset', options: { offset: [0, 5] } }],
-                }}
-              >
-                <NavDropdownMenuItems
-                  dropdown={helpItem.dropdown}
-                  showContactUsModal={showContactUsModal}
-                  location="sidebar"
-                />
-              </OLDropdownMenu>
-            </OLDropdown>
-          )}
           {sessionUser && (
             <OLDropdown
               as="li"
@@ -115,6 +80,41 @@ export function SidebarLowerSection({
                   sessionUser={sessionUser}
                   showSubscriptionLink={showSubscriptionLink}
                   showThemeToggle={showThemeToggle}
+                />
+              </OLDropdownMenu>
+            </OLDropdown>
+          )}
+          {helpItem && (
+            <OLDropdown
+              as="li"
+              role="none"
+              className="ds-nav-dropdown"
+              align="end"
+              onToggle={show => {
+                if (show) {
+                  sendMB('menu-expand', { item: 'help', location: 'sidebar' })
+                }
+              }}
+            >
+              <OLDropdownToggle
+                role="menuitem"
+                className="ds-nav-page-switcher-item"
+              >
+                <Question size={20} />
+                <span className="ds-nav-page-switcher-item-label">
+                  {t('help')}
+                </span>
+                <MaterialIcon type="more_vert" />
+              </OLDropdownToggle>
+              <OLDropdownMenu
+                popperConfig={{
+                  modifiers: [{ name: 'offset', options: { offset: [0, 5] } }],
+                }}
+              >
+                <NavDropdownMenuItems
+                  dropdown={helpItem.dropdown}
+                  showContactUsModal={showContactUsModal}
+                  location="sidebar"
                 />
               </OLDropdownMenu>
             </OLDropdown>

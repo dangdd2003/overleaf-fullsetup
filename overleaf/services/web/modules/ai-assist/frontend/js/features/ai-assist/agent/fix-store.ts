@@ -2,6 +2,7 @@ import customLocalStorage from '@/infrastructure/local-storage'
 import { TranscriptEntry } from './agent-messages'
 import { shrink, cleanStoredResult } from './conversation-store'
 import { EditRequest } from './project-handle'
+import { userScope } from './user-storage'
 
 export interface StoredFix {
   entryId: string
@@ -42,7 +43,8 @@ const inMemoryFixes = new Map<string, Map<string, StoredFix>>()
 // starts clean rather than resurrecting a banner for a page that has moved on.
 const lastCompletedFixByProject = new Map<string, LastFixSummary>()
 
-const lastFixKey = (projectId: string) => `ai-assist:last-fix:${projectId}`
+const lastFixKey = (projectId: string) =>
+  `ai-assist:last-fix:${userScope(projectId)}`
 
 export function recordLastCompletedFix(
   projectId: string,
@@ -77,7 +79,7 @@ export function getLastCompletedFix(projectId: string): LastFixSummary | null {
   return null
 }
 
-const keyFor = (projectId: string) => `ai-assist:fixes:${projectId}`
+const keyFor = (projectId: string) => `ai-assist:fixes:${userScope(projectId)}`
 
 export function clearFixStore(projectId?: string): void {
   inMemoryFixes.clear()

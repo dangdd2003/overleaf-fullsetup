@@ -173,10 +173,10 @@ describe('<UnsavedDocsProvider />', function () {
       cy.get('@setPermissionsLevel').should('have.been.calledWith', 'readOnly')
     })
 
-    it('does not lock a premium user before the raised 600s threshold', function () {
+    it('does not lock a premium user before the raised 1800s threshold', function () {
       const setPermissionsLevel = cy.stub().as('setPermissionsLevel')
       const now = performance.now()
-      // 200s exceeds the free 120s limit, but not the premium 600s limit
+      // 200s exceeds the free 120s limit, but not the premium 1800s limit
       const openDocs = makeOpenDocsStub([
         makeDocStub('doc1', { pendingAt: now - 200_000 }),
       ])
@@ -190,11 +190,11 @@ describe('<UnsavedDocsProvider />', function () {
       cy.get('@setPermissionsLevel').should('not.have.been.called')
     })
 
-    it('locks a premium user after the raised 600s threshold', function () {
+    it('locks a premium user after the raised 1800s threshold', function () {
       const setPermissionsLevel = cy.stub().as('setPermissionsLevel')
       const now = performance.now()
       const openDocs = makeOpenDocsStub([
-        makeDocStub('doc1', { pendingAt: now - 601_000 }),
+        makeDocStub('doc1', { pendingAt: now - 1_801_000 }),
       ])
 
       mount(openDocs, setPermissionsLevel, {

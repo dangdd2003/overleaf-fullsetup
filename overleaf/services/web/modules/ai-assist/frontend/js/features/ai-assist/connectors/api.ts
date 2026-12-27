@@ -1,3 +1,4 @@
+import i18next from 'i18next'
 import {
   deleteJSON,
   FetchError,
@@ -21,11 +22,27 @@ export function isConnectorsEnabled() {
   return Boolean(getMeta('ol-aiAssistEnabled'))
 }
 
+/** A connector error in the user's language where its code has a translation. */
+export function connectorErrorText(message?: string | null, code?: string) {
+  if (code === 'SERVER_UNREACHABLE') {
+    return i18next.t('connector_test_unreachable', 'Could not reach the server.')
+  }
+  if (code === 'SIGN_IN_NOT_OFFERED') {
+    return i18next.t(
+      'connector_sign_in_not_offered',
+      'The server refused the connection and offers no sign-in. If it needs an API key, add it as a header and save again.'
+    )
+  }
+  return message
+}
+
 /** The server's `{ error }` message when there is one. */
 export function connectorErrorMessage(error: unknown, fallback: string) {
   if (error instanceof FetchError) {
     const message = error.data?.error
-    if (typeof message === 'string' && message) return message
+    if (typeof message === 'string' && message) {
+      return connectorErrorText(message, error.data?.code) || fallback
+    }
   }
   return fallback
 }

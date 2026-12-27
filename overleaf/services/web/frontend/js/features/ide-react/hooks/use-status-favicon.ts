@@ -5,11 +5,12 @@ import getMeta from '@/utils/meta'
 
 const RESET_AFTER_MS = 5_000
 
+// Icons are cached for a year, bump ?v= here and in _metadata.pug when they change
 const COMPILE_ICONS = {
-  ERROR: 'favicon-error.svg',
-  COMPILING: 'favicon-compiling.svg',
-  COMPILED: 'favicon-compiled.svg',
-  UNCOMPILED: 'favicon.svg',
+  ERROR: 'favicon-error.svg?v=3',
+  COMPILING: 'favicon-compiling.svg?v=3',
+  COMPILED: 'favicon-compiled.svg?v=3',
+  UNCOMPILED: 'favicon.svg?v=3',
 } as const
 
 type CompileStatus = keyof typeof COMPILE_ICONS
@@ -27,7 +28,7 @@ const removeFavicon = () => {
     "link[rel='icon']"
   ) as NodeListOf<HTMLLinkElement>
   existingFavicons.forEach(favicon => {
-    if (favicon.href.endsWith('.svg')) favicon.parentNode?.removeChild(favicon)
+    if (favicon.type === 'image/svg+xml') favicon.remove()
   })
 }
 

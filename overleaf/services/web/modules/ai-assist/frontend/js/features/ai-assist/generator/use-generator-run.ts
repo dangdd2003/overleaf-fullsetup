@@ -19,6 +19,7 @@ import {
   readReasoningEffort,
   recordConsent,
 } from '../provider-store'
+import { describeRequestFailure } from '../providers/request-failure'
 import { writingToolsSettings } from '../writing-tools/model-settings'
 import { GeneratorImage, ImageError, ImageReadError, normalizeImage } from './image'
 import {
@@ -262,7 +263,7 @@ export function useGeneratorRun<Facts, Extra, Result extends { raw: string }, Re
         (error as { modelRole?: ModelRole } | null)?.modelRole ?? activeModelRole
       setPhase({
         name: 'error',
-        message: t('ai_assist_request_failed', 'Couldn’t finish this request.'),
+        message: describeRequestFailure(err ?? {}),
         isAdvanced: errorRole === 'advanced',
         canTryWithFast: canOfferTryWithFast({
           modelRole: errorRole,

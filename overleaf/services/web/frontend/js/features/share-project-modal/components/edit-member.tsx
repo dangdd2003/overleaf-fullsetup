@@ -160,7 +160,7 @@ export default function EditMember({
       case 'owner':
         return t('make_owner')
       case 'readAndWrite':
-        return t('editor')
+        return t('role_editor')
       case 'review':
         return t('reviewer')
       case 'readOnly':
@@ -292,7 +292,7 @@ export default function EditMember({
               disabled={isPrivilegeDisabled('readAndWrite')}
               description={getPrivilegeSubtitle('readAndWrite')}
             >
-              {t('editor')}
+              {t('role_editor')}
             </DropdownMenuItem>
             {features.trackChangesVisible && (
               <DropdownMenuItem
@@ -465,14 +465,14 @@ function SelectPrivilege({
       features.trackChangesVisible
         ? [
             { key: 'owner', label: t('make_owner') },
-            { key: 'readAndWrite', label: t('editor') },
+            { key: 'readAndWrite', label: t('role_editor') },
             { key: 'review', label: t('reviewer') },
             { key: 'readOnly', label: t('viewer') },
             { key: 'removeAccess', label: t('remove_access') },
           ]
         : [
             { key: 'owner', label: t('make_owner') },
-            { key: 'readAndWrite', label: t('editor') },
+            { key: 'readAndWrite', label: t('role_editor') },
             { key: 'readOnly', label: t('viewer') },
             { key: 'removeAccess', label: t('remove_access') },
           ],

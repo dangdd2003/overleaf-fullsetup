@@ -60,7 +60,7 @@ describe('useCompileTriggers', function () {
     }
 
     it('compiles the whole document for users with Current page mode', function () {
-      window.metaAttributesCache.set('ol-canUseFastCompile', true)
+      window.metaAttributesCache.set('ol-canUseCurrentPageCompile', true)
       const startCompile = sinon.stub().resolves()
       press(startCompile)
       press(startCompile, { ctrlKey: false, metaKey: true })
@@ -73,7 +73,7 @@ describe('useCompileTriggers', function () {
     it('does nothing without it, as before', function () {
       const startCompile = sinon.stub().resolves()
       press(startCompile)
-      window.metaAttributesCache.set('ol-canUseFastCompile', false)
+      window.metaAttributesCache.set('ol-canUseCurrentPageCompile', false)
       press(startCompile)
       sinon.assert.notCalled(startCompile)
     })

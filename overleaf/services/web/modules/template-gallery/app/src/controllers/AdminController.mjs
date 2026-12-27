@@ -161,7 +161,7 @@ export async function getStatus(req, res) {
         autoSync: settings.autoSync,
         refetchDays: settings.refetchDays,
         nextAutoRunAt: nextAutoRunAt(settings, lastRun),
-        listUpdatedAt: iso(catalogue?.finishedAt),
+        listUpdatedAt: iso(catalogue?.lastSuccessAt),
       },
       storage: usage && {
         usedBytes: usage.usedBytes,

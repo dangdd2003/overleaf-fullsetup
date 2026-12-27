@@ -1,4 +1,5 @@
 import { latexToUnicode } from '../../../../../shared/bibtex/latex-to-unicode.mts'
+import { foldLetters } from '../../../shared/fold-letters.mts'
 
 const ACCENTS: Record<string, string> = {
   "'": '\u0301',
@@ -55,8 +56,5 @@ export function decodeLatex(text: string): string {
 
 /** Lower case, accent-free form used for matching. */
 export function foldText(text: string): string {
-  return decodeLatex(text)
-    .normalize('NFD')
-    .replace(/\p{M}/gu, '')
-    .toLowerCase()
+  return foldLetters(decodeLatex(text)).toLowerCase()
 }

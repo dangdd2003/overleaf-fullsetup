@@ -1,10 +1,12 @@
 import { render, screen, fireEvent } from '@testing-library/react'
 import { expect } from 'chai'
 import sinon from 'sinon'
+import fetchMock from 'fetch-mock'
 import IntegrationsPanel from '@/features/integrations-panel/integrations-panel'
 import { RailProvider, useRailContext } from '@/features/ide-react/context/rail-context'
 import { ProjectContext } from '@/shared/context/project-context'
 import { EditorContext } from '@/shared/context/editor-context'
+import { SplitTestProvider } from '@/shared/context/split-test-context'
 
 // The modals are rendered by the editor, not by the panel, so a probe reads
 // which one a row asked to open.
@@ -15,8 +17,9 @@ function ActiveModalProbe() {
 
 const gitRow = () =>
   screen.getByRole('button', { name: /Git clone this project\./ })
+// The shared sync card renders once its status request has answered
 const googleDriveRow = () =>
-  screen.getByRole('button', { name: /Synchronize with Google Drive/ })
+  screen.findByRole('button', { name: /Sync this project with a Google Drive folder\./ })
 
 describe('<IntegrationsPanel />', function () {
   const projectId = '60f1b4a9e1b2c3d4e5f6g7h8'
@@ -38,23 +41,35 @@ describe('<IntegrationsPanel />', function () {
 
   function renderPanel() {
     return render(
-      <ProjectContext.Provider value={mockProjectContextValue}>
-        <EditorContext.Provider value={{ isProjectOwner: true } as any}>
-          <RailProvider>
-            <IntegrationsPanel />
-            <ActiveModalProbe />
-          </RailProvider>
-        </EditorContext.Provider>
-      </ProjectContext.Provider>
+      <SplitTestProvider>
+        <ProjectContext.Provider value={mockProjectContextValue}>
+          <EditorContext.Provider value={{ isProjectOwner: true } as any}>
+            <RailProvider>
+              <IntegrationsPanel />
+              <ActiveModalProbe />
+            </RailProvider>
+          </EditorContext.Provider>
+        </ProjectContext.Provider>
+      </SplitTestProvider>
     )
   }
 
+  function mockDriveStatus() {
+    fetchMock
+      .removeRoutes()
+      .get(`/project/${projectId}/google-drive/status`, { linked: false })
+  }
+
   beforeEach(function () {
+    window.metaAttributesCache.set('ol-project_id', projectId)
+    mockDriveStatus()
     window.metaAttributesCache.set('ol-gitBridgeEnabled', true)
     window.metaAttributesCache.set('ol-googleDriveSyncEnabled', true)
   })
 
   afterEach(function () {
+    fetchMock.removeRoutes().clearHistory()
+    window.metaAttributesCache.delete('ol-project_id')
     window.metaAttributesCache.delete('ol-gitBridgeEnabled')
     window.metaAttributesCache.delete('ol-googleDriveSyncEnabled')
     window.metaAttributesCache.delete('ol-gitBridgeAccess')
@@ -70,12 +85,12 @@ describe('<IntegrationsPanel />', function () {
     expect(gitRow()).to.exist
   })
 
-  it('renders Google Drive row when googleDriveSyncEnabled is true', function () {
+  it('renders Google Drive row when googleDriveSyncEnabled is true', async function () {
     renderPanel()
 
     expect(screen.getByText('Integrations')).to.exist
+    expect(await googleDriveRow()).to.exist
     expect(screen.getByText('Google Drive')).to.exist
-    expect(googleDriveRow()).to.exist
   })
 
   it('does not render Git row when gitBridgeEnabled is false', function () {
@@ -94,7 +109,7 @@ describe('<IntegrationsPanel />', function () {
 
     expect(screen.queryByText('Google Drive')).to.not.exist
     expect(
-      screen.queryByRole('button', { name: /Synchronize with Google Drive/ })
+      screen.queryByRole('button', { name: /Sync this project with a Google Drive folder\./ })
     ).to.not.exist
   })
 
@@ -106,7 +121,7 @@ describe('<IntegrationsPanel />', function () {
     expect(gitRow()).to.exist
   })
 
-  it('opens the Git modal when the Git row is clicked', function () {
+  it('opens the Git modal when the Git row is clicked', async function () {
     renderPanel()
 
     expect(screen.getByTestId('active-modal').textContent).to.equal('')
@@ -114,12 +129,10 @@ describe('<IntegrationsPanel />', function () {
     expect(screen.getByTestId('active-modal').textContent).to.equal('git-bridge')
   })
 
-  it('opens the Google Drive modal when the Google Drive row is clicked', function () {
+  it('does not open a rail modal for the Google Drive row', async function () {
     renderPanel()
 
-    fireEvent.click(googleDriveRow())
-    expect(screen.getByTestId('active-modal').textContent).to.equal(
-      'google-drive'
-    )
+    fireEvent.click(await googleDriveRow())
+    expect(screen.getByTestId('active-modal').textContent).to.equal('')
   })
 })

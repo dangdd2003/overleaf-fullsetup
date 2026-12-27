@@ -9,6 +9,7 @@ import Errors from '../Errors/Errors.js'
 import TokenGenerator from '../TokenGenerator/TokenGenerator.mjs'
 import ProjectHelper from './ProjectHelper.mjs'
 import { sanitizeControlCharacters } from '../../infrastructure/Sanitize.mjs'
+import Modules from '../../infrastructure/Modules.mjs'
 import settings from '@overleaf/settings'
 import { callbackify } from 'node:util'
 
@@ -119,6 +120,13 @@ async function renameProject(projectId, newName) {
     projectName: oldProjectName,
     newProjectName: newName,
   })
+  if (newName !== oldProjectName) {
+    try {
+      await Modules.promises.hooks.fire('projectRenamed', projectId)
+    } catch (err) {
+      logger.warn({ err, projectId }, 'projectRenamed hook failed')
+    }
+  }
 }
 
 async function validateProjectName(name) {

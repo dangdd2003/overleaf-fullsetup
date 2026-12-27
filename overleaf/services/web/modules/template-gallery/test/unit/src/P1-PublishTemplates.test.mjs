@@ -15,7 +15,7 @@ vi.mock('../../../../../app/src/infrastructure/RedisWrapper.mjs', () => ({
 }))
 
 import Settings from '@overleaf/settings'
-import { ObjectId } from '../../../../../app/src/infrastructure/mongodb.mjs'
+import { db, ObjectId } from '../../../../../app/src/infrastructure/mongodb.mjs'
 import { setCollectionOverrideForTests } from '../../../app/src/persistence/Collections.mjs'
 import PublishService from '../../../app/src/publish/PublishService.mjs'
 import PublishSettings from '../../../app/src/publish/PublishSettings.mjs'
@@ -45,6 +45,7 @@ const FIELDS = {
 
 let uploads
 let items
+let projects
 
 // The error a promise rejects with (chai's rejects matcher is not used here)
 function failure(promise) {
@@ -84,6 +85,11 @@ describe('Publishing templates from projects', () => {
     PublishSettings.resetForTests()
     pdfBody = '%PDF-1.5 test'
 
+    vi.spyOn(db.users, 'findOne').mockResolvedValue(null)
+    projects = [{ _id: PROJECT, name: 'Thesis project' }]
+    vi.spyOn(db.projects, 'find').mockImplementation(() => ({
+      toArray: async () => projects,
+    }))
     vi.spyOn(ProjectGetter.promises, 'getProject').mockResolvedValue({
       _id: PROJECT,
       name: 'Thesis project',
@@ -288,13 +294,66 @@ describe('Publishing templates from projects', () => {
       isAdmin: false,
       expectedVersion: 1,
     })
-    expect(withdrawn.template).toBeNull()
-    expect(uploads.docs).toHaveLength(0)
+    expect(withdrawn.template).toMatchObject({
+      state: 'unpublished',
+      review: { state: 'withdrawn' },
+    })
 
     const again = await publish({ userId: ADMIN, isAdmin: true })
-    await PublishService.unpublish(again.template.token, ADMIN, 1)
+    expect(again.template.token).toBe(template.token)
+    await PublishService.unpublish(again.template.token, ADMIN, 2)
     expect(uploads.peek(() => true).state).toBe('unpublished')
-    await PublishService.removeByToken(again.template.token, 1)
+  })
+
+  it('needs a new approval to publish again after the owner unpublished', async () => {
+    await PublishSettings.save({ allowUserSubmissions: true })
+    const { template: { token } } = await publish()
+    await PublishService.approve(token, ADMIN, 1)
+    await PublishService.withdrawForProject({
+      projectId: PROJECT, userId: OWNER, isAdmin: false, expectedVersion: 1,
+    })
+    // An admin cannot put back what its owner took out
+    expect(await failure(PublishService.approve(token, ADMIN, 1))).toMatchObject({
+      code: 'invalid_state',
+    })
+    expect((await PublishService.listForAdmin({ filter: 'all' })).items[0].approvable).toBe(false)
+
+    const again = await publish()
+    expect(again.template).toMatchObject({ token, state: 'pending', version: 2, review: null })
+    await PublishService.approve(token, ADMIN, 2)
+    expect(uploads.docs[0].state).toBe('published')
+  })
+
+  it('drops only the pending update of a listed template from the editor', async () => {
+    await PublishSettings.save({ allowUserSubmissions: true })
+    const { template: { token } } = await publish()
+    await PublishService.approve(token, ADMIN, 1)
+    await publish()
+    const { template } = await PublishService.withdrawForProject({
+      projectId: PROJECT, userId: OWNER, isAdmin: false, expectedVersion: 2,
+    })
+    expect(template).toMatchObject({ state: 'published', version: 1, draft: null })
+  })
+
+  it('does not delete the template of an existing project', async () => {
+    const project = await ProjectGetter.promises.getProject()
+    ProjectGetter.promises.getProject.mockResolvedValue({
+      ...project,
+      owner_ref: new ObjectId(OWNER),
+    })
+    const { template: { token } } = await publish({ userId: ADMIN, isAdmin: true })
+    const own = { token, userId: OWNER, expectedVersion: 1 }
+    expect(await failure(PublishService.removeOwn(own))).toMatchObject({ code: 'template_of_project' })
+    expect(await failure(PublishService.removeByToken(token, 1))).toMatchObject({
+      code: 'template_of_project',
+    })
+    expect((await PublishService.listOwn(OWNER))[0]).toMatchObject({
+      source: 'project', project: { id: PROJECT, name: 'Thesis project' }, size: null, deletable: false,
+    })
+
+    projects = []
+    expect((await PublishService.listOwn(OWNER))[0]).toMatchObject({ project: null, deletable: true })
+    await PublishService.removeOwn(own)
     expect(uploads.docs).toHaveLength(0)
   })
 
@@ -351,7 +410,15 @@ describe('Published templates on the gallery pages', () => {
   it('lists mirrored items and published templates together', async () => {
     const aggregate = vi.fn(() => ({ toArray: async () => [{ token: 'localaaaaaaa' }] }))
     const mirrored = new FakeCollection([
-      { token: 'mirroredaaaa', family: 'template', state: 'published', recentOrder: 1 },
+      {
+        token: 'mirroredaaaa',
+        family: 'template',
+        state: 'published',
+        recentOrder: 1,
+        mirror: { detailAt: new Date() },
+      },
+      // listed by a sync that stopped before its details
+      { token: 'mirroredbbbb', family: 'template', state: 'published', mirror: {} },
     ])
     mirrored.aggregate = aggregate
     setCollectionOverrideForTests({
@@ -362,6 +429,9 @@ describe('Published templates on the gallery pages', () => {
     expect(page.total).toBe(2)
     expect(page.items).toEqual([{ token: 'localaaaaaaa' }])
     const pipeline = aggregate.mock.calls[0][0]
+    expect(pipeline[0].$match['mirror.detailAt']).toEqual({ $ne: null })
+    const union = pipeline.find(stage => stage.$unionWith).$unionWith
+    expect(union.pipeline[0].$match).not.toHaveProperty('mirror.detailAt')
     expect(pipeline).toContainEqual(
       expect.objectContaining({
         $unionWith: expect.objectContaining({ coll: 'templateGalleryUploads' }),

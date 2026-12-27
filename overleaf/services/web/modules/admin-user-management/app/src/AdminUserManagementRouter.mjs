@@ -5,9 +5,10 @@ import RateLimiterMiddleware from '../../../../app/src/Features/Security/RateLim
 import { RateLimiter } from '../../../../app/src/infrastructure/RateLimiter.mjs'
 import Features from '../../../../app/src/infrastructure/Features.mjs'
 import AuthenticationController from '../../../../app/src/Features/Authentication/AuthenticationController.mjs'
+import CaptchaMiddleware from '../../../../app/src/Features/Captcha/CaptchaMiddleware.mjs'
+import UserEmailsController from '../../../../app/src/Features/User/UserEmailsController.mjs'
 import AdminUserManagementController from './AdminUserManagementController.mjs'
 import AdminUserAiController from './AdminUserAiController.mjs'
-import AdminUserSelfServiceEmailsController from './AdminUserSelfServiceEmailsController.mjs'
 import AdminUserAccountRoutes from './AdminUserAccountRoutes.mjs'
 import AdminUserCredentialsRoutes from './AdminUserCredentialsRoutes.mjs'
 import AdminUserIntegrationsRoutes from './AdminUserIntegrationsRoutes.mjs'
@@ -18,6 +19,14 @@ import { isObjectIdString } from './AdminUserGuards.mjs'
 // Self-service secondary email code flow (per user, hard-coded)
 const SECONDARY_EMAIL_SEND_RATE_LIMIT = { points: 5, duration: 10 * 60 }
 const SECONDARY_EMAIL_CONFIRM_RATE_LIMIT = { points: 10, duration: 60 }
+
+// With LDAP or SAML the user could not log in with the new primary email
+function refuseWithExternalLogin(req, res, next) {
+  if (!Features.externalAuthenticationSystemUsed()) return next()
+  res.status(403).json({
+    message: { text: req.i18n.translate('primary_email_external_login') },
+  })
+}
 
 export default {
   apply(webRouter) {
@@ -246,6 +255,9 @@ export default {
       AdminUserManagementController.transferAllProjects
     )
 
+    AdminUserAccountRoutes.apply(webRouter, { rateLimit })
+    AdminUserCredentialsRoutes.apply(webRouter, { rateLimit })
+    AdminUserIntegrationsRoutes.apply(webRouter, { rateLimit })
     if (Settings.aiAssist?.enabled) {
       webRouter.get(
         '/admin/users/api/users/:userId/ai',
@@ -264,10 +276,6 @@ export default {
         AdminUserAiController.adjustAiCredits
       )
     }
-
-    AdminUserAccountRoutes.apply(webRouter, { rateLimit })
-    AdminUserCredentialsRoutes.apply(webRouter, { rateLimit })
-    AdminUserIntegrationsRoutes.apply(webRouter, { rateLimit })
     AdminUserProjectsRoutes.apply(webRouter, { rateLimit })
     AdminStatsRoutes.apply(webRouter, { rateLimit })
 
@@ -278,45 +286,47 @@ export default {
       AdminUserManagementController.renderUserDetailPage
     )
 
-    // Self-Service Secondary Emails for Community Edition
-    webRouter.post(
-      '/user/emails/secondary',
-      secondaryEmailSendRateLimit,
-      AuthenticationController.requireLogin(),
-      AdminUserSelfServiceEmailsController.addSecondaryEmail
-    )
-
-    // Upstream only routes the GET pages for these paths (SaaS-gated); the
-    // POST handlers are not registered in CE, so they are served here.
-    webRouter.post(
-      '/user/emails/confirm-secondary',
-      secondaryEmailConfirmRateLimit,
-      AuthenticationController.requireLogin(),
-      AdminUserSelfServiceEmailsController.confirmSecondaryEmail
-    )
-
-    // Shares the send limiter: each code issued (send or resend) counts once
-    webRouter.post(
-      '/user/emails/resend-secondary-confirmation',
-      secondaryEmailSendRateLimit,
-      AuthenticationController.requireLogin(),
-      AdminUserSelfServiceEmailsController.resendSecondaryEmailConfirmationCode
-    )
-
-    if (!Features.hasFeature('affiliations')) {
+    if (Features.hasFeature('multiple-emails')) {
       webRouter.post(
-        '/user/emails/default',
-        rateLimit,
+        '/user/emails/secondary',
         AuthenticationController.requireLogin(),
-        AdminUserSelfServiceEmailsController.setDefaultEmail
+        secondaryEmailSendRateLimit,
+        CaptchaMiddleware.validateCaptcha('addEmail'),
+        UserEmailsController.addWithConfirmationCode
       )
 
       webRouter.post(
-        '/user/emails/delete',
-        rateLimit,
+        '/user/emails/confirm-secondary',
         AuthenticationController.requireLogin(),
-        AdminUserSelfServiceEmailsController.deleteSecondaryEmail
+        secondaryEmailConfirmRateLimit,
+        UserEmailsController.checkNewSecondaryEmailConfirmationCode
       )
+
+      // Shares the send limiter: each code issued (send or resend) counts once
+      webRouter.post(
+        '/user/emails/resend-secondary-confirmation',
+        AuthenticationController.requireLogin(),
+        secondaryEmailSendRateLimit,
+        UserEmailsController.resendNewSecondaryEmailConfirmationCode
+      )
+
+      // The core router serves these two when affiliations are enabled
+      if (!Features.hasFeature('affiliations')) {
+        webRouter.post(
+          '/user/emails/default',
+          AuthenticationController.requireLogin(),
+          rateLimit,
+          refuseWithExternalLogin,
+          UserEmailsController.setDefault
+        )
+
+        webRouter.post(
+          '/user/emails/delete',
+          AuthenticationController.requireLogin(),
+          rateLimit,
+          UserEmailsController.remove
+        )
+      }
     }
   },
 }

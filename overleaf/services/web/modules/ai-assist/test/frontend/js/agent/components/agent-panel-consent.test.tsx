@@ -151,6 +151,21 @@ describe('AgentPanel first prompt before consent is given', function () {
     expect(screen.getAllByText(PROMPT)).to.have.length(1)
   })
 
+  function scrollUp() {
+    const transcript = document.querySelector('.ai-assist-transcript')!
+    Object.defineProperty(transcript, 'scrollHeight', { value: 500 })
+    fireEvent.scroll(transcript)
+  }
+
+  it('shows no jump button over the consent request', async function () {
+    reopenUnanswered()
+    await screen.findByRole('button', { name: /accept and continue/i })
+
+    scrollUp()
+
+    expect(screen.queryByRole('button', { name: 'Jump to latest' })).to.be.null
+  })
+
   it('offers a retry after a reload when consent was already given', async function () {
     providerStore.recordConsent()
     reopenUnanswered()
@@ -159,6 +174,9 @@ describe('AgentPanel first prompt before consent is given', function () {
     expect(screen.queryByRole('button', { name: /accept and continue/i })).to.be
       .null
     expect(sentBodies()).to.have.length(0)
+
+    scrollUp()
+    screen.getByRole('button', { name: 'Jump to latest' })
 
     fireEvent.click(retry)
     await waitFor(() => {

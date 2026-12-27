@@ -1,4 +1,5 @@
 import moment from 'moment'
+import { formatDate, pageLanguage } from '@/utils/dates'
 
 moment.updateLocale('en', {
   calendar: {
@@ -25,6 +26,10 @@ export function relativeDate(date: moment.MomentInput) {
 }
 
 export function formatTimeBasedOnYear(date: moment.MomentInput) {
+  if (pageLanguage() !== 'en') {
+    return formatDate(date)
+  }
+
   const currentDate = moment()
 
   return currentDate.diff(date, 'years') > 0

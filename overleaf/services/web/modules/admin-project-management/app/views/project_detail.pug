@@ -95,6 +95,9 @@ block content
 													placeholder='new-owner@example.com'
 													required
 												)
+											.form-check.mb-3
+												input#admin-project-confirm-transfer.form-check-input(type='checkbox' required)
+												label.form-check-label(for='admin-project-confirm-transfer') #{translate('admin_project_transfer_confirm')}
 											button.btn.btn-warning(type='submit')= translate('admin_transfer_ownership_action')
 
 									.tab-pane(role='tabpanel' id='members')

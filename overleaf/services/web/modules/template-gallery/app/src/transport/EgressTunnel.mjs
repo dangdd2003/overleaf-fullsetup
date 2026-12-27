@@ -45,6 +45,32 @@ function unreachable(err) {
   )
 }
 
+const HOST_CHECK_TIMEOUT_MS = 3000
+
+/**
+ * Whether the proxy host is, or resolves to, an address that is not public. A
+ * name that cannot be resolved now, or in time, is not: openTunnel checks it
+ * again.
+ */
+export async function isPrivateProxyHost(host) {
+  if (net.isIP(host)) return !isPublicAddress(host)
+  let timer
+  const timeout = new Promise(resolve => {
+    timer = setTimeout(resolve, HOST_CHECK_TIMEOUT_MS, [])
+  })
+  try {
+    const entries = await Promise.race([
+      dns.promises.lookup(host, { all: true }),
+      timeout,
+    ])
+    return entries.some(entry => !isPublicAddress(entry.address))
+  } catch {
+    return false
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 // The proxy host is resolved here and the first address is dialled, so the
 // check and the connection use the same address.
 async function resolveProxyAddress(proxy) {
@@ -61,7 +87,7 @@ async function resolveProxyAddress(proxy) {
   )
   if (entries.length === 0 || restricted) {
     throw tunnelError(
-      'EPROXY_UNREACHABLE',
+      'EADDRBLOCKED',
       'proxy host resolves to a restricted address'
     )
   }

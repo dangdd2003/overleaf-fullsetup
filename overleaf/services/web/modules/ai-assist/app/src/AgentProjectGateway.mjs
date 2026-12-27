@@ -1,7 +1,7 @@
 // The only place the agent tools reach into core (app/src/Features). Every
 // project read is checked against AuthorizationManager for the user that
-// started the tool call, every write, compile or settings change is checked
-// again per call and written to the audit log.
+// started the tool call, every write or settings change is checked again per
+// call, and writes, settings changes and compiles are written to the audit log.
 //
 // The calling user and project come from a per-call scope (AsyncLocalStorage),
 // so the tool code keeps its plain `(projectId, ...)` calls. A call with no
@@ -153,10 +153,11 @@ function logMutation(scope, op, target) {
   )
 }
 
-/** Wraps a core promise-returning function behind a read check. */
-function read(fn) {
+/** Wraps a core promise-returning function behind a read check, with an audit line when `op` is given. */
+function read(fn, { op } = {}) {
   return async (projectId, ...rest) => {
     await checkRead(projectId)
+    if (op) logMutation(currentScope(), op)
     return fn(projectId, ...rest)
   }
 }
@@ -202,6 +203,11 @@ const docUpdater = {
 }
 
 const entityHandler = {
+  // Ids and paths only: getAllDocs also loads the text of every document
+  getAllDocPaths: read(async projectId => {
+    const { docs } = await ProjectEntityHandler.promises.getAllEntities(projectId)
+    return docs.map(({ path, doc }) => ({ _id: doc._id, name: doc.name, path }))
+  }),
   getAllDocs: read(projectId => ProjectEntityHandler.promises.getAllDocs(projectId)),
   getAllFiles: read(projectId => ProjectEntityHandler.promises.getAllFiles(projectId)),
 }
@@ -276,12 +282,17 @@ const projectOptionsHandler = {
   ),
 }
 
+// Compiling needs read access only, as in the editor's own compile routes
 const compileManager = {
-  compile: write('compile', (projectId, userId, options) =>
-    CompileManager.promises.compile(projectId, userId, options)
+  compile: read(
+    (projectId, userId, options) =>
+      CompileManager.promises.compile(projectId, userId, options),
+    { op: 'compile' }
   ),
-  deleteAuxFiles: write('deleteAuxFiles', (projectId, userId, limits) =>
-    CompileManager.promises.deleteAuxFiles(projectId, userId, limits)
+  deleteAuxFiles: read(
+    (projectId, userId, limits) =>
+      CompileManager.promises.deleteAuxFiles(projectId, userId, limits),
+    { op: 'deleteAuxFiles' }
   ),
 }
 
@@ -300,7 +311,8 @@ const clsiManager = {
 
 // Reads the signed-in user's own record (the ACE settings), not a project.
 const userModel = {
-  findById: async userId => {
+  // Returns the query, as the model does: callers add select() and exec()
+  findById: userId => {
     const scope = currentScope()
     if (String(userId ?? '') !== scope.userId) {
       const err = new Error('Tool call tried to reach another user')

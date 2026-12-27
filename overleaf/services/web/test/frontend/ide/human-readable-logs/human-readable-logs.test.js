@@ -1,5 +1,6 @@
 import { expect } from 'chai'
 import HumanReadableLogs from '../../../../frontend/js/ide/human-readable-logs/HumanReadableLogs'
+import HumanReadableLogsHints from '../../../../frontend/js/ide/human-readable-logs/HumanReadableLogsHints'
 import { readFile } from 'fs/promises'
 import { join } from 'path'
 import { some } from 'lodash'
@@ -77,5 +78,16 @@ describe('HumanReadableLogs', function () {
         ).to.be.true
       })
     })
+  })
+
+  it('explains why the PDF is cut off at a JPEG with the LaTeX compiler', async function () {
+    const { errors } = await parse('no-bounding-box.log')
+    expect(errors).to.have.length(1)
+    expect(errors[0]).to.include({
+      ruleId: 'hint_no_bounding_box',
+      line: 8,
+      file: './main.tex',
+    })
+    expect(HumanReadableLogsHints).to.have.property('hint_no_bounding_box')
   })
 })

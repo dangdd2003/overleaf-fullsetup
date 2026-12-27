@@ -272,7 +272,7 @@ describe('EgressTunnel: failures', () => {
       '93.184.216.34',
       443
     ).catch(e => e)
-    expect(err.code).toBe('EPROXY_UNREACHABLE')
+    expect(err.code).toBe('EADDRBLOCKED')
   })
 
   it('refuses a metadata proxy address even with allowPrivate', async () => {
@@ -281,6 +281,6 @@ describe('EgressTunnel: failures', () => {
       '93.184.216.34',
       443
     ).catch(e => e)
-    expect(err.code).toBe('EPROXY_UNREACHABLE')
+    expect(err.code).toBe('EADDRBLOCKED')
   })
 })

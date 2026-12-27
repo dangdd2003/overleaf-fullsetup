@@ -124,7 +124,7 @@ async function startApp() {
   await app.setup()
 
   const port = parseInt(process.env.PORT, 10) || 3100
-  app.listen(port, err => {
+  app.listen(port, process.env.LISTEN_ADDRESS, err => {
     if (err) {
       console.error(err)
       process.exit(1)

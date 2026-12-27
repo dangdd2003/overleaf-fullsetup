@@ -245,8 +245,11 @@ async function deleteProject(projectId, options = {}) {
         })
     }
 
-    if (Settings.enableFastCompile) {
-      // close the containers that Current page mode keeps for this project
+    if (
+      Settings.enableCurrentPageCompile ||
+      Settings.safeCompilers?.includes('phitex')
+    ) {
+      // close the containers that Current page mode and PhiTeX keep for this project
       const compileUserIds = Settings.disablePerUserCompiles
         ? [null]
         : memberIds

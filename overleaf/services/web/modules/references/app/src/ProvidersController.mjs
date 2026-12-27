@@ -6,6 +6,7 @@ import { z, parseReq } from '../../../../app/src/infrastructure/Validation.mjs'
 import * as MendeleyClient from './MendeleyClient.mjs'
 import * as MendeleyOAuth from './MendeleyOAuth.mjs'
 import { ProviderError } from './ProviderError.mjs'
+import { getProviderStatus } from './ProviderStatus.mjs'
 import { PROVIDERS, getAccess } from './ReferencesAccess.mjs'
 import {
   deleteCredentials,
@@ -42,6 +43,10 @@ const searchSchema = z.object({
   params: z.object({ provider }),
   query: z.object({ q: z.string().max(200) }),
 })
+const statusSchema = z.object({
+  params: z.object({ provider }),
+  query: z.object({ force: z.literal('true').optional() }),
+})
 const syncedLibrariesSchema = z.object({
   params: z.object({ provider }),
   body: z.object({
@@ -64,7 +69,8 @@ const requestSyncSchema = z.object({
 
 const userIdOf = req => SessionManager.getLoggedInUserId(req.session)
 
-const STATUS = { relink: 403, rate_limited: 429, not_found: 404, timeout: 504 }
+// Not 502 or 504: Cloudflare replaces their body, so the code would be lost
+const STATUS = { relink: 403, rate_limited: 429, not_found: 404 }
 
 /** Answers a provider failure with its code; anything else is a server error. */
 const handler = action =>
@@ -79,7 +85,7 @@ const handler = action =>
         error.info?.reason ?? (status === 403 ? 'forbidden' : undefined)
       if (retryAfter) res.setHeader('Retry-After', String(retryAfter))
       res
-        .status(STATUS[error.code] ?? 502)
+        .status(STATUS[error.code] ?? 503)
         .json({ error: error.code, reason, retryAfter })
     }
   })
@@ -163,6 +169,8 @@ async function finishLinking(req, res) {
     logger.warn({ err, userId, provider: name }, 'could not link the account')
     return finishWithError(req, res, 'reference_manager_link_error', name)
   }
+  // What the account before it was refused or had is out of date
+  await dropSearchCache(userId, name)
   req.session.referenceLinkingSuccessMessage = req.i18n.translate(
     'reference_manager_linked'
   )
@@ -215,6 +223,15 @@ async function search(req, res) {
   }
 }
 
+async function getStatus(req, res) {
+  const { params, query } = parseReq(req, statusSchema)
+  const name = params.provider
+  if (!(await checkAccess(req, res, 'accountLinking', name))) return
+  res.json(
+    await getProviderStatus(userIdOf(req), name, { force: Boolean(query.force) })
+  )
+}
+
 async function getSync(req, res) {
   if (!(await checkAccess(req, res, 'librarySync'))) return
   res.json(await getSyncOverview(userIdOf(req)))
@@ -246,6 +263,7 @@ export default {
   unlink: handler(unlink),
   getLibraries: handler(getLibraries),
   search: handler(search),
+  getStatus: handler(getStatus),
   getSync: handler(getSync),
   saveSync: handler(saveSync),
   startSync: handler(startSync),

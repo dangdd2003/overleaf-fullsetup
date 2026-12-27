@@ -43,7 +43,7 @@ describe('advanced reference search box', function () {
 
   beforeEach(function () {
     window.metaAttributesCache.set('ol-ExposedSettings', {
-      references: { referencePicker: true },
+      references: { referencePicker: true, citeAutocomplete: true },
     } as any)
   })
 
@@ -63,6 +63,47 @@ describe('advanced reference search box', function () {
     )
   })
 
+  it('names the shortcuts of live search', async function () {
+    createView('\\cite{}', 6, ['alpha'])
+    await waitFor(() => expect(document.querySelector(BOX)).to.exist)
+    const text = document.querySelector(BOX)!.textContent
+    expect(text).to.contain('Open advanced reference search')
+    expect(text).to.contain('Ctrl-Space')
+    expect(text).to.contain('Alt-Space')
+  })
+
+  const type = (text: string) => {
+    const { head } = view.state.selection.main
+    view.dispatch({
+      changes: { from: head, insert: text },
+      selection: { anchor: head + text.length },
+      userEvent: 'input.type',
+    })
+  }
+
+  it('stays when nothing matches what is typed, until the cursor moves', async function () {
+    createView('\\cite{}', 6, [])
+    type('vas')
+    await settle()
+    expect(document.querySelector(WINDOW)).to.be.null
+    expect(document.querySelector(BOX)).to.exist
+    view.dispatch({ selection: { anchor: 7 } })
+    expect(document.querySelector(BOX)).to.be.null
+  })
+
+  it('is dismissed with Escape and comes back when typing goes on', async function () {
+    createView('\\cite{}', 6, [])
+    type('vas')
+    expect(document.querySelector(BOX)).to.exist
+    view.contentDOM.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })
+    )
+    await settle()
+    expect(document.querySelector(BOX)).to.be.null
+    type('w')
+    expect(document.querySelector(BOX)).to.exist
+  })
+
   it('opens the picker', async function () {
     const open = sinon.spy()
     const unregister = registerCitationPicker(open)
@@ -77,7 +118,7 @@ describe('advanced reference search box', function () {
     unregister()
   })
 
-  it('is not shown without completions', async function () {
+  it('is not shown before anything is typed or completed', async function () {
     createView('\\cite{}', 6, [])
     await settle()
     expect(document.querySelector(BOX)).to.be.null

@@ -1,4 +1,7 @@
-import { formatTime } from '@/features/utils/format-date'
+import {
+  formatHistoryDay,
+  formatHistoryTime,
+} from '@/features/history/utils/format-history-date'
 import { useMemo } from 'react'
 import {
   OLModal,
@@ -25,8 +28,8 @@ export function RestoreFileConfirmModal({
   onHide,
 }: RestoreFileConfirmModalProps) {
   const { t } = useTranslation()
-  const date = useMemo(() => formatTime(timestamp, 'Do MMMM'), [timestamp])
-  const time = useMemo(() => formatTime(timestamp, 'h:mm a'), [timestamp])
+  const date = useMemo(() => formatHistoryDay(timestamp), [timestamp])
+  const time = useMemo(() => formatHistoryTime(timestamp), [timestamp])
   const themed = useFeatureFlag('themed-modals')
 
   return (

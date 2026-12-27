@@ -46,6 +46,7 @@ vi.mock('../../../../git-sync/app/src/SyncEngine.mjs', () => ({ default: { promi
 } } }))
 vi.mock('../../../../git-sync/app/src/SyncFileOps.mjs', () => ({ default: { promises: {} } }))
 vi.mock('../../../../../app/src/Features/Project/ProjectCreationHandler.mjs', () => ({ default: { promises: {} } }))
+vi.mock('../../../../../app/src/Features/Project/ProjectRootDocManager.mjs', () => ({ default: { promises: {} } }))
 vi.mock('../../../../../app/src/Features/Project/ProjectDeleter.mjs', () => ({ default: { promises: {} } }))
 vi.mock('../../../../git-sync/app/src/ProjectContentIO.mjs', () => ({ default: { promises: { materializeProject: async () => {} } } }))
 vi.mock('../../../../../app/src/Features/DocumentUpdater/DocumentUpdaterHandler.mjs', () => ({ default: { promises: { flushProjectToMongo: async () => {} } } }))

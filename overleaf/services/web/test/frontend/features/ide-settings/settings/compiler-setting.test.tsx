@@ -31,6 +31,43 @@ const OPTIONS = [
 describe('<CompilerSetting />', function () {
   afterEach(function () {
     fetchMock.removeRoutes().clearHistory()
+    window.metaAttributesCache.delete('ol-safeCompilers')
+  })
+
+  it('shows the default compiler when PhiTeX is off', function () {
+    window.metaAttributesCache.set('ol-safeCompilers', ['pdflatex', 'xelatex'])
+    render(
+      <EditorProviders compiler="phitex">
+        <SettingsModalProvider>
+          <CompilerSetting />
+        </SettingsModalProvider>
+      </EditorProviders>
+    )
+    // what the server compiles with
+    expect(screen.getByLabelText<HTMLSelectElement>('Compiler').value).to.equal(
+      'pdflatex'
+    )
+  })
+
+  it('shows PhiTeX only when the server has it', function () {
+    const setting = (
+      <EditorProviders>
+        <SettingsModalProvider>
+          <CompilerSetting />
+        </SettingsModalProvider>
+      </EditorProviders>
+    )
+    const { unmount } = render(setting)
+    expect(screen.queryByText('PhiTeX')).to.not.exist
+    unmount()
+
+    window.metaAttributesCache.set('ol-safeCompilers', ['pdflatex', 'phitex'])
+    render(setting)
+    expect(
+      within(screen.getByLabelText('Compiler'))
+        .getByText('PhiTeX')
+        .getAttribute('value')
+    ).to.equal('phitex')
   })
 
   it('each option is shown and can be selected', async function () {

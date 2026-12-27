@@ -13,6 +13,7 @@ import SafePath from '../../../../app/src/Features/Project/SafePath.mjs'
 import ProjectAuditLogHandler from '../../../../app/src/Features/Project/ProjectAuditLogHandler.mjs'
 import { DeletedProjectReasons } from '../../../../app/src/Features/Project/DeletedProjectReasons.mjs'
 import EditorController from '../../../../app/src/Features/Editor/EditorController.mjs'
+import { getSafeCompilers } from '../../../../app/src/Features/Compile/PhitexAccess.mjs'
 import AuthorizationManager from '../../../../app/src/Features/Authorization/AuthorizationManager.mjs'
 import UserGetter from '../../../../app/src/Features/User/UserGetter.mjs'
 import McpErrors from './McpErrors.mjs'
@@ -501,7 +502,7 @@ async function getProject(req, res) {
     },
     settings: settingsOf(project, tree),
     allowedValues: {
-      compiler: [...Settings.safeCompilers],
+      compiler: await getSafeCompilers(project.owner_ref),
       imageName: imageOptions(),
       spellCheckLanguage: spellCheckOptions(),
     },
@@ -567,9 +568,10 @@ async function updateSettings(req, res) {
 
   if (body.compiler != null) {
     const compiler = body.compiler.toLowerCase()
-    if (!Settings.safeCompilers.includes(compiler)) {
+    const allowed = await getSafeCompilers(project.owner_ref)
+    if (!allowed.includes(compiler)) {
       return invalid(res, `unsupported compiler "${body.compiler}"`, {
-        allowed: [...Settings.safeCompilers],
+        allowed,
       })
     }
     after.compiler = compiler

@@ -374,7 +374,9 @@ describe('HistoryManager', function () {
           user: ctx.v1HistoryUser,
           password: ctx.v1HistoryPassword,
         },
+        signal: opts.signal,
       })
+      expect(opts.signal).to.be.instanceOf(AbortSignal)
     })
 
     it('should pass the size limit as a query parameter', async function (ctx) {

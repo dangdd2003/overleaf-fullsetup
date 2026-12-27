@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { EventEmitter } from 'node:events'
 import crypto from 'node:crypto'
 import { PassThrough } from 'node:stream'
+import Errors from '../../../../../app/src/Features/Errors/Errors.js'
 
 const ProjectEntityHandler = {
   promises: { getAllEntities: vi.fn() },
@@ -11,7 +12,11 @@ const DocstoreManager = {
   promises: { getDoc: vi.fn(), getAllDocs: vi.fn() },
 }
 const DocumentUpdaterHandler = {
-  promises: { setDocument: vi.fn(), flushProjectToMongo: vi.fn().mockResolvedValue() },
+  promises: {
+    setDocument: vi.fn(),
+    flushProjectToMongo: vi.fn().mockResolvedValue(),
+    flushDocToMongo: vi.fn().mockResolvedValue(),
+  },
 }
 const ProjectGetter = {
   promises: { getProject: vi.fn() },
@@ -106,6 +111,7 @@ function res() {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  DocumentUpdaterHandler.promises.flushDocToMongo.mockResolvedValue()
   fsPromises.writeFile.mockImplementation(async () => undefined)
   fsPromises.unlink.mockImplementation(async () => undefined)
   ProjectEntityHandler.promises.getAllEntities.mockResolvedValue({
@@ -223,6 +229,83 @@ describe('McpFilesController guards and caps', () => {
       write
     )
     expect(write.statusCode).toBe(200)
+    // The write itself only applies to the text that was read
+    expect(EditorController.promises.upsertDocWithPath).toHaveBeenCalledWith(
+      'p1',
+      '/main.tex',
+      ['c'],
+      'mcp',
+      'u1',
+      {
+        id: 'd1',
+        hash: `doc:${crypto.createHash('sha1').update('a\nb').digest('hex')}`,
+      }
+    )
+  })
+
+  it('reads and checks the text as typed so far, not as last saved', async () => {
+    projectWith({ docs: [{ path: '/main.tex', doc: { _id: 'd1' } }] })
+    let saved = ['old']
+    DocumentUpdaterHandler.promises.flushDocToMongo.mockImplementation(
+      async () => (saved = ['typed'])
+    )
+    DocstoreManager.promises.getDoc.mockImplementation(async () => ({
+      lines: saved,
+    }))
+    const oldHash = crypto.createHash('sha256').update('old').digest('hex')
+    const write = res()
+    await McpFilesController.writeDoc(
+      {
+        mcpUserId: 'u1',
+        params: { projectId: 'p1' },
+        body: { path: '/main.tex', content: 'c', expectedHash: oldHash },
+      },
+      write
+    )
+    expect(write.statusCode).toBe(409)
+    expect(EditorController.promises.upsertDocWithPath).not.toHaveBeenCalled()
+
+    const read = res()
+    await McpFilesController.getDoc(
+      { params: { projectId: 'p1' }, query: { path: '/main.tex' } },
+      read
+    )
+    expect(read.body.content).toBe('typed')
+  })
+
+  it('refuses a write when the document changed after the check', async () => {
+    projectWith({ docs: [{ path: '/main.tex', doc: { _id: 'd1' } }] })
+    DocstoreManager.promises.getDoc.mockResolvedValue({ lines: ['a'] })
+    EditorController.promises.upsertDocWithPath.mockRejectedValueOnce(
+      new Errors.UploadConflictError()
+    )
+    const write = res()
+    await McpFilesController.writeDoc(
+      {
+        mcpUserId: 'u1',
+        params: { projectId: 'p1' },
+        body: {
+          path: '/main.tex',
+          content: 'c',
+          expectedHash: crypto.createHash('sha256').update('a').digest('hex'),
+        },
+      },
+      write
+    )
+    expect(write.statusCode).toBe(409)
+  })
+
+  it('serves no zip of a project whose latest edits could not be saved', async () => {
+    ProjectGetter.promises.getProject.mockResolvedValue({ name: 'P' })
+    DocumentUpdaterHandler.promises.flushProjectToMongo.mockRejectedValueOnce(
+      new Error('timeout')
+    )
+    await expect(
+      McpFilesController.downloadProjectZip({ params: { projectId: 'p1' } }, res())
+    ).to.be.rejectedWith('timeout')
+    expect(
+      ProjectZipStreamManager.createZipStreamForProject
+    ).not.toHaveBeenCalled()
   })
 
   it('rejects a maxMatches or contextLines above the caps', async () => {

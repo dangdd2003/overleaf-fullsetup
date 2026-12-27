@@ -1,6 +1,7 @@
 import { ChangeEvent, useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import getMeta from '@/utils/meta'
+import SourceBadge from '../shared/source-badge'
 import SubmissionStatus from '../shared/submission-status'
 import Notification from '@/shared/components/notification'
 import OLButton from '@/shared/components/ol/ol-button'
@@ -349,6 +350,7 @@ function SubmissionTableRow({
           <a href={underReview || row.state !== 'published' ? preview : row.href} target="_blank" rel="noopener noreferrer">
             {row.draft?.title || row.title}
           </a>
+          <SourceBadge row={row} />
         </div>
         <div className="admin-panel-secondary admin-panel-cell-break">
           {row.owner.id && getMeta('ol-navbar')?.canDisplayAdminUserManagement ? (
@@ -378,7 +380,7 @@ function SubmissionTableRow({
             href={preview}
             target="_blank"
           />
-          {(underReview || row.state !== 'published') && (
+          {row.approvable && (
             <ActionIcon
               id={`template-gallery-submission-approve-${row.id}`}
               icon="check_circle"
@@ -418,15 +420,20 @@ function SubmissionTableRow({
                 icon: 'download',
                 href: submissionFileUrl(row.token, reviewVersion, 'zip'),
               },
-              {
-                key: 'delete',
-                label: t('template_gallery_admin_submissions_delete'),
-                icon: 'delete',
-                disabled: busy,
-                separated: true,
-                danger: true,
-                onClick: () => onAction('delete', row),
-              },
+              // The template of an existing project can only be unpublished
+              ...(row.deletable
+                ? [
+                    {
+                      key: 'delete',
+                      label: t('template_gallery_admin_submissions_delete'),
+                      icon: 'delete',
+                      disabled: busy,
+                      separated: true,
+                      danger: true,
+                      onClick: () => onAction('delete', row),
+                    },
+                  ]
+                : []),
             ]}
           />
         </RowActions>

@@ -265,6 +265,38 @@ describe('GitLab credentials: revoking', function () {
   })
 })
 
+describe('GitLab credentials: own server', function () {
+  const linkOwn = () =>
+    M.storeCredentials(USER, {
+      gitlabUserId: 7,
+      gitlabUsername: 'alice',
+      email: 'alice@example.org',
+      serverUrl: 'https://git.example.org',
+      accessToken: 'PAT',
+    })
+
+  it('uses the token as it is and never sends it to GitLab.com', async function () {
+    await linkOwn()
+    expect(Model.__store.get(USER).serverUrl).toBe('https://git.example.org')
+    expect(await M.getAccessToken(USER)).toBe('PAT')
+    await M.deleteCredentials(USER)
+    expect(hoisted.refreshTokens).not.toHaveBeenCalled()
+    expect(hoisted.revokeToken).not.toHaveBeenCalled()
+  })
+
+  it('replaces a GitLab.com account, and the other way round', async function () {
+    await seed(EXPIRING)
+    const read = { ...Model.__store.get(USER) }
+    await linkOwn()
+    expect(hoisted.revokeToken.mock.calls).toEqual([['RT1']])
+    // A sync that started before the change must not get the new server's token
+    expect(await caught(M.getAccessToken(USER, read))).toMatchObject({ code: 'busy' })
+    await seed(FRESH, 'AT2', 'RT2')
+    expect(Model.__store.get(USER).serverUrl).toBeNull()
+    expect(await M.getAccessToken(USER)).toBe('AT2')
+  })
+})
+
 describe('GitLab token encryption secret', function () {
   it('refuses to store tokens with a clean error when the secret is missing', async function () {
     delete Settings.gitlabSyncEncryptorOptions
@@ -306,7 +338,7 @@ describe('GitLab access gate', function () {
     })
   })
 
-  it('grants when there is no override', async function () {
+  it('grants by default when there is no override', async function () {
     hoisted.override = {}
     expect(await M.hasAccess(USER)).toBe(true)
   })

@@ -85,7 +85,15 @@ export function WritingToolsMenu({
     // The editor scrolls, and the window resizes, under the button
     window.addEventListener('resize', measure)
     document.addEventListener('scroll', scheduleMeasure, true)
+    // A menu that opens with its box (back from a result) is measured before
+    // the editor has placed the box, so measure again each time it moves
+    const tooltip = anchor.closest('.cm-tooltip')
+    const moves = new MutationObserver(scheduleMeasure)
+    if (tooltip) {
+      moves.observe(tooltip, { attributes: true, attributeFilter: ['style'] })
+    }
     return () => {
+      moves.disconnect()
       window.removeEventListener('resize', measure)
       document.removeEventListener('scroll', scheduleMeasure, true)
       window.cancelAnimationFrame(frame)
@@ -195,7 +203,8 @@ export function WritingToolsMenu({
                       className="ai-texgpt-menu-item-caret"
                     />
                   }
-                  onClick={() => setTranslateOpen(open => !open)}
+                  // Hovering has already opened it, so a click never closes it
+                  onClick={() => setTranslateOpen(true)}
                   onKeyDown={event => {
                     if (event.key === 'ArrowRight') {
                       event.preventDefault()

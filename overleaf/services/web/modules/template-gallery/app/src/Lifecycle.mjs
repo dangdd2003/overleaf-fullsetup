@@ -10,6 +10,9 @@ import { warnIfFallbackSecret } from './crypto/SessionCredentialStore.mjs'
 import { logInfo, logWarn, logError } from './observability/Log.mjs'
 import { taggedHref } from './util/GalleryUrls.mjs'
 
+const LEFTOVER_SWEEP_MS = 24 * 60 * 60 * 1000
+let leftoverSweep = null
+
 let ready = false
 let readinessState = {
   ready: false,
@@ -87,6 +90,16 @@ export function installNavigation() {
   ]
 }
 
+// Removes the temporary projects that crashed uploads left behind
+async function sweepLeftoverImports() {
+  try {
+    const { removeLeftoverImports } = await import('./publish/TemplateUploads.mjs')
+    await removeLeftoverImports()
+  } catch (err) {
+    logError('lifecycle_leftover_import_sweep_failed', err)
+  }
+}
+
 /**
  * Starts lifecycle initialization. Never throws.
  * Probes storage, ensures the store identity, restores the catalog from the volume snapshot when
@@ -148,6 +161,9 @@ export async function start(cfg = DEFAULTS) {
       // 6. Start background runner (which drives Scheduler), then snapshot sync
       Runner.start(cfg)
       CatalogSync.start(cfg)
+      // Never awaited: a failed sweep is logged and does not affect startup
+      sweepLeftoverImports()
+      leftoverSweep = setInterval(sweepLeftoverImports, LEFTOVER_SWEEP_MS)
       logInfo('lifecycle_started', {
         ready: true,
         snapshot: readinessState.snapshot,
@@ -181,6 +197,8 @@ export async function start(cfg = DEFAULTS) {
  * resets lifecycle state.
  */
 export async function stop() {
+  clearInterval(leftoverSweep)
+  leftoverSweep = null
   await Runner.stop()
   try {
     await CatalogSync.stop()

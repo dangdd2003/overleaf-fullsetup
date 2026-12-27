@@ -10,9 +10,9 @@ Standard Overleaf CE includes links to `/contact` but does not serve that page. 
 
 Always on; there is nothing to enable.
 
-Sending needs both `OVERLEAF_ADMIN_EMAIL`, which receives the messages, and outbound email (SMTP). Without either, the sender sees an error and nothing is sent.
+Sending needs outbound email (SMTP) and an address that receives the messages: `OVERLEAF_ADMIN_EMAIL`, or `OVERLEAF_SUPPORT_EMAIL` when that is not set. Without them, the sender sees an error and nothing is sent.
 
-The page shows the site name and address, the admin email, and, if set, the status page (`OVERLEAF_STATUS_PAGE_URL`) and the login page's support title and text (`OVERLEAF_LOGIN_SUPPORT_TITLE`, `OVERLEAF_LOGIN_SUPPORT_TEXT`).
+The page shows the site name and address, and, if set, the public contact address (`OVERLEAF_SUPPORT_EMAIL`), the status page (`OVERLEAF_STATUS_PAGE_URL`) and the login page's support title and text (`OVERLEAF_LOGIN_SUPPORT_TITLE`, `OVERLEAF_LOGIN_SUPPORT_TEXT`).
 
 ## Developer design
 

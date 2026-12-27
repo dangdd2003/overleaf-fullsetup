@@ -15,6 +15,7 @@ import Notification from '@/shared/components/notification'
 import { ImportResult } from '../../connectors/types'
 import {
   connectorErrorMessage,
+  connectorErrorText,
   importConnectors,
   notifyConnectorsChanged,
 } from '../../connectors/api'
@@ -109,7 +110,7 @@ export function ImportConnectorsModal({
               <Notification
                 key={i}
                 type="warning"
-                content={`${s.name}: ${s.reason}`}
+                content={`${s.name}: ${connectorErrorText(s.reason, s.code)}`}
               />
             ))}
           </div>

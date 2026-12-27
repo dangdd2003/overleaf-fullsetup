@@ -85,37 +85,14 @@ describe('background-run-client', function () {
       await startBackgroundRun({
         projectId: 'proj-1', transcript: [{ id: 'a1', role: 'assistant', text: 'Completed answer', toolCalls: [] }],
         providerSettings: { type: 'openai', model: 'gpt-4o', apiKey: 'k', baseUrl: '' },
-        modelOverride: 'fast', kind: 'compact', trigger,
+        chatModel: 'fast', kind: 'compact', trigger,
       })
       const body = JSON.parse(fakeFetch.firstCall.args[1].body)
-      expect(body.modelOverride).to.equal('fast')
+      expect(body.chatModel).to.equal('fast')
       expect(body.trigger).to.equal(trigger)
       expect(body.transcript.at(-1).text).to.equal('Completed answer')
     })
   }
-
-  for (const chatModel of ['fast', 'advanced'] as const) {
-    it(`sends the chat's ${chatModel} model with the run`, async function () {
-      fakeFetch.resolves({ ok: true, json: sinon.stub().resolves({ runId: 'run-abc' }) })
-      await startBackgroundRun({
-        projectId: 'proj-1', transcript: [{ id: 'q1', role: 'user', text: 'hi' }],
-        providerSettings: { type: 'openai', model: 'gpt-4o', apiKey: 'k', baseUrl: '' },
-        chatModel,
-      })
-      const body = JSON.parse(fakeFetch.firstCall.args[1].body)
-      expect(body.chatModel).to.equal(chatModel)
-      expect(body).not.to.have.property('modelOverride')
-    })
-  }
-
-  it('omits the chat model when the chat has no stored choice', async function () {
-    fakeFetch.resolves({ ok: true, json: sinon.stub().resolves({ runId: 'run-abc' }) })
-    await startBackgroundRun({
-      projectId: 'proj-1', transcript: [{ id: 'q1', role: 'user', text: 'hi' }],
-      providerSettings: { type: 'openai', model: 'gpt-4o', apiKey: 'k', baseUrl: '' },
-    })
-    expect(JSON.parse(fakeFetch.firstCall.args[1].body)).not.to.have.property('chatModel')
-  })
 
   it('surfaces server error message when create run endpoint returns non-ok with error json', async function () {
     fakeFetch.resolves({
@@ -324,7 +301,7 @@ describe('background-run-client', function () {
     const clock = sinon.useFakeTimers()
     try {
       const instances = installFakeEventSource()
-      customLocalStorage.setItem('ai-assist:active-run:proj-1', 'run-1')
+      customLocalStorage.setItem('ai-assist:active-run:anonymous:proj-1', 'run-1')
 
       connect({
         runId: 'run-1',
@@ -336,10 +313,10 @@ describe('background-run-client', function () {
       })
       instances[0].onerror(new Event('error'))
 
-      expect(customLocalStorage.getItem('ai-assist:active-run:proj-1')).to.equal('run-1')
+      expect(customLocalStorage.getItem('ai-assist:active-run:anonymous:proj-1')).to.equal('run-1')
     } finally {
       clock.restore()
-      customLocalStorage.removeItem('ai-assist:active-run:proj-1')
+      customLocalStorage.removeItem('ai-assist:active-run:anonymous:proj-1')
     }
   })
 

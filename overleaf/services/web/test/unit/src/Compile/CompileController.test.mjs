@@ -179,9 +179,9 @@ describe('CompileController', function () {
     )
 
     vi.doMock(
-      '../../../../app/src/Features/Compile/FastCompileAccess.mjs',
+      '../../../../app/src/Features/Compile/CurrentPageCompileAccess.mjs',
       () => ({
-        hasFastCompileAccess: (ctx.hasFastCompileAccess = sinon
+        hasCurrentPageCompileAccess: (ctx.hasCurrentPageCompileAccess = sinon
           .stub()
           .resolves(true)),
       })
@@ -210,7 +210,7 @@ describe('CompileController', function () {
     const page = 'page-0123456789abcdef.pdf'
 
     it('does not limit page files with the site switch on', function (ctx) {
-      ctx.settings.enableFastCompile = true
+      ctx.settings.enableCurrentPageCompile = true
       expect(request(ctx, page)).to.deep.equal({ limited: false, passed: true })
     })
 
@@ -219,7 +219,7 @@ describe('CompileController', function () {
     })
 
     it('still limits every other file', function (ctx) {
-      ctx.settings.enableFastCompile = true
+      ctx.settings.enableCurrentPageCompile = true
       for (const file of [
         'output.pdf',
         'page-1.pdf',
@@ -249,8 +249,8 @@ describe('CompileController', function () {
     const currentPages = { from: 2, to: 3 }
 
     beforeEach(function (ctx) {
-      ctx.settings.enableFastCompile = true
-      ctx.hasFastCompileAccess.resolves(true)
+      ctx.settings.enableCurrentPageCompile = true
+      ctx.hasCurrentPageCompileAccess.resolves(true)
     })
 
     it('does not limit page compiles of a user with access', async function (ctx) {
@@ -261,12 +261,12 @@ describe('CompileController', function () {
     })
 
     it('limits them with the site switch off', async function (ctx) {
-      ctx.settings.enableFastCompile = false
+      ctx.settings.enableCurrentPageCompile = false
       expect(await request(ctx, { currentPageMode: true, currentPages })).to.deep.equal(limited)
     })
 
     it('limits them for a user without access', async function (ctx) {
-      ctx.hasFastCompileAccess.resolves(false)
+      ctx.hasCurrentPageCompileAccess.resolves(false)
       expect(await request(ctx, { currentPageMode: true, currentPages })).to.deep.equal(limited)
     })
 
@@ -604,7 +604,7 @@ describe('CompileController', function () {
       })
     })
 
-    describe('fast compile', function () {
+    describe('current page compile', function () {
       async function compileOptions(ctx, body) {
         ctx.req.body = body
         await ctx.CompileController.compile(ctx.req, ctx.res, ctx.next)
@@ -618,43 +618,43 @@ describe('CompileController', function () {
         const today = await compileOptions(ctx, {})
         const options = await compileOptions(ctx, { currentPageMode: true, currentPages })
         expect(options).to.deep.equal(today)
-        expect(options).to.not.have.any.keys('fastCompile', 'currentPages')
-        sinon.assert.notCalled(ctx.hasFastCompileAccess)
+        expect(options).to.not.have.any.keys('currentPageCompile', 'currentPages')
+        sinon.assert.notCalled(ctx.hasCurrentPageCompileAccess)
       })
 
       describe('with the site switch on', function () {
         beforeEach(function (ctx) {
-          ctx.settings.enableFastCompile = true
+          ctx.settings.enableCurrentPageCompile = true
         })
 
         it('checks the requesting user on every compile', async function (ctx) {
           await compileOptions(ctx, { currentPageMode: true })
           await compileOptions(ctx, { currentPageMode: true })
-          sinon.assert.calledTwice(ctx.hasFastCompileAccess)
-          sinon.assert.alwaysCalledWith(ctx.hasFastCompileAccess, ctx.user_id)
+          sinon.assert.calledTwice(ctx.hasCurrentPageCompileAccess)
+          sinon.assert.alwaysCalledWith(ctx.hasCurrentPageCompileAccess, ctx.user_id)
         })
 
         it('changes nothing without access, even with currentPages', async function (ctx) {
-          ctx.settings.enableFastCompile = false
+          ctx.settings.enableCurrentPageCompile = false
           const today = await compileOptions(ctx, {})
-          ctx.settings.enableFastCompile = true
-          ctx.hasFastCompileAccess.resolves(false)
+          ctx.settings.enableCurrentPageCompile = true
+          ctx.hasCurrentPageCompileAccess.resolves(false)
           expect(await compileOptions(ctx, { currentPageMode: true, currentPages })).to.deep.equal(today)
         })
 
         it('changes nothing in Whole document mode', async function (ctx) {
-          ctx.settings.enableFastCompile = false
+          ctx.settings.enableCurrentPageCompile = false
           const today = await compileOptions(ctx, {})
-          ctx.settings.enableFastCompile = true
+          ctx.settings.enableCurrentPageCompile = true
           for (const body of [{}, { currentPages }, { currentPageMode: false }]) {
             expect(await compileOptions(ctx, body)).to.deep.equal(today)
           }
-          sinon.assert.notCalled(ctx.hasFastCompileAccess)
+          sinon.assert.notCalled(ctx.hasCurrentPageCompileAccess)
         })
 
-        it('sends fastCompile alone for the whole document of Current page mode', async function (ctx) {
+        it('sends currentPageCompile alone for the whole document of Current page mode', async function (ctx) {
           const options = await compileOptions(ctx, { currentPageMode: true })
-          expect(options.fastCompile).to.equal(true)
+          expect(options.currentPageCompile).to.equal(true)
           expect(options).to.not.have.property('currentPages')
         })
 
@@ -674,7 +674,7 @@ describe('CompileController', function () {
             'all',
           ]) {
             const options = await compileOptions(ctx, { currentPageMode: true, currentPages: range })
-            expect(options.fastCompile).to.equal(true)
+            expect(options.currentPageCompile).to.equal(true)
             expect(options).to.not.have.property('currentPages')
           }
           const five = await compileOptions(ctx, { currentPageMode: true, currentPages: { from: 1, to: 5 } })
@@ -683,8 +683,8 @@ describe('CompileController', function () {
 
         it('ignores it for a draft compile', async function (ctx) {
           const options = await compileOptions(ctx, { currentPageMode: true, draft: true, currentPages })
-          expect(options).to.not.have.any.keys('fastCompile', 'currentPages')
-          sinon.assert.notCalled(ctx.hasFastCompileAccess)
+          expect(options).to.not.have.any.keys('currentPageCompile', 'currentPages')
+          sinon.assert.notCalled(ctx.hasCurrentPageCompileAccess)
         })
 
         it('passes the page answer on to the editor', async function (ctx) {
@@ -692,13 +692,13 @@ describe('CompileController', function () {
             status: 'page-unavailable',
             outputFiles: [],
             currentPages: [2, 3],
-            fastCompileReason: 'compiler',
+            currentPageCompileReason: 'compiler',
           })
           await ctx.CompileController.compile(ctx.req, ctx.res, ctx.next)
           const body = JSON.parse(ctx.res.body)
           expect(body.status).to.equal('page-unavailable')
           expect(body.currentPages).to.deep.equal([2, 3])
-          expect(body.fastCompileReason).to.equal('compiler')
+          expect(body.currentPageCompileReason).to.equal('compiler')
         })
       })
     })
@@ -1353,6 +1353,14 @@ describe('CompileController', function () {
       )
     })
 
+    it('should pass on the page file of Current page mode', async function (ctx) {
+      ctx.req.query.pageFile = 'page-0123456789abcdef.pdf'
+      await ctx.CompileController.proxySyncCode(ctx.req, ctx.res, ctx.next)
+      const { validatedOptions } =
+        ctx.CompileManager.promises.syncTeX.lastCall.args[2]
+      expect(validatedOptions.pageFile).to.equal('page-0123456789abcdef.pdf')
+    })
+
     it('should reject a buildId that does not match the hex-hyphen-hex shape in enforce mode', async function (ctx) {
       setReqValidationModeForTests('enforce')
       ctx.req.query.buildId = 'not-a-valid-build-id'
@@ -1454,6 +1462,14 @@ describe('CompileController', function () {
           clsiServerId,
         }
       )
+    })
+
+    it('should pass on the page file of Current page mode', async function (ctx) {
+      ctx.req.query.pageFile = 'page-0123456789abcdef.pdf'
+      await ctx.CompileController.proxySyncPdf(ctx.req, ctx.res, ctx.next)
+      const { validatedOptions } =
+        ctx.CompileManager.promises.syncTeX.lastCall.args[2]
+      expect(validatedOptions.pageFile).to.equal('page-0123456789abcdef.pdf')
     })
 
     it('should reject a buildId that does not match the hex-hyphen-hex shape in enforce mode', async function (ctx) {

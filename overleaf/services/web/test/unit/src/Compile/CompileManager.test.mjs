@@ -67,6 +67,7 @@ describe('CompileManager', function () {
         },
         redis: { web: { host: '127.0.0.1', port: 42 } },
         rateLimit: { autoCompile: {} },
+        safeCompilers: ['pdflatex', 'latex', 'xelatex', 'lualatex'],
       }),
     }))
 
@@ -102,6 +103,10 @@ describe('CompileManager', function () {
 
     vi.doMock('../../../../app/src/Features/Compile/ClsiManager', () => ({
       default: (ctx.ClsiManager = { promises: {} }),
+    }))
+
+    vi.doMock('../../../../app/src/Features/Compile/PhitexAccess.mjs', () => ({
+      hasPhitexAccess: (ctx.hasPhitexAccess = sinon.stub().resolves(false)),
     }))
 
     vi.doMock('../../../../app/src/Features/Compile/CompileStats.mjs', () => ({
@@ -169,7 +174,7 @@ describe('CompileManager', function () {
           .resolves(false)
         ctx.options = {
           isAutoCompile: true,
-          fastCompile: true,
+          currentPageCompile: true,
           currentPages: { from: 1, to: 2 },
           populateClsiCache: true,
         }
@@ -185,7 +190,7 @@ describe('CompileManager', function () {
         ctx.ClsiManager.promises.sendRequest.resolves({
           status: 'success',
           currentPages: [1, 2],
-          fastCompileReason: 'compiler',
+          currentPageCompileReason: 'compiler',
         })
         const result = await ctx.compilePages()
         sinon.assert.notCalled(ctx.CompileManager._checkIfRecentlyCompiled)
@@ -198,7 +203,7 @@ describe('CompileManager', function () {
           ctx.ClsiManager.promises.sendRequest.firstCall.args[3]
         ).to.not.have.property('populateClsiCache')
         expect(result.currentPages).to.deep.equal([1, 2])
-        expect(result.fastCompileReason).to.equal('compiler')
+        expect(result.currentPageCompileReason).to.equal('compiler')
       })
 
       it("answers page-unavailable over the user's limit", async function (ctx) {
@@ -208,6 +213,83 @@ describe('CompileManager', function () {
           outputFiles: [],
         })
         sinon.assert.notCalled(ctx.ClsiManager.promises.sendRequest)
+      })
+    })
+
+    describe('a project that compiles with PhiTeX', function () {
+      beforeEach(function (ctx) {
+        ctx.settings.safeCompilers.push('phitex')
+        ctx.settings.defaultLatexCompiler = 'pdflatex'
+        ctx.project.compiler = 'phitex'
+        ctx.hasPhitexAccess.resolves(true)
+        ctx.CompileManager._checkIfAutoCompileLimitHasBeenHit = sinon
+          .stub()
+          .resolves(true)
+        ctx.compilePhitex = () =>
+          ctx.CompileManager.promises.compile(ctx.project_id, ctx.user_id, {
+            isAutoCompile: true,
+          })
+      })
+
+      it("has the user's limit instead of the delay and the shared one", async function (ctx) {
+        await ctx.compilePhitex()
+        sinon.assert.notCalled(ctx.CompileManager._checkIfRecentlyCompiled)
+        sinon.assert.neverCalledWith(
+          ctx.CompileManager._checkIfAutoCompileLimitHasBeenHit,
+          true
+        )
+        sinon.assert.calledWith(ctx.rateLimiter.consume, ctx.user_id, 1)
+        sinon.assert.calledOnce(ctx.ClsiManager.promises.sendRequest)
+      })
+
+      it("answers too-recently-compiled over the user's limit", async function (ctx) {
+        ctx.rateLimiter.consume.rejects(new Error('limit'))
+        expect(await ctx.compilePhitex()).to.deep.equal({
+          status: 'too-recently-compiled',
+          outputFiles: [],
+        })
+        sinon.assert.notCalled(ctx.ClsiManager.promises.sendRequest)
+      })
+
+      it('compiles with PhiTeX when the owner may use it', async function (ctx) {
+        await ctx.compilePhitex()
+        sinon.assert.calledWith(ctx.hasPhitexAccess, ctx.project.owner_ref)
+        const [project] = ctx.ClsiManager.promises.sendRequest.firstCall.args
+        expect(project.compiler).to.equal('phitex')
+      })
+
+      it('compiles with the default compiler and the usual limits when the owner may not use it', async function (ctx) {
+        ctx.hasPhitexAccess.resolves(false)
+        await ctx.compilePhitex()
+        const [project] = ctx.ClsiManager.promises.sendRequest.firstCall.args
+        expect(project.compiler).to.equal('pdflatex')
+        sinon.assert.calledOnce(ctx.CompileManager._checkIfRecentlyCompiled)
+        sinon.assert.calledWith(
+          ctx.CompileManager._checkIfAutoCompileLimitHasBeenHit,
+          true
+        )
+      })
+
+      it('ignores PhiTeX in the request when the owner may not use it', async function (ctx) {
+        ctx.project.compiler = 'xelatex'
+        ctx.hasPhitexAccess.resolves(false)
+        await ctx.CompileManager.promises.compile(ctx.project_id, ctx.user_id, {
+          compiler: 'phitex',
+        })
+        const [project, , , options] =
+          ctx.ClsiManager.promises.sendRequest.firstCall.args
+        expect(project.compiler).to.equal('xelatex')
+        expect(options).to.not.have.property('compiler')
+      })
+
+      it('has the usual limits when PhiTeX is turned off', async function (ctx) {
+        ctx.settings.safeCompilers.pop()
+        await ctx.compilePhitex()
+        sinon.assert.calledOnce(ctx.CompileManager._checkIfRecentlyCompiled)
+        sinon.assert.calledWith(
+          ctx.CompileManager._checkIfAutoCompileLimitHasBeenHit,
+          true
+        )
       })
     })
 

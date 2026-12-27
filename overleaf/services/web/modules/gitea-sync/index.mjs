@@ -70,6 +70,10 @@ const GiteaSyncModule = {
         if (!isEnabled()) return
         await (await _provider()).manager.promises.markProjectModified(projectId)
       },
+      listSyncedProjects: async userId => {
+        if (!isEnabled()) return []
+        return (await _provider()).manager.promises.listProjects(userId)
+      },
       removeGitea: async userId => {
         if (!isEnabled()) return
         await (await _provider()).manager.promises.unlinkAccount(userId)

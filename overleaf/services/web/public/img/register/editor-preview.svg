@@ -1,0 +1,397 @@
+<svg width="900" height="580" viewBox="0 0 900 580" fill="none" xmlns="http://www.w3.org/2000/svg" role="img">
+  <defs>
+    <clipPath id="windowClip">
+      <rect x="0" y="0" width="900" height="580" rx="12"/>
+    </clipPath>
+    <clipPath id="nicolausLineClip">
+      <rect x="204" y="95" height="22" width="250">
+        <animate attributeName="width" dur="8s" repeatCount="indefinite" keyTimes="0;0.10;0.30;0.85;0.95;1" values="145;145;250;250;145;145"/>
+      </rect>
+    </clipPath>
+    <clipPath id="galileoLineClip">
+      <rect x="204" y="424" height="20" width="120">
+        <animate attributeName="width" dur="8s" repeatCount="indefinite" keyTimes="0;0.35;0.55;0.85;0.95;1" values="28;28;96;96;28;28"/>
+      </rect>
+    </clipPath>
+    <radialGradient id="galaxyGlow" cx="50%" cy="50%" r="55%">
+      <stop offset="0%" stop-color="#FFE6B3"/>
+      <stop offset="22%" stop-color="#F29E5B"/>
+      <stop offset="52%" stop-color="#35588C"/>
+      <stop offset="82%" stop-color="#0E172A"/>
+      <stop offset="100%" stop-color="#070B14"/>
+    </radialGradient>
+    <radialGradient id="galaxyCore" cx="50%" cy="50%" r="45%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.95"/>
+      <stop offset="45%" stop-color="#FFD480" stop-opacity="0.65"/>
+      <stop offset="100%" stop-color="#35588C" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="paperShadow" x="-4%" y="-2%" width="108%" height="106%">
+      <feDropShadow dx="0" dy="2" stdDeviation="4" flood-color="#151c26" flood-opacity="0.08"/>
+    </filter>
+  </defs>
+
+  <g clip-path="url(#windowClip)">
+    <!-- Base light IDE background -->
+    <rect width="900" height="580" fill="#FFFFFF"/>
+
+    <!-- Top Light Toolbar -->
+    <rect x="0" y="0" width="900" height="36" fill="#FFFFFF"/>
+    <rect x="0" y="36" width="900" height="1" fill="#e2eaf2"/>
+
+    <!-- Document mark -->
+    <rect x="10" y="9" width="18" height="18" rx="4" fill="#1e6b94"/>
+    <path d="M15 13h5l3 3v7h-8z" fill="none" stroke="#FFFFFF" stroke-width="1.3" stroke-linejoin="round"/>
+    <path d="M20 13v3h3" fill="none" stroke="#FFFFFF" stroke-width="1.3" stroke-linejoin="round"/>
+
+    <!-- Menu items -->
+    <g font-family="'Noto Sans', 'Segoe UI', Arial, sans-serif" font-size="9.5" fill="#3e4d5e">
+      <text x="38" y="21.5">File</text>
+      <text x="64" y="21.5">Edit</text>
+      <text x="91" y="21.5">View</text>
+      <text x="121" y="21.5">Insert</text>
+      <text x="155" y="21.5">Format</text>
+      <text x="196" y="21.5">Help</text>
+    </g>
+
+    <!-- Project Title -->
+    <text x="450" y="21.5" font-family="'Noto Sans', 'Segoe UI', Arial, sans-serif" font-size="9.5" font-weight="600" fill="#151c26" text-anchor="middle">My Paper on Astronomy and Computing ▾</text>
+
+    <!-- Collaborator Avatars & Actions -->
+    <g font-family="'Noto Sans', 'Segoe UI', Arial, sans-serif" font-size="8.5" font-weight="600" text-anchor="middle">
+      <circle cx="716" cy="18" r="9" fill="#E3734F"/>
+      <text x="716" y="21" fill="#FFFFFF">H</text>
+      <circle cx="730" cy="18" r="9" fill="#4da6cc" stroke="#FFFFFF" stroke-width="1.2"/>
+      <text x="730" y="21" fill="#FFFFFF">N</text>
+      <circle cx="744" cy="18" r="9" fill="#7B68EE" stroke="#FFFFFF" stroke-width="1.2"/>
+      <text x="744" y="21" fill="#FFFFFF">C</text>
+      <circle cx="758" cy="18" r="9" fill="#e2eaf2" stroke="#FFFFFF" stroke-width="1.2"/>
+      <text x="758" y="21" font-size="7.5" fill="#3e4d5e">+4</text>
+    </g>
+
+    <!-- History & Layout icons -->
+    <g transform="translate(778 13)" stroke="#5c6e82" stroke-width="1.3" fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="5" cy="5" r="4.5"/>
+      <path d="M5 2.5V5l1.8 1.2"/>
+    </g>
+    <g transform="translate(798 13)" stroke="#5c6e82" stroke-width="1.3" fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="0" y="0" width="11" height="10" rx="1.5"/>
+      <line x1="5.5" y1="0" x2="5.5" y2="10"/>
+    </g>
+
+    <!-- Share Pill -->
+    <rect x="820" y="8" width="66" height="20" rx="10" fill="#1e6b94"/>
+    <g transform="translate(829 13.5)" stroke="#FFFFFF" stroke-width="1.3" fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="3.5" cy="2.5" r="2"/>
+      <path d="M0.5 8.5c0-1.8 1.3-2.8 3-2.8s3 1 3 2.8"/>
+      <path d="M8.5 2v4M6.5 4h4"/>
+    </g>
+    <text x="862" y="21.5" font-family="'Noto Sans', 'Segoe UI', Arial, sans-serif" font-size="9.5" font-weight="600" fill="#FFFFFF" text-anchor="middle">Share</text>
+
+    <!-- Left Icon Rail -->
+    <rect x="0" y="37" width="32" height="543" fill="#FFFFFF"/>
+    <rect x="32" y="37" width="1" height="543" fill="#e2eaf2"/>
+
+    <!-- Active Rail Tab (Files) -->
+    <rect x="5" y="44" width="22" height="22" rx="4" fill="#edf7fb"/>
+    <path transform="translate(11 49)" d="M0 0h6l3 3v8H0zM6 0v3h3" stroke="#1e6b94" stroke-width="1.3" fill="none" stroke-linejoin="round"/>
+    <!-- Other Rail Icons -->
+    <g stroke="#5c6e82" stroke-width="1.3" fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="15" cy="83" r="4"/>
+      <line x1="18" y1="86" x2="21" y2="89"/>
+      <rect x="10.5" y="103" width="11" height="8" rx="1.5"/>
+      <path d="M13 107h6"/>
+      <path d="M10.5 127h11v7h-7l-4 3z"/>
+      <path d="M12 152h8M12 155.5h5M12 159h7"/>
+      <circle cx="16" cy="180" r="4.5"/>
+      <path d="M16 177.5v2.5l1.5 1"/>
+      <!-- Bottom icons -->
+      <circle cx="16" cy="526" r="5"/>
+      <path d="M14.5 524.5a1.5 1.5 0 0 1 3 0c0 1-1.5 1.3-1.5 2.2M16 528.8v.2"/>
+      <circle cx="16" cy="552" r="2.2"/>
+      <circle cx="16" cy="552" r="4.8" stroke-dasharray="2 2"/>
+    </g>
+
+    <!-- File Tree & Outline Sidebar -->
+    <rect x="33" y="37" width="146" height="543" fill="#FFFFFF"/>
+    <rect x="179" y="37" width="1" height="543" fill="#e2eaf2"/>
+
+    <!-- File tree skeleton rows -->
+    <g fill="#e2eaf2">
+      <rect x="48" y="49" width="52" height="5" rx="2.5"/>
+      <rect x="58" y="68" width="44" height="5" rx="2.5"/>
+      <rect x="58" y="86" width="60" height="5" rx="2.5"/>
+      <rect x="58" y="104" width="54" height="5" rx="2.5"/>
+      <rect x="58" y="122" width="40" height="5" rx="2.5"/>
+      <rect x="58" y="140" width="64" height="5" rx="2.5"/>
+    </g>
+    <!-- Active file/section highlight -->
+    <rect x="38" y="154" width="136" height="22" rx="4" fill="#edf7fb"/>
+    <rect x="52" y="162.5" width="56" height="5" rx="2.5" fill="#1e6b94"/>
+    <g fill="#e2eaf2">
+      <rect x="66" y="185" width="58" height="5" rx="2.5"/>
+      <rect x="66" y="203" width="46" height="5" rx="2.5"/>
+      <rect x="74" y="221" width="42" height="5" rx="2.5"/>
+      <rect x="74" y="239" width="52" height="5" rx="2.5"/>
+      <rect x="66" y="257" width="48" height="5" rx="2.5"/>
+      <rect x="58" y="275" width="56" height="5" rx="2.5"/>
+      <rect x="48" y="299" width="66" height="5" rx="2.5"/>
+      <rect x="58" y="317" width="46" height="5" rx="2.5"/>
+      <rect x="58" y="335" width="58" height="5" rx="2.5"/>
+      <rect x="58" y="353" width="42" height="5" rx="2.5"/>
+    </g>
+
+    <!-- Center Editor Pane -->
+    <rect x="180" y="37" width="366" height="543" fill="#FFFFFF"/>
+    <rect x="546" y="37" width="1" height="543" fill="#e2eaf2"/>
+
+    <!-- Editor Sub-toolbar -->
+    <rect x="180" y="37" width="366" height="30" fill="#FFFFFF"/>
+    <rect x="180" y="67" width="366" height="1" fill="#e2eaf2"/>
+
+    <!-- Visual / Code Toggle -->
+    <rect x="194" y="44" width="64" height="16" rx="8" fill="#e2eaf2"/>
+    <rect x="195" y="45" width="32" height="14" rx="7" fill="#1e6b94"/>
+    <rect x="202" y="50.5" width="18" height="3" rx="1.5" fill="#FFFFFF"/>
+    <rect x="234" y="50.5" width="16" height="3" rx="1.5" fill="#7c8fa3"/>
+
+    <!-- Formatting skeleton icons -->
+    <g fill="#c8d4e0">
+      <rect x="272" y="49" width="10" height="6" rx="1.5"/>
+      <rect x="288" y="49" width="10" height="6" rx="1.5"/>
+      <rect x="306" y="49" width="28" height="6" rx="1.5"/>
+      <rect x="344" y="49" width="8" height="6" rx="1.5"/>
+      <rect x="358" y="49" width="8" height="6" rx="1.5"/>
+      <rect x="372" y="49" width="8" height="6" rx="1.5"/>
+      <rect x="388" y="49" width="10" height="6" rx="1.5"/>
+      <rect x="404" y="49" width="10" height="6" rx="1.5"/>
+      <rect x="420" y="49" width="10" height="6" rx="1.5"/>
+      <rect x="436" y="49" width="10" height="6" rx="1.5"/>
+    </g>
+
+    <!-- Section 1: Computational Techniques in Astronomy + Nicolaus cursor -->
+    <g clip-path="url(#nicolausLineClip)">
+      <text x="204" y="111" font-family="Georgia, 'Times New Roman', serif" font-size="11.5" font-weight="700" fill="#151c26">Computational Techniques in Astronomy</text>
+    </g>
+    <g>
+      <animateTransform attributeName="transform" type="translate" dur="8s" repeatCount="indefinite" keyTimes="0;0.10;0.30;0.85;0.95;1" values="349,0;349,0;444,0;444,0;349,0;349,0"/>
+      <rect x="0" y="99" width="1.6" height="15" fill="#4da6cc"/>
+      <rect x="0" y="86" width="44" height="13" rx="2" fill="#89cfe9"/>
+      <text x="22" y="95.5" font-family="'Noto Sans', 'Segoe UI', Arial, sans-serif" font-size="8" font-weight="600" fill="#FFFFFF" text-anchor="middle">Nicolaus</text>
+    </g>
+
+    <!-- Skeleton paragraph + Equation -->
+    <g fill="#e2eaf2">
+      <rect x="204" y="122" width="290" height="6" rx="3"/>
+      <rect x="204" y="133" width="272" height="6" rx="3"/>
+      <rect x="204" y="144" width="246" height="6" rx="3"/>
+    </g>
+    <g font-family="Georgia, 'Times New Roman', serif" font-size="9.5" fill="#151c26" text-anchor="middle">
+      <text x="296" y="170" font-style="italic">d</text>
+      <line x1="290" y1="173" x2="302" y2="173" stroke="#151c26" stroke-width="0.7"/>
+      <text x="296" y="182" font-style="italic">dt</text>
+      <text x="310" y="176" font-size="14">(</text>
+      <text x="328" y="170"><tspan>∂L</tspan></text>
+      <line x1="318" y1="173" x2="338" y2="173" stroke="#151c26" stroke-width="0.7"/>
+      <text x="328" y="182"><tspan>∂v</tspan><tspan font-size="7" dy="1.5">i</tspan></text>
+      <text x="345" y="176" font-size="14">)</text>
+      <text x="357" y="176">−</text>
+      <text x="376" y="170"><tspan>∂L</tspan></text>
+      <line x1="366" y1="173" x2="386" y2="173" stroke="#151c26" stroke-width="0.7"/>
+      <text x="376" y="182"><tspan>∂q</tspan><tspan font-size="7" dy="1.5">i</tspan></text>
+      <text x="401" y="176">= 0</text>
+    </g>
+    <g fill="#e2eaf2">
+      <rect x="204" y="198" width="286" height="6" rx="3"/>
+      <rect x="204" y="209" width="256" height="6" rx="3"/>
+      <rect x="204" y="220" width="160" height="6" rx="3"/>
+    </g>
+
+    <!-- Section 2: Case Study + Henrietta cursor -->
+    <text x="204" y="248" font-family="Georgia, 'Times New Roman', serif" font-size="11.5" font-weight="700" fill="#151c26">Case Study: Image Analysis of Galactic Structures</text>
+    <g fill="#e2eaf2">
+      <rect x="204" y="260" width="290" height="6" rx="3"/>
+      <rect x="204" y="271" width="268" height="6" rx="3"/>
+      <rect x="204" y="282" width="180" height="6" rx="3"/>
+    </g>
+    <g>
+      <animate attributeName="opacity" dur="8s" repeatCount="indefinite" keyTimes="0;0.25;0.55;0.75;1" values="1;0.95;1;0.95;1"/>
+      <rect x="384" y="277" width="1.6" height="14" fill="#E3734F"/>
+      <rect x="384" y="264" width="48" height="13" rx="2" fill="#EE8D6D"/>
+      <text x="408" y="273.5" font-family="'Noto Sans', 'Segoe UI', Arial, sans-serif" font-size="8" font-weight="600" fill="#FFFFFF" text-anchor="middle">Henrietta</text>
+    </g>
+
+    <!-- Visual Figure Block -->
+    <rect x="208" y="298" width="270" height="106" rx="6" fill="#f1f5f9" stroke="#e2eaf2"/>
+    <!-- Edit pencil badge -->
+    <circle cx="462" cy="314" r="10" fill="#FFFFFF" stroke="#c8d4e0"/>
+    <path d="M458.5 317.5l1-3.2 4.5-4.5 2.2 2.2-4.5 4.5z" fill="none" stroke="#3e4d5e" stroke-width="1.1" stroke-linejoin="round"/>
+    <!-- Galaxy illustration -->
+    <g transform="translate(274 307)">
+      <rect x="0" y="0" width="138" height="68" rx="3" fill="url(#galaxyGlow)"/>
+      <ellipse cx="69" cy="34" rx="52" ry="15" transform="rotate(-14 69 34)" fill="url(#galaxyCore)"/>
+      <g fill="#FFFFFF" opacity="0.85">
+        <circle cx="18" cy="14" r="1"/><circle cx="34" cy="22" r="0.8"/><circle cx="52" cy="11" r="1.1"/>
+        <circle cx="96" cy="15" r="0.9"/><circle cx="118" cy="21" r="1.2"/><circle cx="124" cy="49" r="0.9"/>
+        <circle cx="24" cy="52" r="1"/><circle cx="48" cy="56" r="0.8"/><circle cx="88" cy="54" r="1.1"/>
+        <circle cx="106" cy="42" r="0.7"/><circle cx="62" cy="28" r="1.2"/><circle cx="78" cy="39" r="1"/>
+      </g>
+    </g>
+    <text x="343" y="387" font-family="Georgia, 'Times New Roman', serif" font-size="8.5" fill="#151c26" text-anchor="middle">View of the Milky Way Galaxy</text>
+    <path d="M306 393.5h3.5l3 3-2.5 2.5-3-3v-2.5z" fill="none" stroke="#5c6e82" stroke-width="0.9" stroke-linejoin="round"/>
+    <circle cx="308" cy="395.3" r="0.6" fill="#5c6e82"/>
+    <text x="347" y="398" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="7.5" fill="#5c6e82" text-anchor="middle">galaxy-figure</text>
+
+    <!-- Section 3: Data Collection + Galileo cursor -->
+    <g clip-path="url(#galileoLineClip)">
+      <text x="204" y="438" font-family="Georgia, 'Times New Roman', serif" font-size="11.5" font-weight="700" fill="#151c26">Data Collection</text>
+    </g>
+    <g>
+      <animateTransform attributeName="transform" type="translate" dur="8s" repeatCount="indefinite" keyTimes="0;0.35;0.55;0.85;0.95;1" values="232,0;232,0;300,0;300,0;232,0;232,0"/>
+      <rect x="0" y="426" width="1.6" height="14" fill="#7B68EE"/>
+      <rect x="0" y="413" width="38" height="13" rx="2" fill="#8C7AE6"/>
+      <text x="19" y="422.5" font-family="'Noto Sans', 'Segoe UI', Arial, sans-serif" font-size="8" font-weight="600" fill="#FFFFFF" text-anchor="middle">Galileo</text>
+    </g>
+    <g fill="#e2eaf2">
+      <rect x="204" y="449" width="286" height="6" rx="3"/>
+      <rect x="204" y="460" width="262" height="6" rx="3"/>
+      <rect x="204" y="471" width="190" height="6" rx="3"/>
+    </g>
+
+    <!-- Section 4: Image Processing Algorithms -->
+    <text x="204" y="502" font-family="Georgia, 'Times New Roman', serif" font-size="11.5" font-weight="700" fill="#151c26">Image Processing Algorithms</text>
+    <g fill="#e2eaf2">
+      <rect x="204" y="514" width="280" height="6" rx="3"/>
+      <rect x="204" y="525" width="240" height="6" rx="3"/>
+    </g>
+
+    <!-- Right PDF Preview Pane -->
+    <rect x="547" y="37" width="353" height="543" fill="#f1f5f9"/>
+
+    <!-- PDF Sub-toolbar -->
+    <rect x="547" y="37" width="353" height="30" fill="#FFFFFF"/>
+    <rect x="547" y="67" width="353" height="1" fill="#e2eaf2"/>
+
+    <!-- Sync / Compile status indicator -->
+    <circle cx="566" cy="52" r="4" fill="#1e6b94">
+      <animate attributeName="opacity" dur="8s" repeatCount="indefinite" keyTimes="0;0.55;0.65;0.75;1" values="0.35;0.35;1;0.35;0.35"/>
+    </circle>
+    <rect x="576" y="49" width="44" height="6" rx="3" fill="#e2eaf2"/>
+    <rect x="692" y="45" width="16" height="14" rx="2" fill="#f1f5f9" stroke="#c8d4e0"/>
+    <text x="700" y="55" font-family="'Noto Sans', 'Segoe UI', Arial, sans-serif" font-size="8" fill="#3e4d5e" text-anchor="middle">1</text>
+    <text x="716" y="55" font-family="'Noto Sans', 'Segoe UI', Arial, sans-serif" font-size="8" fill="#7c8fa3">/ 2</text>
+    <g fill="#c8d4e0">
+      <rect x="742" y="49" width="12" height="6" rx="1.5"/>
+      <rect x="760" y="49" width="12" height="6" rx="1.5"/>
+      <rect x="778" y="49" width="26" height="6" rx="1.5"/>
+      <rect x="868" y="48" width="12" height="8" rx="1.5"/>
+    </g>
+
+    <!-- White PDF Sheet -->
+    <rect x="569" y="82" width="308" height="482" fill="#FFFFFF" filter="url(#paperShadow)"/>
+
+    <!-- PDF Highlight pulse when compiled -->
+    <rect x="583" y="218" width="136" height="62" rx="2" fill="#edf7fb" opacity="0">
+      <animate attributeName="opacity" dur="8s" repeatCount="indefinite" keyTimes="0;0.58;0.66;0.78;1" values="0;0;0.9;0;0"/>
+    </rect>
+
+    <!-- Paper Header -->
+    <text x="723" y="114" font-family="Georgia, 'Times New Roman', serif" font-size="9" font-weight="700" fill="#151c26" text-anchor="middle">Exploring the Nexus of Astronomy and Computing</text>
+    <text x="723" y="128" font-family="Georgia, 'Times New Roman', serif" font-size="6.2" fill="#3e4d5e" text-anchor="middle">Dr. Aurora Celestia Starlight</text>
+    <text x="723" y="137" font-family="Georgia, 'Times New Roman', serif" font-size="5.5" font-style="italic" fill="#5c6e82" text-anchor="middle">Department of Astrophysics, Stellar University</text>
+    <line x1="585" y1="145" x2="861" y2="145" stroke="#151c26" stroke-width="0.6"/>
+
+    <!-- Abstract -->
+    <g font-family="Georgia, 'Times New Roman', serif" fill="#151c26">
+      <text x="585" y="156" font-size="6" font-weight="700">Abstract</text>
+      <text x="585" y="165" font-size="5.2" fill="#3e4d5e">This paper delves into the intricate relationship between astronomy and computing, exploring the impact of computational</text>
+      <text x="585" y="172" font-size="5.2" fill="#3e4d5e">techniques on astronomical research. A case study is presented, highlighting the application of advanced algorithms to</text>
+      <text x="585" y="179" font-size="5.2" fill="#3e4d5e">analyze astronomical data. The study includes an equation, an image, and a data table to illustrate key concepts.</text>
+      <text x="585" y="189" font-size="5" fill="#3e4d5e"><tspan font-weight="700" font-style="italic" fill="#151c26">Keywords:</tspan> Astronomy &amp; Computing, Interdisciplinary Research, Data Analysis</text>
+    </g>
+    <line x1="585" y1="194" x2="861" y2="194" stroke="#c8d4e0" stroke-width="0.5"/>
+
+    <!-- Left PDF Column -->
+    <g font-family="Georgia, 'Times New Roman', serif" fill="#151c26">
+      <text x="585" y="207" font-size="6.5" font-weight="700">1. Introduction</text>
+      <g fill="#3e4d5e" font-size="5">
+        <text x="585" y="217">Astronomy and computing have become inseparable</text>
+        <text x="585" y="224">companions, with computational techniques playing a</text>
+        <text x="585" y="231">pivotal role in advancing our understanding of the</text>
+        <text x="585" y="238">cosmos. This paper provides a comprehensive study</text>
+        <text x="585" y="245">of the intersection between these two fields.</text>
+      </g>
+
+      <text x="585" y="262" font-size="6.5" font-weight="700">2. Computational Techniques in Astronomy</text>
+      <g fill="#3e4d5e" font-size="5">
+        <text x="585" y="272">The application of computational techniques in astro-</text>
+        <text x="585" y="279">nomy has revolutionized data analysis, simulations,</text>
+        <text x="585" y="286">and modeling. One fundamental equation capturing</text>
+        <text x="585" y="293">the essence of computational modeling is:</text>
+      </g>
+
+      <text x="650" y="314" font-family="Georgia, 'Times New Roman', serif" font-size="7" text-anchor="middle">
+        <tspan font-style="italic">d</tspan>/<tspan font-style="italic">dt</tspan> (∂<tspan font-style="italic">L</tspan>/∂<tspan font-style="italic">v</tspan><tspan font-size="5" dy="1.5">i</tspan><tspan dy="-1.5">) − ∂</tspan><tspan font-style="italic">L</tspan>/∂<tspan font-style="italic">q</tspan><tspan font-size="5" dy="1.5">i</tspan><tspan dy="-1.5"> = 0</tspan>
+      </text>
+
+      <text x="585" y="335" font-size="6.5" font-weight="700">3. Case Study: Galactic Structures</text>
+      <g fill="#3e4d5e" font-size="5">
+        <text x="585" y="345">To demonstrate the practical application of computa-</text>
+        <text x="585" y="352">tional techniques, we present a case study involving</text>
+        <text x="585" y="359">the analysis of galactic structures using image analysis.</text>
+      </g>
+
+      <text x="585" y="376" font-size="5.8" font-style="italic">3.1. Data Collection</text>
+      <g fill="#3e4d5e" font-size="5">
+        <text x="585" y="386">High-resolution images of a galaxy were obtained</text>
+        <text x="585" y="393">from space telescopes, capturing intricate details of</text>
+        <text x="585" y="400">its structure across multiple wavelengths.</text>
+      </g>
+    </g>
+
+    <!-- Right PDF Column -->
+    <g transform="translate(730 202)">
+      <rect x="0" y="0" width="128" height="72" rx="2" fill="url(#galaxyGlow)"/>
+      <ellipse cx="64" cy="36" rx="48" ry="13" transform="rotate(-14 64 36)" fill="url(#galaxyCore)"/>
+      <g fill="#FFFFFF" opacity="0.85">
+        <circle cx="16" cy="14" r="0.9"/><circle cx="38" cy="18" r="0.7"/><circle cx="88" cy="14" r="1"/>
+        <circle cx="110" cy="24" r="0.9"/><circle cx="24" cy="54" r="0.8"/><circle cx="102" cy="56" r="1"/>
+      </g>
+    </g>
+    <text x="794" y="284" font-family="Georgia, 'Times New Roman', serif" font-size="5" fill="#3e4d5e" text-anchor="middle">Figure 1: View of the Milky Way Galaxy</text>
+
+    <g font-family="Georgia, 'Times New Roman', serif" fill="#151c26">
+      <text x="730" y="300" font-size="5.8" font-style="italic">3.2. Image Processing Algorithms</text>
+      <g fill="#3e4d5e" font-size="5">
+        <text x="730" y="310">State-of-the-art image processing algorithms, includ-</text>
+        <text x="730" y="317">ing edge detection and feature extraction, reveal</text>
+        <text x="730" y="324">previously unnoticed structures in our observational</text>
+        <text x="730" y="331">capabilities.</text>
+      </g>
+
+      <text x="730" y="348" font-size="6.5" font-weight="700">4. Summary Metrics</text>
+      <g fill="#3e4d5e" font-size="5">
+        <text x="730" y="358">To quantitatively assess the impact of computational</text>
+        <text x="730" y="365">methods, key parameters are summarized below:</text>
+      </g>
+
+      <text x="794" y="378" font-size="5" font-weight="700" text-anchor="middle">Table 1: Summary of Galactic Structures Analysis</text>
+      <rect x="735" y="383" width="118" height="36" fill="none" stroke="#3e4d5e" stroke-width="0.6"/>
+      <line x1="735" y1="392" x2="853" y2="392" stroke="#3e4d5e" stroke-width="0.6"/>
+      <g font-size="4.8">
+        <text x="740" y="389.5" font-weight="700">Parameter</text>
+        <text x="824" y="389.5" font-weight="700" text-anchor="middle">Value</text>
+        <text x="740" y="399">Total Flux</text>
+        <text x="824" y="399" text-anchor="middle">2.1 × 10¹² J/s</text>
+        <text x="740" y="407">Average Brightness</text>
+        <text x="824" y="407" text-anchor="middle">4.5 × 10⁻¹⁵ W/m²</text>
+        <text x="740" y="415">Dominant Features</text>
+        <text x="824" y="415" text-anchor="middle">Spiral Arms, Nebulae</text>
+      </g>
+    </g>
+
+    <!-- Paper Footer -->
+    <text x="585" y="548" font-family="Georgia, 'Times New Roman', serif" font-size="5" font-style="italic" fill="#5c6e82">Preprint submitted to Journal of Computational Astrophysics and Data Science</text>
+    <text x="861" y="548" font-family="Georgia, 'Times New Roman', serif" font-size="5" fill="#5c6e82" text-anchor="end">July 1, 2024</text>
+  </g>
+  <rect x="1.5" y="1.5" width="897" height="577" rx="12" fill="none" stroke="#262626" stroke-width="3"/>
+</svg>

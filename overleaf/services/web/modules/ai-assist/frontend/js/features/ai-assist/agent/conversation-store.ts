@@ -2,12 +2,15 @@ import customLocalStorage from '@/infrastructure/local-storage'
 import getMeta from '@/utils/meta'
 import { TranscriptEntry, ToolCallRecord } from './agent-messages'
 import { ContextBreakdown } from './context/context-usage-types'
+import { userScope } from './user-storage'
 
 const MAX_STORED_BYTES = 500000
 const MAX_RESULT_CHARS = 4000
 
 const keyFor = (projectId: string, chatId?: string) =>
-  chatId ? `ai-assist:chat:${projectId}:${chatId}` : `ai-assist:chat:${projectId}`
+  chatId
+    ? `ai-assist:chat:${userScope(projectId)}:${chatId}`
+    : `ai-assist:chat:${userScope(projectId)}`
 
 /**
  * Cleans stored tool call results, unwrapping any legacy nested { truncated, preview }

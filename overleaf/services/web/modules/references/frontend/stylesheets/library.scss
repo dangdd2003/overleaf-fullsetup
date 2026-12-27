@@ -213,44 +213,6 @@
   margin-left: auto;
 }
 
-// Outermost in the heading row, after the reference manager badges
-.library-storage-usage {
-  display: flex;
-  align-items: center;
-  gap: var(--spacing-03);
-  min-width: 0;
-
-  .library-storage-usage-bar {
-    flex-shrink: 0;
-    width: 96px;
-    height: var(--spacing-03);
-    overflow: hidden;
-    border-radius: var(--border-radius-full);
-    background-color: var(--bg-tertiary-themed);
-  }
-
-  // Bootstrap's progress styles are not part of the page
-  .progress-bar {
-    height: 100%;
-    background-color: var(--bg-accent-01);
-
-    &.library-storage-usage-high {
-      background-color: var(--bg-warning-01);
-    }
-
-    &.library-storage-usage-full {
-      background-color: var(--bg-danger-01);
-    }
-  }
-}
-
-.library-storage-usage-label {
-  @include body-sm;
-  @include text-truncate;
-
-  color: var(--content-secondary-themed);
-}
-
 .library-sync-status-badge-anchor {
   border-radius: var(--bs-badge-border-radius);
 

@@ -1,4 +1,6 @@
-// The overview's section tabs wrap onto more lines instead of scrolling
+// The overview's and Manage AI's section tabs wrap onto more lines instead of
+// scrolling, which hides the later tabs on narrow screens
+#ai-assist-admin-container .ol-tabs > .nav-tabs-container > .nav-tabs,
 .ol-tabs .nav-tabs-container .nav-tabs.admin-stats-tabs {
   flex-wrap: wrap;
   min-width: 0;

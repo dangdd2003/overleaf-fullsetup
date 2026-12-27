@@ -39,10 +39,10 @@ const SUBMENU_GAP_PX = 2
 
 /**
  * The submenu opens beside the whole plus menu, not beside the row that
- * opened it: its anchor spans the menu's width and only takes the row's
- * height. A submenu placed to the right of that anchor starts at the menu's
- * right edge, and one flipped to the left ends at its left edge, so it can
- * never land on top of the menu it belongs to.
+ * opened it: its anchor spans the menu's width and height. A submenu placed to
+ * the right of that anchor starts at the menu's right edge, one flipped to the
+ * left ends at its left edge, and in a panel too narrow for either it opens
+ * above, so it does not land on top of the menu it belongs to.
  */
 export function submenuAnchor(trigger: HTMLElement) {
   return {
@@ -150,10 +150,11 @@ export function ComposerPlusMenu({
   pdfAreaSelecting = false,
 }: ComposerPlusMenuProps) {
   const { t } = useTranslation()
+  const webAllowed = toolGroupAllowed('webTools')
   const [searchAvailable, setSearchAvailable] = useState(false)
   useEffect(() => {
     setSearchAvailable(false)
-    if (!isOpen || !projectId || !isWebToolsAvailable() || !toolGroupAllowed('webTools')) return
+    if (!isOpen || !projectId || !isWebToolsAvailable() || !webAllowed) return
     const controller = new AbortController()
     fetch(`/ai-assist/projects/${encodeURIComponent(projectId)}/web-tools/search-availability`, {
       signal: controller.signal,
@@ -164,7 +165,7 @@ export function ComposerPlusMenu({
       })
       .catch(() => {})
     return () => controller.abort()
-  }, [isOpen, projectId])
+  }, [isOpen, projectId, webAllowed])
   const menuRef = useRef<HTMLDivElement>(null)
   const connectorsItemRef = useRef<HTMLButtonElement | null>(null)
   const submenuRef = useRef<HTMLDivElement | null>(null)
@@ -183,7 +184,9 @@ export function ComposerPlusMenu({
     setEnabled: setConnectorEnabled,
   } = useChatConnectors(chatId, { active: isOpen })
 
-  // Beside the Connectors row: right, else left, kept inside the viewport
+  // Beside the menu: right, else left, else above it, kept inside the panel,
+  // which clips whatever sticks out of it
+  const [panel, setPanel] = useState<Element | null>(null)
   const {
     refs,
     floatingStyles,
@@ -192,15 +195,14 @@ export function ComposerPlusMenu({
   } = useFloatingBox({
     open: submenuOpen && showConnectors,
     placement: 'right-end',
-    fallbackPlacements: ['left-end', 'right-start', 'left-start'],
+    fallbackPlacements: ['left-end', 'right-start', 'left-start', 'top-start'],
     gap: SUBMENU_GAP_PX,
-    // The anchor already spans the menu, so the box must not slide back
-    // along the axis it opens on
-    shiftMainAxis: false,
+    boundary: panel,
   })
   const setConnectorsItem = useCallback(
     (node: HTMLButtonElement | null) => {
       connectorsItemRef.current = node
+      setPanel(node?.closest('.ai-assist-panel') ?? null)
       refs.setReference(node)
       refs.setPositionReference(node ? submenuAnchor(node) : null)
     },
@@ -407,8 +409,8 @@ export function ComposerPlusMenu({
       {onTogglePdfArea && (
         <HoverHint
           description={!pdfViewerAvailable && !pdfAreaSelecting
-            ? t('ai_assist_pdf_area_needs_preview', 'Open the built-in PDF preview to select an area')
-            : t('ai_assist_pdf_area_select_hint', 'Draw a box on the PDF to send that part to the AI')}
+              ? t('ai_assist_pdf_area_needs_preview', 'Open the built-in PDF preview to select an area')
+              : t('ai_assist_pdf_area_select_hint', 'Draw a box on the PDF to send that part to the AI')}
         >
           <span
             className="d-block"

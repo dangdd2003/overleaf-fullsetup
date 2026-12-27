@@ -10,7 +10,6 @@ import { useTranslation } from "react-i18next";
 import { useProjectContext } from "@/shared/context/project-context";
 import AgentPanelHeader from "./agent-panel-header";
 import AiConsentNotice from "../ai-consent-notice";
-import AiCreditsExhaustedNotice from "../ai-credits-exhausted-notice";
 import "../../../../../stylesheets/ai-assist.scss";
 import OLButton from "@/shared/components/ol/ol-button";
 import OLTooltip from "@/shared/components/ol/ol-tooltip";
@@ -19,6 +18,7 @@ import { ArrowDown, NotePencil, SidebarSimple } from "@phosphor-icons/react";
 import { TranscriptEntry, prepareTranscriptForRetry } from "../../agent/agent-messages";
 import { ChatImage } from "../../providers/types";
 import { canOfferTryWithFast } from "../../providers/model-fallback";
+import { describeRequestFailure } from "../../providers/request-failure";
 import { RequestFailureActions } from "../retry-status";
 import { hasConsented, resolveChatModel } from "../../provider-store";
 import { AgentMode, MODE_LABELS } from "../../agent/agent-mode";
@@ -61,13 +61,15 @@ import {
   getStoredChatModel,
   getStoredChatSearch,
   setStoredChatSearch,
+  setStoredChatModel,
   newChatId,
   renameChat,
   saveChat,
   setActiveChatId,
   setStoredChatMode,
-  setStoredChatModel,
 } from "../../agent/chat-history-client";
+import { usePermissionsContext } from "@/features/ide-react/context/permissions-context";
+import { removeUnscopedChatStorage } from "../../agent/user-storage";
 import { ChatHistoryMenu } from "./chat-history-menu";
 import { AgentMessageView } from "./agent-message";
 import { RewindDialog, RewindChoice } from "./rewind-dialog";
@@ -124,8 +126,10 @@ import {
   userTurnsSinceBoundary,
 } from "../../agent/context/compaction";
 import { latestCompactIndex } from "../../agent/agent-messages";
+import AiCreditsExhaustedNotice from "../ai-credits-exhausted-notice";
 
 /** The PDF fields of the envelope: what the viewer shows and what the user picked in it. */
+
 function pdfEnvelopeFields(
   handle: ProjectHandle,
   pdfContext: PdfTurnContextSnapshot | null | undefined,
@@ -386,6 +390,8 @@ function AgentPanelInner({
     }
   }, [activeDock, setDock, setIsRightOpen]);
 
+  const { write: canEdit } = usePermissionsContext();
+  useEffect(removeUnscopedChatStorage, []);
   const [chatId, setChatId] = useState(() => getActiveChatId(projectId));
   const [webSearchEnabled, setWebSearchEnabledState] = useState(() => getStoredChatSearch(projectId, chatId));
   const setWebSearchEnabled = useCallback((enabled: boolean) => {
@@ -460,6 +466,7 @@ function AgentPanelInner({
     !state.running &&
     !state.stoppedByUser &&
     !needsConsent;
+  const showConsent = needsConsent || (unanswered && !hasConsented());
   const shownError: AgentState["error"] =
     state.error ??
     (unanswered && hasConsented()
@@ -1054,6 +1061,7 @@ function AgentPanelInner({
       attachments: attachmentRefs = [],
       attachedSelection: selectionRef,
       extraContext,
+      prompt,
       command,
       pdfContext,
       images,
@@ -1062,6 +1070,8 @@ function AgentPanelInner({
       attachments?: AttachmentRef[];
       attachedSelection?: AttachedSelection | null;
       extraContext?: string;
+      /** The prompt `text` is only the label of (see UserEntry.prompt). */
+      prompt?: string;
       command?: SlashCommandInvocation;
       pdfContext?: PdfTurnContextSnapshot | null;
       images?: ChatImage[];
@@ -1105,6 +1115,7 @@ function AgentPanelInner({
         webSearchEnabled,
         createdAt: Date.now(),
         attachments: initialAttachments,
+        ...(prompt ? { prompt } : {}),
         ...(command ? { command } : {}),
         ...(images && images.length > 0 ? { images } : {}),
         ...(queueing ? { pending: true } : {}),
@@ -1143,7 +1154,7 @@ function AgentPanelInner({
               updateTranscript((transcript) =>
                 transcript.filter((entry) => entry.id !== entryId),
               );
-              setRestoredDraft({ text, command });
+              setRestoredDraft({ text: prompt ?? text, command });
               setWebSearchEnabled(optimisticEntry.webSearchEnabled ?? true);
               return;
             }
@@ -1184,7 +1195,7 @@ function AgentPanelInner({
             text,
             attachments: attachmentsResolved,
             attachedSelection: selectionRef,
-            extraContext,
+            extraContext: extraContext ?? prompt,
             mode: state.mode,
             command,
             pdfContext,
@@ -1193,6 +1204,7 @@ function AgentPanelInner({
           if (takenBack()) return;
           const userEntry: TranscriptEntry = {
             ...built,
+            ...(prompt ? { prompt } : {}),
             webSearchEnabled: optimisticEntry.webSearchEnabled,
             id: entryId,
             createdAt: optimisticEntry.createdAt ?? Date.now(),
@@ -1295,6 +1307,7 @@ function AgentPanelInner({
       selection?: AttachedSelection | null,
       command?: SlashCommandInvocation,
       images?: ChatImage[],
+      prompt?: string,
     ) => {
       if (!hasProvider) {
         return;
@@ -1333,6 +1346,7 @@ function AgentPanelInner({
         text,
         attachments: finalAttachments,
         attachedSelection: finalSelection,
+        prompt,
         command,
         pdfContext,
         images: allImages.length > 0 ? allImages : undefined,
@@ -1409,6 +1423,7 @@ function AgentPanelInner({
     if (outcome !== "done" || !lastUser) return;
     void sendPrompt({
       text: lastUser.text,
+      ...(lastUser.prompt ? { prompt: lastUser.prompt } : {}),
       ...(lastUser.command ? { command: lastUser.command } : {}),
       ...(lastUser.images?.length ? { images: lastUser.images } : {}),
     });
@@ -1457,7 +1472,7 @@ function AgentPanelInner({
         if (waitingIdsRef.current.has(entryId)) {
           takenBackIdsRef.current.add(entryId);
         }
-        restore(entry.text, entry.command, entry.webSearchEnabled);
+        restore(entry.prompt ?? entry.text, entry.command, entry.webSearchEnabled);
         return;
       }
       void enqueueSend(async () => {
@@ -1466,7 +1481,7 @@ function AgentPanelInner({
         const unread = queued();
         if (!unread) return;
         queuedIdsRef.current.delete(entryId);
-        restore(unread.text, unread.command, unread.webSearchEnabled);
+        restore(unread.prompt ?? unread.text, unread.command, unread.webSearchEnabled);
       });
     },
     [enqueueSend, unqueueMessage, updateTranscript, setWebSearchEnabled],
@@ -1546,8 +1561,18 @@ function AgentPanelInner({
 
   const onPickStarter = useCallback(
     (picked: PickedStarter | string) => {
-      const text = typeof picked === "string" ? picked : picked.prompt;
-      void onSend(text);
+      if (typeof picked === "string" || !picked.label) {
+        void onSend(typeof picked === "string" ? picked : picked.prompt);
+        return;
+      }
+      void onSend(
+        picked.label,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        picked.prompt,
+      );
     },
     [onSend],
   );
@@ -1659,8 +1684,8 @@ function AgentPanelInner({
       setOpenedAtId(transcript.at(-1)?.id);
       setActiveChatId(projectId, id);
       setChatId(id);
-      setWebSearchEnabledState(getStoredChatSearch(projectId, id));
       setChatModel(getStoredChatModel(projectId, id));
+      setWebSearchEnabledState(getStoredChatSearch(projectId, id));
       setChatTitle(title);
       setStoredChatMode(projectId, id, mode);
       setState(
@@ -1733,7 +1758,20 @@ function AgentPanelInner({
       const clean = newTitle.trim();
       if (!clean) return;
       // A failed save rejects, so callers can keep the title the server has
-      await renameChat(projectId, id, clean);
+      await renameChat(projectId, id, clean).catch((error) => {
+        // The open chat is not on the server before its first message: saved
+        // now, with a final title, which that message would otherwise replace
+        if (id !== chatId || error?.response?.status !== 404) throw error;
+        return saveChat(
+          projectId,
+          id,
+          liveTranscriptRef.current,
+          stateRef.current.mode,
+          clean,
+          undefined,
+          true,
+        );
+      });
       if (id === chatId) {
         setChatTitle(clean);
       }
@@ -1816,17 +1854,28 @@ function AgentPanelInner({
       const prefix = transcript.slice(0, idx);
       const id = newChatId();
       unsavedChatIdsRef.current.add(id);
-      showChat(id, {
-        transcript: prefix,
-        mode: state.mode,
-        title: chatTitle
-          ? t("ai_assist_chat_fork_title", "__title__ (Fork)", {
-              title: chatTitle,
-            })
-          : t("ai_assist_chat_forked", "Forked chat"),
-      });
+      const forkTitle = (base: string) =>
+        t("ai_assist_chat_fork_title", "__title__ (Fork)", { title: base });
+      // Cut before the suffix: the server cuts a title to its first 60 characters
+      const title = chatTitle
+        ? forkTitle(chatTitle.slice(0, 60 - forkTitle("").length).trimEnd())
+        : t("ai_assist_chat_forked", "Forked chat");
+      showChat(id, { transcript: prefix, mode: state.mode, title });
+      // Saved now, so the fork is in the history before its first message, and
+      // with a final title, which that message would otherwise replace. A fork
+      // from the first message holds nothing yet, so it is not listed.
+      if (prefix.length > 0) {
+        saveChat(projectId, id, prefix, state.mode, title, undefined, true).catch(
+          () => {},
+        );
+      }
       setRestoredDraft({
-        text: entry.role === "compact" ? "" : entry.text,
+        text:
+          entry.role === "user"
+            ? (entry.prompt ?? entry.text)
+            : entry.role === "compact"
+              ? ""
+              : entry.text,
         command: entry.role === "user" ? entry.command : undefined,
       });
       const userMessageIds = prefix
@@ -1846,7 +1895,10 @@ function AgentPanelInner({
       if (idx === -1) return;
       const newTranscript = liveTranscriptRef.current.slice(0, idx);
       updateTranscript(() => newTranscript);
-      setRestoredDraft({ text: entry.text, command: entry.command });
+      setRestoredDraft({
+        text: entry.prompt ?? entry.text,
+        command: entry.command,
+      });
     },
     [updateTranscript],
   );
@@ -2159,7 +2211,7 @@ function AgentPanelInner({
             </div>
           )}
 
-          {(needsConsent || (unanswered && !hasConsented())) && (
+          {showConsent && (
             <AiConsentNotice variant="info" onConsent={onAllowConsent} />
           )}
 
@@ -2251,10 +2303,7 @@ function AgentPanelInner({
                       <p className="ai-assist-error-message">
                         {shownError.code === "revisionNotProposed"
                           ? t("ai_assist_revision_not_proposed")
-                          : t(
-                              "ai_assist_request_failed",
-                              "Couldn’t finish this request.",
-                            )}
+                          : describeRequestFailure(shownError)}
                       </p>
                     </div>
                     <RequestFailureActions
@@ -2279,7 +2328,8 @@ function AgentPanelInner({
           )}
         </div>
 
-        {!isAtBottom && (
+        {/* Hidden while consent is asked for, so it cannot cover the button */}
+        {!isAtBottom && !showConsent && (
           <HoverHint
             description={t("ai_assist_scroll_to_bottom", "Jump to latest")}
           >
@@ -2341,6 +2391,7 @@ function AgentPanelInner({
           userMessageId={rewindDialogState.entry.id}
           userMessageIds={rewindDialogState.userMessageIds}
           willFork={rewindDialogState.willFork}
+          canEdit={canEdit}
           initialChoice={rewindDialogState.initialChoice}
           onClose={() => setRewindDialogState(createClosedRewindDialogState())}
           onConfirm={handleRewindConfirm}

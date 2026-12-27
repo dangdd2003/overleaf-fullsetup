@@ -5,7 +5,6 @@ import { ProjectContext } from '@/shared/context/project-context'
 import { applyLiveSettingsUpdate } from '../agent/live-settings-updater'
 import { debugConsole } from '@/utils/debugging'
 import { AiAssistant } from '../assistant'
-import { type ChatModel, getStoredChatModel } from '../agent/chat-history-client'
 import {
   hasConsented,
   isWebToolsAvailable,
@@ -14,6 +13,7 @@ import {
 import { isConnectorsEnabled } from '../connectors/api'
 import { getChatConnectorIds } from '../connectors/chat-selection'
 import { type ProviderSettings } from '../providers/types'
+import { type ChatModel, getStoredChatModel } from '../agent/chat-history-client'
 import { useProjectHandle } from '../agent/use-project-handle'
 import { locateAnchorInText } from '../agent/latex-matcher'
 import {
@@ -52,6 +52,7 @@ import {
   setDetachedRun,
 } from '../agent/background/background-run-client'
 import { followDetachedRun } from '../agent/background/detached-run-follower'
+import { saveConversation } from '../agent/conversation-store'
 import { dispatchPdfResultHighlights } from '../pdf/result-highlights'
 
 const REPLAY_SETTLE_MS = 250
@@ -133,14 +134,14 @@ export function useAgentRun({
   // already written, which is shown at once rather than animated again
   const [catchingUp, setCatchingUp] = useState(false)
   const isFix = source === 'suggest-fix'
-  const chatModelRef = useRef(chatModel)
-  chatModelRef.current = chatModel
   const startGeneration = useRef(0)
   const currentRunIdRef = useRef<string | null>(null)
   // The last event of the followed run that the transcript holds
   const lastSeqRef = useRef(0)
   const streamCleanupRef = useRef<(() => void) | null>(null)
   const callMapRef = useRef<Map<string, string>>(new Map())
+  const chatModelRef = useRef(chatModel)
+  chatModelRef.current = chatModel
   const chatIdRef = useRef(chatId)
   chatIdRef.current = chatId
 
@@ -622,6 +623,11 @@ export function useAgentRun({
           stoppedByUser: false,
           error: null,
         }))
+        // A reload during the run replays only the reply, so the message it
+        // answers has to be in the saved chat already
+        if (!isFix && runChatId) {
+          saveConversation(projectId, runChatId, transcript)
+        }
       }
 
       try {
@@ -918,7 +924,7 @@ export function useAgentRun({
         payload,
         mode,
         assistant.settings,
-        chosenModel === 'fast' ? runModel : 'advanced'
+        runModel
       )
       const startedAt = Date.now()
       setDetachedRun(projectId, runChatId, { runId, startedAt })

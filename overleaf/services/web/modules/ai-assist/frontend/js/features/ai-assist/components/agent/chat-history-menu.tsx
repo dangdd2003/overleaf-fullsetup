@@ -9,6 +9,7 @@ import {
   X,
 } from "@phosphor-icons/react";
 import OLTooltip from "@/shared/components/ol/ol-tooltip";
+import ConfirmActionModal from "../admin/confirm-action-modal";
 import { useFloatingBox } from "../../floating/use-floating-box";
 import { ChatSummary, listChats } from "../../agent/chat-history-client";
 
@@ -53,6 +54,7 @@ export function ChatHistoryMenu({
   const [failed, setFailed] = useState(false);
   const [editingChatId, setEditingChatId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState("");
+  const [chatToDelete, setChatToDelete] = useState<ChatSummary | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const toggleRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLUListElement | null>(null);
@@ -104,7 +106,8 @@ export function ChatHistoryMenu({
   // Closing on everything but this menu and the toggle: clicks inside it,
   // such as the rename input, must not be eaten by root-close.
   useEffect(() => {
-    if (!open) return;
+    // The confirmation is outside the menu, which stays open behind it
+    if (!open || chatToDelete) return;
     const onMouseDown = (event: MouseEvent) => {
       const node = event.target as Node;
       if (
@@ -118,7 +121,7 @@ export function ChatHistoryMenu({
     };
     document.addEventListener("mousedown", onMouseDown);
     return () => document.removeEventListener("mousedown", onMouseDown);
-  }, [open]);
+  }, [open, chatToDelete]);
 
   const closeMenu = useCallback(() => {
     setOpen(false);
@@ -153,6 +156,21 @@ export function ChatHistoryMenu({
     },
     [chats, editTitle, onRename],
   );
+
+  const confirmDelete = () => {
+    if (!chatToDelete) return;
+    const { id } = chatToDelete;
+    setChatToDelete(null);
+    onDelete(id)
+      .then(() =>
+        setChats((current) =>
+          current ? current.filter((c) => c.id !== id) : current,
+        ),
+      )
+      .catch(() => {
+        // Delete failed: the chat stays in the list
+      });
+  };
 
   const label = t("ai_assist_chat_history", "Chat history");
 
@@ -296,17 +314,7 @@ export function ChatHistoryMenu({
                             aria-label={t("delete", "Delete")}
                             onClick={(event) => {
                               event.stopPropagation();
-                              onDelete(chat.id)
-                                .then(() =>
-                                  setChats((current) =>
-                                    current
-                                      ? current.filter((c) => c.id !== chat.id)
-                                      : current,
-                                  ),
-                                )
-                                .catch(() => {
-                                  // Delete failed: the chat stays in the list
-                                });
+                              setChatToDelete(chat);
                             }}
                           >
                             <Trash size={15} weight="bold" />
@@ -320,6 +328,24 @@ export function ChatHistoryMenu({
             })
           )}
         </ul>
+      )}
+      {chatToDelete && (
+        <ConfirmActionModal
+          show
+          title={t("ai_assist_delete_chat_title", "Delete chat?")}
+          body={t(
+            "ai_assist_delete_chat_confirm",
+            'Delete "__title__"? You cannot undo this action.',
+            {
+              title:
+                chatToDelete.title ||
+                t("ai_assist_untitled_chat", "Untitled chat"),
+            },
+          )}
+          confirmLabel={t("delete", "Delete")}
+          onConfirm={confirmDelete}
+          onHide={() => setChatToDelete(null)}
+        />
       )}
     </>
   );

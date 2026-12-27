@@ -49,6 +49,7 @@ describe('reference linking widgets', function () {
     render(<ZoteroLinkingWidget />)
     const link = screen.getByRole('link', { name: /Link/ })
     expect(link.getAttribute('href')).to.equal('/auth/zotero/oauth')
+    expect(screen.queryByText('Connected')).to.be.null
   })
 
   it('offers to unlink after confirmation when the account is linked', function () {
@@ -58,6 +59,7 @@ describe('reference linking widgets', function () {
         <ZoteroLinkingWidget />
       </UserSettingsProvider>
     )
+    expect(screen.getByText('Connected')).to.exist
     expect(screen.queryByRole('link', { name: /Link/ })).to.be.null
     fireEvent.click(screen.getByRole('button', { name: /Unlink/ }))
     return screen

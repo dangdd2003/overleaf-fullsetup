@@ -148,7 +148,12 @@ export default function AgentPanelHeader({
             value={draft}
             onChange={e => setDraft(e.target.value)}
             onKeyDown={onKeyDown}
-            onBlur={commitRename}
+            onBlur={event => {
+              // Still the active element: the window or tab lost the focus,
+              // not the box, which stays open for when the user comes back
+              if (document.activeElement === event.target) return
+              commitRename()
+            }}
             maxLength={60}
           />
           <button
