@@ -45,11 +45,26 @@ run_latexmk() {
   "$@" $engine
 }
 
+# Says at the end of the log which compiler ran in place of PhiTeX, and the
+# packages it named, for the message in the editor (phitex-fallback-toast.tsx)
+tell_editor() {
+  [ -e "$work/unsupported" ] && [ -f "$outdir/output.log" ] || return 0
+  case $engine in
+  -lualatex) compiler=lualatex ;;
+  -xelatex) compiler=xelatex ;;
+  *) compiler=pdflatex ;;
+  esac
+  packages=$(cat "$work/unsupported")
+  echo "PhiTeX fell back to $compiler.${packages:+ Unsupported packages: $packages}" >>"$outdir/output.log"
+}
+
 # Not for PhiTeX: a syntax check, a main file that latexmk has to make first
 # (knitr), and what it could not compile before
 if [ -n "$CHKTEX_EXIT_ON_ERROR$CHKTEX_VALIDATE" ] || [ ! -f "$main" ] || [ -e "$work/unsupported" ]; then
   run_latexmk "$@"
-  exit
+  status=$?
+  [ -n "$CHKTEX_EXIT_ON_ERROR$CHKTEX_VALIDATE" ] || tell_editor
+  exit $status
 fi
 
 # latexmk runs programs that PhiTeX does not: by its own rules, those of
@@ -160,9 +175,12 @@ if [ $code -gt 1 ] || [ -n "$unsupported" ] || { [ $code = 1 ] && [ -n "$first" 
   status=$?
   if [ $code -gt 1 ] || [ -n "$unsupported" ] || [ $status = 0 ]; then
     stop_engine
-    # not for a crash after an edit, which may not come again
-    [ -z "$unsupported$first" ] || touch "$work/unsupported"
+    # not for a crash after an edit, which may not come again. With the package
+    # that PhiTeX names: the first one that needs LuaLaTeX
+    [ -z "$unsupported$first" ] ||
+      sed -n 's/.* needs LuaLaTeX (it loads \([^)]*\)).*/\1/p' "$work/engine.log" >"$work/unsupported"
   fi
+  tell_editor
   exit $status
 fi
 touch "$work/compiled"

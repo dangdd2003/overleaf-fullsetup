@@ -6164,6 +6164,8 @@
   "personal_access_token_scope_mcp": "AI アシスタント（MCP）",
   "personal_access_token_scopes": "トークンの権限",
   "personal_library": "個人ライブラリ",
+  "phitex_fell_back_unsupported_features": "このドキュメントはPhiTeXがサポートしていないパッケージまたは機能を使用しているため、PhiTeX では __compiler__ が使用されました",
+  "phitex_fell_back_unsupported_packages": "サポートされていないパッケージのため、PhiTeX では __compiler__ が使用されました：__packages__",
   "photo_of_person": "__name__ の写真",
   "pl": "ポーランド語",
   "planned_maintenance": "定期メンテナンス",

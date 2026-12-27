@@ -6197,6 +6197,8 @@
   "personal_access_token_scope_mcp": "Asystent AI (MCP)",
   "personal_access_token_scopes": "Uprawnienia tokena",
   "personal_library": "Biblioteka osobista",
+  "phitex_fell_back_unsupported_features": "PhiTeX przełączył się na __compiler__, ponieważ ten dokument używa pakietów lub funkcji, których nie obsługuje",
+  "phitex_fell_back_unsupported_packages": "PhiTeX przełączył się na __compiler__ z powodu nieobsługiwanych pakietów: __packages__",
   "photo_of_person": "Zdjęcie: __name__",
   "pl": "Polski",
   "planned_maintenance": "Planowana konserwacja",

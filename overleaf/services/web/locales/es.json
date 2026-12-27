@@ -6135,6 +6135,8 @@
   "personal_access_token_scope_mcp": "Asistente de IA (MCP)",
   "personal_access_token_scopes": "Permisos del token",
   "personal_library": "Biblioteca personal",
+  "phitex_fell_back_unsupported_features": "PhiTeX usó __compiler__ en su lugar porque este documento usa paquetes o funciones que no admite",
+  "phitex_fell_back_unsupported_packages": "PhiTeX usó __compiler__ en su lugar debido a paquetes no compatibles: __packages__",
   "photo_of_person": "Foto de __name__",
   "pick_up_where_you_left_off": "Continúa donde lo dejaste",
   "pl": "Polaco",

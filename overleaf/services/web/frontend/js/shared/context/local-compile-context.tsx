@@ -37,6 +37,7 @@ import { debugConsole } from '@/utils/debugging'
 import { useProjectContext } from './project-context'
 import { useEditorContext } from './editor-context'
 import { buildFileList } from '../../features/pdf-preview/util/file-list'
+import { showPhitexFallbackToast } from '@/features/pdf-preview/components/phitex-fallback-toast'
 import { useLayoutContext } from './layout-context'
 import { useUserContext } from './user-context'
 import { useFileTreeData } from '@/shared/context/file-tree-data-context'
@@ -528,6 +529,13 @@ export const LocalCompileProvider: FC<React.PropsWithChildren> = ({
   useEffect(() => {
     compiler.isLive = () => usesPhitex
   }, [compiler, usesPhitex])
+
+  // says when another compiler ran in place of PhiTeX
+  useEffect(() => {
+    if (usesPhitex && rawLog) {
+      showPhitexFallbackToast(rawLog)
+    }
+  }, [usesPhitex, rawLog])
 
   // keep draft setting in sync with the compiler
   useEffect(() => {

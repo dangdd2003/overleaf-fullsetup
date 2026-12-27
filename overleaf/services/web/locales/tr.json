@@ -6103,6 +6103,8 @@
   "personal_access_token_scope_mcp": "Yapay zeka asistanı (MCP)",
   "personal_access_token_scopes": "Belirteç izinleri",
   "personal_library": "Kişisel kütüphane",
+  "phitex_fell_back_unsupported_features": "Bu belge PhiTeX'in desteklemediği paketler veya özellikler kullandığı için PhiTeX, __compiler__ derleyicisini kullandı",
+  "phitex_fell_back_unsupported_packages": "Desteklenmeyen paketler nedeniyle PhiTeX, __compiler__ derleyicisini kullandı: __packages__",
   "photo_of_person": "__name__ adlı kişinin fotoğrafı",
   "pick_up_where_you_left_off": "Bıraktığınız yerden devam edin",
   "pl": "Lehçe",

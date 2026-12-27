@@ -6125,6 +6125,8 @@
   "personal_access_token_scope_mcp": "AI 어시스턴트 (MCP)",
   "personal_access_token_scopes": "토큰 권한",
   "personal_library": "개인 라이브러리",
+  "phitex_fell_back_unsupported_features": "이 문서가 PhiTeX에서 지원하지 않는 패키지 또는 기능을 사용하여 PhiTeX 대신 __compiler__이(가) 사용되었습니다",
+  "phitex_fell_back_unsupported_packages": "지원되지 않는 패키지로 인해 PhiTeX 대신 __compiler__이(가) 사용되었습니다: __packages__",
   "photo_of_person": "__name__의 사진",
   "pl": "폴란드어",
   "planned_maintenance": "플랜 유지",

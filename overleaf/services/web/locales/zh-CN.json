@@ -5868,6 +5868,8 @@
   "personal_access_token_scopes": "令牌权限",
   "personal_library": "个人库",
   "personalized_onboarding": "个性化入门",
+  "phitex_fell_back_unsupported_features": "由于本文档使用了 PhiTeX 不支持的宏包或功能，PhiTeX 已改用 __compiler__",
+  "phitex_fell_back_unsupported_packages": "由于不支持的宏包，PhiTeX 已改用 __compiler__：__packages__",
   "photo_of_person": "__name__ 的照片",
   "pick_up_where_you_left_off": "从上次中断的地方继续",
   "pl": "波兰语",

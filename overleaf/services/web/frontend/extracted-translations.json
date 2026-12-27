@@ -5295,6 +5295,8 @@
   "personal_access_token_scope_mcp": "",
   "personal_access_token_scopes": "",
   "personal_library": "",
+  "phitex_fell_back_unsupported_features": "",
+  "phitex_fell_back_unsupported_packages": "",
   "pick_up_where_you_left_off": "",
   "place_of_publication_or_event_location": "",
   "plan": "",

@@ -6023,6 +6023,8 @@
   "personal_access_token_scopes": "Token-Berechtigungen",
   "personal_library": "Persönliche Bibliothek",
   "personalized_onboarding": "Personalisiertes Onboarding",
+  "phitex_fell_back_unsupported_features": "PhiTeX wich auf __compiler__ aus, weil dieses Dokument Pakete oder Funktionen verwendet, die nicht unterstützt werden",
+  "phitex_fell_back_unsupported_packages": "PhiTeX wich wegen nicht unterstützter Pakete auf __compiler__ aus: __packages__",
   "photo_of_person": "Foto von __name__",
   "pick_up_where_you_left_off": "Mach da weiter, wo du aufgehört hast",
   "pl": "Polnisch",

@@ -52,6 +52,13 @@ latexmk then compiles it until the container of the project ends or the user cho
 "Recompile from scratch". When errors are left, or PhiTeX crashed after an edit, the
 next compile tries PhiTeX again.
 
+The editor then says so at the bottom of the page, once: which compiler ran in place of
+PhiTeX, and the package that PhiTeX names, the first one that needs LuaLaTeX. For other
+reasons PhiTeX names none, and the message says packages or features. `compile.sh`
+adds this line at the end of the log, which the editor reads:
+
+    PhiTeX fell back to lualatex. Unsupported packages: luacode
+
 What differs from latexmk:
 
 - `\jobname` is the name of the main file, not `output`.

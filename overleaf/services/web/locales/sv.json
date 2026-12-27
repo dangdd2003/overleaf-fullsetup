@@ -6022,6 +6022,8 @@
   "personal_access_token_scope_mcp": "AI-assistent (MCP)",
   "personal_access_token_scopes": "Token-behörigheter",
   "personal_library": "Personligt bibliotek",
+  "phitex_fell_back_unsupported_features": "PhiTeX använde __compiler__ i stället eftersom dokumentet använder paket eller funktioner som det inte stöder",
+  "phitex_fell_back_unsupported_packages": "PhiTeX använde __compiler__ i stället på grund av paket som inte stöds: __packages__",
   "photo_of_person": "Foto av __name__",
   "pick_up_where_you_left_off": "Fortsätt där du slutade",
   "pl": "Polska",

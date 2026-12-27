@@ -6177,6 +6177,8 @@
   "personal_access_token_scope_mcp": "AI asistent (MCP)",
   "personal_access_token_scopes": "Oprávnění tokenu",
   "personal_library": "Osobní knihovna",
+  "phitex_fell_back_unsupported_features": "PhiTeX přešel na __compiler__, protože tento dokument používá balíčky nebo funkce, které nepodporuje",
+  "phitex_fell_back_unsupported_packages": "PhiTeX přešel na __compiler__ kvůli nepodporovaným balíčkům: __packages__",
   "photo_of_person": "Fotka: __name__",
   "pl": "Polština",
   "planned_maintenance": "Plánovaná odstávka",

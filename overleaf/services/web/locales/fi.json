@@ -6182,6 +6182,8 @@
   "personal_access_token_scope_mcp": "Tekoälyavustaja (MCP)",
   "personal_access_token_scopes": "Tunnisteen käyttöoikeudet",
   "personal_library": "Henkilökohtainen kirjasto",
+  "phitex_fell_back_unsupported_features": "PhiTeX käytti __compiler__-kääntäjää, koska tämä asiakirja käyttää paketteja tai ominaisuuksia, joita se ei tue",
+  "phitex_fell_back_unsupported_packages": "PhiTeX käytti __compiler__-kääntäjää tukemattomien pakettien vuoksi: __packages__",
   "photo_of_person": "Valokuva: __name__",
   "pl": "Puola",
   "planned_maintenance": "Suunniteltu ylläpito",

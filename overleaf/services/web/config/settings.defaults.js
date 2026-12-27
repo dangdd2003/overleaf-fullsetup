@@ -1366,6 +1366,10 @@ module.exports = {
       ),
       Path.resolve(
         __dirname,
+        '../frontend/js/features/pdf-preview/components/phitex-fallback-toast'
+      ),
+      Path.resolve(
+        __dirname,
         '../modules/pandoc-conversions/frontend/js/conversion-toasts.tsx'
       ),
       ...pythonRunnerImport('components/editor/python/python-output-toasts.tsx'),

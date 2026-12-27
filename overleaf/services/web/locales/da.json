@@ -5895,6 +5895,8 @@
   "personal_access_token_scopes": "Tokentilladelser",
   "personal_library": "Personligt bibliotek",
   "personalized_onboarding": "Personaliseret onboarding",
+  "phitex_fell_back_unsupported_features": "PhiTeX skiftede til __compiler__, fordi dette dokument bruger pakker eller funktioner, det ikke understøtter",
+  "phitex_fell_back_unsupported_packages": "PhiTeX skiftede til __compiler__ på grund af ikke-understøttede pakker: __packages__",
   "photo_of_person": "Foto af __name__",
   "pick_up_where_you_left_off": "Fortsæt der, hvor du slap",
   "pl": "Polsk",

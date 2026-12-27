@@ -6057,6 +6057,8 @@
   "personal_access_token_scope_mcp": "AI-assistent (MCP)",
   "personal_access_token_scopes": "Tokenmachtigingen",
   "personal_library": "Persoonlijke bibliotheek",
+  "phitex_fell_back_unsupported_features": "PhiTeX is teruggevallen op __compiler__ omdat dit document pakketten of functies gebruikt die het niet ondersteunt",
+  "phitex_fell_back_unsupported_packages": "PhiTeX is teruggevallen op __compiler__ vanwege niet-ondersteunde pakketten: __packages__",
   "photo_of_person": "Foto van __name__",
   "pick_up_where_you_left_off": "Ga verder waar je was gebleven",
   "pl": "Pools",

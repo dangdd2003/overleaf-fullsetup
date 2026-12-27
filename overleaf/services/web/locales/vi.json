@@ -5828,6 +5828,8 @@
   "personal_library": "Thư viện cá nhân",
   "personalized_onboarding": "Hướng dẫn làm quen cá nhân hóa",
   "personalized_support": "Hỗ trợ cá nhân hóa",
+  "phitex_fell_back_unsupported_features": "Do tài liệu này sử dụng gói hoặc tính năng mà PhiTeX không hỗ trợ, PhiTeX đã chuyển sang __compiler__",
+  "phitex_fell_back_unsupported_packages": "Do có gói không được hỗ trợ, PhiTeX đã chuyển sang __compiler__: __packages__",
   "photo_of_person": "Ảnh của __name__",
   "pick_up_where_you_left_off": "Tiếp tục từ nơi bạn đã dừng lại",
   "pl": "Tiếng Ba Lan",

@@ -6098,6 +6098,8 @@
   "personal_access_token_scope_mcp": "Assistente IA (MCP)",
   "personal_access_token_scopes": "Autorizzazioni del token",
   "personal_library": "Libreria personale",
+  "phitex_fell_back_unsupported_features": "PhiTeX è passato a __compiler__ perché questo documento usa pacchetti o funzionalità non supportate",
+  "phitex_fell_back_unsupported_packages": "PhiTeX è passato a __compiler__ a causa di pacchetti non supportati: __packages__",
   "photo_of_person": "Foto di __name__",
   "pick_up_where_you_left_off": "Riprendi da dove hai lasciato",
   "pl": "Polacco",

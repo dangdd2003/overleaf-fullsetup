@@ -6091,6 +6091,8 @@
   "personal_access_token_scope_mcp": "ИИ-ассистент (MCP)",
   "personal_access_token_scopes": "Разрешения токена",
   "personal_library": "Личная библиотека",
+  "phitex_fell_back_unsupported_features": "PhiTeX переключился на __compiler__, так как этот документ использует пакеты или функции, которые он не поддерживает",
+  "phitex_fell_back_unsupported_packages": "PhiTeX переключился на __compiler__ из-за неподдерживаемых пакетов: __packages__",
   "photo_of_person": "Фото: __name__",
   "pick_up_where_you_left_off": "Продолжите с того места, где остановились",
   "pl": "Польский",
