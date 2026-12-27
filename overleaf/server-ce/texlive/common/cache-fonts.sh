@@ -52,9 +52,10 @@ for line in io.lines(os.getenv("FONT_LIST")) do
 end
 EOF
 
-# One LuaTeX per CPU, as many as memory allows for a CJK font each
+# One LuaTeX per CPU, as many as memory allows at 6 GB each: four at once
+# ran out of memory on a 16 GB machine
 jobs=$(nproc)
-memory_jobs=$(awk '/^MemAvailable:/ { print int($2 / 1600000) }' /proc/meminfo)
+memory_jobs=$(awk '/^MemAvailable:/ { print int($2 / 6000000) }' /proc/meminfo)
 [ "$memory_jobs" -lt "$jobs" ] && jobs=$memory_jobs
 [ "$jobs" -ge 1 ] || jobs=1
 split -n "r/$jobs" fonts part.

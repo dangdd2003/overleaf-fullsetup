@@ -36,7 +36,7 @@ RUN echo "ttf-mscorefonts-installer msttcorefonts/accepted-mscorefonts-eula sele
     fonts=$(apt-cache search --names-only '^fonts-' | awk '{ print $1 }' | \
       grep -vE '^fonts-(mathematica|ubuntu-classic|.*-docs?|yozvox-.*)$') && \
     apt-get install -y --no-install-recommends \
-      $fonts culmus culmus-fancy gsfonts t1-cyrillic ttf-bitstream-vera ttf-mscorefonts-installer && \
+      $fonts culmus fonts-culmus-fancy gsfonts t1-cyrillic ttf-bitstream-vera ttf-mscorefonts-installer && \
     test -e /usr/share/fonts/truetype/msttcorefonts/Arial.ttf && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 COPY --from=fonts /google-fonts /usr/share/fonts/truetype/google-fonts
