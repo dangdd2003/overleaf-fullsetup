@@ -2,7 +2,6 @@ import { OLDropdownHeader } from '@/shared/components/ol/ol-dropdown-menu'
 import { ToolbarButtonMenu } from './button-menu'
 import MaterialIcon from '../../../../shared/components/material-icon'
 import { useTranslation } from 'react-i18next'
-import { useEditorContext } from '@/shared/context/editor-context'
 import { memo, useRef, useCallback } from 'react'
 import OLListGroupItem from '@/shared/components/ol/ol-list-group-item'
 import sparkleWhite from '@/shared/svgs/sparkle-small-white.svg'
@@ -15,13 +14,13 @@ import * as commands from '../../extensions/toolbar/commands'
 import { useCodeMirrorViewContext } from '../codemirror-context'
 import { emitToolbarEvent } from '../../extensions/toolbar/utils/analytics'
 import getMeta from '@/utils/meta'
-import { findGenerator } from './ai-generators'
+import { findGenerator, useWritefull } from './ai-generators'
 
 export const findTableGenerator = () => findGenerator('table')
 
 export const TableDropdown = memo(function TableDropdown() {
   const { t } = useTranslation()
-  const { writefullInstance } = useEditorContext()
+  const writefullInstance = useWritefull()
   const showAiFeaturesDisabled = getMeta('ol-showAiFeaturesDisabled')
   const selectSizeDropdown = useDropdown()
   const target = useRef<any>(null)

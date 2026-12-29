@@ -7,6 +7,7 @@ import {
   StateField,
   TransactionSpec,
 } from '@codemirror/state'
+import { language } from '@codemirror/language'
 import { loadMathJax } from '../../mathjax/load-mathjax'
 import { descendantsOfNodeWithType } from '../utils/tree-query'
 import {
@@ -20,6 +21,9 @@ import { nodeHasError } from '../utils/tree-operations/common'
 import { documentEnvironments } from '../languages/latex/document-environments'
 import { repositionAllTooltips } from './tooltips-reposition'
 import { closeAllContextMenusEffect } from '../utils/close-all-context-menus-effect'
+import { TypstLanguage } from '../languages/typst/typst-language'
+import { typstMathAt } from '../languages/typst/math/math-at'
+import { typstMathToLatex } from '../languages/typst/math/to-latex'
 
 const HIDE_TOOLTIP_EVENT = 'editor:hideMathTooltip'
 
@@ -170,6 +174,10 @@ const getMathContainer = (state: EditorState) => {
     return null
   }
 
+  if (state.facet(language) === TypstLanguage) {
+    return getTypstMathContainer(state, range.from)
+  }
+
   // if anywhere inside Math, find the whole Math node
   const ancestorNode = mathAncestorNode(state, range.from)
   if (!ancestorNode) return null
@@ -180,6 +188,22 @@ const getMathContainer = (state: EditorState) => {
   if (nodeHasError(ancestorNode)) return null
 
   return parseMathContainer(state, node, ancestorNode)
+}
+
+// with no content when the equation cannot be shown, to stay hidden in it
+const getTypstMathContainer = (
+  state: EditorState,
+  pos: number
+): MathContainer | null => {
+  const math = typstMathAt(state.doc, pos)
+  return (
+    math && {
+      content: typstMathToLatex(math.source) ?? '',
+      displayMode: math.display,
+      passToMathJax: true,
+      pos: math.pos,
+    }
+  )
 }
 
 const buildTooltipContent = (

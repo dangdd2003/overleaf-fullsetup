@@ -1,4 +1,8 @@
 import path from 'node:path'
+import { hasRChunks, isBuildScript } from '../../shared/file-format.mjs'
+import { changesRCode } from './AiAssistLatexGuard.mjs'
+import { normalizeProjectPath } from './AiAssistProjectPath.mjs'
+import { requestAddress } from './web-fetch/urls.mjs'
 
 export const MODES = ['manual', 'acceptEdits', 'plan']
 export const DEFAULT_MODE = 'manual'
@@ -18,7 +22,23 @@ export function normalizeMode(value) {
   return typeof value === 'string' && MODES.includes(value) ? value : DEFAULT_MODE
 }
 
-export const FILE_EDIT_TOOLS = new Set(['edit_file', 'create_file'])
+/** Changes a name in every file that uses it. */
+export const RENAME_TOOL = 'rename_symbol'
+
+/** Change which files the project has, not their text. */
+export const FILE_TREE_TOOLS = new Set(['move_file', 'delete_file'])
+
+/** Planned before the user is asked, by checkFileChange in AiAssistTools. */
+export const FILE_CHANGE_TOOLS = new Set([RENAME_TOOL, ...FILE_TREE_TOOLS])
+
+export const FILE_EDIT_TOOLS = new Set([
+  'edit_file',
+  'create_file',
+  ...FILE_CHANGE_TOOLS,
+])
+
+/** Reads the user's own Library of references, not the project. */
+export const LIBRARY_TOOL = 'search_library'
 
 /** Writes to a comment thread. The document's text does not change. */
 export const COMMENT_TOOLS = new Set([
@@ -63,6 +83,7 @@ export const READ_ONLY_TOOLS = new Set([
   'read_file',
   'search_text',
   'search_project',
+  LIBRARY_TOOL,
   'get_compile_result',
   'get_compile_log',
   'view_compiled_pdf_page',
@@ -136,6 +157,7 @@ const TOOL_GROUPS = {
     'read_file',
     'search_text',
     'search_project',
+    LIBRARY_TOOL,
   ]),
   editingTools: FILE_EDIT_TOOLS,
   compileTools: new Set([
@@ -175,21 +197,54 @@ export function isInstructionPath(filePath) {
 }
 
 /**
- * web_fetch reads a URL the model chose. It runs freely only when the URL or
- * its host already came up in this conversation (a search result, a link in
- * the project, a URL the user typed). Anything else asks.
+ * Whether the compiler runs the whole file as a program: a latexmk
+ * configuration, the R files that R loads by itself or a chunk sources (the
+ * compile loads saved R data, and R runs promises in it), and Asymptote,
+ * MetaPost and PostScript, whose programs read any file.
+ */
+export function isProgramPath(filePath) {
+  const normalized = normalizeProjectPath(filePath)
+  if (!normalized) return false
+  return (
+    isBuildScript(normalized) ||
+    /(?:^|\/)\.r(?:profile|environ)$|\.(?:r|rdata|rda|rds|asy|mp|epsi?|ps|pro)$/i.test(
+      normalized
+    )
+  )
+}
+
+/** A file that code already in a document can load by its name. */
+export const isLoadedByName = filePath =>
+  /\.(?:py|lua|sh)$/i.test(normalizeProjectPath(filePath) ?? '')
+
+/**
+ * Whether the write changes what the agent is told or what the next compile
+ * runs as a program. `runsCode` is what the plan of an edit found; an edit of a
+ * file with R code that comes without one is taken to change it.
+ */
+function needsApproval(toolName, filePath, runsCode, args) {
+  if (isInstructionPath(filePath) || isProgramPath(filePath)) return true
+  const normalized = normalizeProjectPath(filePath)
+  if (toolName === 'create_file') {
+    return (
+      runsCode === true ||
+      isLoadedByName(filePath) ||
+      changesRCode(normalized ?? '', '', String(args?.content ?? ''))
+    )
+  }
+  return runsCode ?? hasRChunks(normalized)
+}
+
+/**
+ * web_fetch reads a URL the model chose. It runs freely only when the user's
+ * saved links hold that URL (a search result, a link on a page it read, a URL
+ * the user typed or approved) or its whole site (typed, or always allowed).
+ * Anything else asks. `knownUrls` is a Set, or ownerLinks in cache-store.mjs.
  */
 export function isKnownUrl(url, knownUrls) {
-  if (typeof url !== 'string' || !url || !(knownUrls instanceof Set)) {
-    return false
-  }
-  if (knownUrls.has(url)) return true
-  try {
-    const parsed = new URL(url)
-    return knownUrls.has(parsed.origin)
-  } catch {
-    return false
-  }
+  const address = requestAddress(url)
+  if (!address || typeof knownUrls?.has !== 'function') return false
+  return knownUrls.has(address.href) || knownUrls.has(address.origin)
 }
 
 export function isConnectorTool(name) {
@@ -232,9 +287,9 @@ export const PRESENT_PLAN_SPEC = {
 /**
  * @param {Mode} mode
  * @param {string} toolName
- * @param {{ permission?: ToolPermission, readOnly?: boolean, destructive?: boolean, path?: string }} [options]
- * @param {{ args?: object, knownUrls?: Set<string> }} [context] the call's
- *   arguments, and the URLs and hosts already seen in the conversation
+ * @param {{ permission?: ToolPermission, readOnly?: boolean, destructive?: boolean, path?: string, runsCode?: boolean }} [options]
+ * @param {{ args?: object, knownUrls?: { has(url: string): boolean } }} [context]
+ *   the call's arguments, and the URLs and sites web_fetch may open freely
  * @returns {Decision}
  */
 export function decide(mode, toolName, options = {}, context = {}) {
@@ -268,10 +323,23 @@ export function decide(mode, toolName, options = {}, context = {}) {
     return 'allow'
   }
 
+  if (FILE_CHANGE_TOOLS.has(toolName)) {
+    if (normMode === 'plan') return 'deny'
+    // A deletion is confirmed every time. The others are when their plan says
+    // that they touch code or instructions, or when there is no plan.
+    if (toolName === 'delete_file' || options?.runsCode !== false) return 'ask'
+    return normMode === 'acceptEdits' ? 'allow' : 'ask'
+  }
+
   if (FILE_EDIT_TOOLS.has(toolName) || PROJECT_SETTINGS_TOOLS.has(toolName)) {
     if (normMode === 'plan') return 'deny'
     const path = options?.path ?? context?.args?.path
-    if (FILE_EDIT_TOOLS.has(toolName) && isInstructionPath(path)) return 'ask'
+    if (
+      FILE_EDIT_TOOLS.has(toolName) &&
+      needsApproval(toolName, path, options?.runsCode, context?.args)
+    ) {
+      return 'ask'
+    }
     if (normMode === 'acceptEdits') return 'allow'
     return 'ask' // manual
   }

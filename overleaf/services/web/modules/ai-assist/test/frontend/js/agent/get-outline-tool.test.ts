@@ -58,4 +58,14 @@ describe('get_outline', function () {
     expect(result.hint).to.include('to=6')
     expect(result.hint).to.not.include('to=end')
   })
+
+  it('prints a Typst include as #include', async function () {
+    const { handle } = createFakeHandle({
+      docs: { 'main.typ': '= A\n#include "b.typ"', 'b.typ': '== B' },
+    })
+    const result: any = await getOutlineTool.execute({}, handle)
+    const text = getOutlineTool.render!(result)
+    expect(text).to.include('#include main.typ:2 -> b.typ')
+    expect(text).to.include('b.typ:1 B')
+  })
 })

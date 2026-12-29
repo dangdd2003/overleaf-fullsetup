@@ -1,4 +1,5 @@
 import type { EditorView } from '@codemirror/view'
+import { formatIn } from '../writing-tools/typst'
 import { cacheKey, suggestionCache } from './cache'
 import { containsEdit, editIsSafe, MaskedEdit, sourceChange } from './edits'
 import { keyContext } from './model-choice'
@@ -19,7 +20,7 @@ import {
   visibleEdits,
 } from './state'
 import { buildUnits, unitAt } from './units'
-import { noteAccepted, noteDismissed } from './memory'
+import { noteAccepted, noteDismissed, noteDismissedHere } from './memory'
 
 function findUnit(
   view: EditorView,
@@ -116,7 +117,10 @@ export function acceptEdits(
   const changes = accepted.map(edit => sourceChange(unit.masked, edit, delta))
   const changeSet = view.state.changes(changes)
   const nextDoc = changeSet.apply(view.state.doc).toString()
-  const next = unitAt(buildUnits(nextDoc), changeSet.mapPos(unit.from, -1))
+  const next = unitAt(
+    buildUnits(nextDoc, formatIn(view.state)),
+    changeSet.mapPos(unit.from, -1)
+  )
 
   const remaining = next
     ? rebaseEdits(
@@ -127,11 +131,18 @@ export function acceptEdits(
 
   noteAccepted(accepted)
   noteDismissed([...dropped])
+  noteDismissedHere(unit.masked, [...dropped])
   const context = keyContext(readLanguageSuggestionsPreferences())
   if (next && context) {
+    // What was rejected on the sentence stays rejected on its new text
+    const rejected = new Set(
+      [hash, next.hash].flatMap(
+        key => suggestionCache.get(cacheKey(context, key))?.rejected ?? []
+      )
+    )
     suggestionCache.set(cacheKey(context, next.hash), {
       edits: remaining,
-      rejected: [],
+      rejected: [...rejected],
       text: next.masked.text,
     })
   }
@@ -177,6 +188,7 @@ export function rejectEdits(
   const context = keyContext(readLanguageSuggestionsPreferences())
   if (context) suggestionCache.reject(cacheKey(context, hash), edits)
   noteDismissed(edits)
+  noteDismissedHere(unit.masked, edits)
   // A change dismissed often enough is hidden on every sentence now
   view.dispatch({ effects: [removeEdits.of({ hash, edits }), refreshFilters.of(null)] })
 }

@@ -3,6 +3,8 @@ import { NodeType, SyntaxNodeRef } from '@lezer/common'
 import { debugConsole } from '@/utils/debugging'
 import { findPreambleExtent } from '@/features/word-count-modal/utils/find-preamble-extent'
 import { Segmenters } from './segmenters'
+import { readTypstText } from './read-typst-text'
+import { isTypstFile } from '@/shared/utils/typst'
 import {
   IncludedFile,
   IncludedFileSnapshot,
@@ -12,7 +14,13 @@ import {
 
 // const whiteSpaceRe = /^\s$/
 
-type Context = 'text' | 'header' | 'abstract' | 'caption' | 'footnote' | 'other'
+export type Context =
+  | 'text'
+  | 'header'
+  | 'abstract'
+  | 'caption'
+  | 'footnote'
+  | 'other'
 
 const counters: Record<
   Context,
@@ -119,7 +127,9 @@ export const countWordsInFile = (
   segmenters: Segmenters
 ) => {
   walkIncludedFiles(projectSnapshot, relativePath, basePath, (file, recurse) =>
-    countWordsInParsedFile(data, file, recurse, segmenters)
+    isTypstFile(file.docPath)
+      ? countWordsInTexts(data, readTypstText(data, file, recurse), segmenters)
+      : countWordsInParsedFile(data, file, recurse, segmenters)
   )
 }
 
@@ -361,6 +371,14 @@ const countWordsInParsedFile = (
     pos = textNode.to
   }
 
+  countWordsInTexts(data, texts, segmenters)
+}
+
+const countWordsInTexts = (
+  data: WordCountData,
+  texts: Partial<Record<Context, string>>,
+  segmenters: Segmenters
+) => {
   for (const [context, text] of Object.entries(texts)) {
     const counter = counters[context as Context]
 

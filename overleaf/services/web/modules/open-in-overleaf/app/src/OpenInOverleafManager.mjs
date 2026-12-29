@@ -9,6 +9,7 @@ import DocumentHelper from '../../../../app/src/Features/Documents/DocumentHelpe
 import ProjectCreationHandler from '../../../../app/src/Features/Project/ProjectCreationHandler.mjs'
 import FileTypeManager from '../../../../app/src/Features/Uploads/FileTypeManager.mjs'
 import ProjectUploadManager from '../../../../app/src/Features/Uploads/ProjectUploadManager.mjs'
+import ProjectGetter from '../../../../app/src/Features/Project/ProjectGetter.mjs'
 import ProjectOptionsHandler from '../../../../app/src/Features/Project/ProjectOptionsHandler.mjs'
 import ProjectRootDocManager from '../../../../app/src/Features/Project/ProjectRootDocManager.mjs'
 import ProjectDetailsHandler from '../../../../app/src/Features/Project/ProjectDetailsHandler.mjs'
@@ -129,20 +130,6 @@ async function stageFiles(params, dir, budget, signal) {
 }
 
 async function applyOptions(project, params) {
-  if (params.engine) {
-    const compiler = ProjectHelper.compilerFromV1Engine(params.engine)
-    if (compiler) {
-      try {
-        await ProjectOptionsHandler.promises.setCompiler(project._id, compiler)
-        project.compiler = compiler
-      } catch (err) {
-        logger.warn(
-          { err, projectId: project._id, engine: params.engine },
-          'open-in-overleaf: failed to set compiler'
-        )
-      }
-    }
-  }
   if (params.mainDocument) {
     try {
       await ProjectRootDocManager.promises.setRootDocFromName(
@@ -154,6 +141,28 @@ async function applyOptions(project, params) {
         { err, projectId: project._id, mainDocument: params.mainDocument },
         'open-in-overleaf: failed to set main document'
       )
+    }
+  }
+  if (params.engine) {
+    const compiler = ProjectHelper.compilerFromV1Engine(params.engine)
+    if (compiler) {
+      try {
+        const current = await ProjectGetter.promises.getProject(project._id, {
+          compiler: 1,
+        })
+        if (current.compiler === 'typst') {
+          // the main document is a .typ file, which no LaTeX engine reads
+          project.compiler = 'typst'
+          return
+        }
+        await ProjectOptionsHandler.promises.setCompiler(project._id, compiler)
+        project.compiler = compiler
+      } catch (err) {
+        logger.warn(
+          { err, projectId: project._id, engine: params.engine },
+          'open-in-overleaf: failed to set compiler'
+        )
+      }
     }
   }
 }

@@ -7,6 +7,7 @@ import { EditorSelection, EditorState } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import customLocalStorage from '@/infrastructure/local-storage'
 import { writeSettings } from '../../../../frontend/js/features/ai-assist/provider-store'
+import { typst } from '@/features/source-editor/languages/typst'
 import { LaTeXLanguage } from '@/features/source-editor/languages/latex/latex-language'
 import {
   CodeMirrorStateContext,
@@ -66,7 +67,12 @@ function ndjson(...chunks: object[]) {
 const reply = (text: string) => ndjson({ type: 'text', text })
 
 /** A real EditorView whose state reaches React the way the editor does it. */
-function renderEditor(doc: string, selection: { from: number; to: number }, ui: ReactNode) {
+function renderEditor(
+  doc: string,
+  selection: { from: number; to: number },
+  ui: ReactNode,
+  language = new LanguageSupport(LaTeXLanguage)
+) {
   const parent = document.createElement('div')
   document.body.appendChild(parent)
   let publish: (state: EditorState) => void = () => {}
@@ -75,7 +81,7 @@ function renderEditor(doc: string, selection: { from: number; to: number }, ui: 
       doc,
       selection: EditorSelection.single(selection.from, selection.to),
       extensions: [
-        new LanguageSupport(LaTeXLanguage),
+        language,
         writingToolsExtension(),
         texGptExtension(),
         tableExtension(),
@@ -276,5 +282,30 @@ describe('table: host', function () {
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(view.state.field(tableField)).to.equal(null)
     expect(view.state.doc.toString()).to.equal(DOC)
+  })
+
+  it('writes a Typst figure in a .typ file', async function () {
+    fetchMock.post(
+      CHAT,
+      reply(
+        '<table label="tab:ab"><caption>Values.</caption><body>table(\n  columns: 2,\n  [a], [b],\n)</body></table>'
+      )
+    )
+    const view = renderEditor(
+      DOC,
+      { from: CURSOR, to: CURSOR },
+      <TableHost />,
+      typst()
+    )
+    openDialog(view)
+    generate('two letters')
+    const insert = await enabled(/^Insert/)
+    expect(requestBody().request.system).to.include('one Typst table')
+    expect(requestBody().request.messages[0].content).not.to.include('rules=')
+    expect(requestBody().editorFeature).to.equal('table')
+    fireEvent.click(insert)
+    expect(view.state.doc.toString()).to.include(
+      '#figure(\n  table(\n    columns: 2,\n    [a], [b],\n  ),\n  caption: [Values.],\n) <tab:ab>'
+    )
   })
 })

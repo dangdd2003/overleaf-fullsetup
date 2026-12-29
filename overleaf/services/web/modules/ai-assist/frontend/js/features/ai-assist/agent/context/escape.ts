@@ -69,3 +69,22 @@ const CLOSING_TAG_PATTERN = new RegExp(
 export function neutraliseClosingTags(value: string): string {
   return value.replace(CLOSING_TAG_PATTERN, '<\\/$1>')
 }
+
+const XML_ENTITIES: Record<string, string> = {
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  amp: '&',
+}
+
+/**
+ * Undoes the escaping a model copied from its context, once. For text that is
+ * still to be rendered and sanitized, never for HTML.
+ */
+export function decodeEntities(text: string): string {
+  return text.replace(
+    /&(lt|gt|quot|apos|amp);/g,
+    (_, name: string) => XML_ENTITIES[name]
+  )
+}

@@ -55,6 +55,8 @@ export type GeneratorCardProps = {
   notes: string | null
   warnings: ReadonlyArray<{ readonly message: string }>
   packages: ReadonlyArray<string>
+  /** Replaces the "done" status line when the result could not be verified. */
+  doubt?: string | null
   canAddPackages: boolean
   addPackages: boolean
   onAddPackages: (value: boolean) => void
@@ -242,11 +244,20 @@ export function GeneratorCard(props: GeneratorCardProps) {
                 })}
               </label>
             )}
-            <PopupStatusLine
-              completed
-              verb={text.completedVerb}
-              durationMs={props.durationMs}
-            />
+            {props.doubt ? (
+              <ul className="ai-writing-tools-warnings" role="status">
+                <li>
+                  <Warning aria-hidden="true" size={18} />
+                  {props.doubt}
+                </li>
+              </ul>
+            ) : (
+              <PopupStatusLine
+                completed
+                verb={text.completedVerb}
+                durationMs={props.durationMs}
+              />
+            )}
           </>
         )}
 

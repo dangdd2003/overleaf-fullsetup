@@ -1,6 +1,7 @@
 import Settings from '@overleaf/settings'
 import logger from '@overleaf/logger'
 import { getAdminFeatureOverride } from '../Subscription/AdminFeatureOverride.mjs'
+import { canUseTypst } from './TypstAccess.mjs'
 
 /**
  * PhiTeX for the projects of a user: every project when it is on site-wide,
@@ -26,7 +27,10 @@ export async function hasPhitexAccess(ownerId) {
  * @returns {Promise<string[]>}
  */
 export async function getSafeCompilers(ownerId) {
-  return (await hasPhitexAccess(ownerId))
-    ? Settings.safeCompilers
-    : Settings.safeCompilers.filter(compiler => compiler !== 'phitex')
+  const phitex = await hasPhitexAccess(ownerId)
+  const typst = await canUseTypst(ownerId)
+  return Settings.safeCompilers.filter(
+    compiler =>
+      (compiler !== 'phitex' || phitex) && (compiler !== 'typst' || typst)
+  )
 }

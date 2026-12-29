@@ -6,6 +6,10 @@ import {
   DocumentConversionError,
 } from '../../../../app/src/Features/Errors/Errors.js'
 
+vi.mock('../../../../app/src/Features/Errors/Errors.js', () =>
+  vi.importActual('../../../../app/src/Features/Errors/Errors.js')
+)
+
 const MODULE_PATH =
   '../../../../app/src/Features/Uploads/DocumentConversionManager.mjs'
 
@@ -34,6 +38,7 @@ describe('DocumentConversionManager', function () {
         _getUserCompileLimits: sinon.stub().resolves({
           compileBackendClass: 'test-backend-class',
           compileGroup: 'test-compile-group',
+          timeout: 120,
         }),
       },
     }
@@ -94,6 +99,21 @@ describe('DocumentConversionManager', function () {
       default: ctx.ClsiManager,
     }))
 
+    ctx.TypstAccess = { canUseTypst: sinon.stub().resolves(true) }
+    vi.doMock(
+      '../../../../app/src/Features/Compile/TypstAccess.mjs',
+      () => ctx.TypstAccess
+    )
+
+    ctx.ProjectGetter = {
+      promises: {
+        getProject: sinon.stub().resolves({ owner_ref: 'owner-id' }),
+      },
+    }
+    vi.doMock('../../../../app/src/Features/Project/ProjectGetter.mjs', () => ({
+      default: ctx.ProjectGetter,
+    }))
+
     ctx.DocumentConversionManager = (await import(MODULE_PATH)).default
   })
 
@@ -149,6 +169,7 @@ describe('DocumentConversionManager', function () {
           sinon.assert.calledWith(
             ctx.nodeStream.pipeline,
             'mocked-fetch-stream',
+            sinon.match.object,
             'mocked-write-stream'
           )
         })
@@ -157,6 +178,37 @@ describe('DocumentConversionManager', function () {
           expect(ctx.result).to.match(
             /\/path\/to\/dump\/folder\/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}_document-conversion\.zip/
           )
+        })
+      })
+
+      describe('when streamed response without Content-Length exceeds maxUploadSize', function () {
+        it('should abort and reject with FileTooLargeError', async function (ctx) {
+          ctx.Settings.maxUploadSize = 10
+          ctx.fs.createWriteStream.returns({ destroy: sinon.stub() })
+          ctx.fetchUtils.fetchStreamWithResponse.resolves({
+            stream: 'mocked-fetch-stream',
+            response: { headers: { get: sinon.stub().returns(null) } },
+          })
+          ctx.nodeStream.pipeline.callsFake(async (_src, cap) => {
+            await new Promise((resolve, reject) => {
+              cap._transform(Buffer.alloc(15), null, err =>
+                err ? reject(err) : resolve()
+              )
+            })
+          })
+
+          await expect(
+            ctx.DocumentConversionManager.promises.convertDocumentToLaTeXZipArchive(
+              '/path/to/input.docx',
+              'test-user-id',
+              'docx'
+            )
+          ).to.be.rejectedWith(FileTooLargeError)
+          sinon.assert.calledOnce(ctx.fsPromises.unlink)
+          // an abort would replace the error with an AbortError
+          const [, { signal }] =
+            ctx.fetchUtils.fetchStreamWithResponse.firstCall.args
+          expect(signal.aborted).to.equal(false)
         })
       })
     })
@@ -210,6 +262,7 @@ describe('DocumentConversionManager', function () {
         sinon.assert.calledWith(
           ctx.nodeStream.pipeline,
           'mocked-fetch-stream',
+          sinon.match.object,
           'mocked-write-stream'
         )
       })
@@ -364,7 +417,14 @@ describe('DocumentConversionManager', function () {
       it('should build the CLSI document conversion request', function (ctx) {
         sinon.assert.calledWith(
           ctx.ClsiManager.promises.buildDocumentConversionRequest,
-          ctx.projectId
+          ctx.projectId,
+          ctx.userId,
+          {
+            compileFromHistory: false,
+            rootDocPath: 'main.tex',
+            timeout: 120,
+            compileGroup: 'test-compile-group',
+          }
         )
       })
 
@@ -429,6 +489,72 @@ describe('DocumentConversionManager', function () {
             .instanceOf(DocumentConversionError)
             .and(sinon.match.has('message', 'parse error at line 5'))
         )
+      })
+    })
+
+    describe('when CLSI fails to convert', function () {
+      for (const [exitCode, converterMissing] of [
+        [127, true],
+        [1, false],
+      ]) {
+        it(`should set converterMissing to ${converterMissing} for exit code ${exitCode}`, async function (ctx) {
+          const clsiError = new Error('Unprocessable Entity')
+          clsiError.response = { status: 422 }
+          clsiError.body = JSON.stringify({ error: 'oops', exitCode })
+          ctx.fetchUtils.fetchJsonWithResponse.rejects(clsiError)
+
+          const error =
+            await ctx.DocumentConversionManager.promises
+              .convertProjectToDocument('project-id', 'user-id', 'html5', {
+                compileFromHistory: false,
+              })
+              .catch(err => err)
+          expect(error.message).to.equal('oops')
+          expect(error.info.converterMissing).to.equal(converterMissing)
+        })
+      }
+    })
+
+    describe('with the main document of the project', function () {
+      beforeEach(function (ctx) {
+        ctx.convert = async rootResourcePath => {
+          ctx.ClsiManager.promises.buildDocumentConversionRequest.resolves({
+            compile: { rootResourcePath },
+          })
+          return await ctx.DocumentConversionManager.promises.convertProjectToDocument(
+            ctx.projectId,
+            ctx.userId,
+            ctx.type,
+            { compileFromHistory: false }
+          )
+        }
+      })
+
+      it('should refuse a .typ file when the owner may not use Typst', async function (ctx) {
+        ctx.TypstAccess.canUseTypst.resolves(false)
+        const error = await ctx.convert('paper/Main.TYP').catch(err => err)
+        expect(error).to.be.instanceOf(DocumentConversionError)
+        expect(error.info).to.deep.equal({ unavailable: true })
+        sinon.assert.calledWith(
+          ctx.ProjectGetter.promises.getProject,
+          ctx.projectId,
+          { owner_ref: 1 }
+        )
+        sinon.assert.calledWith(ctx.TypstAccess.canUseTypst, 'owner-id')
+        sinon.assert.notCalled(ctx.fetchUtils.fetchJsonWithResponse)
+      })
+
+      it('should convert a .typ file when the owner may use Typst', async function (ctx) {
+        await ctx.convert('main.typ')
+        sinon.assert.calledWith(ctx.TypstAccess.canUseTypst, 'owner-id')
+        sinon.assert.calledOnce(ctx.fetchUtils.fetchJsonWithResponse)
+      })
+
+      it('should not look up the owner for a .tex file', async function (ctx) {
+        ctx.TypstAccess.canUseTypst.resolves(false)
+        await ctx.convert('main.tex')
+        sinon.assert.notCalled(ctx.ProjectGetter.promises.getProject)
+        sinon.assert.calledOnce(ctx.fetchUtils.fetchJsonWithResponse)
       })
     })
 

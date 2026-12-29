@@ -497,12 +497,15 @@ export default function AdminUserListPage() {
   }
 
   // Active Users Selection Handlers
-  const visibleActiveUsers = activeData.users
+  // The own account is never selected: most batch actions refuse it
+  const selectableActiveUsers = activeData.users.filter(
+    u => u._id !== currentUserId
+  )
   const allVisibleActiveSelected =
-    visibleActiveUsers.length > 0 &&
-    visibleActiveUsers.every(u => selectedActiveUsers.has(u._id))
+    selectableActiveUsers.length > 0 &&
+    selectableActiveUsers.every(u => selectedActiveUsers.has(u._id))
   const someVisibleActiveSelected =
-    visibleActiveUsers.some(u => selectedActiveUsers.has(u._id)) &&
+    selectableActiveUsers.some(u => selectedActiveUsers.has(u._id)) &&
     !allVisibleActiveSelected
 
   useEffect(() => {
@@ -514,11 +517,11 @@ export default function AdminUserListPage() {
   function handleToggleSelectAllActive() {
     const nextMap = new Map(selectedActiveUsers)
     if (allVisibleActiveSelected) {
-      for (const u of visibleActiveUsers) {
+      for (const u of selectableActiveUsers) {
         nextMap.delete(u._id)
       }
     } else {
-      for (const u of visibleActiveUsers) {
+      for (const u of selectableActiveUsers) {
         nextMap.set(u._id, u)
       }
     }

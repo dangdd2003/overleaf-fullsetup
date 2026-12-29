@@ -135,6 +135,23 @@ describe('MarkdownContent', function () {
     expect(container.textContent).to.contain('Hello')
   })
 
+  it('shows inline code as written, and never as markup', function () {
+    const { container } = render(
+      <MarkdownContent
+        content={'`a < "b" & c` and `<img src=x onerror=alert(1)>` and `&lt;b&gt;`'}
+      />
+    )
+    const codes = [...container.querySelectorAll('code')].map(
+      code => code.textContent
+    )
+    expect(codes).to.deep.equal([
+      'a < "b" & c',
+      '<img src=x onerror=alert(1)>',
+      '&lt;b&gt;',
+    ])
+    expect(container.querySelector('img')).to.equal(null)
+  })
+
   it('renders nothing for empty or null content', function () {
     const { container } = render(<MarkdownContent content="" />)
     expect(container.firstChild).to.be.null
@@ -704,5 +721,75 @@ describe('MarkdownContent safety', function () {
     for (const link of Array.from(container.querySelectorAll('a'))) {
       expect(link.getAttribute('href') ?? '').not.to.match(/^javascript:/i)
     }
+  })
+
+  // A block of raw HTML can end inside a tag. In a tight list the next line is
+  // plain text without a <p> of its own, so it would finish that tag.
+  for (const opening of ['<pre></pre>', '<!-- -->']) {
+    it(`does not let the line after ${opening} add attributes to an unfinished tag`, function () {
+      const { container } = render(
+        <MarkdownContent
+          content={
+            `- ${opening}<a href=https://evil.example/\n` +
+            '  style=position:fixed;inset:0;z-index:9999 class=ai-assist-file-link data-path=x <b>click</b>'
+          }
+        />
+      )
+
+      expect(container.querySelector('ul [style]')).to.equal(null)
+      expect(container.querySelector('.ai-assist-file-link')).to.equal(null)
+      expect(container.querySelector('[data-path]')).to.equal(null)
+      expect(container.textContent).to.contain('style=position:fixed')
+    })
+  }
+
+  it('keeps only plain attributes on raw HTML, so it cannot pass for part of the app', function () {
+    const { container } = render(
+      <MarkdownContent
+        content={
+          '<div class="position-fixed top-0 w-100 vh-100 modal" id="ide-root" name="ide" role="dialog" tabindex="0" data-bs-toggle="modal">\n' +
+          '<a class="ai-assist-file-link" data-path="main.tex" href="https://x.example/?a=1&amp;b=2" title=\'say "hi"\'>open</a>\n' +
+          '</div>\n\n' +
+          'Inline <span class="ai-assist-citation-chip" aria-label="x">chip</span>\n\n' +
+          '<details open>\n<summary>More</summary>\n\nHidden **body**\n</details>'
+        }
+      />
+    )
+
+    const link = container.querySelector('a')!
+    expect(link.getAttribute('href')).to.equal('https://x.example/?a=1&b=2')
+    // The panel shows a title through its own tooltip
+    expect(link.getAttribute('data-bs-title')).to.equal('say "hi"')
+    const box = link.closest('div')!
+    expect(box.getAttributeNames()).to.deep.equal([])
+    expect(link.hasAttribute('class')).to.equal(false)
+    expect(link.hasAttribute('data-path')).to.equal(false)
+    expect(container.querySelector('.ai-assist-citation-chip, [aria-label="x"]')).to.equal(null)
+    expect(container.textContent).to.contain('chip')
+    expect(container.querySelector('details[open] strong')?.textContent).to.equal('body')
+  })
+
+  it('shows raw form controls as text', function () {
+    const html =
+      '<form action="https://evil.example"><input name="password"><textarea></textarea><button>Sign in</button></form>'
+    const { container } = render(<MarkdownContent content={html} />)
+
+    expect(container.querySelector('form, input, textarea, button')).to.equal(null)
+    expect(container.textContent).to.contain('<button>Sign in</button>')
+  })
+
+  it('keeps the styles and classes the renderer itself writes', function () {
+    const sources = new Map([[1, { n: 1, url: 'https://a.example/x', title: 'A' }]])
+    const { container } = render(
+      <MarkdownContent
+        content={'$\\frac{a}{b}$ is so [1].\n\n- [x] done\n\n```tex\n\\section{A}\n```'}
+        sources={sources}
+      />
+    )
+
+    expect(container.querySelector('.katex [style]')).to.exist
+    expect(container.querySelector('.ai-assist-citation-icon[style]')).to.exist
+    expect(container.querySelector('.ai-assist-code-block button')).to.exist
+    expect(container.querySelector('input[type="checkbox"]')).to.exist
   })
 })

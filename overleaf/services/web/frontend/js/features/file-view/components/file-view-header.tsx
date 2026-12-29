@@ -108,7 +108,7 @@ export default function FileViewHeader({ file }: FileViewHeaderProps) {
       <textarea
         // eslint-disable-next-line jsx-a11y/no-autofocus
         autoFocus
-        aria-label="Invisible element to manage focus and prevent unintended behavior"
+        aria-label={t('focus_management_element')}
         tabIndex={-1}
         style={{ position: 'absolute', left: '-9999px' }}
       />

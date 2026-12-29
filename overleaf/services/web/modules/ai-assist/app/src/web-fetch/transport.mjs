@@ -2,6 +2,7 @@ import dns from 'node:dns'
 import http from 'node:http'
 import https from 'node:https'
 import net from 'node:net'
+import os from 'node:os'
 import zlib from 'node:zlib'
 import Settings from '@overleaf/settings'
 import { ProviderError } from '../AiAssistErrors.mjs'
@@ -59,6 +60,8 @@ for (const [prefix, bits] of [
   ['0.0.0.0', 8],
   ['10.0.0.0', 8],
   ['100.64.0.0', 10],
+  // Azure's platform endpoint, a public address answered only inside its cloud
+  ['168.63.129.16', 32],
   ['127.0.0.0', 8],
   ['169.254.0.0', 16],
   ['172.16.0.0', 12],
@@ -100,6 +103,14 @@ for (const [prefix, bits] of [
   BLOCKED_ADDRESSES.addSubnet(prefix, bits, 'ipv6')
 }
 
+/** This machine's own addresses: a public one still reaches its internal ports. */
+function isOwnAddress(address) {
+  const wanted = address.toLowerCase()
+  return Object.values(os.networkInterfaces()).some(list =>
+    list?.some(entry => entry.address.toLowerCase() === wanted)
+  )
+}
+
 /** True only for a globally routable unicast IP address. */
 export function isPublicAddress(address) {
   const raw = String(address ?? '').replace(/^\[|\]$/g, '')
@@ -115,8 +126,12 @@ export function isPublicAddress(address) {
   }
   try {
     const family = net.isIP(raw)
-    if (family === 4) return !BLOCKED_ADDRESSES.check(raw, 'ipv4')
-    if (family === 6) return !BLOCKED_ADDRESSES.check(raw, 'ipv6')
+    if (family) {
+      return (
+        !BLOCKED_ADDRESSES.check(raw, family === 4 ? 'ipv4' : 'ipv6') &&
+        !isOwnAddress(raw)
+      )
+    }
   } catch {
     // an address BlockList cannot parse (a zone id, say) is not public
   }
@@ -186,8 +201,9 @@ export function guardedLookup(hostname, options, callback) {
     const list = Array.isArray(addresses) ? addresses : []
     const blocked = list.find(entry => !isPublicAddress(entry.address))
     if (list.length === 0 || blocked) {
+      // Without the address: the message reaches the model and the user
       const error = new Error(
-        `${hostname} resolves to a private or reserved address${blocked ? ` (${blocked.address})` : ''}`
+        `${hostname} resolves to a private or reserved address`
       )
       error.code = 'EADDRBLOCKED'
       return callback(error)
@@ -244,6 +260,9 @@ export function parseFetchUrl(raw) {
       `Port ${port} is not a web port. Only public web pages can be fetched.`
     )
   }
+  // The address is checked under the name without the dot, so it is dialled
+  // under that name too: another transport would look up the other one itself
+  if (parsed.hostname.endsWith('.')) parsed.hostname = host
   parsed.hash = ''
   return parsed
 }

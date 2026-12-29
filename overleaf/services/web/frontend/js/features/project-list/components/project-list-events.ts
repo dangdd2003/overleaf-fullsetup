@@ -29,6 +29,8 @@ export type ExtraSegmentations = {
     item:
       | 'blank-project'
       | 'example-project'
+      | 'blank-typst-project'
+      | 'example-typst-project'
       | 'upload'
       | 'github-import'
       | 'all-templates'

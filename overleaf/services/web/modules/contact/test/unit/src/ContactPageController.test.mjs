@@ -110,6 +110,7 @@ describe('ContactPageController', function () {
         'using_latex',
         'using_the_overleaf_editor',
         'logging_in_or_managing_your_account',
+        'contacting_the_maintainer',
         'other',
       ])
       Settings.adminEmail = 'admin@example.com'

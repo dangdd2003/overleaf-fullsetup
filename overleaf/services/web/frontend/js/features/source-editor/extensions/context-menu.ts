@@ -14,7 +14,10 @@ import {
   EditorSelection,
   Prec,
   Annotation,
+  EditorState,
+  Facet,
 } from '@codemirror/state'
+import type { ContextMenuItemSegmentation } from '../utils/context-menu-analytics'
 import { closeAllContextMenusEffect } from '../utils/close-all-context-menus-effect'
 import { isContextMenuMouseEvent } from '../utils/context-menu-mouse-event'
 import { isMobileDevice } from '../utils/isMobileDevice'
@@ -30,6 +33,23 @@ export const openContextMenuEffect = StateEffect.define<{
 export const closeContextMenuEffect = StateEffect.define()
 
 export const openContextMenuAnnotation = Annotation.define<boolean>()
+
+export type ExtraContextMenuItem = {
+  label: string
+  item: ContextMenuItemSegmentation
+  shortcut?: string
+  /** The item is disabled until this says yes. */
+  check?: () => Promise<boolean>
+  run: () => void
+}
+
+/** Lets a module add items for the position that the menu was opened at. */
+export const contextMenuItems =
+  Facet.define<(state: EditorState, pos: number) => ExtraContextMenuItem[]>()
+
+/** Lets a module hide the item that jumps to the definition of a command. */
+export const commandDefinitionFilter =
+  Facet.define<(state: EditorState, pos: number) => boolean>()
 
 type ContextMenuState = {
   tooltip: Tooltip | null

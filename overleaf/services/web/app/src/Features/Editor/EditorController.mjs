@@ -586,6 +586,24 @@ const EditorController = {
     })
   },
 
+  setTypstVersion(projectId, typstVersion, callback) {
+    ProjectOptionsHandler.setTypstVersion(
+      projectId,
+      typstVersion,
+      function (err) {
+        if (err) {
+          return callback(err)
+        }
+        EditorRealTimeController.emitToRoom(
+          projectId,
+          'typstVersionUpdated',
+          typstVersion
+        )
+        callback()
+      }
+    )
+  },
+
   setPng2pdf(projectId, png2pdf, callback) {
     ProjectOptionsHandler.setPng2pdf(projectId, png2pdf, function (err) {
       if (err) {
@@ -755,6 +773,7 @@ EditorController.promises = {
   renameProject: promisify(EditorController.renameProject),
   setCompiler: promisify(EditorController.setCompiler),
   setImageName: promisify(EditorController.setImageName),
+  setTypstVersion: promisify(EditorController.setTypstVersion),
   setPng2pdf: promisify(EditorController.setPng2pdf),
   setSpellCheckLanguage: promisify(EditorController.setSpellCheckLanguage),
   setPublicAccessLevel: promisify(EditorController.setPublicAccessLevel),

@@ -33,6 +33,7 @@ describe('MetaHandler', function () {
       promises: {
         getAllDocs: sinon.stub().resolves(ctx.docs),
         getDoc: sinon.stub().resolves(ctx.docs[ctx.docId]),
+        getDocPathByProjectIdAndDocId: sinon.stub().resolves('/main.tex'),
       },
     }
 
@@ -116,6 +117,103 @@ describe('MetaHandler', function () {
         ctx.docId
       )
     })
+  })
+
+  it('should find the labels of a Typst file', async function (ctx) {
+    ctx.ProjectEntityHandler.promises.getDocPathByProjectIdAndDocId.resolves(
+      '/main.typ'
+    )
+    ctx.ProjectEntityHandler.promises.getDoc.resolves({
+      lines: [
+        '= Intro <sec:intro>',
+        '#image("a.png", width: 80%) <fig-a>',
+        '// <old>',
+        '/* <a>',
+        '<b> */ Text `<c>` and `` <sec:d>',
+        '```html',
+        '<e>',
+        '```',
+        '#let tag = "<f>"',
+        '5" <i> 6" wide, https://a.org/<g> \\<h>',
+        '\\label{latex}',
+      ],
+    })
+    const { labels } = await ctx.MetaHandler.promises.getMetaForDoc(
+      ctx.projectId,
+      ctx.docId
+    )
+    expect(labels).to.deep.equal(['sec:intro', 'fig-a', 'sec:d', 'i', 'g'])
+  })
+
+  it('should find what a Typst file defines', async function (ctx) {
+    ctx.ProjectEntityHandler.promises.getDocPathByProjectIdAndDocId.resolves(
+      '/lib/template.typ'
+    )
+    const definitionsOf = async lines => {
+      ctx.ProjectEntityHandler.promises.getDoc.resolves({ lines })
+      const { definitions } = await ctx.MetaHandler.promises.getMetaForDoc(
+        ctx.projectId,
+        ctx.docId
+      )
+      return definitions
+    }
+    expect(
+      await definitionsOf([
+        '#import "other.typ": *',
+        '#let accent = rgb("#fff")',
+        '#let note(body, title: "a, b)", ..rest) = {',
+        '  let inner = 1',
+        '}',
+        '// #let old = 1',
+        '/*',
+        '#let gone = 1',
+        '*/',
+        '```typ',
+        '#let shown = 1',
+        '```',
+        '#let template(',
+        '  title: none, // a (comment',
+        '  authors: (a: 1, b: (2, 3)),',
+        '  (x, y),',
+        '  body,',
+        ') = body',
+        '#let (left-side, key: value, ..others, _) = (1, 2)',
+        '#let empty() = []',
+        '  #let indented = 1',
+        '#letter',
+        '#let ünï_1-b = 1',
+      ])
+    ).to.deep.equal([
+      'accent',
+      'note(body,title:,rest)',
+      'template(title:,authors:,body)',
+      'left-side',
+      'value',
+      'others',
+      'empty()',
+      'ünï_1-b',
+    ])
+    expect(
+      await definitionsOf(['#let open(a, b', '#let next = 1'])
+    ).to.deep.equal(['open(a)', 'next'])
+  })
+
+  it('should limit what a Typst file defines', async function (ctx) {
+    ctx.ProjectEntityHandler.promises.getDocPathByProjectIdAndDocId.resolves(
+      '/a.typ'
+    )
+    for (const line of ['#let a', '#let a(', '#let (', '#let a(((,']) {
+      ctx.ProjectEntityHandler.promises.getDoc.resolves({
+        lines: Array(200000).fill(line),
+      })
+      const start = performance.now()
+      const { definitions } = await ctx.MetaHandler.promises.getMetaForDoc(
+        ctx.projectId,
+        ctx.docId
+      )
+      expect(definitions.join('').length).to.be.at.most(20100)
+      expect(performance.now() - start).to.be.below(2000)
+    }
   })
 
   describe('getAllMetaForProject', function () {

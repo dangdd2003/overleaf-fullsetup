@@ -37,10 +37,14 @@ export const RefTooltipContent: FC = () => {
           const target = readTarget(state)
           if (target) {
             const labelNode = findTargetLabel(state, target)
-            // TODO: handle label not found
             if (labelNode) {
               view.dispatch(selectNode(labelNode))
               view.focus()
+            } else {
+              // The cross-references module looks in the other files
+              window.dispatchEvent(
+                new CustomEvent('editor:open-ref-target', { detail: target })
+              )
             }
           }
         }}

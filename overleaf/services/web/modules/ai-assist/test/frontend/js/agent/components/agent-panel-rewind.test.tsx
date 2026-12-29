@@ -198,6 +198,32 @@ describe('AgentPanel rewind and fork', function () {
     expect(saved).to.have.length(0)
   })
 
+  it('names the files a code rewind left alone', async function () {
+    fetchMock.post(new RegExp('/rewind$'), {
+      success: true,
+      restoredFiles: [],
+      failedFiles: [],
+      skippedFiles: [{ path: 'mine.tex', reason: 'edited' }],
+    })
+    renderPanel()
+    await waitFor(() => {
+      expect(screen.getByText('reply two')).to.exist
+    })
+    openRewind(TRANSCRIPT[2], false)
+    await waitFor(() => {
+      expect(screen.getByText('Restore code')).to.exist
+    })
+    await waitFor(() => {
+      expect(screen.queryByText('Checking code changes...')).to.not.exist
+    })
+    const dialog = within(screen.getByRole('dialog'))
+    fireEvent.click(dialog.getByRole('button', { name: 'Rewind' }))
+    await waitFor(() => {
+      expect(screen.getByText('Not rewound, so that no edits are lost: mine.tex'))
+        .to.exist
+    })
+  })
+
   it('keeps the chat and lists the files when the code restore fails', async function () {
     fetchMock.post(new RegExp('/rewind$'), {
       status: 500,

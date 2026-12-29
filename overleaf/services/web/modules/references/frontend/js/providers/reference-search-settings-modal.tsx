@@ -39,11 +39,16 @@ export default function ReferenceSearchSettingsModal({
   const handleHide = useCallback(() => setActiveModal(null), [setActiveModal])
 
   return (
-    <OLModal show={show} onHide={handleHide} themed={themed}>
+    <OLModal
+      show={show}
+      onHide={handleHide}
+      themed={themed}
+      className="references-search-settings"
+    >
       <OLModalHeader>
         <OLModalTitle>{t('reference_search_settings')}</OLModalTitle>
       </OLModalHeader>
-      <OLModalBody className="references-search-settings">
+      <OLModalBody>
         <ReferenceSearchSettingsForm />
       </OLModalBody>
       <OLModalFooter>
@@ -69,7 +74,9 @@ export function ReferenceSearchSettingsForm() {
 
   return (
     <>
-      <OLFormGroup>
+      <OLFormGroup
+        className={liveAvailable ? undefined : 'references-search-unavailable'}
+      >
         <Select
           label={t('reference_search_style')}
           items={SEARCH_STYLES}
@@ -79,20 +86,20 @@ export function ReferenceSearchSettingsForm() {
               : t('simple_search_mode')
           }
           itemToKey={item => item}
-          itemToDisabled={item => item === 'advanced' && !liveAvailable}
+          disabled={!liveAvailable}
           selected={style}
           selectedIcon
           onSelectedItemChanged={item =>
             item && saveUserSettings('referencesSearchMode', item)
           }
         />
-        {style === 'advanced' && (
-          <OLFormText>
-            {t(
-              'allows_to_search_by_author_title_etc_possible_to_pull_results_directly_from_your_reference_manager_if_connected'
-            )}
-          </OLFormText>
-        )}
+        <p className="references-search-style-description">
+          {style === 'advanced'
+            ? t(
+                'allows_to_search_by_author_title_etc_possible_to_pull_results_directly_from_your_reference_manager_if_connected'
+              )
+            : t('search_bib_files_and_library_by_citekey')}
+        </p>
       </OLFormGroup>
 
       {style === 'advanced' && (

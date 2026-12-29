@@ -13,7 +13,7 @@
 const LOOPBACK_HOSTS = ['127.0.0.1', '[::1]', 'localhost']
 
 function parse(uri) {
-  if (!uri || typeof uri !== 'string') return null
+  if (!uri || typeof uri !== 'string' || uri.includes('#')) return null
   let parsed
   try {
     parsed = new URL(uri)

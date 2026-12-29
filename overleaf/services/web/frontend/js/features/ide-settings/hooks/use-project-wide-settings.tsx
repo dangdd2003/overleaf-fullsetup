@@ -31,6 +31,15 @@ export default function useProjectWideSettings() {
     [saveProjectSettings]
   )
 
+  const setTypstVersion = useCallback(
+    async (newTypstVersion: ProjectSettings['typstVersion']) => {
+      await saveProjectSettings('typstVersion', newTypstVersion).catch(
+        debugConsole.error
+      )
+    },
+    [saveProjectSettings]
+  )
+
   const setReferenceFormat = useCallback(
     async (newReferenceFormat: ProjectSettings['referenceFormat']) => {
       await saveProjectSettings('referenceFormat', newReferenceFormat).catch(
@@ -55,6 +64,8 @@ export default function useProjectWideSettings() {
     setCompiler,
     imageName: project?.imageName,
     setImageName,
+    typstVersion: project?.typstVersion,
+    setTypstVersion,
     referenceFormat: project?.referenceFormat,
     setReferenceFormat,
     png2pdf: project?.png2pdf ?? png2pdfEnabled,

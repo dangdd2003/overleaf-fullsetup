@@ -204,7 +204,7 @@ export default function PublishTemplateModal({
       : t('unpublish')
 
   return (
-    <OLModal show={show} onHide={onHide} id="publish-template-modal">
+    <OLModal show={show} onHide={onHide} id="publish-template-modal" themed>
       <OLModalHeader>
         <OLModalTitle>
           {inManagement && projectId && !template

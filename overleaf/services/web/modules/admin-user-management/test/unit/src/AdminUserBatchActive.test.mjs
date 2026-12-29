@@ -204,6 +204,7 @@ vi.mock('../../../app/src/AdminUserGuards.mjs', () => ({
   restoreActiveAdmin: vi.fn(),
   ensureCanDeleteUser: vi.fn(),
   ensureCanModifyAdmin: vi.fn(),
+  isSameUser: (a, b) => String(a).toLowerCase() === String(b).toLowerCase(),
 }))
 
 import AdminUserManagementController from '../../../app/src/AdminUserManagementController.mjs'

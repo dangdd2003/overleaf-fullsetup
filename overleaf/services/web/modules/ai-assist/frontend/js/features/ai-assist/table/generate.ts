@@ -14,8 +14,19 @@ import { GeneratorProgress, NonResult } from '../generator/types'
 import { InsertWhere } from './context'
 import { TableHabits } from './hints'
 import { ParsedTable, parseTableReply, TableReply } from './parse-output'
-import { buildTableRepair, TABLE_SYSTEM } from './prompt'
-import { bodyProblems, countColumns, splitBody } from './columns'
+import { buildTableRepair, TABLE_SYSTEM, TABLE_SYSTEM_TYPST } from './prompt'
+import {
+  normalizeTypstTable,
+  typstColumns,
+  typstTableProblems,
+  wrapTypstTable,
+} from './typst'
+import {
+  bodyProblems,
+  braceSiunitxCells,
+  countColumns,
+  splitBody,
+} from './columns'
 import { spliceBlock, TableEnv, TableShape, wrapTable } from './wrap'
 import { missingValues, valuesWarning } from './values'
 import { tablePackages } from './packages'
@@ -44,6 +55,8 @@ export type TableFacts = {
   around: { lineBefore: string; lineAfter: string; indent: string }
   /** Values the author gave (`givenValues`); empty for descriptions and images. */
   values: string[]
+  /** A .typ file. */
+  typst?: boolean
 }
 
 export type TableResult = {
@@ -54,15 +67,16 @@ export type TableResult = {
   caption: string | null
   /** The rows, trimmed. */
   body: string
-  /** The table as inserted. */
+  /** The table as inserted, in LaTeX or Typst. */
   latex: string
   /** The passage's new text: `latex` on its own lines. */
   text: string
   /** Where the cursor goes after Insert: the end of the table in `text`. */
   cursorOffset: number
-  columns: number
+  /** null when a Typst table doesn't tell. */
+  columns: number | null
   /** Rows, rules excluded. */
-  rows: number
+  rows: number | null
   /** Packages the table needs that the project does not load. */
   packages: string[]
   notes: string | null
@@ -108,6 +122,9 @@ function shapeOf(
 /** The rows streamed so far, wrapped as they will be; null before there are any. */
 export function previewLatex(parsed: ParsedTable, facts: TableFacts): string | null {
   if (parsed.kind !== 'table' || !parsed.body.trim()) return null
+  if (facts.typst) {
+    return wrapTypstTable(parsed, facts.habits.indent, facts.where)
+  }
   return wrapTable(shapeOf(parsed, facts, parsed.label), facts.habits, facts.where)
 }
 
@@ -117,11 +134,19 @@ export function buildTableResult(
   raw: string,
   facts: TableFacts
 ): TableResult | { kind: 'empty' } {
-  const body = parsed.body.trim()
-  if (!body) return { kind: 'empty' }
+  const { typst = false } = facts
+  const written = typst
+    ? normalizeTypstTable(parsed.body)
+    : parsed.body.trim()
+  if (!written) return { kind: 'empty' }
+  const body =
+    typst || !parsed.spec
+      ? written
+      : braceSiunitxCells(written, parsed.spec, facts.habits.columnTypes)
   const warnings: TableWarning[] = []
 
-  const { env, coerced } = coerceEnv(parsed.env)
+  // Typst has one table function
+  const { env, coerced } = coerceEnv(typst ? null : parsed.env)
   if (coerced) {
     warnings.push({
       kind: 'env',
@@ -152,7 +177,7 @@ export function buildTableResult(
     }
   }
 
-  if (parsed.wide && parsed.float && facts.where.kind === 'float' && !facts.habits.twoColumn) {
+  if (!typst && parsed.wide && parsed.float && facts.where.kind === 'float' && !facts.habits.twoColumn) {
     warnings.push({
       kind: 'wide',
       message: i18next.t(
@@ -162,22 +187,38 @@ export function buildTableResult(
     })
   }
 
-  const split = splitBody(body)
-  const shape = shapeOf({ ...parsed, body }, facts, label, split)
-  const latex = wrapTable(shape, facts.habits, facts.where)
+  const split = typst ? { rows: [] } : splitBody(body)
+  const shape = typst
+    ? {
+        spec: '',
+        body,
+        caption: captioned(parsed, facts.where) ? parsed.caption : null,
+        label,
+        float: parsed.float,
+      }
+    : shapeOf({ ...parsed, body }, facts, label, split)
+  const latex = typst
+    ? wrapTypstTable(shape, facts.habits.indent, facts.where)
+    : wrapTable(shape as TableShape, facts.habits, facts.where)
+  // A label is only written with a figure
+  if (typst && !(latex.startsWith('#figure(') && shape.caption)) {
+    shape.label = null
+  }
   const spliced = spliceBlock(latex, facts.around)
 
-  const missing = valuesWarning(missingValues(facts.values, body))
+  const missing = valuesWarning(missingValues(facts.values, written))
   if (missing) warnings.push({ kind: 'values', message: missing })
 
-  const packages = tablePackages(
-    latex,
-    shape.spec,
-    parsed.packages,
-    facts.loaded,
-    facts.docClass,
-    facts.colorReady
-  )
+  const packages = typst
+    ? []
+    : tablePackages(
+        latex,
+        shape.spec,
+        parsed.packages,
+        facts.loaded,
+        facts.docClass,
+        facts.colorReady
+      )
   const note = packageWarning(packages)
   if (note) warnings.push({ kind: 'package', message: note.message })
 
@@ -191,8 +232,10 @@ export function buildTableResult(
     latex,
     text: spliced.text,
     cursorOffset: spliced.blockEnd,
-    columns: countColumns(shape.spec, facts.habits.columnTypes).count,
-    rows: split.rows.length,
+    columns: typst
+      ? typstColumns(body) || null
+      : countColumns(shape.spec, facts.habits.columnTypes).count,
+    rows: typst ? null : split.rows.length,
     packages,
     notes: parsed.notes,
     warnings,
@@ -216,7 +259,15 @@ function problemsFromParsed(
 ): string[] {
   if (parsed.kind !== 'table') return []
   if (!parsed.body.trim()) {
-    return ['Reply with a <table env="…" spec="…" label="…"> block whose <body> holds the rows.']
+    return [
+      facts.typst
+        ? 'Reply with a <table label="…"> block whose <body> holds the table(...) call.'
+        : 'Reply with a <table env="…" spec="…" label="…"> block whose <body> holds the rows.',
+    ]
+  }
+  if (facts.typst) {
+    const caption = captioned(parsed, facts.where) ? parsed.caption : null
+    return typstTableProblems(parsed.body, caption, reader)
   }
   const problems: string[] = []
   let columns = Infinity
@@ -233,12 +284,16 @@ function problemsFromParsed(
 
 /** The outcome of a finished reply. */
 export function tableOutcomeOf(raw: string, facts: TableFacts): TableOutcome {
-  return outcomeFromParsed(parseTableReply(raw, true), raw, facts)
+  return outcomeFromParsed(
+    parseTableReply(raw, true, facts.typst),
+    raw,
+    facts
+  )
 }
 
 /** What in a finished reply would not compile: what a repair turn should fix. */
 export function tableProblems(raw: string, facts: TableFacts): string[] {
-  return problemsFromParsed(parseTableReply(raw, true), facts)
+  return problemsFromParsed(parseTableReply(raw, true, facts.typst), facts)
 }
 
 /** A version kept despite its problems says so first. */
@@ -291,7 +346,7 @@ export async function generateTable({
   const call = (conversation: AgentMessage[], onText: (text: string) => void) =>
     runWritingTool({
       settings,
-      system: TABLE_SYSTEM,
+      system: facts.typst ? TABLE_SYSTEM_TYPST : TABLE_SYSTEM,
       editorFeature: 'table',
       messages: conversation,
       maxTokens: TABLE_MAX_TOKENS,
@@ -305,9 +360,12 @@ export async function generateTable({
     })
 
   const raw = await call(messages, text =>
-    onProgress({ stage: 'writing', reply: parseTableReply(text, false) })
+    onProgress({
+      stage: 'writing',
+      reply: parseTableReply(text, false, facts.typst),
+    })
   )
-  const parsed = parseTableReply(raw, true)
+  const parsed = parseTableReply(raw, true, facts.typst)
   const first = outcomeFromParsed(parsed, raw, facts)
   const problems = problemsFromParsed(parsed, facts)
   if (first.kind === 'cannot' || first.kind === 'imageUnsupported' || problems.length === 0) {
@@ -324,7 +382,7 @@ export async function generateTable({
       ],
       () => {}
     )
-    const repairedParsed = parseTableReply(repairedRaw, true)
+    const repairedParsed = parseTableReply(repairedRaw, true, facts.typst)
     const second = outcomeFromParsed(repairedParsed, repairedRaw, facts)
     const left = problemsFromParsed(repairedParsed, facts)
     if (second.kind === 'table' && (first.kind !== 'table' || left.length < problems.length)) {

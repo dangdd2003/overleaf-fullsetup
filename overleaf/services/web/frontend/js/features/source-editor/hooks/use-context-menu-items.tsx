@@ -19,6 +19,7 @@ import { closeContextMenuEffect } from '../extensions/context-menu'
 import { useEditorManagerContext } from '@/features/ide-react/context/editor-manager-context'
 import { useFileTreePathContext } from '@/features/file-tree/contexts/file-tree-path'
 import { useContextMenuCommandDefinition } from './use-command-definitions'
+import { useExtraContextMenuItems } from './use-extra-context-menu-items'
 import * as commands from '../extensions/toolbar/commands'
 import {
   cutSelection,
@@ -231,6 +232,9 @@ export const useContextMenuItems = () => {
     }
   }, [syncToPdf, view, changeLayout, isEditorOnly, closeMenu])
 
+  const { extraItems, allowsCommandDefinition } = useExtraContextMenuItems()
+  const showCommandDefinition = commandName !== null && allowsCommandDefinition
+
   return {
     closeMenu,
     onToggle,
@@ -292,9 +296,26 @@ export const useContextMenuItems = () => {
         handler: handleJumpToDefinition,
         disabled: !commandDefinition,
         separatorAbove: !jumpToLocationInPdfEnabled,
-        show: Boolean(commandName),
+        show: showCommandDefinition,
         shortcut: undefined,
       },
+      ...extraItems.map(({ label, item, shortcut, disabled, run }, index) => ({
+        label,
+        handler: () => {
+          sendContextMenuEvent('menu-click', {
+            location: 'editor-context-menu',
+            item,
+          })
+          // The item may open a dialog, which takes the focus
+          closeMenu()
+          run()
+        },
+        disabled,
+        separatorAbove:
+          index === 0 && !showCommandDefinition && !jumpToLocationInPdfEnabled,
+        show: true,
+        shortcut,
+      })),
       {
         label: wantTrackChanges ? t('back_to_editing') : t('suggest_edits'),
         handler: handleToggleTrackChanges,

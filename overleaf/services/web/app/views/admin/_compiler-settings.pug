@@ -1,0 +1,47 @@
+.d-flex.flex-column.gap-4
+	if compilerSaved
+		.alert.alert-success.mb-0(role='status')= translate('compiler_settings_saved')
+	if pageCompileEnabled
+		section.border.rounded.p-3
+			h2.h5.mt-0= translate('compiler_whole_server')
+			form(method='post' action='/admin/site-compilers#site-compilers')
+				input(name='_csrf' type='hidden' value=csrfToken)
+				input(name='revision' type='hidden' value=compilerPolicy.revision)
+				input(name='action' type='hidden' value='save-memory')
+				.row.g-3
+					.col-12.col-sm-6
+						label.form-label(for='compiler-page-memory')= translate('compiler_page_memory')
+						input.form-control(id='compiler-page-memory' name='pageCompile.memoryMiB' type='number' min=128 max=1048576 step='1' value=compilerForm && Object.hasOwn(compilerForm,'pageCompile.memoryMiB') ? compilerForm['pageCompile.memoryMiB'] : compilerPolicy.pageCompile.memoryMiB aria-describedby='compiler-page-memory-help' required)
+						.form-text(id='compiler-page-memory-help')= translate('compiler_page_memory_help')
+				.d-flex.justify-content-end.mt-3
+					button.btn.btn-primary(type='submit')= translate('save')
+	if typstPackagesEnabled
+		section.border.rounded.p-3
+			h2.h5.mt-0= translate('compiler_typst_packages')
+			p.text-muted.small= translate('compiler_typst_packages_help')
+			if typstCacheCleared === '1'
+				.alert.alert-success(role='status')= translate('compiler_typst_cache_cleared')
+			else if typstCacheCleared === '0'
+				.alert.alert-danger(role='alert')= translate('compiler_typst_clear_error')
+			form(method='post' action='/admin/site-compilers#site-compilers')
+				input(name='_csrf' type='hidden' value=csrfToken)
+				input(name='revision' type='hidden' value=compilerPolicy.revision)
+				input(name='action' type='hidden' value='save-typst-packages')
+				.row.g-3
+					each field in [{key:'downloads',label: translate('compiler_typst_downloads'),max:16,help: translate('compiler_typst_downloads_help')},{key:'cacheGB',label: translate('compiler_typst_cache_size'),max:50,help: translate('compiler_typst_cache_size_help')}]
+						- const name = 'typstPackages.' + field.key
+						- const id = 'compiler-typst-' + field.key
+						.col-12.col-sm-6
+							label.form-label(for=id)= field.label
+							input.form-control(id=id name=name type='number' min=1 max=field.max step='1' value=compilerForm && Object.hasOwn(compilerForm,name) ? compilerForm[name] : compilerPolicy.typstPackages[field.key] aria-describedby=id + '-help' required)
+							.form-text(id=id + '-help')= field.help
+				.d-flex.justify-content-end.mt-3
+					button.btn.btn-primary(type='submit')= translate('save')
+			hr
+			p.mb-1= typstPackagesUsage ? translate('compiler_typst_usage', { size: Math.round(typstPackagesUsage.bytes / 1024 ** 3 * 100) / 100, packages: typstPackagesUsage.packages }) : translate('compiler_typst_usage_unavailable')
+			form(method='post' action='/admin/site-compilers#site-compilers')
+				input(name='_csrf' type='hidden' value=csrfToken)
+				input(name='action' type='hidden' value='clear-typst-packages')
+				p.text-muted.small#compiler-typst-clear-help= translate('compiler_typst_clear_help')
+				.d-flex.justify-content-end
+					button.btn.btn-danger(type='submit' aria-describedby='compiler-typst-clear-help')= translate('compiler_typst_clear')

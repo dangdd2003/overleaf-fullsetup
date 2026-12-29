@@ -127,9 +127,11 @@ export default function CreditsTab({
                   disabled={saving}
                   placeholder={t('unlimited', 'Unlimited')}
                   value={allowanceInput}
-                  onChange={(e: ChangeEvent<HTMLInputElement>) =>
+                  onChange={(e: ChangeEvent<HTMLInputElement>) => {
+                    // Text that is no number reads as empty too
+                    if (e.target.validity?.badInput) return
                     setAllowanceInput(e.target.value)
-                  }
+                  }}
                 />
                 <OLFormText>
                   {t(

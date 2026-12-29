@@ -94,7 +94,9 @@ export class ConnectionManager extends EventTarget {
     const socket = SocketIoShim.connect(parsedURL.origin, {
       resource: parsedURL.pathname.slice(1),
       'auto connect': false,
-      'connect timeout': 30 * 1000,
+      // Per transport: how long a network that silently drops websockets delays
+      // the fallback to polling
+      'connect timeout': 10 * 1000,
       'force new connection': true,
       query: query.toString(),
       reconnect: false,

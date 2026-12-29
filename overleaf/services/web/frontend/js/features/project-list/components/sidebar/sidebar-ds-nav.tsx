@@ -48,7 +48,9 @@ function SidebarDsNav({
   const trashItemContent = (
     <>
       <Trash size={20} />
-      <span className="ds-nav-page-switcher-item-label">{t('trash')}</span>
+      <span className="ds-nav-page-switcher-item-label">
+        {t('trash_page_title')}
+      </span>
     </>
   )
 

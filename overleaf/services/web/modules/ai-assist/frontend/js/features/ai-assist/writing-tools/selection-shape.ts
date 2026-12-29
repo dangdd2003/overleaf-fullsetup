@@ -12,7 +12,19 @@ import {
   KEYED_COMMAND_PATTERN,
   MATH_PATTERN,
 } from './latex-patterns'
-import type { TextContainer } from '../inline-context/cursor-context'
+import { scanTypstProse } from '../language-suggestions/typst-prose'
+import {
+  scanMarkdownProse,
+  scanTextProse,
+} from '../language-suggestions/markdown-prose'
+import type { Paragraph } from '../language-suggestions/prose'
+import { writesProse } from './availability'
+import { editingFormat } from './typst'
+import {
+  cursorContext,
+  TextContainer,
+} from '../inline-context/cursor-context'
+import type { FileFormat } from '../inline-context/editor-format'
 
 const WORD = /[\p{L}\p{N}]+(?:['’][\p{L}]+)?/gu
 
@@ -45,9 +57,28 @@ export function proseOf(latex: string): string {
     .join('\n\n')
 }
 
-/** Words, sentences and the longest sentence of a LaTeX selection. */
-export function selectionShape(latex: string): SelectionShape {
-  const prose = proseOf(latex)
+/** The same for the formats that have a scanner of their own. */
+const SCANNERS: Partial<Record<FileFormat, (source: string) => Paragraph[]>> = {
+  typst: scanTypstProse,
+  markdown: scanMarkdownProse,
+  text: scanTextProse,
+}
+
+function scannedProseOf(paragraphs: Paragraph[]): string {
+  return paragraphs
+    .map(({ masked }) =>
+      masked.text.replace(/\[\[[MCRX]\d+\]\]/g, ' ').replace(/\n/g, ' ')
+    )
+    .join('\n\n')
+}
+
+/** Words, sentences and the longest sentence of a selection. */
+export function selectionShape(
+  latex: string,
+  format: FileFormat = 'latex'
+): SelectionShape {
+  const scan = SCANNERS[format]
+  const prose = scan ? scannedProseOf(scan(latex)) : proseOf(latex)
   let sentences = 0
   let longestSentence = 0
   let joinable = 0
@@ -80,14 +111,35 @@ export function selectionShape(latex: string): SelectionShape {
   }
 }
 
-/** The Writing tools menu for a LaTeX selection in a given kind of text. */
+/** The kind of text at `pos`: what the menu and the request are told. */
+export function containerAt(
+  doc: string,
+  pos: number,
+  format: FileFormat
+): TextContainer {
+  if (format === 'latex' || format === 'typst') {
+    return cursorContext(doc, pos).container
+  }
+  if (format !== 'markdown') return 'text'
+  // A selection may start at the line's marker, before the paragraph's words
+  const newline = doc.indexOf('\n', pos)
+  const lineEnd = newline === -1 ? doc.length : newline
+  const found = scanMarkdownProse(doc).find(
+    ({ masked }) =>
+      masked.starts[0] <= lineEnd && pos <= masked.ends[masked.ends.length - 1]
+  )
+  return found?.container ?? 'text'
+}
+
+/** The Writing tools menu for a selection in a given kind of text. */
 export function writingMenu(
   latex: string,
   container?: TextContainer
 ): { actions: WritingActionId[]; notice: WritingMenuNotice | null } {
-  const shape = selectionShape(latex)
+  const format = editingFormat()
+  const shape = selectionShape(latex, format)
   return {
-    actions: availableActions(shape, container),
+    actions: writesProse(format) ? availableActions(shape, container) : [],
     notice: menuNotice(shape),
   }
 }

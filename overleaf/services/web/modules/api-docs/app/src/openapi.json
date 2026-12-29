@@ -2770,7 +2770,7 @@
       "patch": {
         "operationId": "updateProjectSettings",
         "summary": "Update project settings",
-        "description": "Updates any of `name`, `compiler`, `imageName`, `spellCheckLanguage`, `rootDocPath` or `rootDocId`. Send at least one field; every field must be a string. Absent or null fields are unchanged, and all are validated before anything is written. Values must come from `allowedValues`; send `rootDocPath` or `rootDocId`, not both. Requires write access; only the owner can rename. A missing root document returns 404 with `details.rootDocCandidates`.",
+        "description": "Updates any of `name`, `compiler`, `imageName`, `typstVersion`, `spellCheckLanguage`, `rootDocPath` or `rootDocId`. Send at least one field; every field must be a string. Absent or null fields are unchanged, and all are validated before anything is written. Values must come from `allowedValues`; send `rootDocPath` or `rootDocId`, not both. Requires write access; only the owner can rename. A missing root document returns 404 with `details.rootDocCandidates`.",
         "tags": [
           "MCP Projects"
         ],
@@ -10396,7 +10396,7 @@
       "get": {
         "operationId": "getWordCount",
         "summary": "Count the words of the project",
-        "description": "Runs texcount on the compile server and returns word counts for `file`, or for the root document including the files it inputs or includes. A file texcount cannot read gives 502. Requires read access.",
+        "description": "Runs texcount on the compile server and returns word counts for `file`, or for the root document including the files it inputs or includes. A file texcount cannot read gives 502, and a Typst project 400. Requires read access.",
         "x-feature": "mcp",
         "tags": [
           "MCP Compile"
@@ -10585,7 +10585,7 @@
       "get": {
         "operationId": "getSynctex",
         "summary": "Map between source and PDF with SyncTeX",
-        "description": "Maps between PDF and source with SyncTeX; needs the build's SyncTeX data. PDF to source: send `page`, `h` and `v` (PDF points from the top left). Source to PDF: send `file` and `line`, optionally `column`. If `page` is sent it takes precedence over `file`. Without `buildId` the latest build is used. Requires read access.",
+        "description": "Maps between PDF and source with SyncTeX; needs the build's SyncTeX data. A Typst project is mapped by line, from its latest build and Typst 0.9 on. PDF to source: send `page`, `h` and `v` (PDF points from the top left). Source to PDF: send `file` and `line`, optionally `column`. If `page` is sent it takes precedence over `file`. Without `buildId` the latest build is used. Requires read access.",
         "x-feature": "mcp",
         "tags": [
           "MCP Compile"
@@ -11134,7 +11134,7 @@
           "compiler": {
             "type": "string",
             "nullable": true,
-            "description": "xelatex, pdflatex, latex, lualatex, or phitex where the server has it. Applies to this build only.",
+            "description": "xelatex, pdflatex, latex, lualatex, or phitex or typst where the server has it. Applies to this build only.",
             "example": "pdflatex",
             "enum": [
               "xelatex",
@@ -11142,12 +11142,13 @@
               "latex",
               "lualatex",
               "phitex",
+              "typst",
               null
             ]
           },
           "draft": {
             "type": "boolean",
-            "description": "LaTeX draft mode (images are not drawn). Must be a JSON boolean; other values get 400.",
+            "description": "Draft mode (images are not drawn). Must be a JSON boolean; other values get 400.",
             "example": false
           },
           "stopOnFirstError": {
@@ -11158,7 +11159,7 @@
           "rootDocPath": {
             "type": "string",
             "nullable": true,
-            "description": "Project path of a `.tex` document to compile instead of the root, e.g. `chapters/main.tex`. Non-documents get 400.",
+            "description": "Project path of a `.tex` document, or of a `.typ` document where the server has Typst, to compile instead of the root, e.g. `chapters/main.tex`. Non-documents get 400.",
             "example": "chapters/main.tex"
           }
         }
@@ -11296,7 +11297,7 @@
         "properties": {
           "source": {
             "type": "string",
-            "description": "latex, bibtex or biber.",
+            "description": "latex, typst, bibtex or biber.",
             "example": "latex"
           },
           "file": {
@@ -11327,7 +11328,7 @@
         "properties": {
           "source": {
             "type": "string",
-            "description": "latex, bibtex or biber.",
+            "description": "latex, typst, bibtex or biber.",
             "example": "latex"
           },
           "kind": {
@@ -11372,7 +11373,7 @@
           },
           "fatal": {
             "type": "boolean",
-            "description": "True when LaTeX stopped on a fatal error and wrote no PDF.",
+            "description": "True when LaTeX or Typst stopped on a fatal error and wrote no PDF.",
             "example": false
           },
           "rerunNeeded": {
@@ -13591,6 +13592,14 @@
             },
             "description": "Selectable TeX Live images. Empty when the server offers none."
           },
+          "typstVersion": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "example": "0.15.1"
+            },
+            "description": "Selectable Typst versions, the newest first. Empty when the server has no Typst."
+          },
           "spellCheckLanguage": {
             "type": "array",
             "items": {
@@ -13899,7 +13908,7 @@
               "type": "string",
               "example": "/main.tex"
             },
-            "description": "Paths of documents that can be the root document (LaTeX documents).",
+            "description": "Paths of documents that can be the root document (LaTeX documents, and Typst documents where the server has Typst).",
             "example": [
               "/main.tex",
               "/appendix.tex"
@@ -14047,12 +14056,13 @@
         "properties": {
           "field": {
             "type": "string",
-            "description": "Setting name: name, compiler, imageName, spellCheckLanguage or rootDocPath.",
+            "description": "Setting name: name, compiler, imageName, typstVersion, spellCheckLanguage or rootDocPath.",
             "example": "compiler",
             "enum": [
               "name",
               "compiler",
               "imageName",
+              "typstVersion",
               "spellCheckLanguage",
               "rootDocPath"
             ]
@@ -14104,6 +14114,12 @@
             "example": "texlive-2025",
             "nullable": true
           },
+          "typstVersion": {
+            "type": "string",
+            "description": "Typst version, used when the compiler is typst. Null when none is stored, which means the newest.",
+            "example": "0.15.1",
+            "nullable": true
+          },
           "spellCheckLanguage": {
             "type": "string",
             "description": "Spell-check language code, or the empty string when spell check is off.",
@@ -14135,7 +14151,7 @@
           },
           "compiler": {
             "type": "string",
-            "description": "One of xelatex, pdflatex, latex, lualatex, or phitex where the server has it. Case-insensitive; stored in lower case.",
+            "description": "One of xelatex, pdflatex, latex, lualatex, or phitex or typst where the server has it. Case-insensitive; stored in lower case.",
             "example": "xelatex",
             "nullable": true
           },
@@ -14143,6 +14159,12 @@
             "type": "string",
             "description": "A value from allowedValues.imageName. Matched case-insensitively.",
             "example": "texlive-2025",
+            "nullable": true
+          },
+          "typstVersion": {
+            "type": "string",
+            "description": "A value from allowedValues.typstVersion.",
+            "example": "0.15.1",
             "nullable": true
           },
           "spellCheckLanguage": {
@@ -14153,13 +14175,13 @@
           },
           "rootDocPath": {
             "type": "string",
-            "description": "Path of a LaTeX document to use as root. A leading slash is added when missing.",
+            "description": "Path of a LaTeX document, or of a Typst document where the server has Typst, to use as root. A document of the other kind also changes the compiler. A leading slash is added when missing.",
             "example": "/main.tex",
             "nullable": true
           },
           "rootDocId": {
             "type": "string",
-            "description": "Id of a LaTeX document to use as root.",
+            "description": "Id of a LaTeX document, or of a Typst document where the server has Typst, to use as root. A document of the other kind also changes the compiler.",
             "example": "64f1c2a9e4b0a1b2c3d4e5f8",
             "nullable": true
           }

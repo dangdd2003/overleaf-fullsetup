@@ -2,6 +2,9 @@ import HumanReadableLogs from '../../../ide/human-readable-logs/HumanReadableLog
 import BibLogParser, {
   BibLogEntry,
 } from '../../../ide/log-parser/bib-log-parser'
+import parseTypstLog, {
+  isTypstLog,
+} from '../../../ide/log-parser/typst-log-parser'
 import { enablePdfCaching } from './pdf-caching-flags'
 import { debugConsole } from '@/utils/debugging'
 import { dirname, findEntityByPath } from '@/features/file-tree/util/path'
@@ -158,12 +161,12 @@ export async function handleLogFiles(
       MAX_LOG_SIZE
     )
     try {
-      let { errors, warnings, typesetting } = HumanReadableLogs.parse(
-        result.log,
-        {
-          ignoreDuplicates: true,
-        }
-      )
+      // the LaTeX rules for readable messages do not apply to Typst
+      let { errors, warnings, typesetting } = isTypstLog(result.log)
+        ? parseTypstLog(result.log)
+        : HumanReadableLogs.parse(result.log, {
+            ignoreDuplicates: true,
+          })
 
       if (data.status === 'stopped-on-first-error') {
         // Hide warnings that could disappear after a second pass

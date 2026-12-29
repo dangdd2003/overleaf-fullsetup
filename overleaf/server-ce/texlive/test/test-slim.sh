@@ -1,5 +1,5 @@
 #!/bin/sh
-# Compiles one document with each engine: the last step of slim/Dockerfile
+# Compiles and exports one document with each engine: the last step of slim/Dockerfile
 set -eu
 
 work=$(mktemp -d)
@@ -20,4 +20,16 @@ for engine in -pdf -xelatex -lualatex; do
   test -s "$work/out/output.pdf" && test -s "$work/out/output.synctex.gz"
   rm -r "$work/out"
 done
+
+# HTML5 and EPUB exports, as clsi's ConversionManager runs them
+cd "$work"
+printf '%s\n' '\documentclass{article}' '\begin{document}$x^2$\end{document}' > export.tex
+for engine in '' -x -l; do
+  make4ht $engine -d out -f html5+latexmk_build export.tex mathml
+  grep -q '<math' out/export.html
+  rm -r out
+done
+tex4ebook -d out -f epub3+latexmk_build export.tex mathml
+test -s out/export.epub
+cd /
 rm -r "$work"

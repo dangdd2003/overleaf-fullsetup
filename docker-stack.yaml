@@ -10,6 +10,7 @@ services:
       # 💀 Set this         ^^^^^^^^^^^^^^
       OVERLEAF_APP_NAME: "Your Site Name"
       # 💀 Set this       ^^^^^^^^^^^^^^
+      # OVERLEAF_INVITE_TOKEN_SECRET: 'set-a-persistent-32-byte-secret'
       ENABLED_LINKED_FILE_TYPES: 'project_file,project_output_file'
       ENABLE_CONVERSIONS: 'true'
       # The slim image has no full TeX Live: compiles run in sibling containers
@@ -19,6 +20,8 @@ services:
       ALL_TEX_LIVE_DOCKER_IMAGE_NAMES: '2026 (Latest),2025,2024,2023,2022,2021,2020,2019'
       EMAIL_CONFIRMATION_DISABLED: 'true'
       OVERLEAF_BEHIND_PROXY: 'true'
+      # Trusts the nginx service below, so rate limits count each visitor's own address
+      OVERLEAF_TRUSTED_PROXY_IPS: 'loopback,uniquelocal'
       OVERLEAF_SECURE_COOKIE: 'true'
       OVERLEAF_SITE_URL: 'https://overleaf.example.com'
       # 💀 Set this       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -32,6 +35,11 @@ services:
       OVERLEAF_RIGHT_FOOTER: '[{"text": "Your footer text"}]'
       # 💀 Set this                      ^^^^^^^^^^^^^^^^
     stop_grace_period: 60s
+    networks:
+      default:
+        # The name nginx.conf forwards to
+        aliases:
+          - overleaf
     volumes:
       - '/etc/localtime:/etc/localtime:ro'
       - '/var/run/docker.sock:/var/run/docker.sock'

@@ -8,6 +8,7 @@ import { FileRelocator } from '../file-relocator'
 import { useTranslation } from 'react-i18next'
 import { useCodeMirrorViewContext } from '../../codemirror-context'
 import { EditorView } from '@codemirror/view'
+import { isTypst } from '../../../languages/typst/state'
 import { waitForFileTreeUpdate } from '../../../extensions/figure-modal'
 import OLFormGroup from '@/shared/components/ol/ol-form-group'
 import OLFormControl from '@/shared/components/ol/ol-form-control'
@@ -58,7 +59,9 @@ export const FigureModalUrlSource: FC = () => {
     newName: string,
     folder: File | null | undefined
   ) => {
-    if (newUrl && newName) {
+    // Typst can't show .eps files
+    const isUsable = !isTypst(view.state) || !/\.eps$/i.test(newName)
+    if (newUrl && newName && isUsable) {
       dispatch({
         getPath: generateLinkedFileFetcher(
           projectId,

@@ -4,6 +4,7 @@ import {
   addLearnedWordEffect,
   removeLearnedWordEffect,
 } from '@/features/source-editor/extensions/spelling/learned-words'
+import { formatIn } from '../writing-tools/typst'
 import {
   hasConsented,
   LANGUAGE_SUGGESTIONS_CHANGED_EVENT,
@@ -46,6 +47,7 @@ const languageSuggestionsPlugin = ViewPlugin.fromClass(
     scheduler: Scheduler
     private lastKey = checkingKey()
     private lastModel = modelKey()
+    private format: string
     /** Where the author and collaborators last edited, mapped through every change. */
     private edits: EditPositions = { local: null, remote: null }
 
@@ -83,6 +85,7 @@ const languageSuggestionsPlugin = ViewPlugin.fromClass(
     private tabs: TabShare
 
     constructor(readonly view: EditorView) {
+      this.format = formatIn(view.state)
       // Results another tab checked arrive here; what it let go of is picked up
       this.tabs = new TabShare((key, entry) => {
         if (key && entry) this.scheduler.adopt(key, entry)
@@ -92,6 +95,7 @@ const languageSuggestionsPlugin = ViewPlugin.fromClass(
         shared: projectSharedResults(),
         tabs: this.tabs,
         getDoc: () => view.state.doc.toString(),
+        format: () => formatIn(view.state),
         getOnScreen: () => onScreenRanges(view),
         getNearby: () => [...view.visibleRanges],
         getCursor: () => view.state.selection.main.head,
@@ -141,6 +145,14 @@ const languageSuggestionsPlugin = ViewPlugin.fromClass(
     }
 
     update(update: ViewUpdate) {
+      // A rename, or a language loading late, changes how the file is read:
+      // what was read or asked as something else is dropped
+      const format = formatIn(update.state)
+      if (format !== this.format) {
+        this.format = format
+        // No dispatch inside an update
+        queueMicrotask(() => !this.destroyed && this.scheduler.reset())
+      }
       if (update.docChanged) {
         let local = false
         for (const tr of update.transactions) {

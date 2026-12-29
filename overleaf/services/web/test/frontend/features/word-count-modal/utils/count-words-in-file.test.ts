@@ -57,6 +57,25 @@ describe('word-count', function () {
           'utf-8'
         ),
       },
+      'typst/main.typ': {
+        content: [
+          '#import "@preview/a:1.0.0": b',
+          '#show: paper.with(title: "no", abstract: [An abstract])',
+          '= A *heading* <label>',
+          'Two words, *bold',
+          'text*#footnote[A note] and $x$. // no',
+          '$ a + b $',
+          '```',
+          'no',
+          '```',
+          '#figure(image("no.png"), caption: [The caption])',
+          '#footnote[one #emph[two] three] #table(columns: (1), [cell])',
+          '#include "part.typ"',
+          '#include "/part.typ"',
+        ].join('\n'),
+      },
+      'typst/part.typ': { content: 'from the folder' },
+      'part.typ': { content: '- from\n- the root folder' },
     }
 
     const projectSnapshot = new ProjectSnapshot('test')
@@ -89,6 +108,28 @@ describe('word-count', function () {
       otherWords: 2,
       textCharacters: 249,
       textWords: 56,
+    })
+  })
+
+  it('counts Typst files', function () {
+    countWordsInFile(
+      this.data,
+      this.projectSnapshot,
+      'typst/main.typ',
+      '/',
+      this.segmenters
+    )
+
+    expect(this.data).to.deep.include({
+      abstractWords: 2,
+      captionWords: 2,
+      footnoteWords: 2 + 3,
+      headWords: 2,
+      headers: 1,
+      mathInline: 1,
+      mathDisplay: 1,
+      textWords: 5 + 1 + 3 + 4,
+      errors: 0,
     })
   })
 

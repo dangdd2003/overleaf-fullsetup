@@ -103,7 +103,7 @@ export function ProjectListDsNav() {
                       tabIndex={-1}
                       className="project-list-title text-truncate d-none d-md-block mb-0"
                     >
-                      {t('trash')}
+                      {t('trash_page_title')}
                     </h1>
                   ) : (
                     <ProjectListTitle

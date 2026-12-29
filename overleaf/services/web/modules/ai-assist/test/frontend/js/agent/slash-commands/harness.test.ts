@@ -29,6 +29,10 @@ const REAL_TOOLS = new Set([
   'web_search',
   'web_fetch',
   'present_plan',
+  'rename_symbol',
+  'move_file',
+  'delete_file',
+  'search_library',
 ])
 
 const READ_SCOPE_COMMANDS = SLASH_COMMANDS.filter(
@@ -43,7 +47,7 @@ const EDIT_SCOPE_COMMANDS = SLASH_COMMANDS.filter(
 // word starting with a verb the tool names use.
 const BACKTICKED_TOOL = /`([a-z]+(?:_[a-z]+)+)`/g
 const BARE_TOOL =
-  /\b(?:get|list|read|search|compile|edit|create|view|configure|present|web)_[a-z_]+\b/g
+  /\b(?:get|list|read|search|compile|edit|create|view|configure|present|web|rename|move|delete)_[a-z_]+\b/g
 
 function toolNamesIn(text: string): string[] {
   const named = [...text.matchAll(BACKTICKED_TOOL)].map(match => match[1])
@@ -163,5 +167,11 @@ describe('slash command harnesses', function () {
   it('never lets cite or bib write an entry from memory', function () {
     expect(SLASH_HARNESS.cite).to.include('Never write an entry from memory')
     expect(SLASH_HARNESS.bib).to.include('never from memory')
+  })
+
+  it('has cite and bib search the reference library when the run can', function () {
+    for (const id of ['cite', 'bib'] as const) {
+      expect(SLASH_HARNESS[id], id).to.include('With search_library')
+    }
   })
 })

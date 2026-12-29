@@ -9,7 +9,11 @@ import {
   buildRepairMessage,
   buildUserMessage,
   splitWhitespace,
+  SYNONYMS_REMINDER,
   WRITING_TOOLS_SYSTEM,
+  WRITING_TOOLS_SYSTEM_MARKDOWN,
+  WRITING_TOOLS_SYSTEM_TEXT,
+  WRITING_TOOLS_SYSTEM_TYPST,
   WritingRequest,
 } from './prompt'
 import { parseRewrite, parseSynonyms } from './parse-output'
@@ -17,6 +21,9 @@ import { findingText, Reader } from '../utils/finding-text'
 import { checkLatex, LatexWarning } from './latex-check'
 import { maxTokensFor, runWritingTool, StreamingClient } from './run-writing-tool'
 import { scriptWarning, ScriptWarning } from './script-support'
+import { checkTypst, editingFormat } from './typst'
+import { checkMarkdown } from './markdown'
+import { writesProse } from './availability'
 
 export type WritingWarning =
   | LatexWarning
@@ -50,6 +57,110 @@ function squash(text: string): string {
   return text.replace(/\s+/g, ' ').trim()
 }
 
+/** Where the last `count` non-blank characters of `text` begin. */
+function tailStart(text: string, count: number): number {
+  let index = text.length
+  while (count > 0) if (/\S/.test(text[--index])) count--
+  return index
+}
+
+/** Where the first `count` non-blank characters of `text` end. */
+function headEnd(text: string, count: number): number {
+  let index = 0
+  while (count > 0) if (/\S/.test(text[index++])) count--
+  return index
+}
+
+function visibleLength(text: string): number {
+  return text.replace(/\s+/g, '').length
+}
+
+/**
+ * Where the result's end starts repeating the text after the selection. A run
+ * shorter than ECHO_CHARS counts only when it is made of whole lines.
+ */
+function overrunAt(original: string, result: string, after: string): number {
+  const text = squash(result)
+  const next = squash(after)
+  const source = squash(original)
+  const newLine = /\n\s*$/.test(original) || /^[ \t\r]*\n/.test(after)
+  for (let n = Math.min(text.length, next.length); n > 0; n--) {
+    const run = next.slice(0, n)
+    if (!text.endsWith(run) || source.includes(run)) continue
+    const count = visibleLength(run)
+    const at = tailStart(result, count)
+    if (
+      run.length >= ECHO_CHARS ||
+      (newLine &&
+        /\n[ \t]*$/.test(result.slice(0, at)) &&
+        /^[ \t\r]*(\n|$)/.test(after.slice(headEnd(after, count))))
+    ) {
+      return at
+    }
+  }
+  return -1
+}
+
+/** overrunAt, mirrored: where the repeat of the text before ends. */
+function underrunTo(original: string, result: string, before: string): number {
+  const text = squash(result)
+  const previous = squash(before)
+  const source = squash(original)
+  const newLine = /^\s*\n/.test(original) || /\n[ \t]*$/.test(before)
+  for (let n = Math.min(text.length, previous.length); n > 0; n--) {
+    const run = previous.slice(-n)
+    if (!text.startsWith(run) || source.includes(run)) continue
+    const count = visibleLength(run)
+    const end = headEnd(result, count)
+    if (
+      run.length >= ECHO_CHARS ||
+      (newLine &&
+        /^[ \t\r]*\n/.test(result.slice(end)) &&
+        /(^|\n)[ \t]*$/.test(before.slice(0, tailStart(before, count))))
+    ) {
+      return end
+    }
+  }
+  return -1
+}
+
+/**
+ * The following block copied but not word for word to the end: a new paragraph
+ * of the result that opens like the text after the selection.
+ */
+function copiesNextBlock(
+  original: string,
+  result: string,
+  after: string
+): boolean {
+  const head = squash(after).slice(0, ECHO_CHARS)
+  return (
+    head.length === ECHO_CHARS &&
+    /^\s*\n/.test(after) &&
+    !squash(original).includes(head) &&
+    result
+      .split(/\n\s*\n/)
+      .slice(1)
+      .some((_, i, blocks) => squash(blocks.slice(i).join(' ')).startsWith(head))
+  )
+}
+
+/** The rewrite without the run it copied from around the selection. */
+function trimEchoes(
+  original: string,
+  result: string,
+  before: string,
+  after: string
+): string {
+  let text = result
+  const end = overrunAt(original, text, after)
+  // A reply that is nothing but context stays, with its warning
+  if (end > 0) text = text.slice(0, end).trimEnd()
+  const start = underrunTo(original, text, before)
+  if (start > 0 && start < text.length) text = text.slice(start).trimStart()
+  return text
+}
+
 /**
  * The result repeats text from around the selection: the model continued
  * into the context instead of stopping at the selection's end, or started
@@ -62,15 +173,9 @@ export function contextEchoes(
   after: string,
   reader: Reader = 'author'
 ): WritingWarning[] {
-  const text = squash(result)
-  const source = squash(original)
-  const head = squash(after).slice(0, ECHO_CHARS)
-  const tail = squash(before).slice(-ECHO_CHARS)
-  const echoes = (piece: string) =>
-    piece.length === ECHO_CHARS &&
-    text.includes(piece) &&
-    !source.includes(piece)
-  return echoes(head) || echoes(tail)
+  return overrunAt(original, result, after) !== -1 ||
+    underrunTo(original, result, before) !== -1 ||
+    copiesNextBlock(original, result, after)
     ? [
         {
           kind: 'context',
@@ -83,6 +188,22 @@ export function contextEchoes(
     : []
 }
 
+/** The syntax checks of the request's format; plain text has none. */
+function checkSyntax(
+  request: WritingRequest,
+  original: string,
+  result: string,
+  reader: Reader
+): LatexWarning[] {
+  if (request.typst) return checkTypst(original, result, reader)
+  if (request.format === 'markdown') {
+    return checkMarkdown(original, result, reader)
+  }
+  if (request.format === 'text') return []
+  const translate = request.action === 'translate'
+  return checkLatex(original, result, { translate, reader })
+}
+
 function check(
   request: WritingRequest,
   original: string,
@@ -91,13 +212,11 @@ function check(
   reader: Reader = 'author'
 ): WritingWarning[] {
   const warnings: WritingWarning[] = [
-    ...checkLatex(original, result, {
-      translate: request.action === 'translate',
-      reader,
-    }),
+    ...checkSyntax(request, original, result, reader),
     ...contextEchoes(original, result, request.before, request.after, reader),
   ]
-  if (request.action === 'translate' && doc !== undefined) {
+  const latex = !request.typst && !request.format
+  if (request.action === 'translate' && doc !== undefined && latex) {
     const script = scriptWarning(request.targetLanguage, doc)
     if (script) warnings.push(script)
   }
@@ -142,6 +261,23 @@ export async function generate({
   modelOverride?: ModelRole
   onMeta?: (meta: RequestMeta) => void
 }): Promise<WritingOutcome> {
+  const format = editingFormat()
+  // Never a request for a .bib or code file, whoever asks
+  if (!writesProse(format)) return { kind: 'cannot', reason: '' }
+  const typst = format === 'typst'
+  const markdown = format === 'markdown'
+  request = {
+    ...request,
+    typst,
+    ...(format === 'markdown' || format === 'text' ? { format } : {}),
+  }
+  const system = typst
+    ? WRITING_TOOLS_SYSTEM_TYPST
+    : markdown
+      ? WRITING_TOOLS_SYSTEM_MARKDOWN
+      : format === 'text'
+        ? WRITING_TOOLS_SYSTEM_TEXT
+        : WRITING_TOOLS_SYSTEM
   const user: AgentMessage = {
     role: 'user',
     content: buildUserMessage(request),
@@ -149,7 +285,7 @@ export async function generate({
   const call = (messages: AgentMessage[], onText: (text: string) => void) =>
     runWritingTool({
       settings,
-      system: WRITING_TOOLS_SYSTEM,
+      system,
       messages,
       maxTokens: maxTokensFor(request.selection),
       signal,
@@ -163,48 +299,76 @@ export async function generate({
     })
 
   if (request.action === 'synonyms') {
-    const raw = await call([user], text => {
-      const parsed = parseSynonyms(text, false)
-      onProgress({
-        stage: 'writing',
-        text: '',
-        options: parsed.kind === 'synonyms' ? parsed.options : [],
-      })
-    })
-    const parsed = parseSynonyms(raw, true)
-    if (parsed.kind === 'cannot') {
-      return { kind: 'cannot', reason: parsed.reason }
-    }
     const exclude = new Set(
       [request.selection, ...(request.previous ?? [])].map(option =>
         option.toLowerCase()
       )
     )
-    const options = parsed.options.filter(
-      option => !exclude.has(option.toLowerCase())
-    )
-    return options.length ? { kind: 'synonyms', options } : { kind: 'empty' }
+    const ask = async (messages: AgentMessage[]) => {
+      const raw = await call(messages, text => {
+        const parsed = parseSynonyms(text, false, request.selection)
+        onProgress({
+          stage: 'writing',
+          text: '',
+          options: parsed.kind === 'synonyms' ? parsed.options : [],
+        })
+      })
+      const parsed = parseSynonyms(raw, true, request.selection)
+      return {
+        raw,
+        // A refusal's explanation has no place among the word buttons
+        cannot: parsed.kind === 'cannot',
+        options:
+          parsed.kind === 'synonyms'
+            ? parsed.options.filter(
+                option => !exclude.has(option.toLowerCase())
+              )
+            : [],
+      }
+    }
+    let answer = await ask([user])
+    if (!answer.cannot && !answer.options.length) {
+      try {
+        answer = await ask(
+          answer.raw.trim()
+            ? [
+                user,
+                { role: 'assistant', content: answer.raw },
+                { role: 'user', content: SYNONYMS_REMINDER },
+              ]
+            : [user]
+        )
+      } catch (error) {
+        if (signal?.aborted) throw error
+      }
+    }
+    return answer.options.length
+      ? { kind: 'synonyms', options: answer.options }
+      : { kind: 'empty' }
   }
 
   const { lead, trail } = splitWhitespace(original)
   const raw = await call([user], text => {
-    const parsed = parseRewrite(text, false)
+    const parsed = parseRewrite(text, false, typst, markdown)
     onProgress({
       stage: 'writing',
       text: parsed.kind === 'rewrite' ? parsed.text : '',
       options: [],
     })
   })
-  const parsed = parseRewrite(raw, true)
+  const parsed = parseRewrite(raw, true, typst, markdown)
   if (parsed.kind === 'cannot') {
     return { kind: 'cannot', reason: parsed.reason }
   }
-  if (!parsed.text) return { kind: 'empty' }
-  if (squash(parsed.text) === squash(request.selection)) {
+  const clean = (rewrite: string) =>
+    trimEchoes(original, rewrite, request.before, request.after)
+  const rewrite = clean(parsed.text)
+  if (!rewrite) return { kind: 'empty' }
+  if (squash(rewrite) === squash(request.selection)) {
     return { kind: 'unchanged' }
   }
 
-  let text = lead + parsed.text + trail
+  let text = lead + rewrite + trail
   let warnings = check(request, original, text, doc)
   const problems = repairable(warnings)
   // The author's own instruction may ask for exactly what the check flags
@@ -214,7 +378,7 @@ export async function generate({
     return { kind: 'rewrite', text, warnings }
   }
 
-  onProgress({ stage: 'repairing', text: parsed.text })
+  onProgress({ stage: 'repairing', text: rewrite })
   let repairedRaw: string
   try {
     repairedRaw = await call(
@@ -237,9 +401,9 @@ export async function generate({
     // The first version, with its warnings, is still worth showing
     return { kind: 'rewrite', text, warnings }
   }
-  const repaired = parseRewrite(repairedRaw, true)
+  const repaired = parseRewrite(repairedRaw, true, typst, markdown)
   if (repaired.kind === 'rewrite' && repaired.text) {
-    const repairedText = lead + repaired.text + trail
+    const repairedText = lead + clean(repaired.text) + trail
     const repairedWarnings = check(request, original, repairedText, doc)
     if (repairable(repairedWarnings).length < problems.length) {
       text = repairedText

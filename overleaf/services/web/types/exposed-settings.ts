@@ -63,4 +63,5 @@ export type ExposedSettings = {
   enablePandocConversions: boolean
   bulkImportEnabled?: boolean
   references?: ReferencesAccess
+  crossReferences?: boolean
 }

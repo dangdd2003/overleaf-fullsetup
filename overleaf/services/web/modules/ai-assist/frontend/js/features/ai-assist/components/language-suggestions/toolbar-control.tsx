@@ -14,6 +14,8 @@ import {
 import { hasConsented } from '../../provider-store'
 import { isLanguageSuggestionsAvailable } from '../../language-suggestions/availability'
 import { effectiveSlot } from '../../language-suggestions/model-choice'
+import { writesProse } from '../../writing-tools/availability'
+import { formatIn } from '../../writing-tools/typst'
 import {
   languageSuggestionsField,
   nextSuggestion,
@@ -93,6 +95,7 @@ function ToolbarControl() {
     !value ||
     !preferences.enabled ||
     state.readOnly ||
+    !writesProse(formatIn(state)) ||
     !hasConsented() ||
     !effectiveSlot(preferences.model)
   ) {
@@ -162,6 +165,9 @@ function ToolbarControl() {
     }
     icon = <OLSpinner size="sm" />
     onClick = count > 0 ? () => go(1) : undefined
+  } else if (count === 0 && status.kind === 'waiting') {
+    label = t('pending', 'Pending')
+    icon = <MaterialIcon type="schedule" />
   } else if (count === 0) {
     label = t('ai_language_suggestions_none', 'No language suggestions')
     icon = <Check size={15} weight="bold" aria-hidden="true" />

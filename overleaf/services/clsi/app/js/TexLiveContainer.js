@@ -6,8 +6,12 @@ import { promisify } from 'node:util'
 import Settings from '@overleaf/settings'
 import logger from '@overleaf/logger'
 import CommandRunner from './CommandRunner.js'
+import CompilerPolicy from './CompilerPolicy.js'
 import Errors from './Errors.js'
 import * as AutoPullManager from './AutoPullManager.js'
+import TypstProxy from './TypstProxy.js'
+import TypstVolume from './TypstVolume.js'
+import { readUntrusted } from './UntrustedFiles.js'
 
 // Each project of a user has one TeX Live container, and all of TeX runs in it:
 // compiles, the pages of Current page mode, jumps in the PDF and word counts.
@@ -87,7 +91,7 @@ function newError(message, props) {
   return Object.assign(new Error(message), props)
 }
 
-async function withDeadline(ms, message, promise, props) {
+export async function withDeadline(ms, message, promise, props) {
   let timer
   const deadline = new Promise((resolve, reject) => {
     timer = setTimeout(() => reject(newError(message, props)), ms)
@@ -96,37 +100,6 @@ async function withDeadline(ms, message, promise, props) {
     return await Promise.race([promise, deadline])
   } finally {
     clearTimeout(timer)
-  }
-}
-
-/** Reads a plain file, never through a symlink. Larger files lose the middle. */
-async function readUntrusted(path, maxBytes, cut = false) {
-  const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants
-  const handle = await fs.promises.open(
-    path,
-    O_RDONLY | O_NOFOLLOW | O_NONBLOCK
-  )
-  try {
-    const stat = await handle.stat()
-    if (!stat.isFile()) throw new Error('not a plain file')
-    if (stat.size > maxBytes && !cut) throw new Error('file is too large')
-    const read = async (length, position) => {
-      const { buffer, bytesRead } = await handle.read(
-        Buffer.alloc(length),
-        0,
-        length,
-        position
-      )
-      return buffer.subarray(0, bytesRead)
-    }
-    if (stat.size <= maxBytes) return await read(stat.size, 0)
-    return Buffer.concat([
-      await read(maxBytes / 2, 0),
-      Buffer.from('\n[... output omitted ...]\n'),
-      await read(maxBytes / 2, stat.size - maxBytes / 2),
-    ])
-  } finally {
-    await handle.close()
   }
 }
 
@@ -679,32 +652,7 @@ class TexLiveContainer {
     try {
       // a compile in progress has the right directories
       if (!this.busy || !this.supervisor) await this._ready()
-      const seconds = Math.ceil(timeoutMs / 1000)
-      const exec = await withDeadline(
-        DOCKER_TIMEOUT_MS,
-        'docker exec timed out',
-        this.docker.exec({
-          Cmd: ['timeout', '-s', 'KILL', String(seconds), ...command],
-          AttachStdout: true,
-          AttachStderr: true,
-        })
-      )
-      const stream = await withDeadline(
-        DOCKER_TIMEOUT_MS,
-        'docker exec timed out',
-        exec.start({})
-      )
-      const output = await withDeadline(
-        timeoutMs + DOCKER_TIMEOUT_MS,
-        `${command[0]} timed out`,
-        collect(stream),
-        { timedout: true }
-      ).finally(() => stream.destroy())
-      const { ExitCode: exitCode } = await exec.inspect()
-      if (exitCode === 137) {
-        throw newError(`${command[0]} timed out`, { timedout: true })
-      }
-      return { ...output, exitCode }
+      return await runInContainer(this.docker, command, timeoutMs)
     } finally {
       this.helpers--
       if (!this.busy) this.touch()
@@ -877,7 +825,7 @@ class TexLiveContainer {
 }
 
 /** Resolves when the container is gone. */
-async function removeContainer(container) {
+export async function removeContainer(container) {
   try {
     await container.remove({ force: true, v: true })
   } catch (err) {
@@ -905,6 +853,36 @@ async function identify(dirs) {
     })
   )
   return ids.join()
+}
+
+/** Runs a short command in a container, next to what runs there. */
+export async function runInContainer(container, command, timeoutMs) {
+  const seconds = Math.ceil(timeoutMs / 1000)
+  const exec = await withDeadline(
+    DOCKER_TIMEOUT_MS,
+    'docker exec timed out',
+    container.exec({
+      Cmd: ['timeout', '-s', 'KILL', String(seconds), ...command],
+      AttachStdout: true,
+      AttachStderr: true,
+    })
+  )
+  const stream = await withDeadline(
+    DOCKER_TIMEOUT_MS,
+    'docker exec timed out',
+    exec.start({})
+  )
+  const output = await withDeadline(
+    timeoutMs + DOCKER_TIMEOUT_MS,
+    `${command[0]} timed out`,
+    collect(stream),
+    { timedout: true }
+  ).finally(() => stream.destroy())
+  const { ExitCode: exitCode } = await exec.inspect()
+  if (exitCode === 137) {
+    throw newError(`${command[0]} timed out`, { timedout: true })
+  }
+  return { ...output, exitCode }
 }
 
 /** Output of `docker exec`. Drops what is too much. */
@@ -982,16 +960,25 @@ function idleContainers() {
     .sort((a, b) => a.lastUsed - b.lastUsed)
 }
 
+/** Site admins can change it. */
+async function getMemoryLimit() {
+  const policy = await CompilerPolicy.get()
+  return policy
+    ? policy.pageCompile.memoryMiB * MB
+    : Settings.currentPageCompileMemoryLimit
+}
+
 async function enforceLimit() {
+  const limit = await getMemoryLimit()
   for (const container of idleContainers().filter(c => c.usage && !c.dropped)) {
-    if (usedMemory() <= Settings.currentPageCompileMemoryLimit) return
+    if (usedMemory() <= limit) return
     await container.drop()
   }
 }
 
 /** Makes room for one more container, or for more saved pages. */
 async function makeRoom(container) {
-  const limit = Settings.currentPageCompileMemoryLimit
+  const limit = await getMemoryLimit()
   const running = [...containers.values()].filter(
     c => c !== container && c.supervisor
   ).length
@@ -1048,6 +1035,11 @@ async function describe(compileName, request) {
   volumes[await toHostDirectory(outputDir, 'synctex-output')] =
     `${OUTPUT_DIR}:ro`
   dirs.push(outputDir)
+  const isTypst = TypstProxy.isTypstImage(request.imageName)
+  if (isTypst) {
+    volumes[await toHostDirectory(TypstProxy.socketDir())] = '/typst-proxy:ro'
+    Object.assign(volumes, TypstVolume.getVolumes())
+  }
   const options = CommandRunner._getContainerOptions(
     ['/compiler-init/compiler-init', 'serve', '/compiler-control', '/compile'],
     image,
@@ -1061,6 +1053,7 @@ async function describe(compileName, request) {
     ...options.HostConfig,
     // only _swapOut uses swap
     ...(Memory && { MemorySwap: Memory }),
+    ...(isTypst && { ExtraHosts: TypstProxy.EXTRA_HOSTS }),
     Ulimits: [
       ...(Ulimits || []).filter(limit => limit.Name !== 'cpu'),
       { Name: 'cpu', Soft: CPU_SECONDS, Hard: CPU_SECONDS + 5 },
@@ -1073,7 +1066,11 @@ async function describe(compileName, request) {
     ...Binds,
     `${hostControlDir}:/compiler-control:rw`,
   ]
-  options.name = `sandbox-compiler-${compileName}-${fingerprint}`
+  options.name = CommandRunner._containerName(
+    request.imageName,
+    compileName,
+    fingerprint
+  )
   return {
     name: options.name,
     controlDir,
@@ -1298,6 +1295,7 @@ export default {
   OUTPUT_DIR,
   getRefusal,
   isPlainImage,
+  yearOf,
   log,
   isFinishing,
   supersede,

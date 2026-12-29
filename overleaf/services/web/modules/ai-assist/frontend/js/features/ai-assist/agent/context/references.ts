@@ -1,3 +1,14 @@
+import { formatOf } from '../../../../../../shared/file-format.mjs'
+import {
+  addMarkdownReferences,
+  addMissedCitations,
+  scanMarkdown,
+  stripKnitr,
+} from '../../../../../../shared/markdown-scan.mjs'
+import {
+  addTypstReferences,
+  isTypstPath,
+} from '../../../../../../shared/typst-scan.mjs'
 import { MAX_INDEXED_BYTES, uncomment } from './outline'
 
 export type LabelDefinition = { key: string; path: string; line: number }
@@ -27,10 +38,13 @@ export type References = {
   duplicateLabels: string[]
   duplicateBibKeys: string[]
   incompleteBibEntries: IncompleteBibEntry[]
+  /** The files that Typst's #bibliography names; absent without any. */
+  bibFiles?: string[]
 }
 
-const LABEL_RE = /\\label\s*\{([^}]*)\}/g
-const REF_RE = /\\(ref|eqref|autoref|cref|Cref|pageref)\s*\{([^}]*)\}/g
+// Arguments are bounded: many unclosed ones on a line would each read to its end
+const LABEL_RE = /\\label\s*\{([^}]{0,4000})\}/g
+const REF_RE = /\\(ref|eqref|autoref|cref|Cref|pageref)\s*\{([^}]{0,4000})\}/g
 // Natbib and biblatex citation commands. Longer names come first so that
 // \citep is not read as \cite followed by "p". Each may take up to two
 // optional arguments (prenote, postnote) before its key list.
@@ -65,14 +79,16 @@ const CITE_COMMANDS = [
   .sort((a, b) => b.length - a.length)
   .join('|')
 const CITE_RE = new RegExp(
-  `\\\\(${CITE_COMMANDS})\\*?(?:\\s*\\[[^\\]]*\\]){0,2}\\s*\\{([^}]*)\\}`,
+  `\\\\(${CITE_COMMANDS})\\*?(?:\\s*\\[[^\\]]{0,4000}\\]){0,2}\\s*\\{([^}]{0,4000})\\}`,
   'g'
 )
-const EXTRA_CITE_GROUP_RE = /^(?:\s*\[[^\]]*\]){0,2}\s*\{([^}]*)\}/
+const EXTRA_CITE_GROUP_RE =
+  /^(?:\s*\[[^\]]{0,4000}\]){0,2}\s*\{([^}]{0,4000})\}/
 const BIB_ENTRY_RE = /^\s*@\w+\s*\{\s*([^,\s}]+)\s*,/
 const THEBIB_RE = /\\begin\{thebibliography\}/
-const BIBITEM_RE = /\\bibitem(?:\s*\[[^\]]*\])?\s*\{([^}]*)\}/g
+const BIBITEM_RE = /\\bibitem(?:\s*\[[^\]]{0,4000}\])?\s*\{([^}]{0,4000})\}/g
 
+const QUOTED_OR_BRACED_RE = /["'{]([^"'{}]*)(?=["'}])/g
 // Fields a complete entry needs, by entry type. An alternative in an array
 // ("author or editor") is met by either name.
 const REQUIRED_BIB_FIELDS: Record<string, (string | string[])[]> = {
@@ -150,8 +166,11 @@ export function hasThebibliographyEnvironment({
 }: {
   docs: Record<string, string>
 }): boolean {
-  return Object.values(docs).some(
-    content => content.length <= MAX_INDEXED_BYTES && THEBIB_RE.test(content)
+  return Object.entries(docs).some(
+    ([path, content]) =>
+      !isTypstPath(path) &&
+      content.length <= MAX_INDEXED_BYTES &&
+      THEBIB_RE.test(content)
   )
 }
 
@@ -164,8 +183,10 @@ export function hasThebibliographyEnvironment({
  */
 export function extractReferences({
   docs,
+  rootPath = null,
 }: {
   docs: Record<string, string>
+  rootPath?: string | null
 }): References {
   const labels: LabelDefinition[] = []
   const bibKeys: BibKey[] = []
@@ -173,9 +194,21 @@ export function extractReferences({
   const rawRefs: Omit<ReferenceUse, 'resolved'>[] = []
   const rawCitations: Omit<ReferenceUse, 'resolved'>[] = []
 
+  // The LaTeX that was read, for a second look at unused entries
+  const sources: { path: string; source: string }[] = []
+  // null stands for a Markdown file too large to read
+  const markdown: {
+    path: string
+    scan: ReturnType<typeof scanMarkdown> | null
+  }[] = []
+
   for (const [path, contents] of Object.entries(docs)) {
-    if (contents.length > MAX_INDEXED_BYTES) continue
-    const isBib = path.endsWith('.bib')
+    const isMarkdown = formatOf(path) === 'markdown'
+    if (contents.length > MAX_INDEXED_BYTES) {
+      if (isMarkdown) markdown.push({ path, scan: null })
+      continue
+    }
+    const isBib = formatOf(path) === 'bib'
 
     if (isBib) {
       bibEntries.push(...bibEntriesOf(path, contents))
@@ -185,11 +218,19 @@ export function extractReferences({
       })
       continue
     }
+    // Typst files are read below, once every .bib entry is known
+    if (isTypstPath(path)) continue
+
+    // Only raw LaTeX outside the code of a Markdown file is read here
+    const scan = isMarkdown ? scanMarkdown(contents) : null
+    if (scan) markdown.push({ path, scan })
+    const source = scan ? scan.prose : stripKnitr(path, contents)
+    sources.push({ path, source })
 
     // \bibitem keys are the bibliography when the file has the environment
-    const hasBibitems = THEBIB_RE.test(contents)
+    const hasBibitems = THEBIB_RE.test(source)
 
-    contents.split('\n').forEach((rawLine, index) => {
+    source.split('\n').forEach((rawLine, index) => {
       const line = uncomment(rawLine)
       const lineNumber = index + 1
 
@@ -250,6 +291,47 @@ export function extractReferences({
     })
   }
 
+  const bibFiles = addTypstReferences({
+    docs,
+    maxBytes: MAX_INDEXED_BYTES,
+    labels,
+    bibKeys,
+    rawRefs,
+    rawCitations,
+  })
+  const markdownBibFiles = addMarkdownReferences({
+    scans: markdown,
+    docs,
+    rootPath,
+    labels,
+    bibKeys,
+    rawRefs,
+    rawCitations,
+    maxBytes: MAX_INDEXED_BYTES,
+  })
+  const allBibFiles = [...new Set([...bibFiles, ...markdownBibFiles])]
+
+  // The R code of a knitr source was not read, but what it cites counts
+  const known = new Set(bibKeys.map(entry => entry.key))
+  for (const [path, contents] of Object.entries(docs)) {
+    if (contents.length > MAX_INDEXED_BYTES) continue
+    const prose = stripKnitr(path, contents)
+    if (prose === contents) continue
+    const read = prose.split('\n')
+    contents.split('\n').forEach((line, index) => {
+      if (read[index] === line) return
+      for (const match of line.matchAll(QUOTED_OR_BRACED_RE)) {
+        for (const key of keysOf(match[1])) {
+          if (known.has(key)) {
+            rawCitations.push({ key, path, line: index + 1, command: 'string' })
+          }
+        }
+      }
+    })
+  }
+
+  addMissedCitations(sources, bibKeys, rawCitations)
+
   const labelKeys = new Set(labels.map(label => label.key))
   const bibKeySet = new Set(bibKeys.map(entry => entry.key))
 
@@ -294,5 +376,6 @@ export function extractReferences({
       ...use,
       resolved: bibKeySet.has(use.key),
     })),
+    ...(allBibFiles.length > 0 ? { bibFiles: allBibFiles } : {}),
   }
 }

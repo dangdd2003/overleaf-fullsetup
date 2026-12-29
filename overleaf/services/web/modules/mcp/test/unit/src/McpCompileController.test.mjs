@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { Readable, Writable } from 'node:stream'
+import Settings from '@overleaf/settings'
 import Errors from '../../../../../app/src/Features/Errors/Errors.js'
 
 const CompileManager = {
@@ -96,6 +97,9 @@ vi.mock(
 
 const { default: McpCompileController } = await import(
   '../../../app/src/McpCompileController.mjs'
+)
+const { default: ProjectEntityUpdateHandler } = await import(
+  '../../../../../app/src/Features/Project/ProjectEntityUpdateHandler.mjs'
 )
 const { resetBuildRecords, rememberBuild, findBuild } = await import(
   '../../../app/src/McpBuildRecords.mjs'
@@ -722,6 +726,37 @@ describe('McpCompileController.clearCache', () => {
 })
 
 describe('McpCompileController.wordCount', () => {
+  it('counts a document of the project, by its path in the compile folder', async () => {
+    ProjectLocator.promises.findElementByPath.mockResolvedValue({
+      element: { _id: 'd2' },
+      type: 'doc',
+    })
+    CompileManager.promises.wordCount.mockResolvedValue({ textWords: 1 })
+    await McpCompileController.wordCount(
+      { mcpUserId: 'u1', params: { projectId: 'p1' }, query: { file: '/chapters/intro.tex' } },
+      res()
+    )
+    expect(CompileManager.promises.wordCount).toHaveBeenCalledWith(
+      'p1',
+      'u1',
+      'chapters/intro.tex',
+      undefined
+    )
+  })
+
+  it('refuses a file that is not a document of the project', async () => {
+    ProjectLocator.promises.findElementByPath.mockRejectedValue(
+      new Errors.NotFoundError('element not found in project')
+    )
+    const r = res()
+    await McpCompileController.wordCount(
+      { mcpUserId: 'u1', params: { projectId: 'p1' }, query: { file: '../other/main.tex' } },
+      r
+    )
+    expect(r.statusCode).toBe(400)
+    expect(CompileManager.promises.wordCount).not.toHaveBeenCalled()
+  })
+
   it('returns the count payload', async () => {
     CompileManager.promises.wordCount.mockResolvedValue({ textWords: 1234 })
     const req = {
@@ -739,9 +774,43 @@ describe('McpCompileController.wordCount', () => {
     )
     expect(r.body.wordCount.textWords).toBe(1234)
   })
+
+  it('refuses a Typst project, which texcount cannot read', async () => {
+    ProjectGetter.promises.getProject.mockResolvedValueOnce({ compiler: 'typst' })
+    const r = res()
+    await McpCompileController.wordCount(
+      { mcpUserId: 'u1', params: { projectId: 'p1' }, query: {} },
+      r
+    )
+    expect(r.statusCode).toBe(400)
+    expect(CompileManager.promises.wordCount).not.toHaveBeenCalled()
+  })
 })
 
 describe('McpCompileController.synctex', () => {
+  it('refuses a file path that could leave the project', async () => {
+    for (const file of ['../../etc/passwd', 'a/../../b.tex', 'a\0.tex', 'a\\..\\b.tex', ['main.tex']]) {
+      const r = res()
+      await McpCompileController.synctex(
+        { mcpUserId: 'u1', params: { projectId: 'p1' }, query: { file, line: '1' } },
+        r
+      )
+      expect(r.statusCode).toBe(400)
+    }
+    expect(CompileManager.promises.syncTeX).not.toHaveBeenCalled()
+  })
+
+  it('sends a file path without its leading slash', async () => {
+    CompileManager.promises.syncTeX.mockResolvedValue({ pdf: [] })
+    await McpCompileController.synctex(
+      { mcpUserId: 'u1', params: { projectId: 'p1' }, query: { file: '/main.tex', line: '1' } },
+      res()
+    )
+    expect(
+      CompileManager.promises.syncTeX.mock.calls[0][2].validatedOptions.file
+    ).toBe('main.tex')
+  })
+
   it('syncs from code when no page is given', async () => {
     CompileManager.promises.syncTeX.mockResolvedValue({ pdf: [] })
     const req = {
@@ -1299,6 +1368,21 @@ describe('McpCompileController.getPdfDiff', () => {
 describe('McpCompileController PDF failure hints', () => {
   const BUILD_ID = '18f4c3a2b10-0123456789abcdef'
 
+  it('does not tell a Typst project to clean, which cannot help', async () => {
+    ProjectGetter.promises.getProject.mockResolvedValue({ compiler: 'typst' })
+    PdfPageInspector.inspectPdfPage.mockRejectedValue(
+      new PdfPageError(PDF_PAGE_ERRORS.SYNCTEX_UNAVAILABLE, 'no synctex')
+    )
+    const r = res()
+    await McpCompileController.getPdfPage(
+      { mcpUserId: 'u1', params: { projectId: 'p1' }, query: { buildId: BUILD_ID, path: 'main.typ', line: '3' } },
+      r
+    )
+    expect(r.statusCode).toBe(404)
+    expect(r.body.hint).not.toContain('clean')
+    expect(r.body.hint).toContain('search_compiled_pdf')
+  })
+
   it('tells the model to clean when the build has no SyncTeX data', async () => {
     PdfPageInspector.inspectPdfPage.mockRejectedValue(
       new PdfPageError(PDF_PAGE_ERRORS.SYNCTEX_UNAVAILABLE, 'no synctex')
@@ -1401,6 +1485,29 @@ describe('McpCompileController compile input and write guards', () => {
     expect(CompileManager.promises.compile).not.toHaveBeenCalled()
   })
 
+  it('takes Typst only when the owner may use it', async () => {
+    ProjectGetter.promises.getProject.mockResolvedValue({ owner_ref: 'owner' })
+    const request = () => ({
+      mcpUserId: 'u1',
+      params: { projectId: 'p1' },
+      body: { compiler: 'typst' },
+    })
+    getSafeCompilers.mockResolvedValueOnce(['pdflatex'])
+    const refused = res()
+    await McpCompileController.compile(request(), refused)
+    expect(getSafeCompilers).toHaveBeenCalledWith('owner')
+    expect(refused.statusCode).toBe(400)
+    expect(CompileManager.promises.compile).not.toHaveBeenCalled()
+
+    getSafeCompilers.mockResolvedValueOnce(['pdflatex', 'typst'])
+    await McpCompileController.compile(request(), res())
+    expect(CompileManager.promises.compile).toHaveBeenCalledWith(
+      'p1',
+      'u1',
+      expect.objectContaining({ compiler: 'typst' })
+    )
+  })
+
   it('does not let a reader change the root document when it is unset', async () => {
     AuthorizationManager.promises.canUserWriteProjectContent.mockResolvedValueOnce(false)
     ProjectGetter.promises.getProject.mockResolvedValue({ rootDoc_id: null, rootFolder: [] })
@@ -1415,6 +1522,99 @@ describe('McpCompileController compile input and write guards', () => {
       'u1',
       expect.objectContaining({ rootDoc_id: 'd9', rootResourcePath: 'main.tex' })
     )
+  })
+
+  describe('with Typst on', () => {
+    const { safeCompilers } = Settings
+
+    beforeEach(() => {
+      Settings.safeCompilers = [...safeCompilers, 'typst']
+      vi.spyOn(
+        ProjectEntityUpdateHandler,
+        'isPathValidForRootDoc'
+      ).mockImplementation(path => /\.(tex|typ)$/.test(path))
+    })
+
+    afterEach(() => {
+      Settings.safeCompilers = safeCompilers
+      vi.restoreAllMocks()
+    })
+
+    const compileWith = async (body, compiler) => {
+      ProjectGetter.promises.getProject.mockResolvedValue({
+        compiler,
+        rootDoc_id: null,
+        rootFolder: [],
+      })
+      await McpCompileController.compile(
+        { mcpUserId: 'u1', params: { projectId: 'p1' }, body },
+        res()
+      )
+      return CompileManager.promises.compile.mock.lastCall[2]
+    }
+
+    it('finds the Typst main file for a reader', async () => {
+      AuthorizationManager.promises.canUserWriteProjectContent.mockResolvedValueOnce(false)
+      ProjectEntityHandler.promises.getAllDocs.mockResolvedValue({
+        '/a.typ': { _id: 'd4', lines: ['```', '\\documentclass{article}', '```'] },
+        '/main.typ': { _id: 'd5', lines: ['= Hi'] },
+      })
+      expect(await compileWith({}, 'pdflatex')).toMatchObject({
+        rootDoc_id: 'd5',
+        rootResourcePath: 'main.typ',
+        compiler: 'typst',
+      })
+    })
+
+    it('does not call a build with an implied compiler out of date', async () => {
+      resetBuildRecords()
+      const buildId = '18f4c3a2b10-0123456789abcdef'
+      projectHolds({ '/a.typ': 1 }, {})
+      ProjectLocator.promises.findElementByPath.mockResolvedValue({
+        element: { _id: 'd5' },
+        type: 'doc',
+      })
+      CompileManager.promises.compile.mockResolvedValueOnce({
+        status: 'success',
+        buildId,
+        outputFiles: [],
+      })
+      PdfPageInspector.inspectPdfPage.mockResolvedValue({ page: 1 })
+      const options = await compileWith({ rootDocPath: 'a.typ' }, 'pdflatex')
+      expect(options.compiler).toBe('typst')
+      const r = res()
+      await McpCompileController.getPdfPage(
+        { mcpUserId: 'u1', params: { projectId: 'p1' }, query: { buildId, page: '1' } },
+        r
+      )
+      expect(r.body.page).toBe(1)
+      expect(r.body).not.toHaveProperty('stale')
+    })
+
+    it('uses the compiler that reads the named root document', async () => {
+      ProjectLocator.promises.findElementByPath.mockResolvedValue({
+        element: { _id: 'd5' },
+        type: 'doc',
+      })
+      const typ = { rootDocPath: 'a.typ' }
+      const tex = { rootDocPath: 'a.tex' }
+      expect((await compileWith(typ, 'xelatex')).compiler).toBe('typst')
+      expect((await compileWith(tex, 'typst')).compiler).toBe(
+        Settings.defaultLatexCompiler
+      )
+      ProjectGetter.promises.getProject.mockResolvedValue({
+        compiler: 'typst',
+        latexCompiler: 'lualatex',
+      })
+      await McpCompileController.compile(
+        { mcpUserId: 'u1', params: { projectId: 'p1' }, body: tex },
+        res()
+      )
+      expect(CompileManager.promises.compile.mock.lastCall[2].compiler).toBe(
+        'lualatex'
+      )
+      expect(await compileWith(tex, 'xelatex')).not.toHaveProperty('compiler')
+    })
   })
 
   it('answers a reader with no usable root without calling CompileManager', async () => {

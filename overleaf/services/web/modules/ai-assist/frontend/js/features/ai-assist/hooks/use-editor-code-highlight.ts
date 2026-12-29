@@ -1,5 +1,8 @@
-import { useEffect } from 'react'
+import { useEffect, useSyncExternalStore } from 'react'
 import { highlightTree } from '@lezer/highlight'
+import { LanguageDescription } from '@codemirror/language'
+import type { Parser } from '@lezer/common'
+import { languages } from '@/features/source-editor/languages'
 import { LaTeXLanguage } from '@/features/source-editor/languages/latex/latex-language'
 import { classHighlighter } from '@/features/source-editor/extensions/class-highlighter'
 import {
@@ -11,9 +14,70 @@ import {
 /** Code blocks in these languages are highlighted the way the editor does it. */
 const LATEX_LANGS = new Set(['latex', 'tex', 'ltx', 'sty', 'cls'])
 
+// The names code fences and file extensions give the editor's other languages
+const OTHER_LANGS = new Map([
+  ['typst', 'typst'],
+  ['typ', 'typst'],
+  ['bibtex', 'bibtex'],
+  ['bib', 'bibtex'],
+  ['markdown', 'markdown'],
+  ['md', 'markdown'],
+  ['rmd', 'markdown'],
+  ['qmd', 'markdown'],
+  ['python', 'python'],
+  ['py', 'python'],
+])
+
+/** The editor's name for a language it highlights, else null. */
+function languageName(lang: string) {
+  const key = lang.toLowerCase()
+  return LATEX_LANGS.has(key) ? 'latex' : OTHER_LANGS.get(key) ?? null
+}
+
 /** Whether code in this language is highlighted like the editor's. */
 export function canHighlightCode(lang: string) {
-  return LATEX_LANGS.has(lang.toLowerCase())
+  return languageName(lang) !== null
+}
+
+const loading = new Set<string>()
+const listeners = new Set<() => void>()
+let loadedLanguages = 0
+
+/**
+ * The parser of a language. LaTeX's is at hand; the others are loaded the
+ * first time they are asked for, so this returns null until they arrive.
+ */
+function parserFor(name: string): Parser | null {
+  if (name === 'latex') return LaTeXLanguage.parser
+  const description = LanguageDescription.matchLanguageName(languages, name, false)
+  if (!description) return null
+  if (description.support) return description.support.language.parser
+  if (!loading.has(name)) {
+    loading.add(name)
+    description.load().then(
+      () => {
+        loadedLanguages++
+        listeners.forEach(listener => listener())
+      },
+      // Stays plain text; the next render asks again
+      () => loading.delete(name)
+    )
+  }
+  return null
+}
+
+function subscribe(listener: () => void) {
+  listeners.add(listener)
+  return () => {
+    listeners.delete(listener)
+  }
+}
+
+const loadedCount = () => loadedLanguages
+
+/** Changes when a language arrives, so that views can colour their code. */
+export function useLoadedCodeLanguages() {
+  return useSyncExternalStore(subscribe, loadedCount)
 }
 
 /** Scope of the editor's token colours outside the editor. */
@@ -50,8 +114,8 @@ interface HighlightSpan {
   className?: string
 }
 
-function highlightSpans(code: string): HighlightSpan[] {
-  const tree = LaTeXLanguage.parser.parse(code)
+function highlightSpans(code: string, parser: Parser): HighlightSpan[] {
+  const tree = parser.parse(code)
   const spans: HighlightSpan[] = []
   highlightTree(tree, classHighlighter, (from, to, classes) => {
     spans.push({ from, to, className: classes })
@@ -60,16 +124,21 @@ function highlightSpans(code: string): HighlightSpan[] {
 }
 
 /**
- * Highlights LaTeX with the editor's own parser and `tok-*` classes, so the
- * editor theme's token colours apply to it. Returns null for other languages.
+ * Highlights code with the editor's own parser and `tok-*` classes, so the
+ * editor theme's token colours apply to it. Returns null for other languages,
+ * and until the language has loaded.
  */
 export function highlightCodeHtml(code: string, lang: string): string | null {
-  if (!canHighlightCode(lang)) return null
+  const name = languageName(lang)
+  if (!name) return null
 
-  let html = highlightCache.get(code)
+  const key = `${name}\n${code}`
+  let html = highlightCache.get(key)
   if (html !== undefined) return html
 
-  const spans = highlightSpans(code)
+  const parser = parserFor(name)
+  if (!parser) return null
+  const spans = highlightSpans(code, parser)
   let out = ''
   let pos = 0
   for (const span of spans) {
@@ -82,7 +151,7 @@ export function highlightCodeHtml(code: string, lang: string): string | null {
 
   if (code.length <= MAX_CACHE_CODE_BYTES) {
     if (highlightCache.size >= 200) highlightCache.clear()
-    highlightCache.set(code, html)
+    highlightCache.set(key, html)
   }
   return html
 }
@@ -94,15 +163,19 @@ const linesCache = new Map<string, CodeSegment[][]>()
 /**
  * The same highlighting split into lines of segments, for views that lay code
  * out line by line. The whole text is parsed at once so a construct spanning
- * lines keeps its colours. Returns null for other languages.
+ * lines keeps its colours. Returns null as highlightCodeHtml does.
  */
 export function highlightCodeLines(
   code: string,
   lang: string
 ): CodeSegment[][] | null {
-  if (!canHighlightCode(lang)) return null
-  const cached = linesCache.get(code)
+  const name = languageName(lang)
+  if (!name) return null
+  const key = `${name}\n${code}`
+  const cached = linesCache.get(key)
   if (cached) return cached
+  const parser = parserFor(name)
+  if (!parser) return null
 
   const lines: CodeSegment[][] = [[]]
   const push = (text: string, className?: string) => {
@@ -112,7 +185,7 @@ export function highlightCodeLines(
     })
   }
 
-  const spans = highlightSpans(code)
+  const spans = highlightSpans(code, parser)
   let pos = 0
   for (const span of spans) {
     if (span.from > pos) push(code.slice(pos, span.from))
@@ -123,7 +196,7 @@ export function highlightCodeLines(
 
   if (code.length <= MAX_CACHE_CODE_BYTES) {
     if (linesCache.size >= 200) linesCache.clear()
-    linesCache.set(code, lines)
+    linesCache.set(key, lines)
   }
   return lines
 }

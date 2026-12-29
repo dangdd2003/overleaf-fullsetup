@@ -22,20 +22,42 @@ import { snippet } from '@codemirror/autocomplete'
 import { snippets } from './snippets'
 import { minimumListDepthForSelection } from '../../utils/tree-operations/ancestors'
 import { isVisual } from '../visual/visual'
+import * as typst from '../../languages/typst/commands'
+import { isTypst } from '../../languages/typst/state'
 import { sendSearchEvent } from '@/features/event-tracking/search-events'
 
-export const toggleBold = toggleRanges('\\textbf')
-export const toggleItalic = toggleRanges('\\textit')
+const { forTypst } = typst
+
+export const toggleBold = forTypst(typst.toggleBold, toggleRanges('\\textbf'))
+export const toggleItalic = forTypst(
+  typst.toggleItalic,
+  toggleRanges('\\textit')
+)
 
 // TODO: apply as a snippet?
 // TODO: read URL from clipboard?
-export const wrapInHref = wrapRanges('\\href{}{', '}', false, (range, view) =>
-  isVisual(view) ? range : EditorSelection.cursor(range.from - 2)
+export const wrapInHref = forTypst(
+  typst.wrapInLink,
+  wrapRanges('\\href{}{', '}', false, (range, view) =>
+    isVisual(view) ? range : EditorSelection.cursor(range.from - 2)
+  )
 )
-export const toggleBulletList = toggleListForRanges('itemize')
-export const toggleNumberedList = toggleListForRanges('enumerate')
-export const wrapInInlineMath = wrapRanges('\\(', '\\)')
-export const wrapInDisplayMath = wrapRanges('\n\\[', '\\]\n')
+export const toggleBulletList = forTypst(
+  typst.toggleBulletList,
+  toggleListForRanges('itemize')
+)
+export const toggleNumberedList = forTypst(
+  typst.toggleNumberedList,
+  toggleListForRanges('enumerate')
+)
+export const wrapInInlineMath = forTypst(
+  typst.wrapInInlineMath,
+  wrapRanges('\\(', '\\)')
+)
+export const wrapInDisplayMath = forTypst(
+  typst.wrapInDisplayMath,
+  wrapRanges('\n\\[', '\\]\n')
+)
 
 export const ensureEmptyLine = (
   state: EditorState,
@@ -79,6 +101,11 @@ export const insertTable = (view: EditorView, sizeX: number, sizeY: number) => {
   const placeholder = visual ? '' : '#{}'
   const placeholderAtStart = visual ? '#{}' : ''
   const { pos, suffix } = ensureEmptyLine(state, state.selection.main)
+  if (isTypst(state)) {
+    const table = `\n${typst.tableSnippet(sizeX, sizeY)}${suffix}`
+    snippet(table)({ state, dispatch }, { label: 'Table' }, pos, pos)
+    return true
+  }
   const template = `${placeholderAtStart}\n\\begin{table}
 \t\\centering
 \t\\begin{tabular}{${'c'.repeat(sizeX)}}
@@ -96,6 +123,7 @@ ${(
 
 export const insertCite: Command = view => {
   if (openCitationPicker(view)) return true
+  if (isTypst(view.state)) return typst.insertReference(view)
   const { state, dispatch } = view
   const pos = state.selection.main.anchor
   const template = snippets.cite
@@ -104,6 +132,7 @@ export const insertCite: Command = view => {
 }
 
 export const insertRef: Command = view => {
+  if (isTypst(view.state)) return typst.insertReference(view)
   const { state, dispatch } = view
   const pos = state.selection.main.anchor
   const template = snippets.ref
@@ -112,6 +141,7 @@ export const insertRef: Command = view => {
 }
 
 export const indentDecrease: Command = view => {
+  if (isTypst(view.state)) return typst.indentDecrease(view)
   if (minimumListDepthForSelection(view.state) < 2) {
     return false
   }
@@ -136,6 +166,7 @@ export const cursorIsAtStartOfListItem = (state: EditorState) => {
 }
 
 export const indentIncrease: Command = view => {
+  if (isTypst(view.state)) return typst.indentIncrease(view)
   if (minimumListDepthForSelection(view.state) < 1) {
     return false
   }

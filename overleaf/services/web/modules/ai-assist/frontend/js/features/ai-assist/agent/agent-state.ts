@@ -3,6 +3,7 @@ import {
   ApprovalKind,
   CommentApproval,
   CompactPhase,
+  FileApproval,
   RunTrigger,
   SettingsApproval,
   ConnectorApproval,
@@ -24,6 +25,7 @@ export type PendingApproval = {
   kind: ApprovalKind
   edit?: EditRequest
   comment?: CommentApproval
+  file?: FileApproval
   settings?: SettingsApproval
   plan?: string
   connector?: ConnectorApproval
@@ -641,11 +643,12 @@ export function reduceAgentEvent(
         ? current.blocks.some(b => b.type === 'tool_call' && b.call.id === event.id)
         : current.toolCalls.some(call => call.id === event.id))
       const name = event.connector?.toolName ?? event.settings?.toolName ?? event.comment?.toolName ??
+        event.file?.toolName ??
         (event.kind === 'plan' ? 'present_plan' : event.edit?.toolName ??
           (event.edit ? (event.edit.action === 'create' ? 'create_file' : 'edit_file') : undefined))
       const transcript = !hasCall && name ? appendToolCall(state.transcript, {
         id: event.id, name,
-        args: event.connector?.args ?? event.settings?.args ?? event.comment ?? event.edit ?? { plan: event.plan },
+        args: event.connector?.args ?? event.settings?.args ?? event.comment ?? event.file ?? event.edit ?? { plan: event.plan },
       }) : state.transcript
       return {
         ...state,
@@ -655,6 +658,7 @@ export function reduceAgentEvent(
           kind: event.kind || 'edit',
           edit: event.edit,
           comment: event.comment,
+          ...(event.file ? { file: event.file } : {}),
           settings: event.settings,
           plan: event.plan,
           connector: event.connector,

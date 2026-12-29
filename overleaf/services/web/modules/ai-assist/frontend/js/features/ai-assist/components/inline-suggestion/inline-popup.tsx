@@ -18,7 +18,8 @@ import {
 } from '../../providers/model-fallback'
 import { describeRequestFailure } from '../../providers/request-failure'
 import type { ModelRole } from '../../providers/types'
-import { TEXGPT_SYSTEM } from '../../texgpt/prompt'
+import { TEXGPT_SYSTEM, TEXGPT_SYSTEM_TYPST } from '../../texgpt/prompt'
+import { editingTypst } from '../../writing-tools/typst'
 import { TEXGPT_MAX_TOKENS } from '../../texgpt/generate'
 import { useProjectSource } from '../../texgpt/use-project-source'
 import { cancelSuggestion, startSuggestion } from '../../inline-suggestion/engine'
@@ -148,7 +149,7 @@ function InlinePopupContent({ popup }: { popup: InlinePopup }) {
           onMeta: meta => {
             activeModelRole = meta.modelSlot
           },
-          system: TEXGPT_SYSTEM,
+          system: editingTypst() ? TEXGPT_SYSTEM_TYPST : TEXGPT_SYSTEM,
           messages: [
             {
               role: 'user',

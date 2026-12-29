@@ -23,6 +23,7 @@ import i18n from 'i18next'
 import { BibtexNameList } from '@shared/bibtex/bibtex-name.mts'
 import { dispatchOpenRailModal } from '@/features/ide-react/context/rail-context'
 import { extendRequiredParameter } from '@/features/source-editor/languages/latex/completions/apply'
+import { isTypst } from '@/features/source-editor/languages/typst/state'
 import { metadataState } from '@/features/source-editor/extensions/language'
 import type { ReferencesProvider } from '../../../types'
 import { PROVIDERS } from '../library/providers'
@@ -34,12 +35,13 @@ import { decodeLatex } from './latex-text'
 import { highlightSegments, yearOf } from './match'
 import { comparedToProject, searchProject } from './project-entries'
 import { createLibrarySearch } from './search'
+import { applyTypstKey } from './typst-cite'
 import { WorkIndex } from '../shared/same-reference'
 import { type CitationHit, type CitationSource, idOf } from './types'
 
-// Advanced reference search inside the braces of a cite command. Ctrl-Space or
-// Alt-Space switches the completion popup to it: the project's entries, My
-// Library, Zotero and Mendeley, each under a heading when it has results. Until
+// Advanced reference search inside the braces of a cite command, or the key of
+// a Typst citation. Ctrl-Space or Alt-Space switches the completion popup to it:
+// the project's entries, My Library, Zotero and Mendeley, each under a heading when it has results. Until
 // then, and once it has ended, the popup and its completions are upstream's.
 
 const liveMode = new Compartment()
@@ -304,9 +306,11 @@ function createSources(view: EditorView) {
             section: sections.get(source),
             hit,
             query,
-            ...(source === 'project'
-              ? { extend: extendRequiredParameter }
-              : { apply: citeFromOutside(hit) }),
+            ...(source !== 'project'
+              ? { apply: citeFromOutside(hit) }
+              : isTypst(context.state)
+                ? { apply: applyTypstKey(hit.key) }
+                : { extend: extendRequiredParameter }),
           })
         )
       const result =

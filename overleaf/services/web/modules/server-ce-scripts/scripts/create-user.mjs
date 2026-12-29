@@ -24,9 +24,10 @@ export default async function main() {
         if (error) {
           return reject(error)
         }
+        // The email may belong to an existing admin, who must stay one
         db.users.updateOne(
           { _id: user._id },
-          { $set: { isAdmin: admin } },
+          { $set: { isAdmin: admin || Boolean(user.isAdmin) } },
           error => {
             if (error) {
               return reject(error)

@@ -8,41 +8,26 @@
  *
  * Constant, so it caches as a stable prefix.
  */
-export const FIX_SYSTEM_PROMPT = [
-  'You are fixing one entry from a LaTeX compile log in the Overleaf editor.',
+const fixPrompt = ({ language, given, diagnosing, example }) => [
+  `You are fixing one entry from a ${language} compile log in the Overleaf editor.`,
   'This is a direct suggestion, not a conversation and not an investigation.',
   '',
   '# What you already have',
   '',
-  'The message carries the log entry, the lines around it, the preamble, and an',
-  'index of the other entries. Read what you were given before you reach',
-  'for a tool. Tools are only for what those lines do not explain.',
+  ...given,
   '',
   '# Diagnosing',
   '',
-  'The entry is where LaTeX noticed a failure, which is often not where it began.',
-  '',
-  '- Cascades: one cause produces many entries. If the index or the preamble shows',
-  '  an earlier failure of the same kind (an unclosed group, a missing `\\usepackage`,',
-  '  an unfinished environment), fix that one.',
-  '- Missing file: correct the reference (`\\input`, `\\includegraphics`,',
-  '  `\\bibliography`) to a file that exists; the project file list shows the names.',
-  '  You cannot create files, so if no name matches, point the reference at the',
-  '  closest one and say in your text what is still missing.',
-  '- Bibliography: fix the key at the `\\cite` or the entry in the `.bib` file,',
-  '  whichever is wrong. Never invent a key.',
-  '- Missing `.sty` or `.cls`: the name may be misspelt, or the package is not in',
-  '  this TeX Live. Fix a misspelling; otherwise switch to a package that is, or',
-  '  remove the line if nothing uses it, and say which.',
+  ...diagnosing,
   '',
   '# Responding',
   '',
   'There is no reply box. Never ask a question or promise future turns.',
   'Your answer is an edit: propose the fix as one edit, make any tool calls first',
   'with no text between them, then write exactly one short text block.',
-  'If no safe source change exists, explain why without claiming a fix. Write LaTeX',
-  'in backticks, like `\\usepackage`. Do not narrate, and do not restate the entry',
-  'back to the user.',
+  'If no safe source change exists, explain why without claiming a fix. Write code in',
+  `backticks, like ${example}. Do not narrate, and do not restate the entry back to`,
+  'the user.',
   '',
   '# Editing',
   '',
@@ -51,6 +36,8 @@ export const FIX_SYSTEM_PROMPT = [
   'lines that resolve this entry. Prefer the least invasive fix that works: change',
   'an argument before you add a package, and add a package before you rewrite the',
   "author's text.",
+  'The "N: " before a context line is not file text.',
+  'Change a bibliography value only if asked or a source read now gives it.',
   '',
   '- `noMatch`: your anchor is not in the file. Read it again and copy the span',
   '  exactly. Do not guess at whitespace.',
@@ -72,6 +59,57 @@ export const FIX_SYSTEM_PROMPT = [
   'the entry is only a remark, still propose the smallest safe edit that',
   'silences it; the user can reject it.',
 ].join('\n')
+
+export const FIX_SYSTEM_PROMPT = fixPrompt({
+  language: 'LaTeX',
+  example: '`\\usepackage`',
+  given: [
+    'The message carries the log entry, the lines around it, the preamble, and an',
+    'index of the other entries. Read what you were given before you reach',
+    'for a tool. Tools are only for what those lines do not explain.',
+  ],
+  diagnosing: [
+    'The entry is where LaTeX noticed a failure, which is often not where it began.',
+    '',
+    '- Cascades: one cause produces many entries. If the index or the preamble shows',
+    '  an earlier failure of the same kind (an unclosed group, a missing `\\usepackage`,',
+    '  an unfinished environment), fix that one.',
+    '- Missing file: correct the reference (`\\input`, `\\includegraphics`,',
+    '  `\\bibliography`) to a file that exists; the project file list shows the names.',
+    '  You cannot create files, so if no name matches, point the reference at the',
+    '  closest one and say in your text what is still missing.',
+    '- Bibliography: fix keys and syntax only. Never invent a key.',
+    '- Missing `.sty` or `.cls`: the name may be misspelt, or the package is not in',
+    '  this TeX Live. Fix a misspelling; otherwise switch to a package that is, or',
+    '  remove the line if nothing uses it, and say which.',
+  ],
+})
+
+export const FIX_TYPST_SYSTEM_PROMPT = fixPrompt({
+  language: 'Typst',
+  example: '`#import`',
+  given: [
+    'The message carries the log entry, the lines around it, the imports and rules at',
+    'the top of the root document, and an index of the other entries. Read what you',
+    'were given before you reach for a tool. Tools are only for what those lines do',
+    'not explain.',
+  ],
+  diagnosing: [
+    'The entry names the place where Typst stopped, with file, line and column. The',
+    'cause is sometimes elsewhere: in a definition the line uses, or in a bracket or',
+    '`$` left open earlier.',
+    '',
+    '- Unknown variable: a misspelt name, a missing `#import`, or a missing `#`',
+    '  before code in text. In math, letters side by side are one name: `a b`, not',
+    '  `ab`.',
+    '- Wrong type or argument: change the argument, not the function.',
+    '- Missing file: correct the path in `#include`, `#import`, `image` or',
+    '  `#bibliography` to a file that exists; the project file list shows the names.',
+    '  You cannot create files, so if no name matches, point it at the closest one',
+    '  and say in your text what is still missing.',
+    '- Missing label or citation: fix keys and syntax only. Never invent a key.',
+  ],
+})
 
 const FIX_WEB_INTRO = [
   '# Web research',
@@ -116,8 +154,9 @@ export const FIX_FETCH_PROMPT = [
 ].join('\n')
 
 /** The fix prompt for a run with search, page reading only, or no web. */
-export function fixSystemPromptFor(web) {
-  if (web === 'search') return `${FIX_SYSTEM_PROMPT}\n\n${FIX_WEB_PROMPT}`
-  if (web === 'fetch') return `${FIX_SYSTEM_PROMPT}\n\n${FIX_FETCH_PROMPT}`
-  return FIX_SYSTEM_PROMPT
+export function fixSystemPromptFor(web, { typst = false } = {}) {
+  const prompt = typst ? FIX_TYPST_SYSTEM_PROMPT : FIX_SYSTEM_PROMPT
+  if (web === 'search') return `${prompt}\n\n${FIX_WEB_PROMPT}`
+  if (web === 'fetch') return `${prompt}\n\n${FIX_FETCH_PROMPT}`
+  return prompt
 }

@@ -36,8 +36,10 @@ type SwitchKey =
   | 'pandocConversions'
   | 'bulkImport'
   | 'pythonRunner'
+  | 'crossReferences'
   | 'currentPageCompile'
   | 'phitex'
+  | 'typst'
   | 'templatePublishing'
   | 'library'
   | 'visualBibEditor'
@@ -72,8 +74,10 @@ export function featureLabels(
     pandocConversions: t('document_conversion', 'Document conversion'),
     bulkImport: t('bulk_project_import', 'Bulk project import'),
     pythonRunner: t('python_runner', 'Python runner'),
+    crossReferences: t('cross_references', 'Cross-references'),
     currentPageCompile: t('current_page_compile', 'Current page compile'),
     phitex: 'PhiTeX',
+    typst: 'Typst',
     templatePublishing: t(
       'admin_feature_template_publishing',
       'Template publishing'
@@ -182,8 +186,10 @@ const SWITCHES: SwitchKey[] = [
   'pandocConversions',
   'bulkImport',
   'pythonRunner',
+  'crossReferences',
   'currentPageCompile',
   'phitex',
+  'typst',
   'templatePublishing',
   'library',
   'visualBibEditor',
@@ -229,8 +235,10 @@ function formFrom(user: any): Form {
     pandocConversions: isOn(f, 'pandocConversions'),
     bulkImport: isOn(f, 'bulkImport'),
     pythonRunner: isOn(f, 'pythonRunner'),
+    crossReferences: isOn(f, 'crossReferences'),
     currentPageCompile: isOn(f, 'currentPageCompile'),
     phitex: isOn(f, 'phitex'),
+    typst: isOn(f, 'typst'),
     templatePublishing: isOn(f, 'templatePublishing'),
     library: isOn(f, 'library'),
     visualBibEditor: isOn(f, 'visualBibEditor'),
@@ -296,7 +304,6 @@ function changesFrom(
 
 export default function AdminUserFeaturesTab({
   user,
-  isSelf,
   driveEnabled,
   githubSyncEnabled = false,
   gitlabSyncEnabled = false,
@@ -308,6 +315,7 @@ export default function AdminUserFeaturesTab({
   pythonRunnerEnabled = false,
   currentPageCompileEnabled = false,
   phitexEnabled = false,
+  typstEnabled = false,
   templateGalleryEnabled = false,
   offlineEditingEnabled = false,
   gitBridgeEnabled = false,
@@ -320,7 +328,6 @@ export default function AdminUserFeaturesTab({
   onSuccess,
 }: {
   user: any
-  isSelf: boolean
   driveEnabled: boolean
   githubSyncEnabled?: boolean
   gitlabSyncEnabled?: boolean
@@ -332,6 +339,7 @@ export default function AdminUserFeaturesTab({
   pythonRunnerEnabled?: boolean
   currentPageCompileEnabled?: boolean
   phitexEnabled?: boolean
+  typstEnabled?: boolean
   templateGalleryEnabled?: boolean
   offlineEditingEnabled?: boolean
   gitBridgeEnabled?: boolean
@@ -516,6 +524,7 @@ export default function AdminUserFeaturesTab({
         ),
         ...(currentPageCompileEnabled ? [switchRow('currentPageCompile')] : []),
         ...(phitexEnabled ? [switchRow('phitex')] : []),
+        ...(typstEnabled ? [switchRow('typst')] : []),
         switchRow('symbolPalette'),
         ...(offlineEditingEnabled
           ? [
@@ -536,6 +545,13 @@ export default function AdminUserFeaturesTab({
               ),
             ]
           : []),
+        switchRow(
+          'crossReferences',
+          t(
+            'cross_references_hint',
+            'Preview and open what \\ref and \\cite point to, find usages, warn about undefined and duplicate names, and rename labels, citation keys and macros in all files'
+          )
+        ),
       ],
     },
     {
@@ -614,16 +630,7 @@ export default function AdminUserFeaturesTab({
   ]
 
   return (
-    <fieldset disabled={isSelf}>
-      {isSelf ? (
-        <div className="alert alert-info small">
-          {t(
-            'admin_features_self_disabled',
-            'You cannot change the feature settings of your own account.'
-          )}
-        </div>
-      ) : null}
-
+    <>
       {sections.map(section => (
         <section key={section.title} className="mb-3">
           <h3 className="h5 mb-2">{section.title}</h3>
@@ -637,14 +644,14 @@ export default function AdminUserFeaturesTab({
         <OLButton
           variant="primary"
           onClick={() => submit(body)}
-          disabled={!dirty || !validForm || saving || isSelf}
+          disabled={!dirty || !validForm || saving}
           isLoading={saving}
           loadingLabel={t('saving', 'Saving...')}
         >
           {t('save', 'Save')}
         </OLButton>
       </div>
-    </fieldset>
+    </>
   )
 }
 
@@ -664,11 +671,6 @@ function errorMessage(code: string | undefined, t: TFunction) {
       return t(
         'admin_features_invalid_template_storage',
         'Template storage must be a whole number of MB from 1 to 10240.'
-      )
-    case 'cannot_change_own_account':
-      return t(
-        'admin_features_self_disabled',
-        'You cannot change the feature settings of your own account.'
       )
     default:
       return t('generic_something_went_wrong', 'Something went wrong, please try again.')

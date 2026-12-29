@@ -8,7 +8,7 @@ OVERLEAF_INVITE_TOKEN_SECRET
 
 MISSING_ITEMS=""
 for name in ${REQUIRED_SECRETS}; do
-  if [[ -z "${!name}" ]]; then
+  if [[ -z "${!name}" && ! -s "/etc/container_environment/$name" ]]; then
     MISSING_ITEMS="$MISSING_ITEMS $name"
   fi
 done

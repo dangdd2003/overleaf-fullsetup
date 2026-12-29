@@ -7,6 +7,7 @@
 // so the tool code keeps its plain `(projectId, ...)` calls. A call with no
 // scope fails closed.
 import { AsyncLocalStorage } from 'node:async_hooks'
+import fs from 'node:fs/promises'
 import logger from '@overleaf/logger'
 import Settings from '@overleaf/settings'
 import { fetchJson } from '@overleaf/fetch-utils'
@@ -19,11 +20,20 @@ import EditorController from '../../../../app/src/Features/Editor/EditorControll
 import CompileManager from '../../../../app/src/Features/Compile/CompileManager.mjs'
 import ClsiManager from '../../../../app/src/Features/Compile/ClsiManager.mjs'
 import HistoryManager from '../../../../app/src/Features/History/HistoryManager.mjs'
+import FileWriter from '../../../../app/src/infrastructure/FileWriter.mjs'
 import { getAdminFeatureOverride } from '../../../../app/src/Features/Subscription/AdminFeatureOverride.mjs'
 import { User } from '../../../../app/src/models/User.mjs'
 import { CollaboratorError } from '../../../collaboration/app/src/CollaboratorTools.mjs'
 import CommentService from '../../../collaboration/app/src/CommentService.mjs'
 import ReviewService from '../../../collaboration/app/src/ReviewService.mjs'
+import * as CrossReferencesAccess from '../../../cross-references/app/src/CrossReferencesAccess.mjs'
+import { getIndex } from '../../../cross-references/app/src/ProjectIndex.mjs'
+import * as Rename from '../../../cross-references/app/src/Rename.mjs'
+import { docHash } from '../../../git-sync/app/src/ProjectContentIO.mjs'
+import * as LibraryManager from '../../../references/app/src/LibraryManager.mjs'
+import { matchTokensOf } from '../../../references/app/src/MatchTokens.mjs'
+import * as ReferencesAccess from '../../../references/app/src/ReferencesAccess.mjs'
+import { fromRoot } from './AiAssistProjectPath.mjs'
 import {
   inspectPdfPage,
   overviewPdfPages,
@@ -208,6 +218,10 @@ const entityHandler = {
     const { docs } = await ProjectEntityHandler.promises.getAllEntities(projectId)
     return docs.map(({ path, doc }) => ({ _id: doc._id, name: doc.name, path }))
   }),
+  // Docs, uploaded files and folders, without their text
+  getAllEntities: read(projectId =>
+    ProjectEntityHandler.promises.getAllEntities(projectId)
+  ),
   getAllDocs: read(projectId => ProjectEntityHandler.promises.getAllDocs(projectId)),
   getAllFiles: read(projectId => ProjectEntityHandler.promises.getAllFiles(projectId)),
 }
@@ -224,10 +238,58 @@ const editorPromises = {
     (projectId, path, lines, source, userId) =>
       EditorController.promises.upsertDocWithPath(
         projectId,
-        path,
+        fromRoot(path),
         lines,
         source,
         userId
+      ),
+    { targetIndex: 0 }
+  ),
+  // Creates the folders that are missing, and gives the last one
+  mkdirp: write(
+    'mkdirp',
+    (projectId, path, userId) =>
+      EditorController.promises.mkdirp(projectId, path, userId),
+    { targetIndex: 0 }
+  ),
+  moveEntity: write(
+    'moveEntity',
+    (projectId, entityId, folderId, entityType, userId, source) =>
+      EditorController.promises.moveEntity(
+        projectId,
+        entityId,
+        folderId,
+        entityType,
+        userId,
+        source
+      ),
+    { targetIndex: 0 }
+  ),
+  renameEntity: write(
+    'renameEntity',
+    (projectId, entityId, entityType, newName, userId, source) =>
+      EditorController.promises.renameEntity(
+        projectId,
+        entityId,
+        entityType,
+        newName,
+        userId,
+        source
+      ),
+    { targetIndex: 0 }
+  ),
+  // `expected` is what the file was when it was looked at: its id, and the
+  // lines of a document or the hash of an uploaded file. Core compares them
+  // under the lock that it deletes with.
+  deleteEntityWithPath: write(
+    'deleteEntityWithPath',
+    (projectId, path, source, userId, { id, lines, hash }) =>
+      EditorController.promises.deleteEntityWithPath(
+        projectId,
+        path,
+        source,
+        userId,
+        { id, hash: lines ? docHash(lines) : `file:${hash}` }
       ),
     { targetIndex: 0 }
   ),
@@ -236,6 +298,9 @@ const editorPromises = {
   ),
   setImageName: write('setImageName', (projectId, imageName) =>
     EditorController.promises.setImageName(projectId, imageName)
+  ),
+  setTypstVersion: write('setTypstVersion', (projectId, typstVersion) =>
+    EditorController.promises.setTypstVersion(projectId, typstVersion)
   ),
   setRootDoc: write('setRootDoc', (projectId, rootDocId) =>
     EditorController.promises.setRootDoc(projectId, rootDocId)
@@ -402,6 +467,72 @@ const history = {
     fetchHistory('diff', { pathname: path, from, to }, signal),
 }
 
+// Labels, citation keys and macros. The rename is always made as the user of
+// the scope.
+const crossReferences = {
+  hasAccess: () => CrossReferencesAccess.hasAccess(currentScope().userId),
+  getIndex: read(projectId => getIndex(projectId, { force: true })),
+  preview: read((projectId, change) =>
+    Rename.preview(projectId, change, { withText: true })
+  ),
+  apply: write('renameSymbol', (projectId, change) =>
+    Rename.apply(projectId, currentScope().userId, change)
+  ),
+}
+
+// The Library of the user of the scope, and never of another one
+const library = {
+  hasAccess: async () =>
+    (await ReferencesAccess.getAccess(currentScope().userId)).library === true,
+  /** The entries that match, with every field. `total` counts at most 200. */
+  search: async (query, { limit }) => {
+    const { userId } = currentScope()
+    const hits = await LibraryManager.searchLibrary(userId, query, {
+      limit: 200,
+    })
+    const entries = await Promise.all(
+      hits.slice(0, limit).map(({ id }) => LibraryManager.getEntry(userId, id))
+    )
+    return {
+      total: hits.length,
+      entries: entries.map(({ type, key, fields }) => ({
+        type,
+        key,
+        fields: LibraryManager.fieldsToRecord(fields),
+      })),
+    }
+  },
+}
+
+/** Puts an uploaded file back from the project's history, only at a free path. */
+export const restoreUploadedFile = write(
+  'restoreUploadedFile',
+  async (projectId, path, { hash, linkedFileData }) => {
+    const { stream } = await HistoryManager.promises.requestBlobWithProjectId(
+      projectId,
+      hash
+    )
+    const fsPath = await FileWriter.promises.writeStreamToDisk(
+      projectId,
+      stream
+    )
+    try {
+      return await EditorController.promises.upsertFileWithPath(
+        projectId,
+        fromRoot(path),
+        fsPath,
+        linkedFileData ?? null,
+        'ai-assist',
+        currentScope().userId,
+        'new'
+      )
+    } finally {
+      await fs.rm(fsPath, { force: true })
+    }
+  },
+  { targetIndex: 0 }
+)
+
 // PDF builds: a read of compile output for one project. The inspectors take
 // the project in their options object.
 function pdfRead(fn) {
@@ -445,6 +576,8 @@ export const projectGateway = {
   pdfVisualDiff,
   collaborator,
   history,
+  crossReferences,
+  library,
 }
 
 // Pure helpers and error classes from core. They touch no project data, so
@@ -458,6 +591,7 @@ export {
   buildFingerprint,
   digestContent,
   diffFingerprints,
+  matchTokensOf,
 }
 
 // A site admin's switch for one account, not project data

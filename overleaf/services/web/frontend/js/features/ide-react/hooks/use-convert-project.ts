@@ -5,6 +5,7 @@ import { useCallback } from 'react'
 import {
   hideExportDocumentError,
   hidePreparingExportToast,
+  showConverterMissingError,
   showExportDocumentError,
   showPreparingExportToast,
 } from '../components/toolbar/export-document-toasts'
@@ -15,7 +16,7 @@ import { downloadUrl as startDownload } from '@/features/pdf-preview/util/downlo
 const SLOW_CONVERSION_THRESHOLD = 2000
 
 export default function useConvertProject(
-  type: 'docx' | 'markdown' | 'html',
+  type: 'docx' | 'markdown' | 'html' | 'html5' | 'epub',
   openDocs: OpenDocuments,
   getRootDocInfo: () => RootDocInfo
 ) {
@@ -63,6 +64,13 @@ export default function useConvertProject(
             },
           })
         )
+        return
+      }
+      if (
+        error instanceof FetchError &&
+        error.data?.code === 'converter_missing'
+      ) {
+        showConverterMissingError()
         return
       }
       let errorMessage

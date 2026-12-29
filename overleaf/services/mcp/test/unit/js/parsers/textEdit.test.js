@@ -25,6 +25,37 @@ describe('textEdit', function () {
     })
   })
 
+  describe('searches made to be slow', function () {
+    this.timeout(60_000)
+
+    it('finishes quickly on repetitive text', function () {
+      const text = 'a'.repeat(400_000)
+      const words = 'a '.repeat(200_000)
+      const started = Date.now()
+      expect(findExact(text, `${'a'.repeat(20_000)}b${'a'.repeat(20_000)}`)).to.deep.equal([])
+      expect(findExact(text, 'a'.repeat(20_000))).to.have.length(20)
+      expect(findLoose(words, `${'a  '.repeat(20_000)}b`)).to.deep.equal([])
+      nearestWindow(`${'abcd '.repeat(4000)}\n`.repeat(100), 'x\n'.repeat(150))
+      expect(Date.now() - started).to.be.below(2000)
+    })
+
+    it('finds a long text where it is', function () {
+      const long = Array.from({ length: 2000 }, (_, i) => `line ${i}`).join('\n')
+      const text = `line 0\nline 1\n${long}x${long}`
+      expect(findExact(text, long)).to.deep.equal([
+        { index: 14, length: long.length },
+        { index: 15 + long.length, length: long.length },
+      ])
+    })
+
+    it('matches any run of whitespace, also in the middle of a word', function () {
+      expect(findLoose('\tab \n\n  c d\u00a0ab c\n', ' b  c ')).to.deep.equal([
+        { index: 2, length: 7 },
+        { index: 13, length: 3 },
+      ])
+    })
+  })
+
   describe('applyEdits', function () {
     it('applies one unique edit and reports its line', function () {
       const result = applyEdits('alpha beta gamma', [

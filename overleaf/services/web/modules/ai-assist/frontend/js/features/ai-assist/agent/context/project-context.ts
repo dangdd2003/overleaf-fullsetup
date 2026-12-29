@@ -1,3 +1,8 @@
+import {
+  codeLanguageOf,
+  formatOf,
+} from '../../../../../../shared/file-format.mjs'
+import { isTypstPath } from '../../../../../../shared/typst-scan.mjs'
 import { renderAttachments } from './attachments'
 import { plural } from './compile-error'
 import { escapeAttribute, neutraliseClosingTags } from './escape'
@@ -33,18 +38,23 @@ function renderFiles(snapshot: ContextSnapshot, previous: EnvelopeState | null) 
   const docs = snapshot.files.filter(file => file.type === 'doc')
   const tex = docs.filter(file => file.path.endsWith('.tex')).length
   const bib = docs.filter(file => file.path.endsWith('.bib')).length
-  const other = snapshot.files.length - tex - bib
+  const typ = docs.filter(file => isTypstPath(file.path)).length
+  const md = docs.filter(file => formatOf(file.path) === 'markdown').length
+  const other = snapshot.files.length - tex - bib - typ - md
+  // Only projects with such files have these counts, so a LaTeX one reads as
+  // before
+  const typAttribute = `${typ ? ` typ="${typ}"` : ''}${md ? ` md="${md}"` : ''}`
 
   const open = snapshot.rootDocPath
-    ? `<files root="${escapeAttribute(snapshot.rootDocPath)}" tex="${tex}" bib="${bib}" other="${other}">`
-    : `<files tex="${tex}" bib="${bib}" other="${other}">`
+    ? `<files root="${escapeAttribute(snapshot.rootDocPath)}" tex="${tex}"${typAttribute} bib="${bib}" other="${other}">`
+    : `<files tex="${tex}"${typAttribute} bib="${bib}" other="${other}">`
 
   // For small projects (<= 50 files), list explicit file paths so the model knows what files exist
   if (snapshot.files.length <= MAX_EXPLICIT_FILES) {
     const rows = snapshot.files
       .map(file => {
         const safePath = neutraliseClosingTags(file.path)
-        const tag = file.type === 'binary' ? 'binary' : file.path.endsWith('.tex') ? 'tex' : file.path.endsWith('.bib') ? 'bib' : 'doc'
+        const tag = file.type === 'binary' ? 'binary' : file.path.endsWith('.tex') ? 'tex' : file.path.endsWith('.bib') ? 'bib' : isTypstPath(file.path) ? 'typ' : formatOf(file.path) === 'markdown' ? 'md' : 'doc'
         return `${safePath} [${tag}]`
       })
     return {
@@ -54,13 +64,20 @@ function renderFiles(snapshot: ContextSnapshot, previous: EnvelopeState | null) 
   }
 
   // Fallback for large projects (> 50 files): aggregate by top-level directory
-  const dirs = new Map<string, { tex: number; other: number }>()
+  const dirs = new Map<
+    string,
+    { tex: number; typ: number; md: number; other: number }
+  >()
   for (const file of snapshot.files) {
     const slash = file.path.indexOf('/')
     const top = slash === -1 ? null : file.path.slice(0, slash + 1)
     if (!top) continue
-    const entry = dirs.get(top) ?? { tex: 0, other: 0 }
+    const entry = dirs.get(top) ?? { tex: 0, typ: 0, md: 0, other: 0 }
     if (file.type === 'doc' && file.path.endsWith('.tex')) entry.tex += 1
+    else if (file.type === 'doc' && isTypstPath(file.path)) entry.typ += 1
+    else if (file.type === 'doc' && formatOf(file.path) === 'markdown') {
+      entry.md += 1
+    }
     else entry.other += 1
     dirs.set(top, entry)
   }
@@ -70,6 +87,8 @@ function renderFiles(snapshot: ContextSnapshot, previous: EnvelopeState | null) 
     .map(([dir, counts]) => {
       const parts = [
         counts.tex ? `${counts.tex} tex` : null,
+        counts.typ ? `${counts.typ} typ` : null,
+        counts.md ? `${counts.md} md` : null,
         counts.other ? `${counts.other} other` : null,
       ].filter(Boolean)
       return `${neutraliseClosingTags(dir)}  ${parts.join(', ')}`
@@ -226,10 +245,17 @@ export function renderEnvelope({
   if (snapshot.openFile) {
     const { path, cursorLine } = snapshot.openFile
     const safePath = neutraliseClosingTags(path)
+    // LaTeX is what a file is taken for unless the tag says otherwise
+    const format = formatOf(path)
+    const language = codeLanguageOf(path)
+    const attributes =
+      format === 'latex'
+        ? ''
+        : ` format="${format}"${language ? ` lang="${escapeAttribute(language)}"` : ''}`
     sections.push(
       cursorLine === null
-        ? `<open-file>${safePath}</open-file>`
-        : `<open-file>${safePath}, cursor line ${cursorLine}</open-file>`
+        ? `<open-file${attributes}>${safePath}</open-file>`
+        : `<open-file${attributes}>${safePath}, cursor line ${cursorLine}</open-file>`
     )
   }
 

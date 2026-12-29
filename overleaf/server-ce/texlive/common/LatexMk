@@ -64,8 +64,8 @@ sub overleaf_post_process {
     $qpdf_opts //= "--linearize --newline-before-endstream";
     $qpdf_opts = $ENV{QPDF_OPTS} if defined($ENV{QPDF_OPTS});
 
-    # Run qpdf
-    my $optimised_file = "${output_file}.opt";
+    # Run qpdf. AppArmor on Ubuntu 26.04 only lets it write files named .pdf
+    my $optimised_file = "$output_without_ext.opt.pdf";
     system($qpdf, split(' ', $qpdf_opts), $output_file, $optimised_file);
     $qpdf_exit_code = ($? >> 8);
     print "qpdf exit code=$qpdf_exit_code\n";

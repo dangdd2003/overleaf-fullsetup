@@ -50,8 +50,18 @@ export function countColumns(
   custom: Set<string> = new Set(),
   reader: Reader = 'model'
 ): SpecColumns {
+  const { letters, problems } = readSpec(spec, custom, reader)
+  return { count: letters.length, problems }
+}
+
+/** The column letters of `spec` in order, `*{n}{…}` written out. */
+function readSpec(
+  spec: string,
+  custom: Set<string>,
+  reader: Reader = 'model'
+): { letters: string[]; problems: string[] } {
   const say = findingText(reader)
-  let count = 0
+  const letters: string[] = []
   const problems: string[] = []
   const group = (at: number) => {
     const found = readGroup(spec, at)
@@ -79,7 +89,7 @@ export function countColumns(
       const times = group(i + 1)
       const repeated = group(times.end)
       const n = parseInt(times.content.trim(), 10)
-      const inner = countColumns(repeated.content, custom, reader)
+      const inner = readSpec(repeated.content, custom, reader)
       if (Number.isNaN(n)) {
         problems.push(
           say(
@@ -88,17 +98,22 @@ export function countColumns(
             { value: times.content }
           )
         )
-      } else count += n * inner.count
+      } else {
+        // bounded: a spec never needs thousands of columns
+        for (let k = 0; k < Math.min(n, 1000) && letters.length < 1000; k++) {
+          letters.push(...inner.letters)
+        }
+      }
       problems.push(...inner.problems)
       i = repeated.end
     } else if (char === 'p' || char === 'm' || char === 'b') {
-      count++
+      letters.push(char)
       i = group(i + 1).end
     } else if (char === 'w' || char === 'W') {
-      count++
+      letters.push(char)
       i = group(group(i + 1).end).end
     } else if (SINGLE.has(char) || custom.has(char)) {
-      count++
+      letters.push(char)
       i = char === 'S' || char === 's' ? skipOptional(spec, i + 1) : i + 1
     } else {
       problems.push(
@@ -111,7 +126,7 @@ export function countColumns(
       i++
     }
   }
-  return { count, problems }
+  return { letters, problems }
 }
 
 /** A rule command at the start of a row, with its arguments. */
@@ -383,4 +398,97 @@ export function findTabulars(text: string): TabularSource[] {
     })
   }
   return found
+}
+
+const SIUNITX_NUMBER = (() => {
+  const mantissa = String.raw`(?:\d+(?:[.,]\d*)?|[.,]\d+)`
+  const comparator = String.raw`(?:<|>|=|\\(?:leq?|geq?|ll|gg|approx|sim))?`
+  const sign = String.raw`(?:[+-]|\\pm|\\mp)?`
+  const uncertainty = String.raw`(?:\(\d+(?:[.,]\d+)?\)|(?:\\pm|\+-)${mantissa})?`
+  const exponent = String.raw`(?:[eEdD][+-]?\d+)?`
+  return new RegExp(
+    `^${comparator}${sign}${mantissa}${uncertainty}${exponent}$`
+  )
+})()
+
+/** What may stand before a cell's value without going in its braces. */
+const CELL_PREFIX =
+  /^(?:%[^\n]*\n|\\(?:rowcolor|cellcolor)\s*(?:\[[^\]]*\])?\s*\{[^{}]*\}|\\(?:bfseries|itshape)(?![A-Za-z])|\s+)*/
+
+/** A cell with what an S column cannot read as a number put in braces. */
+function siunitxCell(cell: string): string {
+  let start = 0
+  for (;;) {
+    const rest = cell.slice(start)
+    const skipped =
+      CELL_PREFIX.exec(rest)![0].length ||
+      (RULE.exec(rest)?.[0].length ?? 0)
+    if (!skipped) break
+    start += skipped
+  }
+  let rest = cell.slice(start)
+  // a comment after the value
+  const comment = /(?<!\\)%/.exec(rest)
+  if (comment) rest = rest.slice(0, comment.index)
+  const value = rest.trimEnd()
+  if (
+    !value ||
+    SIUNITX_NUMBER.test(value.replace(/\\,|~|\s/g, '')) ||
+    MULTICOLUMN.test(value) ||
+    (value.startsWith('{') && matchingBrace(value, 0) === value.length - 1)
+  ) {
+    return cell
+  }
+  return `${cell.slice(0, start)}{${value}}${cell.slice(start + value.length)}`
+}
+
+/**
+ * siunitx reads every cell of an S column as a number and stops at text
+ * ("Invalid number"): the other cells are braced.
+ */
+export function braceSiunitxCells(
+  body: string,
+  spec: string,
+  custom: Set<string> = new Set()
+): string {
+  const { letters } = readSpec(spec, custom)
+  if (!letters.includes('S')) return body
+  let out = ''
+  let column = 0
+  let depth = 0
+  let start = 0
+  /** Adds the cell ending at `end`, and the separator up to `next`. */
+  const take = (end: number, next: number) => {
+    const cell = body.slice(start, end)
+    out +=
+      (letters[column] === 'S' ? siunitxCell(cell) : cell) +
+      body.slice(end, next)
+    const spanned = /\\multicolumn\s*\{\s*(\d+)\s*\}/.exec(cell)
+    column += spanned ? parseInt(spanned[1], 10) : 1
+    start = next
+  }
+  for (let i = 0; i < body.length; i++) {
+    const char = body[i]
+    if (char === '\\') {
+      if (body[i + 1] === '\\' && depth === 0) {
+        const end = /^\\\\\*?(?:\[[^\]]*\])?/.exec(body.slice(i))![0].length
+        take(i, i + end)
+        column = 0
+        i += end - 1
+      } else {
+        i++
+      }
+    } else if (char === '%') {
+      const end = body.indexOf('\n', i)
+      i = end === -1 ? body.length : end
+    } else if (char === '{') {
+      depth++
+    } else if (char === '}') {
+      depth--
+    } else if (char === '&' && depth === 0) {
+      take(i, i + 1)
+    }
+  }
+  take(body.length, body.length)
+  return out
 }

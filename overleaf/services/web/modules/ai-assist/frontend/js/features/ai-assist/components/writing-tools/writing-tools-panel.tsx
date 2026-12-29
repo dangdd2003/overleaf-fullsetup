@@ -43,7 +43,9 @@ import {
 import { generate, WritingWarning } from '../../writing-tools/generate'
 import { documentClassOf } from '../../texgpt/latex-text'
 import { scanPackages } from '../../agent/context/project-index'
-import { cursorContext } from '../../inline-context/cursor-context'
+import { containerAt } from '../../writing-tools/selection-shape'
+import { formatIn } from '../../writing-tools/typst'
+import { markdownFrontMatter } from '../../language-suggestions/markdown-prose'
 import { writingToolsSettings } from '../../writing-tools/model-settings'
 import {
   failedEditorRole,
@@ -221,6 +223,7 @@ export function WritingToolsPanel({
   const abortRef = useRef<AbortController | null>(null)
   const cardRef = useRef<HTMLDivElement>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
+  const focusedRef = useRef<HTMLElement | null>(null)
   const { onScroll: onBodyScroll } = useStickToBottom(bodyRef)
 
   const current = history.versions[history.index]
@@ -278,6 +281,10 @@ export function WritingToolsPanel({
     [kept, history, session, synonyms, preferences.rephrase, prompt, durationMs]
   )
   const stale = state.sliceDoc(session.from, session.to) !== session.original
+  // Pasting it would duplicate the text around the selection: copy only
+  const echoes = Boolean(
+    current?.warnings.some(warning => warning.kind === 'context')
+  )
   const streaming = phase.name === 'streaming'
   const [providerRetry, setProviderRetry] = useState<RetryingState | null>(null)
   const [usedFallbackFast, setUsedFallbackFast] = useState(false)
@@ -328,7 +335,13 @@ export function WritingToolsPanel({
 
       const doc = view.state.doc.toString()
       const { before, after } = contextAround(doc, session.from, session.to)
-      const hints = documentHints(doc)
+      const format = formatIn(view.state)
+      // Markdown and text have no LaTeX preamble to read
+      const latex = format === 'latex' || format === 'typst'
+      const front = format === 'markdown' ? markdownFrontMatter(doc) : null
+      const hints = latex
+        ? documentHints(doc)
+        : { language: front?.language, macros: [] }
       const previous = !retry
         ? undefined
         : isSynonyms
@@ -349,9 +362,11 @@ export function WritingToolsPanel({
             after,
             language: hints.language,
             macros: hints.macros,
-            docClass: documentClassOf(doc),
-            packages: [...new Set(scanPackages(doc).map(use => use.name))],
-            container: cursorContext(doc, session.from).container,
+            docClass: latex ? documentClassOf(doc) : null,
+            packages: latex
+              ? [...new Set(scanPackages(doc).map(use => use.name))]
+              : [],
+            container: containerAt(doc, session.from, format),
             rephrase: rephraseSettings,
             targetLanguage: session.targetLanguage,
             previous,
@@ -509,6 +524,18 @@ export function WritingToolsPanel({
     return () => document.removeEventListener('mousedown', onMouseDown)
   }, [close, embedded, refs])
 
+  // A focused button that is removed or disabled drops focus to the page,
+  // where Escape no longer reaches the card
+  useLayoutEffect(() => {
+    const last = focusedRef.current
+    if (!last || (last.isConnected && !last.matches(':disabled'))) return
+    focusedRef.current = null
+    const active = document.activeElement
+    if (!active || active === document.body || active === last) {
+      cardRef.current?.focus({ preventScroll: true })
+    }
+  })
+
   const replace = useCallback(
     (text: string) => {
       const plan = planReplace(
@@ -636,7 +663,8 @@ export function WritingToolsPanel({
       current &&
       permissions.write &&
       !stale &&
-      !allKept
+      !allKept &&
+      !echoes
     ) {
       event.preventDefault()
       replace(composed)
@@ -664,6 +692,9 @@ export function WritingToolsPanel({
       role="dialog"
       aria-label={title}
       onKeyDown={onKeyDown}
+      onFocus={event => {
+        focusedRef.current = event.target
+      }}
     >
       <div className="ai-writing-tools-card">
         <div className="ai-writing-tools-card-header">
@@ -821,7 +852,8 @@ export function WritingToolsPanel({
                 retry={providerRetry}
                 onCancel={stop}
                 text={
-                  phase.repairing
+                  // Only LaTeX and Typst have LaTeX to fix
+                  phase.repairing && /^(latex|typst)$/.test(formatIn(state))
                     ? t(
                         'ai_assist_writing_tools_repairing',
                         'Fixing the LaTeX in this version…'
@@ -999,7 +1031,11 @@ export function WritingToolsPanel({
                     size="sm"
                     trailingIcon="keyboard_return"
                     disabled={
-                      !current || phase.name !== 'ready' || stale || allKept
+                      !current ||
+                      phase.name !== 'ready' ||
+                      stale ||
+                      allKept ||
+                      echoes
                     }
                     onClick={() => current && replace(composed)}
                   >

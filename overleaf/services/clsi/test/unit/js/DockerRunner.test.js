@@ -47,12 +47,12 @@ describe('DockerRunner', () => {
           },
         }),
         existsSync: sinon.stub().returns(false),
-        promises: {
-          stat: sinon.stub().resolves({ mode: 0o777 }),
-          chmod: sinon.stub().resolves(),
-          readdir: sinon.stub().resolves([]),
-        },
       }),
+    }))
+
+    ctx.makeWritable = sinon.stub().resolves()
+    vi.doMock('../../../app/js/UntrustedFiles', () => ({
+      makeWritable: ctx.makeWritable,
     }))
 
     const Timer = class Timer {
@@ -117,7 +117,7 @@ describe('DockerRunner', () => {
           .stub()
           .returns((ctx.fingerprint = 'fingerprint'))
 
-        ctx.containerName = `sandbox-compiler-${ctx.project_id}-${ctx.fingerprint}`
+        ctx.containerName = `latex-compiler-${ctx.project_id}-${ctx.fingerprint}`
 
         ctx.command = ['mock', 'command', '--outdir=$COMPILE_DIR']
         ctx.command_with_dir = ['mock', 'command', '--outdir=/compile']
@@ -527,7 +527,7 @@ describe('DockerRunner', () => {
           .stub()
           .returns((ctx.fingerprint = 'fingerprint'))
 
-        ctx.containerName = `sandbox-compiler-${ctx.project_id}-${ctx.fingerprint}`
+        ctx.containerName = `latex-compiler-${ctx.project_id}-${ctx.fingerprint}`
 
         ctx.command = ['mock', 'command', '--outdir=$COMPILE_DIR']
         ctx.command_with_dir = ['mock', 'command', '--outdir=/compile']
@@ -818,6 +818,66 @@ describe('DockerRunner', () => {
     })
   })
 
+  describe('the proxy for Typst packages', () => {
+    const hostConfigOf = (ctx, image) => {
+      ctx.DockerRunner._runAndWaitForContainer = sinon.stub().yields(null, {})
+      return new Promise((resolve, reject) =>
+        ctx.DockerRunner.run(
+          ctx.project_id,
+          ['command'],
+          ctx.directory,
+          image,
+          1000,
+          {},
+          'standard',
+          null,
+          err => {
+            if (err) return reject(err)
+            const [options] = ctx.DockerRunner._runAndWaitForContainer.args[0]
+            expect(options.HostConfig.NetworkMode).to.equal('none')
+            resolve(options.HostConfig)
+          }
+        )
+      )
+    }
+
+    beforeEach(ctx => {
+      ctx.Settings.clsi.docker.typstImage = 'repo/typst:latest'
+      ctx.Settings.path.clsiCacheDir = '/cache'
+      ctx.Settings.path.sandboxedCompilesHostDirCache = '/host/cache'
+    })
+
+    it('is mounted, read-only, in containers of Typst', async ctx => {
+      const { Binds, ExtraHosts } = await hostConfigOf(ctx, 'repo/typst:latest')
+      expect(Binds).to.include('/host/cache/typst-proxy:/typst-proxy:ro')
+      expect(ExtraHosts).to.deep.equal(['packages.typst.org:127.0.0.1'])
+    })
+
+    it('is not there for LaTeX', async ctx => {
+      const { Binds, ExtraHosts } = await hostConfigOf(ctx, 'repo/texlive:2026')
+      expect(Binds.join()).to.not.include('typst-proxy')
+      expect(ExtraHosts).to.equal(undefined)
+    })
+
+    it('comes with the shared packages, read-only, once their volume is there', async ctx => {
+      const bind = 'my-volume:/tmp/.local/share/typst/packages:ro'
+      ctx.Settings.clsi.docker.typstPackagesVolume = 'my-volume'
+      const before = await hostConfigOf(ctx, 'repo/typst:latest')
+      expect(before.Binds.join()).to.not.include('my-volume')
+
+      const { default: TypstVolume } = await import(
+        '../../../app/js/TypstVolume.js'
+      )
+      await TypstVolume.start({
+        getVolume: () => ({ inspect: sinon.stub().resolves() }),
+      })
+      const typst = await hostConfigOf(ctx, 'repo/typst:latest')
+      expect(typst.Binds).to.include(bind)
+      const latex = await hostConfigOf(ctx, 'repo/texlive:2026')
+      expect(latex.Binds.join()).to.not.include('my-volume')
+    })
+  })
+
   describe('png2pdf with image restriction', () => {
     beforeEach(ctx => {
       ctx.Settings.png2pdfImage = 'example.com/png2pdf:1'
@@ -1033,7 +1093,7 @@ describe('DockerRunner', () => {
         ctx.DockerRunner.kill(ctx.project_id, resolve)
       )
       ctx.getContainer
-        .calledWith(`sandbox-compiler-${ctx.project_id}-same`)
+        .calledWith(`latex-compiler-${ctx.project_id}-same`)
         .should.equal(true)
       ctx.container.kill.called.should.equal(true)
     })
@@ -1073,14 +1133,60 @@ describe('DockerRunner', () => {
     it('should not use the name of an auto-removed container again', async ctx => {
       const [first, second] = await ctx.runTwice('synctex-output')
       // the format that destroyOldContainers looks for
-      expect(first).to.match(/^sandbox-compiler-project-id-123-[a-f0-9]{32}$/)
-      expect(second).to.match(/^sandbox-compiler-project-id-123-[a-f0-9]{32}$/)
+      expect(first).to.match(/^latex-compiler-project-id-123-[a-f0-9]{32}$/)
+      expect(second).to.match(/^latex-compiler-project-id-123-[a-f0-9]{32}$/)
       expect(second).to.not.equal(first)
     })
 
     it('should reuse the container of a compile', async ctx => {
       const [first, second] = await ctx.runTwice('standard')
       expect(second).to.equal(first)
+    })
+
+    for (const [image, kind] of [
+      ['texlive:2026', 'latex-compiler'],
+      ['typst:latest', 'typst-compiler'],
+      ['pandoc:3.14', 'pandoc-converter'],
+    ]) {
+      it(`should say that ${image} is a ${kind}`, async ctx => {
+        ctx.Settings.clsi.docker.typstImage = 'typst:latest'
+        ctx.Settings.pandocImage = 'pandoc:3.14'
+        ctx.Settings.path.clsiCacheDir = '/cache'
+        ctx.image = image
+        const [name] = await ctx.runTwice('conversions')
+        expect(name).to.match(
+          new RegExp(`^${kind}-project-id-123-[a-f0-9]{32}$`)
+        )
+      })
+    }
+  })
+
+  describe('pruning the other containers of a project', () => {
+    it('should remove stopped ones of all compilers, and nothing else', ctx => {
+      const hash = 'a'.repeat(32)
+      const keep = `typst-compiler-${ctx.project_id}-${hash}`
+      const old = [
+        `latex-compiler-${ctx.project_id}-${hash}`,
+        `typst-compiler-${ctx.project_id}-${'b'.repeat(32)}`,
+        `pandoc-converter-${ctx.project_id}-${hash}`,
+      ]
+      const list = (names, State) =>
+        names.map(name => ({ Names: [`/${name}`], State }))
+      ctx.listContainers.yields(null, [
+        ...list([...old, keep], 'exited'),
+        ...list([`latex-compiler-${ctx.project_id}-${'c'.repeat(32)}`], 'running'),
+        ...list([`latex-compiler-${ctx.project_id}-user-${hash}`], 'exited'),
+      ])
+      ctx.DockerRunner._destroyContainer = sinon.stub().yields()
+      ctx.DockerRunner._pruneSiblingContainers(ctx.project_id, keep)
+      expect(ctx.listContainers.firstCall.args[0].filters.name).to.deep.equal([
+        `latex-compiler-${ctx.project_id}-`,
+        `typst-compiler-${ctx.project_id}-`,
+        `pandoc-converter-${ctx.project_id}-`,
+      ])
+      expect(
+        ctx.DockerRunner._destroyContainer.args.map(([name]) => name)
+      ).to.deep.equal(old)
     })
   })
 
@@ -1474,13 +1580,21 @@ describe('DockerRunner', () => {
             Created: nowInSeconds - 2 * oneHourInSeconds,
           },
           ...['running', 'exited'].map(State => ({
-            Name: `/sandbox-compiler-${'9'.repeat(24)}-${'8'.repeat(24)}-${'a'.repeat(32)}`,
+            Name: `/latex-compiler-${'9'.repeat(24)}-${'8'.repeat(24)}-${'a'.repeat(32)}`,
             Id: `idle-${State}`,
             State,
             Created: nowInSeconds - 2 * oneHourInSeconds,
           })),
+          ...['sandbox-compiler', 'typst-compiler', 'pandoc-converter'].map(
+            kind => ({
+              Name: `/${kind}-${'9'.repeat(24)}-${'8'.repeat(24)}-${'a'.repeat(32)}`,
+              Id: `idle-${kind}`,
+              State: 'exited',
+              Created: nowInSeconds - 2 * oneHourInSeconds,
+            })
+          ),
           {
-            Name: `/sandbox-compiler-${ctx.recentlyAccessProjectId}-${'8'.repeat(24)}-${'a'.repeat(32)}`,
+            Name: `/latex-compiler-${ctx.recentlyAccessProjectId}-${'8'.repeat(24)}-${'a'.repeat(32)}`,
             Id: 'used-exited',
             State: 'exited',
             Created: nowInSeconds - 2 * oneHourInSeconds,
@@ -1501,7 +1615,7 @@ describe('DockerRunner', () => {
     })
 
     it('should destroy old containers', ctx => {
-      ctx.DockerRunner._destroyContainer.callCount.should.equal(2)
+      ctx.DockerRunner._destroyContainer.callCount.should.equal(5)
       ctx.DockerRunner._destroyContainer
         .calledWith('old-container-id', false)
         .should.equal(true)
@@ -1510,6 +1624,10 @@ describe('DockerRunner', () => {
     it('should leave containers that run or whose project is in use', ctx => {
       const ids = ctx.DockerRunner._destroyContainer.args.map(([id]) => id)
       expect(ids).to.include('idle-exited')
+      expect(ids).to.include('idle-typst-compiler')
+      expect(ids).to.include('idle-pandoc-converter')
+      // from before the names said what runs in the container
+      expect(ids).to.include('idle-sandbox-compiler')
       expect(ids).not.to.include('idle-running')
       expect(ids).not.to.include('used-exited')
     })
@@ -1731,22 +1849,7 @@ describe('DockerRunner', () => {
   })
 
   describe('compiling optimizations', () => {
-    it('should make compile directories writable asynchronously using fs.promises', async ctx => {
-      const subDir = Path.join(ctx.directory, 'chapters')
-      const texFile = Path.join(subDir, 'intro.tex')
-      ctx.fs.promises.stat.withArgs(ctx.directory).resolves({ mode: 0o755 })
-      ctx.fs.promises.stat.withArgs(subDir).resolves({ mode: 0o755 })
-      ctx.fs.promises.stat.withArgs(texFile).resolves({ mode: 0o644 })
-      ctx.fs.promises.readdir
-        .withArgs(ctx.directory, { withFileTypes: true })
-        .resolves([
-          { name: 'chapters', isDirectory: () => true, isFile: () => false },
-        ])
-      ctx.fs.promises.readdir
-        .withArgs(subDir, { withFileTypes: true })
-        .resolves([
-          { name: 'intro.tex', isDirectory: () => false, isFile: () => true },
-        ])
+    it('should make compile directories writable', async ctx => {
       ctx.DockerRunner._runAndWaitForContainer = sinon
         .stub()
         .callsArgWith(3, null, { stdout: 'ok' })
@@ -1765,11 +1868,7 @@ describe('DockerRunner', () => {
         )
       })
 
-      expect(ctx.fs.promises.chmod.calledWith(ctx.directory, 0o777)).to.equal(
-        true
-      )
-      expect(ctx.fs.promises.chmod.calledWith(subDir, 0o777)).to.equal(true)
-      expect(ctx.fs.promises.chmod.calledWith(texFile, 0o666)).to.equal(true)
+      expect(ctx.makeWritable).to.have.been.calledOnceWith(ctx.directory)
     })
 
     it('should timeout stalled listContainers calls in destroyOldContainers', ctx => {
@@ -1803,7 +1902,7 @@ describe('DockerRunner', () => {
         // Late response after deadline must be ignored
         capturedCb(null, [
           {
-            Names: [`/sandbox-compiler-${ctx.project_id}-${'a'.repeat(32)}`],
+            Names: [`/latex-compiler-${ctx.project_id}-${'a'.repeat(32)}`],
             State: 'exited',
           },
         ])

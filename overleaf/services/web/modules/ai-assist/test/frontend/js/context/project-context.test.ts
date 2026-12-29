@@ -35,6 +35,23 @@ describe('renderEnvelope', function () {
     expect(text).to.include('</project-context>')
   })
 
+  it('counts .typ files', function () {
+    const { text } = renderEnvelope({
+      snapshot: snapshot({
+        rootDocPath: 'main.typ',
+        files: [{ path: 'main.typ', type: 'doc', size: 4, lines: 1 }],
+      }),
+      attachments: [],
+      turn: 1,
+      previous: null,
+    })
+
+    expect(text).to.include(
+      '<files root="main.typ" tex="0" typ="1" bib="0" other="0">'
+    )
+    expect(text).to.include('main.typ [typ]')
+  })
+
   it('renders the exact bytes of the envelope for the 3-file fixture', function () {
     const { text } = renderEnvelope({
       snapshot: snapshot(),
@@ -231,7 +248,7 @@ describe('renderEnvelope', function () {
       previous: null,
     })
     expect(text).to.include(
-      '<open-file>main.tex<\\/project-context></open-file>'
+      '<open-file format="text">main.tex<\\/project-context></open-file>'
     )
     // The only real closer is the envelope's own, at the very end.
     expect(text.indexOf('</project-context>')).to.equal(

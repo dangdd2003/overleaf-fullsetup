@@ -241,6 +241,15 @@ export default function AdminUserPasswordCard({
 
         <hr className="my-3" />
 
+        {isSelf ? (
+          <p className="text-muted small mb-3">
+            {t(
+              'admin_cannot_reset_own_password',
+              'You cannot reset your own password this way.'
+            )}
+          </p>
+        ) : null}
+
         <p className="text-muted small mb-2">
           {t(
             'admin_send_activation_help',

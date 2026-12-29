@@ -359,18 +359,35 @@ async function grantTokenAccessReadAndWrite(req, res, next) {
       })
     }
 
-    const pendingEditor =
-      !(await LimitationsManager.promises.canAcceptEditCollaboratorInvite(
-        project._id
-      ))
-    await ProjectAuditLogHandler.promises.addEntry(
+    // Read before the user is added, so a failure leaves no access behind
+    const userEmails = await UserGetter.promises.getUserConfirmedEmails(userId)
+    const pendingEditor = await CollaboratorsInviteHandler.promises.withJoinLock(
       project._id,
-      'accept-via-link-sharing',
-      userId,
-      req.ip,
-      {
-        privileges: pendingEditor ? 'readOnly' : 'readAndWrite',
-        ...(pendingEditor && { pendingEditor: true }),
+      async () => {
+        const pendingEditor =
+          !(await LimitationsManager.promises.canAcceptEditCollaboratorInvite(
+            project._id
+          ))
+        await ProjectAuditLogHandler.promises.addEntry(
+          project._id,
+          'accept-via-link-sharing',
+          userId,
+          req.ip,
+          {
+            privileges: pendingEditor ? 'readOnly' : 'readAndWrite',
+            ...(pendingEditor && { pendingEditor: true }),
+          }
+        )
+        await CollaboratorsHandler.promises.addUserIdToProject(
+          project._id,
+          undefined,
+          userId,
+          pendingEditor
+            ? PrivilegeLevels.READ_ONLY
+            : PrivilegeLevels.READ_AND_WRITE,
+          { pendingEditor }
+        )
+        return pendingEditor
       }
     )
     AnalyticsManager.recordEventForSession(req.session, 'project-joined', {
@@ -383,18 +400,8 @@ async function grantTokenAccessReadAndWrite(req, res, next) {
       projectId: project._id.toString(),
       ...(pendingEditor && { pendingEditor: true }),
     })
-    await CollaboratorsHandler.promises.addUserIdToProject(
-      project._id,
-      undefined,
-      userId,
-      pendingEditor
-        ? PrivilegeLevels.READ_ONLY
-        : PrivilegeLevels.READ_AND_WRITE,
-      { pendingEditor }
-    )
 
     // remove pending invite and notification
-    const userEmails = await UserGetter.promises.getUserConfirmedEmails(userId)
     await CollaboratorsInviteHandler.promises.revokeInviteForUser(
       project._id,
       userEmails
@@ -582,63 +589,65 @@ async function moveReadWriteToCollaborators(req, res, next) {
   const project = await ProjectGetter.promises.getProject(projectId, {
     owner_ref: 1,
   })
-  const isInvitedMember =
-    await CollaboratorsGetter.promises.isUserInvitedMemberOfProject(
+  await CollaboratorsInviteHandler.promises.withJoinLock(project._id, async () => {
+    const isInvitedMember =
+      await CollaboratorsGetter.promises.isUserInvitedMemberOfProject(
+        userId,
+        projectId
+      )
+    const pendingEditor =
+      !(await LimitationsManager.promises.canAcceptEditCollaboratorInvite(
+        project._id
+      ))
+    await ProjectAuditLogHandler.promises.addEntry(
+      projectId,
+      'accept-via-link-sharing',
       userId,
-      projectId
+      req.ip,
+      {
+        privileges: pendingEditor
+          ? PrivilegeLevels.READ_ONLY
+          : PrivilegeLevels.READ_AND_WRITE,
+        tokenMember: true,
+        invitedMember: isInvitedMember,
+        ...(pendingEditor && { pendingEditor: true }),
+      }
     )
-  const pendingEditor =
-    !(await LimitationsManager.promises.canAcceptEditCollaboratorInvite(
-      project._id
-    ))
-  await ProjectAuditLogHandler.promises.addEntry(
-    projectId,
-    'accept-via-link-sharing',
-    userId,
-    req.ip,
-    {
-      privileges: pendingEditor
-        ? PrivilegeLevels.READ_ONLY
-        : PrivilegeLevels.READ_AND_WRITE,
-      tokenMember: true,
-      invitedMember: isInvitedMember,
-      ...(pendingEditor && { pendingEditor: true }),
+    if (isInvitedMember) {
+      // Read only invited viewer who is gaining edit access via link sharing
+      await TokenAccessHandler.promises.removeReadAndWriteUserFromProject(
+        userId,
+        projectId
+      )
+
+      const auditInfo = { ipAddress: req.ip, initiatorId: userId }
+
+      await CollaboratorsHandler.promises.setCollaboratorPrivilegeLevel(
+        projectId,
+        userId,
+        pendingEditor
+          ? PrivilegeLevels.READ_ONLY
+          : PrivilegeLevels.READ_AND_WRITE,
+        { pendingEditor },
+        auditInfo
+      )
+    } else {
+      // Normal case, not invited, joining via link sharing
+      await TokenAccessHandler.promises.removeReadAndWriteUserFromProject(
+        userId,
+        projectId
+      )
+      await CollaboratorsHandler.promises.addUserIdToProject(
+        projectId,
+        undefined,
+        userId,
+        pendingEditor
+          ? PrivilegeLevels.READ_ONLY
+          : PrivilegeLevels.READ_AND_WRITE,
+        { pendingEditor }
+      )
     }
-  )
-  if (isInvitedMember) {
-    // Read only invited viewer who is gaining edit access via link sharing
-    await TokenAccessHandler.promises.removeReadAndWriteUserFromProject(
-      userId,
-      projectId
-    )
-
-    const auditInfo = { ipAddress: req.ip, initiatorId: userId }
-
-    await CollaboratorsHandler.promises.setCollaboratorPrivilegeLevel(
-      projectId,
-      userId,
-      pendingEditor
-        ? PrivilegeLevels.READ_ONLY
-        : PrivilegeLevels.READ_AND_WRITE,
-      { pendingEditor },
-      auditInfo
-    )
-  } else {
-    // Normal case, not invited, joining via link sharing
-    await TokenAccessHandler.promises.removeReadAndWriteUserFromProject(
-      userId,
-      projectId
-    )
-    await CollaboratorsHandler.promises.addUserIdToProject(
-      projectId,
-      undefined,
-      userId,
-      pendingEditor
-        ? PrivilegeLevels.READ_ONLY
-        : PrivilegeLevels.READ_AND_WRITE,
-      { pendingEditor }
-    )
-  }
+  })
   EditorRealTimeController.emitToRoom(projectId, 'project:membership:changed', {
     members: true,
   })

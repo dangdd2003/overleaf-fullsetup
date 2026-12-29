@@ -59,6 +59,7 @@ import { tooltipsReposition } from './tooltips-reposition'
 import { selectionListener } from '@/features/source-editor/extensions/selection-listener'
 import { contextMenu } from './context-menu'
 import { tabsListener } from './tabs-listener'
+import { foldsRead } from './folds-read'
 
 const moduleExtensions: Array<(options: Record<string, any>) => Extension> =
   importOverleafModules('sourceEditorExtensions').map(
@@ -76,6 +77,10 @@ export const createExtensions = (options: Record<string, any>): Extension[] => [
   foldGutter({
     openText: '▾',
     closedText: '▸',
+    foldingChanged: ({ transactions }) =>
+      transactions.some(({ effects }) =>
+        effects.some(effect => effect.is(foldsRead))
+      ),
   }),
   drawSelection(),
   nonBlinkingCursor(),
@@ -87,7 +92,9 @@ export const createExtensions = (options: Record<string, any>): Extension[] => [
   EditorView.lineWrapping,
   sourceOnly(
     options.showVisual,
-    EditorView.contentAttributes.of({ 'aria-label': 'Source Editor editing' })
+    EditorView.contentAttributes.of(view => ({
+      'aria-label': view.state.phrase('source_editor_editing'),
+    }))
   ),
   // A built-in extension that re-indents input if the language defines an indentOnInput field in its language data.
   indentOnInput(),

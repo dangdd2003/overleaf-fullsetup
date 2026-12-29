@@ -13,10 +13,16 @@ export function MathPreview({
   tex,
   display,
   definitions,
+  typst = false,
+  onFailed,
 }: {
   tex: string
   display: boolean
   definitions: string
+  /** The math was written in Typst. */
+  typst?: boolean
+  /** The `tex` that could not be typeset, or null once it was. */
+  onFailed?: (tex: string | null) => void
 }) {
   const { t } = useTranslation()
   const ref = useRef<HTMLDivElement>(null)
@@ -29,26 +35,35 @@ export function MathPreview({
     setState({ status: 'rendering' })
     renderMath(element, tex, display, definitions).then(
       problems => {
-        if (!cancelled) setState({ status: 'ready', problems })
+        if (cancelled) return
+        setState({ status: 'ready', problems })
+        onFailed?.(problems.errors.length > 0 ? tex : null)
       },
       () => {
-        if (!cancelled) setState({ status: 'unavailable' })
+        if (cancelled) return
+        setState({ status: 'unavailable' })
+        onFailed?.(tex)
       }
     )
     return () => {
       cancelled = true
     }
-  }, [tex, display, definitions])
+  }, [tex, display, definitions, onFailed])
 
   return (
     <div className={classNames('ai-equation-preview', { 'is-inline': !display })}>
       <div ref={ref} className="ai-equation-preview-math" role="img" aria-label={tex} />
       {state.status === 'unavailable' && (
         <p className="ai-equation-preview-note">
-          {t(
-            'ai_assist_equation_preview_unavailable',
-            'The preview is unavailable. Check the LaTeX below.'
-          )}
+          {typst
+            ? t(
+                'ai_assist_equation_preview_unavailable_typst',
+                'The preview is unavailable. Check the Typst below.'
+              )
+            : t(
+                'ai_assist_equation_preview_unavailable',
+                'The preview is unavailable. Check the LaTeX below.'
+              )}
         </p>
       )}
       {state.status === 'ready' &&

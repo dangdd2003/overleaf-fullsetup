@@ -17,7 +17,7 @@ export function createCapacityResolver({ clientFactory = createProviderClient, n
     if (!entry || (!entry.pending && now() >= entry.expires)) {
       const previous = entry?.limits
       if (!entry && cache.size >= 64) cache.delete(cache.keys().next().value)
-      entry = { limits: previous, expires: 0 }
+      entry = { limits: previous, expires: 0, isRefresh: Boolean(entry) }
       cache.set(key, entry)
       entry.pending = (async () => {
         try {
@@ -31,8 +31,7 @@ export function createCapacityResolver({ clientFactory = createProviderClient, n
             contextWindow: valid(row?.contextWindow) ? row.contextWindow : previous?.contextWindow,
             maxOutputTokens: valid(row?.maxOutputTokens) ? row.maxOutputTokens : previous?.maxOutputTokens,
           }
-          // Without a reported context window, look again sooner
-          entry.expires = now() + (valid(row?.contextWindow) ? 300_000 : 60_000)
+          entry.expires = now() + 300_000
         } catch {
           // Metadata is optional on compatible gateways. Keep the last known
           // limits for this exact deployment through a transient outage.
@@ -40,7 +39,9 @@ export function createCapacityResolver({ clientFactory = createProviderClient, n
         }
       })().finally(() => { delete entry.pending })
     }
-    await entry.pending
+    // Only the first lookup of a deployment holds a request up. Later ones run
+    // behind it: the last known limits serve until the new ones arrive.
+    if (!entry.isRefresh) await entry.pending
     return { ...provider,
       ...(entry.limits?.supportsImages && { supportsImages: true }),
       contextWindow: tighter(provider.contextWindow, entry.limits?.contextWindow),

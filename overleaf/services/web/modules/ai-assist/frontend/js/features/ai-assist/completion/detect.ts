@@ -5,6 +5,9 @@ import { cursorContext } from '../inline-context/cursor-context'
 import { readInlineSuggestionsPreferences } from '../inline-suggestion/preferences'
 import { continuesParagraph, continuesStructure, roleAt } from './structure'
 import { announcedBlock, endsWithStructureLine } from './placement'
+import { typstPlace } from '../writing-tools/typst'
+import { formatOfState } from '../inline-context/editor-format'
+import { detectPlain, isPlainFormat } from './plain'
 
 /**
  * What a completion at the cursor writes:
@@ -25,9 +28,9 @@ export type Detection =
   | { kind: null; reason: string }
 
 /** At least this much text (spaces aside) just before the cursor… */
-const MIN_CONTEXT_CHARS = 12
+export const MIN_CONTEXT_CHARS = 12
 /** …looked for this far back. */
-const CONTEXT_LOOKBACK = 300
+export const CONTEXT_LOOKBACK = 300
 
 /**
  * What may follow the cursor on its line for the completion to be appended
@@ -227,6 +230,57 @@ function kindAt(place: Place): CompletionKind {
   return 'prose'
 }
 
+/** Closers, punctuation and a comment may follow a completion on its line. */
+const TYPST_TRAILING_FITS = /^[\s\])}$*_.,;:!?"']*(?:\/\/.*)?$/
+
+/** `detectCompletion` for a .typ file, read with its own tokenizer. */
+function detectTypst(
+  state: EditorState,
+  pos: number,
+  automatic: boolean
+): Detection {
+  const line = state.doc.lineAt(pos)
+  const before = line.text.slice(0, pos - line.from)
+  const place = typstPlace(state.doc.toString(), pos)
+  const blocked = (reason: string): Detection => ({ kind: null, reason })
+  if (place === 'comment') return blocked('comment')
+  if (place === 'string') return blocked('key or path argument')
+  if (place !== 'raw') {
+    if (/#[A-Za-z_-]*$/.test(before)) return blocked('command name')
+    if (/(?:@|<(?=[\p{L}_]))[\p{L}\p{N}_:.-]*(?<![.:])$/u.test(before)) {
+      return blocked('key or path argument')
+    }
+  }
+  if (!TYPST_TRAILING_FITS.test(line.text.slice(pos - line.from))) {
+    return blocked('text after the cursor')
+  }
+  if (automatic) {
+    if (
+      line.length === 0 &&
+      readInlineSuggestionsPreferences().emptyLineShortcut
+    ) {
+      return blocked('empty line: Space opens the writing prompt')
+    }
+    const recent = state.sliceDoc(Math.max(0, pos - CONTEXT_LOOKBACK), pos)
+    if (recent.replace(/\s+/g, '').length < MIN_CONTEXT_CHARS) {
+      return blocked('too little text')
+    }
+    const previous = line.number > 1 ? state.doc.line(line.number - 1).text : ''
+    if (place === 'markup' && before === '' && /^\s*$|^=+\s/.test(previous)) {
+      return blocked('new block: nothing to continue')
+    }
+  }
+  const kind: CompletionKind =
+    place === 'math'
+      ? 'math'
+      : place === 'code' || place === 'raw'
+        ? 'code'
+        : before.trim()
+          ? 'prose'
+          : 'block'
+  return { kind, reason: null }
+}
+
 /**
  * Whether a completion runs at `pos`, and of what kind. `automatic` adds
  * the restraint of a pause in typing (`quietReason`) to the rules that hold
@@ -237,6 +291,11 @@ export function detectCompletion(
   pos: number,
   { automatic }: { automatic: boolean }
 ): Detection {
+  const format = formatOfState(state)
+  if (format === 'typst') return detectTypst(state, pos, automatic)
+  if (isPlainFormat(format)) {
+    return detectPlain(state, pos, automatic, format)
+  }
   const doc = state.doc.toString()
   const place = placeAt(state, pos, doc)
   const reason =

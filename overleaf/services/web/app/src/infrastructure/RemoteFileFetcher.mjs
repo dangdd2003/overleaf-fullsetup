@@ -70,14 +70,21 @@ for (const [network, prefix] of [
 // IPv4-mapped IPv6 addresses (::ffff:a.b.c.d) are checked against the IPv4
 // rules by BlockList itself
 for (const [network, prefix] of [
-  ['::', 127], // unspecified and loopback
+  // Unspecified, loopback and deprecated IPv4-compatible ::a.b.c.d
+  ['::', 96],
+  // IPv4-translated (::ffff:0:a.b.c.d)
+  ['::ffff:0:0:0', 96],
   ['64:ff9b::', 96], // NAT64
   ['64:ff9b:1::', 48],
   ['100::', 64], // discard
+  ['2001::', 32], // Teredo
   ['2001:db8::', 32], // documentation
   ['2002::', 16], // 6to4, can embed a private IPv4 address
+  ['3fff::', 20], // documentation (RFC 9637)
+  ['5f00::', 16], // SRv6 segment IDs (RFC 9602)
   ['fc00::', 7], // unique local
   ['fe80::', 10], // link local
+  ['fec0::', 10], // deprecated site-local
   ['ff00::', 8], // multicast
 ]) {
   blockList.addSubnet(network, prefix, 'ipv6')

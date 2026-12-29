@@ -15,6 +15,19 @@ describe('<StopOnFirstErrorSetting />', function () {
     fetchMock.removeRoutes().clearHistory()
   })
 
+  it('is hidden for a Typst project', function () {
+    window.metaAttributesCache.set('ol-safeCompilers', ['typst'])
+    render(
+      <EditorProviders compiler="typst">
+        <SettingsModalProvider>
+          <StopOnFirstErrorSetting />
+        </SettingsModalProvider>
+      </EditorProviders>
+    )
+    expect(screen.queryByLabelText('Stop on first error')).to.be.null
+    window.metaAttributesCache.delete('ol-safeCompilers')
+  })
+
   it('can toggle', async function () {
     render(
       <EditorProviders>

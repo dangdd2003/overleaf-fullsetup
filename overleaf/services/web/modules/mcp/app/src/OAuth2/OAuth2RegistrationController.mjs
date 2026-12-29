@@ -87,13 +87,14 @@ const OAuth2RegistrationController = {
         if (
           (!isHttps && !isLoopback(parsed)) ||
           parsed.username ||
-          parsed.password
+          parsed.password ||
+          uri.includes('#')
         ) {
           return oauthError(
             res,
             400,
             'invalid_redirect_uri',
-            'redirect_uris must be valid HTTPS URLs or loopback HTTP URLs without userinfo'
+            'redirect_uris must be valid HTTPS URLs or loopback HTTP URLs without userinfo or fragments'
           )
         }
       } catch {

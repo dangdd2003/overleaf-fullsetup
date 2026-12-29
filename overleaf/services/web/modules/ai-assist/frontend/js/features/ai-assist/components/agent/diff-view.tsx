@@ -8,6 +8,7 @@ import {
   CodeSegment,
   highlightCodeLines,
   SYSTEM_CODE_CLASS,
+  useLoadedCodeLanguages,
   useSystemHighlightStyle,
 } from '../../hooks/use-editor-code-highlight'
 
@@ -127,6 +128,7 @@ export default function DiffView({
   // colours from that theme too: the editor's can be dark on dark
   const { editorStyle, activeOverallTheme } = useEditorThemeStyles()
   useSystemHighlightStyle()
+  const loaded = useLoadedCodeLanguages()
   const safeOldText =
     typeof oldText === 'string' ? oldText : String(oldText ?? '')
   const safeNewText =
@@ -144,14 +146,14 @@ export default function DiffView({
       lang
         ? highlightCodeLines(safeOldText, lang) ?? plainLines(safeOldText)
         : plainLines(safeOldText),
-    [safeOldText, lang]
+    [safeOldText, lang, loaded]
   )
   const newSegments = useMemo(
     () =>
       lang
         ? highlightCodeLines(safeNewText, lang) ?? plainLines(safeNewText)
         : plainLines(safeNewText),
-    [safeNewText, lang]
+    [safeNewText, lang, loaded]
   )
 
   const renderGutter = (kind: RowKind, lineNo: number) => (

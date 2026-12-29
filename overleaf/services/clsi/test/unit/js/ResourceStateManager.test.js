@@ -19,6 +19,11 @@ describe('ResourceStateManager', () => {
       default: (ctx.SafeReader = {}),
     }))
 
+    ctx.writeFile = sinon.stub().resolves()
+    vi.doMock('../../../app/js/UntrustedFiles', () => ({
+      writeFile: ctx.writeFile,
+    }))
+
     ctx.ResourceStateManager = (await import(modulePath)).default
     ctx.basePath = '/path/to/write/files/to'
     ctx.resources = [
@@ -33,10 +38,6 @@ describe('ResourceStateManager', () => {
   })
 
   describe('saveProjectState', () => {
-    beforeEach(ctx => {
-      ctx.fs.writeFile = sinon.stub().callsArg(2)
-    })
-
     describe('when the state is specified', () => {
       beforeEach(ctx => {
         ctx.ResourceStateManager.saveProjectState(
@@ -48,8 +49,12 @@ describe('ResourceStateManager', () => {
       })
 
       it('should write the resource list to disk', ctx => {
-        ctx.fs.writeFile
-          .calledWith(ctx.resourceFileName, ctx.resourceFileContents)
+        ctx.writeFile
+          .calledWith(
+            ctx.basePath,
+            '.project-sync-state',
+            ctx.resourceFileContents
+          )
           .should.equal(true)
       })
 
@@ -75,7 +80,7 @@ describe('ResourceStateManager', () => {
       })
 
       it('should not write the resource list to disk', ctx => {
-        ctx.fs.writeFile.called.should.equal(false)
+        ctx.writeFile.called.should.equal(false)
       })
 
       it('should call the callback', ctx => {

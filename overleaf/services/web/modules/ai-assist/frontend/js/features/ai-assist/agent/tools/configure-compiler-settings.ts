@@ -1,3 +1,4 @@
+import getMeta from '@/utils/meta'
 import { AgentTool } from './registry'
 
 export const configureCompilerSettingsTool: AgentTool = {
@@ -6,14 +7,24 @@ export const configureCompilerSettingsTool: AgentTool = {
   spec: {
     name: 'configure_compiler_settings',
     description:
-      'Configure compiler settings: LaTeX compiler engine (pdflatex, latex, xelatex, lualatex), TeX Live version image, root document path, draft mode, and stop on first error.',
+      'Configure compiler settings: compiler engine, TeX Live version image, root document path, draft mode, and stop on first error.',
     parameters: {
       type: 'object',
       properties: {
         compiler: {
           type: 'string',
-          enum: ['pdflatex', 'latex', 'xelatex', 'lualatex'],
-          description: 'LaTeX compiler engine',
+          // The server's list: it has typst only when the site and owner do
+          get enum(): string[] {
+            return (
+              getMeta('ol-safeCompilers') ?? [
+                'pdflatex',
+                'latex',
+                'xelatex',
+                'lualatex',
+              ]
+            )
+          },
+          description: 'Compiler engine',
         },
         imageName: {
           type: 'string',
@@ -21,7 +32,7 @@ export const configureCompilerSettingsTool: AgentTool = {
         },
         rootDocPath: {
           type: 'string',
-          description: 'Path of the root document, e.g. main.tex',
+          description: 'Path of the root document, e.g. main.tex or main.typ',
         },
         draft: {
           type: 'boolean',

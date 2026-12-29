@@ -39,6 +39,10 @@ describe('UserAuditLogHandler', function () {
       })
     )
 
+    vi.doMock('../../../../app/src/infrastructure/Features', () => ({
+      default: { hasFeature: feature => feature === 'saas' },
+    }))
+
     vi.doMock('../../../../app/src/models/UserAuditLogEntry', () => ({
       UserAuditLogEntry,
     }))

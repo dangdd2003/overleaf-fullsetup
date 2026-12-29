@@ -16,11 +16,13 @@ import { PermissionsContext } from '@/features/ide-react/context/permissions-con
 import { InsertMenu } from '@/features/ide-react/components/toolbar/insert-menu'
 import { useToolbarMenuBarEditorCommands } from '@/features/source-editor/hooks/use-toolbar-menu-editor-commands'
 import { LaTeXLanguage } from '@/features/source-editor/languages/latex/latex-language'
+import { typst } from '@/features/source-editor/languages/typst'
 import { MenuBar } from '@/shared/components/menu-bar/menu-bar'
 import { EditorContext } from '@/shared/context/editor-context'
 import { LayoutContext } from '@/shared/context/layout-context'
 import { equationExtension, equationField } from '../../../../frontend/js/features/ai-assist/equation/session'
 import { tableExtension, tableField } from '../../../../frontend/js/features/ai-assist/table/session'
+import { openDocName } from '@/features/source-editor/extensions/doc-name'
 import TexGptButtonEntry from '../../../../frontend/js/features/ai-assist/entry/component-texgpt-button'
 import TexGptButton from '../../../../frontend/js/features/ai-assist/components/texgpt/texgpt-button'
 import {
@@ -185,6 +187,14 @@ describe('texgpt: components', function () {
     expect(screen.queryByRole('button', { name: 'Insert' })).to.equal(null)
   })
 
+  it('registers Insert generators for Typst files', async function () {
+    renderInsertMenu(typst())
+    openInsert()
+    expect(await screen.findByText('Abstract')).to.exist
+    expect(screen.getByText('Keywords')).to.exist
+    expect(screen.getByText('Title')).to.exist
+  })
+
   it('does not offer generators while the editor is read-only', function () {
     renderInsertMenu([LaTeXLanguage, EditorState.readOnly.of(true)])
     openInsert()
@@ -274,6 +284,13 @@ describe('texgpt: components', function () {
     expect(screen.queryByRole('button', { name: 'TeXGPT' })).to.equal(null)
   })
 
+  it('shows no button in a file that is neither LaTeX nor Typst', function () {
+    renderEditor('Text', { from: 0, to: 0 }, <TexGptButton />, [
+      openDocName.of('notes.md'),
+    ])
+    expect(screen.queryByRole('button', { name: 'TeXGPT' })).to.equal(null)
+  })
+
   it('renders the smart_toy icon and updated tooltip for TeXGPT', async function () {
     renderEditor('Text', { from: 0, to: 0 }, <TexGptButton />)
     const button = screen.getByRole('button', { name: 'TeXGPT' })
@@ -282,7 +299,7 @@ describe('texgpt: components', function () {
     expect(icon?.textContent).to.equal('smart_toy')
     fireEvent.mouseEnter(button)
     await waitFor(() => {
-      expect(screen.getByText('The AI that has done LaTex writing for you and more')).to.exist
+      expect(screen.getByText('AI writing assistant for LaTeX and Typst')).to.exist
     })
   })
 

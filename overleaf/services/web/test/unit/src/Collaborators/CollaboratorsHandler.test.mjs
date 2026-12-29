@@ -420,6 +420,7 @@ describe('CollaboratorsHandler', function () {
             { _id: 'read-and-write-0' },
             { _id: 'read-and-write-1' },
           ],
+          review: [{ _id: 'review-0' }],
           readOnly: [{ _id: 'read-only-0' }, { _id: 'read-only-1' }],
           tokenReadAndWrite: [
             { _id: 'token-read-and-write-0' },
@@ -429,16 +430,19 @@ describe('CollaboratorsHandler', function () {
             { _id: 'token-read-only-0' },
             { _id: 'token-read-only-1' },
           ],
+          accessRequests: [{ _id: 'access-request-0' }],
         })
       const expectedProjects = [
         'read-and-write-0',
         'read-and-write-1',
+        'review-0',
         'read-only-0',
         'read-only-1',
         'token-read-and-write-0',
         'token-read-and-write-1',
         'token-read-only-0',
         'token-read-only-1',
+        'access-request-0',
       ]
       for (const projectId of expectedProjects) {
         ctx.ProjectMock.expects('updateOne')

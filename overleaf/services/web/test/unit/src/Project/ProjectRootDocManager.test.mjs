@@ -435,6 +435,96 @@ describe('ProjectRootDocManager', function () {
     })
   })
 
+  describe('a project with .typ files', function () {
+    beforeEach(function (ctx) {
+      ctx.ProjectEntityUpdateHandler.isPathValidForRootDoc = sinon
+        .stub()
+        .returns(true)
+      ctx.ProjectEntityUpdateHandler.promises.setRootDoc = sinon
+        .stub()
+        .resolves()
+      ctx.autoRootDoc = async docs => {
+        ctx.ProjectEntityHandler.promises.getAllDocs = sinon
+          .stub()
+          .resolves(docs)
+        await ctx.ProjectRootDocManager.promises.setRootDocAutomatically(
+          ctx.project_id
+        )
+        return ctx.ProjectEntityUpdateHandler.promises.setRootDoc.args
+      }
+      ctx.fromDirectory = async files => {
+        ctx.globbyFiles.splice(0, ctx.globbyFiles.length, ...Object.keys(files))
+        for (const [file, content] of Object.entries(files)) {
+          ctx.fs.promises.readFile.withArgs(`/foo/${file}`).resolves(content)
+        }
+        const { path } =
+          await ctx.ProjectRootDocManager.promises.findRootDocFileFromDirectory(
+            '/foo'
+          )
+        return path
+      }
+    })
+
+    it('picks main.typ', async function (ctx) {
+      const args = await ctx.autoRootDoc({
+        '/a.typ': { _id: 'a', lines: [] },
+        '/main.typ': { _id: 'main', lines: [] },
+      })
+      expect(args).to.deep.equal([[ctx.project_id, 'main']])
+    })
+
+    it('ignores a \\documentclass shown in a .typ file', async function (ctx) {
+      const args = await ctx.autoRootDoc({
+        '/a.typ': { _id: 'a', lines: ['\\documentclass{article}'] },
+        '/main.tex': { _id: 'main', lines: ['\\documentclass{article}'] },
+      })
+      expect(args).to.deep.equal([[ctx.project_id, 'main']])
+    })
+
+    it('else picks the first .typ file in the root folder', async function (ctx) {
+      const args = await ctx.autoRootDoc({
+        '/ch/main.typ': { _id: 'nested', lines: [] },
+        '/report.typ': { _id: 'report', lines: [] },
+      })
+      expect(args).to.deep.equal([[ctx.project_id, 'report']])
+    })
+
+    it('leaves another .typ file out when there is a main.tex', async function (ctx) {
+      const docs = {
+        '/main.tex': { _id: 'tex', lines: ['\\input{setup}'] },
+        '/notes.typ': { _id: 'notes', lines: [] },
+      }
+      expect(await ctx.autoRootDoc(docs)).to.deep.equal([])
+      docs['/main.typ'] = { _id: 'typ', lines: [] }
+      expect(await ctx.autoRootDoc(docs)).to.deep.equal([
+        [ctx.project_id, 'typ'],
+      ])
+    })
+
+    it('prefers a file with a documentclass', async function (ctx) {
+      const args = await ctx.autoRootDoc({
+        '/main.typ': { _id: 'typ', lines: [] },
+        '/paper.tex': { _id: 'tex', lines: ['\\documentclass{article}'] },
+      })
+      expect(args).to.deep.equal([[ctx.project_id, 'tex']])
+    })
+
+    it('picks main.typ in an upload', async function (ctx) {
+      expect(
+        await ctx.fromDirectory({ 'a.typ': 'a', 'main.typ': 'b' })
+      ).to.equal('main.typ')
+    })
+
+    it('prefers a documentclass in an upload', async function (ctx) {
+      expect(
+        await ctx.fromDirectory({
+          'main.typ': 'a',
+          'paper.tex': '\\documentclass{article}',
+        })
+      ).to.equal('paper.tex')
+    })
+  })
+
   describe('setRootDocFromName', function () {
     describe('when there is a suitable root doc', function () {
       beforeEach(async function (ctx) {

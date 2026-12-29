@@ -218,6 +218,7 @@ export function applyLiveSettingsUpdate(
     toolName === 'configure_compiler_settings' ||
     'compiler' in settings ||
     'imageName' in settings ||
+    'typstVersion' in settings ||
     'rootDocPath' in settings ||
     'rootDocId' in settings ||
     'draft' in settings ||
@@ -236,6 +237,12 @@ export function applyLiveSettingsUpdate(
       differs(currentProject, 'imageName', settings.imageName)
     ) {
       projectPayload.imageName = settings.imageName
+    }
+    if (
+      settings.typstVersion !== undefined &&
+      differs(currentProject, 'typstVersion', settings.typstVersion)
+    ) {
+      projectPayload.typstVersion = settings.typstVersion
     }
     if (
       settings.rootDocId !== undefined &&

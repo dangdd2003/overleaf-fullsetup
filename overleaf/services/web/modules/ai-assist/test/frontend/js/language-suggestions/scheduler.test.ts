@@ -1,6 +1,8 @@
 import { expect } from 'chai'
 import sinon from 'sinon'
 import {
+  HOLD_IDLE_MS,
+  LOOKUP_TIMEOUT_MS,
   Scheduler,
   SchedulerDeps,
 } from '../../../../frontend/js/features/ai-assist/language-suggestions/scheduler'
@@ -230,6 +232,84 @@ describe('language suggestions: scheduler', function () {
     scheduler.schedule(0)
     await clock.tickAsync(0)
     expect(targetTexts(calls[0])).to.deep.equal(['The first sentence is done.'])
+  })
+
+  it('checks the sentence at the cursor once the author stops typing for a while', async function () {
+    const doc = 'This sentence was pasted and left without a mark'
+    const { scheduler, calls, box, statuses } = harness(doc, { cursor: doc.length })
+    box.edits.local = doc.length
+    scheduler.noteEdit()
+    await clock.tickAsync(800)
+    expect(calls).to.have.length(0)
+    expect(statuses.at(-1)).to.deep.equal({ kind: 'waiting' })
+    await clock.tickAsync(HOLD_IDLE_MS)
+    expect(targetTexts(calls[0])).to.deep.equal([doc])
+  })
+
+  it("checks a collaborator's unfinished sentence once they stop typing", async function () {
+    const doc = 'This sentence was left unfinished by someone'
+    const { scheduler, calls, box } = harness(doc)
+    box.edits.remote = doc.length
+    scheduler.noteEdit({ remote: true })
+    await clock.tickAsync(800)
+    expect(calls).to.have.length(0)
+    await clock.tickAsync(HOLD_IDLE_MS)
+    expect(calls).to.have.length(1)
+  })
+
+  it('asks the model when the shared results never answer', async function () {
+    const h = harness('The results shows a gain.')
+    h.scheduler = new Scheduler({
+      ...(h.scheduler as any).deps,
+      shared: { lookup: () => new Promise(() => {}), store: async () => {} },
+    })
+    h.scheduler.schedule(0)
+    await clock.tickAsync(0)
+    expect(h.calls).to.have.length(0)
+    expect(h.statuses.at(-1)).to.deep.equal({ kind: 'waiting' })
+    await clock.tickAsync(LOOKUP_TIMEOUT_MS + 1)
+    expect(h.calls).to.have.length(1)
+  })
+
+  it('goes on after a reset that overtook a shared lookup', async function () {
+    const h = harness('The results shows a gain.')
+    let answered = () => {}
+    h.scheduler = new Scheduler({
+      ...(h.scheduler as any).deps,
+      shared: {
+        lookup: () =>
+          new Promise(resolve => {
+            answered = () => resolve({})
+          }),
+        store: async () => {},
+      },
+    })
+    h.scheduler.schedule(0)
+    await clock.tickAsync(0)
+    h.scheduler.reset()
+    await clock.tickAsync(0)
+    answered()
+    await clock.tickAsync(0)
+    expect(h.calls).to.have.length(1)
+  })
+
+  it('retries sentences left unanswered once, and never saves them as clean', async function () {
+    const { scheduler, calls, statuses, cache } = harness('The results shows a gain. The method is fast.')
+    scheduler.schedule(0)
+    await clock.tickAsync(0)
+    calls[0].args.onResult({ id: 's1', edits: [] })
+    calls[0].resolve({ malformed: false })
+    await clock.tickAsync(0)
+    expect(calls).to.have.length(2)
+    expect(targetTexts(calls[1])).to.deep.equal(['The method is fast.'])
+    calls[1].resolve({ malformed: false })
+    await clock.tickAsync(0)
+    scheduler.noteEdit()
+    await clock.tickAsync(60_000)
+    expect(calls).to.have.length(2)
+    const context = { slot: 'fast' as const, model: 'tiny', variant: 'en-US' as const, style: false }
+    expect(cache.get(cacheKey(context, hashUnit('text', 'The method is fast.')))).to.equal(undefined)
+    expect(statuses.at(-1)).to.deep.equal({ kind: 'waiting' })
   })
 
   it('runs two requests at once on the fast model, one on the main model', async function () {
@@ -490,7 +570,7 @@ describe('language suggestions: scheduler', function () {
     scheduler.schedule(0)
     await clock.tickAsync(0)
     expect(calls).to.have.length(0)
-    expect(statuses.at(-1) ?? { kind: 'idle' }).to.deep.equal({ kind: 'idle' })
+    expect(statuses.at(-1)).to.deep.equal({ kind: 'waiting' })
     box.attended = true
     scheduler.schedule(0)
     await clock.tickAsync(0)

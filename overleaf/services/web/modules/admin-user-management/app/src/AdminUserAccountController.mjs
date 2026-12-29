@@ -19,6 +19,7 @@ import {
   ensureCanModifyAdmin,
   ensureCanSuspendUser,
   ensureNotSsoLocked,
+  isSameUser,
   BadRequestError,
   ForbiddenError,
   NotFoundError,
@@ -137,7 +138,7 @@ export async function setAdminStatus(callerUserId, userId, isAdmin, ip) {
     const targetId = new ObjectId(String(userId))
     const previous = await db.users.findOne(
       { _id: targetId },
-      { projection: { isAdmin: 1, suspended: 1 } }
+      { projection: { isAdmin: 1, suspended: 1, loginCount: 1 } }
     )
     if (!previous) throw new NotFoundError('user_not_found')
     if (!isAdmin) await ensureOtherAdminAvailable(previous, locks)
@@ -224,7 +225,7 @@ export async function checkTransferTarget(toUserId, deletingIds) {
   if (!toUserId) return null
   if (
     !ObjectId.isValid(toUserId) ||
-    deletingIds.some(id => String(id).trim() === String(toUserId))
+    deletingIds.some(id => isSameUser(String(id).trim(), toUserId))
   ) {
     throw new BadRequestError('invalid_target_user')
   }
@@ -284,7 +285,7 @@ async function forEachUser(userIds, callerUserId, action) {
       failed.push({ userId: rawId, reason: 'invalid_user_id' })
       continue
     }
-    if (String(callerUserId) === userId) {
+    if (isSameUser(callerUserId, userId)) {
       skippedSelf = true
       continue
     }

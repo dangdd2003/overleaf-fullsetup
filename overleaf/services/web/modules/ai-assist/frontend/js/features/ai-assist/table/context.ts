@@ -6,10 +6,16 @@ import { mathAncestorNode } from '@/features/source-editor/utils/tree-operations
 import { maskComments } from '../texgpt/latex-text'
 import { structureProblems } from '../texgpt/checks'
 import { isTabularText } from '../generator/clipboard'
+import { isTypst } from '../writing-tools/typst'
 import { TABULAR_START } from './columns'
+import { isTypstTable, typstTableWhere } from './typst'
 
 /** Where the table goes: a new float, or only a tabular inside a float or box. */
-export type InsertWhere = { kind: 'float' } | { kind: 'inner'; hasCaption: boolean }
+export type InsertWhere =
+  | { kind: 'float' }
+  // `code`: a Typst position that takes a call without `#`; `comma`: other
+  // arguments follow
+  | { kind: 'inner'; hasCaption: boolean; code?: boolean; comma?: boolean }
 
 export type TableWhere =
   | InsertWhere
@@ -65,6 +71,7 @@ export function tableWhere(
   state: EditorState,
   anchor: { from: number; to: number }
 ): TableWhere {
+  if (isTypst(state)) return typstTableWhere(state.doc.toString(), anchor)
   const selection = state.sliceDoc(anchor.from, anchor.to)
   if (selection.trim() && structureProblems('', selection).length > 0) {
     return { kind: 'refused', reason: 'selection' }
@@ -106,8 +113,10 @@ export function tableWhere(
   return { kind: 'float' }
 }
 
-export function selectionKind(text: string): SelectionKind {
-  if (TABULAR_START.test(maskComments(text))) return 'table'
+export function selectionKind(text: string, typst = false): SelectionKind {
+  if (typst ? isTypstTable(text) : TABULAR_START.test(maskComments(text))) {
+    return 'table'
+  }
   return isTabularText(text) ? 'data' : 'text'
 }
 

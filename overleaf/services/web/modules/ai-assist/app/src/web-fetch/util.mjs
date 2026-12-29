@@ -48,6 +48,24 @@ export function isPdfType(contentType) {
   return /application\/(?:x-)?pdf/i.test(contentType)
 }
 
+/**
+ * An error text without the request's credentials: the given secrets, and any
+ * URL's query string, where configured endpoints often carry a key.
+ */
+export function scrubSecrets(text, secrets = []) {
+  let out = String(text ?? '')
+  for (const secret of secrets) {
+    if (typeof secret === 'string' && secret.length >= 6) {
+      out = out.split(secret).join('<redacted>')
+    }
+  }
+  // Matches a URL without a query too, so that none is read twice
+  return out.replace(
+    /(https?:\/\/[^\s'"<>?#]*)(?:[?#][^\s'"<>)\]]+)?/g,
+    '$1'
+  )
+}
+
 export function collapse(text) {
   return String(text ?? '')
     .replace(/\s+/g, ' ')

@@ -6,6 +6,7 @@ import Metrics from '@overleaf/metrics'
 import Settings from '@overleaf/settings'
 import ProjectHelper from './ProjectHelper.mjs'
 import ProjectGetter from './ProjectGetter.mjs'
+import { getSafeCompilers } from '../Compile/PhitexAccess.mjs'
 import PrivilegeLevels from '../Authorization/PrivilegeLevels.mjs'
 import SessionManager from '../Authentication/SessionManager.mjs'
 import Sources from '../Authorization/Sources.mjs'
@@ -690,6 +691,7 @@ async function projectListPage(req, res, next) {
     userRestrictions: Array.from(req.userRestrictions || []),
     customerIoEnabled,
     inactiveTutorials,
+    safeCompilers: await getSafeCompilers(userId),
   })
 }
 
@@ -1036,7 +1038,28 @@ async function _canUseAIAssist(user) {
   ])
 }
 
+async function getTrashedProjectsCount(req, res) {
+  const userId = SessionManager.getLoggedInUserId(req.session)
+  const projects = await ProjectGetter.promises.findAllUsersProjects(userId, {
+    _id: 1,
+    trashed: 1,
+  })
+  const seen = new Set()
+  let count = 0
+  for (const list of Object.values(projects || {})) {
+    if (!Array.isArray(list)) continue
+    for (const project of list) {
+      const id = project?._id?.toString()
+      if (!id || seen.has(id)) continue
+      seen.add(id)
+      if (ProjectHelper.isTrashed(project, userId)) count++
+    }
+  }
+  res.json({ count })
+}
+
 export default {
   projectListPage: expressify(projectListPage),
   getProjectsJson: expressify(getProjectsJson),
+  getTrashedProjectsCount: expressify(getTrashedProjectsCount),
 }

@@ -13,6 +13,7 @@ import { createMcpHandler } from '@modelcontextprotocol/server'
 import { createMcpServerFactory, listToolMetadata } from './server.js'
 import { CODES, OverleafApiError } from './errors.js'
 import { DEFAULT_RESOURCE_URI } from './config.js'
+import { withForwardedFor } from './OverleafClient.js'
 import {
   PROTECTED_RESOURCE_WELL_KNOWN_PATH,
   getProtectedResourceMetadata,
@@ -99,6 +100,17 @@ function createPreBodyGate(config) {
     }
     next()
   }
+}
+
+/**
+ * Pass the client's address on to web with every call made for this request.
+ * The peer (nginx) is appended to the chain it sent, as any proxy does. web
+ * reads the chain from the right and stops at the first address it does not
+ * trust, so an address the client wrote into the header itself is never used.
+ */
+function forwardClientAddress(req, res, next) {
+  const chain = [req.get('x-forwarded-for'), req.socket.remoteAddress]
+  withForwardedFor(chain.filter(Boolean).join(', '), next)
 }
 
 /**
@@ -415,10 +427,11 @@ export function createHttpApp({ config, client }) {
       : {}),
   })
   const app = express()
-  // nginx is the only hop in front, on loopback. Trust just that hop so req.ip
-  // is the client address from X-Forwarded-For, not the proxy's, or the
-  // per-IP gate below would count every user as one.
-  app.set('trust proxy', 'loopback')
+  // nginx is in front, on loopback, and maybe the proxies the site trusts
+  // beyond it. Trust just those hops so req.ip is the client address from
+  // X-Forwarded-For, not a proxy's, or the per-IP gate below would count every
+  // user as one.
+  app.set('trust proxy', config.trustedProxyIps || 'loopback')
   app.locals.client = client
   app.locals.config = config
 
@@ -433,6 +446,7 @@ export function createHttpApp({ config, client }) {
     config.endpointPath,
     createPreBodyGate(config),
     ...createMcpEndpointGuards(config, allowedHosts),
+    forwardClientAddress,
     authMiddleware,
     express.json({ limit: jsonLimit }),
     (req, res) => {

@@ -1,5 +1,6 @@
 import {
   FILE_EDIT_TOOLS,
+  FILE_TREE_TOOLS,
   PLAN_TOOL,
   READ_ONLY_TOOLS,
   isConnectorTool,
@@ -87,6 +88,8 @@ export function scopeDecision(scope, toolName, options = {}) {
 
   if (
     scope === 'edit' &&
+    // A command that edits text does not get to move or delete files
+    !FILE_TREE_TOOLS.has(toolName) &&
     (FILE_EDIT_TOOLS.has(toolName) || toolName === 'compile_project')
   ) {
     return 'allow'

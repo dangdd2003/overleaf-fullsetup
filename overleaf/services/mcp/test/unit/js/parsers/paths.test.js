@@ -70,6 +70,11 @@ describe('globMatcher', function () {
     expect(globMatcher('a/**/b.tex')('/ax/b.tex')).to.be.false
   })
 
+  it('refuses a very long glob', function () {
+    expect(() => globMatcher('?'.repeat(1025))).to.throw('glob is too long')
+    expect(globMatcher('?'.repeat(1024))('/a')).to.be.false
+  })
+
   it('stays fast on a glob of many stars against a long name', function () {
     const started = Date.now()
     const match = globMatcher(`${'*a'.repeat(40)}b`)

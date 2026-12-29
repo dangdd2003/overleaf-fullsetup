@@ -9,6 +9,8 @@ type Message =
   | { type: 'result'; tab: string; key: string; entry: SharedEntry }
 
 export const TAB_CHANNEL = 'ai-assist:language-checks'
+/** A claim not let go of by then is from a tab that is gone: longer than the server lets a check run. */
+export const TAB_BUSY_MS = 100_000
 
 function defaultChannelName(): string {
   try {
@@ -28,8 +30,8 @@ function defaultChannelName(): string {
 export class TabShare {
   private readonly tab = Math.random().toString(36).slice(2)
   private channel: BroadcastChannel | null = null
-  /** Sentences another tab is checking, and which tab. */
-  private elsewhere = new Map<string, string>()
+  /** Sentences another tab is checking: which tab, and until when it is believed. */
+  private elsewhere = new Map<string, { tab: string; until: number }>()
   private mine = new Set<string>()
   private readonly onPageHide = () => this.post({ type: 'bye', tab: this.tab })
 
@@ -63,16 +65,18 @@ export class TabShare {
         if (this.mine.size > 0) this.post({ type: 'busy', tab: this.tab, keys: [...this.mine] })
         break
       case 'busy':
-        for (const key of message.keys) this.elsewhere.set(key, message.tab)
+        for (const key of message.keys) {
+          this.elsewhere.set(key, { tab: message.tab, until: Date.now() + TAB_BUSY_MS })
+        }
         break
       case 'free':
         for (const key of message.keys) {
-          if (this.elsewhere.get(key) === message.tab) this.elsewhere.delete(key)
+          if (this.elsewhere.get(key)?.tab === message.tab) this.elsewhere.delete(key)
         }
         this.listener()
         break
       case 'bye':
-        for (const [key, tab] of this.elsewhere) {
+        for (const [key, { tab }] of this.elsewhere) {
           if (tab === message.tab) this.elsewhere.delete(key)
         }
         this.listener()
@@ -86,7 +90,18 @@ export class TabShare {
 
   /** Another tab is checking it. */
   isBusy(key: string): boolean {
-    return this.elsewhere.has(key)
+    return (this.elsewhere.get(key)?.until ?? 0) > Date.now()
+  }
+
+  /** How long until the next claim of another tab runs out; Infinity with none. */
+  freeIn(): number {
+    const now = Date.now()
+    let soonest = Infinity
+    for (const [key, { until }] of this.elsewhere) {
+      if (until <= now) this.elsewhere.delete(key)
+      else soonest = Math.min(soonest, until - now)
+    }
+    return soonest
   }
 
   claim(keys: string[]) {

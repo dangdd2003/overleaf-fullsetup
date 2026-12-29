@@ -94,6 +94,7 @@ describe('TokenAccessController', function () {
     ctx.CollaboratorsInviteHandler = {
       promises: {
         revokeInviteForUser: sinon.stub().resolves(),
+        withJoinLock: sinon.stub().callsFake((projectId, task) => task()),
       },
     }
 
@@ -445,6 +446,91 @@ describe('TokenAccessController', function () {
           { projectId: ctx.project._id, action: 'continue' }
         )
       })
+    })
+
+    describe('while others join the project', function () {
+      beforeEach(function (ctx) {
+        ctx.req.params = { token: ctx.token }
+        ctx.req.body = { confirmedByUser: true, tokenHashPrefix: '#prefix' }
+        ctx.join = () =>
+          new Promise(resolve => {
+            ctx.res.callback = resolve
+            ctx.TokenAccessController.grantTokenAccessReadAndWrite(
+              ctx.req,
+              ctx.res,
+              resolve
+            )
+          })
+      })
+
+      it('checks the limit, logs and adds the user in one hold of the join lock', async function (ctx) {
+        const steps = []
+        ctx.CollaboratorsInviteHandler.promises.withJoinLock.callsFake(
+          async (projectId, task) => {
+            steps.push(`lock ${projectId}`)
+            const result = await task()
+            steps.push('unlock')
+            return result
+          }
+        )
+        ctx.LimitationsManager.promises.canAcceptEditCollaboratorInvite.callsFake(
+          async () => {
+            steps.push('limit')
+            return true
+          }
+        )
+        ctx.ProjectAuditLogHandler.promises.addEntry.callsFake(async () => {
+          steps.push('audit')
+        })
+        ctx.CollaboratorsHandler.promises.addUserIdToProject.callsFake(
+          async () => {
+            steps.push('add')
+          }
+        )
+        await ctx.join()
+        expect(steps).to.deep.equal([
+          `lock ${ctx.project._id}`,
+          'limit',
+          'audit',
+          'add',
+          'unlock',
+        ])
+      })
+
+      for (const [step, fail] of [
+        [
+          'the lock',
+          ctx =>
+            ctx.CollaboratorsInviteHandler.promises.withJoinLock.rejects(
+              new Error('Timeout')
+            ),
+        ],
+        [
+          'the audit log',
+          ctx =>
+            ctx.ProjectAuditLogHandler.promises.addEntry.rejects(
+              new Error('Timeout')
+            ),
+        ],
+        [
+          'the lookup of the confirmed emails',
+          ctx =>
+            ctx.UserGetter.promises.getUserConfirmedEmails.rejects(
+              new Error('Timeout')
+            ),
+        ],
+      ]) {
+        it(`gives an error and no access when ${step} fails`, async function (ctx) {
+          fail(ctx)
+          const err = await ctx.join()
+          expect(err).to.be.instanceOf(Error)
+          expect(ctx.CollaboratorsHandler.promises.addUserIdToProject).not.to
+            .have.been.called
+          expect(ctx.AnalyticsManager.recordEventForSession).not.to.have.been
+            .called
+          expect(ctx.res.json).not.toHaveBeenCalled()
+        })
+      }
     })
 
     describe('when the access was already granted', function () {
@@ -1196,6 +1282,30 @@ describe('TokenAccessController', function () {
           expect(ctx.res.sendStatus).toHaveBeenCalledWith(204)
         })
       })
+    })
+
+    it('changes nothing when the join lock cannot be taken', async function (ctx) {
+      ctx.CollaboratorsInviteHandler.promises.withJoinLock.rejects(
+        new Error('Timeout')
+      )
+      const err = await new Promise(resolve => {
+        ctx.res.callback = resolve
+        ctx.TokenAccessController.moveReadWriteToCollaborators(
+          ctx.req,
+          ctx.res,
+          resolve
+        )
+      })
+      expect(err).to.be.instanceOf(Error)
+      expect(
+        ctx.CollaboratorsInviteHandler.promises.withJoinLock
+      ).to.have.been.calledWith(ctx.project._id)
+      expect(ctx.LimitationsManager.promises.canAcceptEditCollaboratorInvite).not
+        .to.have.been.called
+      expect(ctx.TokenAccessHandler.promises.removeReadAndWriteUserFromProject)
+        .not.to.have.been.called
+      expect(ctx.CollaboratorsHandler.promises.addUserIdToProject).not.to.have
+        .been.called
     })
 
     describe('when there are no edit collaborator slots available', function () {

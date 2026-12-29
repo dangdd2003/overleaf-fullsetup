@@ -36,6 +36,7 @@ const VALID_COMPILERS = [
   'xelatex',
   'lualatex',
   'phitex',
+  'typst',
 ]
 
 // Kept in sync explicitly with services/clsi-perf/app/js/Variants.js's
@@ -86,6 +87,7 @@ const compileOptionsSchema = z.strictObject({
   // it as an enum would hard-code one deployment's image list into the
   // schema itself.
   imageName: z.string().optional(),
+  typstVersion: z.string().optional(),
   draft: z.boolean().optional(),
   png2pdf: z.boolean().optional(),
   stopOnFirstError: z.boolean().optional(),

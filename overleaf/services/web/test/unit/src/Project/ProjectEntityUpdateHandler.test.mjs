@@ -182,8 +182,16 @@ describe('ProjectEntityUpdateHandler', function () {
       setHistoryRangesSupport: sinon.stub().resolves(),
     }
 
-    vi.doMock('@overleaf/settings', () => ({
-      default: { validRootDocExtensions: ['tex'] },
+    ctx.settings = {
+      validRootDocExtensions: ['tex', 'typ'],
+      defaultLatexCompiler: 'pdflatex',
+    }
+    vi.doMock('@overleaf/settings', () => ({ default: ctx.settings }))
+
+    ctx.canUseTypst = sinon.stub().resolves(true)
+    vi.doMock('../../../../app/src/Features/Compile/TypstAccess.mjs', () => ({
+      canUseTypst: ctx.canUseTypst,
+      getTypstVersion: () => '0.15.1',
     }))
 
     vi.doMock('fs', () => ({
@@ -629,6 +637,85 @@ describe('ProjectEntityUpdateHandler', function () {
           expect(error).to.be.an.instanceof(Errors.UnsupportedFileTypeError)
         }
       )
+    })
+  })
+
+  describe('setRootDoc with Typst on', function () {
+    beforeEach(function (ctx) {
+      ctx.settings.safeCompilers = ['pdflatex', 'xelatex', 'typst']
+      ctx.settings.typstVersions = ['0.15.1', '0.12.0']
+      ctx.setRootDoc = async (path, compiler, latexCompiler) => {
+        ctx.ProjectEntityHandler.promises.getDocPathByProjectIdAndDocId.resolves(
+          path
+        )
+        ctx.ProjectGetter.promises.getProject.resolves({
+          compiler,
+          latexCompiler,
+          owner_ref: 'owner-id',
+        })
+        await ctx.ProjectEntityUpdateHandler.promises.setRootDoc(
+          projectId,
+          'doc-id'
+        )
+      }
+      ctx.expectCompiler = (ctx, compiler, latexCompiler) => {
+        sinon.assert.calledWithExactly(
+          ctx.ProjectModel.updateOne,
+          { _id: projectId },
+          {
+            rootDoc_id: 'doc-id',
+            ...(compiler && { compiler }),
+            ...(latexCompiler && { latexCompiler, typstVersion: '0.15.1' }),
+          }
+        )
+        if (compiler) {
+          sinon.assert.calledWith(
+            ctx.EditorRealTimeController.emitToRoom,
+            projectId,
+            'compilerUpdated',
+            compiler
+          )
+        } else {
+          sinon.assert.notCalled(ctx.EditorRealTimeController.emitToRoom)
+        }
+      }
+    })
+
+    it('switches to Typst for a .typ main file', async function (ctx) {
+      await ctx.setRootDoc('/main.typ', 'xelatex')
+      sinon.assert.calledWith(ctx.canUseTypst, 'owner-id')
+      ctx.expectCompiler(ctx, 'typst', 'xelatex')
+    })
+
+    it('restores the remembered LaTeX compiler', async function (ctx) {
+      await ctx.setRootDoc('/main.tex', 'typst', 'xelatex')
+      ctx.expectCompiler(ctx, 'xelatex')
+    })
+
+    it('uses the default when the remembered compiler is not available', async function (ctx) {
+      await ctx.setRootDoc('/main.tex', 'typst', 'phitex')
+      ctx.expectCompiler(ctx, 'pdflatex')
+    })
+
+    it('keeps the remembered compiler when already on Typst', async function (ctx) {
+      await ctx.setRootDoc('/main.typ', 'typst', 'xelatex')
+      ctx.expectCompiler(ctx)
+    })
+
+    it('switches back to the default LaTeX compiler', async function (ctx) {
+      await ctx.setRootDoc('/main.tex', 'typst')
+      ctx.expectCompiler(ctx, 'pdflatex')
+    })
+
+    it('keeps the compiler when the owner may not use Typst', async function (ctx) {
+      ctx.canUseTypst.resolves(false)
+      await ctx.setRootDoc('/main.typ', 'xelatex')
+      ctx.expectCompiler(ctx)
+    })
+
+    it('keeps the LaTeX compiler for a .tex main file', async function (ctx) {
+      await ctx.setRootDoc('/main.tex', 'xelatex')
+      ctx.expectCompiler(ctx)
     })
   })
 
@@ -2323,6 +2410,78 @@ describe('ProjectEntityUpdateHandler', function () {
             ctx.source
           )
           .should.equal(true)
+      })
+    })
+
+    describe('renaming a doc to another kind of source', function () {
+      beforeEach(function (ctx) {
+        ctx.settings.safeCompilers = ['pdflatex', 'typst']
+        ctx.settings.typstVersions = ['0.15.1']
+        ctx.ProjectGetter.promises.getProject.resolves({
+          compiler: 'pdflatex',
+          owner_ref: 'owner-id',
+        })
+        ctx.rename = async (startPath, endPath, rootDocId) => {
+          ctx.ProjectEntityMongoUpdateHandler.promises.renameEntity.resolves({
+            project: { ...ctx.project, rootDoc_id: rootDocId },
+            startPath,
+            endPath,
+            rev: 2,
+            changes: {},
+          })
+          ctx.ProjectEntityHandler.promises.getDocPathByProjectIdAndDocId.resolves(
+            endPath
+          )
+          await ctx.ProjectEntityUpdateHandler.promises.renameEntity(
+            projectId,
+            docId,
+            'doc',
+            endPath.slice(1),
+            userId,
+            ctx.source
+          )
+        }
+      })
+
+      it('changes the compiler for the main file', async function (ctx) {
+        await ctx.rename('/main.tex', '/main.typ', docId)
+        sinon.assert.calledWith(
+          ctx.ProjectModel.updateOne,
+          { _id: projectId },
+          {
+            rootDoc_id: docId,
+            compiler: 'typst',
+            latexCompiler: 'pdflatex',
+            typstVersion: '0.15.1',
+          }
+        )
+      })
+
+      it('updates the project structure before changing the compiler', async function (ctx) {
+        await ctx.rename('/main.tex', '/main.typ', docId)
+        sinon.assert.callOrder(
+          ctx.DocumentUpdaterHandler.promises.updateProjectStructure,
+          ctx.ProjectModel.updateOne
+        )
+      })
+
+      it('succeeds when the compiler cannot be changed', async function (ctx) {
+        const error = new Error('mongo down')
+        ctx.ProjectGetter.promises.getProject.rejects(error)
+        await ctx.rename('/main.tex', '/main.typ', docId)
+        sinon.assert.calledOnce(
+          ctx.DocumentUpdaterHandler.promises.updateProjectStructure
+        )
+        expect(ctx.logger.error).toHaveBeenCalledWith(
+          expect.objectContaining({ err: error }),
+          'error changing the compiler after a rename'
+        )
+      })
+
+      it('keeps the compiler for other files and other names', async function (ctx) {
+        await ctx.rename('/a.tex', '/a.typ', 'another-doc-id')
+        await ctx.rename('/main.tex', '/paper.tex', docId)
+        sinon.assert.notCalled(ctx.ProjectModel.updateOne)
       })
     })
 

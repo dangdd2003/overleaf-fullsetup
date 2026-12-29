@@ -1,6 +1,7 @@
 import { expect } from 'chai'
+import sinon from 'sinon'
 import { waitFor } from '@testing-library/react'
-import { TabShare } from '../../../../frontend/js/features/ai-assist/language-suggestions/tab-share'
+import { TAB_BUSY_MS, TabShare } from '../../../../frontend/js/features/ai-assist/language-suggestions/tab-share'
 
 /** Tabs in one process: every open channel of a name hears the others, later. */
 class FakeChannel {
@@ -54,6 +55,24 @@ describe('language suggestions: sharing between tabs', function () {
     expect(b.isBusy('k1')).to.equal(false)
     a.release(['k2'])
     await waitFor(() => expect(b.isBusy('k2')).to.equal(false))
+  })
+
+  it('stops waiting for a tab that went away without saying so', async function () {
+    const clock = sinon.useFakeTimers()
+    try {
+      const a = open(() => {})
+      const b = open(() => {})
+      tabs.push(a, b)
+      a.claim(['k1'])
+      clock.tick(1)
+      expect(b.isBusy('k1')).to.equal(true)
+      expect(b.freeIn()).to.be.within(1, TAB_BUSY_MS)
+      clock.tick(TAB_BUSY_MS)
+      expect(b.isBusy('k1')).to.equal(false)
+      expect(b.freeIn()).to.equal(Infinity)
+    } finally {
+      clock.restore()
+    }
   })
 
   it('tells a tab opened later, and frees everything when a tab closes', async function () {

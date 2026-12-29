@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import Settings from '@overleaf/settings'
 
 const zotero = vi.hoisted(() => ({
   getItemVersions: null,
@@ -42,6 +43,7 @@ const { applyPlan, planMendeley, planZotero, requestSync, setSyncedLibraries } =
 )
 
 const { getAccess } = await import('../../../app/src/ReferencesAccess.mjs')
+const { getUsedBytes } = await import('../../../app/src/LibraryModels.mjs')
 
 const state = (extra = {}) => ({
   libraryType: 'user',
@@ -95,6 +97,49 @@ describe('requestSync', () => {
     expect(await requestSync('u1')).toEqual({ queued: false })
     expect(db.librarySyncStates.find).toHaveBeenCalledTimes(1)
     expect(getAccess).not.toHaveBeenCalled()
+  })
+
+  it('counts what the user added while the changes were listed', async () => {
+    let added = 0
+    db.librarySyncStates = {
+      find: vi.fn(() => ({
+        toArray: async () => [state({ _id: 's1', cursor: null })],
+      })),
+      findOne: vi.fn(async () => ({})),
+      updateOne: vi.fn(),
+    }
+    db.librarySyncJobs = {
+      insertOne: vi.fn(),
+      updateOne: vi.fn(async () => ({ modifiedCount: 1 })),
+    }
+    db.libraryReferences.find = vi.fn(() => ({
+      project: () => ({ toArray: async () => [] }),
+    }))
+    db.libraryReferences.bulkWrite = vi.fn()
+    Settings.references = { syncIntervalMinutes: 60 }
+    getAccess.mockResolvedValue({
+      librarySync: true,
+      librarySizeBytes: 1000,
+      providers: { zotero: true },
+    })
+    getUsedBytes.mockImplementation(async () => added)
+    zotero.getAccount = vi.fn(async () => ({ accountId: '1' }))
+    library({ version: 10, items: { A: 1 } })
+    const list = zotero.getItemVersions
+    zotero.getItemVersions = vi.fn(async (...args) => {
+      added = 1000
+      return await list(...args)
+    })
+
+    await requestSync('u1')
+    await vi.waitFor(() =>
+      expect(db.librarySyncStates.updateOne).toHaveBeenCalledWith(
+        expect.anything(),
+        { $set: expect.objectContaining({ error: 'library_full' }) }
+      )
+    )
+    expect(db.libraryReferences.bulkWrite).not.toHaveBeenCalled()
+    getUsedBytes.mockReset()
   })
 
   it('is not reached from the settings when the access is gone', async () => {
@@ -242,6 +287,18 @@ describe('applyPlan', () => {
     const space = { usedBytes: 0, limitBytes: size }
     expect(await applyPlan(synced, new Set(), space)).toBe(false)
     expect(synced.load).toHaveBeenCalledTimes(1)
+  })
+
+  it('counts what the user added by hand while it was running', async () => {
+    const wanted = Array.from({ length: 120 }, (_, i) => `K${i}`)
+    const synced = plan(wanted)
+    const limitBytes = size * 200
+    getUsedBytes.mockResolvedValueOnce(limitBytes)
+    expect(
+      await applyPlan(synced, new Set(), { usedBytes: 0, limitBytes })
+    ).toBe(false)
+    expect(getUsedBytes).toHaveBeenCalledWith('u')
+    expect(written).toHaveLength(50)
   })
 
   it('frees the space of removed entries first', async () => {

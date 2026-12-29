@@ -1,6 +1,8 @@
 import Settings from '@overleaf/settings'
 import CompileManager from '../Compile/CompileManager.mjs'
 import ClsiManager from '../Compile/ClsiManager.mjs'
+import { canUseTypst } from '../Compile/TypstAccess.mjs'
+import ProjectGetter from '../Project/ProjectGetter.mjs'
 import { getOutputFileURL } from '../Compile/ClsiURLHelpers.mjs'
 import fs from 'node:fs'
 import fsPromises from 'node:fs/promises'
@@ -11,6 +13,7 @@ import {
   fetchStreamWithResponse,
   RequestFailedError,
 } from '@overleaf/fetch-utils'
+import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import OError from '@overleaf/o-error'
 import FormData from 'form-data'
@@ -29,6 +32,16 @@ function extractClsiUserFacingError(error) {
     // body wasn't JSON
   }
   return undefined
+}
+
+// The shell's exit code for a missing command: the TeX Live image of the
+// project does not have the converter
+function isConverterMissing(error) {
+  try {
+    return JSON.parse(error.body).exitCode === 127
+  } catch {
+    return false
+  }
 }
 
 async function convertDocumentToLaTeXZipArchive(path, userId, conversionType) {
@@ -82,7 +95,26 @@ async function convertDocumentToLaTeXZipArchive(path, userId, conversionType) {
 
     outputStream = fs.createWriteStream(outputPath)
 
-    await pipeline(stream, outputStream)
+    let totalBytes = 0
+    const byteCapTransform = new Transform({
+      transform(chunk, _encoding, callback) {
+        totalBytes += chunk.length
+        if (totalBytes > Settings.maxUploadSize) {
+          // No abort here: its error would reach the pipeline first. Failing
+          // destroys the source stream.
+          callback(
+            new FileTooLargeError({
+              message: 'converted document archive too large',
+              info: { size: totalBytes },
+            })
+          )
+          return
+        }
+        callback(null, chunk)
+      },
+    })
+
+    await pipeline(stream, byteCapTransform, outputStream)
     logger.debug({ outputPath }, 'received converted file from CLSI')
   } catch (error) {
     logger.debug({ err: error }, 'error during document conversion')
@@ -157,8 +189,22 @@ async function convertProjectToDocumentOnce(
   const clsiRequest = await ClsiManager.promises.buildDocumentConversionRequest(
     projectId,
     userId,
-    options
+    // HTML5 and EPUB exports run LaTeX, for as long as a compile may take
+    { ...options, timeout: limits.timeout, compileGroup: limits.compileGroup }
   )
+
+  // Typst may be turned off for the site or for the owner of the project
+  if (/\.typ$/i.test(clsiRequest.compile?.rootResourcePath)) {
+    const { owner_ref: ownerId } = await ProjectGetter.promises.getProject(
+      projectId,
+      { owner_ref: 1 }
+    )
+    if (!(await canUseTypst(ownerId))) {
+      throw new DocumentConversionError('Typst is not available', {
+        unavailable: true,
+      })
+    }
+  }
 
   const clsiUrl = new URL(Settings.apis.clsi.url)
   clsiUrl.pathname = `/project/${projectId}/user/${userId}/download/project-to-document`
@@ -181,9 +227,9 @@ async function convertProjectToDocumentOnce(
     }))
   } catch (error) {
     if (error?.response?.status === 422) {
-      throw new DocumentConversionError(
-        extractClsiUserFacingError(error)
-      ).withCause(error)
+      throw new DocumentConversionError(extractClsiUserFacingError(error), {
+        converterMissing: isConverterMissing(error),
+      }).withCause(error)
     }
     throw error
   }

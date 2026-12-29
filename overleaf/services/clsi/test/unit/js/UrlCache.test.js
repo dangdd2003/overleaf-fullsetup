@@ -41,13 +41,17 @@ describe('UrlCache', () => {
     ctx.fs = {
       promises: {
         rm: sinon.stub().resolves(),
-        copyFile: sinon.stub().resolves(),
         rename: sinon.stub().resolves(),
         access: sinon.stub().resolves(),
       },
     }
 
     vi.doMock('fs', () => ({ default: ctx.fs }))
+
+    ctx.copyFile = sinon.stub().resolves()
+    vi.doMock('../../../app/js/UntrustedFiles', () => ({
+      copyFile: ctx.copyFile,
+    }))
 
     return (ctx.UrlCache = (await import(modulePath)).default)
   })
@@ -80,8 +84,8 @@ describe('UrlCache', () => {
       await new Promise((resolve, reject) => {
         const codedError = new Error()
         codedError.code = 'ENOENT'
-        ctx.fs.promises.copyFile.onCall(0).rejects(codedError)
-        ctx.fs.promises.copyFile.onCall(1).resolves()
+        ctx.copyFile.onCall(0).rejects(codedError)
+        ctx.copyFile.onCall(1).resolves()
 
         ctx.UrlCache.downloadUrlToFile(
           ctx.project_id,
@@ -104,9 +108,9 @@ describe('UrlCache', () => {
       await new Promise((resolve, reject) => {
         const codedError = new Error()
         codedError.code = 'ENOENT'
-        ctx.fs.promises.copyFile.onCall(0).rejects(codedError)
-        ctx.fs.promises.copyFile.onCall(1).rejects(codedError)
-        ctx.fs.promises.copyFile.onCall(2).resolves()
+        ctx.copyFile.onCall(0).rejects(codedError)
+        ctx.copyFile.onCall(1).rejects(codedError)
+        ctx.copyFile.onCall(2).resolves()
 
         ctx.UrlCache.downloadUrlToFile(
           ctx.project_id,
@@ -129,7 +133,7 @@ describe('UrlCache', () => {
       await new Promise((resolve, reject) => {
         const codedError = new Error()
         codedError.code = 'FOO'
-        ctx.fs.promises.copyFile.rejects(codedError)
+        ctx.copyFile.rejects(codedError)
         ctx.UrlCache.downloadUrlToFile(
           ctx.project_id,
           ctx.url,
@@ -162,7 +166,7 @@ describe('UrlCache', () => {
       )
       // a cache hit copies the already-final file to destPath and returns nothing
       expect(result).to.be.undefined
-      expect(ctx.fs.promises.copyFile.firstCall.args[0]).to.match(/\.opt$/)
+      expect(ctx.copyFile.firstCall.args[0]).to.match(/\.opt$/)
       expect(ctx.UrlFetcher.promises.pipeUrlToFileWithRetry.called).to.equal(
         false
       )
@@ -172,8 +176,8 @@ describe('UrlCache', () => {
       const codedError = new Error()
       codedError.code = 'ENOENT'
       // miss on both the primary and the fallback .opt cache paths
-      ctx.fs.promises.copyFile.onCall(0).rejects(codedError)
-      ctx.fs.promises.copyFile.onCall(1).rejects(codedError)
+      ctx.copyFile.onCall(0).rejects(codedError)
+      ctx.copyFile.onCall(1).rejects(codedError)
 
       const result = await ctx.UrlCache.promises.downloadUrlToFile(
         ctx.project_id,
@@ -213,7 +217,7 @@ describe('UrlCache', () => {
       expect(
         ctx.fs.promises.rename.calledWith(conversionPath, cachePath)
       ).to.equal(true)
-      expect(ctx.fs.promises.copyFile.calledWith(cachePath, destPath)).to.equal(
+      expect(ctx.copyFile.calledWith(cachePath, destPath)).to.equal(
         true
       )
     })

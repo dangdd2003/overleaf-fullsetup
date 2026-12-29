@@ -31,9 +31,9 @@ type AiBalance = {
   customAllowance?: number | null
   bonus?: number
   used?: number
-  monthlyRemaining?: number
+  monthlyRemaining?: number | null
   topUpRemaining?: number
-  remaining?: number
+  remaining?: number | null
   topUpNextExpiry?: string | null
   topUpLotsCount?: number
   cycleStart?: string
@@ -47,11 +47,9 @@ type Modal = 'grant' | 'deduct' | 'reset' | 'allowance' | null
 export default function AdminUserAiTab({
   userId,
   userEmail,
-  isSelf,
 }: {
   userId: string
   userEmail: string
-  isSelf: boolean
 }) {
   const { t, i18n } = useTranslation()
   const base = `/admin/users/api/users/${encodeURIComponent(userId)}/ai`
@@ -93,7 +91,7 @@ export default function AdminUserAiTab({
     userId,
     email: userEmail,
     name: '',
-    allowance: balance?.allowance ?? null,
+    allowance: balance ? balance.allowance ?? null : 0,
     customAllowance: balance?.customAllowance ?? null,
     bonus: balance?.bonus ?? 0,
     used: balance?.used ?? 0,
@@ -101,7 +99,7 @@ export default function AdminUserAiTab({
     topUpRemaining: balance?.topUpRemaining ?? 0,
     topUpNextExpiry: balance?.topUpNextExpiry ?? null,
     topUpLotsCount: balance?.topUpLotsCount ?? 0,
-    remaining: balance?.remaining ?? 0,
+    remaining: balance ? balance.remaining ?? null : 0,
     cycleStart: balance?.cycleStart ?? '',
     cycleEnd: balance?.cycleEnd ?? '',
   }
@@ -117,11 +115,9 @@ export default function AdminUserAiTab({
     } catch (err: any) {
       const isFetchError = err instanceof FetchError
       setActionError(
-        isFetchError && err.data?.error === 'cannot_change_own_account'
-          ? t('admin_ai_cannot_change_own', 'You cannot change AI credits on your own account.')
-          : isFetchError && err.response?.status === 400
-            ? t('admin_ai_adjust_invalid', 'Check the amount and try again.')
-            : err?.message || t('admin_ai_adjust_failed', 'Failed to update AI credits.')
+        isFetchError && err.response?.status === 400
+          ? t('admin_ai_adjust_invalid', 'Check the amount and try again.')
+          : err?.message || t('admin_ai_adjust_failed', 'Failed to update AI credits.')
       )
     } finally {
       setBusy(false)
@@ -139,16 +135,6 @@ export default function AdminUserAiTab({
         <Notification type="success" content={notice} className="mb-3" />
       )}
       {loadError && <Notification type="error" content={loadError} className="mb-3" />}
-      {isSelf && (
-        <Notification
-          type="info"
-          content={t(
-            'admin_ai_self_disabled',
-            'You cannot grant, deduct or reset AI credits on your own account.'
-          )}
-          className="mb-3"
-        />
-      )}
       {loading ? (
         <div className="text-center py-3">
           <OLSpinner />
@@ -163,7 +149,6 @@ export default function AdminUserAiTab({
                 <OLButton
                   variant="secondary"
                   size="sm"
-                  disabled={isSelf}
                   onClick={() => setModal('allowance')}
                 >
                   {t('ai_assist_monthly_allowance', 'Monthly allowance')}
@@ -171,7 +156,6 @@ export default function AdminUserAiTab({
                 <OLButton
                   variant="secondary"
                   size="sm"
-                  disabled={isSelf}
                   onClick={() => setModal('grant')}
                 >
                   {t('ai_assist_admin_grant_credits', 'Grant credits')}
@@ -179,7 +163,6 @@ export default function AdminUserAiTab({
                 <OLButton
                   variant="secondary"
                   size="sm"
-                  disabled={isSelf}
                   onClick={() => setModal('deduct')}
                 >
                   {t('ai_assist_admin_deduct_credits', 'Deduct credits')}
@@ -187,7 +170,6 @@ export default function AdminUserAiTab({
                 <OLButton
                   variant="danger"
                   size="sm"
-                  disabled={isSelf}
                   onClick={() => setModal('reset')}
                 >
                   {t('admin_ai_reset_credits', 'Reset credits')}
@@ -213,9 +195,10 @@ export default function AdminUserAiTab({
                 {t('admin_ai_monthly_used_cap', 'Monthly used / cap:')}
               </dt>
               <dd className="col-sm-8">
+                {formatCreditBalance(shown.used, locale)} /{' '}
                 {row.allowance == null
-                  ? formatCreditBalance(shown.used, locale)
-                  : `${formatCreditBalance(shown.used, locale)} / ${formatCreditBalance(shown.limit, locale)}`}
+                  ? t('unlimited', 'Unlimited')
+                  : formatCreditBalance(shown.limit, locale)}
               </dd>
               <dt className="col-sm-4 admin-panel-muted">
                 {t('ai_assist_admin_topup_wallet', 'Top-up wallet')}
@@ -227,7 +210,9 @@ export default function AdminUserAiTab({
                 {t('ai_assist_admin_total_remaining', 'Total remaining')}
               </dt>
               <dd className="col-sm-8 mb-0">
-                {formatCreditBalance(shown.remaining, locale)}
+                {row.remaining == null
+                  ? t('unlimited', 'Unlimited')
+                  : formatCreditBalance(shown.remaining, locale)}
               </dd>
             </dl>
           </AdminSection>

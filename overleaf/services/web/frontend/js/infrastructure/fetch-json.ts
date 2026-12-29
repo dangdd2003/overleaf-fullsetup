@@ -4,6 +4,7 @@
 // - throw errors on non-ok response
 // - parse JSON response body, unless response is empty
 import OError from '@overleaf/o-error'
+import i18next from 'i18next'
 import getMeta from '@/utils/meta'
 import { getErrorMessageForStatusCode } from './http-status-messages'
 
@@ -13,6 +14,11 @@ type FetchConfig = {
   swallowAbortError?: boolean
   body?: Record<string, unknown>
 } & Omit<RequestInit, 'body'>
+
+// Marketing pages use this file without loading any translations
+function translateOrFallback(key: string, fallback: string): string {
+  return i18next.exists(key) ? i18next.t(key) : fallback
+}
 
 export function getJSON<T = any>(path: FetchPath, options?: FetchConfig) {
   return fetchJSON<T>(path, { ...options, method: 'GET' })
@@ -76,14 +82,26 @@ export class FetchError extends OError {
     if (message && message !== defaultMessage) return message
 
     const statusCodes: { readonly [K: number]: string } = {
-      400: 'Invalid Request. Please correct the data and try again.',
-      403: 'Session error. Please check you have cookies enabled. If the problem persists, try clearing your cache and cookies.',
-      429: 'Too many attempts. Please wait for a while and try again.',
+      400: translateOrFallback(
+        'invalid_request',
+        'Invalid Request. Please correct the data and try again.'
+      ),
+      403: translateOrFallback(
+        'session_error',
+        'Session error. Please check you have cookies enabled. If the problem persists, try clearing your cache and cookies.'
+      ),
+      429: translateOrFallback(
+        'too_many_attempts',
+        'Too many attempts. Please wait for a while and try again.'
+      ),
     }
 
     return statusCode && statusCodes[statusCode]
       ? statusCodes[statusCode]
-      : 'Something went wrong. Please try again.'
+      : translateOrFallback(
+          'something_went_wrong_server',
+          'Something went wrong. Please try again.'
+        )
   }
 }
 

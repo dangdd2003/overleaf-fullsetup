@@ -14,6 +14,7 @@ The browser container is treated as **compromised**: any page may run code in it
    - Limits on CPU, memory (no swap), pids, file descriptors, and `/tmp:nosuid,nodev,noexec`;
    - Pages and downloads capped at 128 MB;
    - On every Chrome launch, all site storage is purged except cookies and preferences (stale locks from abrupt stops are cleaned automatically);
+   - Every read runs in a browser context of its own, so cookies and site storage never pass from one read to another; only the cookies of passed bot checks are kept;
    - No `curl`, `npm` or `yarn` in the image.
 
 ## Production (Dokploy, same compose app as Overleaf)

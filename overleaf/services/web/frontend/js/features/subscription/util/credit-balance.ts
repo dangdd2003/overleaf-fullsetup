@@ -37,6 +37,7 @@ export type CreditBalanceSnapshot = {
   asOf?: string
   cycleStart: string
   cycleEnd: string
+  emailConfirmationRequired?: boolean
   request?: CreditRequest | null
   featureUsage?: FeatureUsage
 }

@@ -1,4 +1,4 @@
-import { vi, expect, describe, beforeEach, afterEach, it } from 'vitest'
+import { expect, describe, beforeEach, afterEach, it } from 'vitest'
 import Path from 'node:path'
 import fs from 'node:fs'
 import fsPromises from 'node:fs/promises'
@@ -11,10 +11,6 @@ const MODULE_PATH = Path.join(
 
 describe('DraftModeManager', () => {
   beforeEach(async ctx => {
-    vi.doMock('node:fs/promises', () => ({
-      default: fsPromises,
-    }))
-
     ctx.DraftModeManager = (await import(MODULE_PATH)).default
     ctx.tmpDir = fs.mkdtempSync(Path.join(os.tmpdir(), 'draft-mode-test-'))
     ctx.filename = Path.join(ctx.tmpDir, 'filename.tex')
@@ -33,7 +29,10 @@ Hello world
 
   describe('injectDraftMode', () => {
     it('prepends a special command to the beginning of the file', async ctx => {
-      await ctx.DraftModeManager.promises.injectDraftMode(ctx.filename)
+      await ctx.DraftModeManager.promises.injectDraftMode(
+        ctx.tmpDir,
+        'filename.tex'
+      )
       const contents = await fsPromises.readFile(ctx.filename, {
         encoding: 'utf8',
       })
@@ -41,6 +40,15 @@ Hello world
         '\\PassOptionsToPackage{draft}{graphicx}\\PassOptionsToPackage{draft}{graphics}' +
           ctx.contents
       )
+    })
+
+    it('does not read or change a file that a symlink leads to', async ctx => {
+      const link = Path.join(ctx.tmpDir, 'link.tex')
+      fs.symlinkSync('filename.tex', link)
+      await expect(
+        ctx.DraftModeManager.promises.injectDraftMode(ctx.tmpDir, 'link.tex')
+      ).to.be.rejectedWith('ELOOP')
+      expect(fs.readFileSync(ctx.filename, 'utf8')).to.equal(ctx.contents)
     })
   })
 })

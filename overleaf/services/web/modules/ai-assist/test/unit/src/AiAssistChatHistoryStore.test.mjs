@@ -160,6 +160,33 @@ describe('AiAssistChatHistoryStore', function () {
     )
   })
 
+  it('titles a very long line quickly', async function () {
+    const quotes = `a${'"'.repeat(200_000)}b`
+    const started = Date.now()
+    expect(sanitizeChatTitle(quotes)).to.equal('a')
+    sanitizeChatTitle(`Title:${quotes}`)
+    sanitizeChatTitle(`a${'!'.repeat(200_000)}b`)
+    reorganizePromptToTitle(quotes)
+    reorganizePromptToTitle(`Edit a.tex to ${quotes}`)
+    reorganizePromptToTitle(`Draft ${'a'.repeat(200_000)}`)
+    reorganizePromptToTitle(`Draft ${'in the '.repeat(30_000)}`)
+    expect(Date.now() - started).to.be.below(2000)
+
+    await store.saveChat(PROJECT, USER, 'chat_long', [
+      { role: 'user', text: 'hello' },
+    ])
+    const saved = await store.saveChatTitle(
+      PROJECT,
+      USER,
+      'chat_long',
+      'word '.repeat(200_000)
+    )
+    expect(saved.title).to.equal('word '.repeat(11).trim())
+    expect(sanitizeChatTitle(`\n  ${' '.repeat(5000)}Short title`)).to.equal(
+      'Short title'
+    )
+  }, 60_000)
+
   it('reorganizes user prompt into a concise title like Claude AI', function () {
     expect(
       reorganizePromptToTitle(

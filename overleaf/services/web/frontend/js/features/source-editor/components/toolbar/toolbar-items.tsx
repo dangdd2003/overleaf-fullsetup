@@ -49,6 +49,9 @@ export const ToolbarItems: FC<{
   const { features } = useProjectContext()
   const permissions = usePermissionsContext()
   const isActive = withinFormattingCommand(state)
+  const canGenerate = languageName === 'latex' || languageName === 'typst'
+  // Writefull's generators write LaTeX only
+  const writefull = languageName === 'latex' ? writefullInstance : null
 
   const symbolPaletteAvailable = getMeta('ol-symbolPaletteAvailable')
   const showAiFeaturesDisabled = getMeta('ol-showAiFeaturesDisabled')
@@ -61,7 +64,7 @@ export const ToolbarItems: FC<{
         ({ import: { default: Component, overflowGroupId }, path }) =>
           showGroup(overflowGroupId) && <Component key={path} />
       )}
-      {languageName === 'latex' && (
+      {(languageName === 'latex' || languageName === 'typst') && (
         <>
           {showGroup('group-section') && (
             <div
@@ -101,7 +104,7 @@ export const ToolbarItems: FC<{
               data-overflow="group-math"
               aria-label={t('toolbar_insert_math_and_symbols')}
             >
-              <MathDropdown />
+              <MathDropdown canGenerate={canGenerate} />
               {symbolPaletteAvailable && (
                 <ToolbarButton
                   id="toolbar-toggle-symbol-palette"
@@ -170,9 +173,10 @@ export const ToolbarItems: FC<{
             )}
             {showGroup('misc-table') && (
               <div data-overflow="misc-table">
-                {writefullInstance ||
-                showAiFeaturesDisabled ||
-                findGenerator('table') ? (
+                {canGenerate &&
+                (writefull ||
+                  showAiFeaturesDisabled ||
+                  findGenerator('table')) ? (
                   <TableDropdown />
                 ) : (
                   <LegacyTableDropdown />

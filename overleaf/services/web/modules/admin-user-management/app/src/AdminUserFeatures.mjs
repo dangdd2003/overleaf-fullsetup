@@ -31,7 +31,7 @@ export const REFERENCES_KEYS = [
   'visualBibEditor',
 ]
 
-// Integration, import/export, Python runner, Current page compile, PhiTeX, template, References and AI overrides are read by their own gates, not written to user.features
+// Integration, import/export, Python runner, Current page compile, PhiTeX, Typst, template, References and AI overrides are read by their own gates, not written to user.features
 export const FEATURE_KEYS = [
   ...CORE_FEATURE_KEYS,
   'googleDrive',
@@ -43,8 +43,10 @@ export const FEATURE_KEYS = [
   'pandocConversions',
   'bulkImport',
   'pythonRunner',
+  'crossReferences', // read by its own gate, not written to user.features
   'currentPageCompile',
   'phitex',
+  'typst',
   'templatePublishing',
   'templateStorage',
   ...REFERENCES_KEYS,
@@ -134,9 +136,13 @@ export async function saveAdminOverride(userId, changes) {
  * @param {Record<string, any>} overrides from getAdminOverride
  */
 export async function effectiveFeatures(userId, overrides) {
-  const ai = Boolean(Settings.aiAssist?.enabled)
-  const mcp = Boolean(Settings.enableMcp)
-  // [key, on site-wide]
+  const aiOnSite = Boolean(Settings.aiAssist?.enabled)
+  const mcpOnSite = Boolean(Settings.enableMcp)
+  const ai = aiOnSite && overrides.ai !== false
+  const mcp = mcpOnSite && overrides.mcp !== false
+  // A tool group in the AI chat and MCP is on where either offers it
+  const toolGroup = [aiOnSite || mcpOnSite, ai || mcp]
+  // [key, on site-wide, without an admin switch]
   const gates = [
     ['githubSync', Settings.enableGithubSync],
     ['googleDrive', Settings.enableGoogleDriveSync],
@@ -147,31 +153,36 @@ export async function effectiveFeatures(userId, overrides) {
     ['pandocConversions', Settings.enablePandocConversions],
     ['bulkImport', Settings.enableBulkImport],
     ['pythonRunner', Settings.enablePythonRunner],
+    // always on site-wide
+    ['crossReferences', true],
     ['currentPageCompile', Settings.enableCurrentPageCompile],
     // for the projects that the user owns
     ['phitex', Settings.safeCompilers?.includes('phitex')],
+    ['typst', Settings.safeCompilers?.includes('typst')],
     ['templatePublishing', Settings.enableTemplateGallery],
     ['symbolPalette', true],
     // the user still opts in on their settings page
     ['ai', true],
-    ['autoVersionLabels', ai],
+    ['autoVersionLabels', aiOnSite],
     ['gitBridge', Settings.enableGitBridge],
     ['mcp', Settings.enableMcp],
     // groups of AI chat and MCP tools
-    ['readingTools', ai || mcp],
-    ['editingTools', ai || mcp],
-    ['compileTools', ai || mcp],
-    ['pdfTools', ai || mcp],
-    ['settingsTools', ai || mcp],
-    ['collaboratorTools', ai || mcp],
-    ['webTools', ai && Settings.aiAssist.webToolsEnabled],
-    ['connectorTools', ai],
-    ['projectTools', mcp],
-    ['tagTools', mcp],
+    ['readingTools', ...toolGroup],
+    ['editingTools', ...toolGroup],
+    ['compileTools', ...toolGroup],
+    ['pdfTools', ...toolGroup],
+    ['settingsTools', ...toolGroup],
+    ['collaboratorTools', ...toolGroup],
+    ['webTools', aiOnSite && Settings.aiAssist.webToolsEnabled, ai],
+    ['connectorTools', aiOnSite, ai],
+    ['projectTools', mcpOnSite, mcp],
+    ['tagTools', mcpOnSite, mcp],
   ]
   const features = await effectiveReferences(userId)
-  for (const [key, enabled] of gates) {
-    if (enabled) features[key] = overrides[key] !== false
+  for (const [key, enabled, fallback = true] of gates) {
+    if (!enabled) continue
+    features[key] =
+      typeof overrides[key] === 'boolean' ? overrides[key] : fallback
   }
   // As in the editor, the switch wins over the stored value, which a migration
   // can have set since

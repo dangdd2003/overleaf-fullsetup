@@ -56,9 +56,14 @@ const EXTENSIONS = {
 /**
  * @param {Record<string, {lines: string[]}>} docs project docs by absolute path
  * @param {string} mainPath absolute path of the main document
+ * @param {boolean} typst whether the owner of the project may use Typst
  * @return {string | undefined} a Project.compiler value, undefined if unknown
  */
-export function detectCompiler(docs, mainPath) {
+export function detectCompiler(docs, mainPath, typst) {
+  // A Typst main file leaves no choice, whatever a latexmkrc says
+  if (typst && mainPath.toLowerCase().endsWith(".typ")) {
+    return "typst";
+  }
   return (
     fromMagicComment(docs[mainPath]?.lines ?? []) ||
     fromLatexmkrc(docs["/latexmkrc"] ?? docs["/.latexmkrc"]) ||

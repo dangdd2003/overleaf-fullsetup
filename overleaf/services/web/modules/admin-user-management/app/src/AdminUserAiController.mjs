@@ -1,4 +1,5 @@
 import { expressify } from '@overleaf/promise-utils'
+import logger from '@overleaf/logger'
 import SessionManager from '../../../../app/src/Features/Authentication/SessionManager.mjs'
 import UserAuditLogHandler from '../../../../app/src/Features/User/UserAuditLogHandler.mjs'
 import { getCredits, getCreditHistory } from '../../../ai-assist/app/src/AiAssistCredits.mjs'
@@ -20,13 +21,20 @@ async function audit(req, userId, operation, info = {}) {
   )
 }
 
-function isObjectId(value) {
-  return typeof value === 'string' && OBJECT_ID.test(value)
+// The credits have moved: an error here would make the admin repeat it.
+async function auditDone(req, userId, operation, info) {
+  try {
+    await audit(req, userId, operation, info)
+  } catch (err) {
+    logger.error(
+      { err, userId, adminId: actorOf(req), operation, info },
+      'Failed to write the audit log entry of a completed credit change'
+    )
+  }
 }
 
-/** A site admin may not change their own AI credits. */
-function isSelf(req, userId) {
-  return actorOf(req) === userId
+function isObjectId(value) {
+  return typeof value === 'string' && OBJECT_ID.test(value)
 }
 
 async function getAiCredits(req, res) {
@@ -46,9 +54,6 @@ async function getAiHistory(req, res) {
 function adjustAiCredits(req, res, next) {
   const { userId } = req.params
   if (!isObjectId(userId)) return res.sendStatus(404)
-  if (isSelf(req, userId)) {
-    return res.status(400).json({ error: 'cannot_change_own_account' })
-  }
   let status = 200
   const captured = {
     status(code) {
@@ -63,8 +68,8 @@ function adjustAiCredits(req, res, next) {
         ...(amount !== undefined ? { amount } : {}),
         ...(bucket !== undefined ? { bucket } : {}),
       }
-      audit(req, userId, 'admin-ai-credits-adjust', info)
-        .then(() => res.status(status).json(body), next)
+      auditDone(req, userId, 'admin-ai-credits-adjust', info)
+        .then(() => res.status(status).json(body))
     },
   }
   AiAssistGlobalProviderController.adjustCredits(req, captured).catch(next)

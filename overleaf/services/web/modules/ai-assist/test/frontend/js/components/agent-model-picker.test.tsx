@@ -11,7 +11,9 @@ import {
 } from '../../../../frontend/js/features/ai-assist/provider-store'
 import customLocalStorage from '@/infrastructure/local-storage'
 
-const balance = { allowance: 100, bonus: 0, used: 10, monthlyRemaining: 90, topUpRemaining: 0, remaining: 90, request: null }
+const limited = { allowance: 100, bonus: 0, used: 10, monthlyRemaining: 90, topUpRemaining: 0, remaining: 90, request: null }
+const unlimited = { ...limited, allowance: null, monthlyRemaining: null, remaining: null }
+let balance: typeof limited | typeof unlimited = limited
 
 describe('chat model picker', function () {
   let fetchStub: sinon.SinonStub
@@ -22,6 +24,7 @@ describe('chat model picker', function () {
   }
 
   beforeEach(function () {
+    balance = limited
     window.metaAttributesCache = new Map()
     _resetCachedSettings()
     customLocalStorage.removeItem('ai-assist:reasoning-effort')
@@ -66,6 +69,7 @@ describe('chat model picker', function () {
   async function setup(
     model: 'fast' | 'advanced' = 'advanced',
     onChatModelChange?: (m: 'fast' | 'advanced') => void,
+    disabled = false,
   ) {
     await initServerSettings()
     return render(
@@ -76,6 +80,7 @@ describe('chat model picker', function () {
         onStop={() => {}}
         chatModel={model}
         onChatModelChange={onChatModelChange}
+        disabled={disabled}
       />,
     )
   }
@@ -94,6 +99,16 @@ describe('chat model picker', function () {
     expect(screen.getByRole('menuitemradio', { name: 'Fast' }).getAttribute('aria-checked')).to.equal('true')
   })
 
+  it('does not open the model menu while the composer is disabled', async function () {
+    settingsPayload.provider = null
+    settingsPayload.editorProvider = null
+    await setup('fast', undefined, true)
+    const toggle = document.getElementById('ai-assist-model-toggle') as HTMLButtonElement
+    expect(toggle.disabled).to.equal(true)
+    fireEvent.click(toggle)
+    expect(screen.queryByRole('menu', { name: 'Model' })).to.equal(null)
+  })
+
   it('keeps credit details interactive and resets them when the menu closes', async function () {
     await setup('fast')
     const toggle = document.getElementById('ai-assist-model-toggle')!
@@ -108,6 +123,16 @@ describe('chat model picker', function () {
     fireEvent.click(toggle)
     fireEvent.click(toggle)
     expect(screen.queryByRole('dialog', { name: 'AI Credits' })).to.equal(null)
+  })
+
+  it('ends the menu with the credits without a monthly limit too', async function () {
+    balance = unlimited
+    await setup()
+    fireEvent.click(document.getElementById('ai-assist-model-toggle')!)
+    const meter = await screen.findByRole('button', { name: 'AI Credits: Unlimited' })
+    fireEvent.click(meter)
+    expect(screen.getByRole('dialog', { name: 'AI Credits' })).to.exist
+    expect(screen.queryByRole('button', { name: 'Request more credits' })).to.equal(null)
   })
 
   it('opens the credit request outside the menu, which closes', async function () {

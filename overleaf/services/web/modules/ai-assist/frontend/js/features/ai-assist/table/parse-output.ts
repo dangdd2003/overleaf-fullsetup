@@ -2,6 +2,7 @@ import { stripFences, withoutReasoning } from '../writing-tools/parse-output'
 import { matchingBrace } from '../texgpt/latex-text'
 import { notesIn, packagesIn, tagSection } from '../generator/reply'
 import { findTabulars } from './columns'
+import { walkTypst } from '@/features/source-editor/languages/typst/walk-typst'
 
 export type ParsedTable =
   | {
@@ -62,12 +63,47 @@ function fallbackOf(raw: string) {
   }
 }
 
+/** The end of the call or content that `code` starts with; 0 when it is open. */
+function typstEnd(code: string, closing: string): number {
+  let end = 0
+  walkTypst(code, {
+    token({ to, value, stack }) {
+      if (end === 0 && value === closing && stack.length === 2) end = to
+    },
+  })
+  return end
+}
+
+/** The same for Typst: the first table() call, and what a figure says of it. */
+function typstFallbackOf(raw: string) {
+  const text = FENCE.exec(raw)?.[1] ?? raw
+  const at = text.search(/(?<!\bset\s+)\btable\(/)
+  if (at === -1) return null
+  const code = `#${text.slice(at)}`
+  const end = typstEnd(code, ')')
+  if (end === 0) return null
+  const rest = code.slice(end)
+  const captionAt = /\bcaption:\s*(?=\[)/.exec(rest)
+  const caption = captionAt
+    ? `#${rest.slice(captionAt.index + captionAt[0].length)}`
+    : ''
+  return {
+    body: code.slice(1, end),
+    caption: caption.slice(2, typstEnd(caption, ']') - 1).trim() || null,
+    label: cleanLabel(/<([\p{L}\p{N}_\-.:]+)>/u.exec(rest)?.[1] ?? null),
+  }
+}
+
 /**
  * Reads a table reply, complete or still streaming. The contract is
  * `<table env spec label wide float>` holding `<caption>` and `<body>`, then
  * optional `<packages>` and `<notes>`; or `<cannot>`.
  */
-export function parseTableReply(reply: string, done: boolean): ParsedTable {
+export function parseTableReply(
+  reply: string,
+  done: boolean,
+  typst = false
+): ParsedTable {
   const empty: TableReply = {
     kind: 'table',
     env: null,
@@ -93,7 +129,7 @@ export function parseTableReply(reply: string, done: boolean): ParsedTable {
     return { kind: 'cannot', reason: body.trim(), complete: done || closed }
   }
   if (!open) {
-    const fallback = done ? fallbackOf(raw) : null
+    const fallback = done ? (typst ? typstFallbackOf : fallbackOf)(raw) : null
     if (!fallback) return empty
     return {
       ...empty,

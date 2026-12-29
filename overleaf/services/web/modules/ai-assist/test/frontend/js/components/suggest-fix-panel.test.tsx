@@ -10,6 +10,7 @@ import { ProjectSnapshot } from '@/infrastructure/project-snapshot'
 import { EditorManagerContext } from '@/features/ide-react/context/editor-manager-context'
 import { LocalCompileContext } from '@/shared/context/local-compile-context'
 import { clearFixStore } from '../../../../frontend/js/features/ai-assist/agent/fix-store'
+import { decodeEntities } from '../../../../frontend/js/features/ai-assist/agent/context/escape'
 import { takePendingHandoff } from '../../../../frontend/js/features/ai-assist/agent/chat-handoff'
 import SuggestFixPanel from '../../../../frontend/js/features/ai-assist/components/suggest-fix-panel'
 import { initServerSettings } from '../../../../frontend/js/features/ai-assist/provider-store'
@@ -159,6 +160,15 @@ describe('SuggestFixPanel background run', function () {
     expect(handoff?.contextText).to.include('Undefined control sequence')
   })
 
+  it('decodes entities in the explanation before it is sanitized', async function () {
+    expect(decodeEntities('&quot;a &amp;lt; &apos;b&apos;')).to.equal('"a &lt; \'b\'')
+    const stream = await start()
+    stream.send({ type: 'text', text: 'Not an image: &lt;img src=x onerror=alert(1)&gt;' })
+    stream.send({ type: 'turnFinished', reason: 'stop' })
+    await waitFor(() => expect(document.body.textContent).to.include('<img src=x'))
+    expect(document.querySelector('[onerror]')).to.equal(null)
+  })
+
   it('submits feedback for the pending call and displays only the revised diff for approval', async function () {
     const stream = await start()
     approval(stream)
@@ -212,7 +222,7 @@ describe('SuggestFixPanel background run', function () {
       connectorId: 'web', connectorName: 'Web', toolName: 'web_fetch', args,
     } })
     expect(await screen.findByText(/example.com\/page/)).to.exist
-    fireEvent.click(await screen.findByRole('option', { name: /No/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Reject' }))
     await waitFor(() => expect(fetchMock.callHistory.calls(APPROVE)).to.have.length(1))
     expect(requestBody(APPROVE)).to.include({ id: 'web-1', accepted: false })
   })

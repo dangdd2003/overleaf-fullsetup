@@ -231,6 +231,60 @@ describe('writing tools: components', function () {
     const from = doc.indexOf('The results')
     const to = from + 'The results is good.'.length
 
+    it('offers only Copy and Retry for a result that repeats the context', async function () {
+      saveWritingToolHistory({
+        kind: 'writing-tool',
+        originalText: 'The results is good.',
+        action: 'rephrase',
+        history: {
+          versions: [
+            {
+              text: 'The results are good. End.',
+              warnings: [{ kind: 'context', message: 'repeats' }],
+              unit: 'phrase',
+            },
+          ],
+          index: 0,
+        },
+        synonyms: [],
+        durationMs: 1,
+        timestamp: Date.now(),
+      })
+      const view = renderEditor(doc, { from, to }, <WritingToolsCard />)
+      openSession(view, from, to)
+      const replace = (await screen.findByRole('button', {
+        name: /Replace/,
+      })) as HTMLButtonElement
+      expect(replace.disabled).to.equal(true)
+      fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Enter' })
+      expect(view.state.doc.toString()).to.equal(doc)
+      for (const name of [/Copy/, /Retry/]) {
+        const button = screen.getByRole('button', { name }) as HTMLButtonElement
+        expect(button.disabled).to.equal(false)
+      }
+    })
+
+    it('keeps focus in the card when Retry is disabled, so Escape closes it', async function () {
+      fetchMock.post(
+        CHAT,
+        ndjson({ type: 'text', text: '<synonyms><s>outcome</s></synonyms>' })
+      )
+      const at = doc.indexOf('results')
+      const view = renderEditor(
+        doc,
+        { from: at, to: at + 7 },
+        <WritingToolsCard />
+      )
+      openSession(view, at, at + 7, 'synonyms')
+      await screen.findByRole('button', { name: 'outcome' })
+      const retry = screen.getByRole('button', { name: /Retry/ })
+      retry.focus()
+      fireEvent.click(retry)
+      expect(document.activeElement).to.equal(screen.getByRole('dialog'))
+      fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+      expect(view.state.field(writingSessionField)).to.equal(null)
+    })
+
     it('streams a rewrite, shows the diff and replaces only changed words', async function () {
       fetchMock.post(
         CHAT,

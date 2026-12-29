@@ -1,6 +1,6 @@
 import { closeCompletion, completionStatus } from '@codemirror/autocomplete'
 import { language } from '@codemirror/language'
-import { EditorState, Transaction } from '@codemirror/state'
+import { EditorState, Text, Transaction } from '@codemirror/state'
 import { EditorView, ViewPlugin, ViewUpdate } from '@codemirror/view'
 import {
   cancelSuggestion,
@@ -102,15 +102,22 @@ function noteOutcome(update: ViewUpdate) {
 export const autoCompletion = ViewPlugin.fromClass(
   class {
     timer: ReturnType<typeof setTimeout> | null = null
+    /** The text and cursor of the author's last keystroke, until it is asked about. */
+    private owed: { doc: Text; pos: number } | null = null
     private stopWatchingPage: () => void
 
     constructor(readonly view: EditorView) {
       this.stopWatchingPage = onPageAttention(attended => {
-        if (attended) return
+        if (attended) {
+          this.arm()
+          return
+        }
         this.cancel()
-        // A suggestion still streaming is abandoned; a finished one stays
+        // A suggestion still streaming is abandoned, and asked for again on
+        // return; a finished one stays
         const current = this.view.state.field(suggestionField, false)
         if (current?.source === 'auto' && current.status === 'streaming') {
+          this.owed = { doc: this.view.state.doc, pos: current.pos }
           cancelSuggestion(this.view)
         }
       })
@@ -118,10 +125,15 @@ export const autoCompletion = ViewPlugin.fromClass(
 
     update(update: ViewUpdate) {
       noteOutcome(update)
-      if (!update.docChanged && !update.selectionSet && !update.focusChanged) {
+      // A selection set where it was, or focus moving, is not the author moving on
+      if (
+        !update.docChanged &&
+        update.state.selection.eq(update.startState.selection)
+      ) {
         return
       }
       this.cancel()
+      this.owed = null
       const preferences = readInlineSuggestionsPreferences()
       if (preferences.completionMode !== 'automatic') return
       if (!authorWrote(update)) return
@@ -129,15 +141,28 @@ export const autoCompletion = ViewPlugin.fromClass(
       noteWriting()
       // Typed through: the suggestion is still showing
       if (update.state.field(suggestionField, false)) return
-      const pos = update.state.selection.main.head
+      this.owed = {
+        doc: update.state.doc,
+        pos: update.state.selection.main.head,
+      }
+      this.arm()
+    }
 
-      const { doc } = update.state
+    /** Starts the pause, if a keystroke still waits to be asked about. */
+    arm() {
+      this.cancel()
+      if (!this.owed) return
+      const { doc, pos } = this.owed
+      const preferences = readInlineSuggestionsPreferences()
+      if (preferences.completionMode !== 'automatic') return
       this.timer = setTimeout(() => {
         this.timer = null
         const { state } = this.view
         if (state.doc !== doc || state.selection.main.head !== pos) return
         if (state.field(suggestionField, false)) return
+        // Away: the keystroke is asked about on return
         if (!pageAttended()) return
+        this.owed = null
         // Only where a suggestion fits and the writing pauses naturally (see detect.ts)
         const detection = detectCompletion(state, pos, { automatic: true })
         if (!detection.kind) return

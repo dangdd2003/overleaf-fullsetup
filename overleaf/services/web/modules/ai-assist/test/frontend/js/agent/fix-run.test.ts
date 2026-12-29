@@ -140,3 +140,43 @@ describe('fix-run', function () {
     expect(entry.contextText).to.not.contain('<project-context')
   })
 })
+
+describe('fix-run outside LaTeX', function () {
+  it('tells a Typst run how Typst goes wrong', function () {
+    const task = buildFixTaskBlock('error', true)
+    expect(task).to.include('where Typst noticed the problem')
+    expect(task).to.include('a missing #import')
+    expect(task).to.include('unknown')
+    expect(task).to.not.include('LaTeX')
+    expect(task).to.not.include('usepackage')
+  })
+
+  async function preambleOf(root: string, text: string) {
+    const { handle } = createFakeHandle({ docs: { [root]: text }, rootDoc: root })
+    const [entry] = await buildFixTranscript({
+      handle,
+      focused: { level: 'error', message: 'm', raw: null, file: null, line: null },
+      others: [],
+    })
+    return (entry as Extract<TranscriptEntry, { role: 'user' }>).contextText!
+  }
+
+  it('sends only the setup of a Typst root', async function () {
+    const context = await preambleOf(
+      'main.typ',
+      ['// head', '#import "a.typ": b', '#set page(', '  margin: 1cm,', ')', '', '#show: it => {', '  it', '}', '= Intro', 'body text', '#let late = 1'].join('\n')
+    )
+    expect(context).to.include('lines="1-9"')
+    expect(context).to.not.include('Intro')
+    expect(await preambleOf('main.typ', '= Intro\nbody')).to.not.include('<preamble')
+  })
+
+  it('sends the YAML head and setup chunk of an R Markdown root', async function () {
+    const context = await preambleOf(
+      'main.Rmd',
+      ['---', 'title: A', '---', '', '```{r setup}', 'library(x)', '```', 'body text'].join('\n')
+    )
+    expect(context).to.include('library(x)')
+    expect(context).to.not.include('body text')
+  })
+})

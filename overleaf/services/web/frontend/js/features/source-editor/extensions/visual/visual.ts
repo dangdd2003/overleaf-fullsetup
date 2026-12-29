@@ -193,7 +193,9 @@ const sharedVisualExtensions = () => [
   mousedown,
   scrollJumpAdjuster,
   showContentWhenParsed,
-  EditorView.contentAttributes.of({ 'aria-label': 'Visual Editor editing' }),
+  EditorView.contentAttributes.of(view => ({
+    'aria-label': view.state.phrase('visual_editor_editing'),
+  })),
 ]
 
 const latexVisualExtensions = (): Extension => [

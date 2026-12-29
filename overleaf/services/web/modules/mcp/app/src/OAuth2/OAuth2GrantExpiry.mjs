@@ -44,6 +44,11 @@ export const APPLICATION_INDEXES = [
     unique: true,
     sparse: true,
   },
+  {
+    key: { name: 1 },
+    name: 'name_1',
+    sparse: true,
+  },
 ]
 
 export const AUTHORIZATION_CODE_INDEXES = [

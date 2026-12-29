@@ -1,3 +1,15 @@
+import { formatOf } from '../../../../../../shared/file-format.mjs'
+import {
+  isDocumentMarkdown,
+  scanMarkdown,
+  stripKnitr,
+} from '../../../../../../shared/markdown-scan.mjs'
+import {
+  isTypstPath,
+  resolveTypstPath,
+  scanTypst,
+} from '../../../../../../shared/typst-scan.mjs'
+
 export type OutlineSection = {
   path: string
   line: number
@@ -35,12 +47,16 @@ const LEVELS: Record<string, number> = {
 
 export const MAX_INDEXED_BYTES = 512 * 1024
 
+// Arguments are bounded: many unclosed ones on a line would each read to its end
 const SECTION_RE =
-  /\\(part|chapter|section|subsection|subsubsection|paragraph|subparagraph)(\*?)(?:\s*\[[^\]]*\])?\s*\{/
+  /\\(part|chapter|section|subsection|subsubsection|paragraph|subparagraph)(\*?)(?:\s*\[[^\]]{0,4000}\])?\s*\{/
 const INPUT_RE = /\\(?:input|include)\s*\{/
-const CLASS_RE = /\\documentclass(?:\s*\[[^\]]*\])?\s*\{([^}]*)\}/
-const TITLE_RE = /\\title(?:\s*\[[^\]]*\])?\s*\{/
-const PACKAGE_RE = /\\usepackage(?:\s*\[[^\]]*\])?\s*\{([^}]*)\}/g
+const CLASS_RE = /\\documentclass(?:\s*\[[^\]]{0,4000}\])?\s*\{([^}]{0,4000})\}/
+const TITLE_RE = /\\title(?:\s*\[[^\]]{0,4000}\])?\s*\{/
+// The files a document is written in; a class or a style only supplies macros
+export const DOCUMENT_RE = /\.(tex|ltx|latex|rnw|rtex|lhs)$/i
+const PACKAGE_RE =
+  /\\(?:usepackage|RequirePackage)(?:\s*\[[^\]]{0,4000}\])?\s*\{([^}]{0,4000})\}/g
 
 /** Strips a line comment, respecting an escaped percent sign. */
 export function uncomment(line: string): string {
@@ -74,7 +90,12 @@ export function readBraceGroup(
 }
 
 function resolveInclude(target: string, docs: Record<string, string>) {
-  const candidates = [target, `${target}.tex`, target.replace(/\.tex$/, '')]
+  const candidates = [
+    target,
+    `${target}.tex`,
+    target.replace(/\.tex$/, ''),
+    ...['ltx', 'latex', 'Rnw', 'Rtex'].map(ext => `${target}.${ext}`),
+  ]
   const hit = candidates.find(candidate => Object.hasOwn(docs, candidate))
   return hit ?? (target.endsWith('.tex') ? target : `${target}.tex`)
 }
@@ -100,26 +121,67 @@ export function parseOutline({
   let documentClass: string | null = null
   let hasTitle = false
 
-  const order =
-    rootPath && Object.hasOwn(docs, rootPath)
-      ? [rootPath, ...Object.keys(docs).filter(path => path !== rootPath)]
-      : Object.keys(docs)
+  const rest = Object.keys(docs).filter(path => path !== rootPath)
+  // Markdown comes after the files of a LaTeX or Typst document
+  const isMarkdown = (path: string) => formatOf(path) === 'markdown'
+  const order = [
+    ...(rootPath && Object.hasOwn(docs, rootPath) ? [rootPath] : []),
+    ...rest.filter(path => !isMarkdown(path)),
+    ...rest.filter(isMarkdown),
+  ]
 
   for (const path of order) {
-    if (!path.endsWith('.tex')) continue
     if (docs[path].length > MAX_INDEXED_BYTES) continue
-    const lines = docs[path].split('\n')
+    if (isTypstPath(path)) {
+      const scan = scanTypst(docs[path])
+      if (scan.hasTitle) hasTitle = true
+      for (const heading of scan.headings) {
+        sections.push({ path, ...heading, numbered: true })
+      }
+      for (const include of scan.includes) {
+        const target = resolveTypstPath(path, include.path)
+        includes.push({
+          from: path,
+          to: target,
+          line: include.line,
+          resolved: Object.hasOwn(docs, target),
+        })
+      }
+      continue
+    }
+    if (isMarkdown(path)) {
+      const scan = scanMarkdown(docs[path])
+      if (isDocumentMarkdown(path, docs, rootPath)) {
+        if (scan.title) hasTitle = true
+        for (const heading of scan.headings) {
+          sections.push({ path, ...heading })
+        }
+      }
+      for (const include of scan.includes) {
+        const target = resolveTypstPath(path, include.path)
+        includes.push({
+          from: path,
+          to: target,
+          line: include.line,
+          resolved: Object.hasOwn(docs, target),
+        })
+      }
+      continue
+    }
+    if (formatOf(path) !== 'latex') continue
+    const isDocument = DOCUMENT_RE.test(path)
+    const lines = stripKnitr(path, docs[path]).split('\n')
 
     lines.forEach((rawLine, index) => {
       const line = uncomment(rawLine)
       const lineNumber = index + 1
 
-      if (!documentClass) {
+      if (isDocument && !documentClass) {
         const found = line.match(CLASS_RE)
         if (found) documentClass = found[1].trim()
       }
 
-      if (!hasTitle && TITLE_RE.test(line)) hasTitle = true
+      if (isDocument && !hasTitle && TITLE_RE.test(line)) hasTitle = true
 
       PACKAGE_RE.lastIndex = 0
       let pkg = PACKAGE_RE.exec(line)
@@ -134,12 +196,17 @@ export function parseOutline({
         pkg = PACKAGE_RE.exec(line)
       }
 
+      // what a class or a style defines is not part of the document
+      if (!isDocument) return
+
       const section = line.match(SECTION_RE)
       if (section && section.index !== undefined) {
         const open = section.index + section[0].length - 1
         const group = readBraceGroup(line, open)
         if (!group) {
-          notes.push(`${path}:${lineNumber}: unterminated section title, skipped`)
+          notes.push(
+            `${path}:${lineNumber}: unterminated section title, skipped`
+          )
         } else {
           sections.push({
             path,

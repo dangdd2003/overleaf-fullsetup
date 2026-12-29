@@ -1,6 +1,7 @@
 import crypto from 'node:crypto'
 import { User } from '../../../../app/src/models/User.mjs'
 import { getCollectionInternal, startSession } from '../../../../app/src/infrastructure/mongodb.mjs'
+import Features from '../../../../app/src/infrastructure/Features.mjs'
 import { isAiEnabled } from './AiAssistPreference.mjs'
 import creditsConfigStore, { DEFAULT_CREDITS_CONFIG, normalizeAllowance } from './AiAssistCreditsConfigStore.mjs'
 import { resolveLedger, toUserIdString } from './AiAssistCreditCycle.mjs'
@@ -80,11 +81,6 @@ const USAGE_SOURCES = new Map([
 ])
 const USAGE_CATEGORIES = new Set(USAGE_SOURCES.values())
 
-// The monthly ceiling in milli-credits. No limit (null allowance) is unbounded.
-function monthlyCapMilli(allowance, bonusMilli) {
-  return allowance === null ? Infinity : allowance * 1000 + bonusMilli
-}
-
 function usageIncrements(category, monthlyMilli, topUpMilli, requests) {
   const key = `featureUsage.${category}`
   return {
@@ -92,6 +88,11 @@ function usageIncrements(category, monthlyMilli, topUpMilli, requests) {
     [`${key}.topUpMilli`]: topUpMilli,
     [`${key}.requests`]: requests,
   }
+}
+
+// The monthly ceiling in milli-credits. No limit (null allowance) is unbounded.
+function monthlyCapMilli(allowance, bonusMilli) {
+  return allowance === null ? Infinity : allowance * 1000 + bonusMilli
 }
 
 function featureUsageForCycle(cycle) {
@@ -216,6 +217,8 @@ export function createCreditService({
   walletCollection = null,
   ledgerCollection = null,
   getSignupDate = async () => null,
+  isEmailUnconfirmed = async () => false,
+  getUnconfirmedUsers = async () => new Set(),
   isEnabled = isAiEnabled,
   getCreditsConfig = async () => DEFAULT_CREDITS_CONFIG,
   now = () => new Date(),
@@ -240,11 +243,19 @@ export function createCreditService({
       new Date((await getSignupDate(uid)) ?? parseInt(uid.slice(0, 8), 16) * 1000)
     const cycle = await resolveLedger(coll, uid, instant, getSignupAnchor,
       loaded?.states.get(`${uid}:current`))
+    // The site's monthly credits wait until the account email is confirmed
+    // (anti-abuse). What an admin gave this user does not.
+    const emailConfirmationRequired =
+      cycle.allowance == null &&
+      (loaded ? loaded.unconfirmed.has(uid) : await isEmailUnconfirmed(uid))
     return {
       ...cycle,
       uid,
-      allowance: cycle.allowance ?? config.monthlyAllowance,
+      allowance: emailConfirmationRequired
+        ? 0
+        : cycle.allowance ?? config.monthlyAllowance,
       customAllowance: cycle.allowance,
+      emailConfirmationRequired,
       instant,
       topUpExpiryDays: config.topUpExpiryDays,
     }
@@ -256,13 +267,13 @@ export function createCreditService({
     const used = fromMilli(usedMilli)
     const bonus = fromMilli(bonusMilli)
     // Without a limit there is no balance to show: monthlyRemaining and remaining are null.
-    const walletSummary = summarizeWallet(walletDoc, ctx.instant)
-    const topUpRemaining = fromMilli(walletSummary.totalMilli)
     const unlimited = ctx.allowance === null
     const monthlyRemainingMilli = unlimited
       ? null
       : Math.max(0, monthlyCapMilli(ctx.allowance, bonusMilli) - usedMilli)
     const monthlyRemaining = unlimited ? null : fromMilli(monthlyRemainingMilli)
+    const walletSummary = summarizeWallet(walletDoc, ctx.instant)
+    const topUpRemaining = fromMilli(walletSummary.totalMilli)
     const remaining = unlimited
       ? null
       : fromMilli(monthlyRemainingMilli + walletSummary.totalMilli)
@@ -279,6 +290,7 @@ export function createCreditService({
       asOf: ctx.instant.toISOString(),
       cycleStart: ctx.start.toISOString(),
       cycleEnd: ctx.end.toISOString(),
+      emailConfirmationRequired: ctx.emailConfirmationRequired,
     }
   }
 
@@ -338,12 +350,13 @@ export function createCreditService({
     const coll = await collection()
     const findAll = async (from, ids) =>
       new Map((await from.find({ _id: { $in: ids } }).toArray()).map(doc => [doc._id, doc]))
-    const [config, states] = await Promise.all([
+    const [config, unconfirmed, states] = await Promise.all([
       getCreditsConfig(),
+      getUnconfirmedUsers(uids),
       findAll(coll, uids.map(uid => `${uid}:current`)),
     ])
     const contexts = await Promise.all(
-      uids.map(uid => context(uid, { config, states }))
+      uids.map(uid => context(uid, { config, unconfirmed, states }))
     )
     const [cycles, wallets] = await Promise.all([
       findAll(coll, contexts.map(ctx => ctx.id)),
@@ -902,12 +915,32 @@ export function createCreditService({
   }
 }
 
+/** Without a confirmed primary email there are no monthly credits of the site. */
+export function primaryEmailUnconfirmed(user) {
+  const email = user?.email?.toLowerCase()
+  const primary = email && user.emails?.find(e => e.email?.toLowerCase() === email)
+  return !primary?.confirmedAt
+}
+
 const service = createCreditService({
   collection: () => getCollectionInternal('aiAssistCredits'),
   walletCollection: () => getCollectionInternal('aiAssistCreditWallets'),
   ledgerCollection: () => getCollectionInternal('aiAssistCreditLedger'),
   getSignupDate: async (uid) =>
     (await User.findById(uid, { signUpDate: 1 }).lean().exec())?.signUpDate,
+  isEmailUnconfirmed: async (uid) => {
+    if (!Features.hasFeature('signup-email-confirmation')) return false
+    const user = await User.findById(uid, { email: 1, emails: 1 }).lean().exec()
+    return primaryEmailUnconfirmed(user)
+  },
+  getUnconfirmedUsers: async (uids) => {
+    if (!Features.hasFeature('signup-email-confirmation')) return new Set()
+    const users = await User.find({ _id: { $in: uids } }, { email: 1, emails: 1 }).lean().exec()
+    const confirmed = new Set(
+      users.filter(user => !primaryEmailUnconfirmed(user)).map(user => String(user._id))
+    )
+    return new Set(uids.filter(uid => !confirmed.has(uid)))
+  },
   getCreditsConfig: () => creditsConfigStore.getCreditsConfig(),
 })
 export const {

@@ -50,6 +50,7 @@
 
 .integrations-panel-card-contents {
   display: flex;
+  flex-wrap: wrap;
   margin: 0 var(--spacing-04);
   padding: var(--spacing-04) 0;
   gap: var(--spacing-04);
@@ -69,6 +70,7 @@
 
 .integrations-panel-card-header {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
 
@@ -85,7 +87,9 @@
 }
 
 .integrations-panel-card-inner {
-  flex: 1;
+  // Goes below the icon in a very narrow panel
+  flex: 1 1 100px;
+  min-width: 0;
 }
 
 .integrations-panel-card-premium-badge.badge {
@@ -95,6 +99,8 @@
 }
 
 .integrations-panel-card-title {
+  max-width: 100%;
+  overflow-wrap: break-word;
   font-size: var(--font-size-02);
   color: var(--integrations-panel-color);
 }

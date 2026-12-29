@@ -4,6 +4,8 @@ import { syntaxTree } from '@codemirror/language'
 import { nextSnippetField, snippet } from '@codemirror/autocomplete'
 import { SyntaxNode } from '@lezer/common'
 import { getEnvironmentName } from '@/features/source-editor/utils/tree-operations/environments'
+import { isTypst } from '@/features/source-editor/languages/typst/state'
+import { walkTypst } from '@/features/source-editor/languages/typst/walk-typst'
 import type { UserSettings } from '../../../../../types/user-settings'
 import type { SymbolEntry, SymbolWithCharacter } from '../data/types'
 
@@ -187,6 +189,14 @@ function checkMathAncestorChain(
  * AST-accurate math-mode detection at `pos` using Lezer `syntaxTree`.
  */
 export function isInMathMode(state: EditorState, pos: number): boolean {
+  if (isTypst(state)) {
+    const { stack } = walkTypst(state.sliceDoc(0, pos), { token: () => {} })
+    // a content block in a formula is text
+    return (
+      stack.findLast(({ type }) => type === 'math' || type === 'markup')
+        ?.type === 'math'
+    )
+  }
   const tree = syntaxTree(state)
   if (checkMathAncestorChain(state, tree.resolveInner(pos, -1), pos)) {
     return true
@@ -221,6 +231,48 @@ export function wrapForInlineMath(
  */
 export function needsTrailingSpace(inserted: string, nextChar: string): boolean {
   return /\\[a-zA-Z]+$/.test(inserted) && /^[a-zA-Z]$/.test(nextChar)
+}
+
+/**
+ * In a Typst formula, letters and digits next to each other are one name.
+ */
+function withTypstSpaces(
+  state: EditorState,
+  { from, to }: { from: number; to: number },
+  code: string
+): string {
+  if (!isTypst(state)) return code
+  const before = state.sliceDoc(Math.max(0, from - 2), from)
+  const after = state.sliceDoc(to, to + 2)
+  const startsName = /^[\p{L}\p{N}]/u
+  const endsName = /[\p{L}\p{N}]$/u
+  const prefix = endsName.test(before) && startsName.test(code) ? ' ' : ''
+  // `$1` at the end of a template is no text
+  const suffix =
+    endsName.test(code.replace(/\$\d+$/, '')) && startsName.test(after) ? ' ' : ''
+  return `${prefix}${code}${suffix}`
+}
+
+/**
+ * The text for a placeholder that comes after `before` in its template. In the
+ * arguments of a Typst function, `,` and `;` would start the next argument, and
+ * an argument can't be left out.
+ */
+function toPlaceholderText(
+  state: EditorState,
+  before: string,
+  text: string
+): string {
+  const isArgument = /\p{L}\((?:[^()]|\([^()]*\))*$/u.test(before)
+  if (!isTypst(state) || !isArgument) return text
+  if (!text) return '""'
+  let depth = 0
+  return text.replace(/\\[^]|"(?:\\[^]|[^"\\])*"|[()[\]{},;]/g, token => {
+    if (/^[([{]$/.test(token)) depth++
+    else if (/^[)\]}]$/.test(token)) depth--
+    else if (depth <= 0 && /^[,;]$/.test(token)) return `\\${token}`
+    return token
+  })
 }
 
 function toCmSnippetTemplate(rawTemplate: string, wrapStyle: 'paren' | 'dollar' | null): string {
@@ -276,9 +328,12 @@ export function insertSymbolIntoView(
     return insertLegacyPayload(view, payload.command)
   }
 
-  const inlineStyle = delimiters === 'auto'
-    ? detectInlineMathStyle(view.state.doc.toString())
-    : delimiters
+  const inlineStyle =
+    delimiters !== 'none' && isTypst(view.state)
+      ? 'dollar'
+      : delimiters === 'auto'
+        ? detectInlineMathStyle(view.state.doc.toString())
+        : delimiters
   const rawTemplate = payload.snippet ?? payload.cmd
   const hasPlaceholder = /\$1\b/.test(rawTemplate)
   const hasMultiplePlaceholders = /\$([2-9]|\d{2,})\b/.test(rawTemplate)
@@ -289,13 +344,22 @@ export function insertSymbolIntoView(
     const inMath = isInMathMode(view.state, main.from)
     const needWrap = inlineStyle !== 'none' && payload.mode === 'math' && !inMath
     const wrapStyle = needWrap ? inlineStyle : null
+    const template = inMath
+      ? withTypstSpaces(view.state, main, rawTemplate)
+      : rawTemplate
 
     if (!main.empty) {
       const selectedText = view.state.doc.sliceString(main.from, main.to)
 
       if (!hasMultiplePlaceholders) {
-        const body = rawTemplate.replace(/\$1\b/g, () => selectedText)
-        const base = needWrap ? wrapForInlineMath(body, inlineStyle) : body
+        const body = rawTemplate.replace(/\$1\b/g, (_, index) =>
+          toPlaceholderText(view.state, rawTemplate.slice(0, index), selectedText)
+        )
+        const base = needWrap
+          ? wrapForInlineMath(body, inlineStyle)
+          : inMath
+            ? withTypstSpaces(view.state, main, body)
+            : body
         const nextChar = view.state.doc.sliceString(main.to, main.to + 1)
         const text =
           !needWrap && needsTrailingSpace(base, nextChar) ? `${base} ` : base
@@ -312,16 +376,21 @@ export function insertSymbolIntoView(
 
       // Multi-argument snippet with selection: instantiate snippet placeholders,
       // insert the verbatim selected text into $1, then advance Tab-stop to $2.
-      const cmTemplate = toCmSnippetTemplate(rawTemplate, wrapStyle)
+      const argument = toPlaceholderText(
+        view.state,
+        rawTemplate.slice(0, rawTemplate.indexOf('$1')),
+        selectedText
+      )
+      const cmTemplate = toCmSnippetTemplate(template, wrapStyle)
       snippet(cmTemplate)(view, { label: payload.cmd }, main.from, main.to)
       const fieldOne = view.state.selection.main
       view.dispatch({
         changes: {
           from: fieldOne.from,
           to: fieldOne.to,
-          insert: selectedText,
+          insert: argument,
         },
-        selection: EditorSelection.cursor(fieldOne.from + selectedText.length),
+        selection: EditorSelection.cursor(fieldOne.from + argument.length),
         scrollIntoView: true,
       })
       nextSnippetField(view)
@@ -329,7 +398,7 @@ export function insertSymbolIntoView(
     }
 
     // Empty cursor with snippet placeholder: activate CM6 tab-stops ($1 -> $2 -> end)
-    const cmTemplate = toCmSnippetTemplate(rawTemplate, wrapStyle)
+    const cmTemplate = toCmSnippetTemplate(template, wrapStyle)
     snippet(cmTemplate)(view, { label: payload.cmd }, main.from, main.to)
     return true
   }
@@ -343,12 +412,20 @@ export function insertSymbolIntoView(
       : view.state.doc.sliceString(range.from, range.to)
 
     const expr = hasPlaceholder
-      ? rawTemplate
-          .replace(/\$1\b/g, () => selectedText)
-          .replace(/\$\d+\b/g, '')
+      ? rawTemplate.replace(/\$(\d+)\b/g, (_, field, index) =>
+          toPlaceholderText(
+            view.state,
+            rawTemplate.slice(0, index),
+            field === '1' ? selectedText : ''
+          )
+        )
       : payload.cmd
 
-    const base = needWrap ? wrapForInlineMath(expr, inlineStyle) : expr
+    const base = needWrap
+      ? wrapForInlineMath(expr, inlineStyle)
+      : inMath
+        ? withTypstSpaces(view.state, range, expr)
+        : expr
     const nextChar = view.state.doc.sliceString(range.to, range.to + 1)
     const insert =
       !needWrap && needsTrailingSpace(base, nextChar) ? `${base} ` : base

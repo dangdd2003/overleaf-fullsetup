@@ -1,3 +1,4 @@
+import i18next from 'i18next'
 export const buildName = (user: {
   first_name?: string
   last_name?: string
@@ -13,5 +14,5 @@ export const buildName = (user: {
     return user.email.split('@')[0]
   }
 
-  return 'Unknown'
+  return i18next.t('unknown', 'Unknown')
 }

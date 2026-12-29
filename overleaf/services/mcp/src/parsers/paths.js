@@ -61,6 +61,9 @@ export function requireFilePath(input, label = 'path') {
   return normalised
 }
 
+// The longest path a project can hold. The time to match grows with the glob.
+const MAX_GLOB_CHARS = 1024
+
 /**
  * Compile a shell-style glob into a predicate over project paths.
  *
@@ -72,6 +75,11 @@ export function requireFilePath(input, label = 'path') {
  * @returns {(path: string) => boolean} tests a normalised path such as /a/b.tex
  */
 export function globMatcher(glob) {
+  if (glob.length > MAX_GLOB_CHARS) {
+    throw new OverleafApiError(CODES.VALIDATION_ERROR, 'glob is too long', 400, {
+      hint: `Use a glob of at most ${MAX_GLOB_CHARS} characters.`,
+    })
+  }
   const pattern = normalisePath(glob).slice(1).toLowerCase()
   // The glob becomes a small NFA walked once over the subject with the set of
   // live states, so matching is O(path x pattern) whatever the glob: a regex

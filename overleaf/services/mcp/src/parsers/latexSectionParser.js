@@ -1,4 +1,4 @@
-import { escapeRegex, findCloser, lineLookup, readBraceGroup } from './textEdit.js'
+import { escapeRegex, groupReader, lineLookup } from './textEdit.js'
 
 const SECTION_LEVELS = new Map([
   ['part', 0],
@@ -41,22 +41,21 @@ const DEFINE_COMMANDS = [
   'DeclareMathOperator',
 ]
 
-const TODO_COMMENT = /(?:^|\s)(TODO|FIXME|XXX|HACK|NOTE)\b[:\s-]*(.*)$/
+const TODO_COMMENT = /(?:^|\s)(TODO|FIXME|XXX|HACK|NOTE)\b[:\s-]*(.*)/
 
 // Module-level patterns are only ever used through matchAll, which clones them,
 // so their lastIndex never carries over between calls.
 const SECTION_PATTERN = new RegExp(`\\\\(${[...SECTION_LEVELS.keys()].join('|')})(\\*)?`, 'g')
 const INCLUDE_PATTERN = new RegExp(`\\\\(${INCLUDE_COMMANDS.join('|')})\\s*\\{`, 'g')
-const CITE_PATTERN = new RegExp(
-  `\\\\(${CITE_COMMANDS.join('|')})\\s*(?:(?:\\[[^\\]]*\\])+\\s*)?\\{`,
-  'g'
-)
+const CITE_PATTERN = new RegExp(`\\\\(${CITE_COMMANDS.join('|')})\\s*(?=[[{])`, 'g')
 const LABEL_PATTERN = /\\label\s*\{/g
 const REF_PATTERN = new RegExp(`\\\\(${REF_COMMANDS.join('|')})\\s*\\{`, 'g')
 const DEFINE_PATTERN = new RegExp(`\\\\(${DEFINE_COMMANDS.join('|')})\\s*`, 'g')
-const TODO_PATTERN = /\\(todo|TODO)\s*(?:\[[^\]]*\]\s*)?\{/g
-const ENV_LABEL = /\\label\s*\{([^}]*)\}/
+const TODO_PATTERN = /\\(todo|TODO)\s*(?=[[{])/g
+const ENV_LABEL = /\\label\s*\{/
 const ENV_CAPTION = /\\caption\b/
+// How many times over the text the bodies of nested environments may add up to
+const MAX_NESTED_BODIES = 20
 // Sticky, so a match is anchored at its lastIndex without copying the source.
 const COMMAND_NAME = /\\[A-Za-z@]+\*?/y
 
@@ -68,16 +67,40 @@ function listItems(content) {
     .filter(Boolean)
 }
 
-/** Skip whitespace and an optional [..] argument, returning the next index. */
-function skipOptional(text, index) {
-  let i = index
-  while (i < text.length && /\s/.test(text[i])) i++
-  if (text[i] === '[') {
-    const found = findCloser(text, i, '[', ']')
-    i = found.index === -1 ? found.end : found.index + 1
-    while (i < text.length && /\s/.test(text[i])) i++
+/**
+ * The commands that `pattern` finds, each with the index of the "{" after its
+ * optional argument, or after all of them with `many`. A command in the optional
+ * argument of another is part of it. What follows each "]" is read once, since
+ * any number of unclosed "[" can come before it.
+ */
+function* commandsWithOptions(source, pattern, { many }) {
+  const closes = []
+  for (let i = source.indexOf(']'); i !== -1; i = source.indexOf(']', i + 1)) {
+    closes.push(i)
   }
-  return i
+  const braces = []
+  for (let k = closes.length - 1; k >= 0; k--) {
+    let i = closes[k] + 1
+    if (many && source[i] === '[') {
+      braces[k] = braces[k + 1] ?? -1
+      continue
+    }
+    while (i < source.length && /\s/.test(source[i])) i++
+    braces[k] = source[i] === '{' ? i : -1
+  }
+  let k = 0
+  let last = -1
+  for (const match of source.matchAll(pattern)) {
+    if (match.index < last) continue
+    let brace = match.index + match[0].length
+    if (source[brace] === '[') {
+      while (k < closes.length && closes[k] < brace) k++
+      brace = braces[k] ?? -1
+    }
+    if (brace === -1) continue
+    last = brace
+    yield { match, brace }
+  }
 }
 
 /**
@@ -121,10 +144,10 @@ export function stripComments(text) {
 export function parseSections(text) {
   const source = stripComments(text)
   const lineOf = lineLookup(source)
+  const { readGroup, skipOptional } = groupReader(source)
   const sections = []
   for (const match of source.matchAll(SECTION_PATTERN)) {
-    const braceIndex = skipOptional(source, match.index + match[0].length)
-    const group = readBraceGroup(source, braceIndex)
+    const group = readGroup(skipOptional(match.index + match[0].length))
     if (!group) continue
     sections.push({
       level: SECTION_LEVELS.get(match[1]),
@@ -136,9 +159,21 @@ export function parseSections(text) {
   }
 
   // stripComments preserves line breaks, so line numbers agree with the source.
-  // One pass with a stack of open sections: a heading closes every open section
-  // at its own level or deeper, which is the next section that ends each one.
-  const totalLines = source.split('\n').length
+  return withEndLines(sections, source.split('\n').length)
+}
+
+/**
+ * Give every heading, in document order, the last line of its body.
+ *
+ * One pass with a stack of open sections: a heading closes every open section
+ * at its own level or deeper, which is the next section that ends each one.
+ *
+ * @template {{ level: number, startLine: number, endLine?: number }} T
+ * @param {T[]} sections
+ * @param {number} totalLines
+ * @returns {T[]}
+ */
+export function withEndLines(sections, totalLines) {
   const open = []
   for (const section of sections) {
     while (open.length && open[open.length - 1].level >= section.level) {
@@ -159,9 +194,10 @@ export function parseSections(text) {
 export function parseIncludes(text) {
   const source = stripComments(text)
   const lineOf = lineLookup(source)
+  const { readGroup } = groupReader(source)
   const includes = []
   for (const match of source.matchAll(INCLUDE_PATTERN)) {
-    const group = readBraceGroup(source, match.index + match[0].length - 1)
+    const group = readGroup(match.index + match[0].length - 1)
     if (!group) continue
     for (const path of listItems(group.content)) {
       includes.push({
@@ -183,9 +219,11 @@ export function parseIncludes(text) {
 export function parseCitations(text) {
   const source = stripComments(text)
   const lineOf = lineLookup(source)
+  const { readGroup } = groupReader(source)
   const citations = []
-  for (const match of source.matchAll(CITE_PATTERN)) {
-    const group = readBraceGroup(source, match.index + match[0].length - 1)
+  const commands = commandsWithOptions(source, CITE_PATTERN, { many: true })
+  for (const { match, brace } of commands) {
+    const group = readGroup(brace)
     if (!group) continue
     for (const key of listItems(group.content)) {
       citations.push({
@@ -207,18 +245,19 @@ export function parseCitations(text) {
 export function parseLabelsAndRefs(text) {
   const source = stripComments(text)
   const lineOf = lineLookup(source)
+  const { readGroup } = groupReader(source)
   const labels = []
   const refs = []
 
   for (const match of source.matchAll(LABEL_PATTERN)) {
-    const group = readBraceGroup(source, match.index + match[0].length - 1)
+    const group = readGroup(match.index + match[0].length - 1)
     if (group) {
       labels.push({ name: group.content.trim(), line: lineOf(match.index) })
     }
   }
 
   for (const match of source.matchAll(REF_PATTERN)) {
-    const group = readBraceGroup(source, match.index + match[0].length - 1)
+    const group = readGroup(match.index + match[0].length - 1)
     if (!group) continue
     for (const name of listItems(group.content)) {
       refs.push({ name, command: match[1], line: lineOf(match.index) })
@@ -239,6 +278,8 @@ export function parseEnvironments(text, names) {
   const source = stripComments(text)
   const lineOf = lineLookup(source)
   const found = []
+  // Nested bodies are read again by each environment around them
+  let left = MAX_NESTED_BODIES * source.length
 
   for (const name of names) {
     const escaped = escapeRegex(name)
@@ -266,23 +307,25 @@ export function parseEnvironments(text, names) {
 
     for (const { start, end: close } of pairs) {
       const body = source.slice(start.after, close.index)
+      left -= body.length
+      if (left < 0) break
+      const { readGroup, skipOptional } = groupReader(body)
       const labelMatch = ENV_LABEL.exec(body)
+      const labelStart = labelMatch ? labelMatch.index + labelMatch[0].length : 0
+      const labelEnd = labelMatch ? body.indexOf('}', labelStart) : -1
       let caption = null
       const captionMatch = ENV_CAPTION.exec(body)
       if (captionMatch) {
         const afterCmd = captionMatch.index + captionMatch[0].length
-        const braceIndex = skipOptional(body, afterCmd)
-        if (body[braceIndex] === '{') {
-          const group = readBraceGroup(body, braceIndex)
-          if (group) caption = group.content.trim()
-        }
+        const group = readGroup(skipOptional(afterCmd))
+        if (group) caption = group.content.trim()
       }
       found.push({
         name,
         line: lineOf(start.index),
         endLine: lineOf(close.after - 1),
         body,
-        label: labelMatch ? labelMatch[1].trim() : null,
+        label: labelEnd === -1 ? null : body.slice(labelStart, labelEnd).trim(),
         caption,
       })
     }
@@ -300,14 +343,16 @@ export function parseEnvironments(text, names) {
 export function parseCustomCommands(text) {
   const source = stripComments(text)
   const lineOf = lineLookup(source)
+  const { readGroup, skipOptional } = groupReader(source)
   const commands = []
+  let close = 0
 
   for (const match of source.matchAll(DEFINE_PATTERN)) {
     let i = match.index + match[0].length
     let name
 
     if (source[i] === '{') {
-      const group = readBraceGroup(source, i)
+      const group = readGroup(i)
       if (!group) continue
       name = group.content.trim()
       i = group.endIndex + 1
@@ -322,16 +367,17 @@ export function parseCustomCommands(text) {
     let arity = 0
     while (i < source.length && /\s/.test(source[i])) i++
     if (source[i] === '[') {
-      const close = source.indexOf(']', i)
+      // The next "]" serves every "[" before it
+      if (close !== -1 && close < i) close = source.indexOf(']', i)
       if (close !== -1) {
         arity = parseInt(source.slice(i + 1, close), 10) || 0
         i = close + 1
       }
     }
     // A \newcommand may carry a second optional argument (a default value).
-    i = skipOptional(source, i)
+    i = skipOptional(i)
 
-    const definition = readBraceGroup(source, i)
+    const definition = readGroup(i)
     commands.push({
       command: match[1],
       name,
@@ -377,8 +423,9 @@ export function parseTodoNotes(text) {
     }
   })
 
-  for (const match of raw.matchAll(TODO_PATTERN)) {
-    const group = readBraceGroup(raw, match.index + match[0].length - 1)
+  const { readGroup } = groupReader(raw)
+  for (const { match, brace } of commandsWithOptions(raw, TODO_PATTERN, { many: false })) {
+    const group = readGroup(brace)
     if (group) {
       notes.push({
         kind: match[1],

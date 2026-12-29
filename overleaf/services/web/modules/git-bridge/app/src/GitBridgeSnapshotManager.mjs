@@ -6,6 +6,7 @@ import DocumentUpdaterHandler from '../../../../app/src/Features/DocumentUpdater
 import EditorController from '../../../../app/src/Features/Editor/EditorController.mjs'
 import HistoryManager from '../../../../app/src/Features/History/HistoryManager.mjs'
 import Errors from '../../../../app/src/Features/Errors/Errors.js'
+import LockManager from '../../../../app/src/infrastructure/LockManager.mjs'
 import SafePath from '../../../../app/src/Features/Project/SafePath.mjs'
 import ProjectContentIO, {
   docHash,
@@ -22,16 +23,23 @@ import fsPromises from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
 
+// Longer than the 6 minutes git-bridge waits for a postback, so a push it still
+// waits for keeps its lock. A web process that dies blocks pushes this long.
+const PUSH_LOCK_SECONDS = 10 * 60
+const pushLockManager = LockManager.withTimeout(PUSH_LOCK_SECONDS)
 const _pushLocks = new Map()
 
 /**
  * Serializes async work per projectId so concurrent pushes to the same project
- * do not interleave downloads, writes, or entity deletions.
+ * do not interleave downloads, writes, or entity deletions — both within this
+ * process and across web replicas via the Redis LockManager.
  */
 function _withPushLock(projectId, fn) {
   const key = String(projectId)
+  const runDistributed = () =>
+    pushLockManager.promises.runWithLock('git-bridge-push', key, fn)
   const prev = _pushLocks.get(key) || Promise.resolve()
-  const next = prev.then(fn)
+  const next = prev.then(runDistributed)
   const tail = next.catch(() => {})
   _pushLocks.set(key, tail)
   tail.then(() => {
@@ -242,6 +250,37 @@ function _isTextPath(filePath) {
     isKnownTextFile ||
     (!ext && !baseName.includes('.'))
   )
+}
+
+/**
+ * The function that reports a push's result to git-bridge. The postback is sent
+ * only to git-bridge. Any other URL is dropped.
+ */
+function _postbackTo(projectId, postbackUrl) {
+  const trustedPostbackUrl = isGitBridgeUrl(postbackUrl) ? postbackUrl : null
+  if (postbackUrl && !trustedPostbackUrl) {
+    logger.warn(
+      { projectId },
+      'ignoring git-bridge push postback outside the git-bridge origin'
+    )
+  }
+  return async json => {
+    if (!trustedPostbackUrl) return
+    await fetchNothing(trustedPostbackUrl, {
+      method: 'POST',
+      json,
+      // The project's push lock is held until this returns
+      signal: AbortSignal.timeout(30_000),
+    })
+  }
+}
+
+async function _postbackError(postback, message) {
+  try {
+    await postback({ code: 'error', message })
+  } catch (postbackErr) {
+    logger.error({ postbackErr }, 'failed to send error postback to git-bridge')
+  }
 }
 
 /**
@@ -699,30 +738,30 @@ const GitBridgeSnapshotManager = {
   },
 
   async processPush(projectId, user, files, postbackUrl, latestVerId) {
-    return _withPushLock(projectId, () =>
-      this._runProcessPush(projectId, user, files, postbackUrl, latestVerId)
-    )
+    const postback = _postbackTo(projectId, postbackUrl)
+    let started = false
+    try {
+      return await _withPushLock(projectId, () => {
+        started = true
+        return this._runProcessPush(projectId, user, files, postback, latestVerId)
+      })
+    } catch (err) {
+      // A push that started has sent its own postback
+      if (!started) {
+        // 'Timeout' is the lock's wait running out. Other errors are not.
+        await _postbackError(
+          postback,
+          err.message === 'Timeout'
+            ? 'the project is locked by another push'
+            : err.message
+        )
+      }
+      throw err
+    }
   },
 
-  async _runProcessPush(projectId, user, files, postbackUrl, latestVerId) {
+  async _runProcessPush(projectId, user, files, postback, latestVerId) {
     const userId = typeof user === 'object' && user !== null ? user._id : user
-    // The postback is sent only to git-bridge. Any other URL is dropped.
-    const trustedPostbackUrl = isGitBridgeUrl(postbackUrl) ? postbackUrl : null
-    if (postbackUrl && !trustedPostbackUrl) {
-      logger.warn(
-        { projectId },
-        'ignoring git-bridge push postback outside the git-bridge origin'
-      )
-    }
-    const postback = async json => {
-      if (!trustedPostbackUrl) return
-      await fetchNothing(trustedPostbackUrl, {
-        method: 'POST',
-        json,
-        // The project's push lock is held until this returns
-        signal: AbortSignal.timeout(30_000),
-      })
-    }
     logger.info(
       { projectId, userId, fileCount: files?.length },
       'processing git-bridge push'
@@ -911,14 +950,7 @@ const GitBridgeSnapshotManager = {
       await postback({ code: 'upToDate', latestVerId: latest })
     } catch (err) {
       logger.error({ err, projectId }, 'error processing git push')
-      try {
-        await postback({ code: 'error', message: err.message })
-      } catch (postbackErr) {
-        logger.error(
-          { postbackErr },
-          'failed to send error postback to git-bridge'
-        )
-      }
+      await _postbackError(postback, err.message)
       throw err
     } finally {
       await fsPromises

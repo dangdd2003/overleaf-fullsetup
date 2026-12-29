@@ -423,7 +423,7 @@ async function deleteEntity(projectId, entityId, entityType, userId) {
 async function renameEntity(projectId, entityId, entityType, newName, userId) {
   const project = await ProjectGetter.promises.getProjectWithoutLock(
     projectId,
-    { rootFolder: true, name: true, overleaf: true }
+    { rootFolder: true, name: true, overleaf: true, rootDoc_id: true }
   )
   const {
     element: entity,

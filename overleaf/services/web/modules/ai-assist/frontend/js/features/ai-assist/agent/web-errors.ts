@@ -162,7 +162,11 @@ function classify(route: string, reason: string): AttemptKind {
   const status = statusOf(reason)
   if (text.includes('sidecar is unavailable')) return 'service_down'
   if (text.includes('skipped (recently blocked)')) return 'skipped'
-  if (text.includes('timed out') || text.includes('out of time')) {
+  if (
+    text.includes('timed out') ||
+    text.includes('out of time') ||
+    text.includes('no answer within')
+  ) {
     return 'timeout'
   }
   if (
@@ -373,7 +377,10 @@ function fetchFailure(error: string, attempts: Attempt[]): WebFailure {
 function searchFailure(error: string): WebFailure {
   const text = error.toLowerCase()
   const base = { fixes: [] as string[], attempts: [] as Attempt[], raw: error }
-  if (text.startsWith('web search is not set up')) {
+  if (
+    text.startsWith('web search is not set up') ||
+    text.startsWith('no eligible web search provider')
+  ) {
     return {
       ...base,
       title: i18next.t(
@@ -399,11 +406,16 @@ function searchFailure(error: string): WebFailure {
       ),
     }
   }
-  // `All web search endpoints failed: [id]: message; [id]: message`
-  const m = /^all web search endpoints failed: ([\s\S]*)$/i.exec(error)
+  // `All web search endpoints failed: [id]: message; [id]: message`, or the
+  // same list after `Web search timed out after 45s:`
+  const m =
+    /^(all web search endpoints failed|web search timed out after \w+): ([\s\S]*)$/i.exec(
+      error
+    )
   if (m) {
+    const timedOut = m[1].toLowerCase().startsWith('web search timed out')
     const attempts: Attempt[] = []
-    for (const part of m[1].split(/;\s+(?=\[)/)) {
+    for (const part of m[2].replace(/\.$/, '').split(/;\s+(?=\[)/)) {
       const hit = /^\[([^\]]+)\]:\s*([\s\S]*)$/.exec(part.trim())
       if (!hit) continue
       const route = hit[1]
@@ -416,6 +428,21 @@ function searchFailure(error: string): WebFailure {
         summary: getSummary(kind),
         raw,
       })
+    }
+    if (timedOut) {
+      return {
+        title: i18next.t(
+          'ai_assist_web_search_timeout_title',
+          'Web search timed out'
+        ),
+        explanation: i18next.t(
+          'ai_assist_web_search_timeout_desc',
+          'The search providers did not answer in time.'
+        ),
+        fixes: fixesFor(attempts),
+        attempts,
+        raw: error,
+      }
     }
     return {
       title: i18next.t('ai_assist_web_search_failed_title', 'Web search failed'),
@@ -496,7 +523,10 @@ export function describeWebFailure(
 ): WebFailure {
   // The server's advice to the model: not for the person reading the card
   const clean = error
-    .replace(/\s+(Its search snippet|Read another result)[\s\S]*$/, '')
+    .replace(
+      /\s+(Its search snippet|Read another result|No live results came back)[\s\S]*$/,
+      ''
+    )
     .trim()
   if (tool === 'web_search') return searchFailure(clean)
   const attempts = parseAttempts(clean)

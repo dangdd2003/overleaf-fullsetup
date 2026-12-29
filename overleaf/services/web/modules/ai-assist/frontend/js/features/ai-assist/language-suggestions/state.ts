@@ -12,7 +12,7 @@ import { floatingCard, floatingTooltip } from '../floating/editor-card'
 import { containsEdit, displayEdit, editKind, type MaskedEdit, sameEdit } from './edits'
 import type { MaskedText } from './masked-text'
 import { isBlocked, readLanguageSuggestionsPreferences } from './preferences'
-import { dismissedOften, undoesAccepted } from './memory'
+import { dismissedHere, dismissedOften, undoesAccepted } from './memory'
 
 /** Accepting a suggestion writes with this user event. */
 export const ACCEPT_USER_EVENT = 'input.language-suggestion'
@@ -30,6 +30,8 @@ export type UnitSuggestions = {
 
 export type CheckStatus =
   | { kind: 'idle' }
+  /** Text on screen is not checked yet, and nothing is being checked. */
+  | { kind: 'waiting' }
   | {
       kind: 'checking'
       /** During a check of many sentences (opening a file): how far it got. */
@@ -105,7 +107,7 @@ export function visibleEdits(
 ): Array<{ index: number; edit: MaskedEdit }> {
   const shown = unit.edits
     .map((edit, index) => ({ index, edit }))
-    .filter(({ edit }) => !isEditHidden(edit))
+    .filter(({ edit }) => !isEditHidden(edit) && !dismissedHere(unit.masked, edit))
   // A rewording around a correction waits until the correction is taken or dropped
   const corrections = shown.filter(({ edit }) => editKind(edit) === 'grammar')
   return shown.filter(

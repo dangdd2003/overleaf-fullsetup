@@ -12,6 +12,7 @@ import { INLINE_SUGGESTIONS_CHANGED_EVENT } from '../provider-store'
 import { readInlineSuggestionsPreferences } from '../inline-suggestion/preferences'
 import { inlinePopupField } from '../inline-suggestion/popup-field'
 import { suggestionField } from '../inline-suggestion/engine'
+import { offersPrompt } from './trigger'
 
 /** Redraws the hint after the switch changes in Settings. */
 const refreshHint = StateEffect.define<null>()
@@ -44,6 +45,7 @@ const hintDecoration = Decoration.widget({ widget: new HintWidget(), side: 1 })
 export function hintLineAt(state: EditorState, focused: boolean): number | null {
   if (!focused || !readInlineSuggestionsPreferences().emptyLineShortcut) return null
   if (!state.facet(EditorView.editable) || state.readOnly) return null
+  if (!offersPrompt(state)) return null
   const { selection } = state
   if (selection.ranges.length > 1 || !selection.main.empty) return null
   if (state.field(inlinePopupField, false) || state.field(suggestionField, false)) {

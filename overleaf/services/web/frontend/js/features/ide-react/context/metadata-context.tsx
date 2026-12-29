@@ -32,6 +32,8 @@ export type DocumentMetadata = {
   labels: string[]
   packages: Record<string, Command[]>
   packageNames: string[]
+  // Only for Typst files: `title`, `note(body,title:)`
+  definitions?: string[]
 }
 
 type DocumentsMetadata = Record<string, DocumentMetadata>
@@ -43,6 +45,7 @@ export const MetadataContext = createContext<
       commands: Command[]
       labels: Set<string>
       packageNames: Set<string>
+      typstDefinitions?: Record<string, string[]>
     }
   | undefined
 >(undefined)
@@ -209,6 +212,11 @@ export const MetadataProvider: FC<React.PropsWithChildren> = ({ children }) => {
       commands: docs.flatMap(doc => Object.values(doc.packages).flat()),
       labels: new Set(docs.flatMap(doc => doc.labels)),
       packageNames: new Set(docs.flatMap(doc => doc.packageNames)),
+      typstDefinitions: Object.fromEntries(
+        Object.entries(documents).flatMap(([id, { definitions }]) =>
+          definitions ? [[id, definitions]] : []
+        )
+      ),
     }
   }, [documents])
 

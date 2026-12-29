@@ -75,6 +75,8 @@ describe('admin user detail account tab', function () {
       expect((screen.getByRole('button', { name }) as HTMLButtonElement).disabled).to.be.true
     }
     expect(screen.queryByText(/Site administrator access is managed by SSO/)).to.be.null
+    expect(screen.getAllByText('You cannot change your own account this way.')).to.have.length(2)
+    expect(screen.getByText('You cannot reset your own password this way.')).to.exist
   })
 
   it('disables SSO-locked name and admin fields with an explanation', async function () {

@@ -90,6 +90,7 @@ export type ProjectListContextValue = {
   untaggedProjectsCount: number
   projectsPerTag: Record<Tag['_id'], Project[]>
   currentFilterProjectsCount: number
+  trashedProjectsCount: number
   filter: Filter
   selectFilter: (filter: Filter) => void
   selectedTagId?: string | undefined
@@ -389,6 +390,11 @@ export function ProjectListProvider({
     [loadedProjects, filter]
   )
 
+  const trashedProjectsCount = useMemo(
+    () => arrayFilter(loadedProjects, filters.trashed).length,
+    [loadedProjects]
+  )
+
   const selectFilter = useCallback(
     (filter: Filter) => {
       const url = getNavigationUrl({ type: 'filter', filter })
@@ -573,6 +579,7 @@ export function ProjectListProvider({
       updateTag,
       projectsPerTag,
       currentFilterProjectsCount,
+      trashedProjectsCount,
       visibleProjects,
     }),
     [
@@ -613,6 +620,7 @@ export function ProjectListProvider({
       updateTag,
       projectsPerTag,
       currentFilterProjectsCount,
+      trashedProjectsCount,
       visibleProjects,
     ]
   )

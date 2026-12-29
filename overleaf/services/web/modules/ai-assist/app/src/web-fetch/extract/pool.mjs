@@ -14,6 +14,8 @@ const JOB_TIME_PER_MB_MS = 10_000
  * a job whose read has already timed out would otherwise hold memory until it ran.
  */
 const MAX_QUEUED_JOBS = 32
+/** Workers without a job for this long are ended: each holds its parsers in memory. */
+const IDLE_WORKER_MS = 60_000
 /**
  * Each worker may use a quarter of the machine's memory, so the default two
  * together stay within half of it, and a runaway job dies alone, not with the
@@ -36,23 +38,34 @@ export class ExtractWorkerPool {
     jobTimeoutMs = JOB_TIMEOUT_MS,
     workerScript = WORKER_SCRIPT,
     maxQueued = MAX_QUEUED_JOBS,
+    idleMs = IDLE_WORKER_MS,
   } = {}) {
     this.workerCount = workerCount
     this.jobTimeoutMs = jobTimeoutMs
     this.workerScript = workerScript
     this.maxQueued = maxQueued
+    this.idleMs = idleMs
+    this.idleTimer = null
     this.workers = []
     this.idleWorkers = []
     this.queue = []
     this.nextJobId = 1
     this.closed = false
+    // Workers start with the jobs that need them (see _drainQueue)
     this.activeJobs = new Map() // worker -> { jobId, timeout, resolve, reject, job }
+  }
 
-    if (this.workerCount > 0) {
-      for (let i = 0; i < this.workerCount; i++) {
-        this._spawnWorker()
+  /** Ends the workers once none has had a job for `idleMs`. */
+  _endWhenIdle() {
+    clearTimeout(this.idleTimer)
+    if (this.closed || this.activeJobs.size > 0) return
+    this.idleTimer = setTimeout(() => {
+      for (const worker of [...this.idleWorkers]) {
+        this._removeWorker(worker)
+        worker.terminate()
       }
-    }
+    }, this.idleMs)
+    this.idleTimer.unref?.()
   }
 
   _spawnWorker() {
@@ -123,13 +136,15 @@ export class ExtractWorkerPool {
   }
 
   _drainQueue() {
-    if (this.closed || this.queue.length === 0) return
+    if (this.closed) return
+    if (this.queue.length === 0) return this._endWhenIdle()
     if (this.idleWorkers.length === 0) {
-      // A worker is replaced only when a job needs one: a worker script that
+      // A worker is started only when a job needs one: a worker script that
       // dies on start-up must not respawn in a loop
       if (this.workers.length >= this.workerCount) return
       this._spawnWorker()
     }
+    clearTimeout(this.idleTimer)
     const worker = this.idleWorkers.pop()
     const task = this.queue.shift()
 
@@ -191,6 +206,7 @@ export class ExtractWorkerPool {
 
   async destroy() {
     this.closed = true
+    clearTimeout(this.idleTimer)
     for (const [, active] of this.activeJobs) {
       clearTimeout(active.timeout)
       active.reject(webError('Worker pool stopped', { kind: 'content' }))

@@ -18,7 +18,7 @@ function PdfPreviewError({
 }) {
   const { t } = useTranslation()
 
-  const { startCompile } = useCompileContext()
+  const { startCompile, isTypstProject } = useCompileContext()
 
   switch (error) {
     case 'rendering-error-expected':
@@ -193,13 +193,19 @@ function PdfPreviewError({
             {t('no_pdf_error_explanation')}
 
             <ul className="my-1 ps-3">
-              <li>{t('no_pdf_error_reason_unrecoverable_error')}</li>
-              <li>
-                <Trans
-                  i18nKey="no_pdf_error_reason_no_content"
-                  components={{ code: <code /> }}
-                />
-              </li>
+              {isTypstProject ? (
+                <li>{t('no_pdf_error_reason_typst_error')}</li>
+              ) : (
+                <>
+                  <li>{t('no_pdf_error_reason_unrecoverable_error')}</li>
+                  <li>
+                    <Trans
+                      i18nKey="no_pdf_error_reason_no_content"
+                      components={{ code: <code /> }}
+                    />
+                  </li>
+                </>
+              )}
               <li>
                 <Trans
                   i18nKey="no_pdf_error_reason_output_pdf_already_exists"
@@ -304,8 +310,12 @@ function TimedOutLogEntry() {
   const { enableStopOnFirstError } = useStopOnFirstError({
     eventSource: 'timeout',
   })
-  const { startCompile, lastCompileOptions, setAnimateCompileDropdownArrow } =
-    useCompileContext()
+  const {
+    startCompile,
+    lastCompileOptions,
+    setAnimateCompileDropdownArrow,
+    isTypstProject,
+  } = useCompileContext()
 
   const handleEnableStopOnFirstErrorClick = useCallback(() => {
     enableStopOnFirstError()
@@ -352,7 +362,7 @@ function TimedOutLogEntry() {
               />,
             ]}
           />
-          {!lastCompileOptions.stopOnFirstError && (
+          {!isTypstProject && !lastCompileOptions.stopOnFirstError && (
             <>
               {' '}
               <Trans

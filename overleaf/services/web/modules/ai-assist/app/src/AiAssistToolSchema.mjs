@@ -46,21 +46,40 @@ const KNOWN_TYPES = new Set([
   'null',
 ])
 
-const MAX_REF_DEPTH = 8
+// References and unions inside each other. Each one reads what is in it again.
+const MAX_DEPTH = 32
+/** The most text that the references of one schema may add to it. */
+export const MAX_EXPANDED_CHARS = 200_000
 
 /**
  * Inlines `$ref`s into `$defs`/`definitions` and collapses `anyOf`/`oneOf`/
  * `allOf`/`const`, which MCP servers (pydantic, zod) emit constantly and the
  * OpenAPI subset cannot express. Without this a referenced or optional
  * parameter reaches the model as an untyped `{}`.
+ *
+ * A reference to a definition it is already inside becomes a plain object. So
+ * does each one after `budget.left` characters of definitions were inlined:
+ * references to references multiply.
  */
-export function flattenJsonSchema(schema) {
+export function flattenJsonSchema(
+  schema,
+  budget = { left: MAX_EXPANDED_CHARS }
+) {
   const root = schema && typeof schema === 'object' ? schema : {}
   const defs = { ...(root.definitions || {}), ...(root.$defs || {}) }
+  const sizes = new Map()
 
-  function resolve(node, depth) {
+  function spend(name) {
+    if (!sizes.has(name)) sizes.set(name, JSON.stringify(defs[name]).length)
+    if (sizes.get(name) > budget.left) return false
+    budget.left -= sizes.get(name)
+    return true
+  }
+
+  // `path` has the name of each reference around the node, and null for a union
+  function resolve(node, path) {
     if (!node || typeof node !== 'object') return node
-    if (Array.isArray(node)) return node.map(n => resolve(n, depth))
+    if (Array.isArray(node)) return node.map(n => resolve(n, path))
 
     let current = node
     if (typeof current.$ref === 'string') {
@@ -69,15 +88,26 @@ export function flattenJsonSchema(schema) {
         match && Object.hasOwn(defs, match[1]) ? defs[match[1]] : undefined
       const { $ref: _ref, ...rest } = current
       current =
-        target && depth < MAX_REF_DEPTH
-          ? { ...resolve(target, depth + 1), ...rest }
+        target &&
+        path.length < MAX_DEPTH &&
+        !path.includes(match[1]) &&
+        spend(match[1])
+          ? { ...resolve(target, [...path, match[1]]), ...rest }
           : { ...rest, type: rest.type || 'object' }
+    }
+
+    if (
+      path.length >= MAX_DEPTH &&
+      (current.anyOf || current.oneOf || current.allOf)
+    ) {
+      const { anyOf: _a, oneOf: _o, allOf: _l, ...rest } = current
+      current = { ...rest, type: rest.type || 'object' }
     }
 
     const branches = current.anyOf || current.oneOf
     if (Array.isArray(branches) && !current.type) {
       const { anyOf: _a, oneOf: _o, ...rest } = current
-      const resolved = branches.map(b => resolve(b, depth))
+      const resolved = branches.map(b => resolve(b, [...path, null]))
       const concrete = resolved.filter(b => b && b.type !== 'null')
       const nullable = concrete.length < resolved.length
       // Same-typed string branches (enum variants) merge into one enum
@@ -95,17 +125,14 @@ export function flattenJsonSchema(schema) {
 
     if (Array.isArray(current.allOf)) {
       const { allOf, ...rest } = current
-      current = allOf
-        .map(b => resolve(b, depth))
-        .reduce(
-          (merged, part) => ({
-            ...merged,
-            ...part,
-            properties: { ...merged.properties, ...part?.properties },
-            required: [...(merged.required || []), ...(part?.required || [])],
-          }),
-          { ...rest, properties: { ...rest.properties } }
-        )
+      const parts = [rest, ...allOf.map(b => resolve(b, [...path, null]) ?? {})]
+      current = {
+        ...Object.fromEntries(parts.flatMap(part => Object.entries(part))),
+        properties: Object.fromEntries(
+          parts.flatMap(part => Object.entries(part.properties ?? {}))
+        ),
+        required: parts.flatMap(part => part.required || []),
+      }
       if (!Object.keys(current.properties).length) delete current.properties
       current.required = [...new Set(current.required)]
       if (!current.required.length) delete current.required
@@ -124,10 +151,10 @@ export function flattenJsonSchema(schema) {
       if (key === '$defs' || key === 'definitions') continue
       if (key === 'properties' && value && typeof value === 'object') {
         out.properties = Object.fromEntries(
-          Object.entries(value).map(([k, v]) => [k, resolve(v, depth)])
+          Object.entries(value).map(([k, v]) => [k, resolve(v, path)])
         )
       } else if (key === 'items') {
-        out.items = resolve(Array.isArray(value) ? value[0] : value, depth)
+        out.items = resolve(Array.isArray(value) ? value[0] : value, path)
       } else {
         out[key] = value
       }
@@ -135,7 +162,7 @@ export function flattenJsonSchema(schema) {
     return out
   }
 
-  return resolve(root, 0)
+  return resolve(root, [])
 }
 
 function sanitizeNode(node) {

@@ -371,4 +371,81 @@ describe('completion: Automatic', function () {
     ])
     expect(autoDelay(1000, 9)).to.equal(2000)
   })
+
+  /** Runs `body` with the window losing the focus, then getting it back. */
+  async function away(body: () => Promise<void> | void) {
+    const hasFocus = sinon.stub(document, 'hasFocus').returns(false)
+    try {
+      window.dispatchEvent(new Event('blur'))
+      await clock.tickAsync(0)
+      await body()
+      hasFocus.returns(true)
+      window.dispatchEvent(new Event('focus'))
+    } finally {
+      hasFocus.restore()
+    }
+  }
+
+  it('keeps the wait through updates that move neither text nor cursor', async function () {
+    const view = makeView(TEXT)
+    const hasFocus = sinon.stub(document, 'hasFocus').returns(true)
+    try {
+      view.focus()
+      await clock.tickAsync(20)
+      type(view, ' ')
+      await clock.tickAsync(100)
+      view.dispatch({ selection: view.state.selection })
+      view.contentDOM.blur()
+      await clock.tickAsync(20)
+      await clock.tickAsync(180)
+      expect(requests()).to.equal(1)
+    } finally {
+      hasFocus.restore()
+      view.destroy()
+    }
+  })
+
+  it('asks when the author returns, if text and cursor are unchanged', async function () {
+    const view = makeView(TEXT)
+    type(view, ' ')
+    await clock.tickAsync(100)
+    await away(async () => {
+      await clock.tickAsync(1000)
+      expect(requests()).to.equal(0)
+    })
+    await clock.tickAsync(300)
+    expect(requests()).to.equal(1)
+    // Asked once: another absence asks nothing more
+    await away(() => {})
+    await clock.tickAsync(1000)
+    expect(requests()).to.equal(1)
+    view.destroy()
+  })
+
+  it('does not ask on return when the cursor moved meanwhile', async function () {
+    const view = makeView(TEXT)
+    type(view, ' ')
+    await away(() => {
+      view.dispatch({ selection: { anchor: 0 } })
+      view.dispatch({ selection: { anchor: view.state.doc.length } })
+    })
+    await clock.tickAsync(1000)
+    expect(requests()).to.equal(0)
+    view.destroy()
+  })
+
+  it('asks again on return for a suggestion cut off while it streamed', async function () {
+    fetchMock.removeRoutes().clearHistory()
+    fetchMock.post(CHAT, new Promise(() => {}))
+    const view = makeView(TEXT)
+    type(view, ' ')
+    await clock.tickAsync(300)
+    expect(view.state.field(suggestionField)?.status).to.equal('streaming')
+    await away(() => {
+      expect(view.state.field(suggestionField)).to.equal(null)
+    })
+    await clock.tickAsync(300)
+    expect(requests()).to.equal(2)
+    view.destroy()
+  })
 })

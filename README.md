@@ -58,16 +58,32 @@ The editor includes the symbol palette out of the box. Automatic package imports
 
 ### Persistent Data Volumes
 
-Stateful data across all services is mapped cleanly to persistent directories or Docker volumes:
+Stateful data across all services is kept in Docker volumes:
 
-| Host Directory / Volume          | Target Container Path       | Purpose                                                                                      |
+| Volume                           | Target Container Path       | Purpose                                                                                      |
 | :------------------------------- | :-------------------------- | :------------------------------------------------------------------------------------------- |
-| `./data/overleaf`                | `/var/lib/overleaf`         | Overleaf uploaded assets, project files, SQLite caches, and AI transcripts                   |
+| Docker volume `overleaf-data`    | `/var/lib/overleaf`         | Overleaf uploaded assets, project files, SQLite caches, and AI transcripts                   |
 | Docker volume `template-gallery` | `/var/lib/template-gallery` | Template Gallery blobs and catalogue snapshots                                               |
-| `./data/overleaf/log`            | `/var/log/overleaf`         | Service application and access logs                                                          |
-| `./data/mongo`                   | `/data/db`                  | MongoDB replica set database storage                                                         |
-| `./data/redis`                   | `/data`                     | Redis in-memory datastore persistence files                                                  |
+| Docker volume `overleaf-logs`    | `/var/log/overleaf`         | Service application and access logs                                                          |
+| Docker volume `mongo-data`       | `/data/db`                  | MongoDB replica set database storage                                                         |
+| Docker volume `redis-data`       | `/data`                     | Redis in-memory datastore persistence files                                                  |
 | Docker volume `browser-profile`  | `/data/profile`             | Ephemeral user profile storage for the `browser` service (commented out by default)          |
+
+**Upgrading from an earlier version** that stored its data in `./data`. The volumes start empty, so copy the data before the first start, or the instance comes up without users and projects. Run these from the compose directory, with the new `docker-compose.yaml` in place and the images pulled:
+
+```bash
+docker compose down
+docker compose run --rm --no-deps --entrypoint sh \
+  -v ./data/overleaf:/from:ro \
+  overleaf -c 'cp -a /from/. /var/lib/overleaf/ && cp -a /from/log/. /var/log/overleaf/'
+docker compose run --rm --no-deps --entrypoint sh \
+  -v ./data/mongo:/from:ro mongo -c 'cp -a /from/. /data/db/'
+docker compose run --rm --no-deps --entrypoint sh \
+  -v ./data/redis:/from:ro redis -c 'cp -a /from/. /data/'
+docker compose up -d
+```
+
+If you use the Git bridge, copy `./data/git-bridge-data` to the `git-bridge-data` volume in the same way. Keep `./data` until you have checked that your projects open and compile.
 
 ### Running the Browser Service (Optional for AI Web Fetch)
 
@@ -148,7 +164,7 @@ To set up sandboxed compilation:
 
 ### Ports and Access
 
-- **Web Application**: Bound to localhost by default (`127.0.0.1:80:80`), so it is reachable at `http://localhost:80` on the host only. For remote access, put a reverse proxy in front of it, or change the binding to `0.0.0.0:80:80`.
+- **Web Application**: Published on all interfaces by default (`0.0.0.0:80:80`), so it is reachable at `http://localhost:80` and from other machines. For access over the internet, put an HTTPS reverse proxy in front of it. To keep it on the host only, change the binding to `127.0.0.1:80:80`.
 - **Default Admin Account Setup**:
   To create the primary administrator user, run:
   ```bash
@@ -394,7 +410,7 @@ Place an `AGENTS.md` file in the **project root** to give the agent project-spec
 
 Admins configure models at `/admin/ai`. Users opt in under **Account Settings → AI Features**.
 
-AI use is counted in credits (1 credit is $0.001 of provider cost). There is no monthly limit by default. Admins can set one for everyone or for one user, grant credits, and answer requests for more. Enter the model prices at `/admin/ai` first: a model without prices cannot be used. See [AI credits](overleaf/services/web/modules/ai-assist/README.md#ai-credits).
+AI use is counted in credits (1 credit is $0.001 of provider cost). There is no monthly limit by default. Admins can set one for everyone or for one user, grant credits, and answer requests for more. With public registration on, a user without a confirmed email has no monthly credits. Enter the model prices at `/admin/ai` first: a model without prices cannot be used. See [AI credits](overleaf/services/web/modules/ai-assist/README.md#ai-credits).
 
 | Feature                            | Description                                                                                                                                                       |
 | :--------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -678,15 +694,17 @@ Lets other websites open LaTeX snippets, files or zipped projects as a new proje
 
 Module guide: [Open in Overleaf](overleaf/services/web/modules/open-in-overleaf/README.md).
 
-#### Word, Markdown and HTML conversion
+#### Word, Markdown, HTML and EPUB conversion
 
-Overleaf CE's own conversions, powered by Pandoc: **New project** imports Word and Markdown files; the editor exports Word, Markdown and HTML. Off by default.
+**New project** imports Word and Markdown files; the editor exports Word, Markdown, HTML, responsive HTML5 and EPUB, with formulas as MathML. Off by default.
+
+Pandoc converts everything except the HTML5 and EPUB exports of LaTeX projects. TeX4ht makes those with LaTeX itself, in the TeX Live image of the project, so packages, bibliographies and TikZ work as in a compile. Full TeX Live images include it. Typst renders Typst projects first, with their packages, and Pandoc converts the result.
 
 | Environment Variable                   | Default                           | Description                                                          |
 | :------------------------------------- | :-------------------------------- | :------------------------------------------------------------------- |
 | `PANDOC_CONVERSIONS_ENABLED`\*         | `false`                           | Turn on conversions. The legacy `ENABLE_PANDOC_CONVERSIONS=true` also enables them. |
 | `PANDOC_IMAGE`                         | `pandoc:3.14`                       | Pandoc image for `SANDBOXED_COMPILES=true`. Build it locally or specify a published image. |
-| `CLSI_CONVERSION_TIMEOUT_SECONDS`      | `60`                              | Time limit of one conversion.                                        |
+| `CLSI_CONVERSION_TIMEOUT_SECONDS`      | `60`                              | Time limit of one Pandoc or Typst run. TeX4ht gets the compile timeout of the project, 9 minutes at most. |
 
 The standard image also works with `SANDBOXED_COMPILES=false`: it runs its own Pandoc inside the app container, with nothing to build, but without the limits and network block below. That suits a private instance; use sandboxed compiles when others can sign up.
 
@@ -728,7 +746,7 @@ Choose **Current page** in the Recompile menu, or as the compile mode in the edi
 | :-------------------------- | :------ | :------------------------- |
 | `CURRENT_PAGE_COMPILE_ENABLED`\* | `false` | Turn on "Current page" mode for signed-in users. Needs `SANDBOXED_COMPILES=true`. |
 
-Pages stay in memory for 10 minutes after the last compile, 2 GB for the whole server at most.
+Pages stay in memory for 10 minutes after the last compile, 2 GB for the whole server at most. An admin can change the memory in **Admin → Site Compilers**.
 
 #### PhiTeX
 
@@ -740,9 +758,39 @@ Pages stay in memory for 10 minutes after the last compile, 2 GB for the whole s
 
 The TeX Live images of 2019 to 2026 and the full app image have PhiTeX; pull them again before turning this on. With an older image, these projects compile with pdfLaTeX. PhiTeX has a limit of its own, 100 compiles in 20 seconds for each user, in place of the limits for automatic compiles.
 
-Until 10 minutes after the last compile, a document keeps 0.4 to 1.2 GB of memory, dense slides up to 2.5 GB, out of 2 GB for all projects together, enough for 2 to 4 documents. While a user types, it takes about 0.7 of a CPU core.
+Until 10 minutes after the last compile, a document keeps 0.4 to 1.2 GB of memory, dense slides up to 2.5 GB, out of the memory for all projects together in **Admin → Site Compilers**: 2 GB by default, enough for 2 to 4 documents, so raise it before many users have PhiTeX. While a user types, it takes about 0.7 of a CPU core.
 
 What it supports: [PhiTeX](overleaf/server-ce/texlive/phitex/README.md).
+
+#### Typst
+
+[Typst](https://typst.app) is a sixth compiler, for `.typ` files. The editor highlights them, shows their headings in the file outline and the errors of a compile in the logs and next to the line. An admin can turn it off for a user.
+
+| Environment Variable | Default | Description                |
+| :------------------- | :------ | :------------------------- |
+| `TYPST_ENABLED` | `false` | Show Typst in the compiler menu, and edit `.typ` files as text. |
+| `ALL_TYPST_VERSIONS` | every version of the image | The Typst versions to offer, comma-separated and newest first, such as `0.15.1,0.14.2`. All others are off: a project that has one of those compiles with the first of the list. Name only versions that the image has. |
+| `TYPST_PACKAGES_VOLUME` | `typst-packages-cache` | With `SANDBOXED_COMPILES=true`: the Docker volume for the packages that all projects share. |
+
+With `SANDBOXED_COMPILES=true`, Typst runs in an image of its own, so the TeX Live images stay as they are. It has the name `typst:latest` and the registry and namespace of `TEX_LIVE_DOCKER_IMAGE`. Build it:
+
+```bash
+docker build -t dangdoan2003/typst -f overleaf/server-ce/typst/Dockerfile overleaf/server-ce
+```
+
+The image has every stable Typst release from 0.8.0 on, patches too: 0.15.1, 0.15.0, 0.14.2, 0.14.1, 0.14.0, 0.13.1, 0.13.0, 0.12.0, 0.11.1, 0.11.0, 0.10.0, 0.9.0 and 0.8.0. Older ones cannot download packages through a proxy. A project starts with the newest and keeps it until someone picks another one in **Settings → Compiler → Typst version**.
+
+Many packages need a newer Typst, and the compile then says which version: `package requires typst 0.13.0 or newer`. Choose the newest unless an old document needs an older one.
+
+The compiler follows the main document: choosing a `.typ` file switches the project to Typst, and choosing a LaTeX file switches it back. The image has common fonts and Noto for all scripts, and a project can bring its own. The full app image has the same versions, for servers without `SANDBOXED_COMPILES`; the slim one has none.
+
+Typst downloads the packages of [Typst Universe](https://typst.app/universe) (`@preview`) that a document imports, so a new package version works as soon as it is published. Sandboxed compiles still have no network: they reach only `packages.typst.org`, through the app container. When your server needs a proxy, set `HTTPS_PROXY=http://<host>:<port>` on the app container. It works with and without `SANDBOXED_COMPILES`.
+
+Sandboxed compiles share one cache of packages, in the Docker volume `TYPST_PACKAGES_VOLUME`. The app creates it when it starts. The first compile with a package downloads it as before, and a container named `typst-downloader-…` then adds it to the cache in the background. Compiles only read the cache. At 2 GB, the packages that are unused for longest go first; packages of the last 2 hours always stay, and so do all packages for 2 hours after a restart of the app. An admin can change the limit and clear the cache in **Admin → Site Compilers**.
+
+The volume needs no backup: packages can be downloaded again. `docker compose down -v` does not delete it, but `docker volume rm` does. Two installations on one machine need a volume each. Update the Typst image together with the app, as an older one cannot fill the cache.
+
+Jumps between the code and the PDF go by line, not by word, and need Typst 0.9 or newer. The first one after a compile takes about as long as that compile. **Fast [draft]** replaces images with empty frames of the same size. Current page and stop on first error are for LaTeX only: Typst always lays out the whole document, and makes no PDF when there is an error.
 
 #### Python runner
 

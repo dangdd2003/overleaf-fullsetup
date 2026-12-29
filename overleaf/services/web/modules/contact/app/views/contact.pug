@@ -5,11 +5,15 @@ include ../../../../app/views/_mixins/material_symbol
 
 block vars
 	- isWebsiteRedesign = true
+	- ExposedSettings = { ...ExposedSettings, adminEmail: undefined }
 
 mixin contactDetail(icon)
 	.d-flex.gap-2.mb-3
 		div
-			+material-symbol(icon)
+			if icon === 'github' || icon === 'linkedin'
+				span.contact-profile-icon(class=`contact-profile-${icon}` aria-hidden='true')
+			else
+				+material-symbol(icon)
 		div.text-break
 			block
 
@@ -127,3 +131,19 @@ block content
 												strong.d-block #{supportTitle}
 											if supportText
 												span #{supportText}
+						.card
+							.card-body
+								div
+									h2.h5.mb-3= translate('contact_about_developer')
+									+contactDetail('home')
+										strong= translate('contact_developer_homepage')
+										br
+										a(href='https://www.dangdd.dev' target='_blank' rel='noopener noreferrer') https://www.dangdd.dev
+									+contactDetail('github')
+										strong GitHub
+										br
+										a(href='https://github.com/dangdd2003' target='_blank' rel='noopener noreferrer' translate='no') @dangdd2003
+									+contactDetail('linkedin')
+										strong LinkedIn
+										br
+										a(href='https://www.linkedin.com/in/dangdd2003' target='_blank' rel='noopener noreferrer' translate='no') Đăng Đoàn Đình

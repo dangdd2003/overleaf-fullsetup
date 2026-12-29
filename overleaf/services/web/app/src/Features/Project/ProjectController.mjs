@@ -1,6 +1,7 @@
 import { getAdminFeatureOverrides, toolGroupSwitches } from '../Subscription/AdminFeatureOverride.mjs'
 import { hasCurrentPageCompileAccess } from '../Compile/CurrentPageCompileAccess.mjs'
 import { getSafeCompilers } from '../Compile/PhitexAccess.mjs'
+import { canUseTypst } from '../Compile/TypstAccess.mjs'
 import _ from 'lodash'
 import OError from '@overleaf/o-error'
 import crypto from 'node:crypto'
@@ -106,6 +107,7 @@ const updateProjectSettingsSchema = z.object({
   body: z.strictObject({
     compiler: z.string().optional(),
     imageName: z.string().optional(),
+    typstVersion: z.string().optional(),
     png2pdf: z.boolean().optional(),
     mainBibliographyDocId: zz.objectId().optional(),
     name: z.string().optional(),
@@ -124,6 +126,7 @@ const updateProjectSettingsFallbackSchema = z.object({
   body: z.object({
     compiler: z.string().optional(),
     imageName: z.string().optional(),
+    typstVersion: z.string().optional(),
     png2pdf: z.boolean().optional(),
     mainBibliographyDocId: zz.objectId().optional(),
     name: z.string().optional(),
@@ -214,6 +217,13 @@ const _ProjectController = {
 
     if (body.imageName != null) {
       await EditorController.promises.setImageName(projectId, body.imageName)
+    }
+
+    if (body.typstVersion != null) {
+      await EditorController.promises.setTypstVersion(
+        projectId,
+        body.typstVersion
+      )
     }
 
     if (body.png2pdf != null) {
@@ -472,12 +482,30 @@ const _ProjectController = {
       body.projectName != null ? body.projectName.trim() : undefined
     const { template } = body
 
-    const project = await (template === 'example'
-      ? ProjectCreationHandler.promises.createExampleProject(
-          userId,
-          projectName
-        )
-      : ProjectCreationHandler.promises.createBasicProject(userId, projectName))
+    if (
+      (template === 'blank_typst' || template === 'example_typst') &&
+      !(await canUseTypst(userId))
+    ) {
+      return res.status(403).json({
+        message: req.i18n.translate('feature_currently_unavailable'),
+      })
+    }
+
+    const creators = ProjectCreationHandler.promises
+    let project
+    switch (template) {
+      case 'example':
+        project = await creators.createExampleProject(userId, projectName)
+        break
+      case 'blank_typst':
+        project = await creators.createBasicTypstProject(userId, projectName)
+        break
+      case 'example_typst':
+        project = await creators.createExampleTypstProject(userId, projectName)
+        break
+      default:
+        project = await creators.createBasicProject(userId, projectName)
+    }
 
     ProjectAuditLogHandler.addEntryIfManagedInBackground(
       project._id,
@@ -1059,6 +1087,8 @@ const _ProjectController = {
         fullFeatureSet = {
           ...fullFeatureSet,
           offlineMode: userValues.adminOverrides.offlineMode,
+          ...(userValues.adminOverrides.offlineMode === true &&
+            !(fullFeatureSet?.offlineMinutes > 0) && { offlineMinutes: 5 }),
         }
       }
 
@@ -1198,6 +1228,7 @@ const _ProjectController = {
           Settings.maxReconnectGracefullyIntervalMs,
         brandVariation,
         imageNames,
+        typstVersions: Settings.typstVersions,
         gitBridgePublicBaseUrl: Settings.gitBridgePublicBaseUrl,
         gitBridgeEnabled: Features.hasFeature('git-bridge'),
         wsUrl,

@@ -120,11 +120,12 @@ const response = () => ({
 })
 
 describe('cloud jobs', () => {
-  let limited, jobs, links, routes, syncProject, importFolder, runner, linkedRows
+  let allowed, limited, jobs, links, routes, syncProject, importFolder, runner, linkedRows
 
   beforeEach(() => {
     jobs = fakeJobs()
     links = fakeJobs()
+    allowed = true
     linkedRows = []
     mocks.owned = [{ _id: A, name: 'Thesis' }, { _id: B, name: 'Notes' }]
     routes = {}
@@ -135,7 +136,7 @@ describe('cloud jobs', () => {
       provider: 'test',
       jobs: async () => jobs,
       links: async () => links,
-      userAccess: async () => ({ allowed: true, identity: 'one' }),
+      userAccess: async () => ({ allowed, identity: 'one' }),
       openAccount: async () => ({ listProjectFolders: async () => [{ id: 'F1', name: 'Lab' }] }),
       syncProject,
       importFolder,
@@ -249,6 +250,23 @@ describe('cloud jobs', () => {
     expect(res.code).toBe(202)
     await settle(jobs, d => d.filter(j => j.kind === 'sync' && !j.active).length === 2)
     expect(syncProject).toHaveBeenCalledWith(B, ALICE, expect.objectContaining({ revive: true }))
+  })
+
+  it('without access, no route lists cloud folders or starts a job', async () => {
+    allowed = false
+    for (const [route, body] of [
+      ['GET /auth/test/import-folders'],
+      ['POST /auth/test/import-job', { folderIds: ['F1'] }],
+      ['POST /auth/test/bulk-sync', { projectIds: [A] }],
+    ]) {
+      const res = await call(route, body)
+      expect(res.code).toBe(403)
+      expect(res.body.code).toBe('disabled_by_admin')
+    }
+    expect(jobs.docs).toEqual([])
+    allowed = true
+    const res = await call('GET /auth/test/import-folders')
+    expect(res.body.folders.map(folder => folder.folderId)).toEqual(['F1'])
   })
 
   it('the routes that call the provider are rate limited', () => {

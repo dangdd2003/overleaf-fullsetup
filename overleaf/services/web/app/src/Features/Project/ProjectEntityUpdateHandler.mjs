@@ -23,6 +23,7 @@ import TpdsUpdateSender from '../ThirdPartyDataStore/TpdsUpdateSender.mjs'
 import Modules from '../../infrastructure/Modules.mjs'
 import FileWriter from '../../infrastructure/FileWriter.mjs'
 import EditorRealTimeController from '../Editor/EditorRealTimeController.mjs'
+import { canUseTypst, getTypstVersion } from '../Compile/TypstAccess.mjs'
 import { callbackifyMultiResult, callbackify } from '@overleaf/promise-utils'
 import { iterablePaths } from './IterablePath.mjs'
 
@@ -203,6 +204,38 @@ async function updateDocLines(
   return { rev, modified }
 }
 
+const isTypstPath = path => /\.typ$/i.test(path)
+
+// The compiler follows the main file: Typst for a .typ file, LaTeX for others.
+// The LaTeX compiler is remembered while the project is on Typst.
+// Returns nothing when the compiler of the project stays.
+async function _getCompilerUpdate(projectId, rootResourcePath) {
+  if (!Settings.safeCompilers?.includes('typst')) return
+  const project = await ProjectGetter.promises.getProject(projectId, {
+    compiler: 1,
+    latexCompiler: 1,
+    typstVersion: 1,
+    owner_ref: 1,
+  })
+  const isTypst = isTypstPath(rootResourcePath)
+  if (!project || isTypst === (project.compiler === 'typst')) return
+  if (!isTypst) {
+    const { latexCompiler } = project
+    return {
+      compiler: Settings.safeCompilers.includes(latexCompiler)
+        ? latexCompiler
+        : Settings.defaultLatexCompiler,
+    }
+  }
+  if (await canUseTypst(project.owner_ref)) {
+    return {
+      compiler: 'typst',
+      latexCompiler: project.compiler,
+      typstVersion: getTypstVersion(project),
+    }
+  }
+}
+
 async function setRootDoc(projectId, rootDocId) {
   logger.debug({ projectId, rootDocId }, 'setting root doc')
   if (projectId == null || rootDocId == null) {
@@ -214,10 +247,18 @@ async function setRootDoc(projectId, rootDocId) {
       rootDocId
     )
   if (ProjectEntityUpdateHandler.isPathValidForRootDoc(rootResourcePath)) {
+    const update = await _getCompilerUpdate(projectId, rootResourcePath)
     await Project.updateOne(
       { _id: projectId },
-      { rootDoc_id: rootDocId }
+      { rootDoc_id: rootDocId, ...update }
     ).exec()
+    if (update) {
+      EditorRealTimeController.emitToRoom(
+        projectId,
+        'compilerUpdated',
+        update.compiler
+      )
+    }
   } else {
     throw new Errors.UnsupportedFileTypeError(
       'invalid file extension for root doc'
@@ -1140,13 +1181,29 @@ const renameEntity = wrapWithLock(
       logger.error({ err }, 'error sending tpds update')
     }
     await Modules.promises.hooks.fire('fileModified', projectId, entityId, endPath, source)
-    return await DocumentUpdaterHandler.promises.updateProjectStructure(
+    const result = await DocumentUpdaterHandler.promises.updateProjectStructure(
       projectId,
       projectHistoryId,
       userId,
       changes,
       source
     )
+    if (
+      isTypstPath(startPath) !== isTypstPath(endPath) &&
+      entityId.toString() === project.rootDoc_id?.toString() &&
+      ProjectEntityUpdateHandler.isPathValidForRootDoc(endPath)
+    ) {
+      // sets the compiler for the new kind of main file
+      try {
+        await setRootDoc(projectId, entityId)
+      } catch (err) {
+        logger.error(
+          { err, projectId, entityId },
+          'error changing the compiler after a rename'
+        )
+      }
+    }
+    return result
   }
 )
 

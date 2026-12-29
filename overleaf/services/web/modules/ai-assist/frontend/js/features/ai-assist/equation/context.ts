@@ -4,6 +4,8 @@ import { SyntaxNode } from '@lezer/common'
 import { ancestorNodeOfType } from '@/features/source-editor/utils/tree-operations/ancestors'
 import { mathAncestorNode } from '@/features/source-editor/utils/tree-operations/math'
 import { matchingBrace } from '../texgpt/latex-text'
+import { isTypst } from '../writing-tools/typst'
+import { typstSpans, typstWhere } from './typst'
 
 export type MathKind = 'inline' | 'display' | 'align'
 type Container = 'text' | 'caption' | 'heading' | 'cell'
@@ -65,6 +67,7 @@ function mathContent(node: SyntaxNode): { from: number; to: number } {
 
 /** What kind of place the anchor is in, from the editor's syntax tree. */
 export function cursorWhere(state: EditorState, pos: number): CursorWhere {
+  if (isTypst(state)) return typstWhere(state.doc.toString(), pos)
   const line = state.doc.lineAt(pos)
   if (COMMENT_START.test(state.sliceDoc(line.from, pos))) return { kind: 'refused' }
   ensureSyntaxTree(state, line.to, 500)
@@ -318,10 +321,73 @@ function growEnd(doc: string, anchorTo: number, to: number, hi: number): number 
 }
 
 /** The editable window around the anchor (see the spec, Context → Passage). */
+// lines of Typst that are not part of a paragraph
+const TYPST_STOP_LINE = /^\s*(?:$|\/\/|=+\s|#|\$|```)|\$\s*$/
+const TYPST_LIST_ITEM = /^\s*(?:[-+/]|\d+\.)\s+/
+const TYPST_COMMENT = /(?<!:)\/\/|\/\*/
+
+/**
+ * The sentence around the anchor in its paragraph and content block. It never
+ * cuts through brackets or math.
+ */
+function typstPassage(
+  doc: string,
+  anchor: { from: number; to: number },
+  where: { from: number; to: number }
+) {
+  let lo = lineStart(doc, anchor.from)
+  while (lo > 0 && !TYPST_LIST_ITEM.test(doc.slice(lo, anchor.from))) {
+    const from = lineStart(doc, lo - 1)
+    const line = doc.slice(from, lo - 1)
+    if (TYPST_STOP_LINE.test(line) || TYPST_COMMENT.test(line)) break
+    lo = from
+  }
+  lo += TYPST_LIST_ITEM.exec(doc.slice(lo, anchor.from))?.[0].length ?? 0
+  lo += /^\s*=+\s+/.exec(doc.slice(lo, anchor.from))?.[0].length ?? 0
+  let hi = lineEnd(doc, anchor.to)
+  const comment = doc.slice(anchor.to, hi).search(TYPST_COMMENT)
+  if (comment !== -1) {
+    hi = anchor.to + comment
+  } else if (!/^\s*=+\s/.test(doc.slice(lineStart(doc, anchor.from), hi))) {
+    while (hi < doc.length) {
+      const to = lineEnd(doc, hi + 1)
+      const line = doc.slice(hi + 1, to)
+      if (TYPST_STOP_LINE.test(line) || TYPST_LIST_ITEM.test(line)) break
+      if (TYPST_COMMENT.test(line)) break
+      hi = to
+    }
+  }
+  lo = Math.max(lo, where.from)
+  hi = Math.min(hi, where.to)
+
+  const spans = typstSpans(doc)
+  // code, raw text and comments over several lines end the paragraph
+  // spans are in the order they open, so each newline is searched once
+  let newline = -1
+  for (const { open, close } of spans) {
+    if (newline < open) newline = doc.indexOf('\n', open)
+    if (newline < 0) newline = doc.length
+    if (newline >= close) continue
+    if (close <= anchor.from) lo = Math.max(lo, close)
+    else if (open >= anchor.to) hi = Math.min(hi, open)
+  }
+  lo = Math.min(lo, anchor.from)
+  hi = Math.max(hi, anchor.to)
+  let from = lo + startBefore(doc.slice(lo, anchor.from))
+  let to = anchor.to + endAfter(doc.slice(anchor.to, hi))
+  // outermost first, so the cut ends up outside of all of them
+  for (const { open, close } of spans) {
+    if (open < from && from < close && close <= anchor.from) from = close
+    if (open < to && to < close && open >= anchor.to) to = open
+  }
+  return { from, to }
+}
+
 export function findPassage(
   doc: string,
   anchor: { from: number; to: number },
-  where: CursorWhere
+  where: CursorWhere,
+  typst = false
 ): PassageParts {
   const parts = (from: number, to: number): PassageParts => ({
     from,
@@ -335,6 +401,10 @@ export function findPassage(
     const from = Math.max(lineStart(doc, anchor.from), where.from)
     const to = Math.min(lineEnd(doc, anchor.to), where.to)
     return parts(Math.min(from, anchor.from), Math.max(to, anchor.to))
+  }
+  if (typst) {
+    const found = typstPassage(doc, anchor, where)
+    return parts(found.from, found.to)
   }
   if (anchor.to > anchor.from && crossesStop(doc.slice(anchor.from, anchor.to))) {
     return parts(anchor.from, anchor.to)

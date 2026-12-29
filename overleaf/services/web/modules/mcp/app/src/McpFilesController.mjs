@@ -38,6 +38,11 @@ const SEARCH_BATCH_SIZE = 10
 // Caps on search parameters, so one request cannot ask for an unbounded reply.
 const MAX_SEARCH_MATCHES = 500
 const MAX_SEARCH_CONTEXT_LINES = 20
+const MAX_SEARCH_QUERY_CHARS = 1000
+// The longest path a project can hold (SafePath), and so the longest glob
+const MAX_PATH_CHARS = 1024
+// Character pairs that one search for similar paths may compare
+const MAX_SUGGEST_WORK = 20_000_000
 // Document text copied into the regex worker for one search. A larger project
 // is refused, and the caller is told to narrow the search with path or glob.
 const MAX_REGEX_SEARCH_CHARS = 16 * 1024 * 1024
@@ -184,6 +189,8 @@ function editDistance(a, b) {
  * @returns {string[]} at most `limit` paths, closest first
  */
 export function suggestPaths(target, paths, limit = 5) {
+  if (target.length > MAX_PATH_CHARS) return []
+  let work = MAX_SUGGEST_WORK
   const want = target.toLowerCase()
   const wantBase = path.basename(want)
   const threshold = Math.max(2, Math.ceil(wantBase.length * 0.4))
@@ -198,6 +205,8 @@ export function suggestPaths(target, paths, limit = 5) {
     ) {
       continue
     }
+    work -= lower.length * want.length + lowerBase.length * wantBase.length
+    if (work < 0) break
     let distance = Math.min(
       editDistance(lower, want),
       editDistance(lowerBase, wantBase)
@@ -1072,6 +1081,12 @@ async function searchFiles(req, res) {
   const query = req.query?.query
   if (!query || typeof query !== 'string' || !query.trim()) {
     return McpErrors.send(res, McpErrors.CODES.VALIDATION, 'query is required')
+  }
+  if (query.length > MAX_SEARCH_QUERY_CHARS) {
+    return invalid(res, `query must be at most ${MAX_SEARCH_QUERY_CHARS} characters`)
+  }
+  if (String(req.query.glob ?? '').length > MAX_PATH_CHARS) {
+    return invalid(res, `glob must be at most ${MAX_PATH_CHARS} characters`)
   }
 
   const regex = isTrueParam(req.query?.regex)

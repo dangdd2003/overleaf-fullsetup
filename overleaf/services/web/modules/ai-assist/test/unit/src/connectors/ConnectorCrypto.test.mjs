@@ -174,5 +174,31 @@ describe('ConnectorCrypto', function () {
       Settings.aiAssistEncryptorOptions = undefined
       expect(await upgradeStored(model, {}, 'k', sealed, CONTEXT)).to.be.false
     })
+
+    it('opens values sealed with the previous raw-password HMAC while sealing with HKDF', async function () {
+      const crypto = await import('node:crypto')
+      const options = encryptorOptions(SECRET_A)
+      const json = JSON.stringify({ token: 'prev-mac' })
+      const rawMac = crypto.default
+        .createHmac('sha256', SECRET_A)
+        .update(JSON.stringify(['ai-assist', CONTEXT, json]))
+        .digest('base64')
+      const oldSealed = await new AccessTokenEncryptor(options).promises.encryptJson({
+        json,
+        mac: rawMac,
+      })
+      expect(await open(oldSealed, CONTEXT)).to.deep.equal({ token: 'prev-mac' })
+
+      const freshSealed = await seal({ token: 'hkdf-mac' }, CONTEXT)
+      const { mac: freshMac, json: freshJson } = await new AccessTokenEncryptor(
+        options
+      ).promises.decryptToJson(freshSealed)
+      const freshRawMac = crypto.default
+        .createHmac('sha256', SECRET_A)
+        .update(JSON.stringify(['ai-assist', CONTEXT, freshJson]))
+        .digest('base64')
+      expect(freshMac).to.not.equal(freshRawMac)
+      expect(await open(freshSealed, CONTEXT)).to.deep.equal({ token: 'hkdf-mac' })
+    })
   })
 })

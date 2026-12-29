@@ -600,6 +600,11 @@ async function initialize(webRouter, privateApiRouter, publicApiRouter) {
       ProjectListController.projectListPage
     )
   }
+  webRouter.get(
+    '/project/trashed/count',
+    AuthenticationController.requireLogin(),
+    ProjectListController.getTrashedProjectsCount
+  )
   webRouter.post(
     '/project/new',
     AuthenticationController.requireLogin(),
@@ -1170,6 +1175,17 @@ async function initialize(webRouter, privateApiRouter, publicApiRouter) {
       AdminController.openSockets
     )
   }
+
+  webRouter.post(
+    '/admin/site-compilers',
+    AuthorizationMiddleware.ensureUserIsSiteAdmin,
+    AdminController.updateCompilerPolicy
+  )
+  privateApiRouter.get(
+    '/internal/compiler-policy',
+    AuthenticationController.requirePrivateApiAuth(),
+    AdminController.compilerPolicy
+  )
 
   if (!Features.hasFeature('saas')) {
     webRouter.post(

@@ -1,9 +1,11 @@
 import { useState, useEffect, useCallback } from 'react'
+import { useTranslation } from 'react-i18next'
 import SocketIoShim from '@/ide/connection/SocketIoShim'
 import type { Socket } from '@/features/ide-react/connection/types/socket'
 import type { DebugInfo, SocketState } from './types'
 
 export function useSocketManager() {
+  const { t } = useTranslation()
   const [socket, setSocket] = useState<Socket | null>(null)
   const [autoping, setAutoping] = useState<boolean>(false)
 
@@ -37,7 +39,9 @@ export function useSocketManager() {
     const newSocket = SocketIoShim.connect(parsedURL.origin, {
       resource: parsedURL.pathname.slice(1),
       'auto connect': false,
-      'connect timeout': 30 * 1000,
+      // Per transport: how long a network that silently drops websockets delays
+      // the fallback to polling
+      'connect timeout': 10 * 1000,
       'force new connection': true,
       query: new URLSearchParams({ debugging: 'true' }).toString(),
       reconnect: false,
@@ -54,9 +58,9 @@ export function useSocketManager() {
       ...prev,
       connected: false,
       connecting: false,
-      lastError: 'Manually disconnected',
+      lastError: t('socket_disconnected_manually'),
     }))
-  }, [socket])
+  }, [socket, t])
 
   const forceReconnect = useCallback(() => {
     disconnectSocket()
@@ -123,7 +127,7 @@ export function useSocketManager() {
         ...prev,
         connected: false,
         connecting: false,
-        lastError: `Disconnected: ${reason}`,
+        lastError: t('socket_disconnected_reason', { reason }),
       }))
     })
 
@@ -131,7 +135,9 @@ export function useSocketManager() {
       setSocketState(prev => ({
         ...prev,
         connecting: false,
-        lastError: `Connection error: ${error?.message || 'Unknown'}`,
+        lastError: t('socket_connection_error', {
+          error: error?.message || t('unknown'),
+        }),
       }))
     })
 
@@ -140,7 +146,7 @@ export function useSocketManager() {
     return () => {
       socket.disconnect()
     }
-  }, [sendPing, socket])
+  }, [sendPing, socket, t])
 
   useEffect(() => {
     const updateNetworkInfo = () => {

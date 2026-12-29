@@ -59,6 +59,7 @@ function NewProjectButton({
 }: NewProjectButtonProps) {
   const { t } = useTranslation()
   const { templateLinks } = getMeta('ol-ExposedSettings')
+  const typstAvailable = getMeta('ol-safeCompilers')?.includes('typst')
   const [modal, setModal] =
     useState<Nullable<NewProjectButtonModalVariant>>(null)
   const portalTemplates = getMeta('ol-portalTemplates') || []
@@ -212,6 +213,20 @@ function NewProjectButton({
                 {t('blank_project')}
               </OLDropdownItem>
             </li>
+            {typstAvailable && (
+              <li role="none">
+                <OLDropdownItem
+                  onClick={e =>
+                    handleModalMenuClick(e, {
+                      modalVariant: 'blank_typst_project',
+                      dropdownMenuEvent: 'blank-typst-project',
+                    })
+                  }
+                >
+                  {t('blank_typst_project')}
+                </OLDropdownItem>
+              </li>
+            )}
             <OLDropdownDivider />
             <OLDropdownHeader aria-hidden="true">
               {t('import')}
@@ -308,6 +323,20 @@ function NewProjectButton({
                 {t('example_project')}
               </OLDropdownItem>
             </li>
+            {typstAvailable && (
+              <li role="none">
+                <OLDropdownItem
+                  onClick={e =>
+                    handleModalMenuClick(e, {
+                      modalVariant: 'example_typst_project',
+                      dropdownMenuEvent: 'example-typst-project',
+                    })
+                  }
+                >
+                  {t('example_typst_project')}
+                </OLDropdownItem>
+              </li>
+            )}
             {portalTemplates.map((portalTemplate, index) => (
               <li role="none" key={`portal-template-${index}`}>
                 <OLDropdownItem

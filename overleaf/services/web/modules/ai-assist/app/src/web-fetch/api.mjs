@@ -6,6 +6,7 @@ import { REQUEST_TIMEOUT_MS } from "./transport.mjs";
 import {
   KEY_REFUSED_STATUSES,
   TAVILY_KEY_STATUSES,
+  scrubSecrets,
   webError,
 } from "./util.mjs";
 
@@ -33,8 +34,9 @@ export function cleanUpstreamDetail(text) {
     : plain;
 }
 
-export async function upstreamError(res, label, type) {
-  const raw = await res.text().catch(() => "");
+export async function upstreamError(res, label, type, secrets = []) {
+  // Before anything is cut: an upstream can echo the key it was sent
+  const raw = scrubSecrets(await res.text().catch(() => ""), secrets);
   let detail = /<html|<!doctype/i.test(raw) ? "" : cleanUpstreamDetail(raw);
   try {
     const parsed = JSON.parse(raw);
@@ -178,6 +180,13 @@ export async function upstreamError(res, label, type) {
   return webError(message, { status: res.status, hint });
 }
 
+/** The credentials a request's headers carry. */
+function headerSecrets(headers) {
+  return Object.entries(headers || {})
+    .filter(([name]) => /auth|key|token|cookie|secret/i.test(name))
+    .flatMap(([, value]) => [String(value), String(value).replace(/^\w+\s+/, "")]);
+}
+
 /** A provider API request, bounded in time, with its failure explained for the model. */
 export async function apiRequest(
   url,
@@ -192,6 +201,7 @@ export async function apiRequest(
 ) {
   const timeout = AbortSignal.timeout(timeoutMs);
   const combined = AbortSignal.any([signal, timeout].filter(Boolean));
+  const secrets = headerSecrets(init?.headers);
   let res;
   try {
     res = await fetchWithRetry(
@@ -208,12 +218,12 @@ export async function apiRequest(
       });
     }
     throw webError(
-      `Could not reach ${label}: ${err?.cause?.code || err?.message || "network error"}.`,
+      `Could not reach ${label}: ${scrubSecrets(err?.cause?.code || err?.message || "network error", secrets)}.`,
       { kind: "network" },
     );
   }
   noteSearchResponse(res.status);
-  if (!res.ok) throw await upstreamError(res, label, providerType);
+  if (!res.ok) throw await upstreamError(res, label, providerType, secrets);
   return res;
 }
 

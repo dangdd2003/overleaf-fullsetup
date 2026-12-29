@@ -79,3 +79,30 @@ describe('describeWebFailure', function () {
     ).to.equal('Web search isn’t set up')
   })
 })
+
+describe('describeWebFailure for web_search', function () {
+  const advice =
+    ' No live results came back. Do not name or cite any paper, page or fact as found by this search; tell the user the search failed.'
+
+  it('tells a timeout, a provider failure and no setup apart', function () {
+    const timeout = describeWebFailure(
+      'web_search',
+      `Web search timed out after 45s: [searxng:0]: No answer within 45s.${advice}`
+    )
+    expect(timeout.title).to.equal('Web search timed out')
+    expect(timeout.attempts.map(a => a.kind)).to.deep.equal(['timeout'])
+    expect(timeout.raw).not.to.include('No live results')
+
+    const failed = describeWebFailure(
+      'web_search',
+      `All web search endpoints failed: [exa:0]: Exa returned HTTP 500.${advice}`
+    )
+    expect(failed.title).to.equal('Web search failed')
+
+    const none = describeWebFailure(
+      'web_search',
+      `No eligible web search provider.${advice}`
+    )
+    expect(none.title).to.equal('Web search isn’t set up')
+  })
+})

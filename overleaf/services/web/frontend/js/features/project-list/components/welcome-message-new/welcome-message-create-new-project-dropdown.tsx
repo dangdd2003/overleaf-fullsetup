@@ -69,6 +69,7 @@ function WelcomeMessageCreateNewProjectDropdown({
     getMeta('ol-ExposedSettings').enablePandocConversions
 
   const { isOverleaf } = getMeta('ol-ExposedSettings')
+  const typstAvailable = getMeta('ol-safeCompilers')?.includes('typst')
   const [githubMenu] = importOverleafModules('importProjectFromGithubMenu')
   const GithubMenu: JSXElementConstructor<{
     onClick: (e: React.MouseEvent) => void
@@ -133,6 +134,23 @@ function WelcomeMessageCreateNewProjectDropdown({
             {t('blank_project')}
           </OLDropdownItem>
         </li>
+        {typstAvailable && (
+          <li role="none">
+            <OLDropdownItem
+              as="button"
+              onClick={e =>
+                handleDropdownItemClick(
+                  e,
+                  'blank_typst_project',
+                  'blank-typst-project'
+                )
+              }
+              tabIndex={-1}
+            >
+              {t('blank_typst_project')}
+            </OLDropdownItem>
+          </li>
+        )}
         <li role="none">
           <OLDropdownItem
             as="button"
@@ -144,6 +162,23 @@ function WelcomeMessageCreateNewProjectDropdown({
             {t('example_project')}
           </OLDropdownItem>
         </li>
+        {typstAvailable && (
+          <li role="none">
+            <OLDropdownItem
+              as="button"
+              onClick={e =>
+                handleDropdownItemClick(
+                  e,
+                  'example_typst_project',
+                  'example-typst-project'
+                )
+              }
+              tabIndex={-1}
+            >
+              {t('example_typst_project')}
+            </OLDropdownItem>
+          </li>
+        )}
         <li role="none">
           <OLDropdownItem
             as="button"

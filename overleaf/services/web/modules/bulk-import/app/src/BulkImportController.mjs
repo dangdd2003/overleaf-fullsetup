@@ -14,6 +14,7 @@ import {
   zz,
 } from "../../../../app/src/infrastructure/Validation.mjs";
 import { hasAccess } from "./BulkImportAccess.mjs";
+import { canUseTypst } from "../../../../app/src/Features/Compile/TypstAccess.mjs";
 import { detectCompiler } from "./CompilerDetector.mjs";
 
 const importProjectSchema = z.object({
@@ -51,7 +52,7 @@ async function importProject(req, res) {
         Path.basename(body.name, ".zip"),
         zipPath,
       );
-    const { mainDocument, compiler } = await detectSettings(project);
+    const { mainDocument, compiler } = await detectSettings(project, userId);
     res.json({
       success: true,
       project_id: project._id,
@@ -69,7 +70,7 @@ async function importProject(req, res) {
   }
 }
 
-async function detectSettings(project) {
+async function detectSettings(project, userId) {
   let mainDocument = null;
   let compiler = project.compiler;
   try {
@@ -80,7 +81,11 @@ async function detectSettings(project) {
     if (rootDoc) {
       mainDocument = rootDoc.rootResourcePath.replace(/^\//, "");
       const docs = await ProjectEntityHandler.promises.getAllDocs(project._id);
-      const detected = detectCompiler(docs, rootDoc.rootResourcePath);
+      const detected = detectCompiler(
+        docs,
+        rootDoc.rootResourcePath,
+        await canUseTypst(userId),
+      );
       if (detected && detected !== compiler) {
         await ProjectOptionsHandler.promises.setCompiler(project._id, detected);
         compiler = detected;

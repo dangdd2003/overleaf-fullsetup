@@ -1,12 +1,13 @@
+import { formatOf } from '../../../../../../shared/file-format.mjs'
 import { cursorContext } from '../../inline-context/cursor-context'
 import { ALL_MATH_ENVS, ALL_TABLE_ENVS, envRole } from '../../completion/structure'
 import { maskComments } from '../../texgpt/latex-text'
 import { SelectionCue, SelectionKind, SelectionScope } from './selection-types'
 
 /**
- * Classifies a highlighted LaTeX selection by the structure it is, so the
- * quick actions offered for it fit what it is. Pure string work: the editor
- * hands over the text and offsets it already has.
+ * Classifies a highlighted selection by the structure it is in its file's
+ * format, so the quick actions offered for it fit what it is. Pure string
+ * work: the editor hands over the text and offsets it already has.
  */
 
 const BEGIN = /\\begin\s*\{([^}]*)\}/g
@@ -32,6 +33,8 @@ const COMMAND = /\\[A-Za-z@]+\*?/g
 const WORD = /\p{L}{2,}/gu
 
 const CITE_COMMAND = /\\[A-Za-z]*cite[A-Za-z]*\*?(?![a-zA-Z@])/
+/** A Typst `@key` or `#cite`, and a Markdown `[@key]`. */
+const AT_CITATION = /(?:^|[\s[(;~])@[\p{L}_][\p{L}\p{N}_:.-]*|#cite\s*\(/u
 const CLAIM =
   /\b(?:(?:studies|research|work|experiments|evidence|literature)\s+(?:has\s+|have\s+)?(?:shows?|shown|suggests?|suggested|demonstrated?|indicates?|found)|it\s+is\s+(?:well[-\s])?(?:known|established|accepted)|widely\s+(?:used|adopted|accepted|studied)|state[-\s]of[-\s]the[-\s]art|has\s+been\s+(?:shown|demonstrated|reported)|(?:previous|prior|recent|existing)\s+(?:work|works|studies|research|approaches|methods))\b/i
 const CONTRACTION = /\b(?:\p{L}+n['’]t|\p{L}+['’](?:re|ve|ll|d|m)|it['’]s|that['’]s|there['’]s|let['’]s|here['’]s|what['’]s)\b/iu
@@ -142,7 +145,7 @@ function textCues(kind: SelectionKind, masked: string): SelectionCue[] {
   if (kind !== 'prose') return []
 
   const cues: SelectionCue[] = []
-  if (CLAIM.test(prose) && !CITE_COMMAND.test(masked)) {
+  if (CLAIM.test(prose) && !CITE_COMMAND.test(masked) && !AT_CITATION.test(masked)) {
     cues.push('uncited_claim')
   }
   if (CONTRACTION.test(prose) || count(prose, INFORMAL_WORD) >= MIN_INFORMAL) {
@@ -163,8 +166,77 @@ function textCues(kind: SelectionKind, masked: string): SelectionCue[] {
   return cues
 }
 
+const FENCE_LINE = /^\s*(```|~~~)/gm
+const LIST_LINE = /^\s*(?:[-+*]|\d+[.)])\s+\S/
+const TYPST_HEADING = /^=+[ \t]/
+const TYPST_TABLE = /#table\s*\(|^\s*table\(/m
+const TYPST_FIGURE = /#(?:figure|image)\s*\(|^\s*(?:figure|image)\(/m
+const TYPST_STATEMENT = /^\s*#(?:let|set|show|import|include|if|for|while)\b/
+const MARKDOWN_HEADING = /^#{1,6}[ \t]/
+const MARKDOWN_TABLE =
+  /^\s*\|?\s*:?-{3,}:?\s*\|[\s|:-]*$|^\s*\|.*\|\s*\n\s*\|.*\|\s*$/m
+const MARKDOWN_IMAGE = /^!\[[^\]]*\]\([^)]*\)(?:\{[^}]*\})?$/
+
+type Kind = [kind: SelectionKind, inline?: boolean]
+
+/** Words make prose; anything else is markup, offered as code. */
+function proseOrCode(text: string): Kind {
+  return [(text.match(WORD)?.length ?? 0) >= MIN_WORDS ? 'prose' : 'code']
+}
+
+function isList(text: string): boolean {
+  return text.split('\n').filter(line => LIST_LINE.test(line)).length >= 2
+}
+
+function isHeading(text: string, pattern: RegExp): boolean {
+  return pattern.test(text) && text.split('\n').length <= MAX_HEADING_LINES
+}
+
+function typstKind(text: string): Kind {
+  const trimmed = text.trim()
+  if (trimmed.startsWith('```')) return ['code']
+  if (isHeading(trimmed, TYPST_HEADING)) return ['heading']
+  if (TYPST_TABLE.test(trimmed)) return ['table']
+  if (TYPST_FIGURE.test(trimmed)) return ['figure']
+  // Spaces inside the dollars are what make Typst math a display
+  if (wraps(trimmed, '$', '$')) return ['math', !/^\$\s[\s\S]*\s\$$/.test(trimmed)]
+  if (TYPST_STATEMENT.test(trimmed)) return ['code']
+  return isList(trimmed) ? ['list'] : proseOrCode(trimmed)
+}
+
+function markdownKind(text: string): Kind {
+  const trimmed = text.trim()
+  if (trimmed.search(FENCE_LINE) !== -1) return ['code']
+  if (isHeading(trimmed, MARKDOWN_HEADING)) return ['heading']
+  if (MARKDOWN_TABLE.test(trimmed)) return ['table']
+  if (MARKDOWN_IMAGE.test(trimmed)) return ['figure']
+  const wrap = mathWrap(trimmed)
+  if (wrap) return ['math', wrap === 'inline']
+  return isList(trimmed) ? ['list'] : proseOrCode(trimmed)
+}
+
+/** The scope of a selection in a file that is not LaTeX. */
+function otherScope(
+  text: string,
+  [kind, inline = false]: Kind
+): SelectionScope {
+  return {
+    kind,
+    env: null,
+    lines: text.split('\n').length,
+    numeric: numericFor(kind, text),
+    inline,
+    cues: textCues(kind, text),
+  }
+}
+
 /** The kind a text gets from its own structure, before any context is known. */
 export function classifySelectionText(text: string, path: string): SelectionScope {
+  const format = formatOf(path)
+  if (format === 'typst') return otherScope(text, typstKind(text))
+  if (format === 'markdown') return otherScope(text, markdownKind(text))
+  if (format === 'code') return otherScope(text, ['code'])
+  if (format === 'text') return otherScope(text, ['prose'])
   const masked = maskComments(text)
   const trimmed = masked.trim()
   const lines = text.split('\n').length
@@ -178,7 +250,7 @@ export function classifySelectionText(text: string, path: string): SelectionScop
   })
   const names = [...masked.matchAll(BEGIN)].map(match => match[1].trim())
 
-  if (/\.bib$/i.test(path)) return scope('bibtex')
+  if (format === 'bib') return scope('bibtex')
 
   const tikz = TIKZ_ENV.exec(masked)
   if (tikz) return scope('tikz', tikz[1])
@@ -256,6 +328,18 @@ function inlineMathBefore(doc: string, from: number): boolean {
   )
 }
 
+/** The kind a Typst or Markdown selection gets from what is open before it. */
+function openBefore(before: string, format: 'typst' | 'markdown'): Kind | null {
+  if ((before.match(FENCE_LINE)?.length ?? 0) % 2 === 1) return ['code']
+  if (format === 'markdown') {
+    return (before.match(/^\s*\$\$|\$\$\s*$/gm)?.length ?? 0) % 2 === 1
+      ? ['math']
+      : null
+  }
+  const paragraph = before.slice(paragraphStart(before))
+  return oddSingleDollar(paragraph) ? ['math', true] : null
+}
+
 /**
  * The kind a text gets in its document: its own structure first, and for
  * prose or plain LaTeX, the heading, preamble, math or environment around it.
@@ -268,6 +352,12 @@ export function classifySelectionInDoc(
 ): SelectionScope {
   const text = doc.slice(from, to)
   const scope = classifySelectionText(text, path)
+  const format = formatOf(path)
+  if (format === 'typst' || format === 'markdown') {
+    const around = openBefore(doc.slice(0, from), format)
+    return around ? otherScope(text, around) : scope
+  }
+  if (format !== 'latex') return scope
   const bareRows = scope.kind === 'table' && scope.env === null
   if (scope.kind !== 'prose' && scope.kind !== 'latex' && !bareRows) {
     return scope

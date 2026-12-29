@@ -11,6 +11,7 @@ import { findEntityByPath, pathInFolder } from '@/features/file-tree/util/path'
 import { syncCreateEntity } from '@/features/file-tree/util/sync-mutation'
 import useEventListener from '@/shared/hooks/use-event-listener'
 import { Folder } from '@ol-types/folder'
+import { parseTypstLog } from '../../../../../shared/typst-log.mjs'
 import { errorExcerpt, excerptAround } from './tools/compile-result'
 import { withPdfStatus } from './pdf-status'
 import { readPdfViewerSnapshot } from '../pdf/viewer-state'
@@ -281,6 +282,19 @@ function warningsOf(entries: any): LogEntrySummary[] {
     .map(toLogEntrySummary)
 }
 
+/** A Typst log, when the editor's LaTeX parser found no errors in it. */
+function withTypstDiagnostics(
+  errors: LogEntrySummary[],
+  warnings: LogEntrySummary[],
+  rawLog?: string | null
+) {
+  if (errors.length === 0 && rawLog) {
+    const typst = parseTypstLog(rawLog)
+    if (typst.errors.length || typst.warnings.length) return typst
+  }
+  return { errors, warnings }
+}
+
 export function toLastCompile(
   entries: any,
   rawLog?: string | null
@@ -293,11 +307,11 @@ export function toLastCompile(
     return summary
   })
   const warnings = warningsOf(entries)
-  const status = errors.length > 0 ? 'failure' : 'success'
+  const diagnostics = withTypstDiagnostics(errors, warnings, rawLog)
+  const status = diagnostics.errors.length > 0 ? 'failure' : 'success'
   return {
     status,
-    errors,
-    warnings,
+    ...diagnostics,
     rawLog: rawLog ?? null,
   }
 }
@@ -416,12 +430,11 @@ export function toCompileOutcome(
     return summary
   })
 
-  const warnings = warningsOf(entries)
+  const diagnostics = withTypstDiagnostics(errors, warningsOf(entries), rawLog)
 
   return {
-    status: status ?? (errors.length > 0 ? 'failure' : 'success'),
-    errors,
-    warnings,
+    status: status ?? (diagnostics.errors.length > 0 ? 'failure' : 'success'),
+    ...diagnostics,
   }
 }
 
@@ -1853,6 +1866,8 @@ export function useProjectHandle({
         payload.compiler = settingsToUpdate.compiler
       if (settingsToUpdate.imageName !== undefined)
         payload.imageName = settingsToUpdate.imageName
+      if (settingsToUpdate.typstVersion !== undefined)
+        payload.typstVersion = settingsToUpdate.typstVersion
       if (rootDocId !== undefined) payload.rootDocId = rootDocId
       if (settingsToUpdate.draft !== undefined)
         payload.draft = settingsToUpdate.draft

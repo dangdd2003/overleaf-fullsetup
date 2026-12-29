@@ -51,4 +51,14 @@ describe('PhitexAccess', function () {
       'phitex',
     ])
   })
+
+  it('leaves Typst out of the compilers of a user switched off', async function (ctx) {
+    ctx.settings.safeCompilers = ['pdflatex', 'typst']
+    expect(await ctx.getSafeCompilers('user-id')).to.deep.equal([
+      'pdflatex',
+      'typst',
+    ])
+    ctx.override.withArgs('user-id', 'typst').resolves(false)
+    expect(await ctx.getSafeCompilers('user-id')).to.deep.equal(['pdflatex'])
+  })
 })

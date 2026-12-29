@@ -6,6 +6,7 @@ import {
   TextRange,
   trimRange,
 } from './latex-text'
+import { editingTypst } from '../writing-tools/typst'
 
 export type GeneratorId = 'title' | 'abstract' | 'keywords'
 
@@ -173,6 +174,11 @@ export function newBlock(
   value: string | string[],
   docClass: string | null
 ): string {
+  // Typst has no fixed title or abstract commands: the text alone
+  if (editingTypst()) {
+    if (id === 'keywords') return `*Keywords:* ${keywordList(value).join(', ')}`
+    return id === 'title' ? `= ${single(value)}` : single(value)
+  }
   if (id === 'keywords') return newKeywordsBlock(keywordList(value), docClass)
   const text = single(value)
   return id === 'title'
@@ -181,7 +187,16 @@ export function newBlock(
 }
 
 /** The fixed task a generator sends instead of the author's words. */
-export function generatorTask(id: GeneratorId): string {
+export function generatorTask(id: GeneratorId, typst = false): string {
+  if (typst && id === 'title') {
+    return generatorTask(id).replace('Use LaTeX markup', 'Use Typst markup')
+  }
+  if (typst && id === 'abstract') {
+    return generatorTask(id).replace(
+      'Reply with <latex>…</latex> holding only the abstract text, without \\begin{abstract} or \\end{abstract}.',
+      'Reply with <typst>…</typst> holding only the abstract text, without a heading.'
+    )
+  }
   switch (id) {
     case 'title':
       return [

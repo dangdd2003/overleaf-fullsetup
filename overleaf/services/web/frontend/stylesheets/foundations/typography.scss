@@ -110,3 +110,13 @@
   // as it's quite hard to describe it with sentences alone
   font-feature-settings: 'ss05';
 }
+
+// For text instead of code. DM Mono has no Vietnamese letters, so the browser
+// would take single letters of a word from another font.
+@mixin font-mono-text {
+  @include font-mono;
+
+  &:lang(vi) {
+    font-family: 'Source Code Pro', monospace;
+  }
+}

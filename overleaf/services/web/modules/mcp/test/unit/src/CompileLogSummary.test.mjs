@@ -278,6 +278,41 @@ describe('summarizeCompileLogs', () => {
     expect(summary.advice[0]).toMatch(/fatal error/)
   })
 
+  it('reads a Typst log, whose paths start at the top of the project', () => {
+    const summary = summarizeCompileLogs({
+      latexLog: `warning: unknown font family: x
+  ┌─ paper/main.typ:1:12
+
+error: unknown variable: nosuch
+  ┌─ paper/main.typ:4:1
+  │
+4 │ #nosuch
+  │  ^^^^^^
+`,
+      rootDocPath: '/paper/main.typ',
+    })
+    expect(summary.fatal).toBe(true)
+    expect(summary.advice[0]).toMatch(/^Typst stopped on a fatal error/)
+    expect(summary.errors).toEqual([
+      {
+        source: 'typst',
+        file: 'paper/main.typ',
+        line: 4,
+        message: 'unknown variable: nosuch',
+        context: expect.stringContaining('#nosuch'),
+      },
+    ])
+    expect(summary.warnings).toEqual([
+      {
+        source: 'typst',
+        kind: 'other',
+        file: 'paper/main.typ',
+        line: 1,
+        message: 'unknown font family: x',
+      },
+    ])
+  })
+
   it('returns an empty summary when no log was read', () => {
     const summary = summarizeCompileLogs({ latexLog: null })
     expect(summary.counts.errors).toBe(0)
@@ -303,6 +338,31 @@ describe('summarizeCompileLogs', () => {
     )
     const [error] = summarizeCompileLogs({ latexLog: log }).errors
     expect(error.context.split('\n').length).toBeGreaterThanOrEqual(30)
+  })
+})
+
+describe('R errors', () => {
+  it('reports the R error first, in place of the vague one', () => {
+    const summary = summarizeCompileLogs({
+      latexLog: [
+        'This is pdfTeX',
+        "/compile/paper.Rmd:12: R error: there is no package called 'nope'",
+        'Quitting from paper.Rmd:12-14 [load]',
+        "Error in `library()`:",
+        "! there is no package called 'nope'",
+        'l.12',
+        '',
+      ].join('\n'),
+      rootDocPath: '/paper.Rmd',
+    })
+    expect(summary.errors).to.have.length(1)
+    expect(summary.errors[0]).to.include({
+      source: 'r',
+      file: 'paper.Rmd',
+      line: 12,
+      message: "there is no package called 'nope'",
+    })
+    expect(summary.counts.errors).to.equal(1)
   })
 })
 
@@ -337,5 +397,14 @@ describe('bad boxes repeated across pages', () => {
     expect(summary.counts.badBoxes).toBe(2)
     expect(summary.badBoxes.map(box => box.line)).toEqual([20, 40])
   })
-})
 
+  it('sorts the warnings of a crafted log in linear time', () => {
+    const text = 'Reference `'.repeat(20_000) + "' ".repeat(20_000)
+    const start = Date.now()
+    const { warnings } = summarizeCompileLogs({
+      latexLog: `error: x\n\nwarning: ${text}\n`,
+    })
+    expect(Date.now() - start).toBeLessThan(2000)
+    expect(warnings[0].kind).toBe('other')
+  })
+})

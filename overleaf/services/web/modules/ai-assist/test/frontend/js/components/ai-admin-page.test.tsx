@@ -673,6 +673,18 @@ describe("Manage AI admin page", function () {
     expect(JSON.parse(putCall?.options.body as string)).to.deep.equal({
       creditsConfig: { monthlyAllowance: 800, topUpExpiryDays: 90 },
     });
+    fireEvent.change(screen.getByLabelText("Monthly credits for every user"), {
+      target: { value: "" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save credit settings" }));
+    await waitFor(() =>
+      expect(
+        JSON.parse(
+          fetchMock.callHistory.lastCall("/admin/ai/api/config", { method: "PUT" })
+            ?.options.body as string
+        ).creditsConfig.monthlyAllowance
+      ).to.equal(null)
+    );
   });
 });
 

@@ -5,6 +5,7 @@ import {
   withoutPartialTag,
   withoutReasoning,
 } from '../writing-tools/parse-output'
+import { editingTypst, unwrapTypstFence } from '../writing-tools/typst'
 
 /** What a request asks for: code, or a list of titles or keywords. */
 export type Expect = 'latex' | 'titles' | 'keywords'
@@ -42,9 +43,12 @@ function packagesIn(raw: string): string[] {
 }
 
 /** Fences and echoed tags removed; leading blank lines dropped, indentation kept. */
-function cleanLatex(text: string, complete: boolean): string {
-  const clean = stripFences(text)
-    .replace(/<\/?(?:latex|selection|request|packages)>/g, '')
+function cleanLatex(text: string, complete: boolean, typst: boolean): string {
+  const clean = (typst ? unwrapTypstFence(text) : stripFences(text))
+    .replace(/<\/?(?:latex|typst|selection|request|packages)>/g, tag =>
+      // `<typst>` is a label in LaTeX-free text only when this is not a .typ file
+      !typst && tag.endsWith('typst>') ? tag : ''
+    )
     .replace(/^\s*\n/, '')
   return complete ? clean.replace(/\s+$/, '') : clean
 }
@@ -108,7 +112,8 @@ function optionsIn(reply: string, item: 't' | 'k', done: boolean, wrapped = fals
 export function parseReply(
   reply: string,
   done: boolean,
-  expect: Expect = 'latex'
+  expect: Expect = 'latex',
+  typst = editingTypst()
 ): ParsedReply {
   const empty: ParsedReply =
     expect === 'latex'
@@ -117,7 +122,9 @@ export function parseReply(
   const raw = withoutReasoning(reply, done)
   if (raw === null) return empty
 
-  const first = OPEN_TAGS.map(tag => ({ tag, at: raw.indexOf(tag) }))
+  const tags: string[] = typst ? [...OPEN_TAGS, '<typst>'] : [...OPEN_TAGS]
+  const first = tags
+    .map(tag => ({ tag, at: raw.indexOf(tag) }))
     .filter(found => found.at !== -1)
     .sort((a, b) => a.at - b.at)[0]
   const name = first?.tag.slice(1, -1)
@@ -129,7 +136,7 @@ export function parseReply(
 
   // The selected generator, not the model's choice of wrapper, determines the UI.
   if (expect !== 'latex') {
-    const wrapped = name === 'answer' || name === 'latex'
+    const wrapped = name === 'answer' || name === 'latex' || name === 'typst'
     const options = !name || name === expect || wrapped
       ? optionsIn(body, expect === 'titles' ? 't' : 'k', complete, wrapped)
       : []
@@ -150,7 +157,7 @@ export function parseReply(
       default:
         return {
           kind: 'latex',
-          text: cleanLatex(body, complete),
+          text: cleanLatex(body, complete, typst),
           packages: packagesIn(raw),
           complete,
         }
@@ -159,11 +166,16 @@ export function parseReply(
 
   // Nothing to show while the reply could still be opening a tag or a preface
   const head = raw.trimStart()
-  if (!done && OPEN_TAGS.some(tag => tag.startsWith(head))) return empty
+  if (!done && tags.some(tag => tag.startsWith(head))) return empty
   if (!done && !head.includes('\n') && PREFACE.test(`${head}\n`)) return empty
 
   const untagged = raw.replace(PREFACE, '')
-  const fence = /```[a-zA-Z]*[ \t]*\n([\s\S]*?)(\n```|$)/.exec(untagged)
+  // In Typst, only a fence naming Typst wraps the code; others are raw blocks
+  const fence = (
+    typst
+      ? /```(?:typst|typ)[ \t]*\n([\s\S]*?)(\n```|$)/
+      : /```[a-zA-Z]*[ \t]*\n([\s\S]*?)(\n```|$)/
+  ).exec(untagged)
   if (
     fence &&
     (untagged.slice(0, fence.index).trim() ||
@@ -171,14 +183,14 @@ export function parseReply(
   ) {
     return {
       kind: 'latex',
-      text: cleanLatex(fence[1], done),
+      text: cleanLatex(fence[1], done, typst),
       packages: [],
       complete: done,
     }
   }
   return {
     kind: 'latex',
-    text: cleanLatex(untagged, done),
+    text: cleanLatex(untagged, done, typst),
     packages: packagesIn(raw),
     complete: done,
   }

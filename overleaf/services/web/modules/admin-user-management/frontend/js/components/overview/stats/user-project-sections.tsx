@@ -294,6 +294,7 @@ const COMPILER_NAMES: Record<string, string> = {
   xelatex: 'XeLaTeX',
   lualatex: 'LuaLaTeX',
   phitex: 'PhiTeX',
+  typst: 'Typst',
 }
 
 const EXPORT_NAMES: Record<string, string> = {
@@ -301,6 +302,8 @@ const EXPORT_NAMES: Record<string, string> = {
   docx: 'DOCX',
   markdown: 'Markdown',
   html: 'HTML',
+  html5: 'HTML5',
+  epub: 'EPUB',
 }
 
 export function ProjectSection({ section }: { section: Section }) {

@@ -30,8 +30,17 @@ vi.mock('../../../../../app/src/models/User.mjs', () => ({
   User: { findById: mockFindById },
 }))
 
-const { assertProjectAccess, runInProjectScope, projectGateway } = await import(
+const {
+  assertProjectAccess,
+  runInProjectScope,
+  projectGateway,
+  restoreUploadedFile,
+} = await import(
   '../../../app/src/AgentProjectGateway.mjs'
+)
+
+const { default: EditorController } = await import(
+  '../../../../../app/src/Features/Editor/EditorController.mjs'
 )
 
 const APP_SRC = path.resolve(
@@ -117,6 +126,51 @@ describe('assertProjectAccess', function () {
     expect(caught).to.be.an('error')
   })
 
+  it('checks the project and the write access of every file change', async function () {
+    const { promises } = projectGateway.editorController
+    const changes = {
+      mkdirp: promises.mkdirp,
+      moveEntity: promises.moveEntity,
+      renameEntity: promises.renameEntity,
+      deleteEntityWithPath: promises.deleteEntityWithPath,
+      renameSymbol: projectGateway.crossReferences.apply,
+      restoreUploadedFile,
+    }
+    const codeOf = (change, projectId) =>
+      runInProjectScope({ projectId: 'p1', userId: USER }, () =>
+        change(projectId, 'x', {}, {}, {})
+      ).then(
+        () => 'done',
+        err => err.code
+      )
+    for (const [name, change] of Object.entries(changes)) {
+      expect(await codeOf(change, 'p2'), name).to.equal('accessRevoked')
+    }
+    mockAuth.canUserWriteProjectContent.mockResolvedValue(false)
+    for (const [name, change] of Object.entries(changes)) {
+      expect(await codeOf(change, 'p1'), name).to.equal('accessRevoked')
+    }
+  })
+
+  it('gives core a path from the root, which it needs to create a file', async function () {
+    const upsert = vi
+      .spyOn(EditorController.promises, 'upsertDocWithPath')
+      .mockResolvedValue({})
+    await runInProjectScope({ projectId: 'p1', userId: USER }, () =>
+      projectGateway.editorController.promises.upsertDocWithPath(
+        'p1',
+        'a.tex',
+        ['x'],
+        'ai-assist',
+        USER
+      )
+    )
+    expect(upsert.mock.calls).to.deep.equal([
+      ['p1', '/a.tex', ['x'], 'ai-assist', USER],
+    ])
+    upsert.mockRestore()
+  })
+
   it('refuses a gateway call for another project than the scope', async function () {
     let caught
     await runInProjectScope({ projectId: 'p1', userId: USER }, async () => {
@@ -136,9 +190,9 @@ describe('import boundary', function () {
     path.join(APP_SRC, 'AiAssistWebTools.mjs'),
     path.join(APP_SRC, 'connectors', 'ConnectorRuntime.mjs'),
   ]
-  // The PhiTeX switch is account-level, not project access. Keep project
-  // reads and writes behind the gateway while allowing this module.
-  const ACCOUNT_ACCESS = /^(?:\.\.\/)+app\/src\/Features\/Compile\/PhitexAccess\.mjs$/
+  // The PhiTeX and Typst switches are account-level, not project access. Keep
+  // project reads and writes behind the gateway while allowing these modules.
+  const ACCOUNT_ACCESS = /^(?:\.\.\/)+app\/src\/Features\/Compile\/(?:Phitex|Typst)Access\.mjs$/
 
   for (const file of GUARDED) {
     it(`${path.basename(file)} reaches project core only through the gateway`, function () {

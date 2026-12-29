@@ -104,7 +104,7 @@ function matchParam(
       return null
     }
     case 'location': {
-      const file = /^([\w./-]+\.(?:tex|bib|sty|cls|ltx)):(\d+)\b/i.exec(rest)
+      const file = /^([\w./-]+\.(?:tex|bib|sty|cls|ltx|typ|md|rmd|qmd|rnw|rtex)):(\d+)\b/i.exec(rest)
       if (file) {
         return {
           values: [`${file[1].replace(/^\.?\//, '')}:${file[2]}`],

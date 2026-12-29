@@ -111,4 +111,34 @@ describe('AiAssistProjectIndex (server port)', function () {
       JSON.stringify(browserIndex.buildProjectIndex(big))
     )
   })
+
+  it.each([
+    '\\label{',
+    '\\ref{',
+    '\\cite{',
+    '\\cite[',
+    '\\title[',
+    '\\usepackage[',
+  ])('reads a line of unclosed %s quickly', command => {
+    const docs = { 'main.tex': command.repeat((128 * 1024) / command.length) }
+    for (const [index, outline, refs] of [
+      [server, server, server],
+      [browserIndex, browserOutline, browserRefs],
+    ]) {
+      const start = performance.now()
+      index.scanPackages(docs['main.tex'])
+      outline.parseOutline({ docs, rootPath: 'main.tex' })
+      refs.extractReferences({ docs, rootPath: 'main.tex' })
+      expect(performance.now() - start).to.be.below(2500)
+    }
+  })
+
+  it('reads a long list of keys on one line', () => {
+    const keys = Array.from({ length: 200 }, (_, i) => `author20${i}title`)
+    const docs = { 'main.tex': `\\nocite{${keys.join(',')}}` }
+    for (const { extractReferences } of [server, browserRefs]) {
+      const { citations } = extractReferences({ docs, rootPath: 'main.tex' })
+      expect(citations.map(citation => citation.key)).to.have.members(keys)
+    }
+  })
 })

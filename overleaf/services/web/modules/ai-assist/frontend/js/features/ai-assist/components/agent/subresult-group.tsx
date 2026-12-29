@@ -2,13 +2,15 @@ import i18next from 'i18next'
 import { FC, ReactNode, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AssistantBlock, ToolCallRecord } from '../../agent/agent-messages'
-import { ApprovalContext, ApprovalDecision, ConnectorApproval } from '../../agent/agent-events'
+import { ApprovalContext, ApprovalDecision, ConnectorApproval, FileApproval } from '../../agent/agent-events'
 import { EditRequest } from '../../agent/project-handle'
 import { SETTINGS_WRITE_TOOLS, ToolCallCard } from './tool-call-card'
 import { ThinkingBlock } from './thinking-block'
 import { EditApprovalCard } from './edit-approval-card'
 import { SettingsApprovalCard } from './settings-approval-card'
 import { CommentApprovalCard } from './comment-approval-card'
+import { FileApprovalCard } from './file-approval-card'
+import { FILE_OPERATION_TOOLS, renameTarget } from './file-operations'
 import { COMMENT_WRITE_TOOLS } from '../../agent/tools/collaborator-tools'
 import { PlanApprovalCard } from './plan-approval-card'
 import { ConnectorApprovalCard } from './connector-approval-card'
@@ -121,6 +123,16 @@ function renderApprovalCard(
       </ApprovalSubmission>
     )
   }
+  if (FILE_OPERATION_TOOLS.has(pendingCall.name)) {
+    const file =
+      approvalContext?.file ??
+      ({ ...args, toolName: pendingCall.name } as unknown as FileApproval)
+    return (
+      <ApprovalSubmission key={pendingCall.id} onDecision={decide}>
+        {submit => <FileApprovalCard file={file} onDecision={submit} />}
+      </ApprovalSubmission>
+    )
+  }
   if (pendingCall.name && pendingCall.name.startsWith('configure_')) {
     return (
       <ApprovalSubmission key={pendingCall.id} onDecision={decide}>
@@ -130,23 +142,24 @@ function renderApprovalCard(
       </ApprovalSubmission>
     )
   }
-  // A page the model fetched that no message or result gave: the same
-  // permission prompt as a connector tool, without "don't ask again" (the
-  // server does not keep that for web pages)
+  // A page at an address nobody and nothing gave the model
   if (
     pendingCall.name === 'web_fetch' ||
     (approvalContext?.kind === 'connector' &&
       approvalContext.connector?.connectorId === 'web')
   ) {
     return (
-      <ConnectorApprovalCard
-        key={pendingCall.id}
-        connectorName={i18next.t('ai_assist_ws_opt_web', 'Web')}
-        toolName={pendingCall.name || 'web_fetch'}
-        args={args}
-        allowAlways={false}
-        onDecision={decide}
-      />
+      <ApprovalSubmission key={pendingCall.id} onDecision={decide}>
+        {submit => (
+          <ConnectorApprovalCard
+            connectorName={i18next.t('ai_assist_ws_opt_web', 'Web')}
+            toolName={pendingCall.name || 'web_fetch'}
+            args={args}
+            allowAlways
+            onDecision={submit}
+          />
+        )}
+      </ApprovalSubmission>
     )
   }
   if (pendingCall.name && pendingCall.name.startsWith('mcp__')) {
@@ -166,14 +179,18 @@ function renderApprovalCard(
       )
     }
     return (
-      <ConnectorApprovalCard
-        key={pendingCall.id}
-        connectorName={connector.connectorName || i18next.t('ai_assist_connector_generic_name', 'MCP Connector')}
-        toolName={pendingCall.name}
-        toolTitle={connector.toolTitle}
-        args={args}
-        onDecision={decide}
-      />
+      <ApprovalSubmission key={pendingCall.id} onDecision={decide}>
+        {submit => (
+          <ConnectorApprovalCard
+            connectorName={connector.connectorName || i18next.t('ai_assist_connector_generic_name', 'MCP Connector')}
+            toolName={pendingCall.name}
+            toolTitle={connector.toolTitle}
+            args={args}
+            allowAlways={connector.allowAlways === true}
+            onDecision={submit}
+          />
+        )}
+      </ApprovalSubmission>
     )
   }
   const startLine =
@@ -208,11 +225,18 @@ const settledCalls = (calls: ToolCallRecord[]) =>
  * spelling out every kind at that point stops being readable.
  */
 export function summariseToolCallActions(
-  toolCalls: Array<{ name: string; result?: unknown; isError?: boolean }>
+  toolCalls: Array<{
+    name: string
+    args?: unknown
+    result?: unknown
+    isError?: boolean
+  }>
 ): string {
   if (!Array.isArray(toolCalls) || toolCalls.length === 0) return ''
 
   const counts: Record<string, number> = {}
+  // A file read or edited twice is one file
+  const seenPaths = new Set<string>()
   const writes = {
     edit_file: { rejected: 0, cancelled: 0 },
     create_file: { rejected: 0, cancelled: 0 },
@@ -266,6 +290,18 @@ export function summariseToolCallActions(
     ) {
       failedFetches++
       continue
+    }
+    // Not renamed, moved or deleted: leave it to the count of tools
+    const done = FILE_OPERATION_TOOLS.get(call.name)
+    if (done && status !== done) continue
+    const path = toArgs(call.args).path
+    if (
+      ['read_file', 'edit_file', 'create_file'].includes(call.name) &&
+      typeof path === 'string'
+    ) {
+      const seen = `${call.name} ${path.replace(/^\//, '')}`
+      if (seenPaths.has(seen)) continue
+      seenPaths.add(seen)
     }
     counts[call.name] = (counts[call.name] ?? 0) + 1
   }
@@ -328,6 +364,26 @@ export function summariseToolCallActions(
     parts.push(n === 1
       ? i18next.t('ai_assist_recap_create_one', 'created __n__ file', { n })
       : i18next.t('ai_assist_recap_create_many', 'created __n__ files', { n }))
+  }
+  if (counts['rename_symbol']) {
+    const n = counts['rename_symbol']
+    parts.push(i18next.t('ai_assist_recap_renamed', 'renamed symbols__suffix__', { suffix: n > 1 ? ` (${n})` : '' }))
+  }
+  if (counts['move_file']) {
+    const n = counts['move_file']
+    parts.push(n === 1
+      ? i18next.t('ai_assist_recap_move_one', 'moved __n__ file', { n })
+      : i18next.t('ai_assist_recap_move_many', 'moved __n__ files', { n }))
+  }
+  if (counts['delete_file']) {
+    const n = counts['delete_file']
+    parts.push(n === 1
+      ? i18next.t('ai_assist_recap_delete_one', 'deleted __n__ file', { n })
+      : i18next.t('ai_assist_recap_delete_many', 'deleted __n__ files', { n }))
+  }
+  if (counts['search_library']) {
+    const n = counts['search_library']
+    parts.push(i18next.t('ai_assist_recap_search_library', 'searched library__suffix__', { suffix: n > 1 ? ` (${n})` : '' }))
   }
   if (counts['list_comments']) {
     parts.push(i18next.t('ai_assist_recap_read_comments', 'read comments'))
@@ -591,6 +647,7 @@ export const SubresultGroup: FC<{
       (i.call.name === 'edit_file' ||
         i.call.name === 'create_file' ||
         COMMENT_WRITE_TOOLS.has(i.call.name) ||
+        FILE_OPERATION_TOOLS.has(i.call.name) ||
         i.call.name.startsWith('configure_') ||
         i.call.name.startsWith('mcp__') ||
         i.call.name === 'web_fetch' ||
@@ -659,6 +716,24 @@ export const SubresultGroup: FC<{
             isNonEmptyString
           ) ?? ''
         switch (inFlightCall.name) {
+          case 'rename_symbol': {
+            const symbols = renameTarget(args)
+            return symbols
+              ? t('ai_assist_inflight_rename_target', 'Rename __target__…', { target: symbols })
+              : t('ai_assist_inflight_rename', 'Renaming…')
+          }
+          case 'move_file':
+            return target
+              ? t('ai_assist_inflight_move_target', 'Move __target__…', { target })
+              : t('ai_assist_inflight_move', 'Moving file…')
+          case 'delete_file':
+            return target
+              ? t('ai_assist_inflight_delete_target', 'Delete __target__…', { target })
+              : t('ai_assist_inflight_delete', 'Deleting file…')
+          case 'search_library':
+            return target
+              ? t('ai_assist_inflight_library_target', 'Search library: __target__…', { target })
+              : t('ai_assist_inflight_library', 'Searching library…')
           case 'read_file':
             return target
               ? t('ai_assist_inflight_read_target', 'Read __target__…', { target })

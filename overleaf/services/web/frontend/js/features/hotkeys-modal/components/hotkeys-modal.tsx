@@ -12,6 +12,7 @@ import OLButton from '@/shared/components/ol/ol-button'
 import OLRow from '@/shared/components/ol/ol-row'
 import OLCol from '@/shared/components/ol/ol-col'
 import { useFeatureFlag } from '@/shared/context/split-test-context'
+import getMeta from '@/utils/meta'
 
 export default memo(function HotkeysModal({
   animation = true,
@@ -34,6 +35,7 @@ export default memo(function HotkeysModal({
   return (
     <OLModal
       size="lg"
+      scrollable
       onHide={handleHide}
       show={show}
       animation={animation}
@@ -136,6 +138,12 @@ export default memo(function HotkeysModal({
               combination={`${ctrl} + I`}
               description={t('hotkey_italic_text')}
             />
+            {getMeta('ol-ExposedSettings')?.crossReferences && (
+              <Hotkey
+                combination="Shift + F2"
+                description={t('hotkey_rename_name')}
+              />
+            )}
           </OLCol>
         </OLRow>
 

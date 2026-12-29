@@ -80,6 +80,8 @@ export function loadConfig(env = process.env, { stdio = false } = {}) {
     port: LISTEN_PORT,
     endpointPath: ENDPOINT_PATH,
     maxBodyMb: MAX_BODY_MB,
+    // The same setting as web's, so both count a client by the same address
+    trustedProxyIps: env.OVERLEAF_TRUSTED_PROXY_IPS || 'loopback',
     siteUrl,
     internalUrl: stdio ? siteUrl : WEB_INTERNAL_URL,
     resourceUri: `${siteUrl}${ENDPOINT_PATH}`,

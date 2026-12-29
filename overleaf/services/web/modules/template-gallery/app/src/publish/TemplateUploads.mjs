@@ -12,6 +12,7 @@ import ProjectOptionsHandler from '../../../../../app/src/Features/Project/Proje
 import ProjectRootDocManager from '../../../../../app/src/Features/Project/ProjectRootDocManager.mjs'
 import ProjectUploadManager from '../../../../../app/src/Features/Uploads/ProjectUploadManager.mjs'
 import { InvalidZipFileError } from '../../../../../app/src/Features/Uploads/ArchiveErrors.mjs'
+import { canUseTypst } from '../../../../../app/src/Features/Compile/TypstAccess.mjs'
 import { detectCompiler } from '../../../../bulk-import/app/src/CompilerDetector.mjs'
 import { uploadsCol } from '../persistence/Collections.mjs'
 import { logError, logInfo } from '../observability/Log.mjs'
@@ -26,6 +27,7 @@ import PublishService, {
   slugify,
   snapshotMetadata,
   toObjectId,
+  withCompilerTag,
   writeProjectZip,
 } from './PublishService.mjs'
 
@@ -94,8 +96,8 @@ export async function createFromZip({ userId, isAdmin, name, path }) {
         author: '',
         description: '',
         license: 'other',
-        tags: [],
         ...metadata,
+        tags: withCompilerTag([], metadata.compiler),
         createdAt: now,
         updatedAt: now,
         lastUpdatedAt: now,
@@ -146,7 +148,7 @@ async function buildFiles({ userId, name, path, zipPath, pdfPath }) {
     throw invalid
   }
   try {
-    await setCompiler(project)
+    await setCompiler(project, userId)
     const snapshot = await compileSnapshot(project._id, userId, pdfPath)
     await writeProjectZip(snapshot, zipPath)
     return snapshotMetadata(snapshot)
@@ -159,7 +161,7 @@ async function buildFiles({ userId, name, path, zipPath, pdfPath }) {
 }
 
 // A ZIP does not say which compiler it needs
-async function setCompiler(project) {
+async function setCompiler(project, userId) {
   const rootDoc =
     await ProjectRootDocManager.promises.ensureRootDocumentIsValid(project._id)
   if (!rootDoc) {
@@ -168,7 +170,13 @@ async function setCompiler(project) {
     throw noMain
   }
   const docs = await ProjectEntityHandler.promises.getAllDocs(project._id)
-  const compiler = detectCompiler(docs, rootDoc.rootResourcePath)
+  const typst = await canUseTypst(userId)
+  if (!typst && /\.typ$/i.test(rootDoc.rootResourcePath)) {
+    const noTypst = codedError('upload_compile_failed', 'Typst is off', 422)
+    noTypst.messageKey = 'template_typst_unavailable_message'
+    throw noTypst
+  }
+  const compiler = detectCompiler(docs, rootDoc.rootResourcePath, typst)
   if (compiler && compiler !== project.compiler) {
     await ProjectOptionsHandler.promises.setCompiler(project._id, compiler)
   }

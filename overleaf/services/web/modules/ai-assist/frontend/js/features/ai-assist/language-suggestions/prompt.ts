@@ -4,7 +4,7 @@ import type { TextContainer } from '../inline-context/cursor-context'
 import type { EnglishVariant } from './preferences'
 
 /** Part of every cache key: bump when reply handling or the prompt changes. */
-export const PROMPT_VERSION = 5
+export const PROMPT_VERSION = 6
 
 /**
  * Constant across every request, so providers with prompt caching reuse it.
@@ -43,13 +43,13 @@ Keep exactly the same meaning, claims, certainty and hedging ("may", "suggests")
 
 # Both
 - Keep every [[…]] exactly once, unchanged and in order. A heading stays a title. Never add content, merge or split sentences, or translate. Other languages: correct and reword by their own rules and typography.
-- Make a change only if you can name a specific reason for it. Most sentences of a finished paper need nothing. When unsure, return nothing for that sentence.
+- Make a change only if you can name a specific reason for it. Most sentences of a finished paper need nothing. When unsure, change nothing in that sentence.
 
 # Reply
-For each <s> that needs something, in order:
+Answer every <s>, in order:
 <s id="…" kind="grammar">the whole corrected sentence</s> when it has errors;
 <s id="…" kind="style">the whole reworded sentence, corrections included</s> when style="on" and a rewording clearly helps.
-Leave out sentences that need nothing. If none needs anything, reply <none/>. Nothing else: no explanations, no commentary, no Markdown.
+<ok id="…"/> when it needs nothing. Never leave an <s> unanswered. If none needs anything, reply <none/>. Nothing else: no explanations, no commentary, no Markdown.
 
 # Examples
 Input:
@@ -65,6 +65,7 @@ Reply:
 <s id="s2" kind="grammar">In order to evaluate the model, we use a lot of load cases from [[C1]].</s>
 <s id="s2" kind="style">To evaluate the model, we use the load cases from [[C1]].</s>
 <s id="s3" kind="grammar">Who is the person who takes responsibility?</s>
+<ok id="s4"/>
 (Not part of the reply: s3 gets no style result; "the person responsible" would change an action into a state. s4 is correct and reads well, and its hedging is deliberate.)
 
 Input:
@@ -74,6 +75,33 @@ Input:
 </paragraph>
 Reply:
 <none/>`
+
+export const TYPST_LANGUAGE_SUGGESTIONS_SYSTEM =
+  LANGUAGE_SUGGESTIONS_SYSTEM.replace(
+    'of a LaTeX editor',
+    'of a Typst editor'
+  ).replace(
+    '(the LaTeX is already removed)',
+    '(the Typst markup is already removed)'
+  )
+
+export const MARKDOWN_LANGUAGE_SUGGESTIONS_SYSTEM =
+  LANGUAGE_SUGGESTIONS_SYSTEM.replace(
+    'of a LaTeX editor',
+    'of a Markdown editor'
+  ).replace(
+    '(the LaTeX is already removed)',
+    '(the Markdown markup is already removed; write no markup or LaTeX, and use the quotation marks and dashes the sentence uses)'
+  )
+
+export const TEXT_LANGUAGE_SUGGESTIONS_SYSTEM =
+  LANGUAGE_SUGGESTIONS_SYSTEM.replace(
+    'of a LaTeX editor',
+    'of a text editor'
+  ).replace(
+    '(the LaTeX is already removed)',
+    '(plain text: % and # are ordinary characters; write no markup or LaTeX, and use the quotation marks and dashes the sentence uses)'
+  )
 
 export type PromptSentence = {
   /** `s1`, `s2`, … for a sentence to check; empty for context. */
@@ -98,6 +126,10 @@ export type PromptRequest = {
   title?: string
   /** Ask for style rewording as well as corrections. */
   style?: boolean
+  /** The sentences come from a .typ file. */
+  typst?: boolean
+  /** The sentences come from a Markdown or plain-text file. */
+  format?: 'markdown' | 'text'
   paragraphs: PromptParagraph[]
 }
 

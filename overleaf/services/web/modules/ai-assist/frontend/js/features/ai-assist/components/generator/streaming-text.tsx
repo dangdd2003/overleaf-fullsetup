@@ -18,6 +18,7 @@ import { useStickToBottom } from '../../hooks/use-stick-to-bottom'
 import {
   highlightCodeHtml,
   SYSTEM_CODE_CLASS,
+  useLoadedCodeLanguages,
   useSystemHighlightStyle,
 } from '../../hooks/use-editor-code-highlight'
 import { renderMarkdown, reconcileContainerHtml, useMarkdownTooltips } from '../agent/markdown-content'
@@ -427,10 +428,11 @@ export const StreamingCodeBlock: FC<{
   const { onScroll } = useStickToBottom(containerRef)
   const { text: revealed, animating } = useStreamReveal(code, isLive)
   const fadeState = useRef<PopupFadeState | null>(null)
+  const loaded = useLoadedCodeLanguages()
 
   const highlighted = useMemo(() => {
     return highlightCodeHtml(revealed, language)
-  }, [revealed, language])
+  }, [revealed, language, loaded])
 
   useLayoutEffect(() => {
     const container = containerRef.current
@@ -474,12 +476,13 @@ export const StreamingMarkdownAnswer: FC<{
   const { text: revealed, animating } = useStreamReveal(text, isLive)
   const fadeState = useRef<PopupFadeState | null>(null)
   useSystemHighlightStyle()
+  const loaded = useLoadedCodeLanguages()
 
   const html = useMemo(() => {
     return renderMarkdown(revealed, undefined, undefined, {
       codeClass: SYSTEM_CODE_CLASS,
     })
-  }, [revealed])
+  }, [revealed, loaded])
 
   useLayoutEffect(() => {
     const container = containerRef.current

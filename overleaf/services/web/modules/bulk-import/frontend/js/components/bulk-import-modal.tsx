@@ -27,6 +27,7 @@ const COMPILER_LABELS: Record<string, string> = {
   xelatex: "XeLaTeX",
   lualatex: "LuaLaTeX",
   phitex: "PhiTeX",
+  typst: "Typst",
 };
 
 function BulkImportModal({

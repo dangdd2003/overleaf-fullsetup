@@ -11,6 +11,8 @@ export type ContextMenuItemSegmentation =
   | 'delete'
   | 'jump-to-location-in-pdf'
   | 'jump-to-definition'
+  | 'find-usages'
+  | 'rename'
   | 'suggest-edits'
   | 'back-to-editing'
   | 'comment'

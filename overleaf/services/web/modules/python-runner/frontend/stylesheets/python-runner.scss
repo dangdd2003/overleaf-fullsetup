@@ -38,26 +38,8 @@
   color: var(--content-secondary-themed);
 }
 
-.cm-tooltip .python-tooltip,
-.cm-tooltip.python-tooltip {
-  max-width: 600px;
-  max-height: 300px;
-  overflow: auto;
-  padding: var(--spacing-03) var(--spacing-04);
-  border: 1px solid var(--border-divider-themed);
-  border-radius: var(--border-radius-base);
-  background-color: var(--bg-primary-themed);
-  color: var(--content-primary-themed);
-
-  .btn-link {
-    padding: 0;
-    color: var(--link-ui-themed);
-  }
-}
-
 .python-tooltip-code {
-  font-family: 'DM Mono', monospace;
-  font-size: var(--font-size-02);
+  font-family: var(--source-font-family);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }

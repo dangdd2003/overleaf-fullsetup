@@ -7,6 +7,7 @@ import {
   useMemo,
   useState,
 } from 'react'
+import { useTranslation } from 'react-i18next'
 import { useIdeReactContext } from '@/features/ide-react/context/ide-react-context'
 import { useConnectionContext } from '@/features/ide-react/context/connection-context'
 import { CursorPosition } from '@/features/ide-react/types/cursor-position'
@@ -68,6 +69,7 @@ export const OnlineUsersContext = createContext<
 export const OnlineUsersProvider: FC<React.PropsWithChildren> = ({
   children,
 }) => {
+  const { t } = useTranslation()
   const { eventEmitter } = useIdeReactContext()
   const { socket } = useConnectionContext()
   const { currentDocumentId } = useEditorOpenDocContext()
@@ -102,7 +104,7 @@ export const OnlineUsersProvider: FC<React.PropsWithChildren> = ({
         // If the user's name is empty use their email as display name
         // Otherwise they're probably an anonymous user
         if (user.name === null || user.name.trim().length === 0) {
-          decoratedUser.name = user.email ? user.email.trim() : 'Anonymous'
+          decoratedUser.name = user.email ? user.email.trim() : t('anonymous')
         }
 
         decoratedUser.initial = user.name?.[0]
@@ -139,7 +141,7 @@ export const OnlineUsersProvider: FC<React.PropsWithChildren> = ({
         cursorUpdateInterval,
       }
     },
-    [fileTreeData]
+    [fileTreeData, t]
   )
 
   const setAllValues = useCallback(

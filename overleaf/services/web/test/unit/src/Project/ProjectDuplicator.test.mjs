@@ -207,6 +207,7 @@ describe('ProjectDuplicator', function () {
     ctx.ProjectOptionsHandler = {
       promises: {
         setCompiler: sinon.stub().resolves(),
+        setTypstVersion: sinon.stub().resolves(),
       },
     }
     ctx.TpdsProjectFlusher = {
@@ -258,6 +259,11 @@ describe('ProjectDuplicator', function () {
         default: ctx.ProjectEntityMongoUpdateHandler,
       })
     )
+
+    ctx.canUseTypst = sinon.stub().resolves(true)
+    vi.doMock('../../../../app/src/Features/Compile/TypstAccess.mjs', () => ({
+      canUseTypst: ctx.canUseTypst,
+    }))
 
     vi.doMock(
       '../../../../app/src/Features/Project/ProjectEntityUpdateHandler',
@@ -372,6 +378,51 @@ describe('ProjectDuplicator', function () {
         ''
       )
       sinon.assert.notCalled(ctx.ProjectOptionsHandler.promises.setCompiler)
+    })
+
+    it('should use the default compiler for a Typst project when the new owner may not use Typst', async function (ctx) {
+      ctx.ProjectOptionsHandler.promises.setCompiler.resetHistory()
+      ctx.canUseTypst.resolves(false)
+      ctx.project.compiler = 'typst'
+      await ctx.ProjectDuplicator.promises.duplicate(
+        ctx.owner,
+        ctx.project._id,
+        ''
+      )
+      sinon.assert.calledWith(ctx.canUseTypst, ctx.owner._id)
+      sinon.assert.notCalled(ctx.ProjectOptionsHandler.promises.setCompiler)
+    })
+
+    it('should copy the LaTeX compiler to go back to from Typst', async function (ctx) {
+      const { setCompiler } = ctx.ProjectOptionsHandler.promises
+      ctx.project.compiler = 'typst'
+      ctx.project.latexCompiler = Settings.safeCompilers[0]
+      setCompiler.resetHistory()
+      await ctx.ProjectDuplicator.promises.duplicate(
+        ctx.owner,
+        ctx.project._id,
+        ''
+      )
+      expect(setCompiler.args.map(args => args[1])).to.deep.equal([
+        ctx.project.latexCompiler,
+        'typst',
+      ])
+    })
+
+    it('should copy the Typst version', async function (ctx) {
+      const { setTypstVersion } = ctx.ProjectOptionsHandler.promises
+      sinon.assert.notCalled(setTypstVersion)
+      ctx.project.typstVersion = Settings.typstVersions[1]
+      await ctx.ProjectDuplicator.promises.duplicate(
+        ctx.owner,
+        ctx.project._id,
+        ''
+      )
+      sinon.assert.calledOnceWithExactly(
+        setTypstVersion,
+        ctx.newProject._id,
+        Settings.typstVersions[1]
+      )
     })
 
     it('should use the same root doc', function (ctx) {

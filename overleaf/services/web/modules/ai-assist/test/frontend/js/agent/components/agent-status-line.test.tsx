@@ -99,10 +99,18 @@ describe('the status vocabulary', function () {
     }
   })
 
+  it('names no outside action or tool, which would read as done', function () {
+    for (const word of STATUS_WORDS) {
+      expect(word).to.not.match(
+        /arxiv|dropbox|git-|cit(ing|ation)|bibtex|biblatex|natbib|review|proofread|galley|rebut|check|latexmk|^(pdflatex|xelatex|luatex)ing|^texing|synctex|chktex|ctan|collaborat|track-|word-count|camera|beamer|tikz|pgfplot|tcolorbox|fontspec|metafont|booktab/i
+      )
+    }
+  })
+
   it('retains the full TeX, publishing, academic, and editorial vocabulary', function () {
-    expect(new Set(STATUS_WORDS).size).to.equal(165)
+    expect(new Set(STATUS_WORDS).size).to.equal(131)
     expect(STATUS_WORDS).to.include.members([
-      'BibTeXing', 'Fleuron-sprinkling', 'Reviewer-2-appeasing', 'Frolicking',
+      'Kerning', 'Fleuron-sprinkling', 'Frolicking',
       'Overleafing', 'Refining',
     ])
   })
@@ -126,19 +134,19 @@ describe('the status vocabulary', function () {
       if (!loaded) i18next.addResourceBundle(language, 'translation', catalog)
       try {
         await i18next.changeLanguage(language)
-        expect(new Set(STATUS_WORDS.map(liveStatusLabel)).size, language).to.equal(165)
+        expect(new Set(STATUS_WORDS.map(liveStatusLabel)).size, language).to.equal(131)
         for (const key of ['waiting_approval', 'running_tools', 'token_tally']) {
           expect(catalog[`ai_assist_status_${key}`], language).to.be.a('string').and.not.empty
         }
         expect(catalog.ai_assist_status_token_tally, language).to.include('__amount__')
         if (language === 'vi') {
-          const ix = STATUS_WORDS.indexOf('PDFLaTeXing')
+          const ix = STATUS_WORDS.indexOf('Kerning')
           const pick = sinon.stub(Math, 'random').returns((ix + 0.5) / STATUS_WORDS.length)
           try {
             const { container, unmount } = render(<AgentStatusLine startedAt={Date.now()} />)
             try {
               expect(container.querySelector('.ai-assist-status-verb')?.textContent)
-                .to.equal('Đang xử lý bằng pdfLaTeX…')
+                .to.equal('Đang căn chỉnh khoảng cách chữ…')
             } finally {
               unmount()
             }
@@ -574,11 +582,9 @@ describe('formatDuration and toPastTense', function () {
     expect(toPastTense('Typesetting')).to.equal('Typeset')
     expect(toPastTense('Typesetting…')).to.equal('Typeset')
     expect(toPastTense('Kerning')).to.equal('Kerned')
-    expect(toPastTense('TeXing')).to.equal('TeXed')
     expect(toPastTense('Knuthing')).to.equal('Knuthed')
     expect(toPastTense('Working')).to.equal('Worked')
     expect(toPastTense('Thinking')).to.equal('Thought')
-    expect(toPastTense('Proofreading')).to.equal('Proofread')
     expect(toPastTense('Brewed')).to.equal('Brewed')
     expect(toPastTense('Worked')).to.equal('Worked')
   })

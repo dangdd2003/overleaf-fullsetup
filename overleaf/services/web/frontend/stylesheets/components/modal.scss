@@ -55,6 +55,45 @@
       color: var(--content-positive-themed) !important;
     }
 
+    // The light palette's grey is unreadable on the dark modal background
+    .form-label,
+    .form-text {
+      color: var(--content-secondary-themed);
+    }
+
+    .form-label:has(+ .form-control[disabled], + .form-control-wrapper-disabled),
+    .form-control[disabled] ~ .form-text {
+      color: var(--content-disabled-themed);
+    }
+
+    // The input types that form.scss leaves on the light palette, such as email,
+    // password and inputs without a type
+    input.form-control:not(
+        [type='text'],
+        [type='search'],
+        [type='number'],
+        [type='url']
+      ) {
+      color: var(--input-field-color);
+      background-color: var(--input-field-bg);
+
+      &:not(.is-invalid) {
+        border-color: var(--input-field-border-color);
+
+        &:focus {
+          border-color: var(--input-border-hover);
+        }
+      }
+
+      &::placeholder {
+        color: var(--input-placeholder-content);
+      }
+    }
+
+    textarea.form-control:disabled {
+      background-color: var(--input-field-bg);
+    }
+
     .modal-header .btn-close {
       --bs-btn-close-bg: url('data:image/svg+xml,%3csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 16 16%27 fill=%27%23fff%27%3e%3cpath d=%27M.293.293a1 1 0 0 1 1.414 0L8 6.586 14.293.293a1 1 0 1 1 1.414 1.414L9.414 8l6.293 6.293a1 1 0 0 1-1.414 1.414L8 9.414l-6.293 6.293a1 1 0 0 1-1.414-1.414L6.586 8 .293 1.707a1 1 0 0 1 0-1.414%27/%3e%3c/svg%3e');
     }

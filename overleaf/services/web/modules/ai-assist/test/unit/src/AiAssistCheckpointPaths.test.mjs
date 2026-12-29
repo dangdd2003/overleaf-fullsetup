@@ -47,7 +47,7 @@ describe('AI checkpoint project paths', function () {
           if (doc._id === docId) delete docs[path]
         }
       },
-      deleteEntityWithPath: async (_projectId, path) => { delete docs[path] },
+      deleteEntityWithPath: async (_projectId, path) => { delete docs[path.replace(/^\//, '')] },
     } }
     tools = new AiAssistTools({ entityHandler, docUpdater, editorController })
     manager = new AiAssistRunManager({ tools, checkpointStore })
@@ -100,28 +100,40 @@ describe('AI checkpoint project paths', function () {
       else await record()
       const checkpoint = await checkpointStore.getCheckpoint(projectId, userId, chatId, userMessageId)
       expect(checkpoint.files).to.deep.equal({
-        [canonicalPath]: { originalContent: '', docId: null, isNew: true },
+        [canonicalPath]: { originalContent: '', docId: null, isNew: true, ...(!legacy && { isPlanned: true }) },
       })
       const result = await tools.execute('create_file', args, { projectId, userId })
       expect(result.path).to.equal(canonicalPath)
       expect(docs[canonicalPath].lines).to.deep.equal(['first', 'second'])
+      if (!legacy) {
+        await manager._saveFileChangeCheckpoint({
+          projectId, userId, chatId, activeUserMessageId: userMessageId,
+          files: { [result.path]: { docId: 'new-doc', isNew: true } },
+        })
+        await checkpointStore.recordWrites(projectId, userId, chatId, userMessageId, {
+          writes: [{ docId: 'new-doc', before: null, after: args.content }],
+        })
+      }
 
       const checked = response()
       await controller.check(request(), checked)
       expect(checked.statusCode).to.equal(200)
+      // With no record of what was written, the file is left alone
+      const skippedFiles = legacy ? [{ path: canonicalPath, reason: 'unverified' }] : []
       expect(checked.body).to.deep.equal({
-        canRewind: true, filesChanged: [canonicalPath], insertions: 2, deletions: 0,
+        canRewind: !legacy, filesChanged: legacy ? [] : [canonicalPath],
+        insertions: legacy ? 0 : 2, deletions: 0, skippedFiles,
       })
-      expect(entityHandler.getDocIdByPath.calledWith(projectId, canonicalPath)).to.be.true
+      if (legacy) expect(entityHandler.getDocIdByPath.calledWith(projectId, canonicalPath)).to.be.true
       expect(entityHandler.getDocIdByPath.calledWith(projectId, args.path)).to.be.false
 
       const rewound = response()
       await controller.rewind(request({ restoreCode: true }), rewound)
       expect(rewound.statusCode).to.equal(200)
       expect(rewound.body).to.deep.equal({
-        success: true, restoredFiles: [canonicalPath], failedFiles: [],
+        success: true, restoredFiles: legacy ? [] : [canonicalPath], failedFiles: [], skippedFiles,
       })
-      expect(docs).to.deep.equal({})
+      expect(Object.keys(docs)).to.deep.equal(legacy ? [canonicalPath] : [])
     })
   }
 
@@ -144,13 +156,14 @@ describe('AI checkpoint project paths', function () {
     expect(checked.filesChanged).to.deep.equal([canonicalPath])
   })
 
-  it('records existing content when create_file overwrites a canonical path', async function () {
+  it('records nothing about a file that create_file does not replace', async function () {
     docs[canonicalPath] = { _id: 'existing-doc', lines: ['original'] }
     await record()
     const checkpoint = await checkpointStore.getCheckpoint(projectId, userId, chatId, userMessageId)
     expect(checkpoint.files).to.deep.equal({
-      [canonicalPath]: { originalContent: 'original', docId: 'existing-doc', isNew: false },
+      [canonicalPath]: { originalContent: '', docId: null, isNew: true, isPlanned: true },
     })
+    expect(await checkpointStore.getRewindCheckpoint(projectId, userId, chatId, userMessageId)).to.be.null
   })
 
   it('fails closed when checkpoint metadata, document content, or storage is unavailable', async function () {

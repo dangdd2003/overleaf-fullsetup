@@ -6,11 +6,13 @@ import FileTreeModalCreateFileMode from './file-tree-modal-create-file-mode'
 import FileTreeCreateNameProvider from '../../contexts/file-tree-create-name'
 import { useFileTreeActionable } from '../../contexts/file-tree-actionable'
 import { useFileTreeData } from '../../../../shared/context/file-tree-data-context'
+import { useProjectContext } from '@/shared/context/project-context'
 
 import importOverleafModules from '../../../../../macros/import-overleaf-module.macro'
 import { ElementType, lazy, Suspense } from 'react'
 import { FullSizeLoadingSpinner } from '@/shared/components/loading-spinner'
 import getMeta from '@/utils/meta'
+import { isTypstProject } from '@/shared/utils/typst'
 import Notification from '@/shared/components/notification'
 
 const createFileModeModules = importOverleafModules('createFileModes') as {
@@ -25,6 +27,7 @@ export default function FileTreeModalCreateFileBody() {
 
   const { newFileCreateMode } = useFileTreeActionable()
   const { fileCount } = useFileTreeData()
+  const { project } = useProjectContext()
   const {
     hasLinkedProjectFileFeature,
     hasLinkedProjectOutputFileFeature,
@@ -112,7 +115,9 @@ export default function FileTreeModalCreateFileBody() {
                 </div>
               )}
             {newFileCreateMode === 'doc' && (
-              <FileTreeCreateNameProvider initialName="name.tex">
+              <FileTreeCreateNameProvider
+                initialName={isTypstProject(project) ? 'name.typ' : 'name.tex'}
+              >
                 <FileTreeCreateNewDoc />
               </FileTreeCreateNameProvider>
             )}

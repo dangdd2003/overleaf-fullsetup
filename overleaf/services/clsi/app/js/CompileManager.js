@@ -28,6 +28,9 @@ import * as HistoryResourceWriter from './HistoryResourceWriter.js'
 import Png2Pdf from './Png2Pdf.js'
 import RequestParser from './RequestParser.js'
 import TexLiveContainer from './TexLiveContainer.js'
+import TypstPackages from './TypstPackages.js'
+import TypstSync from './TypstSync.js'
+import { within } from './UntrustedFiles.js'
 
 const { downloadLatestCompileCache, downloadOutputDotSynctexFromCompileCache } =
   CLSICacheHandler
@@ -311,6 +314,8 @@ async function doCompile(request, stats, timings, lock) {
       throw error
     }
     request.onLatexStart?.()
+    const typstPackages =
+      request.compiler === 'typst' && TypstPackages.findImports(compileDir)
     let kill
     const abortLatex = () => {
       kill = LatexRunner.promises.killLatex(compileName).catch(err => {
@@ -328,6 +333,7 @@ async function doCompile(request, stats, timings, lock) {
         environment: env,
         compileGroup: request.compileGroup,
         stopOnFirstError: request.stopOnFirstError,
+        ...(request.draft && { draft: true }),
         stats,
         timings,
       }
@@ -345,6 +351,8 @@ async function doCompile(request, stats, timings, lock) {
       // A delayed kill must finish before the lock permits a subsequent compile.
       await kill
       request.onLatexEnd?.()
+      // in the background
+      if (typstPackages) TypstPackages.add(typstPackages)
     }
 
     // We use errors to return the validation state. It would be nice to use a
@@ -441,6 +449,7 @@ async function doCompile(request, stats, timings, lock) {
     timings,
   })
   TexLiveContainer.setBuild(compileName, buildId)
+  TypstSync.remember(compileName, request)
   timings.compileE2E = Date.now() - e2eCompileStart
 
   const status = stats['latexmk-errors'] ? 'error' : 'success'
@@ -523,9 +532,11 @@ async function _syncResources(request, compileDir, stats, timings) {
       )
 
       // apply a series of file modifications/creations for draft mode and tikz
-      if (request.draft) {
+      // (LatexRunner does draft mode for Typst)
+      if (request.draft && request.compiler !== 'typst') {
         await DraftModeManager.promises.injectDraftMode(
-          Path.join(compileDir, request.rootResourcePath)
+          compileDir,
+          request.rootResourcePath
         )
       }
 
@@ -754,12 +765,11 @@ async function clearProjectWithListing(projectId, userId, allEntries) {
   await TexLiveContainer.promises.release(getCompileName(projectId, userId))
 
   for (const pathInProject of allEntries) {
-    const path = Path.join(compileDir, pathInProject)
-    if (path.endsWith('/')) {
-      await fsPromises.rmdir(path)
-    } else {
-      await fsPromises.unlink(path)
-    }
+    await within(compileDir, pathInProject, path =>
+      pathInProject.endsWith('/')
+        ? fsPromises.rmdir(path)
+        : fsPromises.unlink(path)
+    )
   }
   await fsPromises.rmdir(compileDir)
 }
@@ -839,6 +849,16 @@ async function syncFromCode(projectId, userId, filename, line, column, opts) {
   // might not match the file path on the host. The .synctex.gz file however, will be accessed
   // wherever it is on the host.
   const compileName = getCompileName(projectId, userId)
+  if (TypstSync.has(compileName)) {
+    return {
+      codePositions: await TypstSync.fromCode(
+        ..._getTypstSyncOptions(projectId, userId),
+        filename,
+        line
+      ),
+      downloadedFromCache: false,
+    }
+  }
   const baseDir = Settings.path.synctexBaseDir(compileName)
   const inputFilePath = Path.join(baseDir, filename)
   const pageSynctex = await _findPageSynctex(projectId, userId, opts)
@@ -875,6 +895,17 @@ async function syncFromCode(projectId, userId, filename, line, column, opts) {
 
 async function syncFromPdf(projectId, userId, page, h, v, opts) {
   const compileName = getCompileName(projectId, userId)
+  if (TypstSync.has(compileName)) {
+    return {
+      pdfPositions: await TypstSync.fromPdf(
+        ..._getTypstSyncOptions(projectId, userId),
+        page,
+        h,
+        v
+      ),
+      downloadedFromCache: false,
+    }
+  }
   const baseDir = Settings.path.synctexBaseDir(compileName)
   const pageSynctex = await _findPageSynctex(projectId, userId, opts)
   const outputFilePath = `${_getSynctexOutputDir(baseDir, opts)}/${pageSynctex ? opts.pageFile : 'output.pdf'}`
@@ -895,6 +926,18 @@ async function syncFromPdf(projectId, userId, page, h, v, opts) {
     pdfPositions: SynctexOutputParser.parseEditOutput(stdout, baseDir),
     downloadedFromCache,
   }
+}
+
+// The project, and how to run Typst on it
+function _getTypstSyncOptions(projectId, userId) {
+  const compileName = getCompileName(projectId, userId)
+  const compileDir = getCompileDir(projectId, userId)
+  const image = Settings.clsi?.docker?.typstImage
+  const run = command => {
+    TypstPackages.findImports(compileDir) // they are in use
+    return _runHelper(compileName, command, compileDir, image, 'synctex')
+  }
+  return [compileName, compileDir, run]
 }
 
 // Where synctex finds the PDF. The TeX Live container has all builds.
@@ -1009,7 +1052,7 @@ async function _checkFileExists(dir, filename) {
   const file = Path.join(dir, filename)
   let stats
   try {
-    stats = await fsPromises.stat(file)
+    stats = await fsPromises.lstat(file)
   } catch (error) {
     if (error.code === 'ENOENT') {
       throw new Errors.NotFoundError('no output file')
@@ -1116,12 +1159,26 @@ async function _syncResourcesForWordcount(
   userId,
   filename,
   compileDir,
-  request
+  request,
+  isNewCompileDir
 ) {
   // Always write, rather than skipping when the root file is already there:
   // texcount reads every included file, so they all have to be current.
   const lock = LockManager.acquire(compileDir)
   try {
+    if (isNewCompileDir && request.compileFromClsiCache) {
+      // We are bootstrapping the compile dir on this clsi. Restore the cached
+      // outputs too, so the next compile does not start from scratch.
+      // Not without the lock: a compile must not run meanwhile.
+      try {
+        await downloadLatestCompileCache(projectId, userId, compileDir)
+      } catch (err) {
+        logger.warn(
+          { err, projectId, userId },
+          'failed to populate compile dir from cache'
+        )
+      }
+    }
     Metrics.inc('wordcount_sync_resources')
     if (request.isCompileFromHistory) {
       await HistoryResourceWriter.syncResourcesToDisk(
@@ -1171,26 +1228,14 @@ async function wordcount(projectId, userId, filename, image, request) {
     })
   }
 
-  if (isNewCompileDir && request?.compileFromClsiCache) {
-    // We are bootstrapping the compile dir on this clsi. Restore the cached
-    // outputs too, so the next compile does not start from scratch.
-    try {
-      await downloadLatestCompileCache(projectId, userId, compileDir)
-    } catch (err) {
-      logger.warn(
-        { err, projectId, userId },
-        'failed to populate compile dir from cache'
-      )
-    }
-  }
-
   if (request) {
     await _syncResourcesForWordcount(
       projectId,
       userId,
       filename,
       compileDir,
-      request
+      request,
+      isNewCompileDir
     )
   }
 
@@ -1290,6 +1335,15 @@ function _isImageNameAllowed(imageName) {
 // when the variant is not available on this host.
 function _getImageVariantSettings(request) {
   const { imageName } = request
+
+  // Typst has one image for all its versions
+  if (request.compiler === 'typst') {
+    const { typstVersion } = request
+    return {
+      imageName: Settings.clsi?.docker?.typstImage ?? imageName,
+      env: typstVersion ? { TYPST_VERSION: typstVersion } : {},
+    }
+  }
 
   // checkpointing compiles run on the checkpointing variant of the image
   if (request.enableCheckpoint) {

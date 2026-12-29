@@ -17,6 +17,7 @@ import {
   canHighlightCode,
   highlightCodeLines,
   useEditorHighlightStyle,
+  useLoadedCodeLanguages,
   EDITOR_CODE_CLASS,
 } from '../../hooks/use-editor-code-highlight'
 import { useEditorThemeStyles } from '../../hooks/use-editor-theme-styles'
@@ -315,12 +316,19 @@ const envRegex = new RegExp(
 const katexCache = new Map<string, string>()
 function renderKatex(text: string, displayMode: boolean): string {
   const key = `${displayMode ? 'D' : 'I'}${text}`
-  let html = katexCache.get(key)
-  if (html === undefined) {
-    html = katex.renderToString(text, { displayMode, throwOnError: false })
-    if (katexCache.size >= 500) katexCache.clear()
-    katexCache.set(key, html)
+  const cached = katexCache.get(key)
+  if (cached !== undefined) {
+    // Refresh insertion order for LRU eviction
+    katexCache.delete(key)
+    katexCache.set(key, cached)
+    return cached
   }
+  const html = katex.renderToString(text, { displayMode, throwOnError: false })
+  if (katexCache.size >= 500) {
+    const oldest = katexCache.keys().next().value
+    if (oldest !== undefined) katexCache.delete(oldest)
+  }
+  katexCache.set(key, html)
   return html
 }
 
@@ -644,6 +652,52 @@ const RAW_HTML_TAGS = new Set(
   )
 )
 
+// What raw HTML keeps of its attributes. No style, class, role or data-*: those
+// are how the app draws and wires its own controls, so with them a reply could
+// lay a box over the page or pass for a button of the editor.
+const RAW_HTML_ATTRS = new Set([
+  'href',
+  'title',
+  'align',
+  'start',
+  'type',
+  'open',
+  'width',
+  'height',
+])
+const RAW_ATTR = String.raw`\s+[^\s"'<>/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>\x60]+))?`
+// A comment, a closing tag, a whole opening tag, or a stray "<"
+const RAW_HTML_PIECE = new RegExp(
+  String.raw`<!--[\s\S]*?(?:-->|$)|<\/([a-zA-Z][a-zA-Z0-9-]*)\s*>|<([a-zA-Z][a-zA-Z0-9-]*)((?:${RAW_ATTR})*)\s*\/?>|<`,
+  'g'
+)
+
+/**
+ * Raw HTML written anew from its whole tags and their plain attributes. A tag
+ * that is not finished here is text: left open, it would take what is rendered
+ * after it as its attributes.
+ */
+function rebuildRawHtml(html: string): string {
+  return html.replace(
+    RAW_HTML_PIECE,
+    (piece, closing?: string, opening?: string, attrs?: string) => {
+      if (closing) return `</${closing}>`
+      if (!opening) return piece === '<' ? '&lt;' : ''
+      const kept = [
+        ...(attrs ?? '').matchAll(
+          /\s+([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g
+        ),
+      ]
+        .filter(([, name]) => RAW_HTML_ATTRS.has(name.toLowerCase()))
+        .map(([, name, double, single, bare]) => {
+          const value = double ?? single ?? bare ?? ''
+          return ` ${name}="${value.replace(/"/g, '&quot;')}"`
+        })
+      return `<${opening}${kept.join('')}>`
+    }
+  )
+}
+
 // Footnotes, the way GitHub shows them: `[^id]` becomes a small number, and
 // the `[^id]: note` lines are listed under the reply
 let activeFootnotes: { notes: Map<string, string>; order: string[] } | null =
@@ -887,7 +941,8 @@ marked.use({
       if (fileMatch) {
         return renderFileMentionHtml(fileMatch[1], fileMatch[2])
       }
-      return `<code>${escapeHtml(code)}</code>`
+      // marked has already escaped it
+      return `<code>${code}</code>`
     },
     text(text: string) {
       return renderTextWithFileMentions(text)
@@ -941,7 +996,7 @@ marked.use({
       // text, the way remote images do.
       const styled = /style\s*=/i.test(html)
       return !styled && tags.every(([, tag]) => RAW_HTML_TAGS.has(tag.toLowerCase()))
-        ? html
+        ? rebuildRawHtml(html)
         : escapeHtml(html)
     },
   },
@@ -1315,20 +1370,27 @@ export const MarkdownContent: FC<{
   const { text, animating } = useStreamReveal(content, revealLive)
   // Blocks already drawn are kept across chunks; a new source list or base URL
   // changes how citations and links draw, so they start over
+  const loaded = useLoadedCodeLanguages()
   const blockCache = useRef<{
+    loaded?: number
     sources?: WebSources
     baseUrl?: string
     blocks: Map<string, string>
   }>({ blocks: new Map() })
   const html = useMemo(() => {
     const cache = blockCache.current
-    if (cache.sources !== sources || cache.baseUrl !== baseUrl) {
+    if (
+      cache.sources !== sources ||
+      cache.baseUrl !== baseUrl ||
+      cache.loaded !== loaded
+    ) {
+      cache.loaded = loaded
       cache.sources = sources
       cache.baseUrl = baseUrl
       cache.blocks.clear()
     }
     return renderMarkdownStreaming(text, sources, baseUrl, cache.blocks)
-  }, [text, sources, baseUrl])
+  }, [text, sources, baseUrl, loaded])
 
   const containerRef = useRef<HTMLDivElement>(null)
   const fadeState = useRef<FadeState | null>(null)

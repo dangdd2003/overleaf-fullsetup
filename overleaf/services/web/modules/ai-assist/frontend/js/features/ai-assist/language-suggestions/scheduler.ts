@@ -1,7 +1,10 @@
 import i18next from 'i18next'
 import { ProviderError, ProviderSettings } from '../providers/types'
 import { documentClassOf, maskComments, matchingBrace } from '../texgpt/latex-text'
-import { documentHints } from '../writing-tools/prompt'
+import type { FileFormat } from '../inline-context/editor-format'
+import { writesProse } from '../writing-tools/availability'
+import { markdownFrontMatter, scanMarkdownProse } from './markdown-prose'
+import { languageOf } from './skip'
 import { cacheKey, CacheEntry, SuggestionCache, suggestionCache } from './cache'
 import { checkBatch, CheckTarget } from './check-batch'
 import { editIsSafe, type MaskedEdit } from './edits'
@@ -30,7 +33,8 @@ import { buildUnits, Unit, wordCount } from './units'
  *   LaTeX behind math, citations and commands do not count;
  * - a sentence someone is editing waits until they are done with it: the
  *   author's cursor leaves it, or they end it with `.` `?` `!` or `:`; a
- *   collaborator moves on to edit elsewhere, or ends it the same way;
+ *   collaborator moves on to edit elsewhere, or ends it the same way; and
+ *   never for longer than HOLD_IDLE_MS after they stop typing;
  * - ghost-text completion on the same server goes first (holdFor);
  * - a failed request is not retried on a timer, only after the next edit.
  */
@@ -79,7 +83,27 @@ export function sectionAt(headings: Array<{ at: number; title: string }>, pos: n
   return title
 }
 
+/** The headings and title style is judged against. */
+function outlineOf(doc: string, format: FileFormat) {
+  if (format === 'markdown') {
+    const headings = scanMarkdownProse(doc)
+      .filter(paragraph => paragraph.container === 'heading')
+      .map(({ masked }) => ({
+        at: masked.starts[0],
+        title: masked.text.slice(0, MAX_SECTION_CHARS),
+      }))
+    const title = markdownFrontMatter(doc)?.title
+    return { headings, title: title?.slice(0, MAX_SECTION_CHARS * 2) }
+  }
+  if (format === 'text') return { headings: [], title: undefined }
+  return { headings: headingsOf(doc), title: titleOf(doc) }
+}
+
 export const DEBOUNCE_MS = 800
+/** A sentence still being edited is checked anyway once its typist stops for this long. */
+export const HOLD_IDLE_MS = 5000
+/** Shared results not answered by then: the model is asked instead. */
+export const LOOKUP_TIMEOUT_MS = 10000
 export const MAX_BATCH_SENTENCES = 10
 export const MAX_BATCH_WORDS = 1200
 /** Ollama's OpenAI-compatible endpoint runs with the model's default context. */
@@ -100,6 +124,8 @@ export type EditPositions = {
 
 export type SchedulerDeps = {
   getDoc: () => string
+  /** What the open file is written in; LaTeX when unset. */
+  format?: () => FileFormat
   /** The text on screen; [] while the editor is hidden. */
   getOnScreen: () => TextRange[]
   /** The text on screen and a little around it: what may fill up a request. */
@@ -142,6 +168,11 @@ export class Scheduler {
   private timer: ReturnType<typeof setTimeout> | null = null
   private inFlight = new Map<AbortController, Set<string>>()
   private retries: Job[] = []
+  /** Sentences the model twice gave no answer for: not asked again this session. */
+  private unanswered = new Set<string>()
+  /** When the author and a collaborator last typed. */
+  private typedAt = Date.now()
+  private remoteTypedAt = Date.now()
   /** A request failed: nothing more is sent until the author edits or the settings change. */
   private failed: string | null = null
   private stoppedMessage: string | null = null
@@ -152,6 +183,7 @@ export class Scheduler {
   private destroyed = false
   private scanned: {
     doc: string
+    format: FileFormat
     units: Unit[]
     contexts: Map<Unit, string>
     neighbours: Map<Unit, Unit[]>
@@ -183,8 +215,21 @@ export class Scheduler {
 
   /** The text changed; the author's own edit also clears a failure. */
   noteEdit({ remote = false }: { remote?: boolean } = {}) {
-    if (!remote) this.failed = null
+    if (remote) {
+      this.remoteTypedAt = Date.now()
+    } else {
+      this.typedAt = Date.now()
+      this.failed = null
+    }
     this.schedule()
+    // The tick must not stand for text not looked at yet. Later: this is
+    // called from inside an editor update, where nothing can be dispatched
+    queueMicrotask(() => {
+      if (this.destroyed || !this.timer || this.status.kind !== 'idle') return
+      if (writesProse(this.format()) && this.deps.isActive() && this.deps.resolve()) {
+        this.setStatus({ kind: 'waiting' })
+      }
+    })
   }
 
   /** What is on screen changed: nothing is sent until it stays for a moment. */
@@ -224,10 +269,15 @@ export class Scheduler {
       : { kind: 'stopped', message: this.stoppedMessage! }
   }
 
+  private format(): FileFormat {
+    return this.deps.format?.() ?? 'latex'
+  }
+
   private units(): Unit[] {
     const doc = this.deps.getDoc()
-    if (this.scanned?.doc !== doc) {
-      const units = buildUnits(doc)
+    const format = this.format()
+    if (this.scanned?.doc !== doc || this.scanned.format !== format) {
+      const units = buildUnits(doc, format)
       const contexts = new Map<Unit, string>()
       const neighbours = new Map<Unit, Unit[]>()
       units.forEach((unit, i) => {
@@ -236,7 +286,7 @@ export class Scheduler {
         contexts.set(unit, contextFingerprint(before?.masked.text ?? null, after?.masked.text ?? null))
         neighbours.set(unit, [before, after].filter((u): u is Unit => u !== null))
       })
-      this.scanned = { doc, units, contexts, neighbours }
+      this.scanned = { doc, format, units, contexts, neighbours }
     }
     return this.scanned.units
   }
@@ -287,6 +337,16 @@ export class Scheduler {
 
   private run() {
     if (this.destroyed) return
+    // A .bib or code file is never sent: what was running for another is dropped
+    if (!writesProse(this.format())) {
+      this.generation++
+      for (const controller of this.inFlight.keys()) controller.abort()
+      this.inFlight.clear()
+      this.retries = []
+      this.deps.deliver([])
+      this.setStatus({ kind: 'idle' })
+      return
+    }
     const resolved = this.deps.isActive() ? this.deps.resolve() : null
     if (!resolved) {
       this.deps.deliver([])
@@ -306,7 +366,7 @@ export class Scheduler {
     }
     // Away from the page: keep what is shown, send nothing; the return looks again
     if (this.deps.isAttended && !this.deps.isAttended()) {
-      this.setStatus(this.inFlight.size > 0 ? { kind: 'checking' } : { kind: 'idle' })
+      this.setStatus(this.currentStatus(context))
       return
     }
     // What collaborators' checks already answered is looked up before asking the model
@@ -318,7 +378,17 @@ export class Scheduler {
       this.scrolledAt + DEBOUNCE_MS - Date.now(),
       0
     )
-    if (hold > 0 && hold !== Infinity) this.schedule(hold)
+    // Looks again when whatever holds a sentence back runs out by itself
+    const now = Date.now()
+    const wake = Math.min(
+      ...[
+        hold,
+        this.typedAt + HOLD_IDLE_MS - now,
+        this.remoteTypedAt + HOLD_IDLE_MS - now,
+        this.deps.tabs?.freeIn?.() ?? Infinity,
+      ].filter(ms => ms > 0)
+    )
+    if (wake !== Infinity) this.schedule(wake)
     if (!this.failed && this.lookups === 0 && hold === 0) {
       while (this.inFlight.size < CONCURRENCY[resolved.model.slot]) {
         const job = this.nextJob(context, resolved.model)
@@ -340,22 +410,33 @@ export class Scheduler {
           .filter(key => !this.looked.has(key))
       ),
     ]
-    const generation = this.generation
     for (let i = 0; i < keys.length; i += LOOKUP_CHUNK) {
       const chunk = keys.slice(i, i + LOOKUP_CHUNK)
       chunk.forEach(key => this.looked.add(key))
       this.lookups++
+      // Even after a reset: run() sends nothing while a lookup is on its way
+      const goOn = () => {
+        if (!this.destroyed) this.schedule(0)
+      }
+      let waiting = true
+      const done = () => {
+        if (!waiting) return
+        waiting = false
+        clearTimeout(timeout)
+        this.lookups--
+        goOn()
+      }
+      const timeout = setTimeout(done, LOOKUP_TIMEOUT_MS)
       shared
         .lookup(chunk)
         .then(found => {
           for (const [key, entry] of Object.entries(found)) this.adopt(key, entry)
+          // Too late to save a request, still worth showing
+          if (!waiting) goOn()
         })
         // Unreachable: the model is asked instead
         .catch(() => {})
-        .finally(() => {
-          this.lookups--
-          if (generation === this.generation && !this.destroyed) this.schedule(0)
-        })
+        .finally(done)
     }
   }
 
@@ -386,7 +467,10 @@ export class Scheduler {
         this.units()
           .filter(
             unit =>
-              overlaps(onScreen, unit) && !this.known(context, unit) && !this.beingEdited(unit)
+              overlaps(onScreen, unit) &&
+              !this.known(context, unit) &&
+              !this.beingEdited(unit) &&
+              !this.unanswered.has(cacheKey(context, unit.hash))
           )
           .map(unit => unit.hash)
       )
@@ -399,21 +483,27 @@ export class Scheduler {
     }
     this.pass = null
     if (this.failed) return { kind: 'error', message: this.failed }
-    return { kind: 'idle' }
+    const onScreen = this.deps.getOnScreen()
+    const unchecked = this.units().some(
+      unit => overlaps(onScreen, unit) && !this.known(context, unit)
+    )
+    return { kind: unchecked ? 'waiting' : 'idle' }
   }
 
   /**
    * Whether someone is still editing the sentence: the author's last edit and
    * cursor are in it, or a collaborator's last edit is. Ending it with a
-   * sentence mark at its end hands it over at once.
+   * sentence mark at its end hands it over at once, and so does a pause of
+   * HOLD_IDLE_MS.
    */
   private beingEdited(unit: Unit): boolean {
     const { local, remote } = this.deps.getEditPositions?.() ?? { local: null, remote: null }
     const inside = (pos: number | null) => pos !== null && unit.from <= pos && pos <= unit.to
     const endedAt = (pos: number | null) => pos === unit.to && SENTENCE_END.test(unit.masked.text)
     const cursor = this.deps.getCursor()
-    if (inside(local) && inside(cursor) && !endedAt(cursor)) return true
-    return inside(remote) && !endedAt(remote)
+    const typing = (at: number) => Date.now() < at + HOLD_IDLE_MS
+    if (inside(local) && inside(cursor) && !endedAt(cursor) && typing(this.typedAt)) return true
+    return inside(remote) && !endedAt(remote) && typing(this.remoteTypedAt)
   }
 
   private nextJob(context: KeyContext, model: ResolvedModel): Job | null {
@@ -432,6 +522,7 @@ export class Scheduler {
         !busy.has(unit.hash) &&
         !this.known(context, unit) &&
         !this.beingEdited(unit) &&
+        !this.unanswered.has(cacheKey(context, unit.hash)) &&
         !tabs?.isBusy(cacheKey(context, unit.hash))
     )
     // Only text on screen is worth a request; what is near it fills one up
@@ -469,7 +560,8 @@ export class Scheduler {
    */
   private buildRequest(job: Job, variant: EnglishVariant, style: boolean) {
     const all = this.units()
-    const doc = this.scanned!.doc
+    const { doc, format } = this.scanned!
+    const typst = format === 'typst'
     const wanted = new Set(job.units.map(unit => unit.hash))
     const first = new Map<string, Unit>()
     for (const unit of all) {
@@ -482,8 +574,7 @@ export class Scheduler {
       byParagraph.set(unit.paragraph, list)
     }
 
-    const headings = headingsOf(doc)
-    const title = titleOf(doc)
+    const { headings, title } = outlineOf(doc, format)
     const paragraphs: PromptParagraph[] = []
     const targets: CheckTarget[] = []
     const ids = new Map<string, Unit>()
@@ -516,8 +607,10 @@ export class Scheduler {
     }
 
     const request: PromptRequest = {
-      language: documentHints(doc).language,
-      docClass: documentClassOf(doc),
+      language: languageOf(doc, format),
+      docClass: format === 'latex' ? documentClassOf(doc) : null,
+      ...(typst ? { typst } : {}),
+      ...(format === 'markdown' || format === 'text' ? { format } : {}),
       variant,
       ...(title ? { title } : {}),
       style,
@@ -559,7 +652,8 @@ export class Scheduler {
     })
       .then(({ malformed }) => {
         if (generation !== this.generation) return
-        if (malformed) this.retryOrGiveUp({ units: unreported(), retried: job.retried }, context)
+        // Left out or unusable is unanswered, not clean
+        this.retryOrGiveUp({ units: unreported(), retried: job.retried }, context, malformed)
       })
       .catch(error => {
         if (generation !== this.generation) return
@@ -578,12 +672,7 @@ export class Scheduler {
    * A sentence's result, with the text it was checked in and the contexts of
    * every place it stands now (a repeated sentence is sent once).
    */
-  private remember(
-    context: KeyContext,
-    unit: Unit,
-    edits: MaskedEdit[],
-    { share = true }: { share?: boolean } = {}
-  ) {
+  private remember(context: KeyContext, unit: Unit, edits: MaskedEdit[]) {
     const key = cacheKey(context, unit.hash)
     const places = this.units().filter(other => other.hash === unit.hash)
     const contexts = (places.length > 0 ? places : [unit]).map(place => this.contextOf(place))
@@ -594,21 +683,22 @@ export class Scheduler {
       text: unit.masked.text,
       contexts: contextsOf({ edits, contexts: mergeContexts([], contexts) }, before),
     })
-    if (!share) return
     const { rejected: _rejected, ...entry } = this.cache.get(key)!
     this.outbox.push({ key, entry })
     this.deps.tabs?.publish(key, entry)
   }
 
-  /** Once more in halves; after that the sentences count as clean until they change. */
-  private retryOrGiveUp(job: Job, context: KeyContext) {
+  /**
+   * Once more, in halves when the reply itself failed; after that the
+   * sentences stay unmarked and are not asked again this session.
+   */
+  private retryOrGiveUp(job: Job, context: KeyContext, halve = true) {
     if (job.units.length === 0) return
     if (job.retried) {
-      // Unanswered, not found clean: kept here, never shared
-      for (const unit of job.units) this.remember(context, unit, [], { share: false })
+      for (const unit of job.units) this.unanswered.add(cacheKey(context, unit.hash))
       return
     }
-    const half = Math.ceil(job.units.length / 2)
+    const half = halve ? Math.ceil(job.units.length / 2) : job.units.length
     this.retries.push({ units: job.units.slice(0, half), retried: true })
     if (job.units.length > half) {
       this.retries.push({ units: job.units.slice(half), retried: true })

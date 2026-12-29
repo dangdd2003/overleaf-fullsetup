@@ -84,4 +84,68 @@ describe('texgpt: prompt bar and menus', function () {
     expect(document.activeElement?.getAttribute('aria-label')).to.equal('bar')
     expect(document.querySelector('.ai-writing-tools-menu-inline')).to.not.equal(null)
   })
+
+  describe('in a narrow window', function () {
+    const proto = window.HTMLElement.prototype
+    let originalRect: typeof proto.getBoundingClientRect
+    let originalWidth: PropertyDescriptor | undefined
+    let originalInnerWidth: number
+    let anchorLeft = 0
+
+    beforeEach(function () {
+      originalInnerWidth = window.innerWidth
+      originalRect = proto.getBoundingClientRect
+      originalWidth = Object.getOwnPropertyDescriptor(proto, 'offsetWidth')
+      Object.defineProperty(window, 'innerWidth', {
+        configurable: true,
+        value: 500,
+      })
+      proto.getBoundingClientRect = function () {
+        return { left: anchorLeft, right: anchorLeft + 220, top: 0, bottom: 0 } as DOMRect
+      }
+      Object.defineProperty(proto, 'offsetWidth', {
+        configurable: true,
+        get: () => 220,
+      })
+    })
+
+    afterEach(function () {
+      Object.defineProperty(window, 'innerWidth', {
+        configurable: true,
+        value: originalInnerWidth,
+      })
+      proto.getBoundingClientRect = originalRect
+      Object.defineProperty(proto, 'offsetWidth', originalWidth!)
+    })
+
+    const openTranslate = () => {
+      render(
+        <WritingToolsMenu
+          actions={['translate']}
+          onChoose={() => {}}
+          onClose={() => {}}
+        />
+      )
+      fireEvent.click(screen.getByRole('menuitem', { name: /translate/i }))
+      return [
+        document.querySelector<HTMLElement>('.ai-writing-tools-menu')!,
+        document.querySelector<HTMLElement>('.ai-texgpt-submenu')!,
+      ]
+    }
+
+    it('keeps the menu inside the window', function () {
+      anchorLeft = 400
+      const [menu] = openTranslate()
+      // 500 - 8 margin - 220 wide = 272, from an anchor at 400
+      expect(parseFloat(menu.style.left)).to.be.below(-100)
+    })
+
+    it('lays the flyout over the menu when neither side has room', function () {
+      anchorLeft = 140
+      const [, submenu] = openTranslate()
+      const left = anchorLeft + parseFloat(submenu.style.left)
+      expect(left).to.be.at.least(0)
+      expect(left + 220).to.be.at.most(500)
+    })
+  })
 })

@@ -22,8 +22,9 @@ function normalizeFilePath(
   let cleaned = filePath.trim()
   // Strip leading ./
   cleaned = cleaned.replace(/^\.\//, '')
-  // Strip container compile prefixes like /compiles/<id>/ or /tmp/<id>/
-  let compileRelative = /^\/(?:compiles|tmp)\/[^/]+\//.test(cleaned)
+  // Strip container compile prefixes like /compile/, /compiles/<id>/ or /tmp/<id>/
+  let compileRelative = /^\/(?:compile|(?:compiles|tmp)\/[^/]+)\//.test(cleaned)
+  cleaned = cleaned.replace(/^\/compile\//, '')
   cleaned = cleaned.replace(/^\/compiles\/[^/]+\//, '')
   cleaned = cleaned.replace(/^\/tmp\/[^/]+\//, '')
   for (const regex of fileBaseNames) {

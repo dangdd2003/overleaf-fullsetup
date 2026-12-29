@@ -277,6 +277,17 @@ async function tryDeleteUser(req, res, next) {
     return res.sendStatus(403)
   }
 
+  // Without an admin left, /launchpad lets any visitor register as one
+  if (user.isAdmin) {
+    logger.warn({ userId }, 'refused to delete the own account of a site admin')
+    return HttpErrorHandler.unprocessableEntity(
+      req,
+      res,
+      'site admins cannot delete their own account',
+      { error: 'cannot_change_own_account' }
+    )
+  }
+
   try {
     await UserDeleter.promises.deleteUser(userId, {
       deleterUser: user,
@@ -408,6 +419,7 @@ const updateUserSettingsSchema = z.object({
     fontFamily: z.string().optional(),
     lineHeight: z.string().optional(),
     mathPreview: z.boolean().optional(),
+    referencePreview: z.boolean().optional(),
     breadcrumbs: z.coerce.boolean().optional(),
     editorTabs: z.coerce.boolean().optional(),
     nonBlinkingCursor: z.coerce.boolean().optional(),
@@ -523,6 +535,9 @@ async function updateUserSettings(req, res, next) {
   }
   if (body.mathPreview != null) {
     user.ace.mathPreview = body.mathPreview
+  }
+  if (body.referencePreview != null) {
+    user.ace.referencePreview = body.referencePreview
   }
   if (body.breadcrumbs != null) {
     user.ace.breadcrumbs = Boolean(body.breadcrumbs)

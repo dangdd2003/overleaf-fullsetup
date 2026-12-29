@@ -64,6 +64,7 @@ async function buildUserSettings(_req, _res, user) {
     lineHeight: user.ace.lineHeight || 'normal',
     overallTheme: getOverallTheme(user),
     mathPreview: user.ace.mathPreview,
+    referencePreview: user.ace.referencePreview ?? true,
     breadcrumbs: user.ace.breadcrumbs,
     editorTabs: user.ace.editorTabs ?? true,
     nonBlinkingCursor: user.ace.nonBlinkingCursor ?? false,

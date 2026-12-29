@@ -26,6 +26,15 @@ export default function useProjectWideSettingsSocketListener() {
     [project, updateProject]
   )
 
+  const setTypstVersion = useCallback(
+    (typstVersion: ProjectSettings['typstVersion']) => {
+      if (project) {
+        updateProject({ typstVersion })
+      }
+    },
+    [project, updateProject]
+  )
+
   const setPng2pdf = useCallback(
     (png2pdf: ProjectSettings['png2pdf']) => {
       if (project) {
@@ -60,12 +69,14 @@ export default function useProjectWideSettingsSocketListener() {
     if (dataAvailable && socket) {
       socket.on('compilerUpdated', setCompiler)
       socket.on('imageNameUpdated', setImageName)
+      socket.on('typstVersionUpdated', setTypstVersion)
       socket.on('png2pdfUpdated', setPng2pdf)
       socket.on('spellCheckLanguageUpdated', setSpellCheckLanguage)
       socket.on('referenceFormatUpdated', setReferenceFormat)
       return () => {
         socket.removeListener('compilerUpdated', setCompiler)
         socket.removeListener('imageNameUpdated', setImageName)
+        socket.removeListener('typstVersionUpdated', setTypstVersion)
         socket.removeListener('png2pdfUpdated', setPng2pdf)
         socket.removeListener(
           'spellCheckLanguageUpdated',
@@ -79,6 +90,7 @@ export default function useProjectWideSettingsSocketListener() {
     project,
     setCompiler,
     setImageName,
+    setTypstVersion,
     setReferenceFormat,
     setPng2pdf,
     setSpellCheckLanguage,

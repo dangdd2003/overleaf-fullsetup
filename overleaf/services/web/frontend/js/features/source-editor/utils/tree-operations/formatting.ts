@@ -4,6 +4,7 @@ import {
   commonAncestor,
   matchingAncestor,
 } from '@/features/source-editor/utils/tree-operations/ancestors'
+import { isStyled, isTypst } from '../../languages/typst/state'
 
 export type FormattingCommand = '\\textbf' | '\\textit'
 export type FormattingNodeType = string | number
@@ -20,6 +21,9 @@ export const withinFormattingCommand = (state: EditorState) => {
   const tree = syntaxTree(state)
 
   return (command: FormattingCommand): boolean => {
+    if (isTypst(state)) {
+      return isStyled(state, command === '\\textbf' ? 'strong' : 'emphasis')
+    }
     const nodeType = formattingCommandMap[command]
 
     const isFormattedText = (range: SelectionRange): boolean => {

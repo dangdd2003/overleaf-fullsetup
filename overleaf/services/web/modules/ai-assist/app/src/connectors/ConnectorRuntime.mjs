@@ -15,6 +15,7 @@ import {
   toolPermission,
 } from './ConnectorService.mjs'
 import {
+  MAX_EXPANDED_CHARS,
   sanitizeToolSchema,
   flattenJsonSchema,
   coerceToolArgs,
@@ -34,6 +35,8 @@ export const MAX_RESULT_CHARS = 4 * 1024 * 1024
 export const MAX_STORED_RESULTS = 20
 export const TRUNCATION_MARKER = '… [description truncated]'
 const INSTRUCTIONS_MARKER = '… [instructions truncated]'
+// The most text the references of all tool schemas of a session may add
+const MAX_SESSION_EXPANDED_CHARS = 10 * MAX_EXPANDED_CHARS
 const SUMMARY_CHARS = 160
 const MAX_NAME = 64
 const MAX_SERVER_KEY = 32
@@ -352,6 +355,7 @@ export class ConnectorSession {
     this.nextResultId = 1
     this.deferred = false
     this._serverKeys = new Set()
+    this._expandableChars = MAX_SESSION_EXPANDED_CHARS
     for (const entry of entries) this._addConnector(entry)
     this.deferred = this._shouldDefer(toolSearch)
   }
@@ -406,7 +410,10 @@ export class ConnectorSession {
         this.toolMap,
         [shortHash(tool.name)]
       )
-      const flat = flattenJsonSchema(tool.inputSchema || {})
+      const allowed = Math.min(this._expandableChars, MAX_EXPANDED_CHARS)
+      const budget = { left: allowed }
+      const flat = flattenJsonSchema(tool.inputSchema || {}, budget)
+      this._expandableChars -= allowed - budget.left
       const { schema, renamed } = providerSafeParameters(flat)
       const entry = {
         connector,
@@ -782,6 +789,8 @@ export class ConnectorSession {
     if (this.userId && (await connectorRefusal(this.userId))) return
     const entry = this.toolMap.get(name)
     if (!entry) return
+    // A tool that can destroy data is asked about each time
+    if (toolHint(entry.tool, 'destructive') !== false) return
     const key = permissionKeyFor(entry.originalName)
     entry.connector.toolPermissions = {
       ...(entry.connector.toolPermissions || {}),

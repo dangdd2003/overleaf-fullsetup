@@ -122,6 +122,144 @@ describe('latex semantic tools', function () {
     expect(data(result).documentsScanned).to.equal(1)
   })
 
+  it('refuses a Typst or Markdown document instead of finding nothing in it', async function () {
+    for (const path of ['/main.typ', '/notes.md', '/report.Rmd']) {
+      const result = await server.call('scan_latex', {
+        projectId: 'p1',
+        aspect: 'labels_refs',
+        path,
+      })
+      expect(result.isError).to.equal(true)
+      expect(JSON.stringify(result)).to.include('reads LaTeX only')
+    }
+  })
+
+  it('says it reads LaTeX only when a project scan of a Typst or Markdown root finds nothing', async function () {
+    client.post.withArgs(TOKEN, BATCH_PATH, TEX_BATCH).resolves({ documents: [] })
+    for (const rootDocPath of ['/main.typ', '/index.md']) {
+      client.get
+        .withArgs(TOKEN, '/projects/p1/tree')
+        .resolves({ docs: [], files: [], rootDocPath })
+      const result = await server.call('scan_latex', {
+        projectId: 'p1',
+        aspect: 'citations',
+      })
+      expect(result.isError).to.equal(true)
+      expect(JSON.stringify(result)).to.include(`${rootDocPath} is a`)
+    }
+  })
+
+  it('scans the .tex files of a project whose root is Markdown', async function () {
+    client.get
+      .withArgs(TOKEN, '/projects/p1/tree')
+      .resolves({ docs: [], files: [], rootDocPath: '/index.md' })
+    client.post
+      .withArgs(TOKEN, BATCH_PATH, TEX_BATCH)
+      .resolves({ documents: [{ path: '/appendix.tex', content: 'text' }] })
+    const result = await server.call('scan_latex', {
+      projectId: 'p1',
+      aspect: 'citations',
+    })
+    expect(result.isError).to.not.equal(true)
+    expect(data(result).documentsScanned).to.equal(1)
+  })
+
+  it('lists an include that leaves the project instead of failing', async function () {
+    const content = '= A\n#include "..\\\\x.typ"'
+    client.post.withArgs(TOKEN, BATCH_PATH, { ext: 'typ' }).resolves({
+      documents: [{ path: '/main.typ', content }],
+    })
+    client.get
+      .withArgs(TOKEN, '/projects/p1/tree')
+      .resolves({ docs: [{ path: '/main.typ' }], files: [] })
+    const result = await server.call('get_doc_outline', {
+      projectId: 'p1',
+      path: '/main.typ',
+      followIncludes: true,
+    })
+    expect(result.isError).to.not.equal(true)
+    expect(data(result).unresolvedIncludes).to.have.length(1)
+  })
+
+  it('outlines a Typst document and follows its #include', async function () {
+    const main = [
+      '#import "lib.typ": *',
+      '= Introduction <intro>',
+      '```',
+      '= not a heading',
+      '```',
+      '#include "parts/method.typ"',
+      '#include "gone.typ"',
+      '= Results',
+    ].join('\n')
+    client.post.withArgs(TOKEN, BATCH_PATH, { ext: 'typ' }).resolves({
+      documents: [
+        { path: '/main.typ', content: main },
+        { path: '/parts/method.typ', content: '== Method\ntext' },
+      ],
+    })
+    client.get.withArgs(TOKEN, '/projects/p1/tree').resolves({
+      docs: [{ path: '/main.typ' }, { path: '/parts/method.typ' }],
+      files: [],
+    })
+    const result = await server.call('get_doc_outline', {
+      projectId: 'p1',
+      path: '/main.typ',
+      followIncludes: true,
+    })
+    const payload = data(result)
+    expect(
+      payload.outline.map(s => [s.path, s.title, s.level, s.startLine, s.endLine])
+    ).to.deep.equal([
+      ['/main.typ', 'Introduction', 1, 2, 7],
+      ['/parts/method.typ', 'Method', 2, 1, 2],
+      ['/main.typ', 'Results', 1, 8, 8],
+    ])
+    expect(payload.unresolvedIncludes.map(i => i.target)).to.deep.equal(['gone.typ'])
+    expect(text(result)).to.include('L1-2 == Method')
+    expect(text(result)).to.include('! /main.typ:7 #include "gone.typ" not found')
+  })
+
+  it('outlines Markdown outside code fences, comments and front matter', async function () {
+    const content = [
+      '---',
+      '# not a heading',
+      '---',
+      '# Title ##',
+      '````md',
+      '```',
+      '# not a heading',
+      '````',
+      '<!--',
+      '# not a heading',
+      '-->',
+      'Setext',
+      '------',
+      '#hashtag',
+      '- item',
+      '---',
+      '### C#',
+    ].join('\n')
+    for (const path of ['/a.md', '/a.Rmd', '/a.qmd']) {
+      client.get
+        .withArgs(TOKEN, '/projects/p1/doc', { path })
+        .resolves({ path, content })
+      const result = await server.call('get_doc_outline', {
+        projectId: 'p1',
+        path,
+        followIncludes: true,
+      })
+      expect(
+        data(result).outline.map(s => [s.title, s.level, s.startLine, s.endLine])
+      ).to.deep.equal([
+        ['Title', 1, 4, 17],
+        ['Setext', 2, 12, 17],
+        ['C#', 3, 17, 17],
+      ])
+    }
+    expect(client.post.called).to.equal(false)
+  })
+
   describe('get_doc_outline', function () {
     it('lists the sections of one document with its path', async function () {
       const result = await server.call('get_doc_outline', {

@@ -32,10 +32,15 @@ import {
   ListMagnifyingGlass,
   NotePencil,
   ClockCounterClockwise,
+  CursorText,
+  ArrowsLeftRight,
+  Trash,
+  Books,
 } from '@phosphor-icons/react'
 import { ToolCallRecord } from '../../agent/agent-messages'
 import { wantsCleanCompile } from '../../agent/tools/compile-args'
 import { diffStatsForCall } from './diff-stats'
+import { FILE_OPERATION_TOOLS, renameTarget } from './file-operations'
 import { DiffStatBadge } from './diff-stat-badge'
 import { useOpenFileInEditor } from '../../hooks/use-open-file'
 import { SiteIcon } from './site-icon'
@@ -85,6 +90,14 @@ export function getToolIcon(name: string, size = 13) {
       return <PencilSimple size={size} />
     case 'create_file':
       return <FilePlus size={size} />
+    case 'rename_symbol':
+      return <CursorText size={size} />
+    case 'move_file':
+      return <ArrowsLeftRight size={size} />
+    case 'delete_file':
+      return <Trash size={size} />
+    case 'search_library':
+      return <Books size={size} />
     case 'compile_project':
       return <Play size={size} />
     case 'get_compile_result':
@@ -382,6 +395,14 @@ function summariseCall(
         return t('ai_assist_tool_edit_file', 'Edited file')
       case 'create_file':
         return t('ai_assist_tool_create_file', 'Created file')
+      case 'rename_symbol':
+        return t('ai_assist_tool_rename_symbol', 'Renamed symbol')
+      case 'move_file':
+        return t('ai_assist_tool_move_file', 'Moved file')
+      case 'delete_file':
+        return t('ai_assist_tool_delete_file', 'Deleted file')
+      case 'search_library':
+        return t('ai_assist_tool_search_library', 'Searched library')
       case 'compile_project':
         return wantsCleanCompile(args)
           ? t('ai_assist_tool_compile_project_clean', 'Rebuilt from scratch')
@@ -494,6 +515,23 @@ function summariseCall(
           target: args.path,
           isFile: Boolean(args.path),
         }
+      case 'rename_symbol':
+        return {
+          action: t('ai_assist_tool_rename_cancelled', 'Rename cancelled'),
+          target: renameTarget(args),
+        }
+      case 'move_file':
+        return {
+          action: t('ai_assist_tool_move_cancelled', 'Move cancelled'),
+          target: args.path,
+          isFile: Boolean(args.path),
+        }
+      case 'delete_file':
+        return {
+          action: t('ai_assist_tool_delete_cancelled', 'Deletion cancelled'),
+          target: args.path,
+          isFile: Boolean(args.path),
+        }
       default:
         return {
           action: `${getToolBaseAction()} (${t('ai_assist_tool_cancelled', 'cancelled')})`,
@@ -509,6 +547,7 @@ function summariseCall(
     return {
       action: t('ai_assist_tool_running', 'Running…'),
       target:
+        (call.name === 'rename_symbol' ? renameTarget(args) : undefined) ||
         pdfPendingTarget(call.name, args, t) ||
         args.path ||
         args.file_path ||
@@ -519,6 +558,10 @@ function summariseCall(
 
   if (result?.status === 'rejected' && result.revise === true) {
     return { action: t('ai_assist_plan_decision_feedback', 'Feedback sent'), target: args.path, isFile: Boolean(args.path) }
+  }
+
+  if (FILE_OPERATION_TOOLS.has(call.name) || call.name === 'search_library') {
+    return fileOperationSummary(call, getToolBaseAction(), t)
   }
 
   // A web tool that failed still names what it was after
@@ -757,6 +800,74 @@ function summariseCall(
       return {
         action: getToolBaseAction(),
       }
+  }
+}
+
+/** The row of a finished rename, move, delete or library search. */
+function fileOperationSummary(
+  call: ToolCallRecord,
+  base: string,
+  t: (key: string, opts?: any) => string
+): ToolSummary {
+  const args = (call.args ?? {}) as any
+  const result = call.result as any
+  const rename = call.name === 'rename_symbol'
+  const search = call.name === 'search_library'
+  const target = search
+    ? pdfQueryTarget(args, result)
+    : rename
+      ? renameTarget(args)
+      : args.path
+  const isFile = !rename && !search && Boolean(args.path)
+  if (result?.status === 'rejected') {
+    const action = rename
+      ? t('ai_assist_tool_rename_rejected', 'Rename rejected')
+      : call.name === 'move_file'
+        ? t('ai_assist_tool_move_rejected', 'Move rejected')
+        : t('ai_assist_tool_delete_rejected', 'Deletion rejected')
+    return { action, target, isFile }
+  }
+  const done = search ? 'ok' : FILE_OPERATION_TOOLS.get(call.name)
+  if (call.isError || result?.status !== done) {
+    return {
+      action: `${base} (${t('ai_assist_tool_failed', 'failed')})`,
+      target,
+      isFile,
+    }
+  }
+  if (search) {
+    const count =
+      typeof result.total === 'number'
+        ? result.total
+        : (result.results?.length ?? 0)
+    return {
+      action: base,
+      target,
+      meta: t('ai_assist_tool_library_results', {
+        count,
+        defaultValue: `${count} result${count === 1 ? '' : 's'}`,
+      }),
+    }
+  }
+  if (rename) {
+    const count = typeof result.total === 'number' ? result.total : undefined
+    return {
+      action: base,
+      target,
+      meta:
+        count === undefined
+          ? undefined
+          : t('ai_assist_tool_rename_changes', {
+              count,
+              defaultValue: `${count} change${count === 1 ? '' : 's'}`,
+            }),
+    }
+  }
+  // A moved file is linked where it is now; a deleted one has nowhere to open
+  return {
+    action: base,
+    target: typeof result.path === 'string' ? result.path : args.path,
+    isFile: call.name === 'move_file',
   }
 }
 

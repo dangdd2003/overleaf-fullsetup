@@ -47,6 +47,8 @@ on:
       - '!overleaf/server-ce/texlive/common/install-texlive.sh'
       - overleaf/server-ce/texlive/data/fonts/make-static-fonts.py
       - overleaf/server-ce/texlive/phitex/*.sh
+      - '!overleaf/server-ce/typst/Dockerfile'
+      - '!overleaf/server-ce/typst/test-compile.sh'
   workflow_dispatch:
     inputs:
       no_cache:
@@ -84,11 +86,15 @@ jobs:
     outputs:
       date: ${{ steps.start.outputs.date }}
       registry: ${{ steps.start.outputs.registry }}
+      phitex: ${{ steps.start.outputs.phitex }}
     steps:
       - id: start
         run: |
           echo "date=$(TZ=Asia/Ho_Chi_Minh date +%F)" >> "$GITHUB_OUTPUT"
           echo "registry=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
+          # The latest release of PhiTeX, which texlive/phitex/build.sh builds
+          phitex=$(curl -fsSLI --retry 5 -o /dev/null -w '%{url_effective}' https://github.com/accl-kaust/PhiTeX/releases/latest)
+          echo "phitex=${phitex##*/}" >> "$GITHUB_OUTPUT"
 
   # Each architecture builds on its own machine and pushes its image without a
   # tag. The publish job joins the two under the tags.
@@ -238,6 +244,7 @@ jobs:
             org.opencontainers.image.version=${{ needs.start.outputs.date }}
             org.opencontainers.image.created=${{ steps.prepare.outputs.created }}
             org.opencontainers.image.licenses=AGPL-3.0-only
+            ${{ matrix.image == 'sharelatex' && format('phitex.version={0}', needs.start.outputs.phitex) || '' }}
           outputs: *push
       - *save-digest
       - *upload-digest

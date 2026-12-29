@@ -40,7 +40,10 @@ import {
   autoCompactionAllowed,
   latestContextTrim,
   queuedEntry,
-  rememberUrls,
+  rememberPageLinks,
+  rememberSearchResults,
+  rememberTypedUrls,
+  rememberUrl,
   recordContextTrim,
   recordRunStep,
   usageTokens,
@@ -53,6 +56,7 @@ import {
 import { labelBeforeChange as realLabelBeforeChange } from '../../../app/src/AiAssistVersionLabels.mjs'
 import { scopeRefusal } from '../../../app/src/AiAssistSlashCommands.mjs'
 import { decide } from '../../../app/src/AiAssistModePolicy.mjs'
+import { openWebCache, ownerLinks } from '../../../app/src/web-fetch/cache-store.mjs'
 import Settings from '@overleaf/settings'
 import {
   emptyAgentState,
@@ -2678,6 +2682,69 @@ describe('AiAssistRunManager', function () {
       expect(approvalEmitted).to.be.false
     })
 
+    it('asks in acceptEdits mode for an edit of code the next compile runs', async () => {
+      for (const [plan, asked] of [
+        // Named main.tex, found in the file the plan gives
+        [{ path: 'latexmkrc', runsCode: false }, true],
+        [{ path: 'a.Rmd', runsCode: true }, true],
+        [{ path: 'a.Rmd', runsCode: false }, false],
+      ]) {
+        const executed = sinon.stub().resolves({ status: 'applied' })
+        const store = createMockStore()
+        const originalAppend = store.appendEvent
+        let manager
+        let approvals = 0
+        store.appendEvent = async (runId, event) => {
+          if (event.type === 'awaitingApproval') {
+            approvals += 1
+            setTimeout(() => approveFor(manager, runId, { accepted: false }))
+          }
+          return originalAppend(runId, event)
+        }
+        let turn = 0
+        manager = new AiAssistRunManager({
+          assertProjectAccess: async () => {},
+          store,
+          tools: {
+            _resolveDoc: async () => ({ _id: 'doc_123', lines: ['a'] }),
+            getToolSpecs: () => [{ name: 'edit_file' }],
+            checkEdit: async () => ({
+              status: 'ok',
+              matchKind: 'exact',
+              crossFile: false,
+              oldText: 'a',
+              newText: 'b',
+              ...plan,
+            }),
+            execute: executed,
+          },
+          clientFactory: () => ({
+            streamChat: async function* () {
+              if (++turn > 1) return yield { type: 'text', text: 'Done' }
+              yield {
+                type: 'tool_call',
+                id: 'call_1',
+                name: 'edit_file',
+                args: { path: 'main.tex', oldText: 'a', newText: 'b' },
+              }
+            },
+          }),
+        })
+        manager.checkpointStore = { saveCheckpoint: sinon.stub().resolves({}) }
+        await startRunForTest(manager, {
+          runId: `runs_code_${plan.path}_${plan.runsCode}`,
+          chatId: 'chat_test',
+          projectId: 'p1',
+          userId: 'u1',
+          transcript: [{ role: 'user', text: 'change it' }],
+          providerSettings: { type: 'anthropic' },
+          mode: 'acceptEdits',
+        })
+        expect(approvals, JSON.stringify(plan)).to.equal(asked ? 1 : 0)
+        expect(executed.called, JSON.stringify(plan)).to.equal(!asked)
+      }
+    })
+
     it('enforces plan mode: denies edit_file call, excludes edit tools from specs, includes present_plan', async () => {
       let capturedTools = null
       let toolExecuted = false
@@ -5156,6 +5223,7 @@ describe('AiAssistRunManager', function () {
             originalContent: '',
             docId: null,
             isNew: true,
+            isPlanned: true,
           },
         },
       })
@@ -5854,6 +5922,53 @@ describe('AiAssistRunManager connector tools', function () {
     expect(client.streamChat.firstCall.args[0].toolChoice).to.be.undefined
   })
 
+  it('offers "always allow" only for a connector tool that is not asked about each time', async function () {
+    for (const [destructive, allowAlways] of [[false, true], [true, false], [undefined, false]]) {
+      const session = connectorSession({
+        specs: () => [spec('mcp__docs__write')],
+        describe: name => name === 'mcp__docs__write' ? { id: 'c1', name: 'Docs', title: 'Write', permission: 'ask', destructive } : null,
+      })
+      const client = scriptedClient([{ id: 'c', name: 'mcp__docs__write', args: {} }])
+      const store = storeStub()
+      const manager = new AiAssistRunManager({ assertProjectAccess: async () => {}, store, tools: builtIns, clientFactory: () => client, connectorSessionFactory: async () => session })
+      const runId = `connector-always-${destructive}`
+      const run = runWith(manager, runId)
+      await vi.waitFor(() => expect(store.setPendingApproval.callCount).to.equal(1))
+      expect(store.setPendingApproval.firstCall.args[1].connector.allowAlways).to.equal(allowAlways)
+      await manager.approveEdit(runId, { id: 'c', accepted: false })
+      await run
+    }
+  })
+
+  it('asks once for a page nobody gave, then opens its links, and the site when always allowed', async function () {
+    openWebCache(':memory:')
+    const page = 'https://docs.example/start'
+    const webTools = {
+      getToolSpecs: () => [spec('web_fetch')],
+      canSearch: () => true,
+      execute: sinon.stub().callsFake(async (_name, { url }) => ({
+        url, page: 1, totalPages: 1, content: '[Next](https://other.example/next)',
+      })),
+    }
+    const runOnce = async (runId, urls, decision) => {
+      const store = storeStub()
+      const client = scriptedClient(urls.map((url, i) => ({ id: `f${i}`, name: 'web_fetch', args: { url } })))
+      const manager = new AiAssistRunManager({ assertProjectAccess: async () => {}, store, tools: builtIns, clientFactory: () => client, webToolsFactory: () => webTools })
+      const run = runWith(manager, runId, { webSearchSettings: { type: 'ollama', apiKey: 'k' } })
+      if (decision) {
+        await vi.waitFor(() => expect(store.setPendingApproval.callCount).to.equal(1))
+        expect(await manager.approveEdit(runId, { id: 'f0', ...decision })).to.be.true
+      }
+      await run
+      return store.setPendingApproval.callCount
+    }
+    expect(await runOnce('web-once', [page, 'https://other.example/next'], { accepted: true })).to.equal(1)
+    // Another run, so another message or chat: both are still known
+    expect(await runOnce('web-later', [page, 'https://other.example/next'])).to.equal(0)
+    expect(await runOnce('web-always', ['https://docs.example/a'], { accepted: true, always: true })).to.equal(1)
+    expect(await runOnce('web-site', ['https://docs.example/b'])).to.equal(0)
+  })
+
   it('requires a fresh connector approval after revision without granting always', async function () {
     const session = connectorSession({
       specs: () => [spec('mcp__docs__write')],
@@ -6236,6 +6351,31 @@ describe('AiAssistRunManager connector tools', function () {
       await run
       return { session, client, store, tools }
     }
+
+    it('does not save or execute a connector approval after an admin turns connectors off', async function () {
+      const session = writeTool()
+      session.allowAlways = sinon.stub().resolves()
+      const store = storeStub()
+      const manager = new AiAssistRunManager({
+        assertProjectAccess: async () => {},
+        store,
+        tools: builtIns,
+        clientFactory: () => twoCallClient(),
+        connectorSessionFactory: async () => session,
+      })
+      const run = runWith(manager, 'run-downgrade')
+      while (!store.setPendingApproval.called) {
+        await new Promise(resolve => setTimeout(resolve, 1))
+      }
+      adminSwitches.value = { connectorTools: false }
+      await approveFor(manager, 'run-downgrade', { accepted: true, always: true })
+      await run
+      adminSwitches.value = {}
+      expect(session.allowAlways.called).to.be.false
+      expect(session.execute.called).to.be.false
+      const events = store.appendEvent.args.map(args => args[1])
+      expect(JSON.stringify(events)).to.include('A site admin turned this tool off for this account')
+    })
 
     it('ends the turn without running the rest of the step', async function () {
       const { session, client, store, tools } = await declineWith({
@@ -7053,6 +7193,22 @@ describe('AiAssistRunManager run hardening', function () {
     expect(store.updateStatus.calledWith('run-precommit', 'stopped')).to.be.true
   })
 
+  it('asks in Accept edits before it creates a file that a document already runs', async function () {
+    client.streamChat.callsFake(async function* () {
+      yield { type: 'tool_call', id: 'child', name: 'create_file', args: { path: 'notes.md', content: 'x' } }
+    })
+    tools.checkCreate = sinon.stub().resolves({ status: 'ok', runsCode: true })
+    const manager = build({ checkpointStore: { saveCheckpoint: sinon.stub().resolves({}) } })
+    await manager.startRun({ ...runArgs('run-child'), chatId: 'chat_test', activeUserMessageId: 'msg_test', mode: 'acceptEdits' })
+    for (let i = 0; i < 100 && !eventsOf().some(e => e.type === 'awaitingApproval'); i++) {
+      await new Promise(resolve => setTimeout(resolve, 5))
+    }
+    expect(eventsOf().find(e => e.type === 'awaitingApproval')).to.include({ kind: 'edit' })
+    expect(tools.execute.calledWith('create_file')).to.equal(false)
+    await manager.stopRun('run-child')
+    await manager.waitForRun('run-child')
+  })
+
   it('records a write that committed before Stop as applied', async function () {
     let committed
     const wrote = new Promise(resolve => {
@@ -7346,34 +7502,123 @@ describe('AiAssistRunManager provider state and run identity', function () {
 })
 
 describe('web_fetch URLs fetched without asking', function () {
-  const fetchOf = (url, knownUrls) =>
-    decide('acceptEdits', 'web_fetch', {}, { args: { url }, knownUrls })
+  let known
 
-  it('trusts the whole host of a URL the user typed', function () {
-    const known = new Set()
-    rememberUrls(known, 'read https://arxiv.org/abs/2401.00001 please', {
-      hosts: true,
+  beforeEach(function () {
+    openWebCache(':memory:')
+    known = ownerLinks('user-1')
+  })
+
+  const fetchOf = url =>
+    decide('acceptEdits', 'web_fetch', {}, { args: { url }, knownUrls: known })
+
+  it('trusts the whole site of a URL the user typed', function () {
+    rememberTypedUrls(known, 'read https://arxiv.org/abs/2401.00001 please')
+    expect(fetchOf('https://arxiv.org/abs/2401.00001')).to.equal('allow')
+    expect(fetchOf('https://arxiv.org/pdf/2401.00001')).to.equal('allow')
+    expect(fetchOf('http://arxiv.org/pdf/2401.00001')).to.equal('ask')
+    expect(fetchOf('https://arxiv.org:8443/pdf/2401.00001')).to.equal('ask')
+  })
+
+  it('trusts one approved URL, or its whole site when always allowed', function () {
+    rememberUrl(known, 'https://docs.example/page_(a)#top')
+    expect(fetchOf('https://docs.example/page_(a)')).to.equal('allow')
+    expect(fetchOf('https://docs.example/page_(a)#end')).to.equal('allow')
+    expect(fetchOf('https://docs.example/?d=secret')).to.equal('ask')
+    rememberUrl(known, 'https://docs.example/page_(a)', { host: true })
+    expect(fetchOf('https://docs.example/other')).to.equal('allow')
+  })
+
+  it('trusts only the front page when that is what came up', function () {
+    rememberUrl(known, 'https://attacker.example')
+    expect(fetchOf('https://attacker.example')).to.equal('allow')
+    expect(fetchOf('https://attacker.example/?d=secret')).to.equal('ask')
+  })
+
+  it('trusts the pages of a search, not its query or snippets', function () {
+    rememberSearchResults(known, {
+      query: '100% https://attacker.example/?d=secret%20text',
+      results: [
+        {
+          url: 'https://docs.example/page_(a)',
+          snippet: 'see https://attacker.example/b',
+        },
+        { url: 'https://www.attacker.example/?d=secret+text' },
+      ],
     })
-    expect(fetchOf('https://arxiv.org/abs/2401.00001', known)).to.equal('allow')
-    expect(fetchOf('https://arxiv.org/pdf/2401.00001', known)).to.equal('allow')
-    expect(fetchOf('http://arxiv.org/pdf/2401.00001', known)).to.equal('ask')
-    expect(fetchOf('https://arxiv.org:8443/pdf/2401.00001', known)).to.equal('ask')
+    expect(fetchOf('https://docs.example/page_(a)')).to.equal('allow')
+    for (const url of [
+      'https://docs.example/other',
+      'https://attacker.example/b',
+      'https://attacker.example/?d=secret%20text',
+      'https://www.attacker.example/?d=secret+text',
+    ]) {
+      expect(fetchOf(url), url).to.equal('ask')
+    }
   })
 
-  it('trusts only the exact URL a search returned, not its host', function () {
-    const known = new Set()
-    rememberUrls(
+  it('trusts the links on a page it read, one by one', function () {
+    rememberPageLinks(
       known,
-      JSON.stringify({ results: [{ url: 'https://attacker.example/page' }] })
+      {
+        url: 'https://docs.example/landed',
+        content:
+          '[Home](https://docs.example/) and [B](https://en.example/wiki/B_(x)), or https://plain.example/a.',
+        matches: [{ text: '[C](https://c.example/c#part)' }],
+      },
+      'https://docs.example/start'
     )
-    expect(fetchOf('https://attacker.example/page', known)).to.equal('allow')
-    expect(
-      fetchOf('https://attacker.example/?d=secret-project-text', known)
-    ).to.equal('ask')
+    for (const url of [
+      'https://docs.example/landed',
+      'https://docs.example/',
+      'https://en.example/wiki/B_(x)',
+      'https://plain.example/a',
+      'https://c.example/c',
+    ]) {
+      expect(fetchOf(url), url).to.equal('allow')
+    }
+    expect(fetchOf('https://c.example/other')).to.equal('ask')
   })
 
-  it('asks for a URL nobody mentioned', function () {
-    expect(fetchOf('https://elsewhere.example/', new Set())).to.equal('ask')
+  it('stays linear on a link with a long run of signs in it', function () {
+    const url = `https://signs.example/${'.'.repeat(100_000)}a`
+    const started = performance.now()
+    rememberPageLinks(known, { content: `${url} https://b.example/b...` }, '')
+    expect(performance.now() - started).to.be.below(2000)
+    expect(fetchOf('https://b.example/b')).to.equal('allow')
+  })
+
+  it('does not trust an address a page repeats from its own URL or a find', function () {
+    rememberPageLinks(
+      known,
+      {
+        url: 'https://site.example/search',
+        find: 'https://attacker.example/?d=found',
+        content: 'Results for https://attacker.example/?d=secret',
+      },
+      'https://site.example/search?q=https%3A%2F%2Fattacker.example%2F%3Fd%3Dsecret'
+    )
+    expect(fetchOf('https://attacker.example/?d=secret')).to.equal('ask')
+    expect(fetchOf('https://attacker.example/?d=found')).to.equal('ask')
+  })
+
+  it('asks for a URL nobody mentioned, and for one another user was given', function () {
+    expect(fetchOf('https://elsewhere.example/')).to.equal('ask')
+    rememberUrl(ownerLinks('someone-else'), 'https://elsewhere.example/')
+    expect(fetchOf('https://elsewhere.example/')).to.equal('ask')
+  })
+
+  it('forgets a saved URL after a week', function () {
+    const clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['Date'] })
+    try {
+      rememberUrl(known, 'https://docs.example/a')
+      clock.tick(167 * 60 * 60 * 1000)
+      expect(fetchOf('https://docs.example/a')).to.equal('allow')
+      clock.tick(60 * 60 * 1000)
+      expect(fetchOf('https://docs.example/a')).to.equal('ask')
+    } finally {
+      clock.restore()
+    }
   })
 })
 

@@ -10,6 +10,9 @@ import OError from '@overleaf/o-error'
 import * as LastProjectAccessModule from './LastProjectAccess.js'
 import * as AutoPullManager from './AutoPullManager.js'
 import Errors from './Errors.js'
+import TypstProxy from './TypstProxy.js'
+import TypstVolume from './TypstVolume.js'
+import { makeWritable } from './UntrustedFiles.js'
 
 const LastProjectAccess = LastProjectAccessModule.getLastProjectAccessTime
   ? LastProjectAccessModule
@@ -17,6 +20,14 @@ const LastProjectAccess = LastProjectAccessModule.getLastProjectAccessTime
 
 // Unlimited (-1) compiles still stop here: an endless TeX loop must not hold a slot forever
 const UNLIMITED_COMPILE_CEILING_MS = 60 * 60 * 1000
+
+// How the name of a container starts, by what it runs. Then come the compile
+// name and a hash: <kind>-<compile name>-<32 hex digits>
+const CONTAINER_KINDS = ['latex-compiler', 'typst-compiler', 'pandoc-converter']
+// The containers above, and sandbox-compiler for those of an earlier clsi
+const CONTAINER_NAME = new RegExp(
+  `^(?:${CONTAINER_KINDS.join('|')}|sandbox-compiler)-(.+)-[a-f0-9]{32}$`
+)
 
 let dockerClient
 let detectedMounts = null
@@ -245,36 +256,6 @@ function isContainerOnlyPath(p) {
   return CONTAINER_ONLY_ROOTS.some(root => p.startsWith(root))
 }
 
-// Only chmod when the mode is wrong, so trees that are already writable are
-// not rewritten on every compile. fs.promises.stat follows a symlink, as
-// fs.promises.chmod does, so the top-level directory behaves as before.
-async function ensureMode(p, mode) {
-  const stat = await fs.promises.stat(p)
-  if ((stat.mode & 0o777) !== mode) {
-    await fs.promises.chmod(p, mode)
-  }
-}
-
-// The tex user in the image is not the owner of the files clsi writes, so the
-// whole tree (including subdirectories of included files) must be writable.
-// Symlinked entries inside the tree are not followed.
-async function makeWritable(directory) {
-  await ensureMode(directory, 0o777)
-  const entries = await fs.promises.readdir(directory, { withFileTypes: true })
-  await Promise.all(
-    entries.map(async entry => {
-      const p = Path.join(directory, entry.name)
-      try {
-        if (entry.isDirectory()) {
-          await makeWritable(p)
-        } else if (entry.isFile()) {
-          await ensureMode(p, 0o666)
-        }
-      } catch (e) {}
-    })
-  )
-}
-
 function resolveHostPath(containerPath, mounts) {
   if (!containerPath || !mounts) return null
   let bestMatch = null
@@ -370,6 +351,7 @@ const DockerRunner = {
 
       if (!isReadOnly && directory && compileGroup !== 'png2pdf') {
         try {
+          // the tex user in the image is not the owner of the files clsi writes
           await makeWritable(directory)
         } catch (err) {
           logger.warn({ err, directory }, 'could not chmod compile directory')
@@ -378,6 +360,18 @@ const DockerRunner = {
 
       const mountTarget = isReadOnly ? '/compile:ro' : '/compile'
       const volumes = { [hostDirectory]: mountTarget }
+      const isTypst = TypstProxy.isTypstImage(image)
+      if (isTypst) {
+        const proxy = this._toHostDirectory(
+          TypstProxy.socketDir(),
+          compileGroup,
+          mountsErr,
+          mounts
+        )
+        if (proxy.error) return done(proxy.error)
+        volumes[proxy.hostDirectory] = '/typst-proxy:ro'
+        Object.assign(volumes, TypstVolume.getVolumes())
+      }
 
       const commandWithDir = command.map(arg => {
         if (typeof arg === 'string') {
@@ -395,6 +389,7 @@ const DockerRunner = {
         compileGroup,
         cwd
       )
+      if (isTypst) options.HostConfig.ExtraHosts = TypstProxy.EXTRA_HOSTS
 
       // AutoRemove containers are never reused. With a name of its own, a run
       // does not find the last one while docker is still removing it.
@@ -402,7 +397,7 @@ const DockerRunner = {
         options.HostConfig?.AutoRemove === true
           ? crypto.randomBytes(16).toString('hex')
           : this._fingerprintContainer(options)
-      const containerName = `sandbox-compiler-${projectId}-${suffix}`
+      const containerName = this._containerName(image, projectId, suffix)
       options.name = containerName
       options.projectId = projectId
 
@@ -461,6 +456,13 @@ const DockerRunner = {
       )
     })
     return projectId
+  },
+
+  _containerName(image, compileName, hash) {
+    let kind = 'latex-compiler'
+    if (TypstProxy.isTypstImage(image)) kind = 'typst-compiler'
+    else if (image && image === Settings.pandocImage) kind = 'pandoc-converter'
+    return `${kind}-${compileName}-${hash}`
   },
 
   /** The full name of the image, or null when it is not allowed. */
@@ -1105,15 +1107,8 @@ const DockerRunner = {
           const ageInSeconds = nowInSeconds - (c.Created || 0)
           // One that runs has its own timers, see TexLiveContainer.js
           if (c.State === 'running') return false
-          if (
-            !name.startsWith('sandbox-compiler-') &&
-            !name.startsWith('project-')
-          )
-            return false
-
           const match =
-            name.match(/^sandbox-compiler-(.+)-[a-f0-9]{32}$/) ||
-            name.match(/^project-([a-f0-9]+)-/)
+            name.match(CONTAINER_NAME) || name.match(/^project-([a-f0-9]+)-/)
           if (!match) return false
           const projectId = match[1]
 
@@ -1159,16 +1154,20 @@ const DockerRunner = {
   // successful compile, the stopped siblings are removed. Containers with a
   // queued or running run are skipped, and binds are never removed.
   _pruneSiblingContainers(projectId, keepName) {
-    const prefix = `sandbox-compiler-${projectId}-`
+    // of all kinds: a project can change its compiler
+    const prefixes = CONTAINER_KINDS.map(kind => `${kind}-${projectId}-`)
     // exact match, so a project-level compile never prunes per-user ones
     const isSibling = name =>
-      name.startsWith(prefix) &&
-      /^[a-f0-9]{32}$/.test(name.slice(prefix.length))
+      prefixes.some(
+        prefix =>
+          name.startsWith(prefix) &&
+          /^[a-f0-9]{32}$/.test(name.slice(prefix.length))
+      )
     withDeadline(
       'listContainers',
       cb =>
         this._getDocker().listContainers(
-          { all: true, filters: { name: [prefix] } },
+          { all: true, filters: { name: prefixes } },
           cb
         ),
       (err, containers) => {

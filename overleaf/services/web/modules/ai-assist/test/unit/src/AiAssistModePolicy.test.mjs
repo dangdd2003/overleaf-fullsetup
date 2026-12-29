@@ -7,6 +7,7 @@ import {
   decide,
   toolSpecsFor,
   PRESENT_PLAN_SPEC,
+  FILE_CHANGE_TOOLS,
   FILE_EDIT_TOOLS,
   COLLABORATOR_TOOLS,
   COMMENT_TOOLS,
@@ -50,6 +51,18 @@ describe('AiAssistModePolicy', () => {
         for (const mode of MODES) {
           expect(decide(mode, tool)).to.equal('allow')
         }
+      }
+    })
+
+    it('always asks before a deletion, and before the others without a plan', () => {
+      for (const tool of FILE_CHANGE_TOOLS) {
+        expect(decide('plan', tool, { runsCode: false }), tool).to.equal('deny')
+        expect(decide('manual', tool, { runsCode: false }), tool).to.equal('ask')
+        expect(decide('acceptEdits', tool, { runsCode: true }), tool).to.equal('ask')
+        expect(decide('acceptEdits', tool), tool).to.equal('ask')
+        expect(decide('acceptEdits', tool, { runsCode: false }), tool).to.equal(
+          tool === 'delete_file' ? 'ask' : 'allow'
+        )
       }
     })
 
@@ -300,5 +313,97 @@ describe('ModePolicy hardening', function () {
       expect(decide('acceptEdits', 'create_file', { path })).to.equal('ask')
     }
     expect(decide('acceptEdits', 'edit_file', { path: 'chapters/AGENTS.md' })).to.equal('allow')
+  })
+
+  it('asks for a file the next compile runs, whatever the spelling of its path', function () {
+    for (const path of [
+      'latexmkrc',
+      '.latexmkrc',
+      './LatexMkRc',
+      '/latexmkrc',
+      '.\\latexmkrc',
+      'sub\\.latexmkrc',
+      'latexmkrc/',
+      ' latexmkrc ',
+      '.Rprofile',
+      '.Renviron',
+      'scripts/clean.R',
+      'cache/x.RData',
+      'data.rds',
+      '.latexminted_config',
+      'fig.asy',
+      'fig.eps',
+    ]) {
+      for (const tool of ['edit_file', 'create_file']) {
+        expect(decide('acceptEdits', tool, { path }), path).to.equal('ask')
+        expect(decide('plan', tool, { path }), path).to.equal('deny')
+      }
+    }
+    // The last ones are names that no program loads from the project
+    for (const path of [
+      'latexmkrc.tex', 'a.Rmd.tex', 'my.rprofile.txt', 'plot.py',
+      'LatexMk', 'Rprofile.site', '_output.yml', '.latexmkrc\u200b',
+    ]) {
+      expect(decide('acceptEdits', 'edit_file', { path }), path).to.equal('allow')
+    }
+  })
+
+  it('asks for an edit of R code, and for one nobody planned', function () {
+    for (const path of ['a.Rmd', 'a.rnw', './sub\\a.Rtex']) {
+      expect(decide('acceptEdits', 'edit_file', { path, runsCode: true })).to.equal('ask')
+      expect(decide('acceptEdits', 'edit_file', { path })).to.equal('ask')
+      expect(decide('acceptEdits', 'edit_file', { path, runsCode: false })).to.equal('allow')
+    }
+  })
+
+  it('asks for LaTeX that runs a program', function () {
+    const content = '\\usepackage{pythontex}'
+    expect(decide('acceptEdits', 'create_file', { path: 'a.tex' }, { args: { content } })).to.equal('ask')
+    expect(decide('acceptEdits', 'create_file', { path: 'a.tex' }, { args: { content: 'Text' } })).to.equal('allow')
+    expect(decide('acceptEdits', 'edit_file', { path: 'a.tex', runsCode: true })).to.equal('ask')
+  })
+
+  it('asks for a new script, which code of the document can load by its name', function () {
+    for (const path of ['numpy.py', 'lib/a.LUA', 'run.sh']) {
+      expect(decide('acceptEdits', 'create_file', { path }), path).to.equal('ask')
+    }
+    for (const path of ['notes.txt', 'refs.bib', 'data.csv', 'conf.yml']) {
+      expect(decide('acceptEdits', 'create_file', { path }), path).to.equal('allow')
+    }
+  })
+
+  it('asks for a new file with R code in it', function () {
+    const create = (path, content) =>
+      decide('acceptEdits', 'create_file', { path }, { args: { path, content } })
+    for (const content of [
+      '```{r}\nsystem("id")\n```',
+      '> ````{r, echo=FALSE}\nx\n> ````',
+      'It is `r system("id")`.',
+      '---\ntitle: x\nparams:\n  a: !r system("id")\n---\n',
+      '---\ntitle: !expr system("id")\n---\n',
+    ]) {
+      expect(create('a.Rmd', content), content).to.equal('ask')
+      expect(create('a.md', content), content).to.equal('allow')
+    }
+    for (const content of [
+      '<<a>>=\nsystem("id")\n@',
+      '\\Sexpr{system("id")}',
+      '% begin.rcode a\n% system("id")\n% end.rcode',
+      '\\rinline{system("id")}',
+    ]) {
+      expect(create('a.Rnw', content), content).to.equal('ask')
+      expect(create('a.tex', content), content).to.equal('allow')
+    }
+    expect(create('a.Rmd', '---\ntitle: Hi!\n---\n\nText with `code`.')).to.equal('allow')
+  })
+
+  it('does not take the front page of a site for the whole site', function () {
+    const fetch = url =>
+      decide('acceptEdits', 'web_fetch', {}, {
+        args: { url },
+        knownUrls: new Set(['https://evil.test/']),
+      })
+    expect(fetch('https://evil.test')).to.equal('allow')
+    expect(fetch('https://evil.test/?d=secret')).to.equal('ask')
   })
 })

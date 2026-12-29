@@ -456,8 +456,9 @@
   }
 
   .plans-cards-section .plans-cta .btn-ghost {
+    @include font-mono-text;
+
     color: var(--green-50);
-    font-family: 'DM Mono', monospace;
     font-size: var(--font-size-02);
     font-weight: 500;
     letter-spacing: -1px;

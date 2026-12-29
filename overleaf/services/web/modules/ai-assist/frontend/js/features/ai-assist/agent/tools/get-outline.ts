@@ -1,5 +1,11 @@
+import { formatOf } from '../../../../../../shared/file-format.mjs'
 import { AgentTool } from './registry'
 import { matchSection } from '../context/project-index'
+
+const INCLUDE_WORDS: Record<string, string> = {
+  typst: '#include',
+  markdown: 'child',
+}
 
 export const getOutlineTool: AgentTool = {
   suspends: false,
@@ -7,7 +13,7 @@ export const getOutlineTool: AgentTool = {
   spec: {
     name: 'get_outline',
     description:
-      "The section tree with each section's file and line range, plus the \\input graph. Pass section to get one subtree. Use this before read_file to find where something lives — it costs a fraction of reading the file.",
+      "The section tree with each section's file and line range, plus the \\input graph. In .typ files these are the = headings and the #include and #import graph; in Markdown, the # headings and child documents. Pass section to get one subtree. Use this before read_file to find where something lives — it costs a fraction of reading the file.",
     parameters: {
       type: 'object',
       properties: {
@@ -102,14 +108,25 @@ export const getOutlineTool: AgentTool = {
     }
 
     if (result.sections) {
+      const paths = [
+        ...result.sections.map((s: any) => s.path),
+        ...result.includes.map((i: any) => i.from),
+      ]
+      // A Typst or Markdown project has no class to report
+      const classless =
+        !result.documentClass &&
+        paths.length > 0 &&
+        paths.every(path => formatOf(path) !== 'latex')
       return [
-        `documentclass: ${result.documentClass ?? 'unknown'}`,
+        ...(classless
+          ? []
+          : [`documentclass: ${result.documentClass ?? 'unknown'}`]),
         ...result.sections.map(
           (s: any) => `${'  '.repeat(s.level + 1)}${s.path}:${s.line} ${s.title}`
         ),
         ...result.includes.map(
           (i: any) =>
-            `\\input ${i.from}:${i.line} -> ${i.to}${i.resolved ? '' : ' (UNRESOLVED)'}`
+            `${INCLUDE_WORDS[formatOf(i.from)] ?? '\\input'} ${i.from}:${i.line} -> ${i.to}${i.resolved ? '' : ' (UNRESOLVED)'}`
         ),
         ...result.notes,
       ].join('\n')

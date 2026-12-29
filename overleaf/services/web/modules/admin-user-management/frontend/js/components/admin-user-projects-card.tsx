@@ -276,7 +276,7 @@ export default function AdminUserProjectsCard({
         <span className="admin-panel-actions" role="group" aria-label={t('actions', 'Actions')}>
           {isDeletedList ? (
             <>
-              <ActionIcon id="admin-projects-bulk-restore" icon="restore_from_trash" label={t('admin_restore_selected', 'Restore Selected')} disabled={isSelf} onClick={() => setActionConfig({ action: 'restore', projects: selectedProjects })} />
+              <ActionIcon id="admin-projects-bulk-restore" icon="restore_from_trash" label={t('admin_restore_selected', 'Restore Selected')} onClick={() => setActionConfig({ action: 'restore', projects: selectedProjects })} />
               <ActionIcon id="admin-projects-bulk-purge" icon="delete_forever" label={t('admin_purge_selected', 'Purge Selected')} danger disabled={isSelf} onClick={() => setActionConfig({ action: 'purge', projects: selectedProjects })} />
             </>
           ) : (
@@ -515,7 +515,6 @@ export default function AdminUserProjectsCard({
                           id={`admin-user-project-restore-${p._id}`}
                           icon="restore"
                           label={t('restore', 'Restore')}
-                          disabled={isSelf}
                           onClick={() =>
                             setActionConfig({
                               action: 'restore',
@@ -584,7 +583,6 @@ export default function AdminUserProjectsCard({
                                           'Change TeX Live version'
                                         ),
                                         icon: 'build',
-                                        disabled: isSelf,
                                         onClick: () => setTexLiveProject(p),
                                       },
                                     ]

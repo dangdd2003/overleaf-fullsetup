@@ -747,6 +747,22 @@ describe('suggestPaths', () => {
   it('returns nothing when no path is close', () => {
     expect(suggestPaths('/zzzzzzzz.tex', ['/main.tex'])).toEqual([])
   })
+
+  it('answers quickly for a very long path, and for many long ones', () => {
+    const paths = Array.from({ length: 20 }, (_, i) => `/chapters/section${i}/main.tex`)
+    const long = Array.from({ length: 2000 }, (_, i) => `/${'a'.repeat(990)}${i}.tex`)
+    const started = Date.now()
+    expect(suggestPaths(`${'/a'.repeat(100_000)}/main.tex`, paths)).toEqual([])
+    suggestPaths(`/${'a'.repeat(1000)}`, long)
+    expect(Date.now() - started).toBeLessThan(2000)
+  }, 60_000)
+
+  it('finds a near miss among thousands of ordinary paths', () => {
+    const paths = Array.from({ length: 2000 }, (_, i) => `/chapters/part-${i}/section-${i}.tex`)
+    expect(suggestPaths('/chapters/part-1999/sektion-1999.tex', paths)[0]).toBe(
+      '/chapters/part-1999/section-1999.tex'
+    )
+  })
 })
 
 describe('McpFilesController.writeDoc', () => {
@@ -1480,6 +1496,16 @@ describe('McpFilesController.downloadFile', () => {
 })
 
 describe('McpFilesController.searchFiles', () => {
+  it.each([
+    ['query', { query: 'a'.repeat(1001) }],
+    ['glob', { query: 'a', glob: '?'.repeat(1025) }],
+  ])('refuses a very long %s', async (name, query) => {
+    const r = res()
+    await McpFilesController.searchFiles({ params: { projectId: 'p1' }, query }, r)
+    expect(r.statusCode).toBe(400)
+    expect(r.body.message).toContain(name)
+  })
+
   it('rejects missing or empty query with validation_error', async () => {
     const req = { mcpUserId: 'u1', params: { projectId: 'p1' }, query: {} }
     const r = res()

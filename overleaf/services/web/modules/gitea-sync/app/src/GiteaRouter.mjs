@@ -1,4 +1,6 @@
 import AuthenticationController from '../../../../app/src/Features/Authentication/AuthenticationController.mjs'
+import RateLimiterMiddleware from '../../../../app/src/Features/Security/RateLimiterMiddleware.mjs'
+import { RateLimiter } from '../../../../app/src/infrastructure/RateLimiter.mjs'
 import UserAuditLogHandler from '../../../../app/src/Features/User/UserAuditLogHandler.mjs'
 import { createGitAccountRouter, createGitSyncRouter, sendSyncError } from '../../../git-sync/app/src/GitSyncRouter.mjs'
 import GiteaSync, { credentialsManager } from './GiteaSyncProvider.mjs'
@@ -19,7 +21,8 @@ async function link(req, res) {
 
 export default {
   apply(router) {
-    router.post('/auth/gitea/link', AuthenticationController.requireLogin(), link)
+    const linkLimit = RateLimiterMiddleware.rateLimit(new RateLimiter('gitea-link', { points: 10, duration: 3600 }))
+    router.post('/auth/gitea/link', AuthenticationController.requireLogin(), linkLimit, link)
     accountRouter.apply(router)
     syncRouter.apply(router)
   },

@@ -1,5 +1,7 @@
 import fs from 'node:fs'
+import net from 'node:net'
 import path from 'node:path'
+import { isPublicAddress } from './address.mjs'
 import { isChallenge } from './quality.mjs'
 import { REFUSED_HEADER, REFUSED_TOO_LARGE } from './proxy.mjs'
 
@@ -201,17 +203,68 @@ function reportedUrl(page, url, navigated) {
   return current === navigated ? url : current
 }
 
+const CHALLENGE_COOKIES =
+  /^(?:cf_clearance|__cf_bm|_cfuvid|datadome|ak_bmsc|bm_sz|bm_sv)$/i
+
+/** Whether a request URL is safe for Chrome to open directly (blocks loopback/private/local hosts). */
+export function isAllowedRequestUrl(rawUrl, { allowData = false } = {}) {
+  if (!rawUrl) return true
+  let parsed
+  try {
+    parsed = new URL(rawUrl)
+  } catch {
+    return false
+  }
+  if (parsed.protocol === 'about:' && parsed.pathname === 'blank') return true
+  if (
+    allowData &&
+    (parsed.protocol === 'data:' || parsed.protocol === 'blob:')
+  ) {
+    return true
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
+  const host = parsed.hostname.toLowerCase()
+  const bare = host.replace(/^\[|\]$/g, '')
+  if (net.isIP(bare)) return isPublicAddress(bare)
+  if (!bare.includes('.') || bare === 'localhost' || bare.endsWith('.localhost')) {
+    return false
+  }
+  return true
+}
+
 /** Raw reads take the document only; the page's own requests are refused. */
 export function routeRaw(route) {
-  if (route.request().isNavigationRequest()) return route.continue()
-  return route.abort()
+  const req = route.request()
+  if (!req.isNavigationRequest()) return route.abort()
+  if (!isAllowedRequestUrl(req.url?.(), { allowData: false })) {
+    return route.abort()
+  }
+  return route.continue()
 }
 
 /** Rendering keeps scripts and styles, which bot checks need, and drops the rest. */
 export function routeRender(route) {
-  if (RENDER_BLOCKED_TYPES.has(route.request().resourceType()))
+  const req = route.request()
+  if (RENDER_BLOCKED_TYPES.has(req.resourceType())) return route.abort()
+  if (
+    !isAllowedRequestUrl(req.url?.(), {
+      allowData: !req.isNavigationRequest?.(),
+    })
+  ) {
     return route.abort()
+  }
   return route.continue()
+}
+
+/**
+ * Copy the cookies of passed bot checks, and no others, from one context to
+ * another: a site's check is then not repeated on every read of it.
+ */
+async function copyChallengeCookies(from, to) {
+  const passed = (await from.cookies()).filter(({ name }) =>
+    CHALLENGE_COOKIES.test(name)
+  )
+  if (passed.length > 0) await to.addCookies(passed)
 }
 
 const SKIPPED_BLOCKS = ['script', 'style']
@@ -355,9 +408,9 @@ async function launchChrome({ profileDir, proxyUrl, browserLang }) {
     viewport: null,
     // Never off: checkSandbox refuses to read pages without it
     chromiumSandbox: true,
-    // No bypass list: loopback and localhost targets must go through the guarded
-    // proxy as well. The proxy itself is only the server Chrome connects to.
-    proxy: { server: proxyUrl },
+    // Explicitly bypass nothing, including Chromium's implicit <-loopback> rules,
+    // so loopback and localhost targets go through the guarded proxy as well.
+    proxy: { server: proxyUrl, bypass: '<-loopback>' },
     args: [
       `--lang=${browserLang}`,
       '--disable-quic',
@@ -497,13 +550,19 @@ export class BrowserEngine {
     if (signal?.aborted) throw cancelled()
     this.activeReads++
     let countRead = false
-    let page = null
+    let shared = null
+    let context = null
     let stopWatching = () => {}
     try {
-      const context = await this._context()
+      shared = await this._context()
       if (signal?.aborted) throw cancelled()
       countRead = true
-      page = await context.newPage()
+      // Each read has cookies and site storage of its own, gone when it ends,
+      // so nothing one user's page stored reaches a read for another. The
+      // proxy is Chrome's own setting and holds for every context.
+      context = await shared.browser().newContext({ viewport: null })
+      await copyChallengeCookies(shared, context)
+      const page = await context.newPage()
       stopWatching = watchAbort(signal, () => {
         page.close().catch(() => {})
       })
@@ -514,7 +573,10 @@ export class BrowserEngine {
       throw err
     } finally {
       stopWatching()
-      await page?.close().catch(() => {})
+      if (context) {
+        await copyChallengeCookies(context, shared).catch(() => {})
+        await context.close().catch(() => {})
+      }
       await this._finish({ countRead })
     }
   }

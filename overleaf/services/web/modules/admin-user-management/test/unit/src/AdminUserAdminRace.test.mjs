@@ -111,7 +111,7 @@ describe('active administrator coordination', () => {
 
   beforeEach(() => {
     vi.resetAllMocks()
-    users = new Map([a, b].map(id => [id, { _id: id, isAdmin: true, suspended: false }]))
+    users = new Map([a, b].map(id => [id, { _id: id, isAdmin: true, suspended: false, loginCount: 1 }]))
     held = new Map()
     locks.insertOne.mockImplementation(async ({ _id, owner }) => {
       if (held.has(String(_id))) throw Object.assign(new Error('duplicate'), { code: 11000 })

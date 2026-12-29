@@ -60,6 +60,12 @@ describe('ResourceWriter', () => {
       }),
     }))
 
+    // paths stay as they are: CompileFolderSync.test.js has real files
+    vi.doMock('../../../app/js/UntrustedFiles', () => ({
+      within: (folder, file, fn) => fn(path.join(folder, file)),
+      writeFile: (ctx.writeFile = sinon.stub().resolves()),
+    }))
+
     ctx.ResourceWriter = (await import(modulePath)).default
     ctx.project_id = 'project-id-123'
     ctx.basePath = '/path/to/write/files/to'
@@ -197,7 +203,7 @@ describe('ResourceWriter', () => {
   })
 
   describe('_removeExtraneousFiles', () => {
-    beforeEach(ctx => {
+    beforeEach(async ctx => {
       ctx.output_files = [
         {
           path: 'output.pdf',
@@ -291,12 +297,15 @@ describe('ResourceWriter', () => {
         .stub()
         .callsArgWith(2, null, ctx.output_files)
       ctx.ResourceWriter._deleteFileIfNotDirectory = sinon.stub().callsArg(1)
-      return ctx.ResourceWriter._removeExtraneousFiles(
-        ctx.request,
-        ctx.resources,
-        ctx.basePath,
-        ctx.callback
-      )
+      await new Promise(resolve => {
+        ctx.callback.callsFake(resolve)
+        ctx.ResourceWriter._removeExtraneousFiles(
+          ctx.request,
+          ctx.resources,
+          ctx.basePath,
+          ctx.callback
+        )
+      })
     })
 
     it('should find the existing output files', ctx => {
@@ -443,33 +452,31 @@ describe('ResourceWriter', () => {
 
   describe('_writeResourceToDisk', () => {
     describe('with a url based resource', () => {
-      beforeEach(ctx => {
-        ctx.fs.mkdir = sinon.stub().callsArg(2)
+      beforeEach(async ctx => {
         ctx.resource = {
           path: 'main.tex',
           url: 'http://www.example.com/primary/main.tex',
           fallbackURL: 'http://fallback.example.com/fallback/main.tex',
           modified: Date.now(),
         }
-        ctx.UrlCache.downloadUrlToFile = sinon
-          .stub()
-          .callsArgWith(5, 'fake error downloading file')
-        return ctx.ResourceWriter._writeResourceToDisk(
-          ctx.project_id,
-          ctx.resource,
-          ctx.basePath,
-          ctx.callback
-        )
-      })
-
-      it('should ensure the directory exists', ctx => {
-        ctx.fs.mkdir
-          .calledWith(path.dirname(path.join(ctx.basePath, ctx.resource.path)))
-          .should.equal(true)
+        ctx.UrlCache.promises = {
+          downloadUrlToFile: sinon
+            .stub()
+            .rejects(new Error('fake error downloading file')),
+        }
+        await new Promise(resolve => {
+          ctx.callback.callsFake(resolve)
+          ctx.ResourceWriter._writeResourceToDisk(
+            ctx.project_id,
+            ctx.resource,
+            ctx.basePath,
+            ctx.callback
+          )
+        })
       })
 
       it('should write the URL from the cache', ctx => {
-        return ctx.UrlCache.downloadUrlToFile
+        return ctx.UrlCache.promises.downloadUrlToFile
           .calledWith(
             ctx.project_id,
             ctx.resource.url,
@@ -490,33 +497,25 @@ describe('ResourceWriter', () => {
     })
 
     describe('with a content based resource', () => {
-      beforeEach(ctx => {
+      beforeEach(async ctx => {
         ctx.resource = {
           path: 'main.tex',
           content: 'Hello world',
         }
-        ctx.fs.writeFile = sinon.stub().callsArg(2)
-        ctx.fs.mkdir = sinon.stub().callsArg(2)
-        return ctx.ResourceWriter._writeResourceToDisk(
-          ctx.project_id,
-          ctx.resource,
-          ctx.basePath,
-          ctx.callback
-        )
-      })
-
-      it('should ensure the directory exists', ctx => {
-        return ctx.fs.mkdir
-          .calledWith(path.dirname(path.join(ctx.basePath, ctx.resource.path)))
-          .should.equal(true)
+        await new Promise(resolve => {
+          ctx.callback.callsFake(resolve)
+          ctx.ResourceWriter._writeResourceToDisk(
+            ctx.project_id,
+            ctx.resource,
+            ctx.basePath,
+            ctx.callback
+          )
+        })
       })
 
       it('should write the contents to disk', ctx => {
-        return ctx.fs.writeFile
-          .calledWith(
-            path.join(ctx.basePath, ctx.resource.path),
-            ctx.resource.content
-          )
+        return ctx.writeFile
+          .calledWith(ctx.basePath, ctx.resource.path, ctx.resource.content)
           .should.equal(true)
       })
 
@@ -526,22 +525,24 @@ describe('ResourceWriter', () => {
     })
 
     return describe('with a file path that breaks out of the root folder', () => {
-      beforeEach(ctx => {
+      beforeEach(async ctx => {
         ctx.resource = {
           path: '../../main.tex',
           content: 'Hello world',
         }
-        ctx.fs.writeFile = sinon.stub().callsArg(2)
-        return ctx.ResourceWriter._writeResourceToDisk(
-          ctx.project_id,
-          ctx.resource,
-          ctx.basePath,
-          ctx.callback
-        )
+        await new Promise(resolve => {
+          ctx.callback.callsFake(resolve)
+          ctx.ResourceWriter._writeResourceToDisk(
+            ctx.project_id,
+            ctx.resource,
+            ctx.basePath,
+            ctx.callback
+          )
+        })
       })
 
       it('should not write to disk', ctx => {
-        return ctx.fs.writeFile.called.should.equal(false)
+        return ctx.writeFile.called.should.equal(false)
       })
 
       it('should return an error', ctx => {

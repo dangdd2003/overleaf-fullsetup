@@ -281,6 +281,25 @@ const hints: { [ruleId: string]: LogHint } = {
   hint_mismatched_environment4: {
     formattedContent: () => <Trans i18nKey="log_hint_mismatched_environment_empty" />,
   },
+  hint_typst_needs_typ_file: {
+    formattedContent: () => (
+      <Trans
+        i18nKey="log_hint_typst_needs_typ_file"
+        components={[<code key="code" />]}
+      />
+    ),
+  },
+  hint_typst_version_missing: {
+    formattedContent: () => <Trans i18nKey="log_hint_typst_version_missing" />,
+  },
+  hint_typ_file_needs_typst: {
+    formattedContent: () => (
+      <Trans
+        i18nKey="log_hint_typ_file_needs_typst"
+        components={[<code key="code" />]}
+      />
+    ),
+  },
 }
 
 export const ruleIds = Object.keys(hints)

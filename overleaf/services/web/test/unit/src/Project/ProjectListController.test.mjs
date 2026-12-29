@@ -228,6 +228,10 @@ describe('ProjectListController', function () {
       default: ctx.UserController,
     }))
 
+    vi.doMock('../../../../app/src/Features/Compile/PhitexAccess', () => ({
+      getSafeCompilers: async () => ['pdflatex', 'typst'],
+    }))
+
     vi.doMock('../../../../app/src/Features/Project/ProjectHelper', () => ({
       default: ctx.ProjectHelper,
     }))

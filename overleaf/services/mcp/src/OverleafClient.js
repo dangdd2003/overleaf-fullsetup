@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { CODES, OverleafApiError, codeForStatus, sanitiseMessage } from './errors.js'
 
 const API_PREFIX = '/api/v0/mcp'
@@ -7,6 +8,20 @@ const BINARY_TIMEOUT_MS = 180_000
 /** Largest binary output (PDF, zip, download) returned to a tool, in bytes. */
 const MAX_BINARY_BYTES = 64 * 1024 * 1024
 const MIB = 1024 * 1024
+
+const forwardedFor = new AsyncLocalStorage()
+
+/**
+ * Run `fn` so that every request it makes to web carries `chain` as its
+ * X-Forwarded-For. web limits requests per address, and would otherwise count
+ * all MCP users as this service.
+ *
+ * @param {string} chain the addresses the MCP request came through
+ * @param {() => any} fn
+ */
+export function withForwardedFor(chain, fn) {
+  return forwardedFor.run(chain, fn)
+}
 
 function tooLarge(totalBytes, maxBytes) {
   const maxMb = maxBytes / MIB
@@ -186,6 +201,7 @@ export class OverleafClient {
    * is cut off too.
    */
   async #send(token, url, init, read, timeoutMs = this.timeoutMs) {
+    const chain = forwardedFor.getStore()
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), timeoutMs)
     try {
@@ -194,7 +210,11 @@ export class OverleafClient {
         response = await this.fetchImpl(url, {
           ...init,
           signal: controller.signal,
-          headers: { ...init.headers, Authorization: `Bearer ${token}` },
+          headers: {
+            ...init.headers,
+            ...(chain ? { 'X-Forwarded-For': chain } : {}),
+            Authorization: `Bearer ${token}`,
+          },
         })
       } catch (_err) {
         throw new OverleafApiError(

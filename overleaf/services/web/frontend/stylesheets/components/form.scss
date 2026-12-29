@@ -122,7 +122,7 @@
   --form-select-disabled-bg-img: #{escape-svg(
       form-select-caret-svg($content-disabled-dark)
     )};
-  --form-select-disabled-bg: var(--bg-light-disabled);
+  --form-select-disabled-bg: var(--bg-dark-disabled);
   --form-select-disabled-color: var(--content-disabled-dark);
   --form-select-label-color: var(--content-primary);
   --form-select-option-disabled-color: var(--content-disabled-dark);
@@ -559,5 +559,13 @@ textarea.form-control {
     color: var(--input-field-color);
     background-color: var(--input-field-bg);
     border-color: var(--input-border-hover);
+  }
+
+  // The .form-control:invalid:focus rule above has fixed light colors and wins
+  // over &:focus. An empty required field is :invalid too.
+  &:invalid:focus,
+  &.is-invalid:focus {
+    color: var(--input-field-color);
+    background-color: var(--input-field-bg);
   }
 }

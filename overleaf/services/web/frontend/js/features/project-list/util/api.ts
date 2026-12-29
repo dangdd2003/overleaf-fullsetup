@@ -3,7 +3,11 @@ import {
   GetProjectsResponseBody,
   Sort,
 } from '../../../../../types/project/dashboard/api'
-import { deleteJSON, postJSON } from '../../../infrastructure/fetch-json'
+import { deleteJSON, getJSON, postJSON } from '../../../infrastructure/fetch-json'
+
+export function getTrashedProjectsCount(): Promise<{ count: number }> {
+  return getJSON('/project/trashed/count')
+}
 
 export function getProjects(sortBy: Sort): Promise<GetProjectsResponseBody> {
   return postJSON('/api/project', { body: { sort: sortBy } })

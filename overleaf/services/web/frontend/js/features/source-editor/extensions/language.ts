@@ -32,6 +32,8 @@ export type Metadata = {
   // Set by a module: searches a reference manager, undefined when cancelled
   searchLiveReferences?: LiveReferenceSearch
   fileTreeData: Folder
+  // What each Typst file defines, by the id of the document
+  typstDefinitions?: Record<string, string[]>
 }
 
 export type LiveReferenceSearch = (

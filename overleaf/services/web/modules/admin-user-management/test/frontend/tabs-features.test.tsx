@@ -39,7 +39,6 @@ function renderTab(
   const utils = render(
     <AdminUserFeaturesTab
       user={makeUser()}
-      isSelf={false}
       driveEnabled
       aiEnabled
       {...callbacks}
@@ -68,8 +67,7 @@ describe('admin user features tab', function () {
     rerender(
       <AdminUserFeaturesTab
         user={makeUser()}
-        isSelf={false}
-        driveEnabled
+          driveEnabled
         aiEnabled
         onUserUpdated={sinon.spy()}
         onError={sinon.spy()}
@@ -115,8 +113,7 @@ describe('admin user features tab', function () {
     rerender(
       <AdminUserFeaturesTab
         user={user}
-        isSelf={false}
-        driveEnabled={false}
+          driveEnabled={false}
         aiEnabled={false}
         githubSyncEnabled
         onUserUpdated={sinon.spy()}
@@ -139,7 +136,7 @@ describe('admin user features tab', function () {
     const user = makeUser({ features: { ...makeUser().features, gitlabSync: false, giteaSync: true, dropboxSync: false, nextcloudSync: true } })
     const { rerender } = renderTab({ user })
     for (const key of ['gitlabSync', 'giteaSync', 'dropboxSync', 'nextcloudSync']) expect(input(key)).to.not.exist
-    rerender(<AdminUserFeaturesTab user={user} isSelf={false} driveEnabled={false} aiEnabled={false}
+    rerender(<AdminUserFeaturesTab user={user} driveEnabled={false} aiEnabled={false}
       gitlabSyncEnabled giteaSyncEnabled dropboxSyncEnabled nextcloudSyncEnabled
       onUserUpdated={sinon.spy()} onError={sinon.spy()} onSuccess={sinon.spy()} />)
     expect(input('gitlabSync').checked).to.be.false
@@ -233,6 +230,19 @@ describe('admin user features tab', function () {
     await waitFor(() => expect(body).to.deep.equal({ pythonRunner: false }))
   })
 
+  it('always shows the cross-references switch, on by default', async function () {
+    let body: unknown
+    fetchMock.post(endpoint, ({ options }) => {
+      body = JSON.parse(options.body as string)
+      return { features: makeUser().features, adminFeatures: {} }
+    })
+    renderTab()
+    expect(input('crossReferences').checked).to.be.true
+    fireEvent.click(input('crossReferences'))
+    fireEvent.click(saveButton())
+    await waitFor(() => expect(body).to.deep.equal({ crossReferences: false }))
+  })
+
   it('switches current page compile when it is enabled', async function () {
     const user = makeUser({
       features: { ...makeUser().features, currentPageCompile: true },
@@ -273,6 +283,26 @@ describe('admin user features tab', function () {
     fireEvent.click(input('phitex'))
     fireEvent.click(saveButton())
     await waitFor(() => expect(body).to.deep.equal({ phitex: false }))
+  })
+
+  it('switches Typst when it is enabled', async function () {
+    const user = makeUser({
+      features: { ...makeUser().features, typst: true },
+    })
+    let body: unknown
+    fetchMock.post(endpoint, ({ options }) => {
+      body = JSON.parse(options.body as string)
+      return { features: user.features, adminFeatures: {} }
+    })
+    const { unmount } = renderTab({ user })
+    expect(input('typst')).to.not.exist
+    unmount()
+
+    renderTab({ user, typstEnabled: true })
+    expect(input('typst').checked).to.be.true
+    fireEvent.click(input('typst'))
+    fireEvent.click(saveButton())
+    await waitFor(() => expect(body).to.deep.equal({ typst: false }))
   })
 
   it('switches offline editing when it is enabled, and shows an unset one as off', async function () {
@@ -341,9 +371,9 @@ describe('admin user features tab', function () {
 
   it('shows the admin override and the default for each key', function () {
     renderTab({ gitBridgeEnabled: true })
-    // ai is overridden by the admin, the other eight rows use the default
+    // ai is overridden by the admin, the other nine rows use the default
     expect(screen.getAllByText('Admin override')).to.have.length(1)
-    expect(screen.getAllByText('Default')).to.have.length(8)
+    expect(screen.getAllByText('Default')).to.have.length(9)
     expect(input('ai').checked).to.be.false
     expect(input('trackChanges').checked).to.be.true
   })
@@ -485,18 +515,5 @@ describe('admin user features tab', function () {
       'Collaborator limit must be -1 (unlimited) or a whole number of at least 1.'
     )
     expect(onSuccess.called).to.be.false
-  })
-
-  it('disables the whole form on the own account', function () {
-    renderTab({ isSelf: true })
-
-    expect(
-      screen.getByText(
-        'You cannot change the feature settings of your own account.'
-      )
-    ).to.exist
-    expect(input('trackChanges').matches(':disabled')).to.be.true
-    expect(input('collaborators').matches(':disabled')).to.be.true
-    expect((saveButton() as HTMLButtonElement).disabled).to.be.true
   })
 })

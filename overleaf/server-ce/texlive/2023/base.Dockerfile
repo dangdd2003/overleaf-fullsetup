@@ -17,8 +17,8 @@ RUN --mount=type=bind,source=2023/apt.txt,target=/apt.txt \
     apt-get upgrade -y && \
     apt-get install -y --no-install-recommends $(sed 's/#.*//' /apt.txt) && \
     locale-gen en_US.UTF-8 && \
-    # ImageMagick refuses PDF files by default
-    sed -i 's/rights="none" pattern="PDF"/rights="read|write" pattern="PDF"/' /etc/ImageMagick-*/policy.xml && \
+    # Compiles are sandboxed: ImageMagick may read and write everything, such as PDF and EPS
+    sed -i '/rights="none"/d' /etc/ImageMagick-*/policy.xml && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
 # 2. Fonts: every font package of Ubuntu, as Overleaf's list of supported fonts

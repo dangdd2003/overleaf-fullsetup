@@ -23,7 +23,7 @@ This document defines the architectural boundary, security perimeter, authorizat
    - Every AI run (`runId`) is immutably bound to the initiating user (`userId`) and the target project (`projectId`).
    - Run management routes (`streamRun`, `stopRun`, `approve`, `queueMessage`, `sendQueuedNow`, `setMode`) enforce ownership: non-owners cannot observe, stream, approve, cancel, or manipulate another user's run, even if they possess read/write access to the project.
 2. **Dynamic Permission Validation**:
-   - Background runs do not retain permanent authorization. Before every state-mutating tool call (`edit_file`, `create_file`, `configure_compiler_settings`, and connector write tools), user project write permissions (`canUserWriteProjectContent`) are re-evaluated.
+   - Background runs do not retain permanent authorization. Before every state-mutating tool call (`edit_file`, `create_file`, `rename_symbol`, `move_file`, `delete_file`, `configure_compiler_settings`, and connector write tools), user project write permissions (`canUserWriteProjectContent`) are re-evaluated.
    - Comment and tracked-change tools accept write or review permission (`canUserWriteOrReviewProjectContent`), and check it on every call. Users of a view-only link cannot use them.
    - A run started by a Reviewer has no file edit, project setting, or compile tools; it can change a document only through a tracked change.
    - If user permissions are revoked mid-run, the agent immediately terminates with `accessRevoked`.
@@ -32,6 +32,7 @@ This document defines the architectural boundary, security perimeter, authorizat
    - AI tools can only read, write, search, or compile files within the single active project root.
    - Path normalization rejects path traversal (`../`, absolute paths, symlinks pointing outside the project tree).
    - The AI has no capability or API to list, discover, or inspect other projects belonging to the user or other users.
+   - `search_library` is the one tool that reads outside the project: the Library of references of the user who runs the chat, and of nobody else. It is read-only, needs that user's Library access, and returns only what a citation needs (key, type, title, authors, year, venue, DOI). Notes, abstracts, file links and internal ids are left out.
 
 ---
 
@@ -68,11 +69,18 @@ This document defines the architectural boundary, security perimeter, authorizat
 
 1. **Approval Gating**:
    - Destructive operations (`create_file`, `edit_file`, compiler configuration changes, and external connector write actions) require user review and explicit approval.
+   - Code that a compile runs: any write that changes it asks in every mode, because the compile image allows shell commands. This covers R chunks and inline R, YAML tags, Lua, PythonTeX and shell commands in LaTeX, `latexmkrc` and R start-up files, and files that such code loads by name. Writes that point LaTeX at files outside the project are refused.
+   - `rename_symbol` and `move_file` follow the same rule as edits. They always ask when a file they touch, or its old or new path, runs at compile time or is `AGENTS.md`.
+   - `rename_symbol` changes LaTeX, Typst and bibliography files, and the LaTeX in `.Rmd` files. It does not change Markdown syntax (`[@key]`, `\@ref(label)`), keys in R strings or bibliographies in JSON. The approval card and the result list those lines, and the agent then edits them like any other text.
+   - `delete_file` asks every time, in every mode that allows it. It never deletes a folder or the main document.
+   - A rename, move or deletion is planned first, and the plan is what the user approves. The call plans again when it runs and changes nothing unless both plans match: same arguments, same file ids, same versions.
+   - Slash commands never move or delete files.
    - Comment writes (`add_comment`, `reply_comment`, `resolve_comment`) ask for approval in Manual mode, post directly in Accept Edits mode, and are refused in Plan mode.
    - `add_review` asks for no approval, because people accept or reject the tracked change in the review panel. It is refused in Plan mode, for `AGENTS.md`, and when its text does not match exactly.
    - No AI or MCP tool deletes a comment, accepts or rejects a tracked change, or restores a file from history.
    - Unannotated MCP tools default to requiring user confirmation.
    - Instructions protection: edits or modifications to project agent instructions (`AGENTS.md`) always prompt for approval, even under automated edit modes (`acceptEdits`).
+   - Rewind undoes edits, new files, renames, moves and deletions. A deleted uploaded file comes back from the project's history. Rewind never overwrites a file that now has the old path: it reports the file as not restored. When the agent edited such a file, that file gets its own earlier text back. Comments and tracked changes of a deleted document are lost, and its approval card says so.
    - Approval decisions are cryptographically/uniquely bound to the specific `approvalId` to prevent replay or race exploitation.
 2. **Exfiltration Mitigation**:
    - Web fetch and search requests containing novel, model-constructed query parameters or oversized search payloads require verification to mitigate automated prompt exfiltration channels.

@@ -1,12 +1,18 @@
-import fsPromises from 'node:fs/promises'
 import { callbackify } from 'node:util'
 import logger from '@overleaf/logger'
+import { readUntrusted, within, writeFile } from './UntrustedFiles.js'
+
+// far above what a main file can have
+const MAX_SIZE = 100 * 1024 * 1024
 
 const PREFIX =
   '\\PassOptionsToPackage{draft}{graphicx}\\PassOptionsToPackage{draft}{graphics}'
 
-async function injectDraftMode(filename) {
-  const content = await fsPromises.readFile(filename, { encoding: 'utf8' })
+async function injectDraftMode(compileDir, filename) {
+  const buffer = await within(compileDir, filename, file =>
+    readUntrusted(file, MAX_SIZE)
+  )
+  const content = buffer.toString('utf8')
   const modifiedContent = PREFIX + content
   logger.debug(
     {
@@ -16,7 +22,7 @@ async function injectDraftMode(filename) {
     },
     'injected draft class'
   )
-  await fsPromises.writeFile(filename, modifiedContent, { encoding: 'utf8' })
+  await writeFile(compileDir, filename, modifiedContent)
 }
 
 export default {

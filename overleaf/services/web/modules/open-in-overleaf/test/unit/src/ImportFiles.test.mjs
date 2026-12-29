@@ -9,6 +9,8 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import Settings from '@overleaf/settings'
 import { parseParams } from '../../../app/src/ImportParams.mjs'
 import Manager from '../../../app/src/OpenInOverleafManager.mjs'
+import ProjectGetter from '../../../../../app/src/Features/Project/ProjectGetter.mjs'
+import ProjectOptionsHandler from '../../../../../app/src/Features/Project/ProjectOptionsHandler.mjs'
 
 const { fetch, lookup, snippet, archive } = vi.hoisted(() => ({
   fetch: vi.fn(),
@@ -83,6 +85,22 @@ describe('Bounded project import staging', () => {
     expect(snippet.mock.calls[0][3]).toBe('paper.tex')
     expect(snippet.mock.calls[0][2]).toContain('test')
     expect(archive).not.toHaveBeenCalled()
+  })
+
+  it('leaves Typst on for a .typ main document, whatever engine is asked for', async () => {
+    const getProject = vi.spyOn(ProjectGetter.promises, 'getProject')
+    const setCompiler = vi
+      .spyOn(ProjectOptionsHandler.promises, 'setCompiler')
+      .mockResolvedValue()
+    const open = async compiler => {
+      getProject.mockResolvedValue({ compiler })
+      const params = parseParams({ query: { snip: 'x', engine: 'xelatex' } })
+      return (await Manager.createProject(params, 'owner', 'Test')).project
+    }
+    expect((await open('typst')).compiler).toBe('typst')
+    expect(setCompiler).not.toHaveBeenCalled()
+    expect((await open('pdflatex')).compiler).toBe('xelatex')
+    expect(setCompiler).toHaveBeenCalledWith('project', 'xelatex')
   })
 
   it('streams a bounded batch through a local HTTP fixture with the actual fetch client', async () => {

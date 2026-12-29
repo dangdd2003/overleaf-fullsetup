@@ -1,7 +1,8 @@
-import { vi, expect, describe, beforeEach, it } from 'vitest'
+import { vi, expect, describe, beforeEach, afterEach, it } from 'vitest'
 import sinon from 'sinon'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 
 const MODULE_PATH = path.join(
@@ -240,6 +241,224 @@ describe('LatexRunner', () => {
         ])
         expect(command.at(-2)).to.equal('-f')
         expect(command.at(-1)).to.equal('$COMPILE_DIR/main-file.tex')
+      })
+    })
+
+    describe('with Typst', () => {
+      beforeEach(async ctx => {
+        ctx.compiler = 'typst'
+        ctx.mainFile = 'my chapters/-main.typ'
+        ctx.stopOnFirstError = true
+        await new Promise((resolve, reject) =>
+          ctx.call(err => (err ? reject(err) : resolve()))
+        )
+        ctx.command = ctx.CommandRunner.run.firstCall.args[1]
+        ctx.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'typst '))
+        fs.mkdirSync(path.join(ctx.dir, 'bin'))
+        // runs the command with a `typst` that has this body
+        ctx.compile = (body, mainFile = ctx.command.at(-1), env = {}) => {
+          if (body) {
+            fs.writeFileSync(
+              path.join(ctx.dir, 'bin/typst'),
+              `#!/bin/sh\n${body}\n`,
+              { mode: 0o755 }
+            )
+          }
+          const args = ctx.command.slice(1, -2)
+          const { status } = spawnSync(
+            '/bin/sh',
+            [...args, ctx.dir, mainFile],
+            { env: { PATH: path.join(ctx.dir, 'bin'), ...env } }
+          )
+          const log = path.join(ctx.dir, 'output.log')
+          return {
+            status,
+            log: fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : null,
+          }
+        }
+      })
+
+      afterEach(ctx => {
+        fs.rmSync(ctx.dir, { recursive: true })
+      })
+
+      it('runs no latexmk, and gives the folder and the main file as arguments', ctx => {
+        expect(ctx.command.slice(0, 2)).to.deep.equal(['sh', '-c'])
+        expect(ctx.command.slice(3)).to.deep.equal([
+          '$COMPILE_DIR',
+          'my chapters/-main.typ',
+        ])
+        expect(ctx.command.join(' ')).not.to.contain('latexmk')
+        // compiler-init takes one line
+        expect(ctx.command[2]).not.to.contain('\n')
+      })
+
+      it('compiles in the folder of the project and logs what Typst says', ctx => {
+        expect(
+          ctx.compile('echo "$PWD"; for arg; do echo "[$arg]"; done >&2')
+        ).to.deep.equal({
+          status: 0,
+          log: [
+            'compile',
+            '--root',
+            '.',
+            '--font-path',
+            '.',
+            '--',
+            'my chapters/-main.typ',
+            'output.pdf',
+          ]
+            .map(arg => `[${arg}]\n`)
+            .join(''),
+        })
+      })
+
+      it('compiles a source that includes the main file in draft mode', async ctx => {
+        ctx.CommandRunner.run.resetHistory()
+        await new Promise((resolve, reject) =>
+          ctx.LatexRunner.runLatex(
+            ctx.project_id,
+            {
+              directory: ctx.directory,
+              mainFile: 'a "b" \\c/main.typ',
+              compiler: 'typst',
+              draft: true,
+              stats: ctx.stats,
+              timings: ctx.timings,
+            },
+            err => (err ? reject(err) : resolve())
+          )
+        )
+        const args = ctx.CommandRunner.run.firstCall.args[1]
+        const source = args.at(-1)
+        expect(source).to.match(/^#show image: .*hide\(it\)/)
+        expect(source).to.contain('#include "/a \\"b\\" \\\\c/main.typ"')
+
+        fs.writeFileSync(
+          path.join(ctx.dir, 'bin/typst'),
+          '#!/bin/sh\nshift 6\necho "$1"; while read -r line || [ "$line" ]; do echo "$line"; done <"$1"\n',
+          { mode: 0o755 }
+        )
+        fs.symlinkSync('/bin/rm', path.join(ctx.dir, 'bin/rm'))
+        const { status } = spawnSync(
+          '/bin/sh',
+          [...args.slice(1, -3), ctx.dir, 'main.typ', source],
+          { env: { PATH: path.join(ctx.dir, 'bin') } }
+        )
+        expect(status).to.equal(0)
+        // nothing is left of it in the project
+        expect(fs.readdirSync(ctx.dir).sort()).to.deep.equal([
+          'bin',
+          'output.log',
+        ])
+      })
+
+      it('takes an error in the document as a compile that ran', ctx => {
+        expect(ctx.compile('echo "error: no" >&2; exit 1')).to.deep.equal({
+          status: 0,
+          log: 'error: no\n',
+        })
+      })
+
+      it('passes on that Typst was killed', ctx => {
+        expect(ctx.compile('kill -9 $$').status).to.equal(137)
+      })
+
+      it('runs the version of the project', ctx => {
+        ctx.compile('echo newest >&2')
+        fs.copyFileSync(
+          path.join(ctx.dir, 'bin/typst'),
+          path.join(ctx.dir, 'bin/typst-0.12.0')
+        )
+        const run = version =>
+          ctx.compile('echo other >&2', undefined, { TYPST_VERSION: version })
+        expect(run('0.12.0')).to.deep.equal({ status: 0, log: 'newest\n' })
+        const { status, log } = run('0.1.0')
+        expect(status).to.equal(0)
+        expect(log).to.match(/^error: this version of Typst is not on the server/)
+      })
+
+      it('says in the log that there is no Typst', ctx => {
+        const { status, log } = ctx.compile()
+        expect(status).to.equal(0)
+        expect(log).to.match(/^error: this version of Typst is not on the server/)
+      })
+
+      it('says in the log that the main file is not for Typst', ctx => {
+        const { status, log } = ctx.compile('exit 0', 'main.tex')
+        expect(status).to.equal(0)
+        expect(log).to.match(/^error: Typst needs a \.typ file/)
+      })
+    })
+
+    describe('with a .typ main file and a LaTeX compiler', () => {
+      const run = ctx =>
+        new Promise((resolve, reject) =>
+          ctx.call(err => (err ? reject(err) : resolve()))
+        )
+
+      for (const compiler of [
+        undefined,
+        'pdflatex',
+        'latex',
+        'xelatex',
+        'lualatex',
+        'phitex',
+      ]) {
+        it(`writes an error to output.log and runs nothing (${compiler})`, async ctx => {
+          ctx.compiler = compiler
+          ctx.mainFile = 'folder/main.TyP'
+          await run(ctx)
+
+          ctx.CommandRunner.run.should.not.have.been.called
+          const file = ctx.directory + '/output.log'
+          // never write through what an earlier compile left there
+          ctx.fs.unlink.should.have.been.calledWith(file)
+          ctx.fs.unlink.should.have.been.calledBefore(ctx.fs.writeFile)
+          ctx.fs.writeFile.should.have.been.calledOnceWith(
+            file,
+            sinon.match.string,
+            { flag: 'wx' }
+          )
+          const log = ctx.fs.writeFile.firstCall.args[1]
+          // the pattern of the log parsers of web
+          expect(log).to.match(/^error: .*Typst.*\.typ|^error: .*\.typ.*Typst/)
+          expect(log).to.contain('LaTeX file as the main document')
+        })
+      }
+
+      it('does not use the TeX Live container', async ctx => {
+        const container = { run: sinon.stub(), latexmkOptions: sinon.stub() }
+        await new Promise((resolve, reject) =>
+          ctx.LatexRunner.runLatex(
+            ctx.project_id,
+            {
+              directory: ctx.directory,
+              mainFile: 'main.typ',
+              compiler: 'pdflatex',
+              stats: ctx.stats,
+              timings: ctx.timings,
+              container,
+            },
+            err => (err ? reject(err) : resolve())
+          )
+        )
+
+        container.run.should.not.have.been.called
+        ctx.CommandRunner.run.should.not.have.been.called
+        ctx.fs.writeFile.should.have.been.calledOnce
+      })
+
+      it('fails when output.log cannot be written', async ctx => {
+        ctx.fs.writeFile.yields(new Error('no space'))
+        ctx.mainFile = 'main.typ'
+        await expect(run(ctx)).to.be.rejectedWith('no space')
+      })
+
+      it('runs LaTeX for a file that only has .typ in its name', async ctx => {
+        ctx.mainFile = 'main.typ.tex'
+        await run(ctx)
+        ctx.CommandRunner.run.should.have.been.calledOnce
       })
     })
 

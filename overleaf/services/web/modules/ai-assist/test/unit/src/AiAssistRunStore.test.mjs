@@ -121,4 +121,58 @@ describe('AiAssistRunStore event retention', () => {
     expect(seqExpire?.[1]).to.be.above(0)
     expect(eventsExpire?.[1]).to.equal(seqExpire[1])
   })
+
+  it('batches rpush, publish, and periodic expire through pipeline when available', async () => {
+    const calls = []
+    let seq = 0
+    const makePipeline = () => {
+      const pipe = {
+        rpush: (...args) => (calls.push(['rpush', ...args]), pipe),
+        publish: (...args) => (calls.push(['publish', ...args]), pipe),
+        expire: (...args) => (calls.push(['expire', ...args]), pipe),
+        exec: async () => (calls.push(['exec']), []),
+      }
+      return pipe
+    }
+    const store = new AiAssistRunStore({
+      incr: async () => ++seq,
+      pipeline: makePipeline,
+      hset: async () => 1,
+    })
+
+    await store.appendEvent('run_pipe', { type: 'text', text: 'first' })
+    expect(calls.map(c => c[0])).to.deep.equal([
+      'rpush',
+      'publish',
+      'expire',
+      'expire',
+      'exec',
+    ])
+
+    calls.length = 0
+    await store.appendEvent('run_pipe', { type: 'text', text: 'second' })
+    expect(calls.map(c => c[0])).to.deep.equal(['rpush', 'publish', 'exec'])
+  })
+
+  it.each([
+    ['a failed command', [[null, 1], [new Error('OOM command not allowed'), null]], /OOM/],
+    ['a pipeline that did not run', null, /could not be stored/],
+  ])('rejects an event lost to %s', async (_case, results, message) => {
+    const pipe = {
+      rpush: () => pipe,
+      publish: () => pipe,
+      expire: () => pipe,
+      exec: async () => results,
+    }
+    const store = new AiAssistRunStore({
+      incr: async () => 1,
+      pipeline: () => pipe,
+      hset: async () => 1,
+    })
+    const err = await store
+      .appendEvent('run_lost', { type: 'text', text: 'hi' })
+      .catch(e => e)
+    expect(err).to.be.instanceOf(Error)
+    expect(err.message).to.match(message)
+  })
 })

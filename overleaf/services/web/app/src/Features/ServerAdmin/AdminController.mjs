@@ -1,11 +1,13 @@
 import logger from '@overleaf/logger'
 import http from 'node:http'
 import https from 'node:https'
-import { httpAgent, httpsAgent } from '@overleaf/fetch-utils'
+import { fetchJson, httpAgent, httpsAgent } from '@overleaf/fetch-utils'
 import Settings from '@overleaf/settings'
+import compilerPolicy from '@overleaf/settings/compilerPolicy.cjs'
 import TpdsUpdateSender from '../ThirdPartyDataStore/TpdsUpdateSender.mjs'
 import TpdsProjectFlusher from '../ThirdPartyDataStore/TpdsProjectFlusher.mjs'
 import EditorRealTimeController from '../Editor/EditorRealTimeController.mjs'
+import { getCompilerPolicy, saveCompilerPolicy } from './CompilerPolicyStore.mjs'
 import SystemMessageManager from '../SystemMessages/SystemMessageManager.mjs'
 import ProjectGetter from '../Project/ProjectGetter.mjs'
 import Modules from '../../infrastructure/Modules.mjs'
@@ -57,6 +59,20 @@ const createMessageSchema = z.object({
     content: z.string(),
   }),
 })
+
+// PhiTeX uses the same memory
+const keepsPages = () =>
+  Settings.enableCurrentPageCompile === true ||
+  Boolean(Settings.safeCompilers?.includes('phitex'))
+const offersTypst = () => Boolean(Settings.safeCompilers?.includes('typst'))
+
+// The packages that all projects share: their size, or what is left of them
+// after a DELETE. Null when clsi has no such cache.
+const fetchTypstPackages = (method, timeoutMs) =>
+  fetchJson(new URL('/internal/typst-packages', Settings.apis.clsi.url), {
+    method,
+    signal: AbortSignal.timeout(timeoutMs),
+  })
 
 function getOpenSockets() {
   const openSockets = {}
@@ -154,6 +170,27 @@ const AdminController = {
       toRender.aiRequestsClosed = await control.requestsClosed()
     }
 
+    toRender.pageCompileEnabled = keepsPages()
+    if (offersTypst()) {
+      toRender.typstCacheCleared = req.query?.typstCacheCleared
+      try {
+        toRender.typstPackagesUsage = await fetchTypstPackages('GET', 3000)
+        toRender.typstPackagesEnabled = toRender.typstPackagesUsage !== null
+      } catch (err) {
+        logger.warn({ err }, 'could not get the size of the Typst packages')
+        toRender.typstPackagesEnabled = true
+      }
+    }
+    toRender.compilerEnabled = Boolean(
+      toRender.pageCompileEnabled || toRender.typstPackagesEnabled
+    )
+    if (toRender.compilerEnabled) {
+      toRender.compilerPolicy = await getCompilerPolicy()
+      toRender.compilerForm = req.compilerForm
+      toRender.compilerError = req.compilerError
+      toRender.compilerSaved = req.query?.compilerSaved === '1'
+    }
+
     if (Features.hasFeature('saas')) {
       const debugProjects = await ProjectGetter.promises.findAllDebugProjects(
         'name lastUpdated owner_ref'
@@ -161,6 +198,77 @@ const AdminController = {
       toRender.debugProjects = debugProjects
     }
     res.render('admin/index', toRender)
+  }),
+
+  // For clsi
+  compilerPolicy: expressify(async (req, res) => {
+    res.json(await getCompilerPolicy())
+  }),
+
+  updateCompilerPolicy: expressify(async (req, res, next) => {
+    const body = req.body || {}
+    if (offersTypst() && body.action === 'clear-typst-packages') {
+      let cleared = 1
+      try {
+        // waits for the downloads that are running
+        await fetchTypstPackages('DELETE', 2 * 60 * 1000)
+      } catch (err) {
+        logger.warn({ err }, 'could not clear the Typst packages')
+        cleared = 0
+      }
+      return res.redirect(`/admin?typstCacheCleared=${cleared}#site-compilers`)
+    }
+    const readNumber = name => {
+      const value = body[name]
+      return typeof value === 'string' && value.trim() !== ''
+        ? Number(value)
+        : NaN
+    }
+    const renderError = (status, message) => {
+      req.compilerForm = status === 409 ? null : body
+      req.compilerError = message
+      res.status(status)
+      return AdminController.index(req, res, next)
+    }
+    const revision = readNumber('revision')
+    const values = {}
+    if (keepsPages() && body.action === 'save-memory') {
+      values.pageCompile = { memoryMiB: readNumber('pageCompile.memoryMiB') }
+    } else if (offersTypst() && body.action === 'save-typst-packages') {
+      values.typstPackages = {
+        downloads: readNumber('typstPackages.downloads'),
+        cacheGB: readNumber('typstPackages.cacheGB'),
+      }
+    }
+    let valid =
+      Number.isSafeInteger(revision) &&
+      revision >= 0 &&
+      revision < Number.MAX_SAFE_INTEGER &&
+      Object.keys(values).length > 0
+    try {
+      compilerPolicy.validatePageCompilePolicy(values.pageCompile)
+      compilerPolicy.validateTypstPackagesPolicy(values.typstPackages)
+    } catch {
+      valid = false
+    }
+    if (!valid) {
+      return renderError(
+        400,
+        req.i18n?.translate?.('compiler_validation_error') ??
+          'Please check all compiler values and their allowed ranges.'
+      )
+    }
+    try {
+      await saveCompilerPolicy(revision, values)
+    } catch (error) {
+      if (error.statusCode !== 409) throw error
+      return renderError(
+        409,
+        req.i18n?.translate?.('compiler_conflict_error') ??
+          'The compiler settings changed since this form was opened. Review the latest values and try again.'
+      )
+    }
+    res.redirect('/admin?compilerSaved=1#site-compilers')
   }),
 
   disconnectAllUsers: (req, res) => {

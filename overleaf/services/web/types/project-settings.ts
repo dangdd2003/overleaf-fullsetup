@@ -23,6 +23,7 @@ export type ProjectCompiler =
   | 'xelatex'
   | 'lualatex'
   | 'phitex'
+  | 'typst'
 
 export type OverallThemeMeta = {
   name: string

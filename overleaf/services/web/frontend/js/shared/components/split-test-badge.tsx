@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next'
 import { useSplitTestContext } from '../context/split-test-context'
 import BetaBadge from './beta-badge'
 
@@ -17,6 +18,7 @@ export default function SplitTestBadge({
   displayOnVariants,
   tooltip = {},
 }: SplitTestBadgeProps) {
+  const { t } = useTranslation()
   const { splitTestVariants, splitTestInfo } = useSplitTestContext()
 
   const testInfo = splitTestInfo[splitTestName]
@@ -36,9 +38,9 @@ export default function SplitTestBadge({
         className: `split-test-badge-tooltip ${tooltip.className}`,
         text: testInfo.badgeInfo?.tooltipText || (
           <>
-            We are testing this new feature.
+            {t('we_are_testing_this_new_feature')}
             <br />
-            Click to give feedback
+            {t('click_to_give_feedback')}
           </>
         ),
       }}

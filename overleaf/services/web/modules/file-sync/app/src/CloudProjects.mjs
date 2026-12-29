@@ -54,6 +54,7 @@ import logger from '@overleaf/logger'
 import { getCollectionInternal, ObjectId } from '../../../../app/src/infrastructure/mongodb.mjs'
 import { RateLimiter } from '../../../../app/src/infrastructure/RateLimiter.mjs'
 import AuthenticationController from '../../../../app/src/Features/Authentication/AuthenticationController.mjs'
+import AuthorizationManager from '../../../../app/src/Features/Authorization/AuthorizationManager.mjs'
 import RateLimiterMiddleware from '../../../../app/src/Features/Security/RateLimiterMiddleware.mjs'
 import DocstoreManager from '../../../../app/src/Features/Docstore/DocstoreManager.mjs'
 import Errors from '../../../../app/src/Features/Errors/Errors.js'
@@ -405,6 +406,14 @@ export function createCloudProjects({
     const projectId = req.params.projectId
     if (!/^[a-f0-9]{24}$/.test(projectId)) return res.sendStatus(400)
     try {
+      // Access first: a project that does not exist reads like one without access
+      const canRead = await AuthorizationManager.promises
+        .canUserReadProject(userId, projectId, null)
+        .catch(err => {
+          if (err instanceof Errors.NotFoundError) return false
+          throw err
+        })
+      if (!canRead) return res.sendStatus(403)
       const project = await ProjectGetter.promises.getProject(projectId, { owner_ref: 1 })
       if (!project) return res.sendStatus(404)
       const isOwner = String(project.owner_ref) === userId

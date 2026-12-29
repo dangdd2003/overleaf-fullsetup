@@ -45,6 +45,11 @@ export type TableCardProps = {
   onConsent: () => void
 }
 
+/** A Typst table is a `#figure` or `#table` call; LaTeX never starts so. */
+function codeLanguage(code: string) {
+  return /^\s*(#|(figure|table)\()/.test(code) ? 'typst' : 'latex'
+}
+
 function ruleStyle(body: string): string | null {
   if (/\\(?:top|mid|bottom)rule\b/.test(body)) return 'booktabs'
   if (/\\hline\b/.test(body)) return '\\hline'
@@ -62,12 +67,16 @@ export function TableCard(props: TableCardProps) {
 
   const summary = current
     ? [
-        current.columns === 1
-          ? t('ai_assist_table_one_column', '1 column')
-          : t('ai_assist_table_columns', '__count__ columns', { count: current.columns }),
-        current.rows === 1
-          ? t('ai_assist_table_one_row', '1 row')
-          : t('ai_assist_table_rows', '__count__ rows', { count: current.rows }),
+        current.columns === null
+          ? null
+          : current.columns === 1
+            ? t('ai_assist_table_one_column', '1 column')
+            : t('ai_assist_table_columns', '__count__ columns', { count: current.columns }),
+        current.rows === null
+          ? null
+          : current.rows === 1
+            ? t('ai_assist_table_one_row', '1 row')
+            : t('ai_assist_table_rows', '__count__ rows', { count: current.rows }),
         ruleStyle(current.body),
       ]
         .filter(Boolean)
@@ -109,7 +118,11 @@ export function TableCard(props: TableCardProps) {
       streamingPreview={
         props.streamingCode ? (
           <div className="ai-generator-latex ai-table-latex">
-            <StreamingCodeBlock code={props.streamingCode} isLive language="latex" />
+            <StreamingCodeBlock
+              code={props.streamingCode}
+              isLive
+              language={codeLanguage(props.streamingCode)}
+            />
           </div>
         ) : null
       }
@@ -137,7 +150,10 @@ export function TableCard(props: TableCardProps) {
         <>
           <p className="ai-table-summary">{summary}</p>
           <div className="ai-generator-latex ai-table-latex">
-            <CodeBlock code={current.latex} />
+            <CodeBlock
+              code={current.latex}
+              language={codeLanguage(current.latex)}
+            />
           </div>
           {props.original.trim() && (
             <>

@@ -241,13 +241,15 @@ async function syncProvider(userId, provider, states, limitBytes) {
     )
     // Entries are fetched and stored until the next one would not fit. Ones
     // that do not grow the Library always go in, even when it is full.
-    const space = { usedBytes: await getUsedBytes(userId), limitBytes }
+    const space = { usedBytes: 0, limitBytes }
     for (const state of states) {
       const stored = await loadStored(state)
       const plan =
         provider === 'zotero'
           ? await planZotero(account, state, stored)
           : await planMendeley(account, state, stored)
+      // Read after the plan, which can take long, as the user can add entries
+      space.usedBytes = await getUsedBytes(userId)
       const complete = await applyPlan({ state, stored, ...plan }, taken, space)
       if (provider === 'zotero') {
         await noteZoteroVersion(account, state, plan.cursor)
@@ -533,7 +535,10 @@ export async function applyPlan(
   for (let i = 0; i < wanted.length && complete; i += LOAD_BATCH) {
     const now = new Date()
     const operations = []
-    for (const { id, entry } of await load(wanted.slice(i, i + LOAD_BATCH))) {
+    const loaded = await load(wanted.slice(i, i + LOAD_BATCH))
+    // The user can add entries by hand while a long sync runs
+    if (i > 0) space.usedBytes = await getUsedBytes(state.userId)
+    for (const { id, entry } of loaded) {
       const before = stored.get(id)
       const citeKey = entry.key
       const providerKey = cleanKey(citeKey)

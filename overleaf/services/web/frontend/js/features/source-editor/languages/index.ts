@@ -55,9 +55,16 @@ export const languages = [
   }),
   LanguageDescription.of({
     name: 'markdown',
-    extensions: ['md', 'markdown', 'qmd', 'rmd'],
+    extensions: ['md', 'markdown', 'qmd', 'rmd', 'Rmd'],
     load: () => {
       return import('./markdown').then(m => m.markdown())
+    },
+  }),
+  LanguageDescription.of({
+    name: 'typst',
+    extensions: ['typ'],
+    load: () => {
+      return import('./typst').then(m => m.typst())
     },
   }),
   LanguageDescription.of({

@@ -11,16 +11,33 @@ import {
   renderSourceWindow,
   windowFor,
 } from './context/fix-source'
+import { formatOf } from '../../../../../shared/file-format.mjs'
 
 /**
  * The task block for a fix run.
  *
  * The level is the one interpolated value: calling a warning an "error" would
  * push the model at an overfull hbox to "fix" something the build merely
- * remarked on. Everything else is constant.
+ * remarked on. The other difference is how a Typst project goes wrong.
  */
-export function buildFixTaskBlock(level: string): string {
+export function buildFixTaskBlock(level: string, typst = false): string {
   const kind = level === 'warning' ? 'warning' : 'error'
+  const investigate = typst
+    ? [
+        '   them. The entry\'s line is where Typst noticed the problem, not always',
+        '   where it is: a missing #import surfaces at the first use of the name,',
+        '   an unclosed bracket or $ surfaces far below itself, and an unknown',
+        '   variable is often a typo or a name defined in another file. Check the',
+        '   imports at the top of the root file and the compile log index before',
+        '   you assume the fix is local.',
+      ]
+    : [
+        '   them. The entry\'s line is where LaTeX noticed the problem, not always',
+        '   where it is: a missing \\usepackage in the preamble surfaces at the',
+        '   first command that needs it, and an unclosed brace surfaces far below',
+        '   itself. Check the preamble and the compile log index before you assume',
+        '   the fix is local.',
+      ]
   return [
     '<task>',
     `The user clicked "Suggest fix" on the compile ${kind} above. This panel`,
@@ -28,11 +45,7 @@ export function buildFixTaskBlock(level: string): string {
     'an offer to investigate. Finish the whole job in this run.',
     '',
     '1. Investigate silently: make every tool call first, with no text between',
-    '   them. The entry\'s line is where LaTeX noticed the problem, not always',
-    '   where it is: a missing \\usepackage in the preamble surfaces at the',
-    '   first command that needs it, and an unclosed brace surfaces far below',
-    '   itself. Check the preamble and the compile log index before you assume',
-    '   the fix is local.',
+    ...investigate,
     '2. Call edit_file with the smallest change that fixes this entry — one',
     '   anchor, no drive-by cleanup; the fix may belong in a different file',
     '   from the one the entry names. The user sees your edit as a diff and',
@@ -139,7 +152,10 @@ export async function buildFixTranscript({
     {
       id: 'u0',
       role: 'user',
-      text: buildFixTaskBlock(focused.level),
+      text: buildFixTaskBlock(
+        focused.level,
+        formatOf(handle.rootDocPath() ?? focused.file) === 'typst'
+      ),
       contextText,
       attachments: [],
     },

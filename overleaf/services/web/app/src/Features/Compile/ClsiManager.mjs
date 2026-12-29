@@ -17,6 +17,7 @@ import ClsiCookieManagerFactory from './ClsiCookieManager.mjs'
 import ClsiStateManager from './ClsiStateManager.mjs'
 import _ from 'lodash'
 import ClsiFormatChecker from './ClsiFormatChecker.mjs'
+import { getTypstVersion } from './TypstAccess.mjs'
 import DocumentUpdaterHandler from '../DocumentUpdater/DocumentUpdaterHandler.mjs'
 import Metrics from '@overleaf/metrics'
 import Errors from '../Errors/Errors.js'
@@ -798,6 +799,7 @@ async function _buildRequest(project, projectId, userId, options) {
     project = await ProjectGetter.promises.getProject(projectId, {
       compiler: 1,
       imageName: 1,
+      typstVersion: 1,
       'overleaf.history.id': 1,
       ...(options.compileFromHistory ? {} : { rootDoc_id: 1, rootFolder: 1 }),
     })
@@ -1258,6 +1260,7 @@ function _finaliseRequest(projectId, options, project, docs, files) {
           : project.compiler,
         timeout: options.timeout,
         imageName: project.imageName,
+        typstVersion: getTypstVersion(project),
         draft: Boolean(options.draft),
         // enable for premium compiles only
         png2pdf: Boolean(options.png2pdf) && hasPremiumCompiles,

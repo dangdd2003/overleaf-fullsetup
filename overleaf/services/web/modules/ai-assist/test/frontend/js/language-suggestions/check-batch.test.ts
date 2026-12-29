@@ -113,14 +113,30 @@ describe('language suggestions: check batch', function () {
     ])
   })
 
-  it('reports the sentences the model left out as clean', async function () {
+  it('leaves the sentences the model left out unanswered', async function () {
     const { client } = streaming([text('<s id="s1">The results show a gain.</s>')])
     const results: CheckResult[] = []
     await checkBatch({ ...batchFor(DOC), settings: SETTINGS, client, onResult: r => results.push(r) })
+    expect(results.map(edits)).to.deep.equal([['s1', [['shows', 'show']]]])
+  })
+
+  it('reports a sentence marked ok, or returned unchanged, as clean', async function () {
+    const { client } = streaming([text('<ok id="s1"/>\n<s id="s2">The method is fast.</s>')])
+    const results: CheckResult[] = []
+    const outcome = await checkBatch({ ...batchFor(DOC), settings: SETTINGS, client, onResult: r => results.push(r) })
+    expect(outcome).to.deep.equal({ malformed: false })
     expect(results.map(edits)).to.deep.equal([
-      ['s1', [['shows', 'show']]],
+      ['s1', []],
       ['s2', []],
     ])
+  })
+
+  it('reports nothing for an empty reply', async function () {
+    const { client } = streaming([])
+    const results: CheckResult[] = []
+    const outcome = await checkBatch({ ...batchFor(DOC), settings: SETTINGS, client, onResult: r => results.push(r) })
+    expect(outcome).to.deep.equal({ malformed: true })
+    expect(results).to.deep.equal([])
   })
 
   it('reports everything clean on <none/>', async function () {
@@ -164,7 +180,7 @@ describe('language suggestions: check batch', function () {
     expect(results.map(edits)).to.deep.equal([['s1', [['shows', 'show']]]])
   })
 
-  it('reports a sentence whose placeholders the model broke as clean', async function () {
+  it('leaves a sentence whose placeholders the model broke unanswered', async function () {
     const { client } = streaming([text('<s id="s1">The value is better here.</s>')])
     const results: CheckResult[] = []
     await checkBatch({
@@ -173,7 +189,7 @@ describe('language suggestions: check batch', function () {
       client,
       onResult: r => results.push(r),
     })
-    expect(results.map(edits)).to.deep.equal([['s1', []]])
+    expect(results).to.deep.equal([])
   })
 
   it('sends the constant system prompt, cached, with a small output budget', async function () {

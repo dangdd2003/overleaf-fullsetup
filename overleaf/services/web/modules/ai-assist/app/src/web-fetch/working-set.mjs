@@ -2,7 +2,7 @@
  * What web_fetch keeps in this process's memory for the task at hand, per
  * user, apart from the SQLite cache (cache-store.mjs):
  *
- * - documents read in the last hour, so the next page or find of one
+ * - documents read in the last minutes, so the next page or find of one
  *   costs neither a database read nor a download, and pages stay the same
  *   text from call to call even when the user turned caching off;
  * - full page text a search provider returned with its results, so reading
@@ -13,11 +13,11 @@
  */
 
 /**
- * How long a document or a search's page text is kept for the task: an hour,
- * as long as providers keep a prompt cache, so a chat picked up again within
- * it reads its pages from memory.
+ * How long a document or a search's page text is kept after its last use.
+ * Only the task at hand needs it in memory: a chat picked up again later reads
+ * its pages from the SQLite cache.
  */
-const WORKING_TTL_MS = 60 * 60 * 1000
+const WORKING_TTL_MS = 10 * 60 * 1000
 
 class BoundedMap {
   constructor({ maxEntries, maxChars, ttlMs }) {
@@ -26,6 +26,21 @@ class BoundedMap {
     this.ttlMs = ttlMs
     this.entries = new Map()
     this.chars = 0
+    this.timer = null
+  }
+
+  /** Lets go of what expired, also when nothing asks for it again. */
+  _sweepLater() {
+    if (this.timer || this.entries.size === 0) return
+    this.timer = setTimeout(() => {
+      this.timer = null
+      const before = Date.now() - this.ttlMs
+      for (const [key, entry] of this.entries) {
+        if (entry.at <= before) this.delete(key)
+      }
+      this._sweepLater()
+    }, this.ttlMs)
+    this.timer.unref?.()
   }
 
   get(key) {
@@ -36,6 +51,7 @@ class BoundedMap {
       return null
     }
     // Most recently used last
+    entry.at = Date.now()
     this.entries.delete(key)
     this.entries.set(key, entry)
     return entry.value
@@ -43,18 +59,19 @@ class BoundedMap {
 
   set(key, value, chars) {
     this.delete(key)
-    if (chars > this.maxChars) return
     this.entries.set(key, { value, chars, at: Date.now() })
     this.chars += chars
+    // The newest stays whatever its size: the task is still reading it
     for (const [oldest] of this.entries) {
       if (
-        this.entries.size <= this.maxEntries &&
-        this.chars <= this.maxChars
+        this.entries.size === 1 ||
+        (this.entries.size <= this.maxEntries && this.chars <= this.maxChars)
       ) {
         break
       }
       this.delete(oldest)
     }
+    this._sweepLater()
   }
 
   delete(key) {
@@ -71,19 +88,19 @@ class BoundedMap {
 }
 
 const documents = new BoundedMap({
-  maxEntries: 64,
-  maxChars: 64_000_000,
+  maxEntries: 32,
+  maxChars: 16_000_000,
   ttlMs: WORKING_TTL_MS,
 })
 const searchPages = new BoundedMap({
-  maxEntries: 256,
-  maxChars: 32_000_000,
+  maxEntries: 128,
+  maxChars: 8_000_000,
   ttlMs: WORKING_TTL_MS,
 })
 
 const keyOf = (owner, key) => `${owner ?? 'default'}\n${key}`
 
-/** A document `owner` read in the last hour, by its cache key. */
+/** A document `owner` read in the last minutes, by its cache key. */
 export function workingDocument(owner, key) {
   return documents.get(keyOf(owner, key))
 }

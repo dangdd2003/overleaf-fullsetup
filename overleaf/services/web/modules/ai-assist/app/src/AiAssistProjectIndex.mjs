@@ -6,6 +6,53 @@
  * originals and asserts identical output, so change both or neither.
  */
 
+import { formatOf } from '../../shared/file-format.mjs'
+import {
+  addMarkdownReferences,
+  addMissedCitations,
+  isDocumentMarkdown,
+  scanMarkdown,
+  stripKnitr,
+} from '../../shared/markdown-scan.mjs'
+import {
+  addTypstReferences,
+  isTypstPath,
+  resolveTypstPath,
+  scanTypst,
+} from '../../shared/typst-scan.mjs'
+
+/** Text whose scans are kept in memory, in characters, for each kind of scan. */
+const MAX_REMEMBERED_CHARS = 4 * 1024 * 1024
+
+/**
+ * `scan` with its latest results kept by text. The outline, the references and
+ * the packages read the same files, and an edit leaves most of them unchanged.
+ * Everyone gets the same object: it must not be changed.
+ */
+function rememberScans(scan) {
+  const results = new Map()
+  let chars = 0
+  return text => {
+    let result = results.get(text)
+    if (result) {
+      results.delete(text)
+    } else {
+      result = scan(text)
+      chars += text.length
+    }
+    results.set(text, result)
+    for (const oldest of results.keys()) {
+      if (chars <= MAX_REMEMBERED_CHARS || oldest === text) break
+      results.delete(oldest)
+      chars -= oldest.length
+    }
+    return result
+  }
+}
+
+const readMarkdown = rememberScans(scanMarkdown)
+const readTypst = rememberScans(scanTypst)
+
 // ---- outline.ts ----
 
 const LEVELS = {
@@ -20,12 +67,16 @@ const LEVELS = {
 
 export const MAX_INDEXED_BYTES = 512 * 1024
 
+// Arguments are bounded: many unclosed ones on a line would each read to its end
 const SECTION_RE =
-  /\\(part|chapter|section|subsection|subsubsection|paragraph|subparagraph)(\*?)(?:\s*\[[^\]]*\])?\s*\{/
+  /\\(part|chapter|section|subsection|subsubsection|paragraph|subparagraph)(\*?)(?:\s*\[[^\]]{0,4000}\])?\s*\{/
 const INPUT_RE = /\\(?:input|include)\s*\{/
-const CLASS_RE = /\\documentclass(?:\s*\[[^\]]*\])?\s*\{([^}]*)\}/
-const TITLE_RE = /\\title(?:\s*\[[^\]]*\])?\s*\{/
-const PACKAGE_RE = /\\usepackage(?:\s*\[[^\]]*\])?\s*\{([^}]*)\}/g
+const CLASS_RE = /\\documentclass(?:\s*\[[^\]]{0,4000}\])?\s*\{([^}]{0,4000})\}/
+const TITLE_RE = /\\title(?:\s*\[[^\]]{0,4000}\])?\s*\{/
+// The files a document is written in; a class or a style only supplies macros
+const DOCUMENT_RE = /\.(tex|ltx|latex|rnw|rtex|lhs)$/i
+const PACKAGE_RE =
+  /\\(?:usepackage|RequirePackage)(?:\s*\[[^\]]{0,4000}\])?\s*\{([^}]{0,4000})\}/g
 
 /** Strips a line comment, respecting an escaped percent sign. */
 function uncomment(line) {
@@ -50,7 +101,12 @@ export function readBraceGroup(text, openIndex) {
 }
 
 function resolveInclude(target, docs) {
-  const candidates = [target, `${target}.tex`, target.replace(/\.tex$/, '')]
+  const candidates = [
+    target,
+    `${target}.tex`,
+    target.replace(/\.tex$/, ''),
+    ...['ltx', 'latex', 'Rnw', 'Rtex'].map(ext => `${target}.${ext}`),
+  ]
   const hit = candidates.find(candidate => Object.hasOwn(docs, candidate))
   return hit ?? (target.endsWith('.tex') ? target : `${target}.tex`)
 }
@@ -64,26 +120,67 @@ export function parseOutline({ docs, rootPath }) {
   let documentClass = null
   let hasTitle = false
 
-  const order =
-    rootPath && Object.hasOwn(docs, rootPath)
-      ? [rootPath, ...Object.keys(docs).filter(path => path !== rootPath)]
-      : Object.keys(docs)
+  const rest = Object.keys(docs).filter(path => path !== rootPath)
+  // Markdown comes after the files of a LaTeX or Typst document
+  const isMarkdown = (path) => formatOf(path) === 'markdown'
+  const order = [
+    ...(rootPath && Object.hasOwn(docs, rootPath) ? [rootPath] : []),
+    ...rest.filter(path => !isMarkdown(path)),
+    ...rest.filter(isMarkdown),
+  ]
 
   for (const path of order) {
-    if (!path.endsWith('.tex')) continue
     if (docs[path].length > MAX_INDEXED_BYTES) continue
-    const lines = docs[path].split('\n')
+    if (isTypstPath(path)) {
+      const scan = readTypst(docs[path])
+      if (scan.hasTitle) hasTitle = true
+      for (const heading of scan.headings) {
+        sections.push({ path, ...heading, numbered: true })
+      }
+      for (const include of scan.includes) {
+        const target = resolveTypstPath(path, include.path)
+        includes.push({
+          from: path,
+          to: target,
+          line: include.line,
+          resolved: Object.hasOwn(docs, target),
+        })
+      }
+      continue
+    }
+    if (isMarkdown(path)) {
+      const scan = readMarkdown(docs[path])
+      if (isDocumentMarkdown(path, docs, rootPath)) {
+        if (scan.title) hasTitle = true
+        for (const heading of scan.headings) {
+          sections.push({ path, ...heading })
+        }
+      }
+      for (const include of scan.includes) {
+        const target = resolveTypstPath(path, include.path)
+        includes.push({
+          from: path,
+          to: target,
+          line: include.line,
+          resolved: Object.hasOwn(docs, target),
+        })
+      }
+      continue
+    }
+    if (formatOf(path) !== 'latex') continue
+    const isDocument = DOCUMENT_RE.test(path)
+    const lines = stripKnitr(path, docs[path]).split('\n')
 
     lines.forEach((rawLine, index) => {
       const line = uncomment(rawLine)
       const lineNumber = index + 1
 
-      if (!documentClass) {
+      if (isDocument && !documentClass) {
         const found = line.match(CLASS_RE)
         if (found) documentClass = found[1].trim()
       }
 
-      if (!hasTitle && TITLE_RE.test(line)) hasTitle = true
+      if (isDocument && !hasTitle && TITLE_RE.test(line)) hasTitle = true
 
       PACKAGE_RE.lastIndex = 0
       let pkg = PACKAGE_RE.exec(line)
@@ -97,6 +194,9 @@ export function parseOutline({ docs, rootPath }) {
         }
         pkg = PACKAGE_RE.exec(line)
       }
+
+      // what a class or a style defines is not part of the document
+      if (!isDocument) return
 
       const section = line.match(SECTION_RE)
       if (section && section.index !== undefined) {
@@ -139,8 +239,9 @@ export function parseOutline({ docs, rootPath }) {
 
 // ---- references.ts ----
 
-const LABEL_RE = /\\label\s*\{([^}]*)\}/g
-const REF_RE = /\\(ref|eqref|autoref|cref|Cref|pageref)\s*\{([^}]*)\}/g
+const LABEL_RE = /\\label\s*\{([^}]{0,4000})\}/g
+const REF_RE =
+  /\\(ref|eqref|autoref|cref|Cref|pageref)\s*\{([^}]{0,4000})\}/g
 // Natbib and biblatex citation commands. Longer names come first so that
 // \citep is not read as \cite followed by "p". Each may take up to two
 // optional arguments (prenote, postnote) before its key list.
@@ -175,14 +276,17 @@ const CITE_COMMANDS = [
   .sort((a, b) => b.length - a.length)
   .join('|')
 const CITE_RE = new RegExp(
-  `\\\\(${CITE_COMMANDS})\\*?(?:\\s*\\[[^\\]]*\\]){0,2}\\s*\\{([^}]*)\\}`,
+  `\\\\(${CITE_COMMANDS})\\*?(?:\\s*\\[[^\\]]{0,4000}\\]){0,2}\\s*\\{([^}]{0,4000})\\}`,
   'g'
 )
-const EXTRA_CITE_GROUP_RE = /^(?:\s*\[[^\]]*\]){0,2}\s*\{([^}]*)\}/
+const EXTRA_CITE_GROUP_RE =
+  /^(?:\s*\[[^\]]{0,4000}\]){0,2}\s*\{([^}]{0,4000})\}/
 const BIB_ENTRY_RE = /^\s*@\w+\s*\{\s*([^,\s}]+)\s*,/
 const THEBIB_RE = /\\begin\{thebibliography\}/
-const BIBITEM_RE = /\\bibitem(?:\s*\[[^\]]*\])?\s*\{([^}]*)\}/g
+const BIBITEM_RE =
+  /\\bibitem(?:\s*\[[^\]]{0,4000}\])?\s*\{([^}]{0,4000})\}/g
 
+const QUOTED_OR_BRACED_RE = /["'{]([^"'{}]*)(?=["'}])/g
 // Fields a complete entry needs, by entry type. An alternative in an array
 // ("author or editor") is met by either name.
 const REQUIRED_BIB_FIELDS = {
@@ -199,8 +303,11 @@ function keysOf(group) {
 }
 
 export function hasThebibliographyEnvironment({ docs }) {
-  return Object.values(docs).some(
-    content => content.length <= MAX_INDEXED_BYTES && THEBIB_RE.test(content)
+  return Object.entries(docs).some(
+    ([path, content]) =>
+      !isTypstPath(path) &&
+      content.length <= MAX_INDEXED_BYTES &&
+      THEBIB_RE.test(content)
   )
 }
 
@@ -209,7 +316,7 @@ export function hasThebibliographyEnvironment({ docs }) {
  * Entries are cut at each line that opens with "@"; a field is a name followed
  * by "=". Good enough for the entries the model edits, and cheap.
  */
-function bibEntriesOf(path, contents) {
+function scanBibEntries(contents) {
   const entries = []
   const lines = contents.split('\n')
   let current = null
@@ -219,7 +326,6 @@ function bibEntriesOf(path, contents) {
       current = {
         type: head[1].toLowerCase(),
         key: head[2],
-        path,
         line: index + 1,
         fields: new Set(),
       }
@@ -234,6 +340,8 @@ function bibEntriesOf(path, contents) {
   return entries.filter(e => !['comment', 'string', 'preamble'].includes(e.type))
 }
 
+const readBibEntries = rememberScans(scanBibEntries)
+
 function missingBibFields(entry) {
   const required = REQUIRED_BIB_FIELDS[entry.type]
   if (!required) return []
@@ -245,30 +353,49 @@ function missingBibFields(entry) {
     .map(need => (Array.isArray(need) ? need.join(' or ') : need))
 }
 
-export function extractReferences({ docs }) {
+export function extractReferences({ docs, rootPath = null }) {
   const labels = []
   const bibKeys = []
   const bibEntries = []
   const rawRefs = []
   const rawCitations = []
 
+  // The LaTeX that was read, for a second look at unused entries
+  const sources = []
+  // null stands for a Markdown file too large to read
+  const markdown = []
+
   for (const [path, contents] of Object.entries(docs)) {
-    if (contents.length > MAX_INDEXED_BYTES) continue
-    const isBib = path.endsWith('.bib')
+    const isMarkdown = formatOf(path) === 'markdown'
+    if (contents.length > MAX_INDEXED_BYTES) {
+      if (isMarkdown) markdown.push({ path, scan: null })
+      continue
+    }
+    const isBib = formatOf(path) === 'bib'
 
     if (isBib) {
-      bibEntries.push(...bibEntriesOf(path, contents))
+      for (const entry of readBibEntries(contents)) {
+        bibEntries.push({ ...entry, path })
+      }
       contents.split('\n').forEach((rawLine, index) => {
         const entry = rawLine.match(BIB_ENTRY_RE)
         if (entry) bibKeys.push({ key: entry[1], path, line: index + 1 })
       })
       continue
     }
+    // Typst files are read below, once every .bib entry is known
+    if (isTypstPath(path)) continue
+
+    // Only raw LaTeX outside the code of a Markdown file is read here
+    const scan = isMarkdown ? readMarkdown(contents) : null
+    if (scan) markdown.push({ path, scan })
+    const source = scan ? scan.prose : stripKnitr(path, contents)
+    sources.push({ path, source })
 
     // \bibitem keys are the bibliography when the file has the environment
-    const hasBibitems = THEBIB_RE.test(contents)
+    const hasBibitems = THEBIB_RE.test(source)
 
-    contents.split('\n').forEach((rawLine, index) => {
+    source.split('\n').forEach((rawLine, index) => {
       const line = uncomment(rawLine)
       const lineNumber = index + 1
 
@@ -329,6 +456,48 @@ export function extractReferences({ docs }) {
     })
   }
 
+  const bibFiles = addTypstReferences({
+    docs,
+    maxBytes: MAX_INDEXED_BYTES,
+    labels,
+    bibKeys,
+    rawRefs,
+    rawCitations,
+    read: readTypst,
+  })
+  const markdownBibFiles = addMarkdownReferences({
+    scans: markdown,
+    docs,
+    rootPath,
+    labels,
+    bibKeys,
+    rawRefs,
+    rawCitations,
+    maxBytes: MAX_INDEXED_BYTES,
+  })
+  const allBibFiles = [...new Set([...bibFiles, ...markdownBibFiles])]
+
+  // The R code of a knitr source was not read, but what it cites counts
+  const known = new Set(bibKeys.map(entry => entry.key))
+  for (const [path, contents] of Object.entries(docs)) {
+    if (contents.length > MAX_INDEXED_BYTES) continue
+    const prose = stripKnitr(path, contents)
+    if (prose === contents) continue
+    const read = prose.split('\n')
+    contents.split('\n').forEach((line, index) => {
+      if (read[index] === line) return
+      for (const match of line.matchAll(QUOTED_OR_BRACED_RE)) {
+        for (const key of keysOf(match[1])) {
+          if (known.has(key)) {
+            rawCitations.push({ key, path, line: index + 1, command: 'string' })
+          }
+        }
+      }
+    })
+  }
+
+  addMissedCitations(sources, bibKeys, rawCitations)
+
   const labelKeys = new Set(labels.map(label => label.key))
   const bibKeySet = new Set(bibKeys.map(entry => entry.key))
 
@@ -369,6 +538,7 @@ export function extractReferences({ docs }) {
       ...use,
       resolved: bibKeySet.has(use.key),
     })),
+    ...(allBibFiles.length > 0 ? { bibFiles: allBibFiles } : {}),
   }
 }
 
@@ -425,21 +595,22 @@ export function scanEnvironments(content) {
 }
 
 const SCAN_PACKAGE_RE =
-  /\\(?:usepackage|RequirePackage)(?:\s*\[([^\]]*)\])?\s*\{([^}]*)\}/g
+  /\\(usepackage|RequirePackage|LoadClass)(?:\s*\[([^\]]{0,4000})\])?\s*\{([^}]{0,4000})\}/g
 
 export function scanPackages(content) {
   const uses = []
   content.split('\n').forEach((rawLine, index) => {
     const line = rawLine.replace(/(?<!\\)%.*/, '')
     for (const match of line.matchAll(SCAN_PACKAGE_RE)) {
-      const options = match[1]?.trim() || undefined
-      const pkgList = match[2]
+      const options = match[2]?.trim() || undefined
+      const pkgList = match[3]
       for (const name of pkgList.split(',')) {
         const trimmed = name.trim()
         if (trimmed) {
           uses.push({
             name: trimmed,
             ...(options ? { options } : {}),
+            ...(match[1] === 'LoadClass' ? { kind: 'class' } : {}),
             line: index + 1,
           })
         }
@@ -453,12 +624,16 @@ const envCache = new Map()
 const ENV_CACHE_MAX = 500
 
 function environmentsFor(path, content, hash) {
-  if (!path.endsWith('.tex')) return []
-  const cached = envCache.get(hash)
+  // a class or a style only defines its environments
+  if (!DOCUMENT_RE.test(path)) return []
+  // the same text reads differently as a knitr source
+  const prose = stripKnitr(path, content)
+  const key = prose === content ? hash : `knitr ${hash}`
+  const cached = envCache.get(key)
   if (cached) return cached
-  const scanned = scanEnvironments(content)
+  const scanned = scanEnvironments(prose)
   if (envCache.size >= ENV_CACHE_MAX) envCache.clear()
-  envCache.set(hash, scanned)
+  envCache.set(key, scanned)
   return scanned
 }
 
@@ -466,12 +641,16 @@ const pkgCache = new Map()
 const PKG_CACHE_MAX = 500
 
 function packagesFor(path, content, hash) {
-  if (!path.endsWith('.tex')) return []
-  let scanned = pkgCache.get(hash)
+  const format = formatOf(path)
+  if (format !== 'latex' && format !== 'typst') return []
+  const prose = stripKnitr(path, content)
+  const key = prose === content ? `${format} ${hash}` : `knitr ${hash}`
+  let scanned = pkgCache.get(key)
   if (!scanned) {
-    scanned = scanPackages(content)
+    scanned =
+      format === 'typst' ? readTypst(content).packages : scanPackages(prose)
     if (pkgCache.size >= PKG_CACHE_MAX) pkgCache.clear()
-    pkgCache.set(hash, scanned)
+    pkgCache.set(key, scanned)
   }
   return scanned.map(u => ({ ...u, path }))
 }
@@ -516,7 +695,7 @@ export function buildProjectIndex({ docs, rootPath }, previous) {
     hash,
     rootPath,
     outline: parseOutline({ docs, rootPath }),
-    references: extractReferences({ docs }),
+    references: extractReferences({ docs, rootPath }),
     files,
     packages,
     hasThebibliography: hasThebibliographyEnvironment({ docs }),
@@ -526,7 +705,7 @@ export function buildProjectIndex({ docs, rootPath }, previous) {
 /** Titles compared with LaTeX commands stripped, whitespace collapsed, case folded. */
 export function normaliseSectionTitle(title) {
   return title
-    .replace(/\\[a-zA-Z]+\*?(\{[^}]*\})?/g, ' ')
+    .replace(/\\[a-zA-Z]+\*?(\{[^}]{0,4000}\})?/g, ' ')
     .replace(/[{}]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()

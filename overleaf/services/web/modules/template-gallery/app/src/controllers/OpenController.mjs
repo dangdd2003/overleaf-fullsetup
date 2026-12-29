@@ -95,6 +95,13 @@ const ERRORS = {
     messageKey: 'template_image_unavailable_message',
     message: 'The TeX Live image this template needs is not available on this server.',
   },
+  typst_unavailable: {
+    status: 409,
+    titleKey: 'cannot_open_template',
+    title: 'Cannot open template',
+    messageKey: 'template_typst_unavailable_message',
+    message: 'This template needs Typst, which is not available for your account.',
+  },
   rate_limited: {
     status: 429,
     titleKey: 'too_many_templates_opened',

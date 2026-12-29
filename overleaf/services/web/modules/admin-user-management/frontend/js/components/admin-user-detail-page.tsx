@@ -132,6 +132,7 @@ export default function AdminUserDetailPage() {
     'ol-admin-current-page-compile-enabled'
   )
   const phitexEnabled = hasMeta('ol-admin-phitex-enabled')
+  const typstEnabled = hasMeta('ol-admin-typst-enabled')
   const templateGalleryEnabled = hasMeta('ol-admin-template-gallery-enabled')
   const offlineEditingEnabled = hasMeta('ol-admin-offline-editing-enabled')
   const gitBridgeEnabled = hasMeta('ol-admin-git-bridge-enabled')
@@ -691,6 +692,13 @@ export default function AdminUserDetailPage() {
                         'Site administrator access is managed by SSO and cannot be changed here.'
                       )}
                     </small>
+                  ) : isSelf ? (
+                    <small className="text-muted d-block mt-2">
+                      {t(
+                        'admin_cannot_change_own_account',
+                        'You cannot change your own account this way.'
+                      )}
+                    </small>
                   ) : null}
                 </div>
 
@@ -751,6 +759,14 @@ export default function AdminUserDetailPage() {
                   'Soft-deleting this account will archive all projects owned by the user and revoke all active login sessions.'
                 )}
               </p>
+              {isSelf ? (
+                <p className="small text-muted mb-3">
+                  {t(
+                    'admin_cannot_change_own_account',
+                    'You cannot change your own account this way.'
+                  )}
+                </p>
+              ) : null}
               <OLButton
                 variant="danger"
                 className="w-100"
@@ -767,7 +783,6 @@ export default function AdminUserDetailPage() {
     features: (
       <AdminUserFeaturesTab
         user={user}
-        isSelf={isSelf}
         driveEnabled={driveEnabled}
         githubSyncEnabled={githubSyncEnabled}
         gitlabSyncEnabled={gitlabSyncEnabled}
@@ -779,6 +794,7 @@ export default function AdminUserDetailPage() {
         pythonRunnerEnabled={pythonRunnerEnabled}
         currentPageCompileEnabled={currentPageCompileEnabled}
         phitexEnabled={phitexEnabled}
+        typstEnabled={typstEnabled}
         templateGalleryEnabled={templateGalleryEnabled}
         offlineEditingEnabled={offlineEditingEnabled}
         gitBridgeEnabled={gitBridgeEnabled}
@@ -828,7 +844,7 @@ export default function AdminUserDetailPage() {
     ),
     ai: (
       <OLCard>
-        <AdminUserAiTab userId={user._id} userEmail={user.email} isSelf={isSelf} />
+        <AdminUserAiTab userId={user._id} userEmail={user.email} />
       </OLCard>
     ),
     audit: (

@@ -15,6 +15,7 @@ const MAX_TOTAL_FINGERPRINT_ENTRIES = 100000
  *   buildId: string,
  *   clsiServerId: string|null,
  *   fromOverride: boolean,
+ *   impliedCompiler: string|undefined,
  *   fingerprint: {
  *     rootDocPath: string|null,
  *     compiler: string|null,
@@ -43,7 +44,7 @@ function totalFingerprintEntries() {
  *
  * @param {string} projectId
  * @param {{ buildId: string, clsiServerId?: string|null, fingerprint: object,
- *   fromOverride?: boolean }} record
+ *   fromOverride?: boolean, impliedCompiler?: string }} record
  */
 export function rememberBuild(projectId, record) {
   const key = String(projectId)
@@ -55,6 +56,7 @@ export function rememberBuild(projectId, record) {
     clsiServerId: record.clsiServerId ?? null,
     fingerprint: record.fingerprint,
     fromOverride: record.fromOverride === true,
+    impliedCompiler: record.impliedCompiler,
   })
   if (builds.length > MAX_BUILDS_PER_PROJECT) {
     builds.splice(0, builds.length - MAX_BUILDS_PER_PROJECT)

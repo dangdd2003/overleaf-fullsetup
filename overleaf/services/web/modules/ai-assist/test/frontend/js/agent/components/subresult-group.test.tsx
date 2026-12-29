@@ -72,6 +72,22 @@ describe('formatSubresultsSummary', function () {
     expect(title.toLowerCase()).to.include('checked references')
   })
 
+  it('counts a file read or edited twice once', function () {
+    const call = (name: string, path: string) => ({
+      type: 'tool_call',
+      call: { name, args: { path }, result: { status: 'applied' } },
+    })
+    const { title } = formatSubresultsSummary(
+      [
+        call('edit_file', 'main.tex'),
+        call('edit_file', '/main.tex'),
+        call('edit_file', 'b.tex'),
+      ] as any,
+      false
+    )
+    expect(title).to.include('dited 2 files')
+  })
+
   it('summarizes a thinking-only live group as nothing at all', function () {
     // The activity line tallies completed actions. A group that has only
     // thought so far has nothing to tally, and saying "Thinking…" here would
@@ -506,16 +522,22 @@ describe('SubresultGroup Component', function () {
         connectorId: 'conn-1',
         connectorName: 'GitHub',
         toolName: 'mcp__github__create_issue',
+        allowAlways: true,
       },
     }
 
-    function renderPrompt(onDecision = sinon.stub()) {
+    function renderPrompt(onDecision = sinon.stub(), extra = {}) {
       render(
         <SubresultGroup
           items={items}
           isLive={false}
           pendingApprovalId="c-mcp"
-          approvalContext={approvalContext as any}
+          approvalContext={
+            {
+              ...approvalContext,
+              connector: { ...approvalContext.connector, ...extra },
+            } as any
+          }
           onDecision={onDecision}
         />
       )
@@ -544,11 +566,11 @@ describe('SubresultGroup Component', function () {
       unmount()
       render(view('web'))
       expect(screen.getAllByTestId('connector-approval-card')).to.have.length(1)
-      fireEvent.click(screen.getAllByRole('option')[0])
+      fireEvent.click(screen.getByRole('button', { name: 'Accept' }))
       expect(onDecision.firstCall.args[0].id).to.equal('web')
     })
 
-    it('shows a web page fetch as the permission prompt, without "don\'t ask again"', function () {
+    it('asks before opening a web page, or its whole site', function () {
       const onDecision = sinon.stub()
       render(
         <SubresultGroup
@@ -578,63 +600,43 @@ describe('SubresultGroup Component', function () {
         />
       )
       const card = screen.getByTestId('connector-approval-card')
-      expect(card.textContent).to.contain('Web — Open a web page')
-      expect(card.querySelector('.ai-assist-connector-approval-tag')).to.equal(null)
+      expect(card.classList.contains('ai-assist-edit-approval')).to.equal(true)
+      expect(card.textContent).to.contain('Open this web page?')
       expect(card.textContent).to.contain('https://example.com/page')
-      const options = screen.getAllByRole('option')
-      expect(options.map(o => o.textContent)).to.deep.equal([
-        '❯1.Yes',
-        '2.No',
-      ])
-      fireEvent.click(options[1])
+      expect(
+        screen.getAllByRole('button', { name: /Reject|Accept|Always/ }).map(b => b.textContent)
+      ).to.deep.equal(['Reject', 'Always allow example.com', 'Accept'])
+      fireEvent.click(screen.getByRole('button', { name: 'Always allow example.com' }))
       expect(onDecision.firstCall.args[0]).to.deep.equal({
         id: 'c-web',
-        accepted: false,
-        note: undefined,
+        accepted: true,
+        always: true,
       })
     })
 
-    it('shows the permission prompt for a pending mcp__ call', function () {
-      renderPrompt()
-      expect(screen.getByText('Do you want to proceed?')).to.exist
-      expect(screen.getByText('GitHub — create_issue')).to.exist
-      expect(screen.getByText('MCP')).to.exist
-      expect(screen.getByText('"Bug"')).to.exist
-      const options = screen.getAllByRole('option')
-      expect(options.map(o => o.textContent)).to.deep.equal([
-        '❯1.Yes',
-        '2.Yes, and don’t ask again for GitHub — create_issue commands',
-        '3.No',
-      ])
+    it('shows the tool and its arguments for a pending mcp__ call', function () {
+      const { card } = renderPrompt()
+      expect(card.textContent).to.contain('Run this tool?')
+      expect(screen.getByText('GitHub')).to.exist
+      expect(screen.getByText('create_issue')).to.exist
+      expect(screen.getByText('Bug')).to.exist
     })
 
-    it('submits a clicked approval and allows retry after a failure', async function () {
+    it('submits an approval and allows retry after a failure', async function () {
       const onDecision = sinon.stub()
       onDecision.onFirstCall().rejects(new Error('Network error'))
       onDecision.onSecondCall().resolves()
       renderPrompt(onDecision)
-      fireEvent.click(screen.getAllByRole('option')[0])
+      fireEvent.click(screen.getByRole('button', { name: 'Accept' }))
       await waitFor(() => expect(screen.getByRole('alert').textContent).to.contain('Please try again'))
-      fireEvent.click(screen.getAllByRole('option')[0])
+      fireEvent.click(screen.getByRole('button', { name: 'Accept' }))
       expect(onDecision).to.have.been.calledTwice
-      expect(onDecision.firstCall.args[0]).to.deep.equal({ id: 'c-mcp', accepted: true, always: false, note: undefined })
+      expect(onDecision.firstCall.args[0]).to.deep.equal({ id: 'c-mcp', accepted: true })
     })
 
-    it('allows once on Enter', function () {
-      const { onDecision, card } = renderPrompt()
-      fireEvent.keyDown(card, { key: 'Enter' })
-      expect(onDecision).to.have.been.calledOnceWith({
-        id: 'c-mcp',
-        accepted: true,
-        always: false,
-        note: undefined,
-      })
-    })
-
-    it('allows always from the second option', function () {
-      const { onDecision, card } = renderPrompt()
-      fireEvent.keyDown(card, { key: 'ArrowDown' })
-      fireEvent.keyDown(card, { key: 'Enter' })
+    it('allows always', function () {
+      const { onDecision } = renderPrompt()
+      fireEvent.click(screen.getByRole('button', { name: 'Always allow' }))
       expect(onDecision).to.have.been.calledOnceWith({
         id: 'c-mcp',
         accepted: true,
@@ -642,22 +644,31 @@ describe('SubresultGroup Component', function () {
       })
     })
 
-    it('declines without a note on Esc', function () {
-      const { onDecision, card } = renderPrompt()
-      fireEvent.keyDown(card, { key: 'Escape' })
+    it('does not offer "always" without the server saying it may', function () {
+      renderPrompt(sinon.stub(), { allowAlways: undefined })
+      expect(screen.queryByRole('button', { name: 'Always allow' })).to.equal(null)
+    })
+
+    it('does not offer "always" for a tool the server asks about each time', function () {
+      renderPrompt(sinon.stub(), { allowAlways: false })
+      expect(screen.queryByRole('button', { name: 'Always allow' })).to.equal(null)
+      expect(screen.getByRole('button', { name: 'Accept' })).to.exist
+    })
+
+    it('declines', function () {
+      const { onDecision } = renderPrompt()
+      fireEvent.click(screen.getByRole('button', { name: 'Reject' }))
       expect(onDecision).to.have.been.calledOnceWith({
         id: 'c-mcp',
         accepted: false,
-        note: undefined,
       })
     })
 
-    it('declines with what to do differently after Tab on No', function () {
-      const { onDecision, card } = renderPrompt()
-      fireEvent.keyDown(card, { key: 'ArrowUp' })
-      fireEvent.keyDown(card, { key: 'Tab' })
+    it('sends instructions without granting permission', function () {
+      const { onDecision } = renderPrompt()
       const note = screen.getByRole('textbox')
       fireEvent.change(note, { target: { value: 'Use the bug label' } })
+      expect((screen.getByRole('button', { name: 'Always allow' }) as HTMLButtonElement).disabled).to.equal(true)
       fireEvent.keyDown(note, { key: 'Enter' })
       expect(onDecision).to.have.been.calledOnceWith({
         id: 'c-mcp',
@@ -665,27 +676,6 @@ describe('SubresultGroup Component', function () {
         revise: true,
         note: 'Use the bug label',
       })
-    })
-
-    it('sends instructions after Tab on Yes without granting permission', function () {
-      const { onDecision, card } = renderPrompt()
-      fireEvent.keyDown(card, { key: 'Tab' })
-      const note = screen.getByRole('textbox')
-      fireEvent.change(note, { target: { value: 'Then link it' } })
-      fireEvent.keyDown(note, { key: 'Enter' })
-      expect(onDecision).to.have.been.calledOnceWith({
-        id: 'c-mcp',
-        accepted: false,
-        revise: true,
-        note: 'Then link it',
-      })
-    })
-
-    it('has nothing to amend on the always option', function () {
-      const { card } = renderPrompt()
-      fireEvent.keyDown(card, { key: 'ArrowDown' })
-      fireEvent.keyDown(card, { key: 'Tab' })
-      expect(screen.queryByRole('textbox')).to.equal(null)
     })
   })
 

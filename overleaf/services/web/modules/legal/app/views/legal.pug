@@ -2,6 +2,7 @@ extends ../../../../app/views/layout-website-redesign
 
 block vars
 	- isWebsiteRedesign = true
+	- ExposedSettings = { ...ExposedSettings, adminEmail: undefined }
 
 block entrypointVar
 	- entrypoint = 'modules/legal/pages/legal'

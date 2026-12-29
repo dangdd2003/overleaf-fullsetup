@@ -20,6 +20,9 @@ vi.mock('../../../../../app/src/infrastructure/mongodb.mjs', () => ({
   },
   db: {},
 }))
+vi.mock('../../../../../app/src/infrastructure/LockManager.mjs', () => ({
+  default: { promises: { runWithLock: (_namespace, _id, task) => task() } },
+}))
 vi.mock('../../../app/src/LibraryModels.mjs', () => ({
   getUsedBytes: async () => store.usedBytes ?? 0,
 }))

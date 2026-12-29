@@ -36,10 +36,16 @@ function fileFor(projectId, userId, chatId) {
   return Path.join(dirFor(projectId, userId), `${chatId}.json`)
 }
 
+// The part of a text that a title is made from. The patterns below take time
+// that grows with the square of the length.
+const MAX_TITLE_SOURCE_CHARS = 1000
+
 export function sanitizeChatTitle(raw) {
   if (typeof raw !== 'string') return ''
   // 1. Take first non-empty line
   const lines = raw
+    .trim()
+    .slice(0, MAX_TITLE_SOURCE_CHARS)
     .split(/\r?\n/)
     .map(l => l.trim())
     .filter(Boolean)
@@ -82,7 +88,12 @@ function toTitleCase(str) {
 
 export function reorganizePromptToTitle(rawText) {
   if (typeof rawText !== 'string' || !rawText.trim()) return 'New chat'
-  const text = rawText.trim().split(/\r?\n/)[0].replace(/\s+/g, ' ').trim()
+  const text = rawText
+    .trim()
+    .slice(0, MAX_TITLE_SOURCE_CHARS)
+    .split(/\r?\n/)[0]
+    .replace(/\s+/g, ' ')
+    .trim()
 
   // 1. "Edit <file> to <action>..." -> "<Action> in <file>"
   const editMatch = text.match(/^Edit\s+([^\s,]+)\s+to\s+([^,.;]+)/i)
@@ -452,7 +463,9 @@ function summaryOf(chat) {
 
 /** Write-then-rename so a crash or a concurrent reader never sees a truncated file. */
 async function writeFileAtomic(file, content) {
-  await fs.mkdir(Path.dirname(file), { recursive: true })
+  const dir = Path.dirname(file)
+  await fs.mkdir(dir, { recursive: true })
+  invalidateDirIndex(baseDir())
   const tmp = `${file}.${crypto.randomBytes(6).toString('hex')}.tmp`
   try {
     await fs.writeFile(tmp, content)
@@ -737,35 +750,78 @@ async function listChatPage(
   }
 }
 
+const MAX_DIR_INDEX_ROOTS = 8
+const dirIndexCache = new Map()
+const CHAT_DIR_PATTERN = /^([0-9a-f]{24})-([0-9a-f]{24})$/i
+
+function invalidateDirIndex(root) {
+  dirIndexCache.delete(root)
+}
+
 /**
- * The chat directories whose names match `pattern` (group 1: project id,
- * group 2: user id). Symlinks are skipped, never followed out of the data dir.
+ * In-memory index of `<projectId>-<userId>` subdirectories under `root`, keyed
+ * by `(mtimeNs, ctimeNs)`. Avoids O(U × P) `readdir` scans on every chat save
+ * and quota check while keeping the flat on-disk layout intact.
+ * Symlinks are skipped, never followed out of the data dir.
  */
-async function chatDirsMatching(pattern) {
-  let entries
+async function getDirIndex(root) {
+  let stat
   try {
-    entries = await fs.readdir(baseDir(), { withFileTypes: true })
+    stat = await fs.stat(root, { bigint: true })
   } catch (err) {
-    if (err.code === 'ENOENT') return []
+    if (err.code === 'ENOENT') {
+      dirIndexCache.delete(root)
+      return { byUser: new Map(), byProject: new Map() }
+    }
     throw err
   }
-  const dirs = []
+  const cached = dirIndexCache.get(root)
+  if (
+    cached &&
+    cached.mtimeNs === stat.mtimeNs &&
+    cached.ctimeNs === stat.ctimeNs
+  ) {
+    return cached
+  }
+  let entries
+  try {
+    entries = await fs.readdir(root, { withFileTypes: true })
+  } catch (err) {
+    if (err.code === 'ENOENT') return { byUser: new Map(), byProject: new Map() }
+    throw err
+  }
+  const byUser = new Map()
+  const byProject = new Map()
   for (const entry of entries) {
-    const match = pattern.exec(entry.name)
+    const match = CHAT_DIR_PATTERN.exec(entry.name)
     if (!match || !entry.isDirectory()) continue
-    dirs.push({
-      dir: Path.join(baseDir(), entry.name),
+    const record = {
+      dir: Path.join(root, entry.name),
       projectId: match[1],
       userId: match[2],
-    })
+    }
+    const uKey = match[2].toLowerCase()
+    const pKey = match[1].toLowerCase()
+    let uList = byUser.get(uKey)
+    if (!uList) byUser.set(uKey, (uList = []))
+    uList.push(record)
+    let pList = byProject.get(pKey)
+    if (!pList) byProject.set(pKey, (pList = []))
+    pList.push(record)
   }
-  return dirs
+  while (dirIndexCache.size >= MAX_DIR_INDEX_ROOTS) {
+    dirIndexCache.delete(dirIndexCache.keys().next().value)
+  }
+  const built = { mtimeNs: stat.mtimeNs, ctimeNs: stat.ctimeNs, byUser, byProject }
+  dirIndexCache.set(root, built)
+  return built
 }
 
 /** Every chat of the user, not only the one project's: for the per-user cap. */
 async function userChatDirs(userId) {
   if (!OBJECT_ID.test(String(userId))) return []
-  return chatDirsMatching(new RegExp(`^([0-9a-f]{24})-(${userId})$`, 'i'))
+  const index = await getDirIndex(baseDir())
+  return index.byUser.get(String(userId).toLowerCase()) || []
 }
 
 /**
@@ -776,21 +832,21 @@ async function removeChatDirs(dirs) {
   for (const { dir } of dirs) {
     await withDirLock(dir, () => fs.rm(dir, { recursive: true, force: true }))
   }
+  if (dirs.length > 0) invalidateDirIndex(baseDir())
 }
 
 /** Deletes every chat a user has, in all their projects. Safe to repeat. */
 export async function deleteUserChats(userId) {
   if (!OBJECT_ID.test(String(userId))) throw new Error('invalid user id')
-  await removeChatDirs(await userChatDirs(userId))
+  await removeChatDirs([...(await userChatDirs(userId))])
   forgetUsage(userId)
 }
 
 /** Deletes every chat of a project, of every user. Safe to repeat. */
 export async function deleteProjectChats(projectId) {
   if (!OBJECT_ID.test(String(projectId))) throw new Error('invalid project id')
-  const dirs = await chatDirsMatching(
-    new RegExp(`^(${projectId})-([0-9a-f]{24})$`, 'i')
-  )
+  const index = await getDirIndex(baseDir())
+  const dirs = [...(index.byProject.get(String(projectId).toLowerCase()) || [])]
   await removeChatDirs(dirs)
   for (const { userId } of dirs) forgetUsage(userId, projectId)
 }

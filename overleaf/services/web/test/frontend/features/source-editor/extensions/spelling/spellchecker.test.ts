@@ -7,6 +7,7 @@ import { expect } from 'chai'
 import { EditorView } from '@codemirror/view'
 import { LaTeXLanguage } from '@/features/source-editor/languages/latex/latex-language'
 import { LanguageSupport } from '@codemirror/language'
+import { typst } from '@/features/source-editor/languages/typst'
 
 const extensions = [new LanguageSupport(LaTeXLanguage)]
 
@@ -54,6 +55,25 @@ describe('SpellChecker', function () {
         { text: 'seven', from: 24, to: 29, lineNumber: 1, lang: 'en' },
         { text: 'eight', from: 30, to: 35, lineNumber: 1, lang: 'en' },
       ])
+    })
+
+    it('should get the text of a Typst file only', function () {
+      const view = new EditorView({
+        doc:
+          "= One *two* don't // no\n" +
+          '#let a = "no"\n' +
+          '#text(size: no)[three] $no$ `no` @no <no> https://no.no/no #no four',
+        extensions: [typst()],
+      })
+      const words = [1, 2, 3].flatMap(number =>
+        Array.from(
+          getWordsFromLine(view, view.state.doc.line(number), lang)
+        ).map(({ text, from, to }) => {
+          expect(view.state.sliceDoc(from, to)).to.equal(text)
+          return text
+        })
+      )
+      expect(words).to.deep.equal(['One', 'two', "don't", 'three', 'four'])
     })
 
     it('should ignore command names in the text', function () {

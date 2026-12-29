@@ -17,6 +17,8 @@ import {
 import { isWritingToolsAvailable } from '../../writing-tools/availability'
 import { closeTexGpt, openTexGpt, texGptField } from '../../texgpt/target'
 import { TexGptPopup } from './texgpt-popup'
+import { isPlainFormat } from '../../completion/plain'
+import { formatOfState } from '../../inline-context/editor-format'
 import '../../../../../stylesheets/ai-assist.scss'
 
 /**
@@ -40,7 +42,7 @@ function TexGptToolbarButton() {
     layoutView === 'editor' &&
     trackedWrite &&
     !state.readOnly &&
-    state.facet(language)?.name === 'latex' &&
+    /^(latex|typst)$/.test(state.facet(language)?.name ?? '') &&
     field !== undefined &&
     !getMeta('ol-showAiFeaturesDisabled')
   const [launch, setLaunch] = useState<{ id: GeneratorId; key: number } | null>(null)
@@ -82,8 +84,10 @@ function TexGptToolbarButton() {
   const label = t('ai_assist_texgpt', 'TeXGPT')
   const tooltipText = t(
     'ai_assist_texgpt_tooltip',
-    'The AI that has done LaTex writing for you and more'
+    'AI writing assistant for LaTeX and Typst'
   )
+  // TeXGPT writes LaTeX and Typst
+  if (isPlainFormat(formatOfState(state))) return null
   return (
     <div ref={groupRef} className="ol-editor-toolbar-button-group">
       <OLTooltip

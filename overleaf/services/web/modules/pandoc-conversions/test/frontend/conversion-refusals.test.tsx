@@ -59,6 +59,13 @@ describe("refused document conversions", function () {
     await screen.findByText("pandoc: oops");
   });
 
+  it("explains a TeX Live version without the converter", async function () {
+    await exportWith(422, { error: "no make4ht", code: "converter_missing" });
+    await screen.findByText(/Choose another TeX Live version/);
+    expect(screen.queryByText(/formatting we weren/)).to.be.null;
+    expect(screen.queryByText("no make4ht")).to.be.null;
+  });
+
   it("downloads the export without leaving the page", async function () {
     const clicked: HTMLAnchorElement[] = [];
     const onClick = (event: MouseEvent) => {

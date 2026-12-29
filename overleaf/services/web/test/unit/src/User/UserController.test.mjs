@@ -336,6 +336,22 @@ describe('UserController', function () {
       })
     })
 
+    it('should refuse to delete a site admin', async function (ctx) {
+      ctx.user.isAdmin = true
+      ctx.HttpErrorHandler.unprocessableEntity = sinon.stub()
+      await ctx.UserController.tryDeleteUser(ctx.req, ctx.res, ctx.next)
+      expect(
+        ctx.HttpErrorHandler.unprocessableEntity
+      ).to.have.been.calledOnceWith(
+        ctx.req,
+        ctx.res,
+        'site admins cannot delete their own account',
+        { error: 'cannot_change_own_account' }
+      )
+      expect(ctx.UserDeleter.promises.deleteUser).not.to.have.been.called
+      expect(ctx.req.session.destroy).not.to.have.been.called
+    })
+
     describe('when no password is supplied', function () {
       beforeEach(function (ctx) {
         ctx.req.body.password = ''

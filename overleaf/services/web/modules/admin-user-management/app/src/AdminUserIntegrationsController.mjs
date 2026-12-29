@@ -6,6 +6,7 @@ import PersonalAccessTokenManager from '../../../../app/src/Features/PersonalAcc
 import OwnershipTransferHandler from '../../../../app/src/Features/Collaborators/OwnershipTransferHandler.mjs'
 import { db, ObjectId } from '../../../../app/src/infrastructure/mongodb.mjs'
 import { getUserById } from './AdminUserQuery.mjs'
+import { isSameUser } from './AdminUserGuards.mjs'
 import { providerCredentials } from './AdminUserProviders.mjs'
 
 // Same bound as the other batch endpoints
@@ -174,7 +175,7 @@ export const AdminUserIntegrationsController = {
         return res.status(400).json({ error: 'invalid_target_user' })
       }
       // Same trim as the loop below, or " <id>" would pass as another user
-      if (userIds.some(id => String(id).trim() === toUserId)) {
+      if (userIds.some(id => isSameUser(String(id).trim(), toUserId))) {
         return res.status(400).json({ error: 'cannot_transfer_to_self' })
       }
 
@@ -191,7 +192,7 @@ export const AdminUserIntegrationsController = {
           failed.push({ userId: rawId, reason: 'invalid_user_id' })
           continue
         }
-        if (callerUserId && String(callerUserId) === userId) {
+        if (isSameUser(callerUserId, userId)) {
           failed.push({ userId, reason: 'cannot_change_own_account' })
           continue
         }

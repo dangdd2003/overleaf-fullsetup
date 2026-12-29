@@ -51,6 +51,7 @@ export class ConversionError extends OError {
     97, // Missing data file
     98, // Missing metadata file
     99, // Missing file
+    127, // Converter missing from the TeX Live image
   ])
 
   isUserFacing

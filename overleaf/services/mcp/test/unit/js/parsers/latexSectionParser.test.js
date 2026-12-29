@@ -234,6 +234,63 @@ describe('latexSectionParser', function () {
     })
   })
 
+  describe('text made to be read again and again', function () {
+    this.timeout(60_000)
+    const quickly = (parse, text) => {
+      const started = Date.now()
+      const result = parse(text)
+      expect(Date.now() - started, text.slice(0, 20)).to.be.below(2000)
+      return result
+    }
+    const floats = text => parseEnvironments(text, ['figure'])
+    const nested = (open, close) => open.repeat(20_000) + close.repeat(20_000)
+
+    it('reads optional arguments that never close or share a close', function () {
+      const many = 30_000
+      expect(quickly(parseCitations, '\\cite['.repeat(many))).to.deep.equal([])
+      expect(quickly(parseCitations, `${'\\cite['.repeat(many)}]${' '.repeat(many)}x`)).to.deep.equal([])
+      expect(quickly(parseCitations, `${'\\cite['.repeat(many)}${'[]'.repeat(many)}`)).to.deep.equal([])
+      expect(quickly(parseCitations, `${'\\cite['.repeat(many)}]{a}`)).to.have.length(1)
+      expect(quickly(parseTodoNotes, '\\todo['.repeat(many))).to.deep.equal([])
+      expect(quickly(parseTodoNotes, `${'\\todo['.repeat(many)}]${' '.repeat(many)}x`)).to.deep.equal([])
+      quickly(parseTodoNotes, `%${' TODO '.repeat(many)}\r`)
+      quickly(parseTodoNotes, `% TODO${':'.repeat(200_000)}\r`)
+      quickly(parseCustomCommands, `${'\\newcommand\\a['.repeat(many)}]${' '.repeat(200_000)}`)
+      quickly(floats, `\\begin{figure}${'\\label{'.repeat(many)}\\end{figure}`)
+    })
+
+    it('reads commands nested in each other', function () {
+      quickly(parseSections, nested('\\section{', '}'))
+      quickly(parseSections, nested('\\section[', ']'))
+      quickly(parseCitations, nested('\\cite{a,', '}'))
+      quickly(parseCitations, nested('\\cite[]{', '}'))
+      quickly(parseIncludes, nested('\\input{', '}'))
+      quickly(parseLabelsAndRefs, nested('\\label{', '}'))
+      quickly(parseLabelsAndRefs, nested('\\ref{', '}'))
+      quickly(parseTodoNotes, nested('\\todo{', '}'))
+      quickly(parseCustomCommands, nested('\\newcommand\\a[1][', ']'))
+      quickly(parseCustomCommands, nested('\\newcommand{\\a}{', '}'))
+      quickly(floats, nested('\\begin{figure}', '\\end{figure}'))
+    })
+
+    it('still reads commands nested a few deep', function () {
+      let text = '\\newcommand{\\z}{end}'
+      for (let i = 0; i < 8; i++) text = `\\newcommand{\\c}{${text}}`
+      expect(parseCustomCommands(text)).to.have.length(9)
+      expect(floats('\\begin{figure}'.repeat(8) + '\\end{figure}'.repeat(8))).to.have.length(8)
+    })
+
+    it('reads every form of optional argument', function () {
+      const keys = text => parseCitations(text).map(c => `${c.command}:${c.key}`)
+      expect(keys('\\cite[see][p. 3]{a, b}')).to.deep.equal(['cite:a', 'cite:b'])
+      expect(keys('\\citep [see] {a}')).to.deep.equal(['citep:a'])
+      expect(keys('\\cite[see \\cite{x}]{a} \\citet{b}')).to.deep.equal(['cite:a', 'citet:b'])
+      expect(keys('\\cite[open \\cite{b}')).to.deep.equal(['cite:b'])
+      expect(keys('\\cite[a] [b]{c} \\cite{d}')).to.deep.equal(['cite:d'])
+      expect(parseTodoNotes('\\todo[inline] {x}\\todo[a][b]{y}').map(n => n.text)).to.deep.equal(['x'])
+    })
+  })
+
   describe('unclosed optional arguments', function () {
     it('finishes thousands of unclosed [ arguments well inside the time bound', function () {
       const text = '\\section[ '.repeat(8000) + 'x'.repeat(200000)

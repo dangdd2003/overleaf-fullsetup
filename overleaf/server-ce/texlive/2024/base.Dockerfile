@@ -20,8 +20,8 @@ RUN --mount=type=bind,source=2024/apt.txt,target=/apt.txt \
     locale-gen en_US.UTF-8 && \
     # Asymptote loads libglut.so.3, which Ubuntu 24.04 names libglut.so.3.12
     ln -s libglut.so.3.12 "/usr/lib/$(uname -m)-linux-gnu/libglut.so.3" && \
-    # ImageMagick refuses PDF files by default
-    sed -i 's/rights="none" pattern="PDF"/rights="read|write" pattern="PDF"/' /etc/ImageMagick-*/policy.xml && \
+    # Compiles are sandboxed: ImageMagick may read and write everything, such as PDF and EPS
+    sed -i '/rights="none"/d' /etc/ImageMagick-*/policy.xml && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
 # The plantuml package of TeX Live needs a newer PlantUML than Ubuntu's

@@ -1,6 +1,6 @@
 import logger from '@overleaf/logger'
 import { resolveModelLimits } from '../../shared/model-limits.mjs'
-import { isConnectorCallName } from './AiAssistModePolicy.mjs'
+import { FILE_CHANGE_TOOLS, isConnectorCallName } from './AiAssistModePolicy.mjs'
 import { renderToolResult } from './AiAssistToolRender.mjs'
 import { redactSystemDetail } from './AiAssistRedact.mjs'
 import { classifyRetry, withProviderRetry } from './AiAssistRetry.mjs'
@@ -239,6 +239,7 @@ export function emptyLedger() {
     filesRead: [],
     edits: [],
     filesCreated: [],
+    fileChanges: [],
     compile: { unresolved: [], resolved: [] },
     latex: {
       packages: [],
@@ -415,6 +416,31 @@ function recordEdit(span, name, args, result, finished, turn) {
   span.edits.push(edit)
 }
 
+/** A finished rename, move or deletion on one line, or null for any other call. */
+function fileChangeLine(result) {
+  switch (result?.status) {
+    case 'renamed':
+      return oneLine(
+        `renamed ${result.kind} ${result.from} to ${result.to} (${result.total} changes in ${result.files.length} files)`,
+        500
+      )
+    case 'moved':
+      return oneLine(`moved ${result.from} to ${result.path}`, 500)
+    case 'deleted':
+      return oneLine(`deleted ${result.path}`, 500)
+    default:
+      return null
+  }
+}
+
+/** What a rename, move or deletion was asked to do. */
+function fileChangeTarget(args) {
+  return oneLine(
+    [args.path, args.from, args.newPath ?? args.to].filter(Boolean).join(' '),
+    200
+  )
+}
+
 /** The ledger list a collaborator tool's calls go to. */
 const COLLABORATOR_LEDGER_LIST = {
   list_comments: 'comments',
@@ -474,6 +500,16 @@ function recordCall(span, state, call, turn) {
   const finished = 'result' in call
   const result = finished ? call.result : undefined
 
+  if (FILE_CHANGE_TOOLS.has(name)) {
+    const line = fileChangeLine(result)
+    if (line) span.fileChanges.push(line)
+    else if (result?.status === 'rejected' || result?.status === 'denied') {
+      span.rejected.push(
+        rejectedLine(`${name} ${fileChangeTarget(args)} rejected`, result)
+      )
+    }
+    return
+  }
   if (name === 'edit_file' || name === 'create_file') {
     recordEdit(span, name, args, result, finished, turn)
     return
@@ -646,6 +682,8 @@ export function mergeLedgers(a, b) {
   out.edits = edits
 
   out.filesCreated = capList(uniqueList([...left.filesCreated, ...right.filesCreated]))
+  // In the order they were made, as a file can move there and back
+  out.fileChanges = capList([...left.fileChanges, ...right.fileChanges])
 
   const carried = {
     unresolved: left.compile.unresolved,
@@ -784,6 +822,10 @@ export function renderLedger(ledger) {
     'Files created',
     l.filesCreated.map(p => `- ${p}`)
   )
+  section(
+    'Names and files changed (oldest first; the lists above can have older paths)',
+    l.fileChanges.map(line => `- ${line}`)
+  )
 
   const compileLines = []
   if (l.compile.last) {
@@ -892,6 +934,13 @@ function stubFor(call) {
       return `${name} ${path} rejected${reason ? `: ${reason}` : ''}`
     }
     return `${name} ${path} failed${r?.error ? `: ${oneLine(r.error, 120)}` : ''}`
+  }
+  if (FILE_CHANGE_TOOLS.has(name)) {
+    const reason = oneLine(r?.error ?? r?.message ?? '', 120)
+    return (
+      fileChangeLine(r) ??
+      `${name} ${fileChangeTarget(args)} ${r?.status === 'rejected' || r?.status === 'denied' ? 'rejected' : 'failed'}${reason ? `: ${reason}` : ''}`
+    )
   }
   if (
     (name === 'compile_project' || name === 'get_compile_result') &&

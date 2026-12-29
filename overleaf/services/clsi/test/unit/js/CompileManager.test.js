@@ -145,7 +145,7 @@ describe('CompileManager', () => {
       rmdir: sinon.stub().resolves(),
     }
     ctx.fsPromises.lstat.withArgs(ctx.compileDir).resolves(ctx.dirStats)
-    ctx.fsPromises.stat
+    ctx.fsPromises.lstat
       .withArgs(Path.join(ctx.compileDir, 'output.synctex.gz'))
       .resolves(ctx.fileStats)
 
@@ -222,6 +222,7 @@ describe('CompileManager', () => {
       log: sinon.stub(),
       getRefusal: sinon.stub(),
       isPlainImage: sinon.stub().returns(false),
+      yearOf: image => image && 2024,
       isFinishing: sinon.stub(),
       setBuild: sinon.stub(),
       supersede: sinon.stub(),
@@ -238,6 +239,24 @@ describe('CompileManager', () => {
     }
     vi.doMock('../../../app/js/TexLiveContainer', () => ({
       default: ctx.TexLiveContainer,
+    }))
+
+    ctx.TypstSync = {
+      remember: sinon.stub(),
+      has: sinon.stub().returns(false),
+      fromCode: sinon.stub(),
+      fromPdf: sinon.stub(),
+    }
+    vi.doMock('../../../app/js/TypstSync', () => ({
+      default: ctx.TypstSync,
+    }))
+
+    ctx.TypstPackages = {
+      findImports: sinon.stub().resolves(['cetz:0.3.4']),
+      add: sinon.stub().returns(new Promise(() => {})), // never waited for
+    }
+    vi.doMock('../../../app/js/TypstPackages', () => ({
+      default: ctx.TypstPackages,
     }))
 
     vi.doMock('../../../app/js/DraftModeManager', () => ({
@@ -268,6 +287,10 @@ describe('CompileManager', () => {
       '../../../app/js/HistoryResourceWriter',
       () => ctx.HistoryResourceWriter
     )
+
+    vi.doMock('../../../app/js/UntrustedFiles', () => ({
+      within: (folder, path, fn) => fn(Path.join(folder, path)),
+    }))
 
     vi.doMock('../../../app/js/Png2Pdf', () => ({
       default: ctx.Png2Pdf,
@@ -310,6 +333,39 @@ describe('CompileManager', () => {
       ctx.env = {
         OVERLEAF_PROJECT_ID: ctx.projectId,
       }
+    })
+
+    describe('packages of Typst', () => {
+      const compile = ctx =>
+        ctx.CompileManager.promises.doCompileWithLock(ctx.request, {}, {})
+
+      it('are looked for at the start, and downloaded after the compile', async ctx => {
+        ctx.request.compiler = 'typst'
+        await compile(ctx)
+        expect(ctx.TypstPackages.findImports).to.have.been.calledOnceWithExactly(
+          ctx.compileDir
+        )
+        const imports = ctx.TypstPackages.findImports.firstCall.returnValue
+        expect(ctx.TypstPackages.add).to.have.been.calledOnceWithExactly(
+          imports
+        )
+        expect(ctx.TypstPackages.add).to.have.been.calledAfter(
+          ctx.LatexRunner.promises.runLatex
+        )
+      })
+
+      it('are downloaded after a compile that failed, too', async ctx => {
+        ctx.request.compiler = 'typst'
+        ctx.LatexRunner.promises.runLatex.rejects(new Error('failed'))
+        await expect(compile(ctx)).to.be.rejectedWith('failed')
+        expect(ctx.TypstPackages.add).to.have.been.calledOnce
+      })
+
+      it('do not matter for LaTeX', async ctx => {
+        await compile(ctx)
+        expect(ctx.TypstPackages.findImports).not.to.have.been.called
+        expect(ctx.TypstPackages.add).not.to.have.been.called
+      })
     })
 
     it('immediately propagates worker capacity rejection without starting latex', async ctx => {
@@ -590,7 +646,7 @@ describe('CompileManager', () => {
       it('should inject the draft mode header', ctx => {
         expect(
           ctx.DraftModeManager.promises.injectDraftMode
-        ).to.have.been.calledWith(ctx.compileDir + '/' + ctx.rootResourcePath)
+        ).to.have.been.calledWith(ctx.compileDir, ctx.rootResourcePath)
       })
     })
 
@@ -644,6 +700,54 @@ describe('CompileManager', () => {
         expect(image).to.be.undefined
         expect(environment).to.not.have.property('ENABLE_CHECKPOINT')
         expect(ctx.logger.error).to.have.been.called
+      })
+    })
+
+    describe('with Typst', () => {
+      const compile = async ctx => {
+        await ctx.CompileManager.promises.doCompileWithLock(ctx.request, {}, {})
+        return ctx.LatexRunner.promises.runLatex.args[0][1]
+      }
+
+      beforeEach(ctx => {
+        ctx.request.compiler = 'typst'
+        ctx.request.imageName = 'example.com/texlive-full:2024.1'
+        ctx.Settings.clsi.docker.typstImage = 'example.com/typst:latest'
+      })
+
+      it('should compile in the Typst image, with the version of the project', async ctx => {
+        ctx.request.typstVersion = '0.12.0'
+        const { image, environment } = await compile(ctx)
+        expect(image).to.equal('example.com/typst:latest')
+        expect(environment).to.have.property('TYPST_VERSION', '0.12.0')
+      })
+
+      it('should compile with the newest version when the project names none', async ctx => {
+        const { image, environment } = await compile(ctx)
+        expect(image).to.equal('example.com/typst:latest')
+        expect(environment).to.not.have.property('TYPST_VERSION')
+      })
+
+      it('should pass on the version without an image for Typst', async ctx => {
+        delete ctx.Settings.clsi.docker.typstImage
+        ctx.request.typstVersion = '0.12.0'
+        const { image, environment } = await compile(ctx)
+        expect(image).to.equal('example.com/texlive-full:2024.1')
+        expect(environment).to.have.property('TYPST_VERSION', '0.12.0')
+      })
+
+      it('should leave the main file as it is in draft mode', async ctx => {
+        ctx.request.draft = true
+        expect(await compile(ctx)).to.have.property('draft', true)
+        expect(ctx.DraftModeManager.promises.injectDraftMode).not.to.have.been
+          .called
+      })
+
+      it('should compile LaTeX in the TeX Live image', async ctx => {
+        ctx.request.compiler = 'pdflatex'
+        const { image, environment } = await compile(ctx)
+        expect(image).to.equal('example.com/texlive-full:2024.1')
+        expect(environment).to.not.have.property('TYPST_VERSION')
       })
     })
 
@@ -845,6 +949,71 @@ describe('CompileManager', () => {
       ctx.filename = 'main.tex'
     })
 
+    describe('sync of a Typst project', () => {
+      beforeEach(ctx => {
+        ctx.compileName = `${ctx.projectId}-${ctx.userId}`
+        ctx.TypstSync.has.withArgs(ctx.compileName).returns(true)
+        ctx.Settings.clsi.docker.typstImage = 'typst:latest'
+      })
+
+      it('should go from the code to the PDF', async ctx => {
+        const positions = [{ page: 1, h: 2, v: 3, width: 4, height: 5 }]
+        ctx.TypstSync.fromCode.resolves(positions)
+        const result = await ctx.CompileManager.promises.syncFromCode(
+          ctx.projectId,
+          ctx.userId,
+          'main.typ',
+          7,
+          0,
+          {}
+        )
+        expect(result).to.deep.equal({
+          codePositions: positions,
+          downloadedFromCache: false,
+        })
+        const [name, dir, run, ...place] = ctx.TypstSync.fromCode.firstCall.args
+        expect([name, dir, ...place]).to.deep.equal([
+          ctx.compileName,
+          ctx.compileDir,
+          'main.typ',
+          7,
+        ])
+        await run(['typst'])
+        expect(ctx.TypstPackages.findImports).to.have.been.calledOnceWithExactly(
+          ctx.compileDir
+        )
+        expect(ctx.CommandRunner.promises.run).to.have.been.calledWith(
+          ctx.compileName,
+          ['typst'],
+          ctx.compileDir,
+          'typst:latest',
+          60000,
+          {},
+          'synctex'
+        )
+      })
+
+      it('should go from the PDF to the code', async ctx => {
+        const lines = [{ file: 'main.typ', line: 7, column: 0 }]
+        ctx.TypstSync.fromPdf.resolves(lines)
+        const result = await ctx.CompileManager.promises.syncFromPdf(
+          ctx.projectId,
+          ctx.userId,
+          1,
+          20,
+          30,
+          {}
+        )
+        expect(result).to.deep.equal({
+          pdfPositions: lines,
+          downloadedFromCache: false,
+        })
+        expect(ctx.TypstSync.fromPdf.firstCall.args.slice(3)).to.deep.equal([
+          1, 20, 30,
+        ])
+      })
+    })
+
     describe('syncFromCode', () => {
       beforeEach(ctx => {
         ctx.records = [{ page: 1, h: 2, v: 3, width: 4, height: 5 }]
@@ -913,7 +1082,7 @@ describe('CompileManager', () => {
             .withArgs(ctx.outputDir)
             .onSecondCall()
             .resolves(ctx.dirStats)
-          ctx.fsPromises.stat.withArgs(filename).resolves(ctx.fileStats)
+          ctx.fsPromises.lstat.withArgs(filename).resolves(ctx.fileStats)
           ctx.CLSICacheHandler.downloadOutputDotSynctexFromCompileCache.resolves(
             true
           )
@@ -1022,10 +1191,10 @@ describe('CompileManager', () => {
         )
         ctx.mapPath = Path.join(ctx.buildDir, 'page-0123456789abcdef.synctex.gz')
         ctx.fsPromises.stat.withArgs(ctx.buildDir).resolves(ctx.dirStats)
-        ctx.fsPromises.stat
+        ctx.fsPromises.lstat
           .withArgs(Path.join(ctx.buildDir, 'output.synctex.gz'))
           .resolves(ctx.fileStats)
-        ctx.fsPromises.stat.withArgs(ctx.mapPath).resolves(ctx.fileStats)
+        ctx.fsPromises.lstat.withArgs(ctx.mapPath).resolves(ctx.fileStats)
         ctx.fsPromises.readFile = sinon.stub()
         ctx.fsPromises.readFile.withArgs(ctx.mapPath).resolves(gzipSync(MAP))
         ctx.opts = { buildId: ctx.buildId, pageFile }
@@ -1076,7 +1245,7 @@ describe('CompileManager', () => {
 
       it('uses the whole document when the file is gone', async ctx => {
         const gone = Object.assign(new Error(), { code: 'ENOENT' })
-        ctx.fsPromises.stat.withArgs(ctx.mapPath).rejects(gone)
+        ctx.fsPromises.lstat.withArgs(ctx.mapPath).rejects(gone)
         await ctx.fromPdf()
         expect(ctx.target()).to.equal('50:1:2:/compile/output.pdf')
       })
@@ -1088,7 +1257,7 @@ describe('CompileManager', () => {
         await ctx.fromCode(42)
         expect(ctx.target()).to.equal('/compile/output.pdf')
         expect(ctx.fsPromises.readFile).not.to.have.been.called
-        expect(ctx.fsPromises.stat).not.to.have.been.calledWith(ctx.mapPath)
+        expect(ctx.fsPromises.lstat).not.to.have.been.calledWith(ctx.mapPath)
       })
 
       it('rejects other file names', async ctx => {

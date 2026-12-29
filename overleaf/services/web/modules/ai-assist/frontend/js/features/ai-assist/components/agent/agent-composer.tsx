@@ -71,6 +71,7 @@ import {
   findSlashCommand,
   parseSlashInput,
 } from "../../agent/slash-commands/catalog";
+import { formatOf } from "../../../../../../shared/file-format.mjs";
 import {
   SlashCommandDefinition,
   SlashCommandId,
@@ -239,6 +240,7 @@ export function AgentComposer({
   running,
   disabled = false,
   paths = [],
+  getOpenPath,
   onSend,
   onStop,
   mode = "manual",
@@ -268,6 +270,8 @@ export function AgentComposer({
   onChatModelChange?: (model: "fast" | "advanced") => void;
   disabled?: boolean;
   paths?: string[];
+  /** The open file, asked for when the slash menu is built. */
+  getOpenPath?: () => string | null;
   chatId?: string | null;
   /**
    * `text` is the words after a recognised slash command, or the whole input
@@ -633,11 +637,15 @@ export function AgentComposer({
   }, [query]);
 
   // Model commands first, then the local ones (run by the composer) in their own group
+  const openPath = slashQuery === null ? null : getOpenPath?.();
   const slashItems: SlashMenuItem[] =
     slashQuery === null
       ? []
       : [
-          ...filterSlashCommands(slashQuery).map(
+          ...filterSlashCommands(
+            slashQuery,
+            openPath ? formatOf(openPath) : null,
+          ).map(
             (command): SlashMenuItem => ({ kind: "model", command }),
           ),
           ...filterLocalSlashCommands(slashQuery).map(
@@ -1079,6 +1087,18 @@ export function AgentComposer({
       }
       if (event.key === "Enter" || event.key === "Tab") {
         event.preventDefault();
+        // A name the open file hides still runs when typed out in full,
+        // not whatever else the word happens to match
+        const hidden =
+          slashQuery === null ? null : findSlashCommand(slashQuery);
+        if (
+          event.key === "Enter" &&
+          hidden &&
+          !slashItems.some((item) => item.command === hidden)
+        ) {
+          sendText(`/${slashQuery}`);
+          return;
+        }
         const picked = slashItems[activeSlash];
         // A local command runs on pick. Tab on one that takes words
         // completes it, so the words can be typed (`/compact keep the math`)
@@ -1767,6 +1787,7 @@ export function AgentComposer({
             <ChatModelPicker
               selectedModel={selectedModel}
               advancedConfigured={Boolean(readSettings()?.model)}
+              disabled={disabled}
               onSelectModel={(model) => onChatModelChange?.(model)}
               creditBalance={creditBalance}
               creditPopoverOpen={creditPopoverOpen}

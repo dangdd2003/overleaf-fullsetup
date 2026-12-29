@@ -885,3 +885,26 @@ describe('reduceAgentEvent: provider retries', function () {
     }
   })
 })
+
+describe('file operation approvals', function () {
+  it('carries the payload to the pending approval and restores the call', function () {
+    const file = {
+      toolName: 'delete_file' as const,
+      path: 'a.tex',
+      fileKind: 'doc' as const,
+      losesComments: false,
+      references: [],
+    }
+    const state = reduceAgentEvent(emptyAgentState(), {
+      type: 'awaitingApproval',
+      id: 'f1',
+      kind: 'file',
+      file,
+    })
+    expect(state.pendingApproval?.kind).to.equal('file')
+    expect(state.pendingApproval?.file).to.equal(file)
+    const entry = state.transcript.at(-1) as any
+    expect(entry.toolCalls[0]).to.include({ id: 'f1', name: 'delete_file' })
+    expect(entry.toolCalls[0].args).to.equal(file)
+  })
+})

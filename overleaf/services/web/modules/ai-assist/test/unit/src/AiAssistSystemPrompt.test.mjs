@@ -139,6 +139,13 @@ describe('AiAssistSystemPrompt', function () {
     expect(shared).to.include('File editing is not available for this user.')
   })
 
+  it('says what still asks in Accept edits', function () {
+    for (const what of ['deletion', 'AGENTS.md', 'code that runs', 'appearance']) {
+      expect(MODE_PROMPTS.acceptEdits).to.include(what)
+    }
+    expect(SYSTEM_PROMPT).to.include('\\write18')
+  })
+
   it('describes every mode in one section', function () {
     expect(MODES_PROMPT).to.include(MODE_PROMPTS.manual)
     expect(MODES_PROMPT).to.include(MODE_PROMPTS.acceptEdits)
@@ -614,5 +621,56 @@ describe('AiAssistSystemPrompt rules', function () {
     expect(shared).to.include('Reply in the language the user writes in')
     expect(shared).to.include('unverified')
     expect(shared).to.include('Never invent data, measurements, results, quotations')
+  })
+})
+
+describe('Typst projects', function () {
+  it('get the Typst section in place of the LaTeX one', function () {
+    const latex = systemPromptFor('manual')
+    const typst = systemPromptFor('manual', { typst: true })
+
+    expect(latex).to.include('\n# LaTeX\n')
+    expect(latex).to.not.include('# Typst')
+    expect(typst).to.include('\n# Typst\n')
+    expect(typst).to.not.include('\n# LaTeX\n')
+  })
+
+  it('tell the fix run too, without the LaTeX diagnosis', function () {
+    const fix = systemPromptFor('manual', { suggestFix: true, typst: true })
+
+    expect(fix).to.include('# Typst')
+    expect(fix).to.include('from a Typst compile log')
+    expect(fix).to.not.include('\\usepackage')
+    expect(systemPromptFor('manual', { suggestFix: true })).to.include(
+      'from a LaTeX compile log'
+    )
+  })
+
+  it('share the editing rules and the file formats with LaTeX projects', function () {
+    for (const options of [{}, { typst: true }]) {
+      const text = systemPromptFor('manual', options)
+      expect(text.match(/^# Editing$/gm)).to.have.length(1)
+      expect(text.match(/^# File formats$/gm)).to.have.length(1)
+      expect(text).to.include('.md .Rmd .qmd: Pandoc Markdown')
+      expect(text).to.include('always\nwaits for the user to approve it')
+      expect(text.match(/A plain rejection stops the edit/g)).to.have.length(1)
+    }
+  })
+})
+
+// Every request carries the prompt. A new section has to be worth its tokens:
+// shorten another one before raising a bound.
+describe('system prompt size', function () {
+  it('stays within its budget', function () {
+    expect(systemPromptFor('manual').length).to.be.below(16_500)
+    expect(systemPromptFor('manual', { typst: true }).length).to.be.below(16_500)
+    expect(
+      systemPromptFor('manual', {
+        reviewing: true,
+        history: true,
+        webTools: true,
+        pdfHighlight: true,
+      }).length
+    ).to.be.below(20_000)
   })
 })

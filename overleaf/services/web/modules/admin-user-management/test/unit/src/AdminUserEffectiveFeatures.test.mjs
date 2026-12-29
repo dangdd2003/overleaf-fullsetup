@@ -8,6 +8,7 @@ import { TOOL_GROUP_KEYS } from '../../../../../app/src/Features/Subscription/Ad
 import { hasAccess as hasPandocAccess } from '../../../../pandoc-conversions/app/src/PandocAccess.mjs'
 import { hasAccess as hasBulkImportAccess } from '../../../../bulk-import/app/src/BulkImportAccess.mjs'
 import { hasAccess as hasPythonAccess } from '../../../../python-runner/app/src/PythonRunnerAccess.mjs'
+import { hasAccess as hasCrossReferences } from '../../../../cross-references/app/src/CrossReferencesAccess.mjs'
 import { hasCurrentPageCompileAccess } from '../../../../../app/src/Features/Compile/CurrentPageCompileAccess.mjs'
 import { hasPhitexAccess } from '../../../../../app/src/Features/Compile/PhitexAccess.mjs'
 import { getAccess as getReferencesAccess } from '../../../../references/app/src/ReferencesAccess.mjs'
@@ -55,8 +56,10 @@ const KEYS = [
   'pandocConversions',
   'bulkImport',
   'pythonRunner',
+  'crossReferences',
   'currentPageCompile',
   'phitex',
+  'typst',
   'gitBridge',
   'mcp',
   ...TOOL_GROUP_KEYS,
@@ -77,7 +80,7 @@ describe('effectiveFeatures', () => {
   function setUp({ override, siteWide = true } = {}) {
     for (const flag of FLAGS) Settings[flag] = siteWide
     Settings.aiAssist = { enabled: siteWide, webToolsEnabled: siteWide }
-    Settings.safeCompilers = siteWide ? ['pdflatex', 'phitex'] : ['pdflatex']
+    Settings.safeCompilers = siteWide ? ['pdflatex', 'phitex', 'typst'] : ['pdflatex']
     Settings.references = { zotero: { clientKey: 'k', clientSecret: 's' } }
     const user = {
       featuresOverrides:
@@ -116,8 +119,10 @@ describe('effectiveFeatures', () => {
         pandocConversions: await hasPandocAccess(USER_ID),
         bulkImport: await hasBulkImportAccess(USER_ID),
         pythonRunner: await hasPythonAccess(USER_ID),
+        crossReferences: await hasCrossReferences(USER_ID),
         currentPageCompile: await hasCurrentPageCompileAccess(USER_ID),
         phitex: await hasPhitexAccess(USER_ID),
+        typst: on,
         gitBridge: on,
         mcp: on,
         ...Object.fromEntries(TOOL_GROUP_KEYS.map(key => [key, on])),
@@ -158,6 +163,22 @@ describe('effectiveFeatures', () => {
     ])
   })
 
+  it('reports a tool group as off when nothing the account may use offers it', async () => {
+    setUp()
+    const off = async overrides => {
+      const features = await effectiveFeatures(USER_ID, overrides)
+      return TOOL_GROUP_KEYS.filter(key => features[key] === false)
+    }
+    expect(await off({})).toEqual([])
+    expect(await off({ ai: false })).toEqual(['webTools', 'connectorTools'])
+    expect(await off({ mcp: false })).toEqual(['projectTools', 'tagTools'])
+    expect(await off({ ai: false, mcp: false })).toEqual(TOOL_GROUP_KEYS)
+    Settings.enableMcp = false
+    expect(await off({ ai: false })).toEqual(
+      TOOL_GROUP_KEYS.filter(key => !['projectTools', 'tagTools'].includes(key))
+    )
+  })
+
   it('reports offline editing only when an admin switched it', async () => {
     setUp()
     expect(await effectiveFeatures(USER_ID, {})).not.toHaveProperty('offlineMode')
@@ -169,6 +190,7 @@ describe('effectiveFeatures', () => {
   it('reports only what is on site-wide', async () => {
     setUp({ override: true, siteWide: false })
     expect(await effectiveFeatures(USER_ID, {})).toEqual({
+      crossReferences: true,
       symbolPalette: true,
       ai: true,
     })

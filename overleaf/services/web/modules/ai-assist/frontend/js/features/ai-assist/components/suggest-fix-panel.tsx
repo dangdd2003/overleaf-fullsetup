@@ -41,6 +41,7 @@ import { partitionBlocks } from './agent/agent-message'
 import { SubresultGroup } from './agent/subresult-group'
 import { AgentStatusLine } from './agent/agent-status-line'
 import { MarkdownContent } from './agent/markdown-content'
+import { decodeEntities } from '../agent/context/escape'
 import { isFixableLevel } from '../log-entry-levels'
 import { AiAssistant } from '../assistant'
 import { takePendingSuggestFix } from '../agent/suggest-fix-pending'
@@ -81,9 +82,6 @@ export default function SuggestFixPanel({
   const projectId = projectContext?.projectId || 'default'
 
   const entryId = logEntry?.key ?? logEntry?.id
-  const fileName = logEntry?.file || 'main.tex'
-  const cleanFileName = fileName.replace(/^\.?\//, '')
-  const displayFileName = fileName.split('/').pop() || fileName
   const lineNum =
     typeof logEntry?.line === 'number'
       ? logEntry.line
@@ -150,6 +148,11 @@ export default function SuggestFixPanel({
     source: 'suggest-fix',
     cacheKey: projectId,
   })
+
+  // An entry that names no file is about the root document
+  const fileName = logEntry?.file || handle.rootDocPath() || 'main.tex'
+  const cleanFileName = fileName.replace(/^\.?\//, '')
+  const displayFileName = fileName.split('/').pop() || fileName
 
   const preparing = useRef<AbortController | null>(null)
 
@@ -434,7 +437,7 @@ export default function SuggestFixPanel({
     }
 
     const location =
-      logEntry?.line != null ? `${fileName}, line ${logEntry.line}` : fileName
+      logEntry?.line != null ? `${fileName}:${logEntry.line}` : fileName
     const message = (logEntry?.message ?? '').trim().slice(0, 140)
 
     requestChatHandoff(projectId, {
@@ -444,7 +447,9 @@ export default function SuggestFixPanel({
       line: lineNum,
       message: logEntry?.message ?? '',
       text:
-        `Let's keep working on the compile ${entryKind} in ${location}` +
+        (entryKind === 'warning'
+          ? t('ai_assist_fix_handoff_warning', { location })
+          : t('ai_assist_fix_handoff_error', { location })) +
         (message ? ` — "${message}".` : '.'),
       contextText: renderFixHandoff({
         transcript: state.transcript,
@@ -476,6 +481,7 @@ export default function SuggestFixPanel({
     projectId,
     setIsRightOpen,
     state.transcript,
+    t,
   ])
 
   // An OLButton rather than a bespoke one: it sits directly beside Re-open in
@@ -751,7 +757,7 @@ export default function SuggestFixPanel({
                         className="ai-suggest-explanation"
                       >
                         <MarkdownContent
-                          content={segment.text}
+                          content={decodeEntities(segment.text)}
                           isLive={running && isLastSegment}
                           sources={webSources}
                         />

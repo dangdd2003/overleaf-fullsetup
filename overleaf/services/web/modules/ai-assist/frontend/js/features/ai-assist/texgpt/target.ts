@@ -1,3 +1,4 @@
+import { trackEditor } from '../writing-tools/typst'
 import {
   ChangeDesc,
   EditorState,
@@ -61,7 +62,10 @@ class InsertionCaret extends WidgetType {
   }
 }
 
-const caretWidget = Decoration.widget({ widget: new InsertionCaret(), side: 1 })
+const caretWidget = Decoration.widget({
+  widget: new InsertionCaret(),
+  side: 1,
+})
 
 function markOrNone(range: TexGptRange) {
   return range.to > range.from
@@ -150,6 +154,7 @@ const texGptTheme = EditorView.baseTheme({
 export function texGptExtension(): Extension {
   return [
     texGptField,
+    trackEditor,
     texGptTheme,
     Prec.high(
       keymap.of([

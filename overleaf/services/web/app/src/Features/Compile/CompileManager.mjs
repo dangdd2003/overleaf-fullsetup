@@ -7,6 +7,7 @@ import UserGetter from '../User/UserGetter.mjs'
 import ClsiManager from './ClsiManager.mjs'
 import { trackCompile } from './CompileStats.mjs'
 import { hasPhitexAccess } from './PhitexAccess.mjs'
+import { canUseTypst } from './TypstAccess.mjs'
 import Metrics from '@overleaf/metrics'
 import { RateLimiter } from '../../infrastructure/RateLimiter.mjs'
 import { callbackify, callbackifyMultiResult } from '@overleaf/promise-utils'
@@ -94,17 +95,28 @@ async function compile(projectId, userId, options = {}) {
     // _build_request
     compiler: 1,
     imageName: 1,
+    typstVersion: 1,
     'overleaf.history.id': 1,
     ...(options.compileFromHistory ? {} : { rootDoc_id: 1, rootFolder: 1 }),
   })
   if (project == null) {
     throw new Errors.NotFoundError(`project does not exist: ${projectId}`)
   }
-  if (!usesPhitex) {
-    // a site admin may have switched it off for the owner
-    if (options.compiler === 'phitex') delete options.compiler
-    if (project.compiler === 'phitex') {
-      project.compiler = Settings.defaultLatexCompiler
+  // a site admin may have switched PhiTeX off for the owner, and Typst may be
+  // turned off for the site or for the owner
+  const refused = usesPhitex ? [] : ['phitex']
+  if (
+    (options.compiler === 'typst' || project.compiler === 'typst') &&
+    !(await canUseTypst(project.owner_ref))
+  ) {
+    refused.push('typst')
+  }
+  if (refused.includes(options.compiler)) delete options.compiler
+  if (refused.includes(project.compiler)) {
+    project.compiler = Settings.defaultLatexCompiler
+    // a build from the history and a retry read the project again
+    if (!Settings.safeCompilers.includes(options.compiler)) {
+      options.compiler = Settings.defaultLatexCompiler
     }
   }
   const limits = await _getProjectCompileLimits(project)

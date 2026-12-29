@@ -138,6 +138,8 @@ export function autoSelectFile(
     previouslySelectedFile ||
     files.find(file => /main\.tex$/.test(file.pathname)) ||
     files.find(file => /\.tex$/.test(file.pathname)) ||
+    files.find(file => /main\.typ$/.test(file.pathname)) ||
+    files.find(file => /\.typ$/.test(file.pathname)) ||
     files[0]
   )
 }

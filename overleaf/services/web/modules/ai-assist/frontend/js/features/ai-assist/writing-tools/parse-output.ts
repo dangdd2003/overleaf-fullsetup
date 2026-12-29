@@ -1,3 +1,5 @@
+import { unwrapTypstFence } from './typst'
+
 export type ParsedRewrite =
   | { kind: 'rewrite'; text: string; complete: boolean }
   | { kind: 'cannot'; reason: string; complete: boolean }
@@ -31,8 +33,24 @@ function stripEchoedTags(text: string): string {
   return text.replace(/<\/?(?:selection|rewrite)>/g, '')
 }
 
-function finish(text: string, complete: boolean): string {
-  const clean = stripEchoedTags(stripFences(text))
+/** A fence around the whole reply comes off; code blocks in the text stay. */
+function unwrapMarkdownFence(text: string): string {
+  const open = /^\s*```(?:markdown|md)[ \t]*\n/.exec(text)
+  return open ? text.slice(open[0].length).replace(/\n?```\s*$/, '') : text
+}
+
+function finish(
+  text: string,
+  complete: boolean,
+  typst: boolean,
+  markdown: boolean
+): string {
+  const unwrap = typst
+    ? unwrapTypstFence
+    : markdown
+      ? unwrapMarkdownFence
+      : stripFences
+  const clean = stripEchoedTags(unwrap(text))
   return complete ? clean.trim() : clean.trimStart()
 }
 
@@ -73,7 +91,12 @@ function parseCannot(raw: string, done: boolean, at: number) {
  * <rewrite> block or one <cannot> block; a model that ignores it has its whole
  * reply (minus code fences) taken as the rewrite.
  */
-export function parseRewrite(reply: string, done: boolean): ParsedRewrite {
+export function parseRewrite(
+  reply: string,
+  done: boolean,
+  typst = false,
+  markdown = false
+): ParsedRewrite {
   const raw = withoutReasoning(reply, done)
   if (raw === null) return { kind: 'rewrite', text: '', complete: false }
   const cannotAt = raw.indexOf(CANNOT_OPEN)
@@ -91,7 +114,11 @@ export function parseRewrite(reply: string, done: boolean): ParsedRewrite {
         : done
           ? rest
           : withoutPartialTag(rest, CLOSE)
-    return { kind: 'rewrite', text: finish(body, complete), complete }
+    return {
+      kind: 'rewrite',
+      text: finish(body, complete, typst, markdown),
+      complete,
+    }
   }
   // Nothing to show while the reply could still be opening a tag
   const head = raw.trimStart()
@@ -103,7 +130,7 @@ export function parseRewrite(reply: string, done: boolean): ParsedRewrite {
   }
   return {
     kind: 'rewrite',
-    text: finish(raw.replace(PREFACE, ''), done),
+    text: finish(raw.replace(PREFACE, ''), done, typst, markdown),
     complete: done,
   }
 }
@@ -117,27 +144,54 @@ export function cleanOption(option: string): string {
     .trim()
 }
 
-/** Reads a <synonyms><s>…</s></synonyms> reply, deduplicated, best first. */
-export function parseSynonyms(reply: string, done: boolean): ParsedSynonyms {
+// Not every browser has it, and this module loads with the editor
+const words =
+  typeof Intl.Segmenter === 'function'
+    ? new Intl.Segmenter(undefined, { granularity: 'word' })
+    : null
+
+function wordCount(text: string): number {
+  if (!words) return text.split(/\s+/).filter(Boolean).length
+  return [...words.segment(text)].filter(part => part.isWordLike).length
+}
+
+/**
+ * Reads a <synonyms><s>…</s></synonyms> reply, deduplicated, best first.
+ * An item much longer than the selection is an explanation, not a synonym.
+ */
+export function parseSynonyms(
+  reply: string,
+  done: boolean,
+  selection = ''
+): ParsedSynonyms {
   const raw = withoutReasoning(reply, done)
   if (raw === null) return { kind: 'synonyms', options: [], complete: false }
   const cannotAt = raw.indexOf(CANNOT_OPEN)
   if (cannotAt !== -1) return parseCannot(raw, done, cannotAt)
+
+  const count = wordCount(selection)
+  const maxWords = selection ? Math.max(count + 3, count * 2) : Infinity
+  const fits = (option: string) => wordCount(option) <= maxWords
 
   let options = [...raw.matchAll(/<s>([\s\S]*?)<\/s>/g)].map(m => m[1])
   if (options.length === 0 && done && !raw.includes('<s>')) {
     // A model that ignored the format: one alternative per line or comma
     options = raw
       .replace(/<\/?synonyms>/g, '')
-      .split(/\n|,/)
-      .map(s => s.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, ''))
+      .split('\n')
+      .map(line =>
+        line.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, '').split(/[,，、]/)
+      )
+      // One long piece makes the whole line prose, its short pieces too
+      .filter(pieces => pieces.every(fits))
+      .flat()
   }
   options = options.map(cleanOption)
 
   const seen = new Set<string>()
   const unique = options.filter(option => {
     const key = option.toLowerCase()
-    if (!option || seen.has(key)) return false
+    if (!option || !fits(option) || seen.has(key)) return false
     seen.add(key)
     return true
   })

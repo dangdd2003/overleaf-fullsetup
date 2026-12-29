@@ -155,6 +155,23 @@ export const RewindDialog: FC<RewindDialogProps> = ({
   ]
 
   const filesChanged = checkResult?.filesChanged || []
+  const skippedFiles = checkResult?.skippedFiles || []
+  const skippedLists = [
+    {
+      reason: 'edited',
+      label: t(
+        'ai_assist_rewind_skipped_edited',
+        'These files were edited after the AI changed them, so they will not be rewound:'
+      ),
+    },
+    {
+      reason: 'unverified',
+      label: t(
+        'ai_assist_rewind_skipped_unverified',
+        'These files will not be rewound, because there is no record of what the AI last wrote to them:'
+      ),
+    },
+  ]
   const hasCodeChanges = filesChanged.length > 0
   // The check counts what the edits did. Rewinding undoes them: the lines they
   // inserted are removed, and the lines they deleted are added back.
@@ -276,7 +293,7 @@ export const RewindDialog: FC<RewindDialogProps> = ({
                   ))}
                 </ul>
               </div>
-            ) : (
+            ) : skippedFiles.length > 0 ? null : (
               <p className="ai-assist-rewind-no-changes">
                 {t(
                   'ai_assist_code_not_changed',
@@ -284,6 +301,24 @@ export const RewindDialog: FC<RewindDialogProps> = ({
                 )}
               </p>
             )}
+
+            {skippedLists.map(({ reason, label }) => {
+              const files = skippedFiles.filter(file => file.reason === reason)
+              return (
+                files.length > 0 && (
+                  <div key={reason} className="ai-assist-rewind-changes">
+                    <p className="ai-assist-rewind-summary">{label}</p>
+                    <ul className="ai-assist-rewind-file-list">
+                      {files.map(({ path }) => (
+                        <li key={path} className="ai-assist-rewind-file-item">
+                          {path}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )
+              )
+            })}
 
             <p className="ai-assist-rewind-warning">
               <Info
@@ -293,8 +328,8 @@ export const RewindDialog: FC<RewindDialogProps> = ({
               />
               <span>
                 {t(
-                  'ai_assist_rewind_manual_edit_warning',
-                  'Rewinding does not affect files edited manually.'
+                  'ai_assist_rewind_keeps_later_edits',
+                  'Rewinding leaves a file as it is if it was edited after the AI changed it.'
                 )}
               </span>
             </p>

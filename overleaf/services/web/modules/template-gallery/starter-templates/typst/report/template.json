@@ -1,0 +1,6 @@
+{
+  "title": "Typst report or thesis",
+  "description": "A report or thesis with a title page, a table of contents, chapters in separate files and a bibliography.",
+  "category": "thesis",
+  "license": "cc_by_4.0"
+}

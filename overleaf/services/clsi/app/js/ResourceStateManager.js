@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import logger from '@overleaf/logger'
 import Errors from './Errors.js'
 import SafeReader from './SafeReader.js'
+import { writeFile } from './UntrustedFiles.js'
 
 export default {
   // The sync state is an identifier which must match for an
@@ -37,11 +38,11 @@ export default {
     } else {
       logger.debug({ state, basePath }, 'writing sync state')
       const resourceList = resources.map(resource => resource.path)
-      fs.writeFile(
-        stateFile,
-        [...resourceList, `stateHash:${state}`].join('\n'),
-        callback
-      )
+      writeFile(
+        basePath,
+        this.SYNC_STATE_FILE,
+        [...resourceList, `stateHash:${state}`].join('\n')
+      ).then(() => callback(), callback)
     }
   },
 

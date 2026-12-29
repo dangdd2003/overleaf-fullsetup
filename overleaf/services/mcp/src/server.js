@@ -51,7 +51,8 @@ function categoriesFor(collaboration) {
 const SECTIONS = [
   'Start with list_projects, then get_project and list_files. Use exact project ids and paths returned by tools. Read before editing; verify important layout changes in the compiled PDF. Only permanently delete a project when the user explicitly asks.',
   'Results are compact text: first line is the outcome, then the data. "! " lines are warnings to act on, "→ " lines suggested next calls. Errors read "error <code>: <message>" with a hint line; use the details line (candidates, nearest, allowed) to fix the call. Retry unchanged only when marked retryable.',
-  'Conventions: projectId comes from list_projects. Paths look like /chapters/intro.tex. Line numbers are 1-based and inclusive everywhere; path:line refs can be passed straight to read_file/edit_lines.',
+  'Formats: LaTeX (.tex), Typst (.typ), Markdown (.md, .Rmd); the compiler setting and root document say which applies. scan_latex and get_word_count are LaTeX only.',
+  'Conventions: paths look like /chapters/intro.tex. Line numbers are 1-based and inclusive everywhere; path:line refs can be passed straight to read_file/edit_lines.',
   '2. Read narrowly: get_doc_outline (followIncludes for multi-file documents) gives section line ranges; read_file with startLine/endLine, or paths[] for several files. search_files finds text or regex.',
   '3. Edit: edit_lines by the line numbers you read, or edit_file with exact oldString (edits[] for several, atomic). Edit results show the changed lines, so no re-read is needed. write_file only for new files or full rewrites.',
   '4. Compile: compile_project parses the log. "success" is clean; "success_with_errors" means the PDF exists but errors must be fixed; "failure"/"timedout" means no usable PDF. Fix each path:line error, compile again until "success". clean: true only for stale .aux/.bbl problems. Build tools default to the latest build.',

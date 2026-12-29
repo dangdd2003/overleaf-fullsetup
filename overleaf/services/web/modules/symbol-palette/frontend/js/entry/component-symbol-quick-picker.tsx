@@ -70,10 +70,11 @@ export default function SymbolQuickPickerHost() {
 
   const symbolPaletteAvailable = getMeta('ol-symbolPaletteAvailable')
   const openDocName = openDocCtx?.openDocName ?? null
-  const isLatexDoc =
+  const hasSymbols =
     openDocName != null
-      ? LanguageDescription.matchFilename(languages, openDocName)?.name ===
-        'latex'
+      ? /^(latex|typst)$/.test(
+          LanguageDescription.matchFilename(languages, openDocName)?.name ?? ''
+        )
       : true
   const canEdit = Boolean(permissionsCtx?.trackedWrite ?? true)
 
@@ -86,7 +87,7 @@ export default function SymbolQuickPickerHost() {
   }, [view])
 
   useEffect(() => {
-    if (!symbolPaletteAvailable || !view || !canEdit || !isLatexDoc) return
+    if (!symbolPaletteAvailable || !view || !canEdit || !hasSymbols) return
     const toggle = (event?: Event) => {
       if (view.state.readOnly || pendingPackage ||
           view.state.field(pickerTooltip, false) === undefined) return
@@ -114,7 +115,7 @@ export default function SymbolQuickPickerHost() {
       window.removeEventListener('editor:open-symbol-quick-picker', toggle)
       container?.removeEventListener('keydown', onKeyDown, true)
     }
-  }, [symbolPaletteAvailable, view, canEdit, isLatexDoc, pendingPackage, container, handleClose, openPicker])
+  }, [symbolPaletteAvailable, view, canEdit, hasSymbols, pendingPackage, container, handleClose, openPicker])
 
   const buildEnsureContext = useCallback((): EnsurePackageContext => {
     const rootDocId = projectCtx?.project?.rootDocId ?? null

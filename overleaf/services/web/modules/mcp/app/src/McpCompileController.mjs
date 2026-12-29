@@ -12,6 +12,7 @@ import ProjectEntityHandler from '../../../../app/src/Features/Project/ProjectEn
 import ProjectEntityUpdateHandler from '../../../../app/src/Features/Project/ProjectEntityUpdateHandler.mjs'
 import ProjectGetter from '../../../../app/src/Features/Project/ProjectGetter.mjs'
 import ProjectLocator from '../../../../app/src/Features/Project/ProjectLocator.mjs'
+import ProjectRootDocManager from '../../../../app/src/Features/Project/ProjectRootDocManager.mjs'
 import Errors from '../../../../app/src/Features/Errors/Errors.js'
 import McpErrors from './McpErrors.mjs'
 import { summarizeCompileLogs } from './CompileLogSummary.mjs'
@@ -62,6 +63,8 @@ function booleanFlag(value) {
   return { value }
 }
 
+const isTypstPath = path => /\.typ$/i.test(path)
+
 /**
  * The root document of a project without writing to it. CompileManager's own
  * fallback (ensureRootDocumentIsValid) unsets a stale root and saves an
@@ -83,6 +86,7 @@ async function readOnlyRootDoc(projectId) {
   for (const [path, doc] of Object.entries(docs)) {
     if (
       ProjectEntityUpdateHandler.isPathValidForRootDoc(path) &&
+      !isTypstPath(path) &&
       DocumentHelper.contentHasDocumentclass(doc.lines) &&
       doc._id
     ) {
@@ -92,7 +96,43 @@ async function readOnlyRootDoc(projectId) {
       }
     }
   }
+  const typstPath = ProjectRootDocManager.findTypstRootPath(Object.keys(docs))
+  if (typstPath) {
+    return {
+      rootDoc_id: docs[typstPath]._id,
+      rootResourcePath: typstPath.replace(/^\/+/, ''),
+    }
+  }
   return null
+}
+
+/**
+ * The compiler for a build of another root document: the one of the project,
+ * unless that cannot read the document. Returns undefined to keep it.
+ */
+async function compilerForRootDoc(projectId, rootResourcePath) {
+  const project = await ProjectGetter.promises.getProject(projectId, {
+    compiler: 1,
+    latexCompiler: 1,
+  })
+  const isTypst = isTypstPath(rootResourcePath)
+  if (!project || isTypst === (project.compiler === 'typst')) return undefined
+  if (isTypst) return 'typst'
+  return Settings.safeCompilers.includes(project.latexCompiler)
+    ? project.latexCompiler
+    : Settings.defaultLatexCompiler
+}
+
+/**
+ * A source path that stays inside the project, as CLSI takes it: relative,
+ * with no "..", backslash or control character. Null when it is not one.
+ */
+function sourcePath(value) {
+  if (typeof value !== 'string') return null
+  const path = value.replace(/^\/+/, '')
+  // eslint-disable-next-line no-control-regex
+  if (!path || /[\\\x00-\x1f\x7f]/.test(path)) return null
+  return path.split('/').includes('..') ? null : path
 }
 
 async function compile(req, res) {
@@ -128,7 +168,7 @@ async function compile(req, res) {
   const projectId = req.params.projectId
   if (compiler) {
     let compilers = Settings.safeCompilers
-    if (compiler === 'phitex') {
+    if (compiler === 'phitex' || compiler === 'typst') {
       const project = await ProjectGetter.promises.getProject(projectId, {
         owner_ref: 1,
       })
@@ -190,13 +230,25 @@ async function compile(req, res) {
     options.rootDoc_id = root.rootDoc_id
     options.rootResourcePath = root.rootResourcePath
   }
+  let impliedCompiler
+  if (
+    options.rootResourcePath &&
+    !compiler &&
+    Settings.safeCompilers?.includes('typst')
+  ) {
+    impliedCompiler = await compilerForRootDoc(
+      projectId,
+      options.rootResourcePath
+    )
+    if (impliedCompiler) options.compiler = impliedCompiler
+  }
   // Taken before the build, so an edit made while LaTeX runs counts as a change.
   let fingerprint = null
   try {
     fingerprint = await fingerprintOf(
       projectId,
       options.rootResourcePath,
-      compiler
+      options.compiler
     )
   } catch (err) {
     logger.warn({ err, projectId }, 'could not fingerprint project for compile')
@@ -213,6 +265,7 @@ async function compile(req, res) {
       clsiServerId: result.clsiServerId ?? null,
       fingerprint,
       fromOverride: options.rootResourcePath != null,
+      impliedCompiler,
     })
   }
   if (result.buildId && outputFiles.some(f => f.path === 'output.pdf')) {
@@ -486,6 +539,7 @@ async function fingerprintOf(projectId, rootOverride, compilerOverride) {
     rootFolder: 1,
     compiler: 1,
     imageName: 1,
+    typstVersion: 1,
   })
   if (!project) return null
   const { docs, files } = ProjectEntityHandler.getAllEntitiesFromProject(project)
@@ -493,10 +547,12 @@ async function fingerprintOf(projectId, rootOverride, compilerOverride) {
   await DocumentUpdaterHandler.promises.flushProjectToMongo(projectId)
   const stored = await DocstoreManager.promises.getAllDocVersions(projectId)
   const revById = new Map(stored.map(({ _id, rev }) => [String(_id), rev]))
+  const compiler = compilerOverride ?? project.compiler ?? null
   return buildFingerprint({
     rootDocPath: rootOverride ?? (await rootPathOf(project)),
-    compiler: compilerOverride ?? project.compiler ?? null,
-    imageName: project.imageName ?? null,
+    compiler,
+    imageName:
+      (compiler === 'typst' ? project.typstVersion : project.imageName) ?? null,
     entries: [
       ...docs
         .filter(({ doc }) => revById.has(String(doc._id)))
@@ -523,7 +579,8 @@ async function staleFor(projectId, buildId) {
   try {
     const current = await fingerprintOf(
       projectId,
-      record.fromOverride ? record.fingerprint.rootDocPath : null
+      record.fromOverride ? record.fingerprint.rootDocPath : null,
+      record.impliedCompiler
     )
     return current ? diffFingerprints(record.fingerprint, current) : null
   } catch (err) {
@@ -706,6 +763,19 @@ const PDF_PAGE_FAILURES = {
   },
 }
 
+// Rebuilding with clean cannot help a Typst build: it has no SyncTeX file.
+const TYPST_NO_SYNCTEX_HINT =
+  'This Typst build cannot be tied to source lines, and compiling again does not change that. Pass page, or find the text with search_compiled_pdf.'
+
+async function isTypstBuild(projectId, buildId) {
+  const compiler = findBuild(projectId, buildId)?.fingerprint.compiler
+  if (compiler) return compiler === 'typst'
+  const project = await ProjectGetter.promises.getProject(projectId, {
+    compiler: 1,
+  })
+  return project?.compiler === 'typst'
+}
+
 /**
  * One page of a build rendered as an image, with the SyncTeX map from heights
  * on the page to source lines and the bad boxes on it. The rendering is in
@@ -792,8 +862,13 @@ async function getPdfPage(req, res) {
           hint: failure.hint,
         })
       }
+      const hint =
+        err.code === PDF_PAGE_ERRORS.SYNCTEX_UNAVAILABLE &&
+        (await isTypstBuild(projectId, buildId))
+          ? TYPST_NO_SYNCTEX_HINT
+          : failure.hint
       return McpErrors.send(res, failure.code, err.message, {
-        hint: failure.hint,
+        hint,
         ...(err.details ? { details: err.details } : {}),
       })
     }
@@ -1152,10 +1227,36 @@ async function wordCount(req, res) {
   if (file != null && typeof file !== 'string') {
     return McpErrors.send(res, McpErrors.CODES.VALIDATION, 'file must be a path')
   }
+  const project = await ProjectGetter.promises.getProject(req.params.projectId, {
+    compiler: 1,
+  })
+  if (project?.compiler === 'typst') {
+    return McpErrors.send(
+      res,
+      McpErrors.CODES.VALIDATION,
+      'word count works for LaTeX projects only, and this project uses Typst'
+    )
+  }
+  // texcount opens the file in the compile folder, so only a document of this
+  // project may be named, by its path without the leading slash
+  let document = false
+  if (file) {
+    const path = sourcePath(file)
+    const doc = path && (await resolveRootDoc(req.params.projectId, path))
+    if (!doc) {
+      return McpErrors.send(
+        res,
+        McpErrors.CODES.VALIDATION,
+        'file does not name a text document in this project',
+        { hint: 'Call list_files to get the exact path.' }
+      )
+    }
+    document = doc.rootResourcePath
+  }
   const counts = await CompileManager.promises.wordCount(
     req.params.projectId,
     req.mcpUserId,
-    file || false,
+    document,
     clsiServerId
   )
   res.json({ wordCount: counts })
@@ -1211,7 +1312,11 @@ async function synctex(req, res) {
   } else if (isCode) {
     direction = 'code'
     const lineNum = finiteNumber(line)
-    if (!file || lineNum == null) {
+    const path = sourcePath(file)
+    if (file && !path) {
+      return McpErrors.send(res, McpErrors.CODES.VALIDATION, 'invalid file')
+    }
+    if (!path || lineNum == null) {
       return McpErrors.send(
         res,
         McpErrors.CODES.VALIDATION,
@@ -1220,7 +1325,7 @@ async function synctex(req, res) {
     }
     // CLSI requires a column and rejects the request without one. Column 0
     // is SyncTeX's "any column", so a line alone maps to its whole line.
-    validatedOptions = { file, line: lineNum, column: 0 }
+    validatedOptions = { file: path, line: lineNum, column: 0 }
     if (column != null && column !== '') {
       const columnNum = finiteNumber(column)
       if (columnNum == null) {

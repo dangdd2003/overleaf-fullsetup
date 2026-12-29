@@ -52,9 +52,8 @@ RUN echo "ttf-mscorefonts-installer msttcorefonts/accepted-mscorefonts-eula sele
       culmus fonts-crosextra-caladea fonts-crosextra-carlito fonts-dejavu-core fonts-freefont-ttf \
       fonts-liberation fonts-linuxlibertine fonts-noto-cjk fonts-noto-cjk-extra fonts-noto-color-emoji \
       fonts-noto-core fonts-wqy-zenhei t1-cyrillic ttf-mscorefonts-installer && \
-    for policy in /etc/ImageMagick-*/policy.xml; do \
-      sed -i 's/<policy domain="coder" rights="none" pattern="PDF" \/>/<policy domain="coder" rights="read|write" pattern="PDF" \/>/' "$policy"; \
-    done && \
+    # ImageMagick may read and write everything, such as PDF and EPS
+    sed -i '/rights="none"/d' /etc/ImageMagick-*/policy.xml && \
     if [ -e "/usr/lib/$(uname -m)-linux-gnu/libglut.so.3.12" ] && [ ! -e "/usr/lib/$(uname -m)-linux-gnu/libglut.so.3" ]; then \
       ln -s libglut.so.3.12 "/usr/lib/$(uname -m)-linux-gnu/libglut.so.3"; \
     fi && \
@@ -134,6 +133,13 @@ RUN root=$(kpsewhich -var-value=TEXMFROOT) && \
 COPY --from=phitex /opt/phitex /opt/phitex
 RUN /opt/phitex/build-formats.sh && \
     chown -R www-data:www-data /opt/phitex/cache
+
+# Typst, a sixth compiler, for compiles without the image of server-ce/typst. It
+# downloads the packages that a document needs, through HTTPS_PROXY if it is set
+COPY server-ce/typst/install-typst.py server-ce/typst/versions.txt /tmp/
+RUN python3 /tmp/install-typst.py /tmp/versions.txt && \
+    rm /tmp/install-typst.py /tmp/versions.txt && \
+    install -d -o www-data -g www-data /var/www/.cache /var/www/.cache/typst
 
 # Install curl-impersonate v2.2.3 for Chrome TLS fingerprinting
 ARG CURL_IMPERSONATE_VERSION=v2.2.3

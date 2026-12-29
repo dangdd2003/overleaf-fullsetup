@@ -14,6 +14,9 @@ describe('ProjectOptionsHandler', function () {
   beforeEach(async function (ctx) {
     ctx.projectModel = class Project {}
     ctx.projectModel.updateOne = sinon.stub().resolves()
+    ctx.projectModel.findOne = sinon.stub().returns({
+      lean: () => ({ exec: async () => ({ compiler: 'xelatex' }) }),
+    })
 
     ctx.db = {
       projects: {
@@ -36,7 +39,8 @@ describe('ProjectOptionsHandler', function () {
           { imageName: 'texlive-0000.0', imageDesc: 'test image 0' },
           { imageName: 'texlive-1234.5', imageDesc: 'test image 1' },
         ],
-        safeCompilers: ['pdflatex', 'latex', 'xelatex', 'lualatex'],
+        safeCompilers: ['pdflatex', 'latex', 'xelatex', 'lualatex', 'typst'],
+        typstVersions: ['0.15.1', '0.12.0'],
       },
     }))
 
@@ -62,6 +66,39 @@ describe('ProjectOptionsHandler', function () {
       ).to.be.rejectedWith('invalid compiler')
 
       ctx.projectModel.updateOne.called.should.equal(false)
+    })
+
+    it('should remember the LaTeX compiler when changing to Typst', async function (ctx) {
+      await ctx.handler.promises.setCompiler(projectId, 'typst')
+      expect(ctx.projectModel.updateOne.args[0][1]).to.deep.equal({
+        compiler: 'typst',
+        latexCompiler: 'xelatex',
+        typstVersion: '0.15.1',
+      })
+    })
+
+    it('should keep the remembered compiler when already on Typst', async function (ctx) {
+      ctx.projectModel.findOne.returns({
+        lean: () => ({
+          exec: async () => ({ compiler: 'typst', typstVersion: '0.12.0' }),
+        }),
+      })
+      await ctx.handler.promises.setCompiler(projectId, 'typst')
+      expect(ctx.projectModel.updateOne.args[0][1]).to.deep.equal({
+        compiler: 'typst',
+        typstVersion: '0.12.0',
+      })
+    })
+
+    it('should set a Typst version of the server only', async function (ctx) {
+      await ctx.handler.promises.setTypstVersion(projectId, '0.12.0')
+      expect(ctx.projectModel.updateOne.args[0][1]).to.deep.equal({
+        typstVersion: '0.12.0',
+      })
+      await expect(
+        ctx.handler.promises.setTypstVersion(projectId, '0.1.0')
+      ).to.be.rejectedWith('invalid typstVersion')
+      ctx.projectModel.updateOne.callCount.should.equal(1)
     })
 
     describe('when called without arg', function () {

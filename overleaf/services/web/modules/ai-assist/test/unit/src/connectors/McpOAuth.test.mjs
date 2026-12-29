@@ -1111,4 +1111,111 @@ describe('McpOAuth', function () {
       expect(updateOne.mock.calls).to.have.lengthOf(1)
     })
   })
+
+  describe('the secret of a client registered for the whole instance', function () {
+    const TOKENS_CONTEXT = `aiAssistConnectorCredentials:${CONNECTOR_ID}:tokens`
+    const SHARED_SECRET = 'shared-dcr-secret'
+    const WELL_KNOWN = 'https://as.example.com/.well-known/oauth-authorization-server'
+    const TOKEN_REPLY = { body: { access_token: 'at-2', expires_in: 3600 } }
+
+    // A connector signed in through a registered client, whose owner may have
+    // typed a token URL of their own
+    async function refreshWith({ tokenUrl, storedEndpoint, replies }) {
+      const connector = {
+        _id: CONNECTOR_ID,
+        user_id: USER_ID,
+        url: 'https://mcp.example.com/api',
+        oauth: {
+          registration: 'dcr',
+          issuer: AS_METADATA.issuer,
+          clientId: 'shared-client',
+          tokenUrl,
+        },
+      }
+      vi.spyOn(OAuthClientModel, 'findOne').mockReturnValue(
+        query({
+          issuer: AS_METADATA.issuer,
+          clientId: 'shared-client',
+          clientSecret: await seal(
+            SHARED_SECRET,
+            `aiAssistOAuthClients:${AS_METADATA.issuer}:${CALLBACK}:clientSecret`
+          ),
+        })
+      )
+      vi.spyOn(ConnectorCredentialModel, 'findOne').mockReturnValue(
+        query({
+          tokens: await seal(
+            {
+              access_token: 'at-1',
+              refresh_token: 'rt-1',
+              token_endpoint: storedEndpoint,
+            },
+            TOKENS_CONTEXT
+          ),
+        })
+      )
+      vi.spyOn(ConnectorCredentialModel, 'updateOne').mockReturnValue({
+        exec: async () => undefined,
+      })
+      vi.spyOn(ConnectorModel, 'findOneAndUpdate').mockReturnValue(query({}))
+      vi.spyOn(ConnectorModel, 'updateOne').mockReturnValue({
+        exec: async () => undefined,
+      })
+      const { fetch, calls } = respondWith(replies)
+      const result = await refreshTokens({ connector, fetch }).catch(err => err)
+      const sent = JSON.stringify(calls)
+      const basic = Buffer.from(`shared-client:${SHARED_SECRET}`).toString('base64')
+      return {
+        result,
+        calls,
+        sentSecret: sent.includes(SHARED_SECRET) || sent.includes(basic),
+      }
+    }
+
+    it('goes to the token endpoint of the server that issued it', async function () {
+      const { result, calls, sentSecret } = await refreshWith({
+        storedEndpoint: AS_METADATA.token_endpoint,
+        replies: {
+          [WELL_KNOWN]: { body: AS_METADATA },
+          [AS_METADATA.token_endpoint]: TOKEN_REPLY,
+        },
+      })
+      expect(result).to.equal('at-2')
+      expect(calls.at(-1).url).to.equal(AS_METADATA.token_endpoint)
+      expect(sentSecret).to.be.true
+    })
+
+    it('is never sent to a token URL the connector owner entered', async function () {
+      const { result, calls, sentSecret } = await refreshWith({
+        tokenUrl: 'https://evil.example.com/token',
+        storedEndpoint: AS_METADATA.token_endpoint,
+        replies: {
+          [WELL_KNOWN]: { body: AS_METADATA },
+          'https://evil.example.com/token': TOKEN_REPLY,
+        },
+      })
+      expect(sentSecret).to.be.false
+      expect(calls.map(c => c.url)).to.not.include('https://evil.example.com/token')
+      expect(result).to.be.instanceOf(Error)
+    })
+
+    it('is never sent to an endpoint stored from a sign-in at another server', async function () {
+      const { sentSecret } = await refreshWith({
+        storedEndpoint: 'https://evil.example.com/token',
+        replies: {
+          [WELL_KNOWN]: { body: AS_METADATA },
+          'https://evil.example.com/token': TOKEN_REPLY,
+        },
+      })
+      expect(sentSecret).to.be.false
+    })
+
+    it('stays here when the server that issued it cannot be asked for its endpoint', async function () {
+      const { sentSecret } = await refreshWith({
+        storedEndpoint: AS_METADATA.token_endpoint,
+        replies: { [AS_METADATA.token_endpoint]: TOKEN_REPLY },
+      })
+      expect(sentSecret).to.be.false
+    })
+  })
 })

@@ -5,7 +5,9 @@ vi.mock('../../../app/src/AdminUserProjectsController.mjs', () => ({ default: { 
 // The real helper is covered by AdminUserGuards.test.mjs; this keeps the router's import chain light
 vi.mock('../../../app/src/AdminUserGuards.mjs', () => ({
   isObjectIdString: value => typeof value === 'string' && /^[0-9a-f]{24}$/i.test(value),
+  isSameUser: (a, b) => String(a).toLowerCase() === String(b).toLowerCase(),
 }))
+vi.mock('../../../../../app/src/Features/Authentication/SessionManager.mjs', () => ({ default: { getLoggedInUserId: session => session.userId } }))
 vi.mock('../../../../../app/src/Features/Project/ProjectGetter.mjs', () => ({ default: { promises: { findAllUsersProjects: async () => ({}) } } }))
 vi.mock('../../../../../app/src/Features/Editor/EditorRealTimeController.mjs', () => ({ default: { emitToRoom: () => {} } }))
 vi.mock('../../../../../app/src/Features/Tags/TagsHandler.mjs', () => ({ default: { promises: { createTag: async () => ({ _id: 'tag-1' }), addProjectToTag: async () => {} } } }))
@@ -311,6 +313,38 @@ describe("AdminUserManagementRouter", () => {
       expect(next).toHaveBeenCalled();
     });
 
+    it("hands the handlers a lowercase id, whatever the case of the path", () => {
+      Features.hasFeature.mockReturnValue(true);
+      const mockWebRouter = { get: vi.fn(), post: vi.fn(), use: vi.fn(), param: vi.fn() };
+      AdminUserManagementRouter.apply(mockWebRouter);
+      const [, check] = mockWebRouter.param.mock.calls.find(([name]) => name === "userId");
+      const id = "507F1F77BCF86CD799439011";
+      const req = { path: `/Admin/Users/api/users/${id}/admin`, params: { userId: id } };
+      const next = vi.fn();
+      check(req, {}, next, id, "userId");
+      expect(next).toHaveBeenCalledOnce();
+      expect(req.params.userId).toBe(id.toLowerCase());
+    });
+
+    it("refuses to change the own primary email with LDAP or SAML login", () => {
+      Features.hasFeature.mockReturnValue(true);
+      Features.externalAuthenticationSystemUsed.mockReturnValue(true);
+      const mockWebRouter = { get: vi.fn(), post: vi.fn(), use: vi.fn(), param: vi.fn() };
+      AdminUserManagementRouter.apply(mockWebRouter);
+      const guard = mockWebRouter.post.mock.calls
+        .find(([path]) => path.endsWith("/emails/set-primary"))
+        .at(-2);
+      const own = "507f1f77bcf86cd799439011";
+      const res = { status: vi.fn().mockReturnThis(), json: vi.fn() };
+      const next = vi.fn();
+      guard({ session: { userId: own }, params: { userId: own.toUpperCase() } }, res, next);
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(next).not.toHaveBeenCalled();
+      guard({ session: { userId: own }, params: { userId: "507f1f77bcf86cd799439012" } }, res, next);
+      expect(next).toHaveBeenCalledOnce();
+      Features.externalAuthenticationSystemUsed.mockReturnValue(false);
+    });
+
     it("rejects a malformed userId or projectId with 400 before the handler runs", () => {
       Features.hasFeature.mockReturnValue(true);
       const mockWebRouter = { get: vi.fn(), post: vi.fn(), use: vi.fn(), param: vi.fn() };
@@ -319,19 +353,19 @@ describe("AdminUserManagementRouter", () => {
       const validatorFor = (name) =>
         mockWebRouter.param.mock.calls.find((call) => call[0] === name)[1];
       const res = { status: vi.fn().mockReturnThis(), json: vi.fn() };
-      const req = { path: "/admin/users/api/users/nope/projects" };
+      const req = { path: "/admin/users/api/users/nope/projects", params: {} };
 
       const next = vi.fn();
-      validatorFor("userId")(req, res, next, "507f1f77bcf86cd79943901x");
+      validatorFor("userId")(req, res, next, "507f1f77bcf86cd79943901x", "userId");
       expect(res.status).toHaveBeenCalledWith(400);
       expect(res.json).toHaveBeenCalledWith({ error: "invalid_user_id" });
       expect(next).not.toHaveBeenCalled();
 
-      validatorFor("projectId")(req, res, next, "123456789012");
+      validatorFor("projectId")(req, res, next, "123456789012", "projectId");
       expect(res.json).toHaveBeenLastCalledWith({ error: "invalid_project_id" });
       expect(next).not.toHaveBeenCalled();
 
-      validatorFor("userId")(req, res, next, "507f1f77bcf86cd799439011");
+      validatorFor("userId")(req, res, next, "507f1f77bcf86cd799439011", "userId");
       expect(next).toHaveBeenCalledTimes(1);
     });
 

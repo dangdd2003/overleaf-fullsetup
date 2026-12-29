@@ -92,7 +92,7 @@ function NavigationDropdown({
 
   useEffect(() => {
     if (isTrashActive) {
-      setTitle(t('trash'))
+      setTitle(t('trash_page_title'))
       return
     }
 
@@ -218,7 +218,7 @@ function NavigationDropdown({
                   setView('trash')
                 }}
               >
-                {t('trash')}
+                {t('trash_page_title')}
               </OLDropdownItem>
             </li>
           </>
@@ -255,7 +255,7 @@ function NavigationDropdown({
                   setView('top')
                 }}
               >
-                {t('trash')}
+                {t('trash_page_title')}
               </OLDropdownItem>
             </li>
             <li role="none">

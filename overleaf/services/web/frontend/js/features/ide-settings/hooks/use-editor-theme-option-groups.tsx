@@ -36,7 +36,7 @@ export function useEditorThemesOptionGroups() {
     const legacyEditorThemeOptions: Array<Option> =
       legacyEditorThemes?.map(({ name: theme }) => ({
         value: theme,
-        label: getThemeName(theme) + ' (Legacy)',
+        label: t('editor_theme_legacy', { theme: getThemeName(theme) }),
       })) ?? []
 
     const groups = []

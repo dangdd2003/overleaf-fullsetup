@@ -1,4 +1,9 @@
-import { StateEffect, StateField } from '@codemirror/state'
+import { Facet, StateEffect, StateField } from '@codemirror/state'
+
+/** The name of the open document, for extensions that only have the state. */
+export const openDocName = Facet.define<string, string | undefined>({
+  combine: values => values[0],
+})
 
 export const docName = (docName: string) =>
   StateField.define<string>({
@@ -13,6 +18,7 @@ export const docName = (docName: string) =>
       }
       return value
     },
+    provide: field => openDocName.from(field),
   })
 
 export const setDocNameEffect = StateEffect.define<string>()

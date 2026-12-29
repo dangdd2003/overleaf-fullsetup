@@ -4,7 +4,10 @@ import { Transaction, Text } from '@codemirror/state'
 const metadataChangeRe = /\\(documentclass|usepackage|RequirePackage|label)\b/
 const optionChangeRe = /\b(label)=/
 
-export const metadata = () => [
+export const metadata = (
+  isMetadata = (line: string) =>
+    metadataChangeRe.test(line) || optionChangeRe.test(line)
+) => [
   // trigger metadata reload if edited line contains metadata-related commands
   EditorView.updateListener.of(update => {
     if (update.docChanged) {
@@ -27,7 +30,7 @@ export const metadata = () => [
             const toLine = doc.lineAt(to).number
 
             for (const line of doc.iterLines(fromLine, toLine + 1)) {
-              if (metadataChangeRe.test(line) || optionChangeRe.test(line)) {
+              if (isMetadata(line)) {
                 needsMetadataUpdate = true
                 return
               }

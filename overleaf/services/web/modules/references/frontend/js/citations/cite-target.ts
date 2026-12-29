@@ -1,5 +1,12 @@
 import type { EditorState } from '@codemirror/state'
 import { getBibkeyArgumentNode } from '@/features/source-editor/utils/tree-operations/ancestors'
+import { isTypst } from '@/features/source-editor/languages/typst/state'
+import {
+  typstCiteAt,
+  type TypstCite,
+  type TypstPlace,
+  writeCitations,
+} from './typst-cite'
 
 /** The part of a cite command's key list that the picker works on. */
 export type CiteTarget = {
@@ -13,11 +20,17 @@ export type CiteTarget = {
   keys: string[]
   // Text at the cursor that is not a key of the project, so a search
   typed: string
+  // In a Typst file, the citation and where the keys go
+  typst?: { cite: TypstCite; place: TypstPlace }
 }
 
-/** The inside of the braces around the cursor, in any cite command. */
+/**
+ * The inside of the braces around the cursor, in any cite command. In Typst,
+ * the one key of the citation.
+ */
 export function keyListAt(state: EditorState) {
   const { head } = state.selection.main
+  if (isTypst(state)) return typstCiteAt(state, head)
   const node = getBibkeyArgumentNode(state, head)
   if (!node || state.sliceDoc(node.from, node.from + 1) !== '{') return null
   const from = node.from + 1
@@ -36,6 +49,7 @@ export function typedAt(state: EditorState, pos: number) {
   const list = keyListAt(state)
   if (!list || pos < list.from || pos > list.to) return null
   const before = state.sliceDoc(list.from, pos)
+  if (isTypst(state)) return { from: list.from, text: before, otherKeys: [] }
   const start = before.lastIndexOf(',') + 1
   const typed = before.slice(start)
   const text = typed.trimStart()
@@ -53,6 +67,7 @@ export function citeTargetAt(
   state: EditorState,
   isKey: (text: string) => boolean
 ): CiteTarget | null {
+  if (isTypst(state)) return typstTargetAt(state, isKey)
   const list = keyListAt(state)
   if (!list) return null
   const tokens = [
@@ -87,12 +102,41 @@ export function citeTargetAt(
   return { ...target, from: at, to: at }
 }
 
+/** As in LaTeX: what is selected or half typed is replaced, a key is kept. */
+function typstTargetAt(
+  state: EditorState,
+  isKey: (text: string) => boolean
+): CiteTarget | null {
+  const { main } = state.selection
+  const cite = typstCiteAt(state, main.head)
+  if (!cite || main.from < cite.start || main.to > cite.to + 1) return null
+  let { from, to } = cite
+  let key = state.sliceDoc(from, to)
+  if (cite.form === '@') {
+    key = key.replace(/(?<![.:])[.:]+$/, '')
+    to = from + key.length
+    if (main.head > to) return null
+  } else if (cite.form === '"') {
+    key = key.replace(/\\(["\\])/g, '$1')
+  }
+  const target = { from, to, listFrom: from, listTo: to, keys: [], typed: '' }
+  const at = (place: TypstPlace) => ({ cite: { ...cite, to }, place })
+  if (key && !main.empty) {
+    return { ...target, keys: [key], typst: at('replace') }
+  }
+  if (!key || !isKey(key)) {
+    return { ...target, typed: key, typst: at('replace') }
+  }
+  return { ...target, typst: at(main.head > from ? 'after' : 'before') }
+}
+
 /** The edit that puts keys in the target, with the commas they need. */
 export function insertKeys(
   state: EditorState,
-  { from, to, listFrom, listTo }: CiteTarget,
+  { from, to, listFrom, listTo, typst }: CiteTarget,
   keys: string[]
 ) {
+  if (typst) return writeCitations(state, typst.cite, typst.place, keys)
   const isSeparator = (at: number) => /[ \t,]/.test(state.sliceDoc(at, at + 1))
   while (from > listFrom && isSeparator(from - 1)) from--
   while (to < listTo && isSeparator(to)) to++

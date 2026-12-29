@@ -8,7 +8,7 @@ import {
   resolveDockerHostUrl,
   validateSafeProviderBaseUrl,
 } from "./AiAssistProviders.mjs";
-import { ProviderError } from "./AiAssistErrors.mjs";
+import { cancelledError, ProviderError } from "./AiAssistErrors.mjs";
 import { providerFetch } from "./connectors/ConnectorFetch.mjs";
 import {
   isUpstreamAiSearchSupported,
@@ -21,6 +21,7 @@ import {
   clip,
   collapse,
   isoDay,
+  scrubSecrets,
   webError,
 } from "./web-fetch/util.mjs";
 import { apiJson, apiRequest } from "./web-fetch/api.mjs";
@@ -279,6 +280,37 @@ function joinedText(passages) {
 function langsearchRange(start, end) {
   const today = new Date().toISOString().slice(0, 10);
   return `${start}..${end ?? (start > today ? start : today)}`;
+}
+
+/** One search call, over all the providers it tries. */
+const SEARCH_DEADLINE_MS = 45_000;
+/** Told to the model with every failed search, so it does not fill the gap. */
+const NO_LIVE_RESULTS_ADVICE =
+  "No live results came back. Do not name or cite any paper, page or fact as found by this search; tell the user the search failed.";
+const LIVE_SEARCH_FAILED_NOTICE =
+  "The live web search failed. The results listed are only pages read earlier. Tell the user, and do not present anything else as found by this search.";
+
+/**
+ * Runs one provider call under a time limit, joined to the caller's signal. The
+ * caller's abort stays an abort; running out of time is a provider failure.
+ */
+async function withinTime(ms, signal, run) {
+  const limit = new AbortController();
+  const timer = setTimeout(() => limit.abort(), ms);
+  try {
+    return await run(AbortSignal.any([signal, limit.signal].filter(Boolean)));
+  } catch (err) {
+    if (isSearchBillingFailure(err)) throw err;
+    if (signal?.aborted) throw cancelledError();
+    if (limit.signal.aborted) {
+      throw webError(`No answer within ${Math.round(ms / 1000)}s.`, {
+        kind: "network",
+      });
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** Longer search queries are refused: no real query is this long. */
@@ -2015,7 +2047,7 @@ export function buildEndpointPool(settings) {
 const WEB_SEARCH_SPEC = {
   name: "web_search",
   description:
-    "Search the web for facts that may have changed, or for sources you cannot name, such as a package's current options, a recent change to LaTeX, or a paper to cite. Skip it for general knowledge, explanations, brainstorming and writing that needs no sources: answer those directly. Returns the top results, each numbered as a source [n] to cite by that number, with title, URL, publication date when known and a snippet. A snippet is a pointer: read the page with web_fetch before relying on a detail. Searches are limited per message, so write one focused query; a URL the user gave is read with web_fetch directly.",
+    "Search the web for facts that may have changed, or for sources you cannot name, such as a package's current options, a recent change to LaTeX, or a paper to cite. Skip it for general knowledge, explanations, brainstorming and writing that needs no sources: answer those directly. Returns the top results, each numbered as a source [n] to cite by that number, with title, URL, publication date when known and a snippet. A snippet is a pointer: read the page with web_fetch before relying on a detail. Write one focused query; a URL the user gave is read with web_fetch directly.",
   parameters: {
     type: "object",
     properties: {
@@ -2332,7 +2364,8 @@ export class AiAssistWebTools {
           typeof call.args?.query === "string" &&
           call.result &&
           typeof call.result === "object" &&
-          !call.result.error
+          !call.result.error &&
+          !call.result.liveSearchFailed
         ) {
           const key = queryKey(call.args.query, call.args.source);
           if (key) this.searchedQueries.add(key);
@@ -2431,6 +2464,7 @@ export class AiAssistWebTools {
             this.search(args, { signal, cacheTextKey: key, source }),
           );
           if (result?.error) return result;
+          if (result.liveSearchFailed) return result;
           if (key) this.searchedQueries.add(key);
           return repeated
             ? { ...result, notice: REPEATED_SEARCH_NOTICE }
@@ -2442,7 +2476,14 @@ export class AiAssistWebTools {
       return { error: `Unknown tool: ${name}` };
     } catch (err) {
       if (err instanceof SearchReceiptError) throw err;
-      const error = err?.message || "The web request failed.";
+      let error = err?.message || "The web request failed.";
+      if (
+        name === "web_search" &&
+        !isSearchBillingFailure(err) &&
+        !["aborted", "aiFeaturesDisabled"].includes(err?.code)
+      ) {
+        error = `${error.replace(/\.*$/, "")}. ${NO_LIVE_RESULTS_ADVICE}`;
+      }
       if (name !== "web_fetch" || ["aborted", "aiFeaturesDisabled"].includes(err?.code)) {
         return { error };
       }
@@ -2522,7 +2563,8 @@ export class AiAssistWebTools {
       let hits = useCache && age > 0 && this.caches.searches.get(key, age);
       if (hits) await this._chargeCachedSearch(source);
       else {
-        hits = await this._freshSearch(() => searchAcademic({ source: args.source, query, limit: 20, ...this.fetcher.adapterContext({ signal }) }), source);
+        hits = await this._freshSearch(() => withinTime(SEARCH_DEADLINE_MS, signal, limited =>
+          searchAcademic({ source: args.source, query, limit: 20, ...this.fetcher.adapterContext({ signal: limited }) })), source);
         if (useCache && age > 0 && hits.results.length) this.caches.searches.set(key, hits);
       }
       return { provider: args.source, query, results: hits.results.map(hit => ({ ...hit, source: this._source(hit.url, hit).n })) };
@@ -2585,18 +2627,30 @@ export class AiAssistWebTools {
       }
       const errors = [];
       let zeroResultAnswer = null;
+      // One limit for the whole call. A provider with another to fall back on
+      // gets half of what is left, so a slow one leaves the next some time.
+      const endsAt = Date.now() + SEARCH_DEADLINE_MS;
+      const timeLeft = () => endsAt - Date.now();
+      const timeFor = (hasNext) =>
+        hasNext ? Math.ceil(timeLeft() / 2) : timeLeft();
+      const searchable = (endpoint) =>
+        SEARCH_PROVIDERS.has(endpoint.provider);
 
       if (this.hasUpstreamAiSearch()) {
-        for (const candidate of this.upstreamProviders) {
+        for (const [index, candidate] of this.upstreamProviders.entries()) {
+          if (timeLeft() <= 0) break;
           const idKey = JSON.stringify(upstreamAiSearchCacheIdentity(candidate));
           if (this._unsupportedUpstreams.has(idKey)) continue;
           if (this.userId !== undefined) await this._assertAiEnabled();
           try {
-            const upstream = await this._freshSearch(() => searchViaUpstreamAi(
-              candidate,
-              query,
-              { signal, fetchFn: this.upstreamFetchFn },
-            ), source, candidate.model);
+            const hasNext =
+              index < this.upstreamProviders.length - 1 ||
+              this.rotator.pool.some(searchable);
+            const upstream = await this._freshSearch(() => withinTime(timeFor(hasNext), signal, (limited) =>
+              searchViaUpstreamAi(candidate, query, {
+                signal: limited,
+                fetchFn: this.upstreamFetchFn,
+              })), source, candidate.model);
             const normalized = normalizeResults(
               upstream?.results,
               Infinity,
@@ -2621,7 +2675,7 @@ export class AiAssistWebTools {
             if (err?.unsupported) this._unsupportedUpstreams.add(idKey);
             errors.push({
               endpoint: `ai:${candidate.type}`,
-              message: err?.message || String(err),
+              message: scrubSecrets(err?.message || String(err), [candidate.apiKey]),
             });
           }
         }
@@ -2629,12 +2683,18 @@ export class AiAssistWebTools {
 
       if (!found) {
         const plan = this.rotator.plan("search");
-        outer: for (const { provider, endpoints } of plan) {
-          for (const endpoint of endpoints) {
+        outer: for (const [planIndex, { provider, endpoints }] of plan.entries()) {
+          for (const [keyIndex, endpoint] of endpoints.entries()) {
+            if (timeLeft() <= 0) break outer;
             if (this.userId !== undefined) await this._assertAiEnabled();
             try {
               const request = searchEndpointWithCount(endpoint);
-              let res = await this._freshSearch(() => this.searchEndpoint(request, query, signal), source);
+              // A hosted API's other keys are skipped when it times out
+              const hasNext =
+                plan.slice(planIndex + 1).some((later) => later.endpoints.some(searchable)) ||
+                Boolean(endpoint.baseUrl && endpoints.slice(keyIndex + 1).some(searchable));
+              let res = await this._freshSearch(() => withinTime(timeFor(hasNext), signal, (limited) =>
+                this.searchEndpoint(request, query, limited)), source);
 
               if (res && res.results && res.results.length > 0) {
                 this.rotator.success(endpoint, "search");
@@ -2672,11 +2732,18 @@ export class AiAssistWebTools {
         } else if (readPages.length > 0) {
           // Every endpoint failed, but pages already read still answer it
           await this._chargeCachedSearch(source);
-          found = { results: [] };
+          found = { results: [], liveSearchFailed: true };
         } else {
+          const tried = errors.map((e) => `[${e.endpoint}]: ${e.message}`).join("; ");
+          if (timeLeft() <= 0) {
+            throw webError(
+              `Web search timed out after ${SEARCH_DEADLINE_MS / 1000}s: ${tried}`,
+              { kind: "network" },
+            );
+          }
           throw webError(
             errors.length > 0
-              ? `All web search endpoints failed: ${errors.map((e) => `[${e.endpoint}]: ${e.message}`).join("; ")}`
+              ? `All web search endpoints failed: ${tried}`
               : "No web search endpoints available.",
           );
         }
@@ -2735,6 +2802,9 @@ export class AiAssistWebTools {
         ...result,
       })),
       ...(found.answers?.length ? { answers: found.answers } : {}),
+      ...(found.liveSearchFailed
+        ? { liveSearchFailed: true, notice: LIVE_SEARCH_FAILED_NOTICE }
+        : {}),
     };
   }
 

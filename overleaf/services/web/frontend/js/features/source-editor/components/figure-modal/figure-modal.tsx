@@ -27,6 +27,8 @@ import useEventListener from '../../../../shared/hooks/use-event-listener'
 import { prepareLines } from '../../utils/prepare-lines'
 import { FullSizeLoadingSpinner } from '@/shared/components/loading-spinner'
 import { isSvgFile } from '../../utils/file'
+import { insertFigure } from '../../languages/typst/commands'
+import { isTypst } from '../../languages/typst/state'
 import { PastedImageData } from '../../utils/paste-image'
 import { useFeatureFlag } from '@/shared/context/split-test-context'
 
@@ -246,6 +248,16 @@ const FigureModalContent = () => {
         view.state.selection.main
       )
 
+      if (isTypst(view.state)) {
+        insertFigure(view, pos, suffix, {
+          path,
+          width,
+          includeCaption,
+          includeLabel,
+        })
+        return
+      }
+
       const widthArgument =
         width !== undefined ? `[width=${width}\\linewidth]` : ''
       const caption = includeCaption ? `\n\t\\caption{\${Enter Caption}}` : ''
@@ -316,7 +328,7 @@ const FigureModalContent = () => {
   const onDelete = useCallback(() => {
     const figure = view.state.field<FigureData>(editFigureData, false)
     if (!figure) {
-      dispatch({ error: "Couldn't remove figure" })
+      dispatch({ error: t('couldnt_remove_figure') })
       return
     }
     view.dispatch({
@@ -329,7 +341,7 @@ const FigureModalContent = () => {
     })
     dispatch({ sourcePickerShown: false })
     hide()
-  }, [view, hide, dispatch])
+  }, [view, hide, dispatch, t])
 
   const onCancel = useCallback(() => {
     dispatch({ sourcePickerShown: false })

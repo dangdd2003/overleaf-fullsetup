@@ -14,6 +14,12 @@ import {
   parseSections,
   parseTodoNotes,
 } from '../parsers/latexSectionParser.js'
+import {
+  parseMarkdownOutline,
+  parseTypstOutline,
+} from '../parsers/outlineParsers.js'
+import { formatOf } from '../../../web/modules/ai-assist/shared/file-format.mjs'
+import { resolveTypstPath } from '../../../web/modules/ai-assist/shared/typst-scan.mjs'
 
 const EQUATION_ENVIRONMENTS = [
   'equation',
@@ -103,20 +109,43 @@ function locationList(items) {
     .join('; ')
 }
 
+const UNREAD_FORMATS = { typst: 'Typst', markdown: 'Markdown' }
+
+/** The parsers of scan_latex read LaTeX: on these they would report nothing. */
+function requireLatexPath(path) {
+  const docPath = requireFilePath(path)
+  const name = UNREAD_FORMATS[formatOf(docPath)]
+  if (name) {
+    throw new OverleafApiError(
+      CODES.VALIDATION_ERROR,
+      `${docPath} is a ${name} document, and this tool reads LaTeX only`,
+      400,
+      { hint: 'Use read_file, search_files or get_doc_outline instead.' }
+    )
+  }
+  return docPath
+}
+
+/** With no .tex to read, an empty scan of such a project would look clean. */
+async function requireLatexRoot(client, token, id) {
+  const { rootDocPath } = (await client.get(token, `/projects/${id}/tree`)) ?? {}
+  if (rootDocPath) requireLatexPath(rootDocPath)
+}
+
 async function readDoc(client, token, id, path) {
   const { content } = await client.get(token, `/projects/${id}/doc`, { path })
   return content ?? ''
 }
 
 /**
- * Every .tex document of the project in one batch request. Documents that
+ * Every document of one extension in one batch request. Documents that
  * could not be read come back with an error and are left out.
  *
  * @returns {Promise<{ path: string, content: string }[]>}
  */
-async function readTexDocs(client, token, id) {
+async function readDocsOf(client, token, id, ext = 'tex') {
   const { documents = [] } = await client.post(token, `/projects/${id}/docs/read`, {
-    ext: 'tex',
+    ext,
   })
   return documents
     .filter(doc => doc.content !== undefined)
@@ -133,10 +162,10 @@ async function readTexDocs(client, token, id) {
  */
 async function readScope(client, token, id, path) {
   if (path) {
-    const docPath = requireFilePath(path)
+    const docPath = requireLatexPath(path)
     return [{ path: docPath, content: await readDoc(client, token, id, docPath) }]
   }
-  return readTexDocs(client, token, id)
+  return readDocsOf(client, token, id)
 }
 
 /**
@@ -158,19 +187,51 @@ function resolveTarget(target, known) {
   return candidates.find(candidate => known.has(candidate)) ?? null
 }
 
+/** How get_doc_outline reads each format; anything else is read as LaTeX. */
+const OUTLINES = {
+  latex: {
+    ext: 'tex',
+    parse: text => ({
+      sections: parseSections(text),
+      includes: parseIncludes(text).filter(include =>
+        DOCUMENT_INCLUDES.has(include.command)
+      ),
+    }),
+    resolve: (from, target, known) => resolveTarget(target, known),
+    show: section => `\\${section.name}${section.starred ? '*' : ''}`,
+    showInclude: (command, target) => `\\${command}{${target}}`,
+  },
+  typst: {
+    ext: 'typ',
+    parse: parseTypstOutline,
+    // the path starts at the root already, so this is the same lookup
+    resolve: (from, target, known) =>
+      resolveTarget(resolveTypstPath(from, target), known),
+    show: section => '='.repeat(section.level),
+    showInclude: (command, target) => `#${command} "${target}"`,
+  },
+  markdown: {
+    parse: parseMarkdownOutline,
+    show: section => '#'.repeat(section.level),
+  },
+}
+
+const outlineOf = path => OUTLINES[formatOf(path)] ?? OUTLINES.latex
+
 /**
- * Headings of a document, optionally followed through its \input and \include
- * commands in reading order. Each heading keeps the path of its own file, and
+ * Headings of a document, optionally followed through its includes in reading
+ * order. Each heading keeps the path of its own file, and
  * line ranges stay relative to that file so read_file can fetch them.
  *
- * With followIncludes, every .tex document is fetched in one batch up front,
+ * With followIncludes, every document of the root's format is fetched in one batch up front,
  * so walking the includes costs no further requests.
  */
 async function collectOutline(client, token, id, rootPath, followIncludes) {
-  const [tree, batch] = followIncludes
+  const format = outlineOf(rootPath)
+  const [tree, batch] = followIncludes && format.ext
     ? await Promise.all([
         client.get(token, `/projects/${id}/tree`),
-        readTexDocs(client, token, id),
+        readDocsOf(client, token, id, format.ext),
       ])
     : [null, []]
   const known = knownProjectPaths(tree)
@@ -187,10 +248,9 @@ async function collectOutline(client, token, id, rootPath, followIncludes) {
     visited.add(docPath)
     documents.push(docPath)
     const content = await contentOf(docPath)
-    const sections = parseSections(content).map(section => ({ ...section, path: docPath }))
-    const includes = parseIncludes(content).filter(include =>
-      DOCUMENT_INCLUDES.has(include.command)
-    )
+    const parsed = format.parse(content)
+    const sections = parsed.sections.map(section => ({ ...section, path: docPath }))
+    const { includes } = parsed
     if (depth === 0) rootIncludes = includes.length
     if (!followIncludes) {
       outline.push(...sections)
@@ -206,8 +266,10 @@ async function collectOutline(client, token, id, rootPath, followIncludes) {
         outline.push(step.section)
         continue
       }
-      const target = resolveTarget(step.include.path, known)
-      if (target === null || !/\.tex$/i.test(target)) {
+      // a package is not a file of the project
+      if (step.include.path.startsWith('@')) continue
+      const target = format.resolve(docPath, step.include.path, known)
+      if (target === null || !target.toLowerCase().endsWith(`.${format.ext}`)) {
         unresolvedIncludes.push({
           path: docPath,
           line: step.include.line,
@@ -240,9 +302,9 @@ function renderOutline(outline, multiDoc) {
     }
     const indent = '  '.repeat(section.level - minLevel)
     out.push(
-      `${indent}L${section.startLine}-${section.endLine} \\${section.name}${
-        section.starred ? '*' : ''
-      } ${oneLine(section.title)}`
+      `${indent}L${section.startLine}-${section.endLine} ${outlineOf(
+        section.path
+      ).show(section)} ${oneLine(section.title)}`
     )
   }
   return out.join('\n')
@@ -349,7 +411,7 @@ export function registerLatexTools(server, { client, staticToken }) {
     {
       title: 'Get document outline',
       description:
-        'Outline a LaTeX document: its headings with the startLine-endLine each spans, for read_file. followIncludes also walks \\input and \\include files in reading order.',
+        'Outline a LaTeX, Typst or Markdown document: its headings with the startLine-endLine each spans, for read_file. followIncludes also walks included files in reading order.',
       annotations: READ_ONLY,
       inputSchema: z.object({
         projectId,
@@ -358,7 +420,7 @@ export function registerLatexTools(server, { client, staticToken }) {
           .boolean()
           .optional()
           .default(false)
-          .describe('Also outline the \\input and \\include files'),
+          .describe('Also outline the included files'),
       }),
       outputSchema: envelope(
         looseObject({
@@ -371,7 +433,7 @@ export function registerLatexTools(server, { client, staticToken }) {
             .array(
               looseObject({
                 path: z.string().describe('Document the heading is in'),
-                name: z.string().describe('Sectioning command, e.g. section or subsection'),
+                name: z.string().describe('Sectioning command, e.g. section; heading for Typst and Markdown'),
                 level: z
                   .number()
                   .int()
@@ -425,7 +487,8 @@ export function registerLatexTools(server, { client, staticToken }) {
           unresolvedIncludes,
         },
         warnings: unresolvedIncludes.map(
-          inc => `${inc.path}:${inc.line} \\${inc.command}{${inc.target}} not found`
+          inc =>
+            `${inc.path}:${inc.line} ${outlineOf(inc.path).showInclude(inc.command, inc.target)} not found`
         ),
         nextSteps: hint ? [hint] : undefined,
       })
@@ -477,12 +540,16 @@ export function registerLatexTools(server, { client, staticToken }) {
       const token = tokenFrom(ctx, staticToken)
       const docs = await readScope(client, token, id, path)
       const base = { aspect, documentsScanned: docs.length }
-      const respond = (items, text, extra = {}) =>
-        okResult({
+      const respond = async (items, text, extra = {}) => {
+        if (!path && docs.length === 0) {
+          await requireLatexRoot(client, token, id)
+        }
+        return okResult({
           summary: `${items.length} ${aspect} in ${docs.length} docs`,
           text,
           data: { ...base, count: items.length, items, ...extra },
         })
+      }
 
       switch (aspect) {
         case 'citations': {

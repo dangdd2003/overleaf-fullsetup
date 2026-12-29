@@ -12,6 +12,7 @@ import { isSplitTestEnabled } from '@/utils/splitTestUtils'
 import SplitTestBadge from '@/shared/components/split-test-badge'
 import { useEffect } from 'react'
 import { useEditorAnalytics } from '@/shared/hooks/use-editor-analytics'
+import { useDetachCompileContext as useCompileContext } from '@/shared/context/detach-compile-context'
 
 // NOTE: this component is only mounted when the modal is open
 export default function WordCountModalContent({
@@ -22,13 +23,16 @@ export default function WordCountModalContent({
   const { t } = useTranslation()
 
   const { sendEvent } = useEditorAnalytics()
+  const { isTypstProject } = useCompileContext()
+  // texcount, on the server, only reads LaTeX
+  const isClient = isTypstProject || isSplitTestEnabled('word-count-client')
 
   useEffect(() => {
     // record when the word count modal is opened
     sendEvent('word-count-opened', {
-      mode: isSplitTestEnabled('word-count-client') ? 'client' : 'server',
+      mode: isClient ? 'client' : 'server',
     })
-  }, [sendEvent])
+  }, [sendEvent, isClient])
 
   return (
     <>
@@ -43,11 +47,7 @@ export default function WordCountModalContent({
       </OLModalHeader>
 
       <OLModalBody>
-        {isSplitTestEnabled('word-count-client') ? (
-          <WordCountClient />
-        ) : (
-          <WordCountServer />
-        )}
+        {isClient ? <WordCountClient /> : <WordCountServer />}
       </OLModalBody>
 
       <OLModalFooter>

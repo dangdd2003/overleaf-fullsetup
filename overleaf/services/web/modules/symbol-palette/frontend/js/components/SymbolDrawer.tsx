@@ -17,6 +17,9 @@ import { useEditorPropertiesContext } from '@/features/ide-react/context/editor-
 import { EditorViewContext } from '@/features/ide-react/context/editor-view-context'
 import type { SymbolCategory, SymbolEntry } from '../data/types'
 import { getCachedSymbols, getCatalogCategories, loadSymbols } from '../data/loadSymbols'
+import { toTypstSymbols } from '../data/typst'
+import { EditorOpenDocContext } from '@/features/ide-react/context/editor-open-doc-context'
+import { isTypstFile } from '@/shared/utils/typst'
 import { isCompilerSupported } from '../editor/ensurePackage'
 import { useSymbolSearch } from '../hooks/useSymbolSearch'
 import { useCustomProjectSymbols, useProjectSymbols } from '../hooks/useProjectSymbols'
@@ -34,8 +37,14 @@ export default function SymbolDrawer() {
   const projectCtx = useContext(ProjectContext)
   const activeCompiler = projectCtx?.project?.compiler ?? 'pdflatex'
 
-  const [catalog, setCatalog] = useState<readonly SymbolEntry[]>(
+  const [symbols, setSymbols] = useState<readonly SymbolEntry[]>(
     () => getCachedSymbols() ?? []
+  )
+  const openDocName = useContext(EditorOpenDocContext)?.openDocName
+  const inTypstFile = Boolean(openDocName && isTypstFile(openDocName))
+  const catalog = useMemo(
+    () => (inTypstFile ? toTypstSymbols(symbols) : symbols),
+    [inTypstFile, symbols]
   )
   const [isLoading, setIsLoading] = useState(() => getCachedSymbols() === null)
   const [query, setQuery] = useState('')
@@ -56,7 +65,7 @@ export default function SymbolDrawer() {
     loadSymbols()
       .then((list) => {
         if (mounted) {
-          setCatalog(list)
+          setSymbols(list)
           setIsLoading(false)
         }
       })

@@ -98,6 +98,53 @@
     color: var(--content-secondary-themed);
   }
 
+  .modal-header .modal-title {
+    font-size: var(--font-size-03);
+    font-weight: 400;
+    line-height: var(--line-height-03);
+  }
+
+  .btn,
+  .modal-header .btn-close {
+    --bs-btn-focus-box-shadow: 0 0 0 2px var(--blue-30);
+    --bs-btn-close-focus-shadow: 0 0 0 2px var(--blue-30);
+  }
+
+  .references-search-style-description {
+    margin: 0 0 var(--spacing-06);
+    color: var(--content-secondary-themed);
+  }
+
+  .references-search-unavailable {
+    // The dark theme's input colours would otherwise make it look enabled
+    .form-control {
+      --input-field-color: var(--content-disabled);
+      --input-field-bg: var(--bg-disabled-themed);
+      --input-field-border-color: var(--border-disabled-themed);
+    }
+
+    .form-label,
+    .references-search-style-description {
+      color: var(--content-disabled-themed);
+    }
+
+    .form-control-end-icon {
+      color: var(--content-disabled);
+    }
+  }
+
+  .notification {
+    margin-top: var(--spacing-06);
+
+    p {
+      margin: 0;
+    }
+
+    .btn {
+      font-weight: 600;
+    }
+  }
+
   // Looks like the selects around it
   .select-wrapper.dropdown {
     display: block;

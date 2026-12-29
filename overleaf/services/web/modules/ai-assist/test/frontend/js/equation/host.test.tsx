@@ -7,6 +7,7 @@ import { EditorSelection, EditorState } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import customLocalStorage from '@/infrastructure/local-storage'
 import { clearFastSettings, clearSettings, writeFastSettings, writeSettings } from '../../../../frontend/js/features/ai-assist/provider-store'
+import { typst } from '@/features/source-editor/languages/typst'
 import { LaTeXLanguage } from '@/features/source-editor/languages/latex/latex-language'
 import {
   CodeMirrorStateContext,
@@ -52,7 +53,12 @@ function ndjson(...chunks: object[]) {
 const reply = (text: string) => ndjson({ type: 'text', text })
 
 /** A real EditorView whose state reaches React the way the editor does it. */
-function renderEditor(doc: string, selection: { from: number; to: number }, ui: ReactNode) {
+function renderEditor(
+  doc: string,
+  selection: { from: number; to: number },
+  ui: ReactNode,
+  language = new LanguageSupport(LaTeXLanguage)
+) {
   const parent = document.createElement('div')
   document.body.appendChild(parent)
   let publish: (state: EditorState) => void = () => {}
@@ -61,7 +67,7 @@ function renderEditor(doc: string, selection: { from: number; to: number }, ui: 
       doc,
       selection: EditorSelection.single(selection.from, selection.to),
       extensions: [
-        new LanguageSupport(LaTeXLanguage),
+        language,
         writingToolsExtension(),
         texGptExtension(),
         equationExtension(),
@@ -362,5 +368,32 @@ describe('equation: host with images', function () {
     await dropImage()
     fireEvent.click(screen.getByRole('button', { name: /^Generate$/ }))
     expect(await screen.findByText('AI cannot read images here. Please describe the equation in words.')).to.exist
+  })
+
+  it('writes Typst in a .typ file and shows it typeset', async function () {
+    fetchMock.post(
+      CHAT,
+      reply(
+        '<equation form="display">E = m c^2</equation>' +
+          '<passage>The energy of a body at rest is given by<equation/> where $m$ is its mass.</passage>'
+      )
+    )
+    const view = renderEditor(
+      DOC,
+      { from: CURSOR, to: CURSOR },
+      <EquationHost />,
+      typst()
+    )
+    openDialog(view)
+    generate('mass-energy')
+    const insert = await enabled(/^Insert/)
+    expect(requestBody().request.system).to.include('You write the Typst')
+    expect(requestBody().editorFeature).to.equal('equation')
+    expect(screen.getByText('Typst')).to.exist
+    expect(screen.getByRole('img', { name: /E/ })).to.exist
+    fireEvent.click(insert)
+    expect(view.state.doc.toString()).to.equal(
+      'The energy of a body at rest is given by\n$ E = m c^2 $\nwhere $m$ is its mass.'
+    )
   })
 })

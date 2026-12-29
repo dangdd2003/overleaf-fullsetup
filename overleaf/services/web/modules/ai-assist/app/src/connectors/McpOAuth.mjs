@@ -408,13 +408,27 @@ export async function resolveClient({ connector, as, fetch = connectorFetch }) {
   throw new OAuthClientRequiredError()
 }
 
-/** The secret that goes with the connector's current client, if any. */
-async function clientSecretFor(connector, credentials) {
+/**
+ * The secret that goes with the connector's current client, if any. The secret
+ * of a registered client is shared by everyone on this instance, and a
+ * connector's owner can enter any token URL, so it is given out only for the
+ * token endpoint that the server which issued it names now.
+ */
+async function clientSecretFor({ connector, credentials, tokenUrl, fetch }) {
   const registration = connector.oauth?.registration
   if (registration === 'custom') return credentials?.clientSecret || null
   if (registration === 'dcr' && connector.oauth?.issuer) {
     const doc = await sharedDcrClient(connector.oauth.issuer)
     if (doc?.clientSecret) {
+      const as = await discoverAuthorizationServerMetadata({
+        issuer: connector.oauth.issuer,
+        fetch,
+      })
+      if (as.token_endpoint !== tokenUrl) {
+        throw new Error(
+          "The token URL is not the one of the server this app is registered with. Clear it in the connector's advanced settings and sign in again, or add your own OAuth client."
+        )
+      }
       return openSharedClientSecret(connector.oauth.issuer, doc)
     }
   }
@@ -578,7 +592,12 @@ export async function startAuthorization({
 
 async function tokenRequest({ connector, credentials, tokenUrl, params, fetch }) {
   const clientId = connector.oauth.clientId || connector.oauth.customClientId
-  const clientSecret = await clientSecretFor(connector, credentials)
+  const clientSecret = await clientSecretFor({
+    connector,
+    credentials,
+    tokenUrl,
+    fetch,
+  })
   const body = new URLSearchParams(params)
   const headers = {
     'Content-Type': 'application/x-www-form-urlencoded',

@@ -162,6 +162,8 @@ async function perDay({ previous } = {}) {
         'project-exported-docx',
         'project-exported-markdown',
         'project-exported-html',
+        'project-exported-html5',
+        'project-exported-epub',
       ],
       since
     ),
@@ -255,6 +257,8 @@ async function exportFormats() {
     'project-exported-docx': 'docx',
     'project-exported-markdown': 'markdown',
     'project-exported-html': 'html',
+    'project-exported-html5': 'html5',
+    'project-exported-epub': 'epub',
   }
   const rows = await auditCounts(
     db.projectAuditLogEntries,

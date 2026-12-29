@@ -459,9 +459,9 @@ export function createCloudJobs({ provider, jobs, links, userAccess, openAccount
     }
   }
 
-  async function requireLinked(userId, { access }) {
+  async function requireLinked(userId) {
     const { allowed, identity } = await userAccess(userId)
-    if (access && !allowed) throw Object.assign(new Error('Sync is turned off for this account'), { code: 'disabled_by_admin' })
+    if (!allowed) throw Object.assign(new Error('Sync is turned off for this account'), { code: 'disabled_by_admin' })
     if (!identity) throw Object.assign(new Error('Account is not linked'), { code: 'not_linked' })
     return identity
   }
@@ -478,7 +478,7 @@ export function createCloudJobs({ provider, jobs, links, userAccess, openAccount
       login,
       providerLimit,
       handle(async (userId, req) => {
-        await requireLinked(userId, { access: true })
+        await requireLinked(userId)
         const job = await createSyncJob(userId, req.body?.projectIds, true)
         syncRunner.kick()
         return { status: 202, json: { job: syncRunner.serialize(job) } }
@@ -496,7 +496,7 @@ export function createCloudJobs({ provider, jobs, links, userAccess, openAccount
       `${base}/import-folders`,
       login,
       providerLimit,
-      handle(async userId => ({ json: { folders: await listImportableFolders(userId, await requireLinked(userId, { access: false })) } }))
+      handle(async userId => ({ json: { folders: await listImportableFolders(userId, await requireLinked(userId)) } }))
     )
     router.get(`${base}/import-job`, login, handle(async userId => ({ json: { job: importRunner.serialize(await importRunner.latest(userId)) } })))
     router.post(
@@ -504,7 +504,7 @@ export function createCloudJobs({ provider, jobs, links, userAccess, openAccount
       login,
       providerLimit,
       handle(async (userId, req) => {
-        const identity = await requireLinked(userId, { access: true })
+        const identity = await requireLinked(userId)
         const job = await createImportJob(userId, identity, req.body?.folderIds)
         importRunner.kick()
         return { status: 202, json: { job: importRunner.serialize(job) } }
@@ -540,6 +540,13 @@ export function createCloudJobs({ provider, jobs, links, userAccess, openAccount
       await db.createIndex(
         { provider: 1, kind: 1, userId: 1 },
         { unique: true, partialFilterExpression: { active: true } }
+      )
+      // Covers latest(userId) sorted by createdAt descending
+      await db.createIndex({ provider: 1, kind: 1, userId: 1, createdAt: -1 })
+      // Covers claim() over active jobs ordered by createdAt ascending
+      await db.createIndex(
+        { provider: 1, kind: 1, createdAt: 1 },
+        { partialFilterExpression: { active: true } }
       )
       // Active jobs have no finishedAt, so they never expire
       await db.createIndex({ finishedAt: 1 }, { expireAfterSeconds: 30 * 24 * 60 * 60 })

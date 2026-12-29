@@ -7,6 +7,7 @@ import type { TFunction } from 'i18next'
 import { resetMeta } from '../../../../../test/frontend/helpers/reset-meta'
 import LibraryRoot from '../../../frontend/js/library/library-root'
 import TrashPageTabs from '@/features/project-list/components/trash/trash-page-tabs'
+import { ProjectListProvider } from '@/features/project-list/context/project-list-context'
 import referencesTrashTab from '../../../frontend/js/entry/trash-page-tab'
 
 const LIST = '/library/references?trashed=false'
@@ -84,6 +85,31 @@ describe('My Library page', function () {
     expect(screen.queryByRole('progressbar', { name: 'Library storage' })).to.not
       .exist
     expect(screen.queryByText('Maximum Library storage reached')).to.not.exist
+  })
+
+  it('counts the projects per tag in the sidebar when they are not in the page', async function () {
+    window.metaAttributesCache.delete('ol-prefetchedProjectsBlob')
+    window.metaAttributesCache.set('ol-tags', [
+      { _id: 't1', name: 'Thesis', project_ids: ['p1', 'p2'] },
+    ])
+    fetchMock.removeRoutes()
+    fetchMock.get(LIST, { entries: [], usedBytes: 0, limitBytes: 1024 })
+    fetchMock.post('/api/project', {
+      totalSize: 3,
+      projects: ['p1', 'p2', 'p3'].map(id => ({
+        id,
+        name: id,
+        archived: false,
+        trashed: false,
+      })),
+    })
+    fetchMock.catch({})
+    render(<LibraryRoot trashed={false} />)
+    const tag = await screen.findByRole('button', { name: /^Thesis/ })
+    await waitFor(() => expect(tag.textContent).to.contain('(2)'))
+    expect(
+      screen.getByRole('button', { name: /^Uncategorized/ }).textContent
+    ).to.contain('(1)')
   })
 
   describe('when a sync stopped because the Library is full', function () {
@@ -283,22 +309,61 @@ describe('My Library page', function () {
 })
 
 describe('References trash tab', function () {
+  const renderTabs = (tabs: React.ReactElement) =>
+    render(<ProjectListProvider>{tabs}</ProjectListProvider>)
+
   beforeEach(function () {
     resetMeta()
+    window.metaAttributesCache.set('ol-prefetchedProjectsBlob', {
+      totalSize: 3,
+      projects: [
+        { id: 'p1', name: 'One', trashed: true, archived: false },
+        { id: 'p2', name: 'Two', trashed: true, archived: false },
+        { id: 'p3', name: 'Three', trashed: false, archived: false },
+      ],
+    })
+    fetchMock.get('/library/references/trashed-count', { count: 4 })
+  })
+
+  afterEach(function () {
+    fetchMock.removeRoutes().clearHistory()
   })
 
   it('is hidden when the Library is off', function () {
     enableLibrary(false)
     expect(referencesTrashTab(((key: string) => key) as TFunction)).to.be.null
-    const { container } = render(<TrashPageTabs activeTab="projects" />)
+    const { container } = renderTabs(<TrashPageTabs activeTab="projects" />)
     expect(container.querySelector('.trash-page-tabs')).to.be.null
+    expect(
+      fetchMock.callHistory.called('/library/references/trashed-count')
+    ).to.be.false
+  })
+
+  it('shows how many projects and references are in the trash', async function () {
+    enableLibrary(true)
+    renderTabs(<TrashPageTabs activeTab="projects" />)
+    expect(await screen.findByRole('link', { name: 'References (4)' })).to.exist
+    const active = screen.getByRole('link', { current: 'page' })
+    expect(active.textContent).to.equal('Projects (2)')
+  })
+
+  it('shows no number when the references cannot be counted', async function () {
+    fetchMock.removeRoutes().clearHistory()
+    fetchMock.get('/library/references/trashed-count', 500)
+    enableLibrary(true)
+    renderTabs(<TrashPageTabs activeTab="projects" />)
+    await fetchMock.callHistory.flush(true)
+    expect(screen.getByRole('link', { name: 'References' })).to.exist
   })
 
   it('is listed next to Projects when the Library is on', function () {
     enableLibrary(true)
-    render(<TrashPageTabs activeTab="references" />)
+    renderTabs(<TrashPageTabs activeTab="references" referencesCount={1} />)
     const active = screen.getByRole('link', { current: 'page' })
-    expect(active.textContent).to.equal('References')
+    expect(active.textContent).to.equal('References (1)')
     expect(active.getAttribute('href')).to.equal('/library/trashed')
+    expect(
+      fetchMock.callHistory.called('/library/references/trashed-count')
+    ).to.be.false
   })
 })

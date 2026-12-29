@@ -217,3 +217,19 @@ describe('deriveAdvancedTools', function () {
     })
   })
 })
+
+describe('deriveAdvancedTools for a Typst project', function () {
+  it('names no LaTeX command', function () {
+    const docs = { 'main.typ': '= A <a>\nSee @a.' }
+    const tools = deriveAdvancedTools({
+      index: buildProjectIndex({ docs, rootPath: 'main.typ' }),
+      files: [],
+      lastCompile: null,
+      openFile: null,
+    })
+    expect(tools).to.have.length(2)
+    for (const tool of tools) {
+      expect(tool.prompt, tool.id).to.not.match(/\\[a-zA-Z]|LaTeX/)
+    }
+  })
+})

@@ -18,6 +18,7 @@ import {
   BadRequestError,
   NotFoundError,
   ConflictError,
+  isSameUser,
 } from './AdminUserGuards.mjs'
 
 // Same color core's OwnershipTransferHandler uses for its transferred-from tag
@@ -60,14 +61,15 @@ function statusOf(err) {
   return 500
 }
 
-// Projects owned by userId; the caller may not act on their own account here
-function requireTarget(req) {
+// Projects owned by userId. On their own account the caller may only do what
+// loses nothing (allowSelf): restore a project or change its TeX Live version
+function requireTarget(req, { allowSelf = false } = {}) {
   const { userId } = req.params
   if (!ObjectId.isValid(userId)) {
     throw new BadRequestError('invalid_user_id')
   }
   const callerUserId = SessionManager.getLoggedInUserId(req.session)
-  if (String(userId) === String(callerUserId)) {
+  if (!allowSelf && isSameUser(callerUserId, userId)) {
     throw new BadRequestError('cannot_change_own_account')
   }
   return { userId, callerUserId, ipAddress: req.ip || '0.0.0.0' }
@@ -149,7 +151,7 @@ async function requireTransferDestination(req) {
     throw new BadRequestError('invalid_id')
   }
   const { userId } = requireTarget(req)
-  if (String(userId) === String(destinationUserId)) {
+  if (isSameUser(userId, destinationUserId)) {
     throw new BadRequestError('cannot_transfer_to_self')
   }
   const destinationUser = await getUserById(destinationUserId)
@@ -242,9 +244,9 @@ async function setTexLiveOne(
   )
 }
 
-async function runSingle(req, res, action, failCode) {
+async function runSingle(req, res, action, failCode, options) {
   try {
-    const target = requireTarget(req)
+    const target = requireTarget(req, options)
     const { projectId } = req.params
     if (!PROJECT_ID_RE.test(projectId)) {
       throw new BadRequestError('invalid_id')
@@ -268,9 +270,9 @@ async function runSingle(req, res, action, failCode) {
 }
 
 // Runs the action on each id; one project failing does not stop the rest
-async function runBatch(req, res, action, failCode) {
+async function runBatch(req, res, action, failCode, options) {
   try {
-    const target = requireTarget(req)
+    const target = requireTarget(req, options)
     const { projectIds } = req.body || {}
     if (
       !Array.isArray(projectIds) ||
@@ -425,7 +427,9 @@ export const AdminUserProjectsController = {
   },
 
   restoreProject(req, res) {
-    return runSingle(req, res, restoreOne, 'restore_project')
+    return runSingle(req, res, restoreOne, 'restore_project', {
+      allowSelf: true,
+    })
   },
 
   purgeProject(req, res) {
@@ -437,7 +441,9 @@ export const AdminUserProjectsController = {
   },
 
   batchRestoreProjects(req, res) {
-    return runBatch(req, res, restoreOne, 'restore_project')
+    return runBatch(req, res, restoreOne, 'restore_project', {
+      allowSelf: true,
+    })
   },
 
   batchPurgeProjects(req, res) {
@@ -450,7 +456,8 @@ export const AdminUserProjectsController = {
       res,
       (userId, projectId, target) =>
         setTexLiveOne(userId, projectId, target, req.body?.imageName),
-      'change_tex_live_version'
+      'change_tex_live_version',
+      { allowSelf: true }
     )
   },
 }

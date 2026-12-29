@@ -169,12 +169,16 @@ describe('AdminUserCredentials', () => {
       expect(sentBody()).toEqual({ error: 'invalid_user_id' })
     })
 
-    it('refuses the own account', async () => {
+    it('changes the own account and logs it', async () => {
       req.params.userId = ADMIN_ID
       req.body = { ai: false }
+      userWith({ _id: ADMIN_ID })
       await AdminUserCredentialsController.setFeatures(req, res)
-      expect(sentBody()).toEqual({ error: 'cannot_change_own_account' })
-      expect(db.users.updateOne).not.toHaveBeenCalled()
+      expect(sentBody().success).toBe(true)
+      expect(db.users.updateOne).toHaveBeenCalled()
+      expect(UserAuditLogHandler.promises.addEntry).toHaveBeenCalledWith(
+        expect.anything(), 'admin-update-features', ADMIN_ID, '10.0.0.1', { ai: false }
+      )
     })
 
     it.each([
@@ -244,7 +248,7 @@ describe('AdminUserCredentials', () => {
       )
       expect(sentBody()).toEqual({
         success: true,
-        features: { collaborators: -1, symbolPalette: true, ai: false },
+        features: { collaborators: -1, crossReferences: true, symbolPalette: true, ai: false },
         adminFeatures: { collaborators: -1, ai: false },
       })
       expect(GoogleDriveOAuthManager.unlinkAccount).not.toHaveBeenCalled()
@@ -299,6 +303,17 @@ describe('AdminUserCredentials', () => {
       }
     })
 
+    it('saves the cross-references override, which has no site flag', async () => {
+      req.body = { crossReferences: false }
+      userWith({ _id: USER_ID, features: {}, featuresOverrides: [{ note: 'admin-panel', features: { crossReferences: false } }] })
+      await AdminUserCredentialsController.setFeatures(req, res)
+      expect(sentStatus()).toBeUndefined()
+      expect(sentBody().features.crossReferences).toBe(false)
+      expect(db.users.updateOne.mock.calls[0][1].$set).toEqual({
+        'featuresOverrides.$.features.crossReferences': false,
+      })
+    })
+
     it('gates the PhiTeX override on the site setting', async () => {
       req.body = { phitex: true }
       const original = settings.safeCompilers
@@ -314,6 +329,26 @@ describe('AdminUserCredentials', () => {
         await AdminUserCredentialsController.setFeatures(req, res)
         expect(sentStatus()).toBeUndefined()
         expect(sentBody().features.phitex).toBe(true)
+      } finally {
+        settings.safeCompilers = original
+      }
+    })
+
+    it('gates the Typst override on the site setting', async () => {
+      req.body = { typst: false }
+      const original = settings.safeCompilers
+      settings.safeCompilers = ['pdflatex']
+      try {
+        await AdminUserCredentialsController.setFeatures(req, res)
+        expect(sentStatus()).toBe(400)
+        expect(db.users.updateOne).not.toHaveBeenCalled()
+        res.status.mockClear()
+        res.json.mockClear()
+        settings.safeCompilers = ['pdflatex', 'typst']
+        userWith({ _id: USER_ID, features: {}, featuresOverrides: [{ note: 'admin-panel', features: { typst: false } }] })
+        await AdminUserCredentialsController.setFeatures(req, res)
+        expect(sentStatus()).toBeUndefined()
+        expect(sentBody().features.typst).toBe(false)
       } finally {
         settings.safeCompilers = original
       }

@@ -1,4 +1,7 @@
-import { EditorView } from '@codemirror/view'
+import type { EditorView } from '@codemirror/view'
+import { useEditorContext } from '@/shared/context/editor-context'
+import { isTypst } from '../../languages/typst/state'
+import { useCodeMirrorStateContext } from '../codemirror-context'
 import importOverleafModules from '../../../../../macros/import-overleaf-module.macro'
 
 type Generator = {
@@ -21,3 +24,10 @@ export const findGenerator = (kind: keyof typeof generators) =>
   generators[kind].find(({ import: { default: entry } }) =>
     entry?.isAvailable?.()
   )?.import.default
+
+/** Writefull's generators write LaTeX only, so a .typ file has none. */
+export const useWritefull = () => {
+  const state = useCodeMirrorStateContext()
+  const { writefullInstance } = useEditorContext()
+  return isTypst(state) ? null : writefullInstance
+}

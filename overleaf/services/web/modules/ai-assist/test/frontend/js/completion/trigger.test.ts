@@ -378,4 +378,27 @@ describe('completion: Shift+Space', function () {
     expect(fetchMock.callHistory.calls(CHAT)).to.have.length(1)
     view.destroy()
   })
+
+  it('says so when Shift+Space brings no suggestion', async function () {
+    fetchMock.post(CHAT, ndjson())
+    const view = makeView('Our method', 10)
+    expect(completeAtCursor(view)).to.equal(true)
+    await waitFor(() =>
+      expect(view.state.field(inlinePopupField)?.notice).to.deep.equal({
+        name: 'cannot',
+        reason: 'No suggestion here.',
+      })
+    )
+    view.destroy()
+  })
+
+  it('stays silent when Automatic brings no suggestion', async function () {
+    fetchMock.post(CHAT, ndjson())
+    const view = makeView('Our method', 10)
+    requestCompletion(view, { manual: false })
+    await waitFor(() => expect(view.state.field(suggestionField)).to.equal(null))
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(view.state.field(inlinePopupField)).to.equal(null)
+    view.destroy()
+  })
 })

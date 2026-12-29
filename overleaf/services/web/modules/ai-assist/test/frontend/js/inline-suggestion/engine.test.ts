@@ -42,7 +42,8 @@ async function revealed(view: EditorView) {
   await waitFor(() => {
     const value = view.state.field(suggestionField)!
     expect(value.shown).to.equal(value.text.length)
-  })
+    // It moves by frames, which are few when the whole suite runs
+  }, { timeout: 5000 })
 }
 
 function ghostText(view: EditorView) {

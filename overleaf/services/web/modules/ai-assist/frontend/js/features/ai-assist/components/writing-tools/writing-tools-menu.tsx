@@ -44,6 +44,9 @@ export function WritingToolsMenu({
   const [translateOpen, setTranslateOpen] = useState(false)
   const [above, setAbove] = useState(false)
   const [submenuLeft, setSubmenuLeft] = useState(false)
+  // Set only when the window is too narrow for the default horizontal place
+  const [menuShift, setMenuShift] = useState(0)
+  const [submenuOver, setSubmenuOver] = useState<number>()
   const closeTimerRef = useRef<number | null>(null)
 
   const cancelClose = () => {
@@ -71,6 +74,10 @@ export function WritingToolsMenu({
       const fitsBelow = box.bottom + height <= window.innerHeight - FLOATING_MARGIN / 2
       const fitsAbove = box.top - height >= FLOATING_MARGIN / 2
       setAbove(!fitsBelow && fitsAbove)
+      // The menu starts at the button's left edge, moved left to stay inside
+      const overflow =
+        box.left + menu.offsetWidth + FLOATING_MARGIN - window.innerWidth
+      setMenuShift(-Math.max(0, Math.min(overflow, box.left - FLOATING_MARGIN)))
     }
     measure()
     // Scroll events fire many times a frame, so measure at most once per frame
@@ -101,19 +108,31 @@ export function WritingToolsMenu({
   }, [inline])
 
   // The Translate flyout opens to the right of its row, or to the left when
-  // the window has no room on the right
+  // the window has no room on the right, or over the menu when neither has
   useLayoutEffect(() => {
     const wrapper = translateRef.current
     const submenu = wrapper?.querySelector<HTMLElement>('.ai-texgpt-submenu')
     if (!wrapper || !submenu) return
     const measure = () => {
-      const room = window.innerWidth - wrapper.getBoundingClientRect().right
-      setSubmenuLeft(room < SUBMENU_GAP + submenu.offsetWidth + FLOATING_MARGIN)
+      const row = wrapper.getBoundingClientRect()
+      const width = submenu.offsetWidth
+      const needed = SUBMENU_GAP + width + FLOATING_MARGIN
+      const fitsRight = window.innerWidth - row.right >= needed
+      const fitsLeft = row.left >= needed
+      setSubmenuLeft(!fitsRight && fitsLeft)
+      setSubmenuOver(
+        fitsRight || fitsLeft
+          ? undefined
+          : Math.max(
+              FLOATING_MARGIN,
+              window.innerWidth - FLOATING_MARGIN - width
+            ) - row.left
+      )
     }
     measure()
     window.addEventListener('resize', measure)
     return () => window.removeEventListener('resize', measure)
-  }, [translateOpen])
+  }, [translateOpen, menuShift])
 
   useEffect(() => {
     if (inline) return
@@ -154,6 +173,7 @@ export function WritingToolsMenu({
       })}
       role="menu"
       aria-label={t('ai_assist_writing_tools', 'Writing tools')}
+      style={menuShift ? { left: menuShift } : undefined}
       onKeyDown={onKeyDown}
     >
       <div className="ai-texgpt-menu-group" role="group">
@@ -214,6 +234,7 @@ export function WritingToolsMenu({
                 />
                 {translateOpen && (
                   <TranslateMenu
+                    left={submenuOver}
                     onChoose={language => onChoose('translate', language)}
                     onMouseEnter={cancelClose}
                     onMouseLeave={closeSoon}

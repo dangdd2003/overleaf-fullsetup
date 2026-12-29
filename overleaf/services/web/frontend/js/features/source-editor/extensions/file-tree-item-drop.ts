@@ -2,6 +2,8 @@ import { EditorView } from '@codemirror/view'
 import { hasImageExtension } from '@/features/source-editor/utils/file'
 import { FigureModalSource } from '@/features/source-editor/components/figure-modal/figure-modal-context'
 import { EditorSelection } from '@codemirror/state'
+import { isTypstImage, typstPath } from '../languages/typst/commands'
+import { isTypst } from '../languages/typst/state'
 
 export const fileTreeItemDrop = () =>
   EditorView.domEventHandlers({
@@ -42,10 +44,14 @@ const handleDroppedFile = (
   fileId: string,
   filePath: string
 ) => {
+  const typst = isTypst(view.state)
+
   if (filePath.endsWith('.bib')) {
     view.focus()
 
-    const insert = `\\bibliography{${withoutExtension(filePath)}}`
+    const insert = typst
+      ? `#bibliography(${typstPath(filePath)})`
+      : `\\bibliography{${withoutExtension(filePath)}}`
     view.dispatch({
       changes: { from: pos, insert },
       selection: EditorSelection.cursor(pos + insert.length),
@@ -54,10 +60,12 @@ const handleDroppedFile = (
     return
   }
 
-  if (filePath.endsWith('.tex')) {
+  if (filePath.endsWith(typst ? '.typ' : '.tex')) {
     view.focus()
 
-    const insert = `\\input{${withoutExtension(filePath)}}`
+    const insert = typst
+      ? `#include ${typstPath(filePath)}`
+      : `\\input{${withoutExtension(filePath)}}`
     view.dispatch({
       changes: { from: pos, insert },
       selection: EditorSelection.cursor(pos + insert.length),
@@ -66,7 +74,7 @@ const handleDroppedFile = (
     return
   }
 
-  if (hasImageExtension(filePath)) {
+  if (typst ? isTypstImage(filePath) : hasImageExtension(filePath)) {
     view.focus()
 
     view.dispatch({

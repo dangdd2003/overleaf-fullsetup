@@ -92,7 +92,7 @@ export const compileProjectTool: AgentTool = {
           ? `${rebuiltPhrase(clean)} with 0 errors and ${currentWarnings.length} warning(s).`
           : `${rebuiltPhrase(clean)} without errors.`
       } else if (previous && delta.regressed) {
-        message = `WARNING: Compilation worsened. Error count changed by ${delta.countDelta >= 0 ? `+${delta.countDelta}` : delta.countDelta} (${delta.newErrorsCount} new error(s) introduced, ${delta.resolvedErrorsCount} resolved). Recent edits likely introduced invalid LaTeX syntax. Focus on fixing the primary error first.`
+        message = `WARNING: Compilation worsened. Error count changed by ${delta.countDelta >= 0 ? `+${delta.countDelta}` : delta.countDelta} (${delta.newErrorsCount} new error(s) introduced, ${delta.resolvedErrorsCount} resolved). Recent edits likely introduced a syntax error. Focus on fixing the primary error first.`
       } else if (previous && delta.resolvedErrorsCount > 0) {
         message = `${rebuiltPhrase(clean)} with ${currentErrors.length} error(s) (${delta.resolvedErrorsCount} error(s) resolved).`
       } else {

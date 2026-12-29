@@ -560,7 +560,7 @@ static void cut_page(void) {
   char in[128], out[PATH_MAX], page[16], gz[128];
   snprintf(page, sizeof page, "%d", target);
   snprintf(in, sizeof in, "%s/output.pdf", dir);
-  snprintf(out, sizeof out, "%s/page.pdf~", ctl);
+  snprintf(out, sizeof out, "%s/page.new.pdf", ctl);
   snprintf(gz, sizeof gz, "%s/output.synctex.gz", dir);
   char to[PATH_MAX];
   snprintf(to, sizeof to, "%s/page.synctex.gz", ctl);
@@ -573,7 +573,7 @@ static void cut_page(void) {
 
 static void page_ready(void) {
   char a[PATH_MAX], b[PATH_MAX];
-  snprintf(a, sizeof a, "%s/page.pdf~", ctl);
+  snprintf(a, sizeof a, "%s/page.new.pdf", ctl);
   snprintf(b, sizeof b, "%s/page.pdf", ctl);
   if (rename(a, b)) return normal("no page was made");
   finished();

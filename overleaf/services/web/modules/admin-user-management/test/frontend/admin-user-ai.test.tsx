@@ -45,7 +45,7 @@ describe('admin user AI tab: adjustments and history', function () {
   }
 
   it('renders balance and credit history', async function () {
-    render(<AdminUserAiTab userId="u1" userEmail="a@example.com" isSelf={false} />)
+    render(<AdminUserAiTab userId="u1" userEmail="a@example.com" />)
     await screen.findByText('10 / 100')
     expect(screen.getByText('correction')).to.exist
     expect(screen.getByText('Admin deduction')).to.exist
@@ -53,7 +53,7 @@ describe('admin user AI tab: adjustments and history', function () {
 
   it('sends the deduct body with the chosen bucket and note', async function () {
     fetchMock.post(`${ai}/adjust`, { balance })
-    render(<AdminUserAiTab userId="u1" userEmail="a@example.com" isSelf={false} />)
+    render(<AdminUserAiTab userId="u1" userEmail="a@example.com" />)
     await screen.findByText('10 / 100')
     fireEvent.click(screen.getByRole('button', { name: 'Deduct credits' }))
     const dialog = screen.getByRole('dialog')
@@ -66,22 +66,11 @@ describe('admin user AI tab: adjustments and history', function () {
 
   it('sends only the reset action', async function () {
     fetchMock.post(`${ai}/adjust`, { balance })
-    render(<AdminUserAiTab userId="u1" userEmail="a@example.com" isSelf={false} />)
+    render(<AdminUserAiTab userId="u1" userEmail="a@example.com" />)
     await screen.findByText('10 / 100')
     fireEvent.click(screen.getByRole('button', { name: 'Reset credits' }))
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Reset credits' }))
     await screen.findByText('AI credits updated.')
     expect(adjustBody()).to.deep.equal({ action: 'reset' })
-  })
-
-  it('maps a 400 cannot_change_own_account response to the own-account message', async function () {
-    fetchMock.post(`${ai}/adjust`, { status: 400, body: { error: 'cannot_change_own_account' } })
-    render(<AdminUserAiTab userId="u1" userEmail="a@example.com" isSelf={false} />)
-    await screen.findByText('10 / 100')
-    fireEvent.click(screen.getByRole('button', { name: 'Reset credits' }))
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Reset credits' }))
-    await waitFor(() =>
-      expect(screen.getByText('You cannot change AI credits on your own account.')).to.exist
-    )
   })
 })

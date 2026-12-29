@@ -1,3 +1,4 @@
+import i18next from 'i18next'
 import { User } from '@/features/history/services/types/shared'
 import getMeta from '@/utils/meta'
 import { formatUserName } from '@/features/history/utils/history-details'
@@ -10,10 +11,10 @@ export default function displayNameForUser(
     | null
 ) {
   if (user == null) {
-    return 'Anonymous'
+    return i18next.t('anonymous', 'Anonymous')
   }
   if (user.id === getMeta('ol-user').id) {
-    return 'you'
+    return i18next.t('you', 'You').toLowerCase()
   }
   if (user.name != null) {
     return user.name

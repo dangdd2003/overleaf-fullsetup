@@ -1,3 +1,4 @@
+import { formatOf } from '../../../../../../shared/file-format.mjs'
 import { escapeAttribute, neutraliseClosingTags } from './escape'
 
 /**
@@ -63,8 +64,52 @@ export function renderSourceWindow({
   ].join('\n')
 }
 
+const TYPST_SETUP = /^\s*#(?:import|set|show|let)\b/
+
+/** How many of the leading lines of a Typst file set it up. */
+function typstSetupLength(lines: string[]): number {
+  let depth = 0
+  let length = 0
+  for (const [index, line] of lines.entries()) {
+    const code = line.replace(/"(?:\\.|[^"\\])*"/g, '""').replace(/\/\/.*$/, '')
+    const blank = code.trim() === ''
+    if (depth === 0 && !blank && !TYPST_SETUP.test(code) && !/^\s*\/\*/.test(code)) {
+      break
+    }
+    depth += (code.match(/[([{]|\/\*/g)?.length ?? 0) - (code.match(/[)\]}]|\*\//g)?.length ?? 0)
+    depth = Math.max(0, depth)
+    if (!blank) length = index + 1
+  }
+  return length
+}
+
+/** The lines of a Markdown file up to the end of its YAML head and setup chunk. */
+function markdownSetupLength(lines: string[]): number {
+  let length = 0
+  if (lines[0]?.trim() === '---') {
+    const close = lines.findIndex((line, i) => i > 0 && /^(---|\.\.\.)\s*$/.test(line))
+    length = close === -1 ? lines.length : close + 1
+  }
+  const setup = lines.findIndex(line => /^```+\s*\{r[ ,]+setup\b/.test(line))
+  if (setup === -1) return length
+  // Prose before the chunk makes it a chunk of the body, not of the setup
+  if (lines.slice(length, setup).some(line => line.trim() !== '')) return length
+  const end = lines.findIndex((line, i) => i > setup && /^```+\s*$/.test(line))
+  return end === -1 ? lines.length : end + 1
+}
+
+/** The leading lines of the root file that set the document up. */
+function preambleOf(path: string, lines: string[]): string[] {
+  const format = formatOf(path)
+  if (format === 'typst') return lines.slice(0, typstSetupLength(lines))
+  if (format === 'markdown') return lines.slice(0, markdownSetupLength(lines))
+  const end = lines.findIndex(line => line.includes('\\begin{document}'))
+  return end === -1 ? lines : lines.slice(0, end + 1)
+}
+
 /**
- * Renders the preamble, cut at \begin{document}.
+ * Renders the preamble: up to \begin{document}, or what a Typst or Markdown
+ * root has in its place.
  *
  * Everything after that line is body text the entry's own window already
  * covers, so carrying it here would be paying twice for the same tokens.
@@ -76,11 +121,7 @@ export function renderPreamble({
   path: string
   lines: string[]
 }): string {
-  const end = lines.findIndex(line => line.includes('\\begin{document}'))
-  const kept = (end === -1 ? lines : lines.slice(0, end + 1)).slice(
-    0,
-    PREAMBLE_MAX_LINES
-  )
+  const kept = preambleOf(path, lines).slice(0, PREAMBLE_MAX_LINES)
   if (kept.length === 0) return ''
   return [
     `<preamble file="${escapeAttribute(path)}" lines="1-${kept.length}">`,

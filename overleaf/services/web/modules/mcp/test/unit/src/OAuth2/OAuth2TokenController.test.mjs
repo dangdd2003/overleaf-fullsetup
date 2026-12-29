@@ -13,6 +13,8 @@ import OAuth2TokenController from '../../../../app/src/OAuth2/OAuth2TokenControl
 import OAuth2KeyManager from '../../../../app/src/OAuth2/OAuth2KeyManager.mjs'
 import { OauthAuthorizationCode } from '../../../../../../app/src/models/OauthAuthorizationCode.mjs'
 import { OauthAccessToken } from '../../../../../../app/src/models/OauthAccessToken.mjs'
+import { OauthApplication } from '../../../../../../app/src/models/OauthApplication.mjs'
+import UserGetter from '../../../../../../app/src/Features/User/UserGetter.mjs'
 import { db } from '../../../../../../app/src/infrastructure/mongodb.mjs'
 import Settings from '@overleaf/settings'
 
@@ -62,6 +64,8 @@ describe('OAuth2TokenController', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
     adminOverride.mockReset().mockResolvedValue(undefined)
+    vi.spyOn(OauthApplication, 'findOne').mockResolvedValue({ id: 'claude' })
+    vi.spyOn(UserGetter.promises, 'getUser').mockResolvedValue({ suspended: false })
     OAuth2KeyManager._clearCache()
   })
 
@@ -460,6 +464,74 @@ describe('OAuth2TokenController', () => {
       expect(adminOverride.mock.calls[0]).to.deep.equal(['user_abc_789', 'mcp'])
     })
 
+    it('mints no token when the owner cannot be checked for suspension', async () => {
+      vi.spyOn(OauthAuthorizationCode, 'findOneAndDelete').mockResolvedValue({
+        codeChallenge: validChallenge,
+        client_id: 'claude',
+        redirectUri: 'http://localhost:54321/callback',
+        user_id: 'user_abc_789',
+        scope: 'mcp',
+        expiresAt: new Date(Date.now() + 60000),
+      })
+      const create = vi.spyOn(OauthAccessToken, 'create')
+      UserGetter.promises.getUser.mockRejectedValue(new Error('mongo down'))
+      const res = createMockRes()
+      await OAuth2TokenController.token(
+        {
+          body: {
+            grant_type: 'authorization_code',
+            code: 'valid_code',
+            code_verifier: validVerifier,
+            client_id: 'claude',
+            redirect_uri: 'http://localhost:54321/callback',
+          },
+          get: () => 'localhost:3000',
+          protocol: 'http',
+        },
+        res
+      )
+      expect(res.statusCode).to.equal(503)
+      expect(res.responseData.error).to.equal('temporarily_unavailable')
+      expect(create.mock.calls).to.have.lengthOf(0)
+    })
+
+    it.each([
+      ['no refresh token for an unknown client', () => null, 200],
+      ['a temporary error when the client cannot be checked', () => Promise.reject(new Error('mongo down')), 503],
+    ])('gives %s', async (_name, findClient, status) => {
+      OauthApplication.findOne.mockImplementation(async () => findClient())
+      vi.spyOn(OauthAuthorizationCode, 'findOneAndDelete').mockResolvedValue({
+        _id: 'auth_rec_client',
+        authorizationCode: 'valid_code',
+        codeChallenge: validChallenge,
+        client_id: 'claude',
+        redirectUri: 'http://localhost:54321/callback',
+        user_id: 'user_abc_789',
+        scope: 'mcp',
+        expiresAt: new Date(Date.now() + 60000),
+      })
+      const create = vi.spyOn(OauthAccessToken, 'create').mockImplementation(async doc => doc)
+      const res = createMockRes()
+      await OAuth2TokenController.token(
+        {
+          body: {
+            grant_type: 'authorization_code',
+            code: 'valid_code',
+            code_verifier: validVerifier,
+            client_id: 'claude',
+            redirect_uri: 'http://localhost:54321/callback',
+          },
+          get: () => 'localhost:3000',
+          protocol: 'http',
+        },
+        res
+      )
+      expect(res.statusCode).to.equal(status)
+      expect(res.responseData).to.not.have.property('refresh_token')
+      if (status === 200) expect(create.mock.calls[0][0]).to.not.have.property('refreshToken')
+      else expect(create.mock.calls).to.have.lengthOf(0)
+    })
+
     it('mints valid RS256 JWT access token and issues refresh token on success', async () => {
       const mockAuthRecord = {
         _id: 'auth_rec_success',
@@ -496,6 +568,8 @@ describe('OAuth2TokenController', () => {
 
       await OAuth2TokenController.token(req, res)
       expect(res.statusCode).to.equal(200)
+      expect(res.headers['Cache-Control']).to.equal('no-store')
+      expect(res.headers['Pragma']).to.equal('no-cache')
       expect(res.responseData).to.have.property('access_token').that.is.a('string')
       expect(res.responseData.token_type).to.equal('Bearer')
       expect(res.responseData.expires_in).to.equal(60 * 60)
@@ -700,6 +774,65 @@ describe('OAuth2TokenController', () => {
       expect(res.responseData.error).to.equal('invalid_grant')
       expect(store.refreshToken).to.equal(sha256('oar_old_token'))
       expect(adminOverride.mock.calls[0]).to.deep.equal(['user_rotation_123', 'mcp'])
+    })
+
+    it('refuses a suspended owner, and gives a temporary error when that cannot be checked', async () => {
+      const store = fakeGrantStore(baseGrant())
+      UserGetter.promises.getUser.mockResolvedValue({ suspended: true })
+      const suspended = createMockRes()
+      await OAuth2TokenController.token(refreshRequest(), suspended)
+      expect(suspended.responseData.error).to.equal('invalid_grant')
+
+      UserGetter.promises.getUser.mockRejectedValue(new Error('mongo down'))
+      const unknown = createMockRes()
+      await OAuth2TokenController.token(refreshRequest(), unknown)
+      expect(unknown.statusCode).to.equal(503)
+      expect(unknown.responseData.error).to.equal('temporarily_unavailable')
+      expect(unknown.responseData).to.not.have.property('access_token')
+
+      // The token was not used up, so it works once the database answers
+      expect(store.refreshToken).to.equal(sha256('oar_old_token'))
+      UserGetter.promises.getUser.mockResolvedValue({ suspended: false })
+      const retried = createMockRes()
+      await OAuth2TokenController.token(refreshRequest(), retried)
+      expect(retried.statusCode).to.equal(200)
+    })
+
+    it.each([
+      [[], 200],
+      [['authorization_code', 'refresh_token'], 200],
+      [['authorization_code'], 400],
+    ])('for a client with grants %j answers %i', async (grants, status) => {
+      fakeGrantStore(baseGrant())
+      OauthApplication.findOne.mockResolvedValue({ id: 'claude', grants })
+      const res = createMockRes()
+      await OAuth2TokenController.token(refreshRequest(), res)
+      expect(res.statusCode).to.equal(status)
+      if (status === 400) {
+        expect(res.responseData.error).to.equal('unauthorized_client')
+      }
+    })
+
+    it('refuses a client that is not registered', async () => {
+      const store = fakeGrantStore(baseGrant())
+      OauthApplication.findOne.mockResolvedValue(null)
+      const res = createMockRes()
+      await OAuth2TokenController.token(refreshRequest(), res)
+      expect(res.statusCode).to.equal(400)
+      expect(res.responseData.error).to.equal('unauthorized_client')
+      expect(store.refreshToken).to.equal(sha256('oar_old_token'))
+    })
+
+    it('gives a temporary error when the client cannot be checked', async () => {
+      const store = fakeGrantStore(baseGrant())
+      OauthApplication.findOne.mockRejectedValue(new Error('mongo down'))
+      const res = createMockRes()
+      await OAuth2TokenController.token(refreshRequest(), res)
+      expect(res.statusCode).to.equal(503)
+      expect(res.responseData.error).to.equal('temporarily_unavailable')
+      expect(res.responseData).to.not.have.property('access_token')
+      // The token was not used up, so it works once the database answers
+      expect(store.refreshToken).to.equal(sha256('oar_old_token'))
     })
 
     it('rotates the refresh token: returns a new one and stores only its hash', async () => {

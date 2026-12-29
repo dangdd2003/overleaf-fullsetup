@@ -4,7 +4,9 @@ include ./_mixins
 
 block vars
 	- isWebsiteRedesign = true
-	- metadata = { title: translate(copy.pageTitleKey), description: translate('hundreds_templates_info'), canonicalURL: canonicalURL }
+	//- the headings of the listings name LaTeX
+	- const isTypst = tag.name === 'typst'
+	- metadata = { title: isTypst ? tag.title : translate(copy.pageTitleKey), description: translate('hundreds_templates_info'), canonicalURL: canonicalURL }
 
 block entrypointVar
 	- entrypoint = 'modules/template-gallery/pages/template-gallery'
@@ -19,7 +21,7 @@ block content
 					.col-xl-6.col-lg-7
 						+gallery-filters(filters, 'div')
 					.col-md-12
-						h1.gallery-title #{translate(copy.titleKey)} — #{tag.title}
+						h1.gallery-title= isTypst ? tag.title : `${translate(copy.titleKey)} — ${tag.title}`
 				.row
 					.col-lg-8
 						p.gallery-summary= tag.summary

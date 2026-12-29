@@ -120,6 +120,27 @@ describe('server instructions', function () {
     expect(OVERLEAF_INSTRUCTIONS).to.include('view_compiled_pdf_page')
   })
 
+  it('names the formats and the LaTeX-only tools', function () {
+    for (const word of ['Typst (.typ)', 'Markdown (.md, .Rmd)', 'root document', 'LaTeX only']) {
+      expect(OVERLEAF_INSTRUCTIONS).to.include(word)
+    }
+  })
+
+  it('does not ask for a .tex root document', async function () {
+    const server = createMcpServerFactory({ client: {} })()
+    const handler = server.server._requestHandlers.get('prompts/get')
+    const result = await handler(
+      {
+        method: 'prompts/get',
+        params: { name: 'review_project', arguments: { projectId: 'p' } },
+      },
+      { mcpReq: { requestState: () => undefined } }
+    )
+    const text = result.messages[0].content.text
+    expect(text).to.not.include('root .tex')
+    expect(text).to.include('Typst')
+  })
+
   it('names every compiled-PDF tool in the instructions', function () {
     for (const name of [
       'view_compiled_pdf_page',

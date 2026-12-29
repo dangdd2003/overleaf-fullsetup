@@ -57,7 +57,7 @@ These features use the server-managed models; they do not require a personal pro
 
 Configure web search and page readers in **Manage AI → Web Tools**. **Web search** turns web tools on or off for everyone. **Use your own providers** replaces the server's environment settings with the providers saved there. Turning either switch off keeps the saved providers and keys.
 
-When web tools are enabled, `web_search` returns cited results and `web_fetch` reads pages, PDFs, and text. `web_fetch` runs without asking only for URLs the user typed (or their host) and exact URLs returned by a search; any other URL asks first, so text planted in a project or web page cannot send project content to an arbitrary address. An optional browser sidecar can render JavaScript-heavy pages. Users can also connect external MCP servers in **Account Settings → AI Features → Connectors**; the assistant can call their tools when enabled for the chat. Connector setup supports OAuth, API-key headers, configuration import, and per-chat tool controls.
+When web tools are enabled, `web_search` returns cited results and `web_fetch` reads pages, PDFs, and text. `web_fetch` runs without asking only for URLs the user typed (or their host), URLs a search returned, links on pages it read, URLs the user approved, and sites the user always allows. These are saved per user in the web cache database (`webCachePath`), work in all of that user's chats and expire after seven days; any other URL asks first, so text planted in a project or web page cannot send project content to an address made up for it. An optional browser sidecar can render JavaScript-heavy pages.
 
 #### Academic discovery and paper reading
 
@@ -231,6 +231,8 @@ Every AI call uses the administrator's provider and is charged to the user who m
 > **Enter the prices first.** A model without input and output prices cannot be charged, so its requests are refused with `AI provider pricing is not configured`. After an upgrade, open **Manage AI → Providers & Models** and enter the prices of the Advanced and Fast models.
 
 **The month.** A user's credit month starts on the monthly anniversary of the signup date (UTC); in shorter months it moves to the last day. Unused monthly credits do not roll over. A user without credit data has the site's allowance and nothing used, so no migration is needed.
+
+**Confirmed email.** On a site with public registration and outgoing email, the monthly credits wait until the user has confirmed the email address of the account, so that throwaway accounts cannot use the AI provider. The AI features then offer **Send confirmation code** in place. Monthly credits that an administrator set for that user, and wallet credits, can be used without it.
 
 **What is charged**
 

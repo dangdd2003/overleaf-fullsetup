@@ -1,5 +1,6 @@
 // app/src/Exclusions.mjs
 import path from 'node:path'
+import Settings from '@overleaf/settings'
 import SafePath from '../../../../app/src/Features/Project/SafePath.mjs'
 
 export const MAX_SYNC_FILE_SIZE = 50 * 1024 * 1024
@@ -18,6 +19,8 @@ export function classifyText(relPath) {
   const ext = path.extname(relPath).slice(1).toLowerCase()
   return (
     DEFAULT_TEXT_EXTENSIONS.includes(ext) ||
+    // in Settings only when the server has Typst
+    (ext === 'typ' && Boolean(Settings.textExtensions?.includes('typ'))) ||
     KNOWN_TEXT_BASENAMES.includes(base) ||
     (!ext && !base.includes('.'))
   )

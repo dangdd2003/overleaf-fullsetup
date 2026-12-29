@@ -225,6 +225,46 @@ describe('collaborator tools', () => {
       expect(collaborator.addReview).not.toHaveBeenCalled()
     })
 
+    it('refuses a change to code that the next compile runs', async () => {
+      const docs = {
+        latexmkrc: ['$pdf_mode = 1;'],
+        '.Rprofile': ['x <- 1'],
+        'a.Rmd': ['Prose.', '```{r}', 'x <- 1', '```'],
+      }
+      docUpdater.getDocument.mockImplementation(async (projectId, id) => ({
+        lines: docs[id],
+        version: 7,
+      }))
+      vi.spyOn(tools.entityHandler, 'getAllDocs').mockResolvedValue(
+        Object.keys(docs).map(path => ({ _id: path, name: path, path }))
+      )
+      vi.spyOn(tools.entityHandler, 'getDocIdByPath').mockImplementation(
+        async (projectId, path) => (path in docs ? path : null)
+      )
+      for (const [path, oldText] of [
+        ['latexmkrc', '1'],
+        ['./latexmkrc', '1'],
+        ['.Rprofile', '1'],
+        ['a.Rmd', 'x <- 1'],
+      ]) {
+        const args = { path, oldText, newText: 'system("id")' }
+        const result = await run('add_review', args)
+        expect(result.error, path).toContain('Use edit_file')
+        const checked = await tools.checkReview(args, {
+          projectId: 'p1',
+          userId: USER,
+        })
+        expect(checked.status, path).toBe('error')
+      }
+      expect(collaborator.addReview).not.toHaveBeenCalled()
+      const prose = await run('add_review', {
+        path: 'a.Rmd',
+        oldText: 'Prose.',
+        newText: 'Text.',
+      })
+      expect(prose.status).toBe('suggested')
+    })
+
     it('gives the service refusal', async () => {
       collaborator.addReview.mockRejectedValue(
         new CollaboratorError('forbidden', 'Not allowed.', 'Tell the user.')

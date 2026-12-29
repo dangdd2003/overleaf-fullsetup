@@ -1,4 +1,5 @@
 import crypto from 'node:crypto'
+import logger from '@overleaf/logger'
 import mongoose from '../../../../../app/src/infrastructure/Mongoose.mjs'
 import { getAdminFeatureOverride } from '../../../../../app/src/Features/Subscription/AdminFeatureOverride.mjs'
 import OAuth2KeyManager from './OAuth2KeyManager.mjs'
@@ -15,6 +16,8 @@ import {
 } from './OAuth2Utils.mjs'
 import { OauthAuthorizationCode } from '../../../../../app/src/models/OauthAuthorizationCode.mjs'
 import { OauthAccessToken } from '../../../../../app/src/models/OauthAccessToken.mjs'
+import { OauthApplication } from '../../../../../app/src/models/OauthApplication.mjs'
+import UserGetter from '../../../../../app/src/Features/User/UserGetter.mjs'
 import { db } from '../../../../../app/src/infrastructure/mongodb.mjs'
 
 const PKCE_VERIFIER_PATTERN = /^[A-Za-z0-9\-._~]{43,128}$/
@@ -84,6 +87,51 @@ function tokenResponse({ accessToken, scope, refreshToken }) {
     body.refresh_token = refreshToken
   }
   return body
+}
+
+function sendTokenJson(res, body) {
+  res.setHeader?.('Cache-Control', 'no-store')
+  res.setHeader?.('Pragma', 'no-cache')
+  return res.json(body)
+}
+
+/**
+ * Answers the request when the account is suspended, or when that cannot be
+ * checked now. Returns whether it did; the caller then issues no token.
+ */
+async function refusedAsSuspended(res, userId) {
+  let owner
+  try {
+    owner = await UserGetter.promises.getUser(userId, { suspended: 1 })
+  } catch (err) {
+    logger.error({ err, userId }, 'could not check a token owner for suspension')
+    error(res, 503, 'temporarily_unavailable', 'Please try again later')
+    return true
+  }
+  if (owner?.suspended !== true) return false
+  error(res, 400, 'invalid_grant', 'Account is suspended')
+  return true
+}
+
+/**
+ * Whether the client may have refresh tokens. A client that is not registered
+ * may not. Null when that cannot be checked now: this answers the request, and
+ * the caller then issues no token.
+ */
+async function clientAllowsRefreshToken(res, clientId) {
+  let client
+  try {
+    client = await OauthApplication.findOne({ id: clientId })
+  } catch (err) {
+    logger.error({ err, clientId }, 'could not check the grants of a client')
+    error(res, 503, 'temporarily_unavailable', 'Please try again later')
+    return null
+  }
+  if (!client) return false
+  // Clients stored without grants read back as an empty list: not specified
+  return client.grants?.length > 0
+    ? client.grants.includes('refresh_token')
+    : true
 }
 
 function error(res, status, errorCode, errorDescription) {
@@ -322,6 +370,8 @@ const OAuth2TokenController = {
       )
     }
 
+    if (await refusedAsSuspended(res, authRecord.user_id)) return
+
     // A site admin can turn the MCP server off for one account
     if ((await getAdminFeatureOverride(authRecord.user_id, 'mcp')) === false) {
       return error(
@@ -343,25 +393,33 @@ const OAuth2TokenController = {
       scope,
       grantId,
     })
-    const refreshTokenValue = newRefreshToken()
+    const allowRefresh = await clientAllowsRefreshToken(res, client_id)
+    if (allowRefresh === null) return
+    const refreshTokenValue = allowRefresh ? newRefreshToken() : undefined
 
     // Only the refresh token hash is persisted. The raw value is returned to
     // the client once and never stored.
     const createdAt = new Date()
-    await OauthAccessToken.create({
+    const tokenDoc = {
       _id: grantId,
       accessToken: jti,
       accessTokenPartial: jti.slice(0, 8),
-      refreshToken: hashToken(refreshTokenValue),
-      refreshTokenExpiresAt: refreshExpiresAt(createdAt.getTime()),
+      refreshTokenExpiresAt: allowRefresh
+        ? refreshExpiresAt(createdAt.getTime())
+        : new Date(createdAt.getTime() + ACCESS_TOKEN_TTL_SECONDS * 1000),
       user_id: authRecord.user_id,
       client_id,
       audience,
       scope,
       createdAt,
-    })
+    }
+    if (allowRefresh) {
+      tokenDoc.refreshToken = hashToken(refreshTokenValue)
+    }
+    await OauthAccessToken.create(tokenDoc)
 
-    return res.json(
+    return sendTokenJson(
+      res,
       tokenResponse({ accessToken, scope, refreshToken: refreshTokenValue })
     )
   },
@@ -424,6 +482,19 @@ const OAuth2TokenController = {
       )
     }
 
+    const allowRefresh = await clientAllowsRefreshToken(res, client_id)
+    if (allowRefresh === null) return
+    if (!allowRefresh) {
+      return error(
+        res,
+        400,
+        'unauthorized_client',
+        'Client is not authorized for refresh_token grant'
+      )
+    }
+
+    if (await refusedAsSuspended(res, grant.user_id)) return
+
     if ((await getAdminFeatureOverride(grant.user_id, 'mcp')) === false) {
       return error(
         res,
@@ -465,7 +536,8 @@ const OAuth2TokenController = {
       return rejectNonCurrentRefreshToken(res, presentedHash, client_id)
     }
 
-    return res.json(
+    return sendTokenJson(
+      res,
       tokenResponse({
         accessToken,
         scope: requestedScope,

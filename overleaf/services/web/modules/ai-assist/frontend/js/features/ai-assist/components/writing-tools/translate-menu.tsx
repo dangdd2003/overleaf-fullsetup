@@ -13,12 +13,15 @@ export function TranslateMenu({
   onMouseEnter,
   onMouseLeave,
   onBack,
+  left,
 }: {
   onChoose: (language: string) => void
   onMouseEnter?: () => void
   onMouseLeave?: () => void
   /** Left arrow: back to the Translate row. */
   onBack?: () => void
+  /** Replaces the place beside the row when the window has no room there. */
+  left?: number
 }) {
   const { t } = useTranslation()
   const [query, setQuery] = useState('')
@@ -68,6 +71,7 @@ export function TranslateMenu({
       className="ai-texgpt-menu ai-texgpt-submenu"
       role="menu"
       aria-label={t('ai_assist_writing_tools_translate', 'Translate')}
+      style={left === undefined ? undefined : { left }}
       onMouseEnter={onMouseEnter}
       onMouseLeave={onMouseLeave}
       onKeyDown={onKeyDown}

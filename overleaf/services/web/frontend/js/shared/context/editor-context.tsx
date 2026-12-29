@@ -129,6 +129,8 @@ export const EditorProvider: FC<React.PropsWithChildren> = ({ children }) => {
     [members, userId]
   )
 
+  const { t } = useTranslation()
+
   const renameProject = useCallback(
     (newName: string) => {
       const oldName = projectName
@@ -140,17 +142,16 @@ export const EditorProvider: FC<React.PropsWithChildren> = ({ children }) => {
             const { data, status } = response
 
             showGenericMessageModal(
-              'Error renaming project',
-              status === 400 ? data : 'Please try again in a moment'
+              t('error_renaming_project'),
+              status === 400 ? data : t('please_try_again_in_a_moment')
             )
           }
         )
       }
     },
-    [projectName, updateProject, projectId, showGenericMessageModal]
+    [projectName, updateProject, projectId, showGenericMessageModal, t]
   )
 
-  const { t } = useTranslation()
   const { setTitle } = useBrowserWindow()
   useEffect(() => {
     const parts = []

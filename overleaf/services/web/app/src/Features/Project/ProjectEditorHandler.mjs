@@ -33,6 +33,7 @@ export default ProjectEditorHandler = {
         project.imageName != null
           ? Path.basename(project.imageName)
           : undefined,
+      typstVersion: project.typstVersion,
     }
 
     if (isRestrictedUser) {

@@ -5,7 +5,7 @@ import { useCallback } from 'react'
 import { useStopOnFirstError } from '@/shared/hooks/use-stop-on-first-error'
 
 export default function StopOnFirstErrorSetting() {
-  const { stopOnFirstError } = useCompileContext()
+  const { stopOnFirstError, isTypstProject } = useCompileContext()
   const { enableStopOnFirstError, disableStopOnFirstError } =
     useStopOnFirstError({ eventSource: 'settings-modal' })
   const { t } = useTranslation()
@@ -19,6 +19,10 @@ export default function StopOnFirstErrorSetting() {
     },
     [enableStopOnFirstError, disableStopOnFirstError]
   )
+
+  if (isTypstProject) {
+    return null
+  }
 
   return (
     <ToggleSetting

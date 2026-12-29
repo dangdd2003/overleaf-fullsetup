@@ -11,6 +11,9 @@ import { ParsedSentence, parseReply } from './parse-reply'
 import {
   buildUserMessage,
   LANGUAGE_SUGGESTIONS_SYSTEM,
+  TYPST_LANGUAGE_SUGGESTIONS_SYSTEM,
+  MARKDOWN_LANGUAGE_SUGGESTIONS_SYSTEM,
+  TEXT_LANGUAGE_SUGGESTIONS_SYSTEM,
   PROMPT_VERSION,
   PromptRequest,
 } from './prompt'
@@ -31,8 +34,8 @@ export function maxTokensForBatch(targets: CheckTarget[], style = false): number
 
 /**
  * Sends one batch and reports each target as soon as its sentence is
- * complete in the reply. Resolves `malformed` when any record is broken, so
- * unanswered targets are retried. A provider error rejects after the results
+ * complete in the reply; a target without a usable answer is not reported.
+ * Resolves `malformed` when any record is broken. A provider error rejects after the results
  * already reported.
  */
 export async function checkBatch({
@@ -66,8 +69,9 @@ export async function checkBatch({
    * Without style, the correction is all there is.
    */
   const reportReady = (sentences: ParsedSentence[], done: boolean) => {
-    const byTarget = new Map<string, { grammar?: string; style?: string }>()
-    const order: Array<{ id: string; target: { grammar?: string; style?: string } }> = []
+    type Results = { grammar?: string; style?: string; ok?: string }
+    const byTarget = new Map<string, Results>()
+    const order: Array<{ id: string; target: Results }> = []
     for (const sentence of sentences) {
       if (!byId.has(sentence.id)) break
       let record = byTarget.get(sentence.id)
@@ -79,10 +83,17 @@ export async function checkBatch({
       record[sentence.kind] = sentence.text
     }
     order.forEach(({ id, target }, k) => {
-      const ready = done || !request.style || target.style !== undefined || k < order.length - 1
+      const ready =
+        done ||
+        !request.style ||
+        target.style !== undefined ||
+        target.ok !== undefined ||
+        k < order.length - 1
       const unit = byId.get(id)
       if (!ready || !unit || reported.has(id)) return
-      report(id, editsForCheck(unit.masked, request.style ? target : { grammar: target.grammar }) ?? [])
+      const edits = editsForCheck(unit.masked, request.style ? target : { grammar: target.grammar })
+      // Unusable (broken placeholders, markup, another sentence): unanswered
+      if (edits) report(id, edits)
     })
   }
 
@@ -100,7 +111,13 @@ export async function checkBatch({
   }
   const reply = await runWritingTool({
     settings,
-    system: LANGUAGE_SUGGESTIONS_SYSTEM,
+    system: request.typst
+      ? TYPST_LANGUAGE_SUGGESTIONS_SYSTEM
+      : request.format === 'markdown'
+        ? MARKDOWN_LANGUAGE_SUGGESTIONS_SYSTEM
+        : request.format === 'text'
+          ? TEXT_LANGUAGE_SUGGESTIONS_SYSTEM
+          : LANGUAGE_SUGGESTIONS_SYSTEM,
     messages: [{ role: 'user', content: buildUserMessage(request) }],
     maxTokens: maxTokensForBatch(targets, request.style),
     signal,
@@ -116,8 +133,8 @@ export async function checkBatch({
   if (parsed.malformed || parsed.sentences.some(sentence => !byId.has(sentence.id))) {
     return { malformed: true }
   }
-  for (const target of targets) {
-    if (!reported.has(target.id)) report(target.id, [])
+  if (parsed.none) {
+    for (const target of targets) report(target.id, [])
   }
   return { malformed: false }
 }

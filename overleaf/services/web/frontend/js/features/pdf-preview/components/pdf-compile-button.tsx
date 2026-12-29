@@ -92,6 +92,7 @@ function PdfCompileButton() {
     stopCompile,
     recompileFromScratch,
     isNetworkStalled,
+    isTypstProject,
   } = useCompileContext()
   const { enableStopOnFirstError, disableStopOnFirstError } =
     useStopOnFirstError({ eventSource: 'dropdown' })
@@ -263,50 +264,63 @@ function PdfCompileButton() {
             {t('fast_draft')}
           </OLDropdownItem>
         </li>
-        <OLDropdownDivider />
-        <OLDropdownHeader>{t('syntax_checks')}</OLDropdownHeader>
-        <li role="none">
-          <OLDropdownItem
-            as="button"
-            onClick={() =>
-              sendEventAndSet(true, setStopOnValidationError, 'syntax-check')
-            }
-            trailingIcon={stopOnValidationError ? 'check' : null}
-          >
-            {t('stop_on_validation_error')}
-          </OLDropdownItem>
-        </li>
-        <li role="none">
-          <OLDropdownItem
-            as="button"
-            onClick={() =>
-              sendEventAndSet(false, setStopOnValidationError, 'syntax-check')
-            }
-            trailingIcon={!stopOnValidationError ? 'check' : null}
-          >
-            {t('ignore_validation_errors')}
-          </OLDropdownItem>
-        </li>
-        <OLDropdownDivider />
-        <OLDropdownHeader>{t('compile_error_handling')}</OLDropdownHeader>
-        <li role="none">
-          <OLDropdownItem
-            as="button"
-            onClick={enableStopOnFirstError}
-            trailingIcon={stopOnFirstError ? 'check' : null}
-          >
-            {t('stop_on_first_error')}
-          </OLDropdownItem>
-        </li>
-        <li role="none">
-          <OLDropdownItem
-            as="button"
-            onClick={disableStopOnFirstError}
-            trailingIcon={!stopOnFirstError ? 'check' : null}
-          >
-            {t('try_to_compile_despite_errors')}
-          </OLDropdownItem>
-        </li>
+        {/* Typst has no syntax check or first error stop */}
+        {!isTypstProject && (
+          <>
+            <OLDropdownDivider />
+            <OLDropdownHeader>{t('syntax_checks')}</OLDropdownHeader>
+            <li role="none">
+              <OLDropdownItem
+                as="button"
+                onClick={() =>
+                  sendEventAndSet(
+                    true,
+                    setStopOnValidationError,
+                    'syntax-check'
+                  )
+                }
+                trailingIcon={stopOnValidationError ? 'check' : null}
+              >
+                {t('stop_on_validation_error')}
+              </OLDropdownItem>
+            </li>
+            <li role="none">
+              <OLDropdownItem
+                as="button"
+                onClick={() =>
+                  sendEventAndSet(
+                    false,
+                    setStopOnValidationError,
+                    'syntax-check'
+                  )
+                }
+                trailingIcon={!stopOnValidationError ? 'check' : null}
+              >
+                {t('ignore_validation_errors')}
+              </OLDropdownItem>
+            </li>
+            <OLDropdownDivider />
+            <OLDropdownHeader>{t('compile_error_handling')}</OLDropdownHeader>
+            <li role="none">
+              <OLDropdownItem
+                as="button"
+                onClick={enableStopOnFirstError}
+                trailingIcon={stopOnFirstError ? 'check' : null}
+              >
+                {t('stop_on_first_error')}
+              </OLDropdownItem>
+            </li>
+            <li role="none">
+              <OLDropdownItem
+                as="button"
+                onClick={disableStopOnFirstError}
+                trailingIcon={!stopOnFirstError ? 'check' : null}
+              >
+                {t('try_to_compile_despite_errors')}
+              </OLDropdownItem>
+            </li>
+          </>
+        )}
         <OLDropdownDivider />
         <li role="none">
           <OLDropdownItem

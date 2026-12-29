@@ -114,6 +114,18 @@ describe('deriveStarters', function () {
     expect(ids).to.not.include('add_bibliography')
   })
 
+  it('never offers to create a .bib beside a CSL bibliography', function () {
+    const docs = {
+      'main.md': '---\nbibliography: refs.json\n---\nSee [@knuth1984].',
+      'refs.json': '[{"id": "knuth1984"}]',
+    }
+
+    const ids = deriveStarters(signals(docs, { rootPath: 'main.md' })).map(
+      starter => starter.id
+    )
+    expect(ids).to.not.include('add_bibliography')
+  })
+
   it('does not propose packages the document class provides', function () {
     const docs = {
       'main.tex': [
@@ -340,5 +352,76 @@ describe('deriveStarters', function () {
     if (fallbackStarter) {
       expect(fallbackStarter.oneShot).to.equal(false)
     }
+  })
+})
+
+describe('deriveStarters outside LaTeX', function () {
+  it('proofreads a Typst file', function () {
+    const docs = { 'main.typ': Array(60).fill('Text.').join('\n') }
+    const starters = deriveStarters(
+      signals(docs, { rootPath: 'main.typ', openFile: { path: 'main.typ', cursorLine: 1 } })
+    )
+    expect(starters.map(s => s.id)).to.include('proofread_active_file')
+  })
+
+  const BACKSLASH = /\\[a-zA-Z]|LaTeX|Beamer|TikZ|abstract environment/
+  const body = ['= Introduction', '= Methods', '= Results', ...Array(120).fill('Text.')].join('\n')
+  const TYPST = {
+    'main.typ': `${body}\nSee @missing and @gone <dup> <dup>`,
+  }
+
+  for (const [path, docs] of [
+    ['main.typ', TYPST],
+    ['main.md', { 'main.md': body.replace(/^=/gm, '#') }],
+  ] as const) {
+    it(`speaks no LaTeX for a ${path} project`, function () {
+      const starters = deriveStarters(
+        signals(docs, { rootPath: path, openFile: { path, cursorLine: 1 } })
+      )
+      for (const starter of starters) {
+        expect(starter.prompt, starter.id).to.not.match(BACKSLASH)
+        expect(starter.id).to.not.be.oneOf(['beamer', 'generate_tikz', 'add_missing_package', 'draft_abstract_title'])
+      }
+      expect(starters.map(s => s.id)).to.include.members([
+        'add_summary_table',
+        'add_figure_placeholder',
+      ])
+    })
+  }
+})
+
+describe('deriveStarters with visuals outside LaTeX', function () {
+  const prose = Array(120).fill('Text.')
+  for (const [path, table, figure] of [
+    ['main.typ', '#table(columns: 2, [a], [b])', '#figure(image("a.png"))'],
+    ['main.md', '| a | b |\n|---|---|\n| 1 | 2 |', '![Setup](a.png)'],
+  ]) {
+    const ids = (extra: string) =>
+      deriveStarters(
+        signals(
+          { [path]: [extra, ...prose].join('\n') },
+          { rootPath: path, openFile: { path, cursorLine: 1 } }
+        )
+      ).map(s => s.id)
+
+    it(`offers no second table for ${path}`, function () {
+      expect(ids(table)).to.not.include('add_summary_table')
+      expect(ids(table)).to.include('add_figure_placeholder')
+    })
+
+    it(`offers no second figure for ${path}`, function () {
+      expect(ids(figure)).to.not.include('add_figure_placeholder')
+      expect(ids(figure)).to.not.include('add_summary_table')
+    })
+  }
+
+  it('does not count a commented-out or styling-only Typst table', function () {
+    const docs = {
+      'main.typ': ['// #table()', '#set table(stroke: none)', ...prose].join('\n'),
+    }
+    const starters = deriveStarters(
+      signals(docs, { rootPath: 'main.typ', openFile: { path: 'main.typ', cursorLine: 1 } })
+    )
+    expect(starters.map(s => s.id)).to.include('add_summary_table')
   })
 })

@@ -503,6 +503,30 @@ describe('iconLinksIn on crafted HTML', function () {
     expect(Date.now() - started).to.be.below(1000)
   })
 
+  it('finishes in linear time on a sizes attribute of digits', function () {
+    const html = `<link rel="icon" href="/a.png" sizes="${'1'.repeat(200_000)}">`
+    const started = Date.now()
+    expect(iconLinksIn(html, 'https://example.test/')).to.deep.equal([
+      'https://example.test/a.png',
+    ])
+    expect(Date.now() - started).to.be.below(1000)
+  }, 60_000)
+
+  it('still prefers the size nearest to what a row needs', function () {
+    const html = [
+      '<link rel="icon" href="/big.png" sizes="512x512">',
+      '<link rel="icon" href="/huge.png" sizes="100000x100000">',
+      '<link rel="icon" href="/fit.png" sizes="any 32X32">',
+      '<link rel="icon" href="/none.png">',
+    ].join('')
+    expect(iconLinksIn(html, 'https://example.test/')).to.deep.equal([
+      'https://example.test/fit.png',
+      'https://example.test/none.png',
+      'https://example.test/big.png',
+      'https://example.test/huge.png',
+    ])
+  })
+
   it('still reads a link tag longer than a few hundred characters', function () {
     const html = `<link rel="icon" href="/icon.png" data-pad="${'x'.repeat(3000)}">`
     const icons = iconLinksIn(html, 'https://example.test/')

@@ -159,12 +159,14 @@ export function GoogleDriveImportPanel({
     } catch (err: any) {
       setFolders([])
       setLoadError(
-        err?.data?.message ||
-          t(
-            'cloud_sync_scan_folders_failed',
-            'Failed to scan __provider__ folders',
-            { provider: providerLabel }
-          )
+        err?.data?.code === 'disabled_by_admin'
+          ? describeSyncErrorCode('disabled_by_admin', t, providerLabel)
+          : err?.data?.message ||
+              t(
+                'cloud_sync_scan_folders_failed',
+                'Failed to scan __provider__ folders',
+                { provider: providerLabel }
+              )
       )
     }
   }, [t])

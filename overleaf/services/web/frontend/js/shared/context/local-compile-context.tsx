@@ -108,6 +108,7 @@ export type CompileContext = {
   hasShortCompileTimeout: boolean
   highlights?: HighlightData[]
   isProjectOwner: boolean
+  isTypstProject: boolean
   logEntries?: {
     all: LogEntry[]
     errors: LogEntry[]
@@ -330,13 +331,14 @@ export const LocalCompileProvider: FC<React.PropsWithChildren> = ({
     false,
     { listen: true }
   )
-  // without access to PhiTeX, the server uses the default compiler
+  // without access to PhiTeX or Typst, the server uses the default compiler
   const usedCompiler =
-    compilerName === 'phitex' &&
-    !getMeta('ol-safeCompilers')?.includes('phitex')
+    (compilerName === 'phitex' || compilerName === 'typst') &&
+    !getMeta('ol-safeCompilers')?.includes(compilerName)
       ? getMeta('ol-defaultLatexCompiler')
       : compilerName
   const usesPhitex = usedCompiler === 'phitex'
+  const isTypstProject = usedCompiler === 'typst'
   // an image without a year in its name counts as new enough
   const texLiveYear = Number(
     imageName?.match(/:[^/]*?\b(20\d\d)\b[^/]*$/)?.[1] ??
@@ -413,11 +415,13 @@ export const LocalCompileProvider: FC<React.PropsWithChildren> = ({
   const png2pdf = canUsePng2pdf && (project?.png2pdf ?? true) && !draft
 
   // whether compiling should stop on first error
-  const [stopOnFirstError, setStopOnFirstError] = usePersistedState(
+  const [stopOnFirstErrorSetting, setStopOnFirstError] = usePersistedState(
     `stop_on_first_error:${projectId}`,
     false,
     { listen: true }
   )
+  // Typst reports its errors without it
+  const stopOnFirstError = stopOnFirstErrorSetting && !isTypstProject
 
   // whether the last compiles stopped on first error
   const [stoppedOnFirstError, setStoppedOnFirstError] = useState(false)
@@ -862,7 +866,9 @@ export const LocalCompileProvider: FC<React.PropsWithChildren> = ({
     autoCompile && syntaxValidation && hasLintingError
   )
 
-  const codeCheckFailed = stopOnValidationError && autoCompileLintingError
+  // the syntax check is for LaTeX: a Typst project has no switch for it
+  const codeCheckFailed =
+    !isTypstProject && stopOnValidationError && autoCompileLintingError
 
   // the project is available for auto-compiling
   // (autocompile is enabled, the PDF preview is open, and the code check (if enabled) hasn't failed)
@@ -1219,6 +1225,7 @@ export const LocalCompileProvider: FC<React.PropsWithChildren> = ({
       hasShortCompileTimeout,
       highlights,
       isProjectOwner,
+      isTypstProject,
       lastCompileOptions,
       logEntryAnnotations,
       logEntries: shownLogEntries,
@@ -1289,6 +1296,7 @@ export const LocalCompileProvider: FC<React.PropsWithChildren> = ({
       hasShortCompileTimeout,
       highlights,
       isProjectOwner,
+      isTypstProject,
       lastCompileOptions,
       shownLogEntries,
       logEntryAnnotations,

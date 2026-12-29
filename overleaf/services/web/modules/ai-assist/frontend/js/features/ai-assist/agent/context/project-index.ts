@@ -1,4 +1,8 @@
+import { formatOf } from '../../../../../../shared/file-format.mjs'
+import { stripKnitr } from '../../../../../../shared/markdown-scan.mjs'
+import { scanTypst } from '../../../../../../shared/typst-scan.mjs'
 import {
+  DOCUMENT_RE,
   MAX_INDEXED_BYTES,
   Outline,
   OutlineSection,
@@ -41,11 +45,19 @@ export type FileIndex = {
   hash: string
   tooLarge: boolean
   environments: EnvironmentCount[]
+  /** The tables and figures of a Typst or Markdown file. */
+  visuals?: Visual[]
 }
+
+type Visual = 'table' | 'figure'
 
 export type PackageUse = {
   name: string
   options?: string
+  /** The version of a Typst package. */
+  version?: string
+  /** A class that \LoadClass loads. */
+  kind?: 'class'
   path: string
   line: number
 }
@@ -95,23 +107,23 @@ export function scanEnvironments(content: string): EnvironmentCount[] {
     .sort((a, b) => a.name.localeCompare(b.name))
 }
 
-export function scanPackages(
-  content: string
-): Array<Omit<PackageUse, 'path'>> {
+export function scanPackages(content: string): Array<Omit<PackageUse, 'path'>> {
   const uses: Array<Omit<PackageUse, 'path'>> = []
-  const re = /\\(?:usepackage|RequirePackage)(?:\s*\[([^\]]*)\])?\s*\{([^}]*)\}/g
+  const re =
+    /\\(usepackage|RequirePackage|LoadClass)(?:\s*\[([^\]]{0,4000})\])?\s*\{([^}]{0,4000})\}/g
   content.split('\n').forEach((rawLine, index) => {
     const line = uncomment(rawLine)
     let match = re.exec(line)
     while (match) {
-      const options = match[1]?.trim() || undefined
-      const pkgList = match[2]
+      const options = match[2]?.trim() || undefined
+      const pkgList = match[3]
       for (const name of pkgList.split(',')) {
         const trimmed = name.trim()
         if (trimmed) {
           uses.push({
             name: trimmed,
             ...(options ? { options } : {}),
+            ...(match[1] === 'LoadClass' ? { kind: 'class' as const } : {}),
             line: index + 1,
           })
         }
@@ -149,16 +161,57 @@ function environmentsFor(
   content: string,
   hash: string
 ): EnvironmentCount[] {
-  if (!path.endsWith('.tex')) return []
-  return memoByHash(envCache, ENV_CACHE_MAX, hash, () =>
-    scanEnvironments(content)
-  )
+  // a class or a style only defines its environments
+  if (!DOCUMENT_RE.test(path)) return []
+  // the same text reads differently as a knitr source
+  const prose = stripKnitr(path, content)
+  const key = prose === content ? hash : `knitr ${hash}`
+  return memoByHash(envCache, ENV_CACHE_MAX, key, () => scanEnvironments(prose))
 }
 
-function packagesFor(path: string, content: string, hash: string): PackageUse[] {
-  if (!path.endsWith('.tex')) return []
-  return memoByHash(pkgCache, PKG_CACHE_MAX, hash, () =>
-    scanPackages(content)
+function scanVisuals(format: string, content: string): Visual[] {
+  let table: boolean
+  let figure: boolean
+  if (format === 'typst') {
+    const code = content.replace(/(^|\s)\/\/.*/g, '$1')
+    table = /\btable(?<!set\s+table)\s*\(/.test(code)
+    figure = /\bfigure\s*\(|#image\s*\(/.test(code)
+  } else {
+    // the line under a pipe table's header
+    table = content
+      .split('\n')
+      .some(
+        line => /^[|:\- \t\r]+$/.test(line) && /-/.test(line) && /\|/.test(line)
+      )
+    // bounded, and on one line: each `![` or blank line would read on otherwise
+    figure =
+      /!\[[^\]\n]{0,500}\]\(|^[ \t]*(```|~~~)[ \t]*\{?(mermaid|dot|tikz)\b/m.test(
+        content
+      )
+  }
+  const found: Visual[] = []
+  if (table) found.push('table')
+  if (figure) found.push('figure')
+  return found
+}
+
+function visualsFor(path: string, content: string): Visual[] | undefined {
+  const format = formatOf(path)
+  if (format !== 'typst' && format !== 'markdown') return undefined
+  return scanVisuals(format, content)
+}
+
+function packagesFor(
+  path: string,
+  content: string,
+  hash: string
+): PackageUse[] {
+  const format = formatOf(path)
+  if (format !== 'latex' && format !== 'typst') return []
+  const prose = stripKnitr(path, content)
+  const key = prose === content ? `${format} ${hash}` : `knitr ${hash}`
+  return memoByHash(pkgCache, PKG_CACHE_MAX, key, () =>
+    format === 'typst' ? scanTypst(content).packages : scanPackages(prose)
   ).map(u => ({ ...u, path }))
 }
 
@@ -172,10 +225,7 @@ function packagesFor(path: string, content: string, hash: string): PackageUse[] 
  * short-circuit, and the per-file environment cache above.
  */
 export function buildProjectIndex(
-  {
-    docs,
-    rootPath,
-  }: { docs: Record<string, string>; rootPath: string | null },
+  { docs, rootPath }: { docs: Record<string, string>; rootPath: string | null },
   previous?: ProjectIndex | null
 ): ProjectIndex {
   const entries = Object.entries(docs).map(([path, content]) => ({
@@ -203,6 +253,10 @@ export function buildProjectIndex(
         content.length > MAX_INDEXED_BYTES
           ? []
           : environmentsFor(path, content, contentHash),
+      visuals:
+        content.length > MAX_INDEXED_BYTES
+          ? undefined
+          : visualsFor(path, content),
     }))
     .sort((a, b) => a.path.localeCompare(b.path))
 
@@ -217,7 +271,7 @@ export function buildProjectIndex(
     hash,
     rootPath,
     outline: parseOutline({ docs, rootPath }),
-    references: extractReferences({ docs }),
+    references: extractReferences({ docs, rootPath }),
     files,
     packages,
     hasThebibliography: hasThebibliographyEnvironment({ docs }),
@@ -232,7 +286,7 @@ export type SectionMatch =
 /** Titles compared with LaTeX commands stripped, whitespace collapsed, case folded. */
 export function normaliseSectionTitle(title: string): string {
   return title
-    .replace(/\\[a-zA-Z]+\*?(\{[^}]*\})?/g, ' ')
+    .replace(/\\[a-zA-Z]+\*?(\{[^}]{0,4000}\})?/g, ' ')
     .replace(/[{}]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
@@ -255,12 +309,16 @@ export function matchSection(outline: Outline, query: string): SectionMatch {
 
   // Exact phase: equal titles win first (even if that title is a prefix of another).
   const exactHits = normalised.filter(e => e.title === wanted)
-  if (exactHits.length === 1) return { kind: 'exact', section: exactHits[0].section }
-  if (exactHits.length > 1) return { kind: 'ambiguous', candidates: exactHits.map(e => e.section) }
+  if (exactHits.length === 1)
+    return { kind: 'exact', section: exactHits[0].section }
+  if (exactHits.length > 1)
+    return { kind: 'ambiguous', candidates: exactHits.map(e => e.section) }
 
   // Prefix phase: unique prefix wins; multiple prefixes are ambiguous.
   const prefixes = normalised.filter(e => e.title.startsWith(wanted))
-  if (prefixes.length === 1) return { kind: 'exact', section: prefixes[0].section }
-  if (prefixes.length > 1) return { kind: 'ambiguous', candidates: prefixes.map(e => e.section) }
+  if (prefixes.length === 1)
+    return { kind: 'exact', section: prefixes[0].section }
+  if (prefixes.length > 1)
+    return { kind: 'ambiguous', candidates: prefixes.map(e => e.section) }
   return { kind: 'none' }
 }

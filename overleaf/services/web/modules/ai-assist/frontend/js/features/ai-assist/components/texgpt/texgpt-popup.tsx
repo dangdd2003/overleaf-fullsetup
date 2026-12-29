@@ -84,6 +84,7 @@ import {
 } from '../../texgpt/prompt'
 import { Expect } from '../../texgpt/parse-output'
 import { generateTexGpt } from '../../texgpt/generate'
+import { formatOfState } from '../../inline-context/editor-format'
 import { documentClassOf } from '../../texgpt/latex-text'
 import { AI_CARD_WIDTH } from '../card-width'
 import { placementSide, useFloatingBox } from '../../floating/use-floating-box'
@@ -875,6 +876,7 @@ export function TexGptPopup({
         />
       ) : run ? (
         <TexGptResult
+          language={formatOfState(state) === 'typst' ? 'typst' : 'latex'}
           title={run.title}
           phase={phase}
           retry={providerRetry}

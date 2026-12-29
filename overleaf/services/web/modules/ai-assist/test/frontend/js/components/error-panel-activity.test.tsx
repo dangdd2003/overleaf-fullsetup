@@ -199,7 +199,7 @@ describe('the error panel renders activity like the main chat', function () {
       saveStoredFix(PROJECT_ID, {
         entryId: 'entry-1', fingerprint: '', open: true, collapsed: false,
         transcript: [{ id: 'a0', role: 'assistant', text: '', durationMs: 4000,
-          statusWord: 'PDFLaTeXing', toolCalls: calls,
+          statusWord: 'Kerning', toolCalls: calls,
           blocks: calls.map(call => ({ type: 'tool_call', call })) }],
         running: false, decidedEdits: {}, updatedAt: Date.now(),
       } as any)
@@ -210,8 +210,8 @@ describe('the error panel renders activity like the main chat', function () {
         fireEvent.click(container.querySelector('.ai-assist-subresult-group-header')!)
         expect(container.textContent).to.contain('Đã đọc tệp')
         const status = container.querySelector('.ai-assist-status-text')!.textContent!
-        expect(status).not.to.match(/PDFLaTeXed|ai_assist_|__\w+__/)
-        expect(status).to.contain('Đã xử lý bằng pdfLaTeX')
+        expect(status).not.to.match(/Kerned|ai_assist_|__\w+__/)
+        expect(status).to.contain('Đã căn chỉnh khoảng cách chữ')
       } finally {
         unmount()
       }

@@ -17,7 +17,7 @@ export function normalizePath(filePath) {
     .replace(/[/\\]+/g, '/')
 }
 
-// A document's base is the Overleaf revision and the Drive md5 at the last
+// A document's base is the document revision and the Drive md5 at the last
 // sync. Binary files have no reliable base in the old state (the stored hash
 // is not the one the new engine compares), so they are left without one and
 // the first sync compares their content.

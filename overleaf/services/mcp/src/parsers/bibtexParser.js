@@ -1,7 +1,8 @@
-import { lineLookup, readBraceGroup } from './textEdit.js'
+import { groupReader, lineLookup, readBraceGroup } from './textEdit.js'
 
 const IGNORED_TYPES = new Set(['comment', 'preamble', 'string'])
-const FIELD_NAME = /([A-Za-z][A-Za-z0-9_-]*)\s*=\s*/g
+// Tried only where a word starts, so a long word is read once
+const FIELD_NAME = /(?<![A-Za-z0-9_-])[0-9_-]*([A-Za-z][A-Za-z0-9_-]*)\s*=\s*/g
 const BARE_VALUE = /[^,\n]*/y
 
 /**
@@ -67,12 +68,13 @@ function parseFields(body) {
 export function parseBibtex(text) {
   const source = String(text ?? '')
   const lineOf = lineLookup(source)
+  const { readGroup } = groupReader(source)
   const entries = []
 
   for (const match of source.matchAll(/@([A-Za-z]+)\s*\{/g)) {
     const type = match[1].toLowerCase()
     const openIndex = match.index + match[0].length - 1
-    const group = readBraceGroup(source, openIndex)
+    const group = readGroup(openIndex)
     if (!group) continue
     if (IGNORED_TYPES.has(type)) continue
 

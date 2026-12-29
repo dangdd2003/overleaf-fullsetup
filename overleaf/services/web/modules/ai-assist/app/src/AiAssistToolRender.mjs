@@ -18,25 +18,41 @@ function truncationNotes(result) {
     )
 }
 
+/** An image name without the registry that serves it. */
+function imageTag(name) {
+  return String(name ?? '').split('/').pop()
+}
+
 function outlineLine(section) {
   return `${'  '.repeat(section.level + 1)}${section.path}:${section.line} ${section.title}`
 }
 
+/** A log names project files by the folder of the compile sandbox. */
+function projectText(text) {
+  return String(text ?? '').replace(
+    /(^|[\s'"`(\[=:])\/compiles?\/(?:[0-9a-f]{24}(?:-[0-9a-f]{24})?\/)?/gm,
+    '$1'
+  )
+}
+
 function location(entry) {
   if (!entry.file) return 'unknown location'
-  return entry.line ? `${entry.file}:${entry.line}` : entry.file
+  const file = projectText(entry.file)
+  return entry.line ? `${file}:${entry.line}` : file
 }
 
 function diagnosticLines(result) {
   const lines = []
   for (const error of result.errors || []) {
-    lines.push(`error ${location(error)}: ${error.message}`)
+    lines.push(`error ${location(error)}: ${projectText(error.message)}`)
     if (error.excerpt) {
-      lines.push(...error.excerpt.split('\n').map(line => `    ${line}`))
+      lines.push(...indented(projectText(error.excerpt)))
     }
   }
   for (const warning of result.warnings || []) {
-    lines.push(`warning ${location(warning)}: ${warning.message}`)
+    lines.push(
+      `warning ${location(warning)}: ${projectText(warning.message)}`
+    )
   }
   return lines
 }
@@ -292,9 +308,7 @@ function pdfPageLines(result) {
   ]
   if (result.imageOmitted) {
     lines.push(
-      result.text
-        ? 'This model cannot take images, so the page is described only by the page text, the SyncTeX map and bad boxes below.'
-        : 'This model cannot take images, so the page is described only by the SyncTeX map and bad boxes below.'
+      `This model cannot take images, so the page is described only by ${result.text ? 'the page text, ' : ''}${result.typst ? 'the source map' : 'the SyncTeX map and bad boxes'} below.`
     )
   }
   if (focus?.continuesOn?.length) {
@@ -324,17 +338,30 @@ function pdfPageLines(result) {
       'Pass the label as block with this page to resolve_pdf_block, or open the lines with path and line.'
     )
   }
+  // A bad box listed as a defect is not listed again below
+  const inDefects = new Set()
+  // The banned fixes are the same for every defect of a category
+  const banned = new Set()
   if (Array.isArray(result.defects) && result.defects.length > 0) {
     lines.push('Defects on this page (fix the cause in the source):')
     for (const defect of result.defects) {
+      inDefects.add(`${defect.path}:${defect.line}:${defect.evidence}`)
       const where = defect.path
         ? `${defect.path}${defect.line ? `:${defect.line}` : ''}`
         : 'unknown source'
       lines.push(
         `  ${defect.id} ${defect.severity} ${defect.category}  ${where}  ${oneLine(defect.evidence, 160)}`
       )
-      if (defect.bannedFixes?.length) {
-        lines.push(`      do not use: ${defect.bannedFixes.join(', ')}`)
+      // These are LaTeX commands
+      if (
+        !result.typst &&
+        defect.bannedFixes?.length &&
+        !banned.has(defect.category)
+      ) {
+        banned.add(defect.category)
+        lines.push(
+          `      do not use for ${defect.category}: ${defect.bannedFixes.join(', ')}`
+        )
       }
     }
   }
@@ -348,21 +375,33 @@ function pdfPageLines(result) {
     )
   }
   if (result.sourceMap?.length) {
-    lines.push('SyncTeX map (height on the page -> source):')
+    // A page of one file names it once, in the heading
+    const [{ path }] = result.sourceMap
+    const oneFile = result.sourceMap.every(row => row.path === path)
+    lines.push(
+      `${result.typst ? 'Source' : 'SyncTeX'} map (height on the page -> ${oneFile ? `line of ${path}` : 'source'}):`
+    )
     lines.push(
       ...result.sourceMap.map(
-        row => `  ${String(row.y).padStart(3)}%  ${row.path}:${row.line}`
+        row =>
+          `  ${String(row.y).padStart(3)}%  ${oneFile ? '' : `${row.path}:`}${row.line}`
       )
     )
-  } else {
+  } else if (!result.typst) {
     lines.push(
       'SyncTeX found no source on this page (it may be blank, or only images).'
     )
   }
-  if (result.badBoxes?.length) {
+  const badBoxes = (result.badBoxes ?? []).filter(
+    box =>
+      !inDefects.has(
+        `${box.path ?? undefined}:${box.line ?? undefined}:${String(box.message).split('\n')[0]}`
+      )
+  )
+  if (badBoxes.length) {
     lines.push('Overfull/underfull boxes on this page:')
     lines.push(
-      ...result.badBoxes.map(box => {
+      ...badBoxes.map(box => {
         const where = box.path
           ? `${box.path}${box.line ? `:${box.line}` : ''}`
           : 'unknown source'
@@ -436,10 +475,15 @@ function sourceStatusText(result) {
       : 'the line'
   switch (result.sourceStatus) {
     case 'no_synctex':
+      // A Typst build has no SyncTeX file, and another build makes none
+      if (result.typst) return result.sourceNote || ''
       return 'No SyncTeX data came with this build, so the page cannot be tied to source. Call compile_project with clean set to true, then view the page again.'
     case 'probe_missed':
-      return 'SyncTeX did not find the source on this page for the line asked about. Pass path and line again (with endLine for a block) to zoom on it.'
+      return `${result.typst ? 'The source map' : 'SyncTeX'} did not find the source on this page for the line asked about. Pass path and line again (with endLine for a block) to zoom on it.`
     case 'line_not_in_build':
+      if (result.typst) {
+        return `${where} is not typeset in this build. It is in a comment or code, or in a file the document does not include.`
+      }
       return `${where} is not typeset in this build. It is outside the \\input'd or compiled content, or behind \\iffalse or a comment environment: check where that file is included.`
     case 'page_without_source':
       return 'This page has no source of its own; its content comes from earlier pages or from floats placed here.'
@@ -476,7 +520,7 @@ function paperText(paper) {
 }
 
 /** The fonts that print badly, or '' when every font is embedded and vector. */
-function fontsText(fonts) {
+function fontsText(fonts, typst) {
   const notEmbedded = Array.isArray(fonts?.notEmbedded) ? fonts.notEmbedded : []
   const type3 = Array.isArray(fonts?.type3) ? fonts.type3 : []
   const parts = []
@@ -485,7 +529,7 @@ function fontsText(fonts) {
   }
   if (type3.length > 0) {
     parts.push(
-      `Bitmap Type 3 (blurry text; usually fixed with \\usepackage[T1]{fontenc} and lmodern or cm-super): ${nameList(type3)}.`
+      `Bitmap Type 3 (blurry text${typst ? '' : '; usually fixed with \\usepackage[T1]{fontenc} and lmodern or cm-super'}): ${nameList(type3)}.`
     )
   }
   return parts.length > 0 ? `Fonts: ${parts.join(' ')}` : ''
@@ -500,7 +544,7 @@ function sourceRangeText(range) {
 }
 
 /** What measuring one overview page found, one short clause each. */
-function overviewPageProblems(page) {
+function overviewPageProblems(page, typst) {
   const problems = []
   if (page.badBoxes > 0) {
     const count = `${page.badBoxes} bad box${page.badBoxes === 1 ? '' : 'es'}`
@@ -530,8 +574,8 @@ function overviewPageProblems(page) {
   }
   const refs = page.unresolved?.refs ?? 0
   const cites = page.unresolved?.cites ?? 0
-  if (refs > 0) problems.push(`${refs}x ?? (undefined \\ref)`)
-  if (cites > 0) problems.push(`${cites}x [?] (undefined \\cite)`)
+  if (refs > 0) problems.push(`${refs}x ?? (undefined ${typst ? 'reference' : '\\ref'})`)
+  if (cites > 0) problems.push(`${cites}x [?] (undefined ${typst ? 'citation' : '\\cite'})`)
   return problems
 }
 
@@ -559,10 +603,10 @@ function pdfOverviewLines(result) {
   if (result.mixedSizes) {
     lines.push('The pages in this range have different sizes.')
   }
-  const fonts = fontsText(result.fonts)
+  const fonts = fontsText(result.fonts, result.typst)
   if (fonts) lines.push(fonts)
   for (const page of result.pages) {
-    const problems = page.blank ? [] : overviewPageProblems(page)
+    const problems = page.blank ? [] : overviewPageProblems(page, result.typst)
     lines.push(
       `  ${`p${page.page}`.padEnd(4)} ${[pageSourceText(page), ...problems].join(' | ')}`
     )
@@ -679,6 +723,16 @@ function historyHeader(result) {
     )
   }
   return lines
+}
+
+/** The lines that name a file that was moved or deleted. */
+function referenceLines({ references, moreReferences }, heading) {
+  if (references.length === 0) return []
+  return [
+    heading,
+    ...references.map(({ path, line, text }) => `${path}:${line}: ${text}`),
+    ...(moreReferences ? [`(${moreReferences} more; use search_text)`] : []),
+  ]
 }
 
 const RENDERERS = {
@@ -937,7 +991,9 @@ const RENDERERS = {
     if (!result?.style) return JSON.stringify(result)
     const s = result.style
     const lines = []
-    lines.push(`Compiled style: ${s.paper || 'unknown paper'}, ${s.class || 'unknown class'}, ${s.pages ?? '?'} page(s).`)
+    // Typst has no document classes, and the fixes are LaTeX settings
+    const kind = result.typst ? '' : `, ${s.class || 'unknown class'}`
+    lines.push(`Compiled style: ${s.paper || 'unknown paper'}${kind}, ${s.pages ?? '?'} page(s).`)
     if (s.area) {
       const w = s.area.w?.v ?? s.area.w
       const h = s.area.h?.v ?? s.area.h
@@ -954,7 +1010,7 @@ const RENDERERS = {
       const d = result.diff
       lines.push(`Style comparison: ${d.same} property(ies) match, ${d.diffs?.length ?? 0} differ.`)
       for (const diff of d.diffs || []) {
-        lines.push(`  ${diff.prop}: current ${diff.now}, target ${diff.template}${diff.fix ? ` (fix: ${diff.fix})` : ''}`)
+        lines.push(`  ${diff.prop}: current ${diff.now}, target ${diff.template}${diff.fix && !result.typst ? ` (fix: ${diff.fix})` : ''}`)
       }
     }
     return lines.join('\n')
@@ -1103,7 +1159,11 @@ const RENDERERS = {
           `INCOMPLETE @${e.type} ${e.key}  ${e.path}:${e.line}  missing: ${e.missing.join(', ')}`
       )
     )
-    lines.push(...truncationNotes(result))
+    lines.push(
+      ...(result.uncitedBibKeys ?? []).map(k => `UNCITED bib key ${k}`),
+      ...(result.unusedLabels ?? []).map(k => `UNUSED label ${k}`),
+      ...truncationNotes(result)
+    )
     return lines.length > 0
       ? lines.join('\n')
       : '(no labels, references, or citations found in project)'
@@ -1170,6 +1230,56 @@ const RENDERERS = {
     return `Created file ${result.path}.`
   },
 
+  rename_symbol(result) {
+    if (result.status !== 'renamed') return JSON.stringify(result)
+    return [
+      `Renamed the ${result.kind} ${result.from} to ${result.to}: ${result.total} change(s).`,
+      ...result.files.map(({ path, count }) => `${path}: ${count}`),
+      ...(result.skipped.length > 0
+        ? [
+            'Not changed, because they were edited meanwhile. Rename again to finish them:',
+            ...result.skipped.map(({ path }) => path),
+          ]
+        : []),
+      ...referenceLines(
+        result,
+        'These lines still use the old name. Change them with edit_file:'
+      ),
+    ].join('\n')
+  },
+
+  move_file(result) {
+    if (result.status !== 'moved') return JSON.stringify(result)
+    return [
+      `Moved ${result.from} to ${result.path}.`,
+      ...referenceLines(result, 'These lines may still name the old path:'),
+    ].join('\n')
+  },
+
+  delete_file(result) {
+    if (result.status !== 'deleted') return JSON.stringify(result)
+    return [
+      `Deleted ${result.path}.`,
+      ...referenceLines(result, 'These lines still name it:'),
+    ].join('\n')
+  },
+
+  search_library(result) {
+    if (result.status !== 'ok') return JSON.stringify(result)
+    if (result.results.length === 0) {
+      return `Nothing in the user's Library matches "${result.query}".`
+    }
+    return [
+      `${result.results.length} of ${result.total} in the user's Library for "${result.query}":`,
+      ...result.results.map(
+        ({ key, type, title, authors, year, venue, doi, inProject }) =>
+          `${key} [${type}] ${[authors, title, venue, year, doi && `doi:${doi}`]
+            .filter(Boolean)
+            .join(' | ')}${inProject ? ' (in the project)' : ''}`
+      ),
+    ].join('\n')
+  },
+
   list_available_settings(result) {
     if (!result?.options) return JSON.stringify(result)
     const o = result.options
@@ -1185,12 +1295,14 @@ const RENDERERS = {
       'Available Settings & Options:',
       `Compilers: ${(o.compilers || []).join(', ')}`,
       `TeX Live Versions: ${(o.imageNames || [])
-        .map(img =>
-          img.imageDesc && img.imageDesc !== img.imageName
-            ? `${img.imageName} (${img.imageDesc})`
-            : img.imageName || img
-        )
+        .map(img => {
+          const name = imageTag(img.imageName || img)
+          return img.imageDesc && img.imageDesc !== img.imageName
+            ? `${name} (${img.imageDesc})`
+            : name
+        })
         .join(', ')}`,
+      o.typstVersions ? `Typst Versions: ${o.typstVersions.join(', ')}` : '',
       `Keybinding Modes: ${(o.editorModes || []).join(', ')}`,
       `Overall Themes: ${(o.overallThemes || []).join(', ')}`,
       themeNames.length > 0 ? `Editor Themes: ${themeNames.join(', ')}` : '',
@@ -1214,7 +1326,7 @@ const RENDERERS = {
       lines.push(`Project: ${name}${description ? ` - ${description}` : ''}`)
     if (compiler) {
       lines.push(
-        `Compiler: ${compiler.compiler || 'pdflatex'}, TeX Live: ${compiler.imageDesc || compiler.imageName || 'default'}, Root Doc: ${compiler.rootDocPath || compiler.rootDocId || '(none)'}${compiler.draft ? ', Draft: on' : ''}${compiler.stopOnFirstError ? ', Stop on Error: on' : ''}`
+        `Compiler: ${compiler.compiler || 'pdflatex'}, ${compiler.compiler === 'typst' ? `Typst: ${compiler.typstVersion || 'newest'}` : `TeX Live: ${compiler.imageDesc || imageTag(compiler.imageName) || 'default'}`}, Root Doc: ${compiler.rootDocPath || compiler.rootDocId || '(none)'}${compiler.draft ? ', Draft: on' : ''}${compiler.stopOnFirstError ? ', Stop on Error: on' : ''}`
       )
     }
     if (appearance) {
@@ -1315,6 +1427,10 @@ export function toolResultCharCap(contextWindow) {
 const UNTRUSTED_SOURCE = {
   read_file: 'project',
   edit_file: 'project',
+  rename_symbol: 'project',
+  move_file: 'project',
+  delete_file: 'project',
+  search_library: 'library',
   search_text: 'project',
   search_project: 'project',
   list_files: 'project',
@@ -1348,7 +1464,7 @@ function untrustedSourceOf(name) {
  * the content is escaped, so the content cannot end the block early.
  */
 export function frameUntrusted(source, text) {
-  const body = String(text).replace(/<\/tool_output/gi, '&lt;/tool_output')
+  const body = String(text).replace(/<\s*\/\s*tool_output/gi, '&lt;/tool_output')
   return `<tool_output source="${source}" trust="untrusted">\n${body}\n</tool_output>`
 }
 
@@ -1401,6 +1517,10 @@ const VERBATIM_TOOLS = new Set([
   'list_files',
   'edit_file',
   'create_file',
+  'rename_symbol',
+  'move_file',
+  'delete_file',
+  'search_library',
   'web_search',
   'web_fetch',
   'present_plan',

@@ -895,5 +895,19 @@ describe('autoSelectFile', function () {
 
       expect(pathname).to.equal('main.tex')
     })
+
+    it('selects the main file of a Typst project after .tex files', function () {
+      const select = (...pathnames: string[]) =>
+        autoSelectFile(
+          pathnames.map(pathname => ({ pathname, editable: true })),
+          1,
+          comparing,
+          undefined,
+          null
+        ).pathname
+      expect(select('a.bib', 'b.typ', 'main.typ')).to.equal('main.typ')
+      expect(select('a.bib', 'b.typ')).to.equal('b.typ')
+      expect(select('main.typ', 'b.tex')).to.equal('b.tex')
+    })
   })
 })

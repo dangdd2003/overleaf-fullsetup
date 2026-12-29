@@ -226,7 +226,7 @@ describe('AdminUserAccountController', () => {
     })
 
     it('refuses to suspend the last active admin', async () => {
-      getUserById.mockResolvedValue({ _id: targetId, isAdmin: true, suspended: false })
+      getUserById.mockResolvedValue({ _id: targetId, isAdmin: true, suspended: false, loginCount: 3 })
       db.users.countDocuments.mockResolvedValue(1)
       req.body = { suspended: true }
       await AdminUserAccountController.setUserSuspended(req, res)
@@ -236,7 +236,7 @@ describe('AdminUserAccountController', () => {
     })
 
     it('rejects a suspension if the reservation finds no active admin', async () => {
-      getUserById.mockResolvedValue({ _id: targetId, isAdmin: true, suspended: false })
+      getUserById.mockResolvedValue({ _id: targetId, isAdmin: true, suspended: false, loginCount: 3 })
       db.users.countDocuments.mockResolvedValueOnce(2).mockResolvedValueOnce(0)
       req.body = { suspended: true }
       await AdminUserAccountController.setUserSuspended(req, res)
@@ -292,6 +292,13 @@ describe('AdminUserAccountController', () => {
   describe('setAdminStatus', () => {
     it('refuses to demote the caller', async () => {
       const err = await setAdminStatus(callerId, callerId, false, ip).catch(e => e)
+      expect(err.message).toBe('cannot_demote_self')
+      expect(db.users.updateOne).not.toHaveBeenCalled()
+    })
+
+    it('refuses to demote the caller given in uppercase', async () => {
+      const ownId = '507f191e810c19729de860ea'
+      const err = await setAdminStatus(ownId, ownId.toUpperCase(), false, ip).catch(e => e)
       expect(err.message).toBe('cannot_demote_self')
       expect(db.users.updateOne).not.toHaveBeenCalled()
     })
@@ -353,6 +360,20 @@ describe('AdminUserAccountController', () => {
       })
     })
 
+    it('skips the caller given in uppercase', async () => {
+      const ownId = '507f191e810c19729de860ea'
+      SessionManager.getLoggedInUserId.mockReturnValue(ownId)
+      req.body = { userIds: [` ${ownId.toUpperCase()} `], isAdmin: false }
+      await AdminUserAccountController.batchSetAdminStatus(req, res)
+      expect(db.users.updateOne).not.toHaveBeenCalled()
+      expect(res.json).toHaveBeenCalledWith({
+        success: true,
+        updatedCount: 0,
+        skippedSelf: true,
+        failed: [],
+      })
+    })
+
     it('grants admin, skips the caller and counts the updates', async () => {
       req.body = { userIds: [callerId, targetId, otherId], isAdmin: true }
       await AdminUserAccountController.batchSetAdminStatus(req, res)
@@ -367,6 +388,13 @@ describe('AdminUserAccountController', () => {
   })
 
   describe('checkTransferTarget', () => {
+    it('rejects a target that is being deleted, given in uppercase', async () => {
+      const id = '507f191e810c19729de860ea'
+      const err = await checkTransferTarget(id.toUpperCase(), [id]).catch(e => e)
+      expect(err.message).toBe('invalid_target_user')
+      expect(getUserById).not.toHaveBeenCalled()
+    })
+
     it('returns null when no target is given', async () => {
       expect(await checkTransferTarget(undefined, [targetId])).toBeNull()
     })

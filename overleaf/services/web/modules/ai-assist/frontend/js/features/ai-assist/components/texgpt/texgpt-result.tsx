@@ -24,6 +24,7 @@ import {
 import {
   highlightCodeHtml,
   SYSTEM_CODE_CLASS,
+  useLoadedCodeLanguages,
   useSystemHighlightStyle,
 } from '../../hooks/use-editor-code-highlight'
 
@@ -95,14 +96,23 @@ type TexGptResultProps = {
   icon: ReactNode
   /** The follow-up prompt bar, above the actions. */
   followUp: ReactNode
+  /** What the document is written in, for the code's colours. */
+  language: 'latex' | 'typst'
   /** Fade the finished result in as one box: it looks different from the stream. */
   reveal: boolean
 }
 
-/** LaTeX in token colours that suit the system theme. */
-export function CodeBlock({ code }: { code: string }) {
+/** LaTeX or Typst in token colours that suit the system theme. */
+export function CodeBlock({
+  code,
+  language = 'latex',
+}: {
+  code: string
+  language?: 'latex' | 'typst'
+}) {
   useSystemHighlightStyle()
-  const html = highlightCodeHtml(code, 'latex')
+  useLoadedCodeLanguages()
+  const html = highlightCodeHtml(code, language)
   return html === null ? (
     <pre className="ai-texgpt-code">{code}</pre>
   ) : (
@@ -117,12 +127,13 @@ export function CodeBlock({ code }: { code: string }) {
 function Answer({ text }: { text: string }) {
   const containerRef = useRef<HTMLDivElement>(null)
   useSystemHighlightStyle()
+  const loaded = useLoadedCodeLanguages()
   const html = useMemo(
     () =>
       renderMarkdown(text, undefined, undefined, {
         codeClass: SYSTEM_CODE_CLASS,
       }),
-    [text]
+    [text, loaded]
   )
   useLayoutEffect(() => {
     if (containerRef.current) reconcileContainerHtml(containerRef.current, html)
@@ -136,7 +147,9 @@ function Streaming({
   repairing,
   retry,
   onCancel,
+  language,
 }: {
+  language: 'latex' | 'typst'
   reply: ParsedReply | null
   repairing: boolean
   retry: RetryingState | null
@@ -147,7 +160,7 @@ function Streaming({
   if (reply?.kind === 'latex' && reply.text) {
     preview = (
       <div className="ai-generator-latex ai-texgpt-latex">
-        <StreamingCodeBlock code={reply.text} isLive language="latex" />
+        <StreamingCodeBlock code={reply.text} isLive language={language} />
       </div>
     )
   } else if (reply?.kind === 'answer' && reply.text) {
@@ -156,8 +169,12 @@ function Streaming({
     preview = <StreamingOptions options={reply.options} isLive />
   }
 
+  const repairingText =
+    language === 'typst'
+      ? t('ai_assist_writing_tools_repairing_typst', 'Fixing the Typst in this version…')
+      : t('ai_assist_writing_tools_repairing', 'Fixing the LaTeX in this version…')
   const statusText = repairing
-    ? t('ai_assist_writing_tools_repairing', 'Fixing the LaTeX in this version…')
+    ? repairingText
     : t('ai_assist_writing_tools_writing', 'Writing…')
 
   return (
@@ -289,6 +306,7 @@ export function TexGptResult(props: TexGptResultProps) {
 
         {phase.name === 'streaming' && (
           <Streaming
+            language={props.language}
             reply={phase.reply}
             repairing={phase.repairing}
             retry={props.retry ?? null}
@@ -327,7 +345,7 @@ export function TexGptResult(props: TexGptResultProps) {
                     <DiffText original={props.original} result={props.code} />
                   </div>
                 ) : (
-                  <CodeBlock code={props.code} />
+                  <CodeBlock code={props.code} language={props.language} />
                 )
               ) : null}
 

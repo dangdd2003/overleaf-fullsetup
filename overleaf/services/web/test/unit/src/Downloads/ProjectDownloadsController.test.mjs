@@ -799,6 +799,38 @@ describe('ProjectDownloadsController', function () {
         })
       })
 
+      it('should say when the TeX Live version has no converter', async function (ctx) {
+        ctx.DocumentConversionManager.promises.convertProjectToDocument.rejects(
+          new DocumentConversionError('no make4ht', { converterMissing: true })
+        )
+        await ctx.ProjectDownloadsController.exportProjectConversion(
+          ctx.req,
+          ctx.res,
+          ctx.next
+        )
+        sinon.assert.calledWith(ctx.res.json, {
+          error: 'no make4ht',
+          code: 'converter_missing',
+        })
+      })
+
+      it('should say when the conversion is not available', async function (ctx) {
+        ctx.DocumentConversionManager.promises.convertProjectToDocument.rejects(
+          new DocumentConversionError('Typst is not available', {
+            unavailable: true,
+          })
+        )
+        await ctx.ProjectDownloadsController.exportProjectConversion(
+          ctx.req,
+          ctx.res,
+          ctx.next
+        )
+        sinon.assert.calledWith(ctx.res.json, {
+          error: 'Typst is not available',
+          code: 'conversion_unavailable',
+        })
+      })
+
       it('should not call next', function (ctx) {
         sinon.assert.notCalled(ctx.next)
       })

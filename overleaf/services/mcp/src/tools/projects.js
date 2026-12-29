@@ -5,7 +5,7 @@ import { lines } from '../format.js'
 import { envelope, looseObject, projectId, READ_ONLY, WRITES } from '../schemas.js'
 
 const PROJECT_STATUSES = ['active', 'archived', 'trashed']
-const SETTING_KEYS = ['name', 'compiler', 'imageName', 'spellCheckLanguage', 'rootDocPath']
+const SETTING_KEYS = ['name', 'compiler', 'imageName', 'typstVersion', 'spellCheckLanguage', 'rootDocPath']
 
 /** Compact project shape shared by list, get, create, copy and update. */
 const projectSummary = looseObject({
@@ -36,6 +36,11 @@ const projectSettings = looseObject({
     .nullable()
     .optional()
     .describe('TeX Live image in use, or null for the server default'),
+  typstVersion: z
+    .string()
+    .nullable()
+    .optional()
+    .describe('Typst version, used when the compiler is typst'),
   spellCheckLanguage: z
     .string()
     .optional()
@@ -70,6 +75,10 @@ const allowedValues = looseObject({
       })
     )
     .describe('TeX Live images update_project accepts; empty when none are offered'),
+  typstVersion: z
+    .array(z.string())
+    .optional()
+    .describe('Typst versions update_project accepts; empty when the server has no Typst'),
   spellCheckLanguage: z
     .array(
       looseObject({
@@ -204,7 +213,7 @@ export function registerProjectTools(server, { client, staticToken }) {
     {
       title: 'Create project',
       description:
-        "Create a project you own. template picks the starting files; files adds text documents on top, and a /main.tex entry replaces the template's main.tex. Returns the projectId for later calls.",
+        "Create a project you own. template picks the starting files; files adds text documents on top, and a /main.tex entry replaces the template's main.tex. For Typst, take the empty template and a /main.typ entry. Returns the projectId for later calls.",
       annotations: { ...WRITES, destructiveHint: false, idempotentHint: false },
       inputSchema: z.object({
         name: z
@@ -270,7 +279,7 @@ export function registerProjectTools(server, { client, staticToken }) {
         include: z
           .array(z.enum(['allowedValues']))
           .optional()
-          .describe('Extra sections: allowedValues lists valid compiler/imageName/spellCheckLanguage'),
+          .describe('Extra sections: allowedValues lists valid compiler/imageName/typstVersion/spellCheckLanguage'),
       }),
       outputSchema: envelope(detailData),
     },
@@ -300,7 +309,7 @@ export function registerProjectTools(server, { client, staticToken }) {
       return okResult({
         summary: `Project ${settings.name}`,
         text: lines(
-          `name ${settings.name} | compiler ${settings.compiler} | image ${settings.imageName || 'default'} | spell ${settings.spellCheckLanguage || 'off'} | root ${settings.rootDocPath || 'none'}`,
+          `name ${settings.name} | compiler ${settings.compiler} | ${settings.compiler === 'typst' ? `typst ${settings.typstVersion || 'newest'}` : `image ${settings.imageName || 'default'}`} | spell ${settings.spellCheckLanguage || 'off'} | root ${settings.rootDocPath || 'none'}`,
           `access ${project.accessLevel}${project.canWrite ? '' : ' read-only'}`,
           `docs ${files.documents}, files ${files.files}`,
           !settings.rootDocPath && files.rootDocCandidates.length
@@ -309,6 +318,9 @@ export function registerProjectTools(server, { client, staticToken }) {
           withAllowed && allowed.compiler.length ? `compilers: ${allowed.compiler.join(', ')}` : null,
           withAllowed && allowed.imageName.length
             ? `images: ${allowed.imageName.map(image => image.value).join(', ')}`
+            : null,
+          withAllowed && allowed.typstVersion?.length
+            ? `typst versions: ${allowed.typstVersion.join(', ')}`
             : null,
           withAllowed && spellCodes.length ? `spell: ${spellCodes.join(', ')}` : null
         ),
@@ -324,7 +336,7 @@ export function registerProjectTools(server, { client, staticToken }) {
     {
       title: 'Update project settings',
       description:
-        'Change project settings: name (owner only), compiler, imageName, spellCheckLanguage and rootDocPath. Supply only the settings to change. Valid values come from get_project include allowedValues; an invalid value changes nothing.',
+        'Change project settings: name (owner only), compiler, imageName, typstVersion, spellCheckLanguage and rootDocPath. Supply only the settings to change. Valid values come from get_project include allowedValues; an invalid value changes nothing.',
       annotations: { ...WRITES, destructiveHint: false, idempotentHint: true },
       inputSchema: z
         .object({
@@ -335,15 +347,19 @@ export function registerProjectTools(server, { client, staticToken }) {
             .optional()
             .describe('New project name; only the project owner can rename'),
           compiler: z
-            .enum(['pdflatex', 'latex', 'xelatex', 'lualatex', 'phitex'])
+            .enum(['pdflatex', 'latex', 'xelatex', 'lualatex', 'phitex', 'typst'])
             .optional()
             .describe(
-              'LaTeX engine used to compile the project. phitex (PhiTeX) only where the server has it'
+              'Engine used to compile the project. phitex (PhiTeX) and typst (Typst, for .typ files) only where the server has them'
             ),
           imageName: z
             .string()
             .optional()
             .describe('TeX Live image name from get_project allowedValues.imageName'),
+          typstVersion: z
+            .string()
+            .optional()
+            .describe('Typst version from get_project allowedValues.typstVersion'),
           spellCheckLanguage: z
             .string()
             .optional()
@@ -351,7 +367,7 @@ export function registerProjectTools(server, { client, staticToken }) {
           rootDocPath: z
             .string()
             .optional()
-            .describe('Path of the root document, e.g. /main.tex; must be a LaTeX file in the project'),
+            .describe('Path of the root document, e.g. /main.tex; must be a LaTeX file in the project, or a .typ file where the server has Typst'),
         })
         .refine(args => SETTING_KEYS.some(key => args[key] !== undefined), {
           message: `supply at least one of ${SETTING_KEYS.join(', ')}`,

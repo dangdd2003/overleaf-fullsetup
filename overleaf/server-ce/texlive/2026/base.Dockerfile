@@ -21,6 +21,8 @@ RUN --mount=type=bind,source=2026/apt.txt,target=/apt.txt \
     apt-get update && \
     apt-get upgrade -y && \
     apt-get install -y --no-install-recommends $(sed 's/#.*//' /apt.txt) && \
+    # Compiles are sandboxed: ImageMagick may read and write everything, such as PDF and EPS
+    sed -i '/rights="none"/d' /etc/ImageMagick-*/policy.xml && \
     locale-gen en_US.UTF-8 && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 

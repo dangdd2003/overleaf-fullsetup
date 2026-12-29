@@ -16,9 +16,19 @@
     var(--bs-modal-header-border-color);
   padding: var(--spacing-02);
   gap: var(--spacing-02);
+
+  @include media-breakpoint-down(md) {
+    width: 100%;
+    border-right: 0;
+    border-bottom: var(--bs-modal-header-border-width) solid
+      var(--bs-modal-header-border-color);
+  }
 }
 
 .ide-settings-tab-content {
+  // Keeps the hidden labels of the settings, which have an absolute position,
+  // from making the whole dialog scroll
+  position: relative;
   max-height: 75%;
   height: 500px;
   width: 100%;
@@ -107,7 +117,7 @@
 }
 
 .ide-dropdown-setting-wide {
-  width: 160px;
+  width: 240px;
 }
 
 .ide-setting-title {

@@ -1,7 +1,10 @@
 import { expect } from 'chai'
 import { render, fireEvent, renderHook, act } from '@testing-library/react'
 import { useAiDock } from '../../../../frontend/js/features/ai-assist/hooks/use-ai-dock'
-import { AiAssistRightPanel } from '../../../../frontend/js/features/ai-assist/components/agent/ai-assist-right-panel'
+import {
+  AiAssistRightPanel,
+  fitPanelSize,
+} from '../../../../frontend/js/features/ai-assist/components/agent/ai-assist-right-panel'
 import railEntry from '../../../../frontend/js/features/ai-assist/rail-entry'
 import AgentPanelHeader from '../../../../frontend/js/features/ai-assist/components/agent/agent-panel-header'
 import { RailProvider } from '@/features/ide-react/context/rail-context'
@@ -103,6 +106,30 @@ describe('AI panel docking', function () {
       localStorage.setItem('ai-assist:dock-position', 'right')
       const { container } = render(<AiAssistRightPanel order={3} />)
       expect(container.firstChild).to.be.null
+    })
+  })
+
+  describe('AiAssistRightPanel width', function () {
+    // The resize library computes no layout under Node, so the sizing rule is
+    // tested on its own
+    it('keeps a width that is wide enough', function () {
+      expect(fitPanelSize(20, 1600, null).size).to.equal(20)
+      expect(fitPanelSize(60, 800, null).size).to.equal(60)
+    })
+
+    it('is at least 280px wide', function () {
+      expect(fitPanelSize(5, 800, null).size).to.equal(35)
+    })
+
+    it('takes almost the full width when there is no room for both, and gives it back', function () {
+      const narrow = fitPanelSize(20, 450, null)
+      expect(narrow.size).to.equal(95)
+      expect(fitPanelSize(narrow.size, 1600, narrow.enlarged).size).to.equal(20)
+    })
+
+    it('keeps a width the user chose after it was enlarged', function () {
+      const { enlarged } = fitPanelSize(5, 800, null)
+      expect(fitPanelSize(50, 1600, enlarged).size).to.equal(50)
     })
   })
 

@@ -41,7 +41,8 @@ RUN apt-get update && \
       python3-pygments \
       qpdf \
       time \
-      xz-utils && \
+      xz-utils \
+      zip && \
     locale-gen en_US.UTF-8 && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
@@ -50,12 +51,20 @@ RUN --mount=type=bind,from=tlnet,source=/tlnet,target=/tlnet \
     sh /common/install-texlive.sh 2026 scheme-basic \
       biber \
       biblatex \
+      dvisvgm \
       etoolbox \
       fontspec \
+      kastrup \
       latexmk \
+      luacode \
+      luatexbase \
+      luaxml \
+      make4ht \
       minted \
       pygmentex \
       synctex \
+      tex4ebook \
+      tex4ht \
       texcount \
       unicode-math \
       xetex && \

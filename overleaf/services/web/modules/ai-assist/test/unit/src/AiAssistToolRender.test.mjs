@@ -952,3 +952,102 @@ describe('connector results in the transcript', function () {
   })
 })
 
+
+describe('compile and PDF results', function () {
+  const page = {
+    page: 2,
+    pageCount: 3,
+    sourceStatus: 'mapped',
+    sourceMap: [
+      { y: 10, path: 'main.tex', line: 4 },
+      { y: 20, path: 'main.tex', line: 9 },
+    ],
+  }
+
+  it('names a source map file once', function () {
+    const text = renderToolResult('view_compiled_pdf_page', page)
+    expect(text).to.contain('line of main.tex):\n   10%  4\n   20%  9')
+  })
+
+  it('lists a bad box once, and the banned fixes once a category', function () {
+    const defect = id => ({
+      id,
+      severity: 'error',
+      category: 'overfull_hbox',
+      path: 'main.tex',
+      line: Number(id.slice(1)),
+      evidence: 'Overfull \\hbox',
+      bannedFixes: ['\\sloppy'],
+    })
+    const text = renderToolResult('view_compiled_pdf_page', {
+      ...page,
+      defects: [defect('D4'), defect('D9')],
+      badBoxes: [{ path: 'main.tex', line: 4, message: 'Overfull \\hbox' }],
+    })
+    expect(text.match(/do not use/g)).to.have.length(1)
+    expect(text).not.to.contain('boxes on this page')
+  })
+
+  it('gives a Typst build no LaTeX or SyncTeX advice', function () {
+    const text = renderToolResult('view_compiled_pdf_page', {
+      page: 1,
+      typst: true,
+      sourceStatus: 'no_synctex',
+      sourceNote: 'Use search_compiled_pdf.',
+      sourceMap: [],
+      defects: [
+        {
+          id: 'D1',
+          severity: 'error',
+          category: 'overflow',
+          evidence: 'Ink',
+          bannedFixes: ['\\small'],
+        },
+      ],
+    })
+    expect(text).to.contain('Use search_compiled_pdf.')
+    expect(text).not.to.match(/SyncTeX|clean set to true|\\small/)
+    const style = renderToolResult('inspect_compiled_style', {
+      typst: true,
+      style: { paper: 'a4', pages: 1 },
+      diff: {
+        same: 0,
+        diffs: [{ prop: 'x', now: 1, template: 2, fix: '\\usepackage{a}' }],
+      },
+    })
+    expect(style).not.to.match(/usepackage|unknown class/)
+  })
+
+  it('shows project paths, not the folders of the compile sandbox', function () {
+    const text = renderToolResult('compile_project', {
+      status: 'failure',
+      errorCount: 1,
+      warningCount: 0,
+      errors: [
+        {
+          file: '/compile/ch/paper.Rmd',
+          line: 3,
+          message: 'R error: no /compile/data.csv',
+          excerpt: 'in /compile/ch/paper.Rmd',
+        },
+      ],
+    })
+    expect(text).to.contain('error ch/paper.Rmd:3: R error: no data.csv')
+    expect(text).not.to.contain('/compile')
+  })
+
+  it('names TeX Live images without their registry', function () {
+    const imageName = 'registry.internal:5000/tex/texlive-full:2026.1'
+    for (const text of [
+      renderToolResult('list_available_settings', {
+        options: { imageNames: [{ imageName }] },
+      }),
+      renderToolResult('get_project_settings', {
+        settings: { compiler: { compiler: 'pdflatex', imageName } },
+      }),
+    ]) {
+      expect(text).to.contain('texlive-full:2026.1')
+      expect(text).not.to.contain('registry.internal')
+    }
+  })
+})

@@ -24,6 +24,7 @@ export const OauthApplicationSchema = new Schema(
 // collection scan. Sparse because pre-existing rows may predate the `id` field;
 // a plain unique index would treat their missing values as duplicate nulls.
 OauthApplicationSchema.index({ id: 1 }, { unique: true, sparse: true })
+OauthApplicationSchema.index({ name: 1 }, { sparse: true })
 
 export const OauthApplication = mongoose.model(
   'OauthApplication',

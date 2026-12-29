@@ -282,6 +282,18 @@ describe('wantsCleanCompile', function () {
 })
 
 describe('toCompileOutcome', function () {
+  it('reads a Typst log the LaTeX parser found nothing in', function () {
+    const outcome = toCompileOutcome(
+      { errors: [], warnings: [] },
+      'error: unclosed delimiter\n  ┌─ main.typ:4:2\n'
+    )
+
+    expect(outcome.status).to.equal('failure')
+    expect(outcome.errors).to.deep.equal([
+      { file: 'main.typ', line: 4, message: 'unclosed delimiter' },
+    ])
+  })
+
   it('attaches raw log excerpts to error summaries when rawLog is provided', function () {
     const rawLog = [
       'This is pdfTeX',

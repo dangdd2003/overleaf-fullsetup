@@ -1,3 +1,4 @@
+import type { FileFormat } from '../../inline-context/editor-format'
 import {
   ParsedSlashInput,
   SLASH_INPUT_RE,
@@ -434,20 +435,35 @@ export function parseSlashInput(text: string): ParsedSlashInput | null {
   return { command, args: prefix ? `${prefix} ${typed}`.trim() : typed }
 }
 
+/** Commands that have nothing to work on in a file of that format. */
+const HIDDEN_IN: Partial<Record<FileFormat, SlashCommandId[]>> = {
+  bib: ['rewrite', 'proofread', 'translate', 'table', 'figure', 'equation'],
+  code: ['rewrite', 'proofread', 'translate', 'table', 'figure', 'equation'],
+  text: ['table', 'figure', 'equation'],
+}
+
 /**
  * Normal engineering-level search based on text typing, recent use, and mostly use.
  *
  * Scored by text match (id exact/prefix, alias, label, description) boosted by
  * historical usage frequency and recency.
+ *
+ * `format` is that of the open file. The menu leaves out what does not fit it;
+ * a command typed out in full still runs, since it may name another file.
  */
-export function filterSlashCommands(query: string): SlashCommandDefinition[] {
+export function filterSlashCommands(
+  query: string,
+  format: FileFormat | null = null
+): SlashCommandDefinition[] {
   const q = query.trim().toLowerCase()
+  const hidden = (format && HIDDEN_IN[format]) ?? []
+  const commands = SLASH_COMMANDS.filter(({ id }) => !hidden.includes(id))
   const usage = readSlashCommandUsage()
 
   // When query is empty (user just typed /), return catalog ordered with
   // recently and mostly used commands prioritized at the top
   if (!q) {
-    return [...SLASH_COMMANDS].sort(
+    return commands.sort(
       (a, b) =>
         computeUsageScore(usage[b.id] ?? null) -
         computeUsageScore(usage[a.id] ?? null)
@@ -455,7 +471,7 @@ export function filterSlashCommands(query: string): SlashCommandDefinition[] {
   }
 
   const scored: { command: SlashCommandDefinition; score: number }[] = []
-  SLASH_COMMANDS.forEach((command, index) => {
+  commands.forEach((command, index) => {
     let matchScore = -1
     const id = command.id.toLowerCase()
     const aliases = (command.aliases ?? []).map(a => a.toLowerCase())

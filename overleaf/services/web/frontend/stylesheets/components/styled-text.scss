@@ -1,5 +1,5 @@
 .text-with-bg {
-  @include font-mono;
+  @include font-mono-text;
 
   padding: 0 var(--spacing-04);
   border-radius: var(--border-radius-medium);
@@ -28,7 +28,7 @@
 }
 
 .mono-text {
-  @include font-mono;
+  @include font-mono-text;
   @include body-lg;
 
   color: var(--green-60);

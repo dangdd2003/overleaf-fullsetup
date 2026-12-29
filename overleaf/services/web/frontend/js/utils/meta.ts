@@ -216,6 +216,7 @@ export interface Meta {
   'ol-homepageAnimatedWords': string[]
   'ol-i18n': { currentLangCode: string }
   'ol-imageNames': ImageName[]
+  'ol-typstVersions': string[]
   'ol-inactiveTutorials': string[]
   'ol-institutionEmail': string | undefined
   'ol-institutionEmailNonCanonical': string | undefined

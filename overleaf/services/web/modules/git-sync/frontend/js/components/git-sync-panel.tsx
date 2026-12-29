@@ -259,15 +259,13 @@ function GitSyncPanelInner({ provider }: Props) {
       )
     } else if (!accountLinked) {
       body = (
-        <>
-          <p className="integration-modal-description">
-            {t(
-              'git_sync_link_account_hint',
-              'Link your __provider__ account to sync this project.',
-              { provider: provider.label }
-            )}
-          </p>
-        </>
+        <p className="integration-modal-description">
+          {t(
+            'git_sync_link_account_hint',
+            'Link your __provider__ account to sync this project.',
+            { provider: provider.label }
+          )}
+        </p>
       )
       actions = <AccountSettingsButton section="project-sync" />
     } else {

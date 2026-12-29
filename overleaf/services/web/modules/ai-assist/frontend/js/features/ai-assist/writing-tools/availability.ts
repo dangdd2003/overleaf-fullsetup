@@ -1,4 +1,5 @@
 import getMeta from '@/utils/meta'
+import type { FileFormat } from '../inline-context/editor-format'
 
 /**
  * Writing tools are part of the AI feature, not a feature of their own: they
@@ -14,3 +15,7 @@ export function isWritingToolsAvailable(): boolean {
     !getMeta('ol-cannot-use-ai')
   )
 }
+
+/** Writing help is for prose: not for a .bib file or code. */
+export const writesProse = (format: FileFormat) =>
+  format !== 'bib' && format !== 'code'

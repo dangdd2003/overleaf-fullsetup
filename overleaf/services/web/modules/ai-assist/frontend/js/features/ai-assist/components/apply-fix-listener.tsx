@@ -4,6 +4,7 @@ import { isolateHistory } from "@codemirror/commands";
 import { useCodeMirrorViewContext } from "@/features/source-editor/components/codemirror-context";
 import { useEditorOpenDocContext } from "@/features/ide-react/context/editor-open-doc-context";
 import { FileTreeDataContext } from "@/shared/context/file-tree-data-context";
+import { ProjectContext } from "@/shared/context/project-context";
 import { LocalCompileContext } from "@/shared/context/local-compile-context";
 import { pathInFolder } from "@/features/file-tree/util/path";
 import useEventListener from "@/shared/hooks/use-event-listener";
@@ -130,6 +131,12 @@ function ApplyFixListenerInner() {
       : openDocName || "",
   );
 
+  const rootDocId = useContext(ProjectContext)?.project?.rootDocId;
+  // What the selection belongs to while the open file has no path
+  const rootPath = normalizePath(
+    fileTreeData && rootDocId ? pathInFolder(fileTreeData, rootDocId) : "",
+  );
+
   useEffect(() => {
     // Selection changes fire on every pointer move while dragging and on every
     // repeated Shift+Arrow; announcing each one re-derives the chat's
@@ -185,7 +192,7 @@ function ApplyFixListenerInner() {
       const activeRanges = view.state.selection.ranges.filter(
         (r) => r.from !== r.to,
       );
-      const path = currentPath || "main.tex";
+      const path = currentPath || rootPath || "main.tex";
       const rangesKey = view.state.selection.ranges
         .map((r) => `${r.from}-${r.to}`)
         .join(",");
@@ -315,7 +322,7 @@ function ApplyFixListenerInner() {
         }),
       );
     };
-  }, [view, currentPath]);
+  }, [view, currentPath, rootPath]);
 
   const onAgentReadDoc = useCallback(
     (event: Event) => {
@@ -565,14 +572,14 @@ function ApplyFixListenerInner() {
           from === to
             ? null
             : {
-                path: openDocName || "main.tex",
+                path: openDocName || rootPath || "main.tex",
                 from: view.state.doc.lineAt(from).number,
                 to: view.state.doc.lineAt(to).number,
                 text: view.state.sliceDoc(from, to),
               },
       }),
     );
-  }, [view, openDocName]);
+  }, [view, openDocName, rootPath]);
 
   const onJumpToLine = useCallback(
     (event: Event) => {

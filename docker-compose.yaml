@@ -11,13 +11,13 @@ services:
       SANDBOXED_COMPILES: "true"
     volumes:
       - "/var/run/docker.sock:/var/run/docker.sock"
-      - "./data/overleaf:/var/lib/overleaf"
+      - "overleaf-data:/var/lib/overleaf"
       - "template-gallery:/var/lib/template-gallery"
-      - "./data/overleaf/log:/var/log/overleaf"
+      - "overleaf-logs:/var/log/overleaf"
       - "/etc/localtime:/etc/localtime:ro"
     stop_grace_period: 30s
     ports:
-      - "127.0.0.1:80:80"
+      - "0.0.0.0:80:80"
     depends_on:
       mongo:
         condition: service_healthy
@@ -31,7 +31,7 @@ services:
     command: "--replSet overleaf"
     volumes:
       - "/etc/localtime:/etc/localtime:ro"
-      - "./data/mongo:/data/db"
+      - "mongo-data:/data/db"
       - "./mongodb-init-replica-set.js:/docker-entrypoint-initdb.d/mongodb-init-replica-set.js:ro"
     extra_hosts:
       - "mongo:127.0.0.1"
@@ -49,7 +49,7 @@ services:
     container_name: redis
     volumes:
       - "/etc/localtime:/etc/localtime:ro"
-      - "./data/redis:/data"
+      - "redis-data:/data"
 
   # browser:
   #   profiles: ["browser"]
@@ -106,11 +106,13 @@ services:
   #   environment:
   #     GIT_BRIDGE_API_BASE_URL: "http://overleaf:3000/api/v0"
   #   volumes:
-  #     - './data/git-bridge-data:/data'
+  #     - 'git-bridge-data:/data'
   #     - '/etc/localtime:/etc/localtime:ro'
   #   depends_on:
   #     - overleaf
 
+  # Also set OVERLEAF_BEHIND_PROXY=true and OVERLEAF_TRUSTED_PROXY_IPS=loopback,uniquelocal
+  # in variable.env, or rate limits count all visitors as one
   # nginx:
   #   restart: always
   #   image: nginx:latest
@@ -120,10 +122,14 @@ services:
   #     - "80:80"
   #   volumes:
   #     - "/etc/localtime:/etc/localtime:ro"
-  #     - "/var/run/docker.sock:/tmp/docker.sock:ro"
   #     - "/etc/letsencrypt:/etc/letsencrypt:ro"
   #     - "./nginx.conf:/etc/nginx/nginx.conf:ro"
 
 volumes:
+  overleaf-data:
+  overleaf-logs:
+  mongo-data:
+  redis-data:
+  git-bridge-data:
   template-gallery:
   browser-profile:

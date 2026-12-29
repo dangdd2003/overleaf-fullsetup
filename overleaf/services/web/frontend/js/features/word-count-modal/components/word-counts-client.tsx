@@ -99,7 +99,9 @@ export const WordCountsClient: FC<{ data: WordCountData }> = ({ data }) => {
           </thead>
           <tbody>
             <tr>
-              <th style={{ width: 100 }}>{t('total_words_lower')}:</th>
+              <th style={{ minWidth: 100, whiteSpace: 'nowrap' }}>
+                {t('total_words_lower')}:
+              </th>
               <td style={{ width: 100, textAlign: 'right' }}>
                 {numberFormat.format(totals.words)}
               </td>
@@ -112,7 +114,13 @@ export const WordCountsClient: FC<{ data: WordCountData }> = ({ data }) => {
             </tr>
             {items.map(item => (
               <tr key={item.key}>
-                <th style={{ fontWeight: 'normal', paddingLeft: 20 }}>
+                <th
+                  style={{
+                    fontWeight: 'normal',
+                    paddingLeft: 20,
+                    whiteSpace: 'nowrap',
+                  }}
+                >
                   <Form.Check
                     type="checkbox"
                     id={`word-count-${item.key}`}

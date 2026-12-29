@@ -56,6 +56,9 @@ export function computeLineDiff(original, current) {
   }
 }
 
+const textDigest = text =>
+  crypto.createHash('sha256').update(text).digest('hex')
+
 export const OBJECT_ID = /^[0-9a-f]{24}$/i
 const CHAT_ID = /^[A-Za-z0-9_-]{1,64}$/
 const RESERVED_PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
@@ -115,6 +118,12 @@ function fileFor(projectId, userId, chatId, userMessageId) {
 // the recent turns never needs the pruned ones.
 export const MAX_CHECKPOINTS_PER_CHAT = 100
 
+/**
+ * Bytes of checkpoints a user keeps across all their projects before a fork
+ * copies no more: every fork would otherwise double what its chat takes.
+ */
+export const MAX_CHECKPOINT_BYTES_PER_USER = 512 * 1024 * 1024
+
 async function writeCheckpoint(file, checkpoint) {
   const content = JSON.stringify(checkpoint, null, 2)
   // A user's deletion may remove the directory between the mkdir and the
@@ -144,6 +153,84 @@ async function readCheckpoint(file) {
   }
 }
 
+// The ids of files that a rewind made anew, by their old ids. Every chat of the
+// user in the project then still knows which files its entries are about.
+const newIdsFile = (projectId, userId) =>
+  Path.join(baseDir(), `${projectId}-${userId}`, 'new-ids.json')
+
+async function readNewIds(projectId, userId) {
+  try {
+    return JSON.parse(await fs.readFile(newIdsFile(projectId, userId), 'utf8'))
+  } catch (err) {
+    if (err.code === 'ENOENT') return {}
+    throw err
+  }
+}
+
+export async function saveNewIds(projectId, userId, newIds) {
+  const file = newIdsFile(projectId, userId)
+  await withAiAssistFileLock(file, async () =>
+    writeCheckpoint(file, {
+      ...(await readNewIds(projectId, userId)),
+      ...newIds,
+    })
+  )
+}
+
+/**
+ * Adds what a file was before a change. The first time that a path or an id is
+ * seen wins, so a file that moved keeps the one entry with its first path.
+ * - `kind` ('doc' or 'file') is set once a file was moved or deleted: only then
+ *   does rewind also give it its path back.
+ * - `replacedBy` has the ids of the files the agent made at a path whose first
+ *   file had moved away. Rewind deletes them.
+ * - `others` are files of someone else that came to the path later, each with its
+ *   text before the agent changed it.
+ * - `isPlanned` is a file that create_file was about to make. It counts for
+ *   nothing until the entry with its id comes: what is at the path then may be
+ *   a file of someone else.
+ * Gives true when the file was not in the entries yet.
+ */
+function addEntry(files, key, info) {
+  const id = info.docId
+  const isIdOf = entry =>
+    entry.docId === id ||
+    Boolean(entry.replacedBy?.includes(id)) ||
+    Boolean(entry.others?.some(other => other.docId === id))
+  const known = id && Object.values(files).find(isIdOf)
+  const entry = known || (Object.hasOwn(files, key) ? files[key] : null)
+  if (!entry || (entry.isPlanned && !known)) {
+    files[key] = { ...info }
+    return true
+  }
+  let isAdded = false
+  if (id && !known) {
+    if (entry.isNew && !entry.docId) entry.docId = id
+    else if (info.isNew) entry.replacedBy = [...(entry.replacedBy ?? []), id]
+    else if (entry.docId) {
+      const { originalContent, kind } = info
+      entry.others = [
+        ...(entry.others ?? []),
+        { docId: id, originalContent, ...(kind && { kind }) },
+      ]
+      isAdded = true
+    }
+  }
+  if (info.kind) {
+    const file = [entry, ...(entry.others ?? [])].find(
+      ({ docId }) => docId === id
+    )
+    if (file) file.kind ??= info.kind
+  }
+  if (info.replacedBy) {
+    entry.replacedBy = [
+      ...new Set([...(entry.replacedBy ?? []), ...info.replacedBy]),
+    ]
+  }
+  for (const other of info.others ?? []) addEntry(files, key, other)
+  return isAdded
+}
+
 export async function saveCheckpoint(
   projectId,
   userId,
@@ -153,6 +240,7 @@ export async function saveCheckpoint(
 ) {
   const file = fileFor(projectId, userId, chatId, userMessageId)
   let isNew = false
+  const added = []
   const checkpoint = await withAiAssistFileLock(file, async () => {
     const existing = await readCheckpoint(file)
     isNew = !existing
@@ -160,18 +248,24 @@ export async function saveCheckpoint(
     const existingFiles = existing?.files || {}
     const incomingFiles = data?.files ? data.files : data
     const mergedFiles = Object.assign(Object.create(null), existingFiles)
-    const seen = new Set(Object.keys(mergedFiles))
 
     if (incomingFiles && typeof incomingFiles === 'object') {
       for (const [filePath, fileInfo] of Object.entries(incomingFiles)) {
         const key = normalizeProjectPath(filePath)
-        if (key && !seen.has(key)) {
-          seen.add(key)
-          mergedFiles[key] = {
+        if (key) {
+          const docId = fileInfo?.docId ? String(fileInfo.docId) : null
+          const isAdded = addEntry(mergedFiles, key, {
             originalContent: fileInfo?.originalContent ?? '',
-            docId: fileInfo?.docId ? String(fileInfo.docId) : null,
+            docId,
             isNew: Boolean(fileInfo?.isNew),
-          }
+            ...(fileInfo?.isPlanned && { isPlanned: true }),
+            ...(fileInfo?.kind && { kind: fileInfo.kind }),
+            ...(fileInfo?.kind === 'file' && {
+              hash: fileInfo.hash,
+              linkedFileData: fileInfo.linkedFileData ?? null,
+            }),
+          })
+          if (isAdded) added.push({ path: key, docId })
         }
       }
     }
@@ -185,6 +279,8 @@ export async function saveCheckpoint(
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
       files: mergedFiles,
+      ...(existing?.written && { written: existing.written }),
+      ...(existing?.folders && { folders: existing.folders }),
     }
 
     await writeCheckpoint(file, checkpoint)
@@ -195,7 +291,98 @@ export async function saveCheckpoint(
       () => {}
     )
   }
-  return checkpoint
+  return { ...checkpoint, added }
+}
+
+/** The text that an entry has for a document that existed before the change. */
+function originalOf(files, docId) {
+  for (const entry of Object.values(files)) {
+    if (entry.docId === docId && !entry.isNew) return entry.originalContent
+    const other = entry.others?.find(item => item.docId === docId)
+    if (other) return other.originalContent
+  }
+}
+
+/**
+ * Records what the agent's writes left in the documents, so a rewind can tell
+ * whether someone has written in them since. `before` is the text right before
+ * a write (null for a new file): when it is not what the agent knew, someone
+ * else's text is in the document, as it is when `concurrent` is set.
+ * `folders` are the ids of the folders that the write made.
+ */
+export async function recordWrites(
+  projectId,
+  userId,
+  chatId,
+  userMessageId,
+  { writes = [], folders = [] }
+) {
+  const file = fileFor(projectId, userId, chatId, userMessageId)
+  await withAiAssistFileLock(file, async () => {
+    const checkpoint = await readCheckpoint(file)
+    if (!checkpoint) return
+    for (const { docId, before, after, concurrent } of writes) {
+      checkpoint.written ??= {}
+      const prior = checkpoint.written[docId]
+      const first = before === null ? null : textDigest(before)
+      const original = originalOf(checkpoint.files, docId)
+      const isKnown =
+        before === null ||
+        first === prior?.last ||
+        (typeof original === 'string' && first === textDigest(original))
+      checkpoint.written[docId] = {
+        first: prior ? prior.first : first,
+        last: textDigest(after),
+        userEdited: Boolean(prior?.userEdited || concurrent || !isKnown),
+      }
+    }
+    if (folders.length > 0) {
+      checkpoint.folders = [
+        ...new Set([...(checkpoint.folders ?? []), ...folders]),
+      ]
+    }
+    await writeCheckpoint(file, checkpoint)
+  })
+}
+
+/**
+ * Why a document that holds `text` must not be changed by a rewind, or null.
+ * `original` is what the rewind would give it, null for a file to be deleted.
+ * `written` is the record of the merged checkpoint.
+ */
+export function reasonToKeep(written, docId, text, original) {
+  if (text === original) return null
+  const record = written?.[docId]
+  // Older checkpoints have no record: the text is never overwritten unchecked
+  if (!record || record.unverified) return 'unverified'
+  if (record.userEdited || !record.digests.includes(textDigest(text))) {
+    return 'edited'
+  }
+  return null
+}
+
+/** Takes entries out again whose files were not changed after all. */
+export async function dropEntries(
+  projectId,
+  userId,
+  chatId,
+  userMessageId,
+  dropped
+) {
+  const file = fileFor(projectId, userId, chatId, userMessageId)
+  await withAiAssistFileLock(file, async () => {
+    const checkpoint = await readCheckpoint(file)
+    if (!checkpoint) return
+    for (const { path, docId } of dropped) {
+      const entry = checkpoint.files[path]
+      if (entry?.others?.some(other => other.docId === docId)) {
+        entry.others = entry.others.filter(other => other.docId !== docId)
+      } else {
+        delete checkpoint.files[path]
+      }
+    }
+    await writeCheckpoint(file, checkpoint)
+  })
 }
 
 /** Removes a chat's oldest checkpoints past MAX_CHECKPOINTS_PER_CHAT, never `keepId`. */
@@ -239,11 +426,32 @@ async function checkpointDirsMatching(pattern) {
     .map(entry => Path.join(baseDir(), entry.name))
 }
 
+/** The checkpoint directories of a user, one per project. */
+async function userCheckpointDirs(userId) {
+  if (!OBJECT_ID.test(String(userId))) throw new Error('invalid user id')
+  return checkpointDirsMatching(new RegExp(`^[0-9a-f]{24}-${userId}$`, 'i'))
+}
+
+async function totalBytes(files) {
+  const sizes = await mapWithLimit(files, INDEX_READ_CONCURRENCY, async file => {
+    const stat = await fs.lstat(file).catch(() => null)
+    return stat?.isFile() ? stat.size : 0
+  })
+  return sizes.reduce((sum, size) => sum + size, 0)
+}
+
+async function checkpointBytesOf(userId) {
+  let bytes = 0
+  for (const dir of await userCheckpointDirs(userId)) {
+    const names = await fs.readdir(dir, { recursive: true }).catch(() => [])
+    bytes += await totalBytes(names.map(name => Path.join(dir, name)))
+  }
+  return bytes
+}
+
 /** Deletes every checkpoint a user has, in all their projects. Safe to repeat. */
 export async function deleteUserCheckpoints(userId) {
-  if (!OBJECT_ID.test(String(userId))) throw new Error('invalid user id')
-  const pattern = new RegExp(`^[0-9a-f]{24}-${userId}$`, 'i')
-  for (const dir of await checkpointDirsMatching(pattern)) {
+  for (const dir of await userCheckpointDirs(userId)) {
     await fs.rm(dir, { recursive: true, force: true })
   }
 }
@@ -363,8 +571,9 @@ async function rewindMessageIds(projectId, userId, chatId, userMessageId, ids) {
 }
 
 // Project state right before M's turn: merges the checkpoints of M and every
-// later user message. First-seen wins per file, since a file's originalContent
-// in a later checkpoint is its state after M only if M did not touch it.
+// later user message. First-seen wins per file (see addEntry), since a file's
+// originalContent in a later checkpoint is its state after M only if M did not
+// touch it.
 export async function getRewindCheckpoint(
   projectId,
   userId,
@@ -382,20 +591,61 @@ export async function getRewindCheckpoint(
     userMessageIds
   )
 
+  const newIds = await readNewIds(projectId, userId)
+  const latest = docId => {
+    while (Object.hasOwn(newIds, docId)) docId = newIds[docId]
+    return docId
+  }
   const files = {}
-  const seen = new Set()
+  const written = {}
+  const folders = new Set()
+  const recordOf = docId =>
+    (written[latest(docId)] ??= { digests: [], userEdited: false })
   for (const id of ids) {
     const checkpoint = await getCheckpoint(projectId, userId, chatId, id)
+    for (const folder of checkpoint?.folders ?? []) folders.add(folder)
+    // A document that was changed with no record of the result cannot be checked
+    for (const info of Object.values(checkpoint?.files || {})) {
+      const changed = [
+        ...(info.isNew ? [] : [info]),
+        ...(info.others ?? []),
+      ].filter(({ docId, kind }) => docId && kind !== 'file')
+      for (const { docId } of changed) {
+        if (!checkpoint.written?.[docId]) recordOf(docId).unverified = true
+      }
+    }
+    for (const [docId, { first, last, userEdited }] of Object.entries(
+      checkpoint?.written ?? {}
+    )) {
+      const record = recordOf(docId)
+      // Written between two turns: the agent never left the document like this
+      if (first && record.digests.length && !record.digests.includes(first)) {
+        record.userEdited = true
+      }
+      record.userEdited ||= userEdited
+      record.digests.push(...(first ? [first] : []), last)
+    }
     for (const [filePath, fileInfo] of Object.entries(checkpoint?.files || {})) {
       const key = normalizeProjectPath(filePath)
-      if (!key || seen.has(key)) continue
-      seen.add(key)
-      files[key] = fileInfo
+      if (!key || fileInfo.isPlanned) continue
+      addEntry(files, key, {
+        ...fileInfo,
+        docId: latest(fileInfo.docId),
+        ...(fileInfo.replacedBy && {
+          replacedBy: fileInfo.replacedBy.map(latest),
+        }),
+        ...(fileInfo.others && {
+          others: fileInfo.others.map(other => ({
+            ...other,
+            docId: latest(other.docId),
+          })),
+        }),
+      })
     }
   }
 
   if (Object.keys(files).length === 0) return null
-  return { userMessageId, files }
+  return { userMessageId, files, written, folders: [...folders] }
 }
 
 function extractFileContent(val) {
@@ -414,7 +664,7 @@ function currentFileLookup(currentFiles) {
   let byNormalizedPath = null
   return targetPath => {
     const norm = normalizeProjectPath(targetPath)
-    if (Object.hasOwn(currentFiles, norm)) return extractFileContent(currentFiles[norm])
+    if (Object.hasOwn(currentFiles, norm)) return currentFiles[norm]
     if (!byNormalizedPath) {
       byNormalizedPath = new Map()
       for (const [filePath, content] of Object.entries(currentFiles)) {
@@ -422,9 +672,7 @@ function currentFileLookup(currentFiles) {
         if (!byNormalizedPath.has(key)) byNormalizedPath.set(key, content)
       }
     }
-    return byNormalizedPath.has(norm)
-      ? extractFileContent(byNormalizedPath.get(norm))
-      : null
+    return byNormalizedPath.get(norm)
   }
 }
 
@@ -434,7 +682,7 @@ export async function checkRewind(
   chatId,
   userMessageId,
   currentFiles = {},
-  { userMessageIds, checkpoint: precomputed } = {}
+  { userMessageIds, checkpoint: precomputed, skippedFiles = [] } = {}
 ) {
   // A caller that already merged the rewind checkpoint passes it on
   const checkpoint =
@@ -456,11 +704,17 @@ export async function checkRewind(
   let insertions = 0
   let deletions = 0
 
-  const getFileContent = currentFileLookup(currentFiles)
+  const currentFileAt = currentFileLookup(currentFiles)
+  const skipped = new Set(skippedFiles.map(({ path }) => path))
   for (const [filePath, fileInfo] of Object.entries(normalizeCheckpointFiles(checkpoint.files))) {
+    if (skipped.has(filePath)) continue
     const originalContent = fileInfo?.originalContent ?? ''
     const isNew = Boolean(fileInfo?.isNew)
-    const currentContent = getFileContent(filePath)
+    const current = currentFileAt(filePath)
+    const currentContent = extractFileContent(current)
+    // A file whose path is given has moved when that is another one, and an
+    // uploaded file has no text to compare
+    const hasMoved = current?.path !== undefined && current.path !== filePath
 
     if (isNew) {
       if (currentContent !== null) {
@@ -470,7 +724,7 @@ export async function checkRewind(
       }
     } else {
       if (currentContent !== null) {
-        if (originalContent !== currentContent) {
+        if (hasMoved || originalContent !== currentContent) {
           filesChanged.push(filePath)
           const diff = computeLineDiff(originalContent, currentContent)
           insertions += diff.insertions
@@ -489,6 +743,7 @@ export async function checkRewind(
     filesChanged,
     insertions,
     deletions,
+    skippedFiles,
   }
 }
 
@@ -497,7 +752,8 @@ export async function deleteChatCheckpoints(projectId, userId, chatId) {
   await fs.rm(dirFor(projectId, userId, chatId), { recursive: true, force: true })
 }
 
-// Copies checkpoints of a forked chat so its code can still be rewound.
+// Copies checkpoints of a forked chat so its code can still be rewound: all of
+// them or, when they would take the user past their quota, none.
 export async function copyCheckpoints(
   projectId,
   userId,
@@ -510,25 +766,39 @@ export async function copyCheckpoints(
   if (!Array.isArray(userMessageIds)) return []
 
   const copied = []
-  const ids = [...new Set(userMessageIds.filter(isValidUserMessageId))]
-  for (const id of ids.slice(0, REWIND_MAX_MESSAGES)) {
-    const checkpoint = await getCheckpoint(projectId, userId, fromChatId, id)
-    if (!checkpoint) continue
-    const file = fileFor(projectId, userId, toChatId, id)
-    await withAiAssistFileLock(file, () =>
-      writeCheckpoint(file, { ...checkpoint, chatId: toChatId })
+  const ids = [...new Set(userMessageIds.filter(isValidUserMessageId))].slice(
+    0,
+    REWIND_MAX_MESSAGES
+  )
+  // One fork of a user at a time, so each counts what the last one copied
+  return withAiAssistFileLock(Path.join(baseDir(), `fork-${userId}`), async () => {
+    const needed = await totalBytes(
+      ids.map(id => fileFor(projectId, userId, fromChatId, id))
     )
-    copied.push(id)
-  }
-  if (copied.length > 0) {
-    await pruneChatCheckpoints(projectId, userId, toChatId, null).catch(() => {})
-  }
-  return copied
+    const used = await checkpointBytesOf(userId)
+    if (used + needed > MAX_CHECKPOINT_BYTES_PER_USER) return []
+
+    for (const id of ids) {
+      const checkpoint = await getCheckpoint(projectId, userId, fromChatId, id)
+      if (!checkpoint) continue
+      const file = fileFor(projectId, userId, toChatId, id)
+      await withAiAssistFileLock(file, () =>
+        writeCheckpoint(file, { ...checkpoint, chatId: toChatId })
+      )
+      copied.push(id)
+    }
+    if (copied.length > 0) {
+      await pruneChatCheckpoints(projectId, userId, toChatId, null).catch(() => {})
+    }
+    return copied
+  })
 }
 
 export default {
   baseDir,
   saveCheckpoint,
+  dropEntries,
+  recordWrites,
   getCheckpoint,
   getRewindCheckpoint,
   checkRewind,
@@ -536,6 +806,7 @@ export default {
   deleteUserCheckpoints,
   deleteProjectCheckpoints,
   copyCheckpoints,
+  saveNewIds,
   isValidChatId,
   isValidUserMessageId,
 }

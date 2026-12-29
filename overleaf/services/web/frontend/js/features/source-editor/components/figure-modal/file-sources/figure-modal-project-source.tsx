@@ -2,6 +2,9 @@ import { FC, useMemo } from 'react'
 import { Select } from '../../../../../shared/components/select'
 import { useFigureModalContext } from '../figure-modal-context'
 import { filterFiles, isImageFile } from '../../../utils/file'
+import { useCodeMirrorViewContext } from '../../codemirror-context'
+import { isTypstImage } from '../../../languages/typst/commands'
+import { isTypst } from '../../../languages/typst/state'
 import { useTranslation } from 'react-i18next'
 import { useCurrentProjectFolders } from '@/features/source-editor/hooks/use-current-project-folders'
 import OLFormGroup from '@/shared/components/ol/ol-form-group'
@@ -9,9 +12,13 @@ import OLFormGroup from '@/shared/components/ol/ol-form-group'
 export const FigureModalCurrentProjectSource: FC = () => {
   const { t } = useTranslation()
   const { rootFolder } = useCurrentProjectFolders()
+  const view = useCodeMirrorViewContext()
   const files = useMemo(
-    () => filterFiles(rootFolder)?.filter(isImageFile),
-    [rootFolder]
+    () =>
+      filterFiles(rootFolder)?.filter(file =>
+        isTypst(view.state) ? isTypstImage(file.name) : isImageFile(file)
+      ),
+    [rootFolder, view]
   )
   const { dispatch, selectedItemId } = useFigureModalContext()
   const noFiles = files?.length === 0

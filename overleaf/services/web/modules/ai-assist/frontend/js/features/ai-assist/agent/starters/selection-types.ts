@@ -8,7 +8,7 @@
  * for "any selection"; here the list follows what the selection actually is.
  */
 
-/** What the highlighted LaTeX is, coarsest structure first. */
+/** What the highlighted text is, coarsest structure first. */
 export type SelectionKind =
   | 'prose'
   | 'math'
@@ -117,6 +117,9 @@ export type SelectionActionId =
   | 'explain_latex'
   | 'fix_latex_errors'
   | 'change_formatting'
+  // code, and markup other than LaTeX
+  | 'find_problem'
+  | 'fix_syntax'
   // content cues
   | 'define_term'
   | 'tighten_abstract'

@@ -12,6 +12,7 @@ describe('formatSettingValue', function () {
       ['overallTheme', 'system', 'System'],
       ['mode', 'none', 'None'],
       ['compiler', 'xelatex', 'XeLaTeX'],
+      ['compiler', 'typst', 'Typst'],
       ['imageName', 'registry/texlive-full:2024.1', 'TeX Live 2024'],
       ['draft', false, 'Disabled'],
       ['fontSize', 14, '14px'],

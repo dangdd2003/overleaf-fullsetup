@@ -1,4 +1,4 @@
-import { screen, within, render } from '@testing-library/react'
+import { screen, within, render, act } from '@testing-library/react'
 import { expect } from 'chai'
 import fetchMock from 'fetch-mock'
 import { SettingsModalProvider } from '@/features/ide-settings/context/settings-modal-context'
@@ -8,6 +8,7 @@ import {
 } from '../../../helpers/editor-providers'
 import CompilerSetting from '@/features/ide-settings/components/compiler-settings/compiler-setting'
 import userEvent from '@testing-library/user-event'
+import { useProjectContext } from '@/shared/context/project-context'
 
 const OPTIONS = [
   {
@@ -68,6 +69,51 @@ describe('<CompilerSetting />', function () {
         .getByText('PhiTeX')
         .getAttribute('value')
     ).to.equal('phitex')
+  })
+
+  describe('Typst', function () {
+    let updateProject: ReturnType<typeof useProjectContext>['updateProject']
+    const Spy = () => {
+      updateProject = useProjectContext().updateProject
+      return null
+    }
+
+    function renderSetting(
+      props: Omit<Parameters<typeof EditorProviders>[0], 'children'> = {}
+    ) {
+      render(
+        <EditorProviders {...props}>
+          <SettingsModalProvider>
+            <CompilerSetting />
+            <Spy />
+          </SettingsModalProvider>
+        </EditorProviders>
+      )
+      return screen.getByLabelText<HTMLSelectElement>('Compiler')
+    }
+
+    const values = (select: HTMLSelectElement) =>
+      [...select.options].map(option => option.value)
+
+    it('offers it where the server has it, for any TeX Live version', function () {
+      window.metaAttributesCache.set('ol-safeCompilers', ['typst'])
+      const select = renderSetting({ imageName: 'texlive-full:2022.1' })
+      expect(values(select)).to.include('typst')
+    })
+
+    it('does not call it a LaTeX engine', function () {
+      window.metaAttributesCache.set('ol-safeCompilers', ['pdflatex', 'typst'])
+      renderSetting({ compiler: 'typst' })
+      expect(screen.queryByText(/LaTeX engine/)).to.not.exist
+      act(() => updateProject({ compiler: 'pdflatex' }))
+      screen.getByText('The LaTeX engine used for compiling')
+    })
+
+    it('shows the default compiler when the site no longer has it', function () {
+      const select = renderSetting({ compiler: 'typst' })
+      expect(values(select)).to.not.include('typst')
+      expect(select.value).to.equal('pdflatex')
+    })
   })
 
   it('each option is shown and can be selected', async function () {

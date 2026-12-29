@@ -1,3 +1,7 @@
+import {
+  classifySelectionInDoc,
+  classifySelectionText,
+} from '../../../../../frontend/js/features/ai-assist/agent/starters/classify-selection'
 import { expect } from 'chai'
 import {
   deriveSelectionActions,
@@ -63,6 +67,8 @@ const KNOWN_IDS: Record<SelectionActionId, true> = {
   change_formatting: true,
   define_term: true,
   tighten_abstract: true,
+  find_problem: true,
+  fix_syntax: true,
 }
 const ALL_IDS = Object.keys(KNOWN_IDS) as SelectionActionId[]
 
@@ -120,6 +126,7 @@ const EXPECTED_ORDER: Record<SelectionKind, SelectionActionId[]> = {
 const KINDS = Object.keys(EXPECTED_ORDER) as SelectionKind[]
 
 const EDIT_IDS: SelectionActionId[] = [
+  'fix_syntax',
   'refine_writing',
   'make_concise',
   'make_scientific',
@@ -218,6 +225,15 @@ function actionsByEveryPath(): Map<SelectionActionId, SelectionAction> {
         found.set(action.id, action)
       }
     }
+  }
+  // Code files have actions of their own
+  for (const action of deriveSelectionActions(
+    input(scope('code'), { path: 'run.py' }),
+    99
+  )) {
+    if (found.has(action.id)) continue
+    const prompt = action.prompt.replace('run.py', 'main.tex')
+    found.set(action.id, { ...action, prompt })
   }
   return found
 }
@@ -509,5 +525,71 @@ describe('deriveSelectionActions', function () {
       text: TABULAR,
     })
     expect(actions[0].id).to.equal('improve_table')
+  })
+})
+
+describe('selection actions in other formats', function () {
+  const LATEX = /\\(?:usepackage|label|ref|cite|begin|documentclass)|LaTeX|TikZ|booktabs|tabularx|amsmath|pgfplots|itemize/
+
+  function actions(path: string, text: string) {
+    return deriveSelectionActions({ path, from: 1, to: text.split('\n').length, text }, 20)
+  }
+
+  const CASES: Array<[string, string, string]> = [
+    ['main.typ', '== Results', 'heading'],
+    ['main.typ', '$ x = y $', 'math'],
+    ['main.typ', '$x$', 'math'],
+    ['main.typ', '#figure(\n  table(columns: 2, [a], [b]),\n)', 'table'],
+    ['main.typ', '#figure(image("a.png"), caption: [A])', 'figure'],
+    ['main.typ', '#set page(margin: 2cm)', 'code'],
+    ['main.typ', 'We saw 10, 20 and 30 percent; then more.', 'prose'],
+    ['a.md', '## Results', 'heading'],
+    ['a.md', '- one\n- two', 'list'],
+    ['a.md', '| a | b |\n|---|---|\n| 1 | 2 |', 'table'],
+    ['a.md', '```python\nprint(1)\n```', 'code'],
+    ['a.md', '$$\nx = 1\n$$', 'math'],
+    ['a.md', '![A cat](cat.png)', 'figure'],
+    ['run.py', 'def f(x):\n    return x', 'code'],
+    ['notes.txt', 'We measured 10, 20 and 30 items today.', 'prose'],
+  ]
+
+  for (const [path, text, kind] of CASES) {
+    it(`offers no LaTeX action for ${JSON.stringify(text)} in ${path}`, function () {
+      expect(classifySelectionText(text, path).kind).to.equal(kind)
+      const offered = actions(path, text)
+      expect(offered).to.not.be.empty
+      for (const action of offered) {
+        expect(action.prompt, action.id).to.not.match(LATEX)
+        expect(action.id).to.not.be.oneOf(['fix_latex_errors', 'explain_latex', 'prose_to_diagram'])
+      }
+    })
+  }
+
+  it('offers explain, find the problem and fix the syntax on code', function () {
+    expect(actions('run.py', 'x = 1').map(a => [a.id, a.edits])).to.deep.equal([
+      ['explain_code', false],
+      ['find_problem', false],
+      ['fix_syntax', true],
+    ])
+  })
+
+  it('offers plain text no table', function () {
+    const ids = actions('notes.txt', 'We measured 10, 20 and 30 items today.').map(a => a.id)
+    expect(ids).to.not.include('prose_to_table')
+  })
+
+  it('reads what is open around a Typst or Markdown selection', function () {
+    const at = (doc: string, needle: string, path: string) =>
+      classifySelectionInDoc(doc, doc.indexOf(needle), doc.indexOf(needle) + needle.length, path).kind
+    expect(at('```py\nfirst second third\n```', 'first second third', 'a.md')).to.equal('code')
+    expect(at('$$\na + b\n$$', 'a + b', 'a.md')).to.equal('math')
+    expect(at('so $ alpha + beta $', 'alpha + beta', 'a.typ')).to.equal('math')
+    expect(at('50% of the runs passed', 'of the runs passed', 'a.typ')).to.equal('prose')
+  })
+
+  it('takes an @key as a citation', function () {
+    const text = 'Previous work has shown this effect [@smith].'
+    expect(classifySelectionText(text, 'a.md').cues).to.not.include('uncited_claim')
+    expect(classifySelectionText('Previous work has shown this effect.', 'a.md').cues).to.include('uncited_claim')
   })
 })

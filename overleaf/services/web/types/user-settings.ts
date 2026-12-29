@@ -26,6 +26,7 @@ export type UserSettings = {
   fontFamily: FontFamily
   lineHeight: LineHeight
   mathPreview: boolean
+  referencePreview: boolean
   referencesSearchMode: 'advanced' | 'simple'
   breadcrumbs: boolean
   editorTabs: boolean

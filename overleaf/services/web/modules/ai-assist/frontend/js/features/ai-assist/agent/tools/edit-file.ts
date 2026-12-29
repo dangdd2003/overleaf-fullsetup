@@ -1,13 +1,20 @@
 import { AgentTool } from './registry'
+import { formatOf } from '../../../../../../shared/file-format.mjs'
 import {
-  cleanLineNumbers,
-  cleanOldText,
+  proseInChunk,
+  proseInChunkError,
+} from '../../../../../../shared/markdown-scan.mjs'
+import {
+  anchorForms,
   cleanLineNumberPrefixes,
   countOccurrences,
   findMatchingLines,
+  fitReplacement,
   formatAmbiguousOccurrences,
+  lineNumberError,
   locateAnchorInText,
   nearestLines,
+  strayLineNumber,
 } from '../latex-matcher'
 
 /**
@@ -20,6 +27,58 @@ export function endDocumentLine(docText: string): number | null {
   for (let index = lines.length - 1; index >= 0; index--) {
     const code = lines[index].replace(/(^|[^\\])%.*$/, '$1')
     if (code.includes('\\end{document}')) return index + 1
+  }
+  return null
+}
+
+/**
+ * Whether an edit starting on startLine puts new text below the last
+ * `\end{document}`. Mirrors `addsAfterEndDocument` in AiAssistTools.mjs.
+ */
+function addsAfterEndDocument(before: string, after: string, startLine: number) {
+  const end = endDocumentLine(before)
+  if (!end || startLine > end) return false
+  const tail = (text: string) => {
+    const line = endDocumentLine(text)
+    if (!line) return []
+    const lines = text.split('\n')
+    return [lines[line - 1].split('\\end{document}')[1], ...lines.slice(line)]
+      .map(rest => rest.trim())
+      .filter(rest => rest && !rest.startsWith('%'))
+  }
+  const had = new Set(tail(before))
+  return tail(after).some(line => !had.has(line))
+}
+
+const isProse = (path: string) =>
+  ['latex', 'typst', 'markdown'].includes(formatOf(path))
+
+/** Why an edit must not be proposed, or null. */
+function editFault(
+  path: string,
+  docText: string,
+  start: number,
+  oldText: string,
+  newText: string
+): string | null {
+  const startLine = docText.slice(0, start).split('\n').length
+  const stray = strayLineNumber(
+    newText,
+    docText,
+    startLine,
+    startLine + oldText.split('\n').length - 1,
+    isProse(path)
+  )
+  if (stray) return lineNumberError(stray)
+  const after =
+    docText.slice(0, start) + newText + docText.slice(start + oldText.length)
+  const format = formatOf(path)
+  if (format === 'markdown') {
+    const chunk = proseInChunk(docText, after)
+    if (chunk) return proseInChunkError(path, chunk)
+  }
+  if (format === 'latex' && addsAfterEndDocument(docText, after, startLine)) {
+    return `That edit would put new text after \\end{document} in ${path}, where LaTeX ignores it. Insert it before the \\end{document} line.`
   }
   return null
 }
@@ -41,7 +100,7 @@ export const editFileTool: AgentTool = {
   spec: {
     name: 'edit_file',
     description:
-      'Edit a project file. Replace oldText with newText. Pass oldText: "" to append newText to the end of the file. Pass newText: "" to delete oldText. The user reviews the change as a diff and may reject it.',
+      'Edit a project file. Replace oldText with newText. Pass oldText: "" to append newText to the end of the file. Pass newText: "" to delete oldText. The user reviews the change as a diff and may reject it. Line numbers shown in the context are not part of the file.',
     parameters: {
       type: 'object',
       properties: {
@@ -91,30 +150,30 @@ export const editFileTool: AgentTool = {
       return { error: `${path} is a binary file and cannot be edited.` }
     }
 
-    // Determine if oldText had line number prefixes stripped
-    const strippedOld = cleanLineNumbers(oldText)
-    const oldTextWasStripped = strippedOld !== oldText && strippedOld.length > 0
-
-    // Sanitize newText to prevent raw line-number prefix contamination
-    const sanitizedNewText = cleanLineNumberPrefixes(
-      newText,
-      oldTextWasStripped
-    )
-
     // Append mode: when oldText is explicitly empty string ""
     const isAppend = oldText.length === 0
     if (isAppend) {
       const current = await handle.readFile(path)
-      const endLine = endDocumentLine(current.lines.join('\n'))
+      const docText = current.lines.join('\n')
+      const endLine = endDocumentLine(docText)
       if (endLine) {
         return {
           error: `Appending to ${path} would put the text after \\end{document} on line ${endLine}, where LaTeX ignores it. Insert it where it belongs instead: give an oldText anchor from the passage it follows.`,
         }
       }
+      const before =
+        !docText || docText.endsWith('\n') ? docText : `${docText}\n`
+      const nextLine = before.split('\n').length
+      const addedText =
+        docText.trim() && isProse(path)
+          ? cleanLineNumberPrefixes(newText, docText, nextLine, nextLine)
+          : newText
+      const fault = editFault(path, before, before.length, '', addedText)
+      if (fault) return { error: fault }
       const outcome = await handle.proposeEdit({
         path,
         oldText: '',
-        newText: sanitizedNewText,
+        newText: addedText,
       })
       switch (outcome.status) {
         case 'applied':
@@ -124,7 +183,7 @@ export const editFileTool: AgentTool = {
             path: outcome.path ?? path,
             startLine: outcome.startLine,
             endLine: outcome.endLine,
-            newText: outcome.newText ?? sanitizedNewText,
+            newText: outcome.newText ?? addedText,
             oldText: outcome.oldText ?? '',
           }
         case 'rejected': {
@@ -164,6 +223,11 @@ export const editFileTool: AgentTool = {
     const { lines } = await handle.readFile(path)
     const fullDocText = lines.join('\n')
 
+    const search = {
+      latex: formatOf(path) === 'latex',
+      wholeText: fullDocText,
+    }
+
     // Apply optional line scoping if startLine / endLine provided
     let searchDocText = fullDocText
     let lineOffset = 0
@@ -177,7 +241,7 @@ export const editFileTool: AgentTool = {
           ? endLine
           : Math.min(lines.length, startIdx + windowRadius)
       const localSearchText = lines.slice(startIdx, localEndIdx).join('\n')
-      const localMatch = locateAnchorInText(localSearchText, oldText)
+      const localMatch = locateAnchorInText(localSearchText, oldText, search)
 
       if (localMatch) {
         searchDocText = localSearchText
@@ -192,13 +256,12 @@ export const editFileTool: AgentTool = {
       }
     }
 
-    const match = locateAnchorInText(searchDocText, oldText)
-    const cleanedOld = cleanOldText(oldText)
-    const targetAnchor = match
+    const match = locateAnchorInText(searchDocText, oldText, search)
+    let targetAnchor = match
       ? match.anchor
-      : countOccurrences(searchDocText, cleanedOld) > 0
-        ? cleanedOld
-        : oldText
+      : (anchorForms(oldText, search).find(
+          form => countOccurrences(searchDocText, form) > 0
+        ) ?? oldText)
     const matches = countOccurrences(searchDocText, targetAnchor)
 
     if (!match && matches === 0) {
@@ -240,6 +303,43 @@ export const editFileTool: AgentTool = {
         matches,
         message: `That text appears ${matches} times in ${path}${lineList}${contextPreviews}`,
       }
+    }
+
+    let sanitizedNewText = newText
+    let targetStart = fullDocText.indexOf(targetAnchor)
+    if (match) {
+      const offset = lines
+        .slice(0, lineOffset)
+        .reduce((total, line) => total + line.length + 1, 0)
+      const start =
+        match.charStart !== undefined
+          ? offset + match.charStart
+          : fullDocText.indexOf(match.anchor, offset)
+      if (start !== -1) {
+        const end = start + match.anchor.length
+        const replacement = fitReplacement(
+          fullDocText,
+          start,
+          end,
+          oldText,
+          newText,
+          match.type === 'exact' || match.type === 'cleaned'
+        )
+        targetAnchor = fullDocText.slice(replacement.start, end)
+        sanitizedNewText = replacement.newText
+        targetStart = replacement.start
+      }
+    }
+
+    if (targetStart !== -1) {
+      const fault = editFault(
+        path,
+        fullDocText,
+        targetStart,
+        targetAnchor,
+        sanitizedNewText
+      )
+      if (fault) return { error: fault }
     }
 
     const outcome = await handle.proposeEdit({

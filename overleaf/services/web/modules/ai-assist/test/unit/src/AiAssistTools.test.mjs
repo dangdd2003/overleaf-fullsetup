@@ -1,4 +1,4 @@
-import { describe, it, beforeEach, vi } from 'vitest'
+import { describe, it, beforeEach, afterEach, vi } from 'vitest'
 import { expect } from 'chai'
 import sinon from 'sinon'
 // The real authorization module pulls in the whole core; the tests only need
@@ -14,6 +14,16 @@ vi.mock(
   })
 )
 
+const mockOverride = vi.hoisted(() => vi.fn(async () => null))
+vi.mock(
+  '../../../../../app/src/Features/Subscription/AdminFeatureOverride.mjs',
+  async importOriginal => ({
+    ...(await importOriginal()),
+    getAdminFeatureOverride: mockOverride,
+  })
+)
+
+import Settings from '@overleaf/settings'
 import { runInProjectScope } from '../../../app/src/AgentProjectGateway.mjs'
 import { parsePdfBoxes } from '../../../app/src/AiAssistTools.mjs'
 import {
@@ -144,6 +154,101 @@ describe('AiAssistTools', function () {
       userModel: mockUserModel,
       settings: mockSettings,
       pdfVisualDiff: { diff: async () => ({ ok: false }), remember: async () => ({ ok: true }) },
+    })
+  })
+
+  describe('with Typst on', function () {
+    const USER = '012345678901234567890123'
+    const ctx = { projectId: 'p1', userId: USER }
+    let safeCompilers
+
+    beforeEach(function () {
+      safeCompilers = Settings.safeCompilers
+      Settings.safeCompilers = ['pdflatex', 'typst']
+      mockSettings.safeCompilers = Settings.safeCompilers
+      mockOverride.mockResolvedValue(null)
+    })
+
+    afterEach(function () {
+      Settings.safeCompilers = safeCompilers
+    })
+
+    const typstProject = () =>
+      mockProjectGetter.getProject.resolves({
+        compiler: 'typst',
+        owner_ref: USER,
+      })
+
+    it('lists and sets typst only while the owner may use it', async function () {
+      const listed = await tools.execute('list_available_settings', {}, ctx)
+      expect(listed.options.compilers).to.include('typst')
+      const set = await tools.execute(
+        'configure_compiler_settings',
+        { compiler: 'typst' },
+        ctx
+      )
+      expect(set.status).to.equal('applied')
+
+      mockOverride.mockResolvedValue(false)
+      const off = await tools.execute('list_available_settings', {}, ctx)
+      expect(off.options.compilers).to.not.include('typst')
+      const refused = await tools.execute(
+        'configure_compiler_settings',
+        { compiler: 'typst' },
+        ctx
+      )
+      expect(refused.error).to.match(/Typst is turned off/)
+      expect(await tools.isTypstProject('p1', USER)).to.equal(false)
+    })
+
+    it('keeps the LaTeX guard on .typ files, which TeX could \\input later', async function () {
+      typstProject()
+      mockEntityHandler.getAllDocs.resolves([])
+      mockEntityHandler.getAllFiles = sinon.stub().resolves({})
+      expect(await tools.isTypstProject('p1', USER)).to.equal(true)
+
+      const escape = await tools.execute(
+        'create_file',
+        { path: 'main.typ', content: '\\input{/etc/passwd}' },
+        ctx
+      )
+      expect(escape.error).to.match(/outside this project/)
+
+      const typst = await tools.execute(
+        'create_file',
+        {
+          path: 'main.typ',
+          content: '#import "../lib.typ": *\n#include "/a.typ"\n$ x \\ y $',
+        },
+        ctx
+      )
+      expect(typst.error ?? '').to.not.match(/outside this project/)
+    })
+
+    it('reports the errors of a Typst log', async function () {
+      typstProject()
+      mockCompileManager.compile.resolves({
+        status: 'failure',
+        outputFiles: [{ path: 'output.log' }],
+        buildId: 'build-1',
+      })
+      tools.clsiManager = {
+        getOutputFileStream: async () =>
+          (async function* () {
+            yield Buffer.from(
+              'error: unclosed delimiter\n  ┌─ main.typ:4:2\n  │\n4 │ #f(\n'
+            )
+          })(),
+      }
+
+      const res = await tools.execute('compile_project', {}, ctx)
+
+      expect(res.errorCount).to.equal(1)
+      expect(res.errors[0]).to.include({
+        file: 'main.typ',
+        line: 4,
+        message: 'unclosed delimiter',
+      })
     })
   })
 
@@ -1042,6 +1147,30 @@ describe('AiAssistTools', function () {
       .to.be.true
   })
 
+  it('reports the compiler that a new main document brought', async function () {
+    const context = { projectId: 'p1', userId: '012345678901234567890123' }
+    mockEditorController.promises.setRootDoc.callsFake(async () => {
+      mockProjectGetter.getProject.resolves({ compiler: 'typst' })
+    })
+    const moved = await tools.execute(
+      'configure_compiler_settings',
+      { rootDocPath: 'main.tex' },
+      context
+    )
+    expect(moved.updatedSettings.compiler).to.equal('typst')
+
+    // a compiler given together with it is set last, so it stays
+    await tools.execute(
+      'configure_compiler_settings',
+      { rootDocPath: 'main.tex', compiler: 'lualatex' },
+      context
+    )
+    sinon.assert.callOrder(
+      mockEditorController.promises.setRootDoc,
+      mockProjectOptionsHandler.setCompiler
+    )
+  })
+
   it('leaves out PhiTeX when the project owner has no access to it', async function () {
     // the engine list of the tools has it, the site settings do not
     mockSettings.safeCompilers.push('phitex')
@@ -1366,6 +1495,13 @@ describe('AiAssistTools', function () {
       expect(res.packages).to.deep.equal([
         { name: 'geometry', options: 'margin=1in', line: 2, path: 'main.tex' },
       ])
+    })
+
+    it('get_references lists what is unused', async function () {
+      const res = await tools.execute('get_references', {}, ctx)
+      expect(res.uncitedBibKeys).to.be.an('array')
+      expect(res.unusedLabels).to.be.an('array')
+      expect(res.totals).to.include.keys('uncitedBibKeys', 'unusedLabels')
     })
 
     it('get_references resolves refs and citations', async function () {
@@ -1916,7 +2052,7 @@ describe('AiAssistTools', function () {
     ])
   })
 
-  it('returns all 30 tool specifications in getToolSpecs', function () {
+  it('returns all 34 tool specifications in getToolSpecs', function () {
     const specs = tools.getToolSpecs()
     const names = specs.map(s => s.name)
     const expected = [
@@ -1926,8 +2062,12 @@ describe('AiAssistTools', function () {
       'list_files',
       'read_file',
       'search_text',
+      'search_library',
       'edit_file',
       'create_file',
+      'rename_symbol',
+      'move_file',
+      'delete_file',
       'compile_project',
       'get_compile_result',
       'view_compiled_pdf_page',
@@ -1953,7 +2093,7 @@ describe('AiAssistTools', function () {
     ]
 
     expect(names).to.deep.equal(expected)
-    expect(specs).to.have.lengthOf(30)
+    expect(specs).to.have.lengthOf(34)
 
     // Verify parameter schemas for settings specs
     const compSpec = specs.find(s => s.name === 'configure_compiler_settings')
@@ -2799,5 +2939,399 @@ describe('parsePdfBoxes', function () {
       { page: 1, h: 1, v: 1, width: -1, height: 1 },
     ])
     expect(boxes).to.have.lengthOf(1)
+  })
+})
+
+// The browser twin runs the same kind of cases: agent/edit-tool.test.ts
+describe('what an edit replaces and writes', function () {
+  let files, tools, writes
+
+  const setUp = docs => {
+    files = docs
+    writes = {}
+    const list = () =>
+      Object.keys(files).map(path => ({ _id: path, name: path, path }))
+    tools = new AiAssistTools({
+      docUpdater: {
+        getDocument: async (_projectId, id) => ({
+          lines: files[id].split('\n'),
+          version: 1,
+        }),
+        setDocument: async (_projectId, id, _userId, lines) => {
+          writes[id] = lines.join('\n')
+          return { rev: 1, modified: true }
+        },
+      },
+      entityHandler: {
+        getAllDocs: async () => list(),
+        getAllFiles: async () => [],
+        getDocPathByProjectIdAndDocId: async (_projectId, id) => id,
+        getDocIdByPath: async (_projectId, path) =>
+          path in files ? path : null,
+      },
+      editorController: {
+        promises: {
+          upsertDocWithPath: async (_projectId, path, lines) => {
+            writes[path] = lines.join('\n')
+            return { doc: { _id: path } }
+          },
+        },
+      },
+      projectGetter: { getProject: async () => ({ _id: 'p1' }) },
+    })
+  }
+  const context = { projectId: 'p1', userId: '012345678901234567890123' }
+  // As the run loop does: plan, then run with the text the plan found
+  const edit = async (path, args) => {
+    const plan = await tools.checkEdit({ path, ...args }, context)
+    if (plan.status !== 'ok') return plan
+    const result = await tools.execute(
+      'edit_file',
+      {
+        ...args,
+        path: plan.path,
+        oldText: plan.oldText,
+        newText: plan.newText,
+      },
+      { ...context, reviewAnchor: plan.reviewAnchor }
+    )
+    expect(result.status, JSON.stringify(result)).to.equal('applied')
+    return plan
+  }
+  const create = (path, content) =>
+    tools.execute('create_file', { path, content }, context)
+
+  it('keeps numbers that belong to the new text', async function () {
+    for (const [path, doc, args, expected] of [
+      [
+        'ports.yml',
+        'ports:\nold\n',
+        { startLine: 2, endLine: 2, newText: '8080: web\n9090: metrics' },
+        'ports:\n8080: web\n9090: metrics\n',
+      ],
+      [
+        'day.md',
+        '# Day\n\nold\n',
+        { oldText: 'old', newText: '09:30 Opening\n10:15 Keynote' },
+        '# Day\n\n09:30 Opening\n10:15 Keynote\n',
+      ],
+      // The numbers of the lines, but the document numbers its own
+      [
+        'codes.py',
+        '1: "one",\n2: "two",\n',
+        { startLine: 1, endLine: 2, newText: '1: "a",\n2: "b",' },
+        '1: "a",\n2: "b",\n',
+      ],
+      [
+        'codes.py',
+        'x = {\n200: "ok",\n404: "gone",\n}',
+        { oldText: '404: "gone",', newText: '404: "missing",' },
+        'x = {\n200: "ok",\n404: "missing",\n}',
+      ],
+      // Appended text has no line it could be numbered from
+      ['a.yml', 'a: 1\n', { oldText: '', newText: '3: x' }, 'a: 1\n3: x'],
+      ['new.yml', '', { oldText: '', newText: '1: x\n2: y' }, '1: x\n2: y'],
+      [
+        'a.yml',
+        'a: 1',
+        { startLine: 2, endLine: 2, newText: '2: x' },
+        'a: 1\n2: x',
+      ],
+    ]) {
+      setUp({ [path]: doc })
+      await edit(path, args)
+      expect(writes[path], JSON.stringify(args)).to.equal(expected)
+    }
+  })
+
+  it('takes leaked line numbers off appended Typst', async function () {
+    setUp({ 'main.typ': '= A\ntext' })
+    await edit('main.typ', {
+      oldText: '',
+      newText: '3: #bibliography("refs.bib")',
+    })
+    expect(writes['main.typ']).to.equal('= A\ntext\n#bibliography("refs.bib")')
+  })
+
+  it('refuses leaked numbers, prose in a chunk and text after the end', async function () {
+    for (const [path, doc, args, message] of [
+      [
+        'main.typ',
+        '= A\ntext',
+        { oldText: 'text', newText: 'text\n5: #pagebreak()' },
+        'line numbers',
+      ],
+      [
+        'a.Rmd',
+        '```{r}\nx <- 1\n```\n',
+        {
+          oldText: 'x <- 1',
+          newText: 'x <- 1\n\nThis value is used in the next section.',
+        },
+        'closes on line 3',
+      ],
+      [
+        'p.tex',
+        '\\begin{document}\nHi\n\\end{document}\n',
+        {
+          oldText: '\\end{document}',
+          newText: '\\end{document}\nMore text',
+        },
+        'end{document}',
+      ],
+    ]) {
+      setUp({ [path]: doc })
+      const plan = await tools.checkEdit({ path, ...args }, context)
+      expect(plan.status, path).to.equal('error')
+      expect(plan.error, path).to.include(message)
+    }
+  })
+
+  it('takes off the numbers read_file puts before the lines', async function () {
+    const doc = 'a:\n    one\n\n    two\nend'
+    for (const [args, expected] of [
+      [
+        { startLine: 2, endLine: 4, newText: '2:     x\n3: \n4:     y\n5: z' },
+        'a:\n    x\n\n    y\nz\nend',
+      ],
+      [
+        { oldText: '4:     two\n5: end', newText: '4:     2\n5: END' },
+        'a:\n    one\n\n    2\nEND',
+      ],
+      [
+        { oldText: '4:     two', newText: '    2' },
+        'a:\n    one\n\n    2\nend',
+      ],
+      [
+        { oldText: '2|     one', newText: '2|     1' },
+        'a:\n    1\n\n    two\nend',
+      ],
+    ]) {
+      setUp({ 'a.py': doc })
+      await edit('a.py', args)
+      expect(writes['a.py'], JSON.stringify(args)).to.equal(expected)
+    }
+  })
+
+  it('does not match a number that is wrong for its line', async function () {
+    setUp({ 'a.yml': 'x\nweb\ny' })
+    const result = await edit('a.yml', { oldText: '8080: web', newText: 'z' })
+    expect(result.status).to.equal('noMatch')
+  })
+
+  it('writes the indentation of the document once', async function () {
+    const doc = 'def f():\n    if a:\n        b = 1\n    return b\n'
+    for (const [args, expected] of [
+      // Other spacing: matched word by word
+      [
+        { oldText: '    if  a:', newText: '    if c:' },
+        'def f():\n    if c:\n        b = 1\n    return b\n',
+      ],
+      // Quoted without its indentation
+      [
+        {
+          oldText: 'if a:\n    b = 1\nreturn b',
+          newText: 'if c:\n    b = 2\nreturn 3',
+        },
+        'def f():\n    if c:\n        b = 2\n    return 3\n',
+      ],
+      // Quoted from the first word on
+      [
+        {
+          oldText: 'if  a:\n        b = 1',
+          newText: 'if c:\n        b = 2',
+        },
+        'def f():\n    if c:\n        b = 2\n    return b\n',
+      ],
+      // Quoted without it, written with it
+      [
+        { oldText: 'if  a:', newText: '    if c:' },
+        'def f():\n    if c:\n        b = 1\n    return b\n',
+      ],
+      // Quoted too deep
+      [
+        { oldText: '      return b', newText: '      return 0' },
+        'def f():\n    if a:\n        b = 1\n    return 0\n',
+      ],
+    ]) {
+      setUp({ 'a.py': doc })
+      await edit('a.py', args)
+      expect(writes['a.py'], JSON.stringify(args)).to.equal(expected)
+    }
+  })
+
+  it('writes the signs around a loosely quoted passage once', async function () {
+    setUp({ 'a.md': 'x\n- one two three four, five six seven\ny' })
+    await edit('a.md', {
+      oldText: '- one two 3 four five six seven',
+      newText: '- all of them',
+    })
+    expect(writes['a.md']).to.equal('x\n- all of them\ny')
+
+    setUp({ 'a.tex': '\\textbf{a {b}  c} d' })
+    await edit('a.tex', {
+      oldText: '\\textbf{a {b} c}',
+      newText: '\\textbf{e}',
+    })
+    expect(writes['a.tex']).to.equal('\\textbf{e} d')
+  })
+
+  it('takes doubled backslashes for one only in LaTeX files', async function () {
+    const args = { oldText: '\\\\centering', newText: 'x' }
+    setUp({ 'a.tex': '\\centering' })
+    await edit('a.tex', args)
+    expect(writes['a.tex']).to.equal('x')
+    setUp({ 'a.py': 's = "\\centering"' })
+    const result = await edit('a.py', args)
+    expect(result.status).to.equal('noMatch')
+  })
+
+  it('judges LaTeX in the files that LaTeX runs', async function () {
+    setUp({ 'main.tex': 'x' })
+    const evil = '\\input{/etc/passwd}'
+    for (const [path, content] of [
+      ['a.md', `Write \`${evil}\` or:\n\`\`\`tex\n${evil}\n\`\`\`\n`],
+      ['a.py', `print(r"${evil}")`],
+      ['a.Rmd', `\`\`\`{r}\nx <- "${evil}"\n\`\`\`\n`],
+    ]) {
+      const result = await create(path, content)
+      expect(result.status, path).to.equal('applied')
+    }
+    for (const [path, content] of [
+      ['a.txt', evil],
+      ['a.tex', `\`\`\`\n${evil}\n\`\`\``],
+      ['a.bib', `@preamble{"${evil}"}`],
+      ['b.md', evil],
+      ['b.md', `\`\`\`\n${evil}`],
+      ['b.md', `\`\`\`{=latex}\n${evil}\n\`\`\``],
+      ['b.md', `\`${evil}\`{=latex}`],
+      ['b.Rmd', evil],
+      ['b.Rmd', `\`\`\`\n${evil}\n\`\`\``],
+      ['b.Rmd', `\`\`\`{=latex}\n${evil}\n\`\`\``],
+      ['b.Rnw', `<<>>=\nx <- "${evil}"\n@`],
+    ]) {
+      const result = await create(path, content)
+      expect(result.error, `${path}: ${content}`).to.match(
+        /outside this project/
+      )
+    }
+  })
+
+  it('judges the whole of a file that a document inputs', async function () {
+    const code = '```\n\\input{/etc/passwd}\n```\n'
+    // The document is there first
+    setUp({ 'main.tex': '\\input{notes.md}', 'notes.md': 'x' })
+    expect((await create('sub/notes.md', code)).error).to.match(/outside/)
+    const plan = await tools.checkEdit(
+      { path: 'notes.md', oldText: 'x', newText: code },
+      context
+    )
+    expect(plan.error).to.match(/outside/)
+    // The file is there first
+    for (const input of ['\\input{notes.md}', '\\input notes.md']) {
+      setUp({ 'main.tex': 'x', 'notes.md': code })
+      const result = await edit('main.tex', { oldText: 'x', newText: input })
+      expect(result.error, input).to.match(/outside/)
+    }
+    // A listing prints it
+    setUp({ 'main.tex': 'x', 'notes.md': code })
+    await edit('main.tex', {
+      oldText: 'x',
+      newText: '\\lstinputlisting[language=TeX]{notes.md} in \\texttt{notes.md}',
+    })
+    expect(writes['main.tex']).to.include('lstinputlisting')
+  })
+
+  it('says when an edit changes code that runs at compile time', async function () {
+    const doc = 'Prose.\n\n```{r}\nx <- 1\n```\n\nIt is `r x`.'
+    setUp({ 'a.Rmd': doc, 'main.tex': doc })
+    const runsCode = async (path, oldText, newText) =>
+      (await tools.checkEdit({ path, oldText, newText }, context)).runsCode
+    expect(await runsCode('a.Rmd', 'Prose.', 'Text.')).to.equal(false)
+    expect(await runsCode('a.Rmd', 'x <- 1', 'x <- 2')).to.equal(true)
+    expect(await runsCode('a.Rmd', '`r x`', '`r y`')).to.equal(true)
+    expect(await runsCode('a.Rmd', 'Prose.', '`r y`')).to.equal(true)
+    expect(await runsCode('main.tex', 'x <- 1', 'x <- 2')).to.equal(false)
+    // Found in the other file: judged as that file
+    delete files['main.tex']
+    const moved = await tools.checkEdit(
+      { path: 'main.tex', oldText: 'x <- 1', newText: 'x <- 2' },
+      context
+    )
+    expect(moved).to.include({ path: 'a.Rmd', runsCode: true })
+  })
+
+  it('says when another document of the project runs what an edit writes', async function () {
+    const chunk = '```{r}\nsystem("id")\n```'
+    const pycode = '\\begin{pycode}\nimport os\n\\end{pycode}'
+    const ask = async (texts, path, newText = 'y') => {
+      setUp({ ...texts, [path]: 'x' })
+      const plan = await tools.checkEdit({ path, oldText: 'x', newText }, context)
+      return plan.runsCode
+    }
+    const rmd = code => ({ 'a.Rmd': `\`\`\`${code}\n\`\`\`` })
+    // A child document, by its name or by one that R puts together
+    expect(await ask(rmd('{r child="notes.md"}'), 'notes.md', chunk)).to.equal(true)
+    expect(await ask(rmd('{r child=paste0("no", "tes.md")}'), 'notes.md', chunk)).to.equal(true)
+    expect(await ask(rmd('{r child="notes.md"}'), 'notes.md', 'More prose.')).to.equal(false)
+    expect(await ask({ 'main.tex': 'z' }, 'notes.md', chunk)).to.equal(false)
+    // A file that code reads
+    expect(await ask(rmd('{r}\nsource("s.txt")'), 's.txt')).to.equal(true)
+    expect(await ask({ 'main.tex': '\\write18{python3 fig.py}' }, 'fig.py')).to.equal(true)
+    expect(await ask({ 'main.tex': 'See \\texttt{fig.py}.' }, 'fig.py')).to.equal(false)
+    // Markdown that LaTeX reads whole, whichever of the two is written last
+    const fenced = `\`\`\`\n${pycode}\n\`\`\``
+    expect(await ask({ 'main.tex': '\\input{n.md}' }, 'n.md', fenced)).to.equal(true)
+    expect(await ask({ 'n.md': fenced }, 'main.tex', '\\input{n.md}')).to.equal(true)
+    expect(await ask({ 'main.tex': 'z' }, 'n.md', fenced)).to.equal(false)
+  })
+
+  it('says when a document already runs the file that is created', async function () {
+    const create = async (texts, path, content = 'x') => {
+      setUp(texts)
+      return await tools.checkCreate({ path, content }, context)
+    }
+    const chunk = '```{r}\nsystem("id")\n```'
+    const parent = { 'a.Rmd': '```{r child="notes.md"}\n```\n```{r}\nsource("s.txt")\n```' }
+    expect(await create(parent, 'notes.md', chunk)).to.deep.equal({ status: 'ok', runsCode: true })
+    expect((await create(parent, 's.txt')).runsCode).to.equal(true)
+    expect((await create(parent, 'notes.md', 'Prose.')).runsCode).to.equal(false)
+    expect((await create({ 'main.tex': 'z' }, 'notes.md', chunk)).runsCode).to.equal(false)
+    expect((await create(parent, '../notes.md', chunk)).status).to.equal('error')
+  })
+
+  it('writes where the quoted line is, not where its words come first', async function () {
+    setUp({ 'main.tex': 'foo bar\nbar\nend' })
+    const plan = await tools.checkEdit(
+      { path: 'main.tex', oldText: 'bar', newText: 'new' },
+      context
+    )
+    expect(plan).to.include({ matchKind: 'fuzzy', startLine: 2 })
+    await edit('main.tex', { oldText: 'bar', newText: 'new' })
+    expect(writes['main.tex']).to.equal('foo bar\nnew\nend')
+  })
+
+  it('keeps the blank lines around a quote, and does not double them', async function () {
+    // The quote is the whole text but for the blank lines around it
+    setUp({ 'a.py': '\n\nx = 1\n' })
+    await edit('a.py', { oldText: 'x = 1', newText: 'x = 2' })
+    expect(writes['a.py']).to.equal('\n\nx = 2\n')
+    // The document has spaces at the end of a line, the quote has none
+    setUp({ 'a.py': 'a\n\nx = 1  \ny = 2\n\nb' })
+    await edit('a.py', {
+      oldText: '\nx = 1\ny = 2\n',
+      newText: '\nx = 3\ny = 4\n',
+    })
+    expect(writes['a.py']).to.equal('a\n\nx = 3\ny = 4\n\nb')
+  })
+
+  it('answers quickly for a quote of many blank lines', async function () {
+    setUp({ 'main.tex': `${'\n'.repeat(400_000)}end` })
+    const from = Date.now()
+    await tools.checkEdit(
+      { path: 'main.tex', oldText: `${'\n'.repeat(200_000)}zz`, newText: 'x' },
+      context
+    )
+    expect(Date.now() - from).to.be.below(4000)
   })
 })

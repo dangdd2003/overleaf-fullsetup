@@ -180,6 +180,34 @@
   }
 }
 
+// Two rows on small screens: the menus, then the project name and the actions
+@include media-breakpoint-down(md) {
+  .ide-redesign-toolbar {
+    height: auto;
+    flex-wrap: wrap;
+    row-gap: 0;
+
+    .ide-redesign-toolbar-menu {
+      display: contents;
+    }
+
+    .ide-redesign-toolbar-menu-bar {
+      flex: 1 0 0;
+      gap: var(--spacing-02);
+      height: 40px;
+    }
+
+    .ide-redesign-toolbar-project-dropdown {
+      flex: 1 1 60px;
+    }
+
+    .ide-redesign-toolbar-actions-wrapper {
+      height: 40px;
+      padding-left: 0;
+    }
+  }
+}
+
 .ide-redesign-toolbar-menu-bar {
   display: flex;
   justify-content: flex-start;

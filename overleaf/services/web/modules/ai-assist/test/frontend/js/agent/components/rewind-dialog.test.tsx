@@ -29,6 +29,24 @@ describe('RewindDialog Component', function () {
     expect(onConfirm.calledOnceWithExactly('conversation')).to.be.true
   })
 
+  it('lists the files that will be left alone before the user confirms', async function () {
+    checkRewindStub.resolves({
+      canRewind: false,
+      filesChanged: [],
+      skippedFiles: [
+        { path: 'mine.tex', reason: 'edited' },
+        { path: 'old.tex', reason: 'unverified' },
+      ],
+    })
+    render(<RewindDialog isOpen projectId="p" chatId="c" userMessageId="u0"
+      onClose={() => {}} onConfirm={sinon.stub().resolves()} />)
+    await waitFor(() => expect(screen.getByText('mine.tex')).to.exist)
+    expect(screen.getByText('old.tex')).to.exist
+    expect(screen.getByText(/were edited after the AI changed them/)).to.exist
+    expect(screen.getByText(/there is no record/)).to.exist
+    expect(screen.queryByText(/The code has not changed/)).to.equal(null)
+  })
+
   it('renders nothing when isOpen is false', function () {
     const { container } = render(
       <RewindDialog

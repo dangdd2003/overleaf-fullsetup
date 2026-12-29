@@ -185,3 +185,60 @@ describe('table: generate', function () {
     expect(client.requests).to.have.length(1)
   })
 })
+
+describe('table: siunitx S columns', function () {
+  const body = (spec: string, rows: string[]) => {
+    const built = buildTableResult(
+      {
+        ...(parseTableReply(REPLY, true) as any),
+        spec,
+        body: rows.join('\n'),
+      },
+      '',
+      facts
+    )
+    return (built as { body: string }).body.split('\n')
+  }
+
+  it('braces the cells that are not numbers', function () {
+    expect(
+      body('lS', [
+        '\\toprule',
+        'Model & Accuracy (\\%) \\\\',
+        '\\midrule',
+        'A & 91 \\\\',
+        'B & -- \\\\',
+        'C & \\textbf{95} \\\\',
+        '\\bottomrule',
+      ])
+    ).to.deep.equal([
+      '\\toprule',
+      'Model & {Accuracy (\\%)} \\\\',
+      '\\midrule',
+      'A & 91 \\\\',
+      'B & {--} \\\\',
+      'C & {\\textbf{95}} \\\\',
+      '\\bottomrule',
+    ])
+  })
+
+  it('leaves numbers, braced, empty and merged cells alone', function () {
+    const rows = [
+      '1.2(3) & -4 & 1,5 & 6.02e23 \\\\',
+      '91 \\pm 0.5 & +1.0 +- 0.1 & <0.05 & .5 \\\\',
+      '{Name} &  & \\multicolumn{2}{c}{Both} \\\\',
+      '\\bfseries 93 & \\multicolumn{3}{c}{All} \\\\',
+      '\\cmidrule(lr){1-2}',
+    ]
+    expect(body('*{4}{S[table-format=2.1]}', rows)).to.deep.equal(rows)
+  })
+
+  it('counts columns through \\multicolumn and *{n}{…}', function () {
+    expect(
+      body('l*{2}{c}S', ['\\multicolumn{2}{l}{Group} & b & Acc. \\\\'])
+    ).to.deep.equal(['\\multicolumn{2}{l}{Group} & b & {Acc.} \\\\'])
+    expect(
+      body('*{2}{lS}', ['\\multicolumn{2}{l}{G} & x & y \\\\'])
+    ).to.deep.equal(['\\multicolumn{2}{l}{G} & x & {y} \\\\'])
+  })
+})

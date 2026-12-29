@@ -5,6 +5,10 @@ import ProjectUploadManager from '../../../../../app/src/Features/Uploads/Projec
 import ProjectRootDocManager from '../../../../../app/src/Features/Project/ProjectRootDocManager.mjs'
 import ProjectDetailsHandler from '../../../../../app/src/Features/Project/ProjectDetailsHandler.mjs'
 import { InvalidZipFileError } from '../../../../../app/src/Features/Uploads/ArchiveErrors.mjs'
+import {
+  canUseTypst,
+  getTypstVersion,
+} from '../../../../../app/src/Features/Compile/TypstAccess.mjs'
 import { DEFAULTS } from '../TemplateGalleryDefaults.mjs'
 import {
   itemStatsCol,
@@ -246,6 +250,17 @@ export async function openTemplate(token, userId, opts = {}) {
 // A template published on this instance: its zip comes from filestore, with
 // the compiler, image and main file of the project it was published from.
 async function openLocalTemplate(item, userId) {
+  const attributes = projectAttributes({
+    latexEngine: item.compiler,
+    texImage: item.imageName,
+  })
+  if (item.compiler === 'typst') {
+    // LaTeX cannot compile it, so there is no project to make without Typst
+    if (!(await canUseTypst(userId))) {
+      throw codedError('typst_unavailable', 'Typst is off for this user')
+    }
+    attributes.typstVersion = getTypstVersion(item)
+  }
   const dir = await fsp.mkdtemp(Path.join(os.tmpdir(), 'tg-open-'))
   const zipPath = Path.join(dir, 'template.zip')
   try {
@@ -261,7 +276,7 @@ async function openLocalTemplate(item, userId) {
           userId,
           ProjectDetailsHandler.fixProjectName(item.title || 'Template'),
           zipPath,
-          projectAttributes({ latexEngine: item.compiler, texImage: item.imageName })
+          attributes
         ))
     } catch (err) {
       if (err instanceof InvalidZipFileError) {

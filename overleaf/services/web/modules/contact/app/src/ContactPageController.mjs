@@ -14,6 +14,7 @@ const TOPICS = {
   using_latex: 'Using LaTeX',
   using_the_overleaf_editor: 'Using the editor',
   logging_in_or_managing_your_account: 'Logging in or managing your account',
+  contacting_the_maintainer: 'Contacting the maintainer',
   other: 'Other',
 }
 

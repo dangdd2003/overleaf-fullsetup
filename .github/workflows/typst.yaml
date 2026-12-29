@@ -1,0 +1,132 @@
+# Builds the Typst image of overleaf/server-ce/typst for amd64 and arm64, and
+# publishes it with the tags latest and the date
+name: Typst Image
+
+on:
+  # Run this workflow manually, after a change of versions.txt or the fonts
+  workflow_dispatch:
+    inputs:
+      no_cache:
+        description: Build without cache (picks up new OS security updates)
+        type: boolean
+        default: false
+
+concurrency:
+  group: typst
+  # A new run cancels an older one, a retry cancels nothing
+  cancel-in-progress: ${{ github.run_attempt == 1 }}
+
+permissions:
+  contents: read
+
+env:
+  # The label that links a GHCR package to its repository
+  SOURCE_URL: https://github.com/dangdd2003/overleaf-fullsetup
+
+jobs:
+  start:
+    name: Set the date
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      date: ${{ steps.start.outputs.date }}
+      image: ${{ steps.start.outputs.image }}
+    steps:
+      - id: start
+        run: |
+          echo "date=$(TZ=Asia/Ho_Chi_Minh date +%F)" >> "$GITHUB_OUTPUT"
+          echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/typst" >> "$GITHUB_OUTPUT"
+
+  # Each architecture builds on its own machine and pushes its image without a
+  # tag. The publish job joins the two under the tags.
+  build:
+    name: typst (${{ matrix.arch }})
+    needs: start
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    permissions: &packages
+      contents: read
+      packages: write
+    env:
+      IMAGE: ${{ needs.start.outputs.image }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - &login
+        uses: docker/login-action@v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: overleaf/server-ce
+      - uses: docker/setup-buildx-action@v4.3.0
+      - id: prepare
+        run: echo "created=$(date -u +%FT%TZ)" >> "$GITHUB_OUTPUT"
+      - id: build
+        uses: docker/build-push-action@v7.3.0
+        with:
+          context: overleaf/server-ce
+          file: overleaf/server-ce/typst/Dockerfile
+          pull: true
+          no-cache: ${{ inputs.no_cache || false }}
+          provenance: false
+          # A tag holds the cache of one machine only, so each architecture has its own
+          cache-from: type=registry,ref=${{ env.IMAGE }}:buildcache-${{ env.ARCH }}
+          cache-to: type=registry,ref=${{ env.IMAGE }}:buildcache-${{ env.ARCH }},mode=max
+          labels: |
+            org.opencontainers.image.title=typst
+            org.opencontainers.image.description=Typst for an online AI-powered LaTeX editor
+            org.opencontainers.image.source=${{ env.SOURCE_URL }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.start.outputs.date }}
+            org.opencontainers.image.created=${{ steps.prepare.outputs.created }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+      - name: Save the digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          [[ $DIGEST == sha256:* ]]
+          mkdir digests
+          echo "$DIGEST" > "digests/$ARCH"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digest-${{ env.ARCH }}
+          path: digests
+          retention-days: 7
+          overwrite: true
+
+  publish:
+    name: Publish
+    needs: [start, build]
+    runs-on: ubuntu-latest
+    permissions: *packages
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: digest-*
+          merge-multiple: true
+          path: digests
+      - uses: docker/setup-buildx-action@v4.3.0
+      - *login
+      - name: Log in to Docker Hub
+        if: vars.DOCKER_USERNAME != ''
+        uses: docker/login-action@v4.6.0
+        with:
+          username: ${{ vars.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_TOKEN }}
+      - name: Join both architectures under the tags
+        env:
+          DOCKER_USERNAME: ${{ vars.DOCKER_USERNAME }}
+          IMAGE: ${{ needs.start.outputs.image }}
+          DATE: ${{ needs.start.outputs.date }}
+        run: |
+          amd64=$(cat digests/amd64)
+          arm64=$(cat digests/arm64)
+          for name in "$IMAGE" ${DOCKER_USERNAME:+"$DOCKER_USERNAME/typst"}; do
+            docker buildx imagetools create -t "$name:$DATE" -t "$name:latest" "$IMAGE@$amd64" "$IMAGE@$arm64"
+          done

@@ -134,6 +134,10 @@ function useSelectionActionLabel(): (id: SelectionActionId) => string {
         return t('ai_assist_sel_tighten_abstract', 'Tighten the abstract')
       case 'change_formatting':
         return t('ai_assist_sel_change_formatting', 'Change the text formatting')
+      case 'find_problem':
+        return t('ai_assist_sel_find_problem', 'Find the problem')
+      case 'fix_syntax':
+        return t('ai_assist_sel_fix_syntax', 'Fix the syntax')
       default:
         return id
     }

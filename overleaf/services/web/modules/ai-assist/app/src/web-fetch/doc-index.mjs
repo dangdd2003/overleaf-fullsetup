@@ -36,14 +36,26 @@ const CLOSE_DELAY_MS = 60_000
 
 /** Short documents' page maps and search sources kept, by count and size. */
 const MAX_SMALL_INDEXES = 32
-// A search source holds a few times its text, so this is ~100 MB at most
-const MAX_SMALL_CHARS = 16_000_000
+// A search source holds a few times its text, so this is ~25 MB at most
+const MAX_SMALL_CHARS = 4_000_000
+/** After this long without a page or a find, all of them are let go. */
+const SMALL_IDLE_MS = 10 * 60 * 1000
 
 const open = new Map()
 // identity:size -> { chars, map, source } for documents read in memory
 const small = new Map()
 let smallChars = 0
+let smallTimer = null
 let folder = null
+
+function releaseSmallWhenIdle() {
+  clearTimeout(smallTimer)
+  smallTimer = setTimeout(() => {
+    small.clear()
+    smallChars = 0
+  }, SMALL_IDLE_MS)
+  smallTimer.unref?.()
+}
 
 function isRunning(pid) {
   try {
@@ -320,6 +332,7 @@ export async function documentIndex(
       small.delete(oldest)
       smallChars -= stale.chars
     }
+    releaseSmallWhenIdle()
     return entry
   }
 

@@ -6,6 +6,9 @@ import {
   OLModalFooter,
   OLModalTitle,
 } from '@/shared/components/ol/ol-modal'
+import OLFormControl from '@/shared/components/ol/ol-form-control'
+import OLFormGroup from '@/shared/components/ol/ol-form-group'
+import OLFormLabel from '@/shared/components/ol/ol-form-label'
 import { Select } from '@/shared/components/select'
 
 type TestItem = {
@@ -141,5 +144,43 @@ describe('<OLModal />', function () {
     cy.findByRole('dialog').should('be.visible')
     cy.findByRole('button', { name: 'Close dialog' }).click()
     cy.findByRole('dialog').should('not.exist')
+  })
+
+  it('keeps empty required fields dark in a themed modal', function () {
+    const types = ['text', 'email', 'password', undefined]
+    cy.get('body').invoke('attr', 'data-theme', 'default')
+    cy.mount(
+      <OLModal show themed onHide={cy.stub()}>
+        <OLModalBody>
+          {types.map(type => (
+            <OLFormGroup key={type ?? 'none'} controlId={`field-${type}`}>
+              <OLFormLabel>Label</OLFormLabel>
+              <OLFormControl type={type} required />
+            </OLFormGroup>
+          ))}
+          <OLFormGroup controlId="field-textarea">
+            <OLFormLabel>Label</OLFormLabel>
+            <OLFormControl as="textarea" required />
+          </OLFormGroup>
+        </OLModalBody>
+      </OLModal>
+    )
+    cy.get('.modal-content').then(dialog => {
+      const background = dialog.css('background-color')
+      cy.get('.modal .form-control')
+        .should('have.length', 5)
+        .each(field => {
+          cy.wrap(field).should('have.css', 'background-color', background)
+          cy.wrap(field)
+            .focus()
+            .should('have.css', 'background-color', background)
+        })
+      cy.get('.modal .form-label').should(
+        'have.css',
+        'color',
+        'rgb(231, 233, 238)'
+      )
+    })
+    cy.get('body').invoke('removeAttr', 'data-theme')
   })
 })

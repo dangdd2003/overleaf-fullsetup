@@ -97,6 +97,7 @@ export type AppearanceSettings = {
 export type CompilerSettings = {
   compiler?: string
   imageName?: string | null
+  typstVersion?: string
   rootDocPath?: string | null
   rootDocId?: string | null
   draft?: boolean

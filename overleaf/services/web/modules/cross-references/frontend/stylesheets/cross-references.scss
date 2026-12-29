@@ -1,0 +1,100 @@
+// The card itself is the editor's own (see hover-card.ts)
+.cross-references-title {
+  font-weight: 600;
+}
+
+.cross-references-title,
+.cross-references-text {
+  max-width: 480px;
+}
+
+.cross-references-source {
+  font-family: var(--source-font-family);
+  white-space: pre-wrap;
+}
+
+// The project search fills its panel, and a dialog grows with its content
+.full-project-search.cross-references-files {
+  position: static;
+  max-height: 40vh;
+
+  .badge {
+    font-family: var(--bs-body-font-family);
+  }
+}
+
+// The values are those of `.ai-suggest-code-diff`
+.cross-references-diff {
+  --diff-ins: var(--content-positive-themed);
+  --diff-ins-tint: 14%;
+  --diff-ins-mark: 36%;
+  --diff-del: var(--content-danger-themed);
+  --diff-del-tint: 12%;
+  --diff-del-mark: 32%;
+
+  padding: 4px 0;
+  border: 1px solid var(--border-divider-themed);
+  border-radius: var(--border-radius-base);
+  background-color: var(--bg-secondary-themed);
+  color: var(--content-primary-themed);
+  font-family: var(--font-family);
+  font-size: var(--font-size);
+  line-height: var(--line-height);
+
+  [data-bs-theme='dark'] & {
+    --diff-ins-tint: 20%;
+    --diff-ins-mark: 45%;
+    --diff-del-tint: 16%;
+    --diff-del-mark: 42%;
+  }
+
+  del,
+  ins {
+    display: flex;
+    gap: 10px;
+    padding: 0 12px;
+    text-decoration: none;
+  }
+
+  mark {
+    padding: 0;
+    border-radius: 2px;
+    color: inherit;
+  }
+
+  @each $kind in del, ins {
+    #{$kind} {
+      background-color: color-mix(
+        in srgb,
+        var(--diff-#{$kind}) var(--diff-#{$kind}-tint),
+        transparent
+      );
+
+      mark {
+        background-color: color-mix(
+          in srgb,
+          var(--diff-#{$kind}) var(--diff-#{$kind}-mark),
+          transparent
+        );
+      }
+
+      .cross-references-diff-sign {
+        color: var(--diff-#{$kind});
+      }
+    }
+  }
+}
+
+.cross-references-diff-line {
+  flex-shrink: 0;
+  min-width: calc(var(--diff-line-no-chars) * 1ch);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: color-mix(in srgb, var(--content-primary-themed) 45%, transparent);
+}
+
+.cross-references-diff-text {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

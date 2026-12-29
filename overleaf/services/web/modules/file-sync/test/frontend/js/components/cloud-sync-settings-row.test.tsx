@@ -117,6 +117,17 @@ describe('Cloud sync account rows', function () {
         expect(await screen.findByText(`No project folders found in your ${provider.label} folder.`)).to.exist
       })
 
+      it('says that the feature is unavailable when the folders are refused', async function () {
+        fetchMock.get(statusUrl, provider.rawLinked)
+        fetchMock.get(`/auth/${provider.id}/import-job`, { job: null })
+        fetchMock.get(`/auth/${provider.id}/import-folders`, { status: 403, body: { code: 'disabled_by_admin', message: 'refused' } })
+        renderRow(provider.Widget)
+        fireEvent.click(await screen.findByRole('button', { name: `Import from ${provider.label}` }))
+        expect(await screen.findByText('This feature is currently unavailable.')).to.exist
+        expect(screen.queryByText(/No project folders found/)).to.equal(null)
+        expect(screen.queryByText('refused')).to.equal(null)
+      })
+
       it('shows a reconnect warning and restarts linking from it', async function () {
         fetchMock.get(statusUrl, { ...provider.rawLinked, reconnectRequired: true })
         renderRow(provider.Widget)

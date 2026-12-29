@@ -1,6 +1,5 @@
 import { FC, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
-import classNames from 'classnames'
 import getMeta from '@/utils/meta'
 import { FetchError } from '@/infrastructure/fetch-json'
 import DefaultNavbar from '@/shared/components/navbar/default-navbar'
@@ -323,7 +322,7 @@ export default function LibraryPage({ trashed }: { trashed: boolean }) {
   // Chosen here, as languages with one plural form would always name one reference
   const deletingMany = (deleting?.length ?? 0) > 1
 
-  const heading = trashed ? t('trash') : t('library')
+  const heading = trashed ? t('trash_page_title') : t('library')
   const empty = list !== null && entries.length === 0
 
   return (
@@ -344,20 +343,24 @@ export default function LibraryPage({ trashed }: { trashed: boolean }) {
           </div>
         </div>
 
-        <div
-          className={classNames('d-flex flex-column library-toolbar', {
-            'library-toolbar-trashed': trashed,
-          })}
-        >
-          <div className="library-heading-row d-none d-md-flex align-items-center">
-            <h1 id="library-heading" className="library-heading mb-0">
+        <div className="d-flex flex-column library-toolbar">
+          <div className="project-list-header-row library-heading-row">
+            <h1
+              id="library-heading"
+              className="project-list-title text-truncate d-none d-md-block mb-0"
+            >
               {heading}
             </h1>
             {!trashed && <LibraryInfoLink />}
             {!trashed && <SyncStatusBadges sync={sync} />}
             {!trashed && <StorageUsageBar list={list} />}
           </div>
-          {trashed && <TrashPageTabs activeTab="references" />}
+          {trashed && (
+            <TrashPageTabs
+              activeTab="references"
+              referencesCount={list?.entries.length}
+            />
+          )}
           {trashed && all.length > 0 && (
             <OLRow>
               <OLCol md={8} lg={7}>

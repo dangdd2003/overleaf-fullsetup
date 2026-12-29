@@ -140,6 +140,40 @@ describe('AdminUserProjectsController', () => {
     getUserById.mockResolvedValue({ _id: DESTINATION_ID, email: 'dest@x.com' })
   })
 
+  describe('the caller own account', () => {
+    it.each([CALLER_ID, CALLER_ID.toUpperCase()])('cannot delete, purge or transfer projects (%s)', async userId => {
+      req.params.userId = userId
+      req.body = { projectIds: [PROJECT_ID], toUserId: DESTINATION_ID }
+      for (const action of [
+        'deleteProject',
+        'batchDeleteProjects',
+        'purgeProject',
+        'batchPurgeProjects',
+        'transferProject',
+        'batchTransferProjects',
+      ]) {
+        res = makeRes()
+        await AdminUserProjectsController[action](req, res)
+        expect(res.status, action).toHaveBeenCalledWith(400)
+        expect(res.json, action).toHaveBeenCalledWith({ error: 'cannot_change_own_account' })
+      }
+    })
+
+    it('can restore a project and change its TeX Live version', async () => {
+      req.params.userId = CALLER_ID
+      req.body = { projectIds: [PROJECT_ID], imageName: 'texlive-full:2025' }
+      DeletedProject.exists.mockResolvedValue({ _id: PROJECT_ID })
+      Project.exists.mockResolvedValue(null)
+      await AdminUserProjectsController.restoreProject(req, res)
+      expect(res.json).toHaveBeenLastCalledWith({ success: true, projectId: PROJECT_ID })
+      await AdminUserProjectsController.batchRestoreProjects(req, res)
+      expect(res.json).toHaveBeenLastCalledWith({ succeeded: [PROJECT_ID], failed: [] })
+      Project.exists.mockResolvedValue({ _id: PROJECT_ID })
+      await AdminUserProjectsController.setTexLiveImage(req, res)
+      expect(res.json).toHaveBeenLastCalledWith({ success: true, projectId: PROJECT_ID })
+    })
+  })
+
   describe('deleteProject', () => {
     it('refuses the caller own account', async () => {
       req.params.userId = CALLER_ID

@@ -4,9 +4,17 @@ import OLButton from '@/shared/components/ol/ol-button'
 import OLFormControl from '@/shared/components/ol/ol-form-control'
 import type { ApprovalDecision } from '../../agent/agent-events'
 
-export function ProposalActions({ locked, onDecision }: {
+export function ProposalActions({
+  locked,
+  onDecision,
+  canAccept = true,
+  alwaysLabel,
+}: {
   locked: boolean
   onDecision: (decision: ApprovalDecision) => void
+  canAccept?: boolean
+  /** Adds a button that accepts and does not ask again. */
+  alwaysLabel?: string
 }) {
   const { t } = useTranslation()
   const [note, setNote] = useState('')
@@ -43,11 +51,22 @@ export function ProposalActions({ locked, onDecision }: {
         >
           {t('reject', 'Reject')}
         </OLButton>
+        {alwaysLabel && (
+          <OLButton
+            type="button"
+            variant="secondary"
+            size="sm"
+            disabled={locked || Boolean(instruction) || !canAccept}
+            onClick={() => onDecision({ accepted: true, always: true })}
+          >
+            {alwaysLabel}
+          </OLButton>
+        )}
         <OLButton
           type="button"
           variant="primary"
           size="sm"
-          disabled={locked}
+          disabled={locked || (!instruction && !canAccept)}
           onClick={instruction ? sendFeedback : () => onDecision({ accepted: true })}
         >
           {instruction ? t('send_feedback', 'Send feedback') : t('accept', 'Accept')}

@@ -6,11 +6,13 @@ import { usePermissionsContext } from '@/features/ide-react/context/permissions-
 import { useMemo } from 'react'
 import getMeta from '@/utils/meta'
 import { useSetCompilationSettingWithEvent } from '@/features/ide-settings/hooks/use-set-compilation-setting'
+import { useDetachCompileContext as useCompileContext } from '@/shared/context/detach-compile-context'
 
 export default function ImageNameSetting() {
   const { imageName, setImageName } = useProjectSettingsContext()
   const { t } = useTranslation()
   const { write } = usePermissionsContext()
+  const { isTypstProject } = useCompileContext()
   const changeImageName = useSetCompilationSettingWithEvent(
     'image-name',
     setImageName
@@ -35,7 +37,7 @@ export default function ImageNameSetting() {
     return list
   }, [imageNames, imageName])
 
-  if (imageNames.length === 0) {
+  if (imageNames.length === 0 || isTypstProject) {
     return null
   }
 

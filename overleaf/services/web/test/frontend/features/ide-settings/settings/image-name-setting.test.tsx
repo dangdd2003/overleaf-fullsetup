@@ -30,6 +30,19 @@ describe('<ImageNameSetting />', function () {
 
   afterEach(function () {
     fetchMock.removeRoutes().clearHistory()
+    window.metaAttributesCache.delete('ol-safeCompilers')
+  })
+
+  it('is not there for Typst', function () {
+    window.metaAttributesCache.set('ol-safeCompilers', ['typst'])
+    render(
+      <EditorProviders compiler="typst">
+        <SettingsModalProvider>
+          <ImageNameSetting />
+        </SettingsModalProvider>
+      </EditorProviders>
+    )
+    expect(screen.queryByLabelText('TeX Live version')).to.not.exist
   })
 
   it('each option is shown and can be selected', async function () {

@@ -3,6 +3,7 @@ import {
   envCount,
   envCounts,
   firedStarterIds,
+  rootFormat,
   StarterRuleId,
   StarterSignals,
 } from './derive-starters'
@@ -88,6 +89,7 @@ type Context = {
   counts: Map<string, number>
   lines: number
   root: string
+  format: ReturnType<typeof rootFormat>
   beamer: boolean
   starterIds: Set<StarterRuleId>
 }
@@ -142,7 +144,7 @@ const RULES: Array<(context: Context) => AdvancedTool | null> = [
 
   // The parser already sees broken refs and missing keys; starters fix those.
   // This pass checks what it cannot: placement, style and unused labels.
-  ({ index, starterIds }) => {
+  ({ index, starterIds, format }) => {
     if (REFERENCE_STARTERS.some(id => starterIds.has(id))) return null
     const { labels, refs, citations } = index.references
     if (labels.length + refs.length + citations.length === 0) return null
@@ -151,7 +153,11 @@ const RULES: Array<(context: Context) => AdvancedTool | null> = [
     return {
       id: 'reference_audit',
       params: { label_count: labels.length, unreferenced_count: unreferenced },
-      prompt: `Audit this project's cross-references and citations beyond what fails to compile: call get_references, then check for labels nothing refers to, \\label placed before \\caption, a missing non-breaking space before \\ref and \\cite, mixed \\ref, \\cref and \\autoref styles, and citation commands used inconsistently. ${REPORT}`,
+      prompt: `Audit this project's cross-references and citations beyond what fails to compile: call get_references, then check for labels nothing refers to, ${
+        format === 'latex'
+          ? '\\label placed before \\caption, a missing non-breaking space before \\ref and \\cite, mixed \\ref, \\cref and \\autoref styles, and citation commands used inconsistently'
+          : 'labels attached to the wrong element, and references and citations written inconsistently'
+      }. ${REPORT}`,
       priority: unreferenced > 0 ? 80 : 50,
     }
   },
@@ -213,8 +219,8 @@ const RULES: Array<(context: Context) => AdvancedTool | null> = [
   },
 
   // A known template comes with rules a reviewer will hold the paper to.
-  ({ index, beamer }) => {
-    if (beamer) return null
+  ({ index, beamer, format }) => {
+    if (beamer || format !== 'latex') return null
     const venue = VENUES[index.outline.documentClass ?? '']
     if (!venue) return null
     return {
@@ -240,7 +246,10 @@ const RULES: Array<(context: Context) => AdvancedTool | null> = [
 ]
 
 /** The cards shown when the project offers no evidence: today's two, worded generically. */
-function genericTools(root: string): AdvancedTool[] {
+function genericTools(
+  root: string,
+  format: ReturnType<typeof rootFormat>
+): AdvancedTool[] {
   return [
     {
       id: 'unsupported_statements',
@@ -251,7 +260,13 @@ function genericTools(root: string): AdvancedTool[] {
     {
       id: 'reference_audit',
       params: {},
-      prompt: `Audit this project's cross-references and citations: call get_references and check for duplicate labels, unresolved \\ref calls, citation keys missing from the bibliography, labels nothing refers to, and \\label placed before \\caption. ${REPORT}`,
+      prompt: `Audit this project's cross-references and citations: call get_references and check for duplicate labels, unresolved ${
+        { latex: '\\ref calls', typst: '@references', markdown: 'references' }[format]
+      }, citation keys missing from the bibliography, ${
+        format === 'latex'
+          ? 'labels nothing refers to, and \\label placed before \\caption'
+          : 'and labels nothing refers to'
+      }. ${REPORT}`,
       priority: 0,
     },
   ]
@@ -266,16 +281,20 @@ export function deriveAdvancedTools(signals: StarterSignals): AdvancedTool[] {
   const { index } = safeSignals
   const root = index?.rootPath ?? 'main.tex'
   const lines = docLines(safeSignals)
-  const generic = genericTools(root)
+  const format = rootFormat(index)
+  const latex = format === 'latex'
+  const generic = genericTools(root, format)
   if (!index || lines < MIN_AUDIT_LINES) return generic
 
   const starterIds = firedStarterIds(safeSignals)
   const context: Context = {
     index,
-    counts: envCounts(index),
+    // Environments, classes and Beamer are read from LaTeX files only
+    counts: latex ? envCounts(index) : new Map(),
     lines,
     root,
-    beamer: index.outline.documentClass === 'beamer',
+    format,
+    beamer: latex && index.outline.documentClass === 'beamer',
     starterIds,
   }
 

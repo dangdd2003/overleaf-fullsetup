@@ -14,6 +14,7 @@ import {
   cacheKey,
   suggestionCache,
 } from '../../../../frontend/js/features/ai-assist/language-suggestions/cache'
+import { forgetAnswers } from '../../../../frontend/js/features/ai-assist/language-suggestions/memory'
 import { editsForRewrite } from '../../../../frontend/js/features/ai-assist/language-suggestions/edits'
 import {
   forgetLanguageSuggestionsPreferences,
@@ -65,6 +66,7 @@ describe('language suggestions: accept, reject, block', function () {
   beforeEach(async function () {
     document.body.innerHTML = ''
     customLocalStorage.clear()
+    forgetAnswers()
     forgetLanguageSuggestionsPreferences()
     suggestionCache.clear()
     _resetCachedSettings()
@@ -143,6 +145,29 @@ describe('language suggestions: accept, reject, block', function () {
     expect(
       suggestionCache.visible(cacheKey(CONTEXT, unit.hash))?.map(e => e.original)
     ).to.deep.equal(['improve'])
+    view.destroy()
+  })
+
+  it('keeps a dismissed change hidden when its sentence is cut differently', function () {
+    const view = editorWith(SENTENCE, { [SENTENCE]: FIXED })
+    const [unit] = field(view).units
+    rejectEdits(view, unit.hash, unit.from, [0])
+    view.destroy()
+    const again = editorWith(SENTENCE, {
+      [SENTENCE]: 'The results show that the accuracy improve today.',
+    })
+    expect(field(again).units.flatMap(visibleEdits)).to.deep.equal([])
+    again.destroy()
+  })
+
+  it('keeps the rejections already stored for the new sentence when accepting', function () {
+    const view = editorWith(SENTENCE, { [SENTENCE]: FIXED })
+    const [unit] = field(view).units
+    const [next] = buildUnits('The results show that the accuracy improve today.')
+    const rejected = { from: 0, to: 3, original: 'The', insert: 'These' }
+    suggestionCache.set(cacheKey(CONTEXT, next.hash), { edits: [], rejected: [rejected] })
+    acceptEdits(view, unit.hash, unit.from, [0])
+    expect(suggestionCache.get(cacheKey(CONTEXT, next.hash))?.rejected).to.deep.equal([rejected])
     view.destroy()
   })
 

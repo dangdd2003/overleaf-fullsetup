@@ -84,6 +84,10 @@ const LibraryController = {
     })
   }),
 
+  trashedCount: answer(async (req, res) => {
+    res.json({ count: await LibraryManager.countTrashed(userIdOf(req)) })
+  }),
+
   add: answer(async (req, res) => {
     const userId = userIdOf(req)
     const access = req.referencesAccess

@@ -14,6 +14,8 @@ Sending needs outbound email (SMTP) and an address that receives the messages: `
 
 The page shows the site name and address, and, if set, the public contact address (`OVERLEAF_SUPPORT_EMAIL`), the status page (`OVERLEAF_STATUS_PAGE_URL`) and the login page's support title and text (`OVERLEAF_LOGIN_SUPPORT_TITLE`, `OVERLEAF_LOGIN_SUPPORT_TEXT`).
 
+The **About developer** card on the page links to the developer of this project.
+
 ## Developer design
 
 `ContactPageRouter` adds `GET /contact` and `POST /support` to the login allowlist, so people who cannot sign in can still write. Sending is limited to 5 messages per hour for each IP address, and a hidden field catches simple bots. The module also adds the Help menu entry. The `support` feature is always on, which shows "Contact us" in the editor.

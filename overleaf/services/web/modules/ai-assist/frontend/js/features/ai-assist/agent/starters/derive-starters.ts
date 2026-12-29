@@ -1,3 +1,4 @@
+import { formatOf } from '../../../../../../shared/file-format.mjs'
 import { LastCompile, ProjectFile } from '../project-handle'
 import { ProjectIndex } from '../context/project-index'
 
@@ -94,6 +95,50 @@ function rootOf(index: ProjectIndex | null): string {
   return index?.rootPath ?? 'main.tex'
 }
 
+/** The markup the root document is written in: prompts use its syntax. */
+export function rootFormat(
+  index: ProjectIndex | null
+): 'latex' | 'typst' | 'markdown' {
+  const format = formatOf(rootOf(index))
+  return format === 'typst' || format === 'markdown' ? format : 'latex'
+}
+
+/** An open file the table, figure and proofreading starters can work on. */
+function markupFormat(path: string): 'latex' | 'typst' | 'markdown' | null {
+  if (path.endsWith('.tex')) return 'latex'
+  const format = formatOf(path)
+  return format === 'typst' || format === 'markdown' ? format : null
+}
+
+/** How the prompts name what differs between the formats. */
+const WORDS = {
+  latex: {
+    name: 'LaTeX',
+    label: '\\label',
+    refs: '\\ref calls',
+    labelTags: '\\label tags',
+    cite: '\\cite',
+    bibliography:
+      'add \\bibliographystyle{plain} and \\bibliography{references} before \\end{document}',
+  },
+  typst: {
+    name: 'Typst',
+    label: '<label>',
+    refs: '@references',
+    labelTags: '<label> markers',
+    cite: '@key citation',
+    bibliography: 'add #bibliography("references.bib") at the end',
+  },
+  markdown: {
+    name: 'Markdown',
+    label: 'label',
+    refs: 'references',
+    labelTags: 'labels',
+    cite: '[@key] citation',
+    bibliography: 'add bibliography: references.bib to its YAML front matter',
+  },
+}
+
 function joinKeys(keys: string[], max = 5): string {
   const shown = keys.slice(0, max)
   const rest = keys.length - shown.length
@@ -108,6 +153,11 @@ export function envCounts(index: ProjectIndex): Map<string, number> {
     }
   }
   return counts
+}
+
+/** What a Typst or Markdown file already shows; LaTeX counts environments. */
+function visualsOf(index: ProjectIndex, path: string): string[] {
+  return index.files.find(file => file.path === path)?.visuals ?? []
 }
 
 function fileWithEnvironment(index: ProjectIndex, name: string): string | null {
@@ -142,6 +192,15 @@ function docLines(files: ProjectFile[]): number {
 
 export type StarterRuleResult = Omit<Starter, 'oneShot'>
 
+const TABLE_AS = {
+  typst: 'as a Typst #figure(table(...))',
+  markdown: 'as a Markdown pipe table',
+}
+const FIGURE_AS = {
+  typst: 'as a Typst #figure',
+  markdown: 'as a Markdown image or diagram block',
+}
+
 /**
  * The rules, in priority order. Each returns at most one starter; the first
  * four that fire are what the user sees, so the order is the ranking.
@@ -161,7 +220,7 @@ const RULES: Array<(signals: StarterSignals) => StarterRuleResult | null> = [
 
   // An environment the preamble never loaded cannot compile; the fix is one line.
   ({ index }) => {
-    if (!index) return null
+    if (!index || rootFormat(index) !== 'latex') return null
     const counts = envCounts(index)
     const loaded = new Set(index.packages.map(use => use.name))
     const provided = CLASS_PROVIDES[index.outline.documentClass ?? ''] ?? []
@@ -187,12 +246,14 @@ const RULES: Array<(signals: StarterSignals) => StarterRuleResult | null> = [
     const cites = index.references.citations
     if (cites.length === 0 || index.hasThebibliography) return null
     if (files.some(file => file.path.endsWith('.bib'))) return null
+    // CSL and Hayagriva files are bibliographies too
+    if (index.references.bibKeys.length > 0) return null
     const keys = [...new Set(cites.map(cite => cite.key))]
     const root = rootOf(index)
     return {
       id: 'add_bibliography',
       params: { cite_count: keys.length },
-      prompt: `Create references.bib containing BibTeX entries for ${joinKeys(keys)}, read ${root} to add \\bibliographystyle{plain} and \\bibliography{references} before \\end{document}, and run compile_project to verify.`,
+      prompt: `Create references.bib containing BibTeX entries for ${joinKeys(keys)}, read ${root} to ${WORDS[rootFormat(index)].bibliography}, and run compile_project to verify.`,
       priority: 90,
     }
   },
@@ -223,10 +284,11 @@ const RULES: Array<(signals: StarterSignals) => StarterRuleResult | null> = [
     const dups = index.references.duplicateLabels ?? []
     if (dups.length === 0) return null
     const keys = [...new Set(dups)]
+    const { label, refs } = WORDS[rootFormat(index)]
     return {
       id: 'fix_duplicate_labels',
       params: { count: keys.length },
-      prompt: `Fix ${keys.length} duplicate \\label definition${keys.length > 1 ? 's' : ''} in this project (${joinKeys(keys)}). Each \\label must be unique so cross-references resolve to the intended target. Update duplicate labels and their corresponding \\ref calls.`,
+      prompt: `Fix ${keys.length} duplicate ${label} definition${keys.length > 1 ? 's' : ''} in this project (${joinKeys(keys)}). Each ${label} must be unique so cross-references resolve to the intended target. Update duplicate labels and their corresponding ${refs}.`,
       priority: 87,
     }
   },
@@ -240,7 +302,7 @@ const RULES: Array<(signals: StarterSignals) => StarterRuleResult | null> = [
     return {
       id: 'resolve_broken_refs',
       params: { unresolved_ref_count: keys.length },
-      prompt: `Resolve unresolved cross-references (${joinKeys(keys)}) by adding \\label tags to existing matching targets without inventing placeholder sections or tables. For references lacking an existing target in the document, identify them plainly and compile to verify any applied edits.`,
+      prompt: `Resolve unresolved cross-references (${joinKeys(keys)}) by adding ${WORDS[rootFormat(index)].labelTags} to existing matching targets without inventing placeholder sections or tables. For references lacking an existing target in the document, identify them plainly and compile to verify any applied edits.`,
       priority: 85,
     }
   },
@@ -262,7 +324,7 @@ const RULES: Array<(signals: StarterSignals) => StarterRuleResult | null> = [
   // Nothing but an empty shell: the only useful move is a first draft.
   // Needs the file listing: an unloaded listing is not evidence of emptiness.
   ({ index, files }) => {
-    if (files.length === 0) return null
+    if (files.length === 0 || rootFormat(index) !== 'latex') return null
     const texFiles = files.filter(file => file.path.endsWith('.tex'))
     if (texFiles.length !== 1 || docLines(files) > 15) return null
     if (index && (index.outline.sections.length > 0 || index.outline.hasTitle)) {
@@ -296,9 +358,11 @@ const RULES: Array<(signals: StarterSignals) => StarterRuleResult | null> = [
     }
   },
 
-  // Complete structure but no abstract or title yet.
+  // Complete structure but no abstract or title yet. Only LaTeX files show
+  // whether they have an abstract.
   ({ index }) => {
     if (!index || index.outline.sections.length < 3) return null
+    if (rootFormat(index) !== 'latex') return null
     const counts = envCounts(index)
     const hasAbstract = (counts.get('abstract') ?? 0) > 0
     if (hasAbstract && index.outline.hasTitle) return null
@@ -315,37 +379,49 @@ const RULES: Array<(signals: StarterSignals) => StarterRuleResult | null> = [
 
   // A substantial open file with nothing visually explaining it.
   ({ index, files, openFile }) => {
-    if (!index || !openFile || !openFile.path.endsWith('.tex')) return null
+    if (!index || !openFile) return null
+    const format = markupFormat(openFile.path)
+    if (!format) return null
     const counts = envCounts(index)
     if (envCount(counts, 'figure', 'table', 'tikzpicture') > 0) return null
+    if (visualsOf(index, openFile.path).length > 0) return null
     const open = files.find(file => file.path === openFile.path)
     if (!open || (open.lines ?? 0) < 100) return null
     return {
       id: 'add_summary_table',
       params: { file: clampName(basename(openFile.path)) },
-      prompt: `Read ${openFile.path} and decide whether anything it describes in prose - parameters, comparisons, repeated measurements, results - would read better as a table. If so, build the table out of the values the text actually states, insert it in the passage that discusses them, and match the caption and label conventions the project already uses, adding any package it needs to ${rootOf(index)}. Do not invent values and do not insert an empty skeleton: if nothing in the file is tabular, say so and insert nothing.`,
+      prompt:
+        format !== 'latex'
+          ? `Read ${openFile.path} and decide whether anything it describes in prose - parameters, comparisons, repeated measurements, results - would read better as a table. If so, build the table ${TABLE_AS[format]} out of the values the text actually states, insert it in the passage that discusses them, and match the caption and label conventions the project already uses. Do not invent values and do not insert an empty skeleton: if nothing in the file is tabular, say so and insert nothing.`
+          : `Read ${openFile.path} and decide whether anything it describes in prose - parameters, comparisons, repeated measurements, results - would read better as a table. If so, build the table out of the values the text actually states, insert it in the passage that discusses them, and match the caption and label conventions the project already uses, adding any package it needs to ${rootOf(index)}. Do not invent values and do not insert an empty skeleton: if nothing in the file is tabular, say so and insert nothing.`,
       priority: 60,
     }
   },
 
   // Same signal, weaker file: offer a figure instead of a table.
   ({ index, files, openFile }) => {
-    if (!index || !openFile || !openFile.path.endsWith('.tex')) return null
+    if (!index || !openFile) return null
+    const format = markupFormat(openFile.path)
+    if (!format) return null
     const counts = envCounts(index)
     if (envCount(counts, 'figure', 'tikzpicture') > 0) return null
+    if (visualsOf(index, openFile.path).includes('figure')) return null
     const open = files.find(file => file.path === openFile.path)
     if (!open || (open.lines ?? 0) < 60) return null
     return {
       id: 'add_figure_placeholder',
       params: { file: clampName(basename(openFile.path)) },
-      prompt: `Read ${openFile.path}, find the one process or relationship the text describes but never shows, and insert a figure for it at the point where the text discusses it. Write the caption and label from the document's own wording, and draw the content from what the text says using whatever the preamble already loads. If the project loads nothing you can draw with, name the package you would add and why, and insert nothing.`,
+      prompt:
+        format !== 'latex'
+          ? `Read ${openFile.path}, find the one process or relationship the text describes but never shows, and insert a figure for it ${FIGURE_AS[format]} at the point where the text discusses it. Write the caption from the document's own wording, and draw the content from what the text says using only what the document already loads or renders. If it has nothing you can draw with, say what you would need and why, and insert nothing.`
+          : `Read ${openFile.path}, find the one process or relationship the text describes but never shows, and insert a figure for it at the point where the text discusses it. Write the caption and label from the document's own wording, and draw the content from what the text says using whatever the preamble already loads. If the project loads nothing you can draw with, name the package you would add and why, and insert nothing.`,
       priority: 55,
     }
   },
 
   // Polishing prose is safe only once the build is clean.
   ({ index, files, openFile, lastCompile }) => {
-    if (!index || !openFile || !openFile.path.endsWith('.tex')) return null
+    if (!index || !openFile || !markupFormat(openFile.path)) return null
     if (lastCompile && lastCompile.errors.length > 0) return null
     const open = files.find(file => file.path === openFile.path)
     if (!open || (open.lines ?? 0) < 40) return null
@@ -370,12 +446,14 @@ const FALLBACKS: Array<{
   prompt: string | ((signals: StarterSignals) => string)
   /** Dynamic rules whose firing makes this fallback redundant. */
   collidesWith: StarterRuleId[]
+  /** Beamer and TikZ mean nothing to a Typst or Markdown project. */
+  latexOnly?: boolean
 }> = [
   {
     id: 'what_can_you_do',
     params: {},
-    prompt:
-      'List your primary capabilities and project editing tools for this LaTeX document, highlighting how you can help fix compile issues, refine prose, and manage cross-references.',
+    prompt: ({ index }) =>
+      `List your primary capabilities and project editing tools for this ${WORDS[rootFormat(index)].name} document, highlighting how you can help fix compile issues, refine prose, and manage cross-references.`,
     collidesWith: [],
   },
   {
@@ -384,19 +462,20 @@ const FALLBACKS: Array<{
     prompt:
       'Help me create a clean, modern Beamer presentation slide deck with a title slide, agenda, and structured section frames.',
     collidesWith: [],
+    latexOnly: true,
   },
   {
     id: 'generate_table',
     params: {},
     prompt: ({ openFile, index }) =>
-      `Read ${openFile?.path ?? index?.rootPath ?? 'the root document'} and find content that is written as prose but is really tabular - parameters, comparisons, results. Build a table from those actual values, insert it where the text discusses them, and follow the caption, label and column conventions the document already uses, adding any package it needs to the preamble. If nothing in the file is tabular, say so instead of inserting a generic table.`,
+      `Read ${openFile?.path ?? index?.rootPath ?? 'the root document'} and find content that is written as prose but is really tabular - parameters, comparisons, results. Build a table from those actual values, insert it where the text discusses them, and follow the caption, label and column conventions the document already uses${rootFormat(index) === 'latex' ? ', adding any package it needs to the preamble' : ''}. If nothing in the file is tabular, say so instead of inserting a generic table.`,
     collidesWith: ['add_summary_table'],
   },
   {
     id: 'manage_bibliography',
     params: {},
-    prompt:
-      'Inspect the citations in this project and ensure all \\cite keys are properly defined in a .bib file with standard BibTeX entries and connected in the root document.',
+    prompt: ({ index }) =>
+      `Inspect the citations in this project and ensure all ${WORDS[rootFormat(index)].cite} keys are properly defined in a .bib file with standard BibTeX entries and connected in the root document.`,
     collidesWith: ['add_bibliography', 'add_missing_bib_entries'],
   },
   {
@@ -405,6 +484,7 @@ const FALLBACKS: Array<{
     prompt: ({ openFile, index }) =>
       `Read ${openFile?.path ?? index?.rootPath ?? 'the root document'} and draw the structure or process it describes as a TikZ figure, using the real node labels and relationships the text names rather than a generic diagram. Insert it where the text discusses that structure, add \\usepackage{tikz} to the preamble if it is missing, and compile to verify.`,
     collidesWith: ['add_missing_package', 'add_figure_placeholder'],
+    latexOnly: true,
   },
   {
     id: 'insert_equation',
@@ -440,8 +520,12 @@ export function deriveStarters(
   const picked: Starter[] = fired.slice(0, MAX_STARTERS)
   const firedIds = new Set(picked.map(starter => starter.id))
 
+  const latex = rootFormat(safeSignals.index) === 'latex'
   let availableFallbacks = FALLBACKS.filter(
-    fb => !fb.collidesWith.some(id => firedIds.has(id)) && !firedIds.has(fb.id)
+    fb =>
+      (latex || !fb.latexOnly) &&
+      !fb.collidesWith.some(id => firedIds.has(id)) &&
+      !firedIds.has(fb.id)
   )
 
   if (options?.shuffle && availableFallbacks.length > 0) {

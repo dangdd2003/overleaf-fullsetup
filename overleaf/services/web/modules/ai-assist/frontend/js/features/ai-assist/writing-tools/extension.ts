@@ -13,7 +13,8 @@ import {
   Tooltip,
 } from '@codemirror/view'
 import { WritingActionId } from './actions'
-import { isWritingToolsAvailable } from './availability'
+import { isWritingToolsAvailable, writesProse } from './availability'
+import { formatIn, trackEditor } from './typst'
 import {
   floatingCard,
   floatingCardTheme,
@@ -81,6 +82,8 @@ const targetMark = Decoration.mark({ class: 'ai-writing-tools-target' })
 export const writingSessionField = StateField.define<WritingSession | null>({
   create: () => null,
   update(session, tr) {
+    // A .bib or code file has no writing tools, also after a rename
+    if (!writesProse(formatIn(tr.state))) return null
     for (const effect of tr.effects) {
       if (effect.is(closeWritingSession)) return null
       if (effect.is(openWritingSession)) {
@@ -126,6 +129,7 @@ const writingToolsTheme = EditorView.baseTheme({
 export function writingToolsExtension(): Extension {
   return [
     writingSessionField,
+    trackEditor,
     floatingCardTheme,
     writingToolsTheme,
     Prec.high(

@@ -167,6 +167,17 @@ describe('language suggestions: toolbar control', function () {
     }
   })
 
+  it('shows waiting text, not the tick, while text is still unchecked', async function () {
+    const { view } = renderToolbar()
+    view.dispatch({ effects: setUnitResults.of([]) })
+    view.dispatch({ effects: setStatus.of({ kind: 'waiting' }) })
+    expect(await screen.findByRole('button', { name: 'Pending' })).to.exist
+    expect(screen.queryByRole('button', { name: 'No language suggestions' })).to.equal(null)
+    view.dispatch({ effects: setStatus.of({ kind: 'idle' }) })
+    expect(await screen.findByRole('button', { name: 'No language suggestions' })).to.exist
+    view.destroy()
+  })
+
   it('shows that a check is running', async function () {
     const { view } = renderToolbar()
     view.dispatch({ effects: setStatus.of({ kind: 'checking' }) })

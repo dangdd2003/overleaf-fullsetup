@@ -27,6 +27,8 @@ import { useFeatureFlag } from '@/shared/context/split-test-context'
 import LibraryLoadError, { noRowsMessage } from '../providers/library-load-error'
 import { addReferenceToProject, showAddedToast } from './add-reference'
 import { citeTargetAt, insertKeys } from './cite-target'
+import { addReferences, typstCitations } from '@/features/source-editor/languages/typst/commands'
+import { isTypst } from '@/features/source-editor/languages/typst/state'
 import { highlightSegments, journalOf, yearOf } from './match'
 import {
   moveActive,
@@ -195,7 +197,11 @@ export default function ReferencePickerDialog({
     if (target) {
       view.dispatch(insertKeys(view.state, target, keys))
     } else if (keys.length > 0) {
-      view.dispatch(view.state.replaceSelection(`\\cite{${keys.join(', ')}}`))
+      view.dispatch(
+        isTypst(view.state)
+          ? addReferences(view.state, typstCitations(keys))
+          : view.state.replaceSelection(`\\cite{${keys.join(', ')}}`)
+      )
     }
     close()
   }, [busy, close, isProjectKey, selection, view])

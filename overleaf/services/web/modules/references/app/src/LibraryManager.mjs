@@ -187,6 +187,16 @@ function resolveKey(entry, taken) {
   return generateCitationKey(baseCitationKey(fields), entry.type, fields, taken)
 }
 
+// One write at a time per user, in all web processes, so that two at once
+// cannot both be let in under the Library size or be given the same key
+async function withUserWriteLock(userId, fn) {
+  // Loaded here, not at import: importing it opens a Redis client
+  const { default: LockManager } = await import(
+    '../../../../app/src/infrastructure/LockManager.mjs'
+  )
+  return await LockManager.promises.runWithLock('library-write', String(userId), fn)
+}
+
 /** Only a write that adds data is checked, so a full Library can still shrink. */
 async function assertRoom(userId, limitBytes, extraBytes) {
   if (extraBytes <= 0) return
@@ -201,9 +211,10 @@ export async function listEntries(userId, { trashed = false } = {}) {
   const filter = trashed
     ? { ...ownerOf(userId), trashedAt: { $exists: true } }
     : { ...ownerOf(userId), trashedAt: { $exists: false } }
+  const sort = trashed ? { trashedAt: -1, _id: -1 } : { updatedAt: -1, _id: -1 }
   const docs = await db.libraryReferences
     .find(filter, WITHOUT_INDEXES)
-    .sort({ updatedAt: -1, _id: -1 })
+    .sort(sort)
     .toArray()
   return {
     entries: docs.map(serialize),
@@ -211,6 +222,13 @@ export async function listEntries(userId, { trashed = false } = {}) {
       ? await getUsedBytes(userId)
       : docs.reduce((sum, doc) => sum + (doc.size ?? 0), 0),
   }
+}
+
+export async function countTrashed(userId) {
+  return await db.libraryReferences.countDocuments({
+    ...ownerOf(userId),
+    trashedAt: { $exists: true },
+  })
 }
 
 /** Adds manual entries. The caller passes the Library size. */
@@ -223,28 +241,35 @@ export async function addEntries(userId, rawEntries, { limitBytes }) {
     return { entry, size: sizeOf(entry) }
   })
   const incoming = prepared.reduce((sum, { size }) => sum + size, 0)
-  await assertRoom(userId, limitBytes, incoming)
+  return await withUserWriteLock(userId, async () => {
+    await assertRoom(userId, limitBytes, incoming)
 
-  const taken = await takenKeys(userId)
-  const now = new Date()
-  const docs = prepared.map(({ entry, size }) => {
-    const key = resolveKey(entry, taken)
-    taken.add(key)
-    return {
-      userId: new ObjectId(String(userId)),
-      type: entry.type,
-      key,
-      fields: entry.fields,
-      searchText: searchTextOf(key, fieldsToRecord(entry.fields)),
-      matchTokens: matchTokensOf(fieldsToRecord(entry.fields)),
-      sources: {},
-      size,
-      createdAt: now,
-      updatedAt: now,
+    const taken = await takenKeys(userId)
+    const now = new Date()
+    const docs = prepared.map(({ entry, size }) => {
+      const key = resolveKey(entry, taken)
+      taken.add(key)
+      return {
+        userId: new ObjectId(String(userId)),
+        type: entry.type,
+        key,
+        fields: entry.fields,
+        searchText: searchTextOf(key, fieldsToRecord(entry.fields)),
+        matchTokens: matchTokensOf(fieldsToRecord(entry.fields)),
+        sources: {},
+        size,
+        createdAt: now,
+        updatedAt: now,
+      }
+    })
+    const { insertedIds } = await db.libraryReferences.insertMany(docs)
+    const idList = Object.values(insertedIds)
+    if ((await getUsedBytes(userId)) > limitBytes) {
+      await db.libraryReferences.deleteMany({ _id: { $in: idList } })
+      throw new LibraryError('library_size_limit_reached', 409)
     }
+    return idList.map((id, i) => serialize({ ...docs[i], _id: id }))
   })
-  const { insertedIds } = await db.libraryReferences.insertMany(docs)
-  return Object.values(insertedIds).map((id, i) => serialize({ ...docs[i], _id: id }))
 }
 
 async function loadOwned(userId, ids) {
@@ -262,29 +287,50 @@ async function loadOwned(userId, ids) {
 
 /** Edits a manual entry. Synced entries are read-only. */
 export async function updateEntry(userId, id, raw, { limitBytes }) {
-  const [doc] = await loadOwned(userId, [id])
-  if (doc.sources && Object.keys(doc.sources).length > 0) {
-    throw new LibraryError('read_only', 403)
-  }
   const entry = validateEntry(raw)
   const size = sizeOf(entry)
-  await assertRoom(userId, limitBytes, Math.max(0, size - (doc.size ?? 0)))
-  const key = entry.key || resolveKey(entry, await takenKeys(userId, { exceptId: id }))
-  await db.libraryReferences.updateOne(
-    { _id: doc._id },
-    {
-      $set: {
-        type: entry.type,
-        key,
-        fields: entry.fields,
-        searchText: searchTextOf(key, fieldsToRecord(entry.fields)),
-        matchTokens: matchTokensOf(fieldsToRecord(entry.fields)),
-        size,
-        updatedAt: new Date(),
-      },
+  return await withUserWriteLock(userId, async () => {
+    const [doc] = await loadOwned(userId, [id])
+    if (doc.sources && Object.keys(doc.sources).length > 0) {
+      throw new LibraryError('read_only', 403)
     }
-  )
-  return serialize({ ...doc, type: entry.type, key, fields: entry.fields, updatedAt: new Date() })
+    const delta = size - (doc.size ?? 0)
+    await assertRoom(userId, limitBytes, Math.max(0, delta))
+    const key = entry.key || resolveKey(entry, await takenKeys(userId, { exceptId: id }))
+    const updatedAt = new Date()
+    await db.libraryReferences.updateOne(
+      { _id: doc._id },
+      {
+        $set: {
+          type: entry.type,
+          key,
+          fields: entry.fields,
+          searchText: searchTextOf(key, fieldsToRecord(entry.fields)),
+          matchTokens: matchTokensOf(fieldsToRecord(entry.fields)),
+          size,
+          updatedAt,
+        },
+      }
+    )
+    if (delta > 0 && (await getUsedBytes(userId)) > limitBytes) {
+      await db.libraryReferences.updateOne(
+        { _id: doc._id },
+        {
+          $set: {
+            type: doc.type,
+            key: doc.key,
+            fields: doc.fields,
+            searchText: doc.searchText,
+            matchTokens: doc.matchTokens,
+            size: doc.size,
+            updatedAt: doc.updatedAt,
+          },
+        }
+      )
+      throw new LibraryError('library_size_limit_reached', 409)
+    }
+    return serialize({ ...doc, type: entry.type, key, fields: entry.fields, updatedAt })
+  })
 }
 
 function writable(docs) {
@@ -304,15 +350,29 @@ export async function trashEntries(userId, ids) {
 }
 
 export async function restoreEntries(userId, ids, { limitBytes }) {
-  const docs = await loadOwned(userId, ids)
-  const bytes = docs.reduce((sum, doc) => sum + (doc.size ?? 0), 0)
-  await assertRoom(userId, limitBytes, bytes)
-  // Keys stay as they were, even when another entry has one since
-  await db.libraryReferences.updateMany(
-    { _id: { $in: docs.map(doc => doc._id) } },
-    { $unset: { trashedAt: '' } }
-  )
-  return { restored: docs.length }
+  return await withUserWriteLock(userId, async () => {
+    const docs = await loadOwned(userId, ids)
+    const bytes = docs.reduce((sum, doc) => sum + (doc.size ?? 0), 0)
+    await assertRoom(userId, limitBytes, bytes)
+    const previousTrashedAt = docs.filter(doc => doc.trashedAt)
+    // Keys stay as they were, even when another entry has one since
+    await db.libraryReferences.updateMany(
+      { _id: { $in: docs.map(doc => doc._id) } },
+      { $unset: { trashedAt: '' } }
+    )
+    if (previousTrashedAt.length > 0 && (await getUsedBytes(userId)) > limitBytes) {
+      await Promise.all(
+        previousTrashedAt.map(doc =>
+          db.libraryReferences.updateOne(
+            { _id: doc._id },
+            { $set: { trashedAt: doc.trashedAt } }
+          )
+        )
+      )
+      throw new LibraryError('library_size_limit_reached', 409)
+    }
+    return { restored: docs.length }
+  })
 }
 
 export async function deleteEntries(userId, ids) {

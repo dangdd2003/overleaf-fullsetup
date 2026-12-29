@@ -8,6 +8,7 @@ import {
 } from '../providers/types'
 import { runWritingTool, StreamingClient } from '../writing-tools/run-writing-tool'
 import { missingPackages, packageWarning } from '../texgpt/checks'
+import { typstProblems } from '../writing-tools/typst'
 import { CursorWhere } from './context'
 import {
   EquationForm,
@@ -15,7 +16,18 @@ import {
   ParsedEquation,
   parseEquationReply,
 } from './parse-output'
-import { buildEquationRepair, EQUATION_SYSTEM } from './prompt'
+import {
+  buildEquationRepair,
+  EQUATION_SYSTEM,
+  EQUATION_SYSTEM_TYPST,
+} from './prompt'
+import {
+  normalizeTypstBody,
+  resolveTypstForm,
+  TypstNames,
+  unknownMathNames,
+  wrapTypstEquation,
+} from './typst'
 import { alignEdges, guardPassage, normalizeSlots, SLOT } from './checks'
 import { MathProblems, previewTex } from './math-render'
 import {
@@ -32,7 +44,7 @@ import {
 export const EQUATION_MAX_TOKENS = 4096
 
 export type EquationWarning = {
-  kind: 'form' | 'label' | 'math' | 'package'
+  kind: 'form' | 'label' | 'math' | 'package' | 'problem'
   message: string
 }
 
@@ -50,6 +62,11 @@ export type EquationFacts = {
   parenInline: boolean
   loaded: Set<string>
   docClass: string | null
+  /** A .typ file; `numbering` says whether its equations can be referred to. */
+  typst?: boolean
+  numbering?: boolean
+  /** What a .typ file defines and imports, for names in math. */
+  names?: TypstNames
 }
 
 export type EquationResult = {
@@ -91,11 +108,16 @@ export function buildResult(
   raw: string,
   facts: EquationFacts
 ): EquationResult | { kind: 'empty' } {
-  const normalized = normalizeBody(parsed.body)
+  const { typst = false } = facts
+  const normalized = (typst ? normalizeTypstBody : normalizeBody)(parsed.body)
   if (!normalized.body) return { kind: 'empty' }
   const warnings: EquationWarning[] = []
 
-  const { form, coerced } = resolveForm(parsed.form, normalized.body, facts.where)
+  const { form, coerced } = (typst ? resolveTypstForm : resolveForm)(
+    parsed.form,
+    normalized.body,
+    facts.where
+  )
   if (coerced && facts.where.kind === 'text') {
     warnings.push({
       kind: 'form',
@@ -108,7 +130,10 @@ export function buildResult(
 
   let label: string | null = null
   const wanted = parsed.label ?? normalized.label
-  if (wanted && isNumbered(form)) {
+  const labelled = typst
+    ? form === 'display' && facts.numbering
+    : isNumbered(form)
+  if (wanted && labelled) {
     label = uniqueLabel(wanted, facts.labels)
     if (label !== wanted) {
       warnings.push({
@@ -122,7 +147,7 @@ export function buildResult(
     }
   }
 
-  const wrapped = wrapEquation({
+  const wrapped = (typst ? wrapTypstEquation : wrapEquation)({
     form,
     body: normalized.body,
     label,
@@ -137,8 +162,10 @@ export function buildResult(
   let editsSkipped = false
   if (parsed.passage !== null) {
     const reply = alignEdges(normalizeSlots(parsed.passage), facts.before + SLOT + facts.after)
-    const guard = guardPassage(facts, reply)
-    if (guard.ok) {
+    const guard = guardPassage(facts, reply, typst)
+    // A reference to a label that is not written would not compile
+    const dangling = typst && wanted && !label && reply.includes(`@${wanted}`)
+    if (guard.ok && !dangling) {
       const [left, right] = reply.split(SLOT)
       withEdits = joinAround(left, wrapped, right, block)
       editCount = guard.editCount
@@ -147,7 +174,10 @@ export function buildResult(
     }
   }
 
-  const packages = missingPackages(wrapped, parsed.packages, facts.loaded, facts.docClass)
+  // Typst has no packages to add to a preamble
+  const packages = typst
+    ? []
+    : missingPackages(wrapped, parsed.packages, facts.loaded, facts.docClass)
   const note = packageWarning(packages)
   if (note) warnings.push({ kind: 'package', message: note.message })
 
@@ -182,7 +212,21 @@ export function outcomeOf(raw: string, facts: EquationFacts): EquationOutcome {
 /** MathJax's view of a body; null when MathJax cannot load (then nothing is checked). */
 export type MathChecker = (tex: string, display: boolean) => Promise<MathProblems | null>
 
-type Attempt = { outcome: EquationOutcome; problems: string[] }
+type Attempt = {
+  outcome: EquationOutcome
+  problems: string[]
+  /** What the author is told when the problems are kept. */
+  notice: string | null
+}
+
+/** A version kept despite its problems says so first. */
+function withProblems({ outcome, notice }: Attempt): EquationOutcome {
+  if (outcome.kind !== 'equation' || !notice) return outcome
+  return {
+    ...outcome,
+    warnings: [{ kind: 'problem', message: notice }, ...outcome.warnings],
+  }
+}
 
 /** The outcome of a reply, and what a repair turn should fix in it. */
 async function assess(
@@ -191,9 +235,23 @@ async function assess(
   checkMath?: MathChecker
 ): Promise<Attempt> {
   const outcome = outcomeOf(raw, facts)
-  if (outcome.kind !== 'equation') return { outcome, problems: [] }
+  if (outcome.kind !== 'equation') {
+    return { outcome, problems: [], notice: null }
+  }
   const problems: string[] = []
+  let notice: string | null = null
+  const mayNotCompile = (problem: string) => {
+    notice ??= i18next.t(
+      'ai_assist_equation_may_not_compile',
+      'This equation may not compile: __problem__',
+      { problem }
+    )
+  }
   if (!hasEquationBlock(raw)) {
+    notice = i18next.t(
+      'ai_assist_equation_unexpected_reply',
+      'The reply was not in the expected form; check the equation.'
+    )
     problems.push('Reply with an <equation form="…" label="…">…</equation> block, then the <passage>.')
   }
   const parsed = parseEquationReply(raw, true)
@@ -201,12 +259,49 @@ async function assess(
     const slots = normalizeSlots(parsed.passage).split(SLOT).length - 1
     if (slots !== 1) problems.push(`The <passage> must contain ${SLOT} exactly once.`)
   }
-  if (checkMath) {
+  if (facts.typst && outcome.body) {
+    const found = problems.length
+    if (/\\[A-Za-z]{2,}/.test(outcome.body)) {
+      problems.push('This is Typst math: no backslash commands such as \\frac.')
+    }
+    if (/(?<!\\)\$/.test(outcome.body)) {
+      problems.push('Write the body without dollar signs.')
+    }
+    problems.push(...typstProblems('', outcome.wrapped))
+    if (problems.length > found) mayNotCompile(problems[found])
+    // a LaTeX command, reported above, would read as a name
+    const unknown = /\\[A-Za-z]{2,}/.test(outcome.body)
+      ? []
+      : unknownMathNames(outcome.body, facts.names?.defined ?? new Set())
+    const names = unknown.join(', ')
+    if (unknown.length > 0 && facts.names?.importsAll) {
+      outcome.warnings.push({
+        kind: 'math',
+        message: i18next.t(
+          'ai_assist_equation_typst_names_unchecked',
+          'Check that an import defines __names__.',
+          { names }
+        ),
+      })
+    } else if (unknown.length > 0) {
+      problems.push(
+        `Unknown variable: ${names}. Letters written together are one name: write a product as a c, or put words in quotes.`
+      )
+      mayNotCompile(
+        i18next.t(
+          'ai_assist_equation_typst_unknown_names',
+          'unknown variable __names__ (write a product as a c, or put words in quotes).',
+          { names }
+        )
+      )
+    }
+  } else if (checkMath) {
     const math = facts.where.kind === 'math' ? facts.where.math : undefined
     const preview = previewTex(outcome.form, outcome.body, math)
     const found = await checkMath(preview.tex, preview.display)
     for (const error of found?.errors ?? []) {
       problems.push(`MathJax cannot read the body: ${error}`)
+      mayNotCompile(error)
     }
     for (const macro of found?.undefinedMacros ?? []) {
       outcome.warnings.push({
@@ -219,7 +314,7 @@ async function assess(
       })
     }
   }
-  return { outcome, problems }
+  return { outcome, problems, notice }
 }
 
 /**
@@ -256,7 +351,7 @@ export async function generateEquation({
   const call = (conversation: AgentMessage[], onText: (text: string) => void) =>
     runWritingTool({
       settings,
-      system: EQUATION_SYSTEM,
+      system: facts.typst ? EQUATION_SYSTEM_TYPST : EQUATION_SYSTEM,
       editorFeature: 'equation',
       messages: conversation,
       maxTokens: EQUATION_MAX_TOKENS,
@@ -287,11 +382,11 @@ export async function generateEquation({
     )
     const second = await assess(repairedRaw, facts, checkMath)
     if (second.outcome.kind === 'equation' && second.problems.length < first.problems.length) {
-      return second.outcome
+      return withProblems(second)
     }
   } catch (error) {
     if (signal?.aborted) throw error
     // The first version, with its problems, is still worth showing
   }
-  return first.outcome
+  return withProblems(first)
 }

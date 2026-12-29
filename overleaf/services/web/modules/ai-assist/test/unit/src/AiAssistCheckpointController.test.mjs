@@ -8,8 +8,10 @@ vi.mock('../../../../../app/src/Features/Subscription/AdminFeatureOverride.mjs',
 }))
 import { expect } from 'chai'
 import sinon from 'sinon'
+import { createHash } from 'node:crypto'
 import Settings from '@overleaf/settings'
 import { AiAssistCheckpointController } from '../../../app/src/AiAssistCheckpointController.mjs'
+import { docHash } from '../../../../git-sync/app/src/ProjectContentIO.mjs'
 import { labelBeforeChange as realLabelBeforeChange } from '../../../app/src/AiAssistVersionLabels.mjs'
 
 describe('AiAssistCheckpointController', function () {
@@ -49,6 +51,7 @@ describe('AiAssistCheckpointController', function () {
         id: CHAT_ID,
         transcript: [{ id: USER_MSG_ID, role: 'user', text: 'Hello' }],
       }),
+      getChat: sinon.stub().resolves({ id: 'fork_chat', transcript: [] }),
     }
 
     mockDocUpdater = {
@@ -111,6 +114,16 @@ describe('AiAssistCheckpointController', function () {
       },
     }
     return res
+  }
+
+  // The record that the agent left the mocked document text in these
+  function wrote(...docIds) {
+    const last = createHash('sha256')
+      .update('current line 1\ncurrent line 2')
+      .digest('hex')
+    return Object.fromEntries(
+      docIds.map(id => [id, { digests: [last], userEdited: false }])
+    )
   }
 
   describe('check endpoint', function () {
@@ -307,6 +320,7 @@ describe('AiAssistCheckpointController', function () {
             isNew: false,
           },
         },
+        written: wrote('doc_1'),
       })
 
       const req = mockReq({
@@ -343,6 +357,7 @@ describe('AiAssistCheckpointController', function () {
       const file = { originalContent: 'a', docId: 'doc_1', isNew: false }
       mockCheckpointStore.getRewindCheckpoint.resolves({
         files: { 'a.tex': file, 'b.tex': file },
+        written: wrote('doc_1'),
       })
       let changesWhenLabelled
       labelBeforeChange.callsFake(async () => {
@@ -377,6 +392,7 @@ describe('AiAssistCheckpointController', function () {
       controller.labelBeforeChange = realLabelBeforeChange
       mockCheckpointStore.getRewindCheckpoint.resolves({
         files: { 'a.tex': { originalContent: 'a', docId: 'doc_1', isNew: false } },
+        written: wrote('doc_1'),
       })
       const res = mockRes()
       try {
@@ -419,6 +435,7 @@ describe('AiAssistCheckpointController', function () {
             isNew: true,
           },
         },
+        written: wrote('doc_new'),
       })
 
       const req = mockReq({
@@ -435,13 +452,15 @@ describe('AiAssistCheckpointController', function () {
       expect(res.body.success).to.be.true
       expect(res.body.restoredFiles).to.deep.equal(['created.tex'])
 
-      expect(mockEditorController.promises.deleteEntity.calledOnce).to.be.true
-      expect(mockEditorController.promises.deleteEntity.firstCall.args).to.deep.equal([
+      const remove = mockEditorController.promises.deleteEntityWithPath
+      expect(remove.calledOnce).to.be.true
+      // Refused by core if the text is no longer this
+      expect(remove.firstCall.args).to.deep.equal([
         PROJECT,
-        'doc_new',
-        'doc',
+        '/created.tex',
         'ai-assist',
         USER,
+        { id: 'doc_new', hash: docHash(['current line 1', 'current line 2']) },
       ])
     })
 
@@ -473,7 +492,7 @@ describe('AiAssistCheckpointController', function () {
       expect(mockEditorController.promises.upsertDocWithPath.calledOnce).to.be.true
       expect(mockEditorController.promises.upsertDocWithPath.firstCall.args).to.deep.equal([
         PROJECT,
-        'gone.tex',
+        '/gone.tex',
         ['L1', 'L2'],
         'ai-assist',
         USER,
@@ -509,6 +528,7 @@ describe('AiAssistCheckpointController', function () {
           'ok.tex': { originalContent: 'x', docId: 'd1', isNew: false },
           'bad.tex': { originalContent: 'y', docId: 'd2', isNew: false },
         },
+        written: wrote('d1', 'd2'),
       })
       mockDocUpdater.setDocument.callsFake(async (projectId, docId) => {
         if (docId === 'd2') throw new Error('boom')
@@ -539,6 +559,7 @@ describe('AiAssistCheckpointController', function () {
       mockCheckpointStore.getRewindCheckpoint.resolves({
         userMessageId: USER_MSG_ID,
         files: { 'bad.tex': { originalContent: 'y', docId: 'd2', isNew: false } },
+        written: wrote('d2'),
       })
       mockDocUpdater.setDocument.rejects(new Error('boom'))
 
@@ -556,6 +577,7 @@ describe('AiAssistCheckpointController', function () {
       expect(res.body).to.deep.equal({
         error: 'Failed to rewind',
         failedFiles: [{ path: 'bad.tex', error: 'boom' }],
+        skippedFiles: [],
       })
       expect(mockChatHistoryStore.truncateChat.called).to.be.false
     })
@@ -621,6 +643,7 @@ describe('AiAssistCheckpointController', function () {
             isNew: false,
           },
         },
+        written: wrote('c1'),
       })
       const truncated = [{ id: USER_MSG_ID, role: 'user', text: 'Hi' }]
       mockChatHistoryStore.truncateChat.resolves({ transcript: truncated })
@@ -724,6 +747,49 @@ describe('AiAssistCheckpointController', function () {
         'fork_chat',
         [USER_MSG_ID, 'u_gone'],
       ])
+    })
+
+    describe('when the target chat is not in the history', function () {
+      const forkReq = () =>
+        mockReq({
+          body: { targetChatId: 'fork_chat', userMessageIds: [USER_MSG_ID] },
+        })
+
+      it('copies nothing into a chat that never comes to exist', async function () {
+        mockChatHistoryStore.getChat.resolves(null)
+        controller.forkWaitMs = 0
+        const res = mockRes()
+
+        await controller.fork(forkReq(), res)
+        expect(res.statusCode).to.equal(404)
+        expect(mockCheckpointStore.copyCheckpoints.called).to.be.false
+        expect(mockChatHistoryStore.getChat.firstCall.args).to.deep.equal([
+          PROJECT,
+          USER,
+          'fork_chat',
+        ])
+      })
+
+      it('waits for the save of the fork, which the panel sends at the same time', async function () {
+        mockChatHistoryStore.getChat.onFirstCall().resolves(null)
+        mockCheckpointStore.copyCheckpoints.resolves([USER_MSG_ID])
+        const res = mockRes()
+
+        await controller.fork(forkReq(), res)
+        expect(res.body).to.deep.equal({ copied: [USER_MSG_ID] })
+      })
+
+      it('removes the copies when the chat is deleted while they are made', async function () {
+        mockChatHistoryStore.getChat.onSecondCall().resolves(null)
+        mockCheckpointStore.copyCheckpoints.resolves([USER_MSG_ID])
+        const res = mockRes()
+
+        await controller.fork(forkReq(), res)
+        expect(mockCheckpointStore.deleteChatCheckpoints.args).to.deep.equal([
+          [PROJECT, USER, 'fork_chat'],
+        ])
+        expect(res.statusCode).to.equal(404)
+      })
     })
 
     it('returns 500 when copying fails', async function () {

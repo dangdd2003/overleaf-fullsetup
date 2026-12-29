@@ -18,6 +18,19 @@ import { docHash } from '../../../../git-sync/app/src/ProjectContentIO.mjs'
 import GitBridgeFileTokenManager from '../../../app/src/GitBridgeFileTokenManager.mjs'
 import { RequestFailedError } from '@overleaf/fetch-utils'
 
+// Stands in for the Redis lock: `run` replaces what holding it does
+const redisLock = vi.hoisted(() => ({ run: null }))
+vi.mock('../../../../../app/src/infrastructure/LockManager.mjs', () => {
+  const manager = {
+    promises: {
+      runWithLock: (namespace, id, task) =>
+        redisLock.run ? redisLock.run(namespace, id, task) : task(),
+    },
+    withTimeout: () => manager,
+  }
+  return { default: manager }
+})
+
 describe('GitBridgeSnapshotManager', function () {
   const projectId = '60f1b4a9e1b2c3d4e5f6a7b8'
   const userId = '60f1b4a9e1b2c3d4e5f6a7b9'
@@ -105,6 +118,7 @@ describe('GitBridgeSnapshotManager', function () {
 
   afterEach(function () {
     sinon.restore()
+    redisLock.run = null
     delete Settings.gitBridgePublicBaseUrl
     db.projectHistoryLabels = origProjectHistoryLabels
     HistoryManager.promises.getContentAtVersion = origGetContentAtVersion
@@ -1053,6 +1067,89 @@ describe('GitBridgeSnapshotManager', function () {
       expect(postback).toEqual({
         code: 'upToDate',
         latestVerId: project.version,
+      })
+    })
+
+    describe('with the lock shared by all web processes', function () {
+      const pushOne = () =>
+        GitBridgeSnapshotManager.processPush(
+          projectId,
+          userId,
+          [{ name: 'main.tex', url: 'http://git-bridge/raw/main.tex' }],
+          'http://git-bridge/postback/test-key',
+          10
+        ).catch(err => err)
+
+      function collectPostbacks() {
+        const postbacks = []
+        nock('http://git-bridge')
+          .post('/postback/test-key')
+          .times(2)
+          .reply(200, (_uri, body) => {
+            postbacks.push(body)
+            return {}
+          })
+        return postbacks
+      }
+
+      afterEach(function () {
+        nock.cleanAll()
+      })
+
+      it('pushes while holding the lock of the project', async function () {
+        fakeProject({ 'main.tex': 'old' })
+        const held = []
+        redisLock.run = async (namespace, id, task) => {
+          held.push([namespace, id])
+          return task()
+        }
+        const postback = await push({ 'main.tex': 'new' })
+        expect(postback.code).toBe('upToDate')
+        expect(held).toEqual([['git-bridge-push', projectId]])
+      })
+
+      it('tells git-bridge when another push holds the lock too long', async function () {
+        const project = fakeProject({ 'main.tex': 'old' })
+        const postbacks = collectPostbacks()
+        redisLock.run = async () => {
+          throw new Error('Timeout')
+        }
+
+        const err = await pushOne()
+
+        expect(err).toBeInstanceOf(Error)
+        expect(postbacks).toEqual([
+          { code: 'error', message: 'the project is locked by another push' },
+        ])
+        expect(project.log).toEqual([])
+      })
+
+      it('reports a lock that fails for another reason as that error', async function () {
+        fakeProject({ 'main.tex': 'old' })
+        const postbacks = collectPostbacks()
+        redisLock.run = async () => {
+          throw new Error('Connection is closed.')
+        }
+
+        await pushOne()
+
+        expect(postbacks).toEqual([
+          { code: 'error', message: 'Connection is closed.' },
+        ])
+      })
+
+      it('sends one postback only when the lock ran out during the push', async function () {
+        fakeProject({ 'main.tex': 'old' })
+        const postbacks = collectPostbacks()
+        globalThis.fetch = async () => new Response(Buffer.from('new'))
+        redisLock.run = async (_namespace, _id, task) => {
+          await task()
+          throw new Error('tried to release timed out lock')
+        }
+
+        await pushOne()
+
+        expect(postbacks.map(({ code }) => code)).toEqual(['upToDate'])
       })
     })
 

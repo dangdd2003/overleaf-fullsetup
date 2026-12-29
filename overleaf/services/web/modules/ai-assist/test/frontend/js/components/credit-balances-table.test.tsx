@@ -1,5 +1,6 @@
 import { expect } from 'chai'
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -104,6 +105,19 @@ describe('Admin credit balance table', function () {
     expect(row.textContent).not.to.include('7.177')
   })
 
+  it('shows a plan without a monthly limit as unlimited', async function () {
+    fetchMock.removeRoutes().clearHistory()
+    fetchMock.get(`${endpoint}?page=1&limit=20`, {
+      users: [{ ...users[0], allowance: null, used: 7, monthlyRemaining: null, remaining: null }],
+      page: 1,
+      limit: 20,
+      total: 1,
+    })
+    render(<CreditBalancesTable refreshKey={0} onFlash={() => {}} />)
+    const row = (await screen.findByText(users[0].email)).closest('tr')!
+    expect(row.textContent).to.include('7 / Unlimited')
+  })
+
   it('opens the more-actions menu in the clicked user’s action cell', async function () {
     render(<CreditBalancesTable refreshKey={0} onFlash={() => {}} />)
     await screen.findByText(users[0].email)
@@ -165,6 +179,49 @@ describe('Admin credit balance table', function () {
     fireEvent.click(screen.getByRole('button', { name: 'Go to first page' }))
     await screen.findByText(users[0].email)
     expect(rowBox(0).checked).to.equal(false)
+  })
+
+  it('shows each user’s own next reset instead of a site-wide reset', async function () {
+    const second = { ...users[1], cycleEnd: '2027-01-19T11:00:00.000Z' }
+    fetchMock.removeRoutes().clearHistory()
+    fetchMock.get(`${endpoint}?page=1&limit=20`, {
+      users: [users[0], second],
+      page: 1,
+      limit: 20,
+      total: 2,
+    })
+    render(<CreditBalancesTable refreshKey={0} onFlash={() => {}} />)
+    for (const user of [users[0], second]) {
+      const row = (await screen.findByText(user.email)).closest('tr')
+      expect(row?.querySelector('time')?.dateTime).to.equal(user.cycleEnd)
+    }
+    expect(screen.queryByText(/^Cycle resets/)).to.equal(null)
+  })
+
+  it('keeps the users in place during refresh', async function () {
+    const page = { users: users.slice(0, 20), page: 1, limit: 20, total: users.length }
+    let refreshing = false
+    let finishUsers!: () => void
+    fetchMock.removeRoutes().clearHistory()
+    fetchMock.get(`${endpoint}?page=1&limit=20`, () =>
+      refreshing
+        ? new Promise<typeof page>(resolve => {
+            finishUsers = () => resolve(page)
+          })
+        : page
+    )
+    render(<CreditBalancesTable refreshKey={0} onFlash={() => {}} />)
+    const user = await screen.findByText(users[0].email)
+    refreshing = true
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+    await waitFor(() => expect(finishUsers).to.be.a('function'))
+    try {
+      expect(screen.getByText(users[0].email)).to.equal(user)
+    } finally {
+      await act(async () => {
+        finishUsers()
+      })
+    }
   })
 
   it('clears selection and resets pagination when filtering', async function () {

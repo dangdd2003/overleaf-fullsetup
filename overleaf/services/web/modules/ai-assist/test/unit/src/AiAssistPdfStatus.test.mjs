@@ -117,9 +117,9 @@ describe('renderToolResult for PDF staleness and source status', function () {
       errors: [{ file: 'main.tex', line: 3, message: 'Undefined control sequence.' }],
       warnings: [],
       message:
-        'The project has 2 error(s), but LaTeX still wrote a PDF, so the pages can be viewed: parts after an error may be missing or misplaced. Fix the errors first, then compile again.',
+        'The project has 2 error(s), but a PDF was still written, so the pages can be viewed: parts after an error may be missing or misplaced. Fix the errors first, then compile again.',
     })
-    expect(text).to.include('LaTeX still wrote a PDF')
+    expect(text).to.include('a PDF was still written')
   })
 
   it('always carries the style memory section', function () {
@@ -160,7 +160,7 @@ describe('renderToolResult for labels, defects and visual diff', function () {
     })
     expect(text).to.include('B3  300pt  main.tex:40-44')
     expect(text).to.include('D1 error overflow  main.tex:41')
-    expect(text).to.include('do not use: \\resizebox, \\small')
+    expect(text).to.include('do not use for overflow: \\resizebox, \\small')
   })
 
   it('renders a block resolution as a file and line range', function () {

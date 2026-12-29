@@ -32,9 +32,21 @@ describe('language suggestions: reply parser', function () {
     ).to.deep.equal([{ id: 's1', kind: 'grammar', text: 'Fixed.' }])
   })
 
-  it('understands "nothing to change", including an empty reply', function () {
+  it('understands "nothing to change", but not an empty reply', function () {
     expect(parseReply('<none/>', true)).to.deep.equal({ sentences: [], none: true, malformed: false })
-    expect(parseReply('  ', true)).to.deep.equal({ sentences: [], none: false, malformed: false })
+    expect(parseReply('  ', true)).to.deep.equal({ sentences: [], none: false, malformed: true })
+    expect(parseReply('  ', false).malformed).to.equal(false)
+  })
+
+  it('reads a sentence marked as needing nothing', function () {
+    expect(parseReply('<ok id="s2"/>\n<ok id="s3"></ok>', true)).to.deep.equal({
+      sentences: [
+        { id: 's2', kind: 'ok', text: '' },
+        { id: 's3', kind: 'ok', text: '' },
+      ],
+      none: false,
+      malformed: false,
+    })
   })
 
   it('flags a finished reply that follows no part of the contract', function () {

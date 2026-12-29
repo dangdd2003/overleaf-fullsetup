@@ -531,6 +531,44 @@ const CROSS_ORIGIN_SAFE_HEADERS = new Set([
   'user-agent',
 ])
 
+// Calls to the admin's AI provider keep their connection for the next one:
+// opening one costs a completion several round trips. A pooled socket was
+// vetted by `lookup` when it was opened, and serves the same host and port.
+// Connectors and web pages never share these: their connections are single-use.
+const POOL_IDLE_MS = 60_000
+const pooledAgents = {
+  'http:': new http.Agent({ keepAlive: true, timeout: POOL_IDLE_MS, maxFreeSockets: 32 }),
+  'https:': new https.Agent({ keepAlive: true, timeout: POOL_IDLE_MS, maxFreeSockets: 32 }),
+}
+
+/** How long the rest of a body may take after its reader has stopped. */
+const DRAIN_MS = 250
+
+/**
+ * Readers of a provider's stream stop at its last event, just before the body
+ * ends. Destroying the body there would close the connection, so the little
+ * that is left is read first; a body that does not end in time is destroyed.
+ */
+function drainWhenLeft(body) {
+  body[Symbol.asyncIterator] = () => {
+    const iterator = body.iterator({ destroyOnReturn: false })
+    const leave = iterator.return.bind(iterator)
+    iterator.return = async value => {
+      const result = await leave(value)
+      if (!body.readableEnded && !body.destroyed) {
+        const timer = setTimeout(() => body.destroy(), DRAIN_MS)
+        timer.unref()
+        body.once('close', () => clearTimeout(timer))
+        // Nobody reads this body any more, so nobody needs its error
+        body.on('error', () => {})
+        body.resume()
+      }
+      return result
+    }
+    return iterator
+  }
+}
+
 // A response body larger than this (after decompression) is refused.
 const DEFAULT_MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 
@@ -582,6 +620,7 @@ export async function connectorFetch(url, options = {}) {
   let redirectCount = 0
   const trusted = options.trustedEndpoint === true
   const allowAdminEndpoint = options.allowAdminEndpoint === true
+  let pooled = trusted
 
   try {
     while (true) {
@@ -631,7 +670,7 @@ export async function connectorFetch(url, options = {}) {
         const reqOptions = {
           method: currentMethod,
           headers: reqHeaders,
-          agent: false,
+          agent: pooled && pooledAgents[currentUrl.protocol],
           signal,
           lookup: lookupForCall,
         }
@@ -715,6 +754,7 @@ export async function connectorFetch(url, options = {}) {
             // so a reader of the body fails instead of waiting forever.
             bodyStream = pipeline(res, decoder, () => {})
           }
+          if (pooled) drainWhenLeft(bodyStream)
 
           let cachedText
           const responseHeaders = new ConnectorHeaders(res.headers)
@@ -786,13 +826,26 @@ export async function connectorFetch(url, options = {}) {
           })
         }
 
-        req.on('error', err =>
+        req.on('error', err => {
+          // The server closed an idle connection as this call took it, before
+          // it read the request: send it again on a connection of its own
+          if (
+            req.reusedSocket &&
+            !req.res &&
+            !signal.aborted &&
+            (err.code === 'ECONNRESET' || err.code === 'EPIPE') &&
+            typeof currentBody?.pipe !== 'function'
+          ) {
+            pooled = false
+            visited.delete(currentUrl.href)
+            return resolve({ redirect: true })
+          }
           reject(
             deadline.signal.aborted && !options.signal?.aborted
               ? deadline.signal.reason
               : err
           )
-        )
+        })
 
         if (currentBody) {
           if (typeof currentBody === 'string' || Buffer.isBuffer(currentBody)) {

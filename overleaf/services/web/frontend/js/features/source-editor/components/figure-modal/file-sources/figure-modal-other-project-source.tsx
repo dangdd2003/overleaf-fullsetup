@@ -21,6 +21,8 @@ import { FileRelocator } from '../file-relocator'
 import { useTranslation } from 'react-i18next'
 import { waitForFileTreeUpdate } from '../../../extensions/figure-modal'
 import { useCodeMirrorViewContext } from '../../codemirror-context'
+import { isTypstImage } from '../../../languages/typst/commands'
+import { isTypst } from '../../../languages/typst/state'
 import getMeta from '@/utils/meta'
 import OLButton from '@/shared/components/ol/ol-button'
 import OLFormGroup from '@/shared/components/ol/ol-form-group'
@@ -217,7 +219,14 @@ const SelectFile = <T extends { path: string }>({
   const { t } = useTranslation()
   defaultText = defaultText ?? t('select_a_file_figure_modal')
   label = label ?? t('image_file')
-  const imageFiles = useMemo(() => files?.filter(isImageEntity), [files])
+  const view = useCodeMirrorViewContext()
+  const imageFiles = useMemo(
+    () =>
+      files?.filter(file =>
+        isTypst(view.state) ? isTypstImage(file.path) : isImageEntity(file)
+      ),
+    [files, view]
+  )
   const empty = loading || !imageFiles || imageFiles.length === 0
   return (
     <Select

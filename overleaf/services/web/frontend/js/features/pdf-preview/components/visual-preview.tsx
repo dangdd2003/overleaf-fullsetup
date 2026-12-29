@@ -33,6 +33,7 @@ import { atomicDecorations } from '@/features/source-editor/extensions/visual/at
 import { markDecorations } from '@/features/source-editor/extensions/visual/mark-decorations'
 import { useEditorOpenDocContext } from '@/features/ide-react/context/editor-open-doc-context'
 import { isValidTeXFile } from '@/main/is-valid-tex-file'
+import { isTypstFile } from '@/shared/utils/typst'
 import { mousedown } from '@/features/source-editor/extensions/visual/selection'
 
 const visualPreviewTheme = EditorView.theme({
@@ -96,7 +97,9 @@ export const VisualPreview: FC<{ view: EditorView }> = ({ view }) => {
         atomicDecorations,
         markDecorations, // NOTE: must be after atomicDecorations, so that mark decorations wrap inline widgets
         showContentWhenParsed,
-        EditorView.contentAttributes.of({ 'aria-label': 'Visual preview' }),
+        EditorView.contentAttributes.of(view => ({
+          'aria-label': view.state.phrase('visual_preview'),
+        })),
       ],
     })
 
@@ -169,7 +172,11 @@ export const VisualPreview: FC<{ view: EditorView }> = ({ view }) => {
     }
   }, [view])
 
-  if (!openDocName || !isValidTeXFile(openDocName)) {
+  if (
+    !openDocName ||
+    !isValidTeXFile(openDocName) ||
+    isTypstFile(openDocName)
+  ) {
     return null
   }
 

@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next'
 import BetaBadge from './beta-badge'
 import { FC, ReactNode, useMemo } from 'react'
 
@@ -16,10 +17,14 @@ export const FeedbackBadge: FC<{
   return <BetaBadge tooltip={tooltip} phase="release" link={{ href: url }} />
 }
 
-const DefaultContent = () => (
-  <>
-    We are testing this new feature.
-    <br />
-    Click to give feedback
-  </>
-)
+const DefaultContent = () => {
+  const { t } = useTranslation()
+
+  return (
+    <>
+      {t('we_are_testing_this_new_feature')}
+      <br />
+      {t('click_to_give_feedback')}
+    </>
+  )
+}

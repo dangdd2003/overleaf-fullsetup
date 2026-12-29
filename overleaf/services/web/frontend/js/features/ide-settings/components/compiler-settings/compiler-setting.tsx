@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo } from 'react'
 import { useProjectSettingsContext } from '@/features/ide-settings/context/project-settings-context'
 import DropdownSetting from '../dropdown-setting'
 import type { Option } from '../dropdown-setting'
@@ -11,11 +11,16 @@ import _ from 'lodash'
 
 const canUsePhitex = () =>
   Boolean(getMeta('ol-safeCompilers')?.includes('phitex'))
+const canUseTypst = () =>
+  Boolean(getMeta('ol-safeCompilers')?.includes('typst'))
 
 function getCompilerOptions(): Option<ProjectCompiler>[] {
   const compilerOptions = ['pdfLaTeX', 'LaTeX', 'XeLaTeX', 'LuaLaTeX']
   if (canUsePhitex()) {
     compilerOptions.push('PhiTeX')
+  }
+  if (canUseTypst()) {
+    compilerOptions.push('Typst')
   }
   const defaultCompiler = getMeta('ol-defaultLatexCompiler') as ProjectCompiler
   const sortedOptions = _.sortBy(
@@ -30,9 +35,15 @@ function getCompilerOptions(): Option<ProjectCompiler>[] {
 
 export default function CompilerSetting() {
   const { compiler, setCompiler } = useProjectSettingsContext()
-  const [compilerOptions] = useState(() => getCompilerOptions())
+  const compilerOptions = useMemo(() => getCompilerOptions(), [])
   const { t } = useTranslation()
   const { write } = usePermissionsContext()
+  // what the server compiles with when PhiTeX or Typst is off for the project
+  const usedCompiler =
+    (compiler === 'phitex' && !canUsePhitex()) ||
+    (compiler === 'typst' && !canUseTypst())
+      ? (getMeta('ol-defaultLatexCompiler') as ProjectCompiler)
+      : compiler
   const changeCompiler = useSetCompilationSettingWithEvent(
     'compiler',
     setCompiler
@@ -42,16 +53,15 @@ export default function CompilerSetting() {
     <DropdownSetting
       id="compiler"
       label={t('compiler')}
-      description={t('the_latex_engine_used_for_compiling')}
+      description={
+        usedCompiler === 'typst'
+          ? undefined
+          : t('the_latex_engine_used_for_compiling')
+      }
       disabled={!write}
       options={compilerOptions}
       onChange={changeCompiler}
-      // what the server compiles with when PhiTeX is off for the project
-      value={
-        compiler === 'phitex' && !canUsePhitex()
-          ? (getMeta('ol-defaultLatexCompiler') as ProjectCompiler)
-          : compiler
-      }
+      value={usedCompiler}
       translateOptions="no"
     />
   )

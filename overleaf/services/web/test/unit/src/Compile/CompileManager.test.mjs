@@ -109,6 +109,10 @@ describe('CompileManager', function () {
       hasPhitexAccess: (ctx.hasPhitexAccess = sinon.stub().resolves(false)),
     }))
 
+    vi.doMock('../../../../app/src/Features/Compile/TypstAccess.mjs', () => ({
+      canUseTypst: (ctx.canUseTypst = sinon.stub().resolves(true)),
+    }))
+
     vi.doMock('../../../../app/src/Features/Compile/CompileStats.mjs', () => ({
       trackCompile: (ctx.trackCompile = sinon.spy(
         (userId, options, compile) => compile()
@@ -270,6 +274,27 @@ describe('CompileManager', function () {
         )
       })
 
+      it('does not leave PhiTeX to a retry when the owner may not use it', async function (ctx) {
+        ctx.hasPhitexAccess.resolves(false)
+        await ctx.compilePhitex()
+        // a retry reads the project again, but the request comes first
+        const [, , , options] =
+          ctx.ClsiManager.promises.sendRequest.firstCall.args
+        expect(options.compiler).to.equal('pdflatex')
+      })
+
+      it('does not leave PhiTeX to a retry when Typst is refused too', async function (ctx) {
+        ctx.settings.safeCompilers.push('typst')
+        ctx.hasPhitexAccess.resolves(false)
+        ctx.canUseTypst.resolves(false)
+        await ctx.CompileManager.promises.compile(ctx.project_id, ctx.user_id, {
+          compiler: 'typst',
+        })
+        const [, , , options] =
+          ctx.ClsiManager.promises.sendRequest.firstCall.args
+        expect(options.compiler).to.equal('pdflatex')
+      })
+
       it('ignores PhiTeX in the request when the owner may not use it', async function (ctx) {
         ctx.project.compiler = 'xelatex'
         ctx.hasPhitexAccess.resolves(false)
@@ -290,6 +315,49 @@ describe('CompileManager', function () {
           ctx.CompileManager._checkIfAutoCompileLimitHasBeenHit,
           true
         )
+      })
+    })
+
+    describe('a project that compiles with Typst', function () {
+      beforeEach(function (ctx) {
+        ctx.settings.safeCompilers.push('typst')
+        ctx.settings.defaultLatexCompiler = 'pdflatex'
+        ctx.project.compiler = 'typst'
+        ctx.CompileManager._checkIfAutoCompileLimitHasBeenHit = sinon
+          .stub()
+          .resolves(true)
+        ctx.compileTypst = async (options = {}) => {
+          await ctx.CompileManager.promises.compile(
+            ctx.project_id,
+            ctx.user_id,
+            options
+          )
+          const [project, , , sent] =
+            ctx.ClsiManager.promises.sendRequest.firstCall.args
+          return { project, options: sent }
+        }
+      })
+
+      it('compiles with Typst when the owner may use it', async function (ctx) {
+        const { project } = await ctx.compileTypst()
+        sinon.assert.calledWith(ctx.canUseTypst, ctx.project.owner_ref)
+        expect(project.compiler).to.equal('typst')
+      })
+
+      it('compiles with the default compiler when the owner may not', async function (ctx) {
+        ctx.canUseTypst.resolves(false)
+        const { project, options } = await ctx.compileTypst({
+          compiler: 'typst',
+        })
+        expect(project.compiler).to.equal('pdflatex')
+        // for a build from the history, which reads the project again
+        expect(options.compiler).to.equal('pdflatex')
+      })
+
+      it('does not leave Typst to a retry when the compiler is not a real one', async function (ctx) {
+        ctx.canUseTypst.resolves(false)
+        const { options } = await ctx.compileTypst({ compiler: 'x' })
+        expect(options.compiler).to.equal('pdflatex')
       })
     })
 
@@ -341,6 +409,7 @@ describe('CompileManager', function () {
             compiler: 'latex',
             fromV1TemplateId: 1337,
             imageName: 'mock-image-name',
+            typstVersion: undefined,
             overleaf: { history: { id: 42 } },
             owner_ref: 'owner-id',
             rootDoc_id: 'mock-doc-id-1',

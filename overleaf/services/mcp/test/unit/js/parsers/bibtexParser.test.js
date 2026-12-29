@@ -60,6 +60,20 @@ describe('bibtexParser', function () {
       expect(parseBibtex('@comment{ignored}\n@preamble{"x"}')).to.have.length(0)
     })
 
+    it('finishes quickly on entries nested in each other and on a long bare word', function () {
+      this.timeout(60_000)
+      const started = Date.now()
+      parseBibtex('@a{b,c={'.repeat(20_000) + '}}'.repeat(20_000))
+      parseBibtex(`@a{k, ${'a'.repeat(200_000)}}`)
+      parseBibtex(`@a{k, ${'a1'.repeat(100_000)}}`)
+      expect(Date.now() - started).to.be.below(2000)
+    })
+
+    it('reads a field whose name follows digits', function () {
+      const [entry] = parseBibtex('@article{k, 9ab1c = {x}, _d-e = 5}')
+      expect(entry.fields).to.deep.equal({ ab1c: 'x', 'd-e': '5' })
+    })
+
     it('returns an empty array for empty input', function () {
       expect(parseBibtex('')).to.deep.equal([])
     })

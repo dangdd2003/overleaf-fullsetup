@@ -1,3 +1,6 @@
+import { formatOf } from '../../../../../../shared/file-format.mjs'
+import { isTypstPath, scanTypst } from '../../../../../../shared/typst-scan.mjs'
+import type { FileFormat } from '../../inline-context/editor-format'
 import { escapeAttribute, neutraliseClosingTags } from '../context/escape'
 import { renderCompileEntry } from '../context/compile-error'
 import {
@@ -78,7 +81,86 @@ export async function gatherSlashContext({
   const blocks = await Promise.all(
     command.gather.map(name => runGatherer(name, handle, selection))
   )
-  return blocks.filter((block): block is string => block !== null)
+  const note = formatNote(handle, command, selection)
+  return [note, ...blocks].filter((block): block is string => block !== null)
+}
+
+type FormatNotes = {
+  /** Said for every command. */
+  all: string
+} & Partial<Record<SlashCommandDefinition['id'], string>>
+
+/**
+ * What the harness of a command says in LaTeX terms, for a target in another
+ * format.
+ */
+const FORMAT_NOTES: Partial<Record<FileFormat, FormatNotes>> = {
+  typst: {
+    all: 'The target is a Typst file. Write Typst wherever <instructions> name LaTeX commands, environments or packages.',
+    fix: 'A missing definition needs an #import, not a package. Typst stops at the first errors, so compile again after a fix.',
+    layout:
+      'Typst reports no overfull boxes: judge from the PDF pages. Fit with width: 100%, columns of 1fr, #figure(placement: auto) and #colbreak or #pagebreak(weak: true).',
+    cite: 'Cite with @key or #cite(<key>). The entry goes in a file that #bibliography names.',
+    figure:
+      'A figure is #figure(image("path"), caption: [...]) <fig-name>, referred to as @fig-name. Draw with a package such as cetz, not TikZ.',
+    table:
+      'A table is #figure(table(columns: ...), caption: [...]) <tab-name>, referred to as @tab-name. A missing value gets // TODO.',
+    equation:
+      'Inline math is $x$, display math $ x $ with spaces, without backslash commands. A label follows the closing dollar; referring to it needs #set math.equation(numbering: "(1)").',
+    preamble:
+      'There is no \\usepackage: the preamble is the #import, #set and #show rules, in .typ files.',
+    translate: 'Set the language with #set text(lang: "..."), not babel.',
+  },
+  markdown: {
+    all: 'The target is a Markdown file (Pandoc, R Markdown). Write Markdown wherever <instructions> name LaTeX commands or environments, and keep the YAML header, code fences, links and citations.',
+    cite: 'Cite with [@key], or @key in a sentence. The entry goes in the .bib file the YAML header names.',
+    figure:
+      'A figure is ![caption](path){#fig:name width=80%}. Do not draw with TikZ; a plot comes from an R chunk the user asks for.',
+    table:
+      'A table is a pipe table with a "Table: caption" line. A missing value gets <!-- TODO -->.',
+    equation:
+      'Inline math is $x$ with no space inside the dollars, display math $$ x $$ on its own lines. No amsmath numbering.',
+    preamble:
+      'There is no preamble in the file: LaTeX packages go under header-includes or extra_dependencies in the YAML header.',
+    translate: 'Set the language with lang: in the YAML header, not babel.',
+  },
+  bib: {
+    all: 'The target is a BibTeX file. Keep every entry valid: balanced braces, unique keys, a comma after each field.',
+    translate: 'Do not translate titles or names: they are the record of the source.',
+  },
+  code: {
+    all: 'The target is a code or configuration file, not a document. Keep its language, style and exact indentation; change prose only in comments and strings the user means. You cannot run it, so say a change is untested.',
+    explain: 'Explain what the code does and show a fix in its own language, not as LaTeX.',
+  },
+  text: {
+    all: 'The target is a plain text file: write no LaTeX or other markup in it.',
+  },
+}
+
+/**
+ * The harness texts are written for LaTeX and are the same for every project,
+ * so a target in another format gets this beside them.
+ */
+function formatNote(
+  handle: ProjectHandle,
+  command: SlashCommandDefinition,
+  selection: GatherSelection
+): string | null {
+  let path: string | null | undefined
+  try {
+    path = selection?.path ?? handle.openFile()?.path ?? handle.rootDocPath()
+  } catch {
+    // like a gatherer: no note rather than a failed turn
+  }
+  if (!path) return null
+  const format: FileFormat = formatOf(path)
+  const notes = FORMAT_NOTES[format]
+  if (!notes) return null
+  return [
+    `<format name="${format}">`,
+    ...[notes.all, notes[command.id]].filter(Boolean),
+    '</format>',
+  ].join('\n')
 }
 
 async function runGatherer(
@@ -398,6 +480,13 @@ async function bibKeys(handle: ProjectHandle): Promise<string | null> {
     lines.push(`+${defined.length - MAX_BIB_KEYS} more keys not listed`)
   }
 
+  // Typst full: true, nocite: "@*", or a citation the index cannot read
+  if (citations.some(use => use.command === 'bibliography')) {
+    lines.push(
+      'every entry counts as cited: the document can print or cite any of them'
+    )
+  }
+
   // A document that hand-rolls its bibliography needs no .bib, so keys it
   // cites are not missing there.
   if (!index.hasThebibliography) {
@@ -436,7 +525,7 @@ async function labels(handle: ProjectHandle): Promise<string | null> {
   if (undefinedRefs.length > 0) {
     const shown = undefinedRefs
       .slice(0, MAX_LABEL_NAMES)
-      .map(use => `\\${use.command}{${use.key}} ${use.path}:${use.line}`)
+      .map(use => `${refSource(use)} ${use.path}:${use.line}`)
     lines.push('undefined:', ...shown)
     if (undefinedRefs.length > shown.length) {
       lines.push(`+${undefinedRefs.length - shown.length} more undefined`)
@@ -450,6 +539,20 @@ async function labels(handle: ProjectHandle): Promise<string | null> {
   }
 
   return wrap('labels', neutraliseClosingTags(lines.join('\n')))
+}
+
+/** A reference the way its file writes it. */
+function refSource({
+  command,
+  key,
+  path,
+}: {
+  command: string
+  key: string
+  path: string
+}): string {
+  if (!isTypstPath(path)) return `\\${command}{${key}}`
+  return command === '@' ? `@${key}` : `#${command}(<${key}>)`
 }
 
 async function packages(handle: ProjectHandle): Promise<string | null> {
@@ -470,11 +573,11 @@ const MACRO_DEFINITION =
 
 /**
  * Macro and acronym definitions across the project's .tex, .sty and .cls
- * files, one line each, so notation is reused instead of reinvented.
+ * files, and the #let definitions of its .typ files, one line each, so notation is reused instead of reinvented.
  */
 async function macros(handle: ProjectHandle): Promise<string | null> {
   const files = (await handle.listFiles())
-    .filter(file => file.type === 'doc' && /\.(tex|sty|cls)$/i.test(file.path))
+    .filter(file => file.type === 'doc' && /\.(tex|sty|cls|typ)$/i.test(file.path))
     .slice(0, MAX_MACRO_FILES)
 
   const fileContents = await Promise.all(
@@ -493,13 +596,21 @@ async function macros(handle: ProjectHandle): Promise<string | null> {
   for (const item of fileContents) {
     if (!item) continue
     const { file, lines } = item
-    lines.forEach((text, index) => {
-      const code = text.replace(/(?<!\\)%.*$/, '').trim()
-      if (!MACRO_DEFINITION.test(code)) return
+    const add = (line: number, code: string) => {
       total += 1
       if (found.length < MAX_MACROS) {
-        found.push(`${file.path}:${index + 1}: ${code.slice(0, 160)}`)
+        found.push(`${file.path}:${line}: ${code.slice(0, 160)}`)
       }
+    }
+    if (isTypstPath(file.path)) {
+      for (const { line } of scanTypst(lines.join('\n')).definitions) {
+        add(line, lines[line - 1].trim())
+      }
+      continue
+    }
+    lines.forEach((text, index) => {
+      const code = text.replace(/(?<!\\)%.*$/, '').trim()
+      if (MACRO_DEFINITION.test(code)) add(index + 1, code)
     })
   }
   if (found.length === 0) return null

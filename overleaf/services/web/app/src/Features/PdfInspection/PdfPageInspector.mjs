@@ -219,6 +219,8 @@ export const SOURCE_NOTES = {
     'The requested source line is not typeset in this build: it is in a comment, the preamble, a file the build does not read, or was added after this build.',
   page_without_source:
     'No text on this page is typeset from source here, so there is nothing to map. The page is blank or holds only graphics.',
+  no_typst_sync:
+    'The pages of this Typst build cannot be tied to source lines, and compiling again does not change that. Pick pages by number, or find the text with search_compiled_pdf.',
 }
 
 export class PdfPageError extends Error {
@@ -232,6 +234,18 @@ export class PdfPageError extends Error {
 
 const NO_SYNCTEX_MESSAGE =
   'This build has no SyncTeX data (it was compiled without -synctex=1), so source lines cannot be found in its PDF.'
+
+/** Typst compiles only a .typ main file, and LaTeX none. */
+function isTypstRoot(rootDocPath) {
+  return /\.typ$/i.test(rootDocPath ?? '')
+}
+
+/** Where an untypeset line can be. */
+function untypeset(build) {
+  return build.typst
+    ? 'in a comment or code, a file the document does not include, or added after this build'
+    : 'in the preamble, a comment, a file the build does not include, or added after this build'
+}
 
 /** A path as the project names it: no leading "./" or "/". */
 function projectPath(raw) {
@@ -1135,7 +1149,7 @@ export function createPdfPageInspector({
       if (isMissingOutput(err)) {
         throw new PdfPageError(
           PDF_PAGE_ERRORS.NO_PDF,
-          'This build has no PDF: the compile failed before LaTeX wrote one.'
+          `This build has no PDF: the compile failed before ${build.typst ? 'Typst' : 'LaTeX'} wrote one.`
         )
       }
       throw err
@@ -1394,7 +1408,7 @@ export function createPdfPageInspector({
       if (err instanceof Errors.NotFoundError) {
         throw new PdfPageError(
           PDF_PAGE_ERRORS.SYNCTEX_UNAVAILABLE,
-          NO_SYNCTEX_MESSAGE
+          build.typst ? SOURCE_NOTES.no_typst_sync : NO_SYNCTEX_MESSAGE
         )
       }
       throw err
@@ -1596,7 +1610,8 @@ export function createPdfPageInspector({
     if (state.unavailable) status = 'no_synctex'
     else if (map.length > 0) status = 'mapped'
     else status = lines.length > 0 ? 'probe_missed' : 'page_without_source'
-    return { map, status, sourceNote: SOURCE_NOTES[status] }
+    const note = state.unavailable && build.typst ? 'no_typst_sync' : status
+    return { map, status, sourceNote: SOURCE_NOTES[note] }
   }
 
   /**
@@ -1848,8 +1863,9 @@ export function createPdfPageInspector({
     cache.set(key, value)
   }
 
-  function buildOf({ projectId, userId, buildId, clsiServerId }) {
+  function buildOf({ projectId, userId, buildId, clsiServerId, rootDocPath }) {
     return {
+      ...(isTypstRoot(rootDocPath) ? { typst: true } : {}),
       projectId: String(projectId),
       userId: String(userId),
       buildId,
@@ -1910,7 +1926,13 @@ export function createPdfPageInspector({
     ...options
   }) {
     const explicitRegion = REGIONS.includes(region) ? region : null
-    const build = buildOf({ projectId, userId, buildId, clsiServerId })
+    const build = buildOf({
+      projectId,
+      userId,
+      buildId,
+      clsiServerId,
+      rootDocPath,
+    })
     const shape = renderOptions(options)
 
     let located = null
@@ -1929,7 +1951,7 @@ export function createPdfPageInspector({
           last && last > first ? `lines ${first}-${last}` : `line ${first}`
         throw new PdfPageError(
           PDF_PAGE_ERRORS.LINE_NOT_IN_PDF,
-          `${projectPath(path)} ${lines} ${last && last > first ? 'are' : 'is'} not typeset in this PDF: in the preamble, a comment, a file the build does not include, or added after this build.`,
+          `${projectPath(path)} ${lines} ${last && last > first ? 'are' : 'is'} not typeset in this PDF: ${untypeset(build)}.`,
           {
             sourceStatus: 'line_not_in_build',
             sourceNote: SOURCE_NOTES.line_not_in_build,
@@ -2117,6 +2139,7 @@ export function createPdfPageInspector({
     const { images, blocks, defects, ...rest } = shown
     const output = {
       ...rest,
+      ...(build.typst ? { typst: true } : {}),
       images: images.map(image =>
         imageOutput(image, {
           part: image.part,
@@ -2162,7 +2185,13 @@ export function createPdfPageInspector({
     defects = false,
     contentHash,
   }) {
-    const build = buildOf({ projectId, userId, buildId, clsiServerId })
+    const build = buildOf({
+      projectId,
+      userId,
+      buildId,
+      clsiServerId,
+      rootDocPath,
+    })
     const from = pageNumber(fromPage, 1)
     const last = Math.max(from, pageNumber(toPage, Infinity))
 
@@ -2411,6 +2440,7 @@ export function createPdfPageInspector({
     const { image, defects: defectRows, ...rest } = shown
     const output = {
       ...rest,
+      ...(build.typst ? { typst: true } : {}),
       image: image ? imageOutput(image) : null,
     }
     if (defects === true) output.defects = defectRows
@@ -2471,6 +2501,7 @@ export function createPdfPageInspector({
     fromPage,
     toPage,
     contentHash,
+    rootDocPath,
   }) {
     const regex = compileQuery(String(query ?? ''))
     if (!regex) {
@@ -2479,7 +2510,13 @@ export function createPdfPageInspector({
         'Pass the text to find as query.'
       )
     }
-    const build = buildOf({ projectId, userId, buildId, clsiServerId })
+    const build = buildOf({
+      projectId,
+      userId,
+      buildId,
+      clsiServerId,
+      rootDocPath,
+    })
     const from = pageNumber(fromPage, 1)
 
     const found = await withPdf(build, file =>
@@ -2560,8 +2597,15 @@ export function createPdfPageInspector({
     path,
     line,
     endLine,
+    rootDocPath,
   }) {
-    const build = buildOf({ projectId, userId, buildId, clsiServerId })
+    const build = buildOf({
+      projectId,
+      userId,
+      buildId,
+      clsiServerId,
+      rootDocPath,
+    })
     const file = projectPath(path)
     const first = pageNumber(line, 1)
     const last = Math.max(first, pageNumber(endLine, first))
@@ -2584,7 +2628,7 @@ export function createPdfPageInspector({
       const range = last > first ? `lines ${first}-${last}` : `line ${first}`
       throw new PdfPageError(
         PDF_PAGE_ERRORS.LINE_NOT_IN_PDF,
-        `${file} ${range} ${last > first ? 'are' : 'is'} not typeset in this PDF: in the preamble, a comment, a file the build does not include, or added after this build.`,
+        `${file} ${range} ${last > first ? 'are' : 'is'} not typeset in this PDF: ${untypeset(build)}.`,
         {
           sourceStatus: 'line_not_in_build',
           sourceNote: SOURCE_NOTES.line_not_in_build,

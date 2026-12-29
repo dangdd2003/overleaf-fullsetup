@@ -55,6 +55,10 @@ export default function inputValidator(
     displayValidationMessages()
   })
 
+  function getMessage(attribute: string) {
+    return inputEl.closest(`[${attribute}]`)?.getAttribute(attribute)
+  }
+
   function handleUpdate() {
     // Mark an input as "dirty": the user has typed something in at some point
     inputEl.setAttribute('data-ol-dirty', '')
@@ -84,13 +88,16 @@ export default function inputValidator(
       // Require another blur before displaying errors again.
       canDisplayErrorMessages = false
     } else {
-      // Translated messages from the template replace the browser's own
+      // Translated messages from the template replace the browser's own, which
+      // are in the language of the browser. The layout has the common ones.
       messageTextNode.data =
-        inputEl.getAttribute(
-          inputEl.validity.valueMissing
-            ? 'data-ol-required-message'
-            : 'data-ol-invalid-message'
-        ) || inputEl.validationMessage
+        (inputEl.validity.valueMissing
+          ? getMessage('data-ol-required-message')
+          : getMessage('data-ol-invalid-message') ||
+            (inputEl.type === 'email' &&
+              inputEl.validity.typeMismatch &&
+              getMessage('data-ol-invalid-email-message'))) ||
+        inputEl.validationMessage
       messageEl.hidden = false
     }
   }

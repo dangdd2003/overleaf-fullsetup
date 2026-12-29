@@ -4,7 +4,6 @@ import { emitToolbarEvent } from '../../extensions/toolbar/utils/analytics'
 import MaterialIcon from '../../../../shared/components/material-icon'
 import { useTranslation } from 'react-i18next'
 import { useCodeMirrorViewContext } from '../codemirror-context'
-import { useEditorContext } from '@/shared/context/editor-context'
 import {
   wrapInDisplayMath,
   wrapInInlineMath,
@@ -14,20 +13,24 @@ import OLListGroupItem from '@/shared/components/ol/ol-list-group-item'
 import sparkleWhite from '@/shared/svgs/sparkle-small-white.svg'
 import sparkle from '@/shared/svgs/ai-sparkle-text.svg'
 import getMeta from '@/utils/meta'
-import { findGenerator } from './ai-generators'
+import { findGenerator, useWritefull } from './ai-generators'
 
 export const findMathGenerator = () => findGenerator('math')
 
-export const MathDropdown = memo(function MathDropdown() {
+export const MathDropdown = memo(function MathDropdown({
+  canGenerate = true,
+}: {
+  canGenerate?: boolean
+}) {
   const { t } = useTranslation()
   const view = useCodeMirrorViewContext()
-  const { writefullInstance } = useEditorContext()
+  const writefullInstance = useWritefull()
   const showAiFeaturesDisabled = getMeta('ol-showAiFeaturesDisabled')
 
   const generator = findGenerator('math')
 
   const renderAIButton =
-    writefullInstance || showAiFeaturesDisabled || generator
+    canGenerate && (writefullInstance || showAiFeaturesDisabled || generator)
 
   return (
     <ToolbarButtonMenu

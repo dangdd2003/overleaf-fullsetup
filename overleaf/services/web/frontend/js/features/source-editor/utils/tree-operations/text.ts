@@ -4,6 +4,8 @@ import { EditorView } from '@codemirror/view'
 import { SyntaxNodeRef } from '@lezer/common'
 import OError from '@overleaf/o-error'
 import { noSpellCheckProp } from '@/features/source-editor/utils/node-props'
+import { typstProse } from '../../languages/typst/prose'
+import { isTypst } from '../../languages/typst/state'
 
 /* A convenient wrapper around 'Normal' tokens */
 export class NormalTextSpan {
@@ -48,6 +50,18 @@ export const getNormalTextSpansFromLine = (
   const lineStart = line.from
   const lineEnd = line.to
   const tree = syntaxTree(view.state)
+  if (isTypst(view.state)) {
+    return typstProse(view.state.doc, lineNumber).map(
+      ({ from, to }) =>
+        new NormalTextSpan({
+          from,
+          to,
+          text: view.state.sliceDoc(from, to),
+          lineNumber,
+          node: tree.topNode,
+        })
+    )
+  }
   const normalTextSpans: Array<NormalTextSpan> = []
   tree?.iterate({
     from: lineStart,

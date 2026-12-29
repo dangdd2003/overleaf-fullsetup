@@ -1,9 +1,20 @@
 import Path from 'node:path'
 import { normalizeProjectPath } from './AiAssistProjectPath.mjs'
 import {
+  changesChildCode,
+  changesRCode,
   introducedLatexEscape,
+  isPartlyJudged,
   LATEX_ESCAPE_MESSAGE,
+  namesFile,
+  newlyNamedFiles,
+  runsFile,
 } from './AiAssistLatexGuard.mjs'
+import {
+  proseInChunk,
+  proseInChunkError,
+  unusedReferences,
+} from '../../shared/markdown-scan.mjs'
 import logger from '@overleaf/logger'
 import { promiseMapWithLimit } from '@overleaf/promise-utils'
 import {
@@ -21,6 +32,7 @@ import {
 import Settings from '@overleaf/settings'
 import { LatexLogParser } from './LatexLogParser.mjs'
 import { matchesGlob } from './AiAssistGlob.mjs'
+import { formatOf, hasRChunks } from '../../shared/file-format.mjs'
 import { buildProjectIndex, matchSection } from './AiAssistProjectIndex.mjs'
 import { regexSearch } from './AiAssistRegexSearch.mjs'
 import {
@@ -28,17 +40,25 @@ import {
   inspectOptionsFor,
   wantsColor,
 } from './AiAssistImagePolicy.mjs'
-import { isInstructionPath } from './AiAssistModePolicy.mjs'
+import { isInstructionPath, isProgramPath } from './AiAssistModePolicy.mjs'
 import {
   getSafeCompilers,
   hasPhitexAccess,
 } from '../../../../app/src/Features/Compile/PhitexAccess.mjs'
+import { canUseTypst, getTypstVersion } from '../../../../app/src/Features/Compile/TypstAccess.mjs'
+import { parseRLog, withoutRErrors } from '../../shared/r-log.mjs'
+import { parseTypstLog } from '../../shared/typst-log.mjs'
 import {
   COLLABORATOR_TOOL_SPECS,
   collaboratorFailure,
   previewCommentCall,
   runCollaboratorTool,
 } from './AiAssistCollaboratorTools.mjs'
+import {
+  previewFileChange,
+  runFileChange,
+  searchLibrary,
+} from './AiAssistFileTools.mjs'
 
 // A tool call reads the project through one snapshot: one flush plus one bulk
 // read, instead of one document-updater request per document per call. Short
@@ -164,6 +184,7 @@ export const LIGHT_EDITOR_THEMES = new Set([
 const ALLOWED_COMPILER_KEYS = new Set([
   'compiler',
   'imageName',
+  'typstVersion',
   'rootDocPath',
   'rootDocId',
   'draft',
@@ -186,25 +207,201 @@ function normalizeLines(str) {
   return (str || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n')
 }
 
+// For hints only: it also takes off numbers that belong to the text
 function cleanLineNumbers(text) {
-  return (text || '').replace(/^\s*\d+[:|]\s?/gm, '')
+  return (text || '').replace(/^[^\S\n]*\d+[:|]\s?/gm, '')
 }
 
-function cleanLineNumberPrefixes(text, oldTextWasStripped = false) {
-  if (!text) return ''
-  const lines = text.split('\n')
-  const nonEmptyLines = lines.filter(l => l.trim().length > 0)
-  if (nonEmptyLines.length === 0) return text
+const NUMBER_PREFIX = /^\s*\d+[:|]/
 
-  const prefixRegex = /^\s*\d+[:|]\s?/
-  const matchingLines = nonEmptyLines.filter(l => prefixRegex.test(l))
-
-  const isMajority = matchingLines.length >= Math.ceil(nonEmptyLines.length / 2)
-  if (oldTextWasStripped || isMajority) {
-    return lines.map(line => line.replace(prefixRegex, '')).join('\n')
+/**
+ * Text in which every line carries the number read_file puts before it, counted
+ * on without a gap: the first number and the lines without theirs. Else null.
+ */
+function numberedLines(text) {
+  const lines = normalizeLines(text).split('\n')
+  const ending = lines.length > 1 && lines.at(-1) === '' ? lines.splice(-1) : []
+  const first = parseInt(lines[0], 10)
+  const bare = []
+  for (const [index, line] of lines.entries()) {
+    const match = /^([1-9]\d*)[:|](?: (.*))?$/.exec(line)
+    if (Number(match?.[1]) !== first + index) return null
+    bare.push(match[2] ?? '')
   }
+  return { first, lines: bare, text: [...bare, ...ending].join('\n') }
+}
 
-  return text
+/**
+ * The quoted text without read_file's line numbers. They are taken off only when
+ * the document has these lines at these numbers and none starts with a number of
+ * its own: "8080: web" may be the text itself.
+ */
+function unnumberAnchor(docText, anchor) {
+  const numbered = numberedLines(anchor)
+  if (!numbered) return anchor
+  const from = numbered.first - 1
+  const docLines = normalizeLines(docText)
+    .split('\n')
+    .slice(from, from + numbered.lines.length)
+  const quoted =
+    docLines.length === numbered.lines.length &&
+    docLines.every((line, index) => {
+      const bare = numbered.lines[index].trim()
+      if (NUMBER_PREFIX.test(line)) return false
+      return bare
+        ? line.includes(bare) || line.includes(unescapeCommands(bare))
+        : !line.trim()
+    })
+  return quoted ? numbered.text : anchor
+}
+
+// A line as the context shows it: "12: text", or "12: " for an empty one
+const NUMBERED_LINE = /^([1-9]\d*)[:|](?: (.*))?$/
+
+/** Whether "N: rest" is the document's line N, as it is or lightly changed. */
+function quotesLine(match, docLines) {
+  const line = docLines[Number(match[1]) - 1]
+  if (line === undefined || NUMBER_PREFIX.test(line)) return false
+  const real = line.trim()
+  const rest = (match[2] ?? '').trim()
+  if (!rest || !real) return rest === real
+  if (rest === real) return true
+  if (real.length < 8) return false
+  const max = Math.min(rest.length, real.length)
+  let head = 0
+  while (head < max && rest[head] === real[head]) head++
+  let tail = 0
+  while (head + tail < max && rest.at(-1 - tail) === real.at(-1 - tail)) tail++
+  return head + tail >= 0.6 * real.length
+}
+
+/** The lines replaced and the one on each side. */
+const linesAround = (docLines, startLine, endLine) =>
+  docLines.slice(Math.max(0, startLine - 2), endLine + 1)
+
+/**
+ * newText without read_file's line numbers. They are taken off when they count
+ * on from the first line replaced, or when the document's own lines show that
+ * they are its numbers. Never when a line there starts with a number of its own.
+ */
+function cleanLineNumberPrefixes(text, docText, startLine, endLine) {
+  const docLines = normalizeLines(docText).split('\n')
+  if (linesAround(docLines, startLine, endLine).some(l => NUMBER_PREFIX.test(l))) {
+    return text
+  }
+  const numbered = numberedLines(text)
+  if (numbered?.first === startLine) return numbered.text
+
+  const lines = normalizeLines(text).split('\n')
+  const matches = lines.map(line => NUMBERED_LINE.exec(line))
+  const found = matches.filter(match => match !== null)
+  const proven = found.filter(match => quotesLine(match, docLines))
+  if (proven.length === 0) return text
+  // Lines quoted from nowhere are taken too when every line is numbered, upwards
+  const isNumberedThroughout = lines.every(
+    (line, index) => !line.trim() || matches[index]
+  ) && found.every((match, index) => !index || Number(match[1]) > Number(found[index - 1][1]))
+  if (proven.length !== found.length && !isNumberedThroughout) return text
+  return lines
+    .map((line, index) => (matches[index] ? (matches[index][2] ?? '') : line))
+    .join('\n')
+}
+
+/**
+ * The first line of newText that still carries a line number of the context,
+ * where the text it replaces has none. `prose` is a LaTeX, Typst or Markdown
+ * file, where a line does not start with "12: " by itself.
+ */
+function strayLineNumber(text, docText, startLine, endLine, prose) {
+  const docLines = normalizeLines(docText).split('\n')
+  if (!docText.trim()) return null
+  if (linesAround(docLines, startLine, endLine).some(l => NUMBER_PREFIX.test(l))) {
+    return null
+  }
+  const lines = normalizeLines(text).split('\n')
+  return (
+    lines.find(line => {
+      const match = NUMBERED_LINE.exec(line)
+      if (!match || docLines.includes(line)) return false
+      if (quotesLine(match, docLines)) return true
+      const number = Number(match[1])
+      return (
+        prose &&
+        number >= startLine - 8 &&
+        number <= endLine + lines.length + 6
+      )
+    }) ?? null
+  )
+}
+
+/** What the model reads when its text still has the line numbers. */
+const lineNumberError = (line) =>
+  `newText still has the line numbers of the context (the line "${line.slice(0, 80)}"). The "N: " before a line is not part of the file: send the text again without them.`
+
+const indentationOf = line => /^[ \t]*/.exec(line)[0]
+
+/**
+ * What an edit replaces and what goes there, for a match at start..end. A match
+ * that is not exact begins at its first word, or at a line that newText does not
+ * indent as the document does, so the whole line is replaced and newText is
+ * moved to the document's indentation.
+ */
+function fitReplacement(docText, start, end, oldText, newText, isExact) {
+  const lineStart = start === 0 ? 0 : docText.lastIndexOf('\n', start - 1) + 1
+  if (docText.slice(lineStart, start).trim()) return { start, newText }
+  const startLine = docText.slice(0, start).split('\n').length
+  const text = cleanLineNumberPrefixes(
+    newText,
+    docText,
+    startLine,
+    startLine + docText.slice(start, end).split('\n').length - 1
+  )
+  if (isExact) return { start, newText: text }
+
+  const isFilled = line => line.trim() !== ''
+  const quote = unnumberAnchor(docText, oldText).split('\n')
+  const quotedLines = quote.filter(isFilled)
+  const quoted = indentationOf(quotedLines[0] ?? '')
+  const actual = indentationOf(docText.slice(lineStart, end))
+  let lines = text.split('\n')
+  // Such a match has no blank lines around it: those of the quote stay in the
+  // document, so newText does not bring them again
+  const blanksBefore = quote.findIndex(isFilled)
+  const blanksAfter = [...quote].reverse().findIndex(isFilled)
+  let first = lines.findIndex(isFilled)
+  if (first !== -1) {
+    const after = [...lines].reverse().findIndex(isFilled)
+    lines = lines.slice(
+      Math.min(first, blanksBefore),
+      lines.length - Math.min(after, blanksAfter)
+    )
+    first = lines.findIndex(isFilled)
+  }
+  if (
+    first === -1 ||
+    quoted === actual ||
+    (quoted === '' && lines[first].startsWith(actual))
+  ) {
+    return { start: lineStart, newText: lines.join('\n') }
+  }
+  // Quoted from the first word on, with the later lines as the document has them
+  const lastLine = docText.slice(docText.lastIndexOf('\n', end - 1) + 1, end)
+  const isFirstOnly =
+    quoted === '' &&
+    quotedLines.length > 1 &&
+    indentationOf(quotedLines.at(-1)) === indentationOf(lastLine)
+  return {
+    start: lineStart,
+    newText: lines
+      .map((line, index) =>
+        isFilled(line) &&
+        line.startsWith(quoted) &&
+        (index === first || !isFirstOnly)
+          ? actual + line.slice(quoted.length)
+          : line
+      )
+      .join('\n'),
+  }
 }
 
 function abortSignalError() {
@@ -281,6 +478,8 @@ const REFERENCE_KINDS = [
   'bibKeys',
   'duplicateBibKeys',
   'incompleteBibEntries',
+  'uncitedBibKeys',
+  'unusedLabels',
 ]
 
 // Returned when an edit's target moved between review and write.
@@ -378,18 +577,19 @@ function countOccurrences(haystack, needle) {
   return count
 }
 
+// Models double the backslash of a command in JSON, e.g. \\centering -> \centering
+function unescapeCommands(text) {
+  return text.replace(/\\\\([a-zA-Z@]+)/g, '\\$1')
+}
+
+// For hints only (see cleanLineNumbers)
 function cleanOldText(text) {
-  if (!text) return ''
-  let cleaned = cleanLineNumbers(text)
-  // Normalize double-escaped LaTeX backslashes e.g. \\centering -> \centering
-  cleaned = cleaned.replace(/\\\\([a-zA-Z@]+)/g, '\\$1')
-  return cleaned
+  return unescapeCommands(cleanLineNumbers(text))
 }
 
 function tokenizeCode(str) {
   const tokens = []
-  const re =
-    /\\[a-zA-Z@]+|\\end\{[^}]*\}|\\begin\{[^}]*\}|\{[^}]*\}|[^\s\\{}]+|\\/g
+  const re = /\\[a-zA-Z@]+|[^\s\\{}]+|[\\{}]/g
   let m
   while ((m = re.exec(str)) !== null) {
     tokens.push({
@@ -401,92 +601,112 @@ function tokenizeCode(str) {
   return tokens
 }
 
-function findWhitespaceAgnosticAnchor(haystack, needle) {
-  if (!needle || !haystack) return null
-  const cleanedNeedle = cleanOldText(needle)
-  const hTokens = tokenizeCode(haystack)
-  const nTokens = tokenizeCode(cleanedNeedle)
+// A text of one repeated word or line would hold up the server
+const MAX_RUN_COMPARISONS = 20_000_000
 
-  if (nTokens.length === 0 || hTokens.length < nTokens.length) return null
-
-  // Normalize tokens: strip redundant backslashes on commands
-  const normN = nTokens.map(t => t.text.replace(/\\\\([a-zA-Z@]+)/g, '\\$1'))
-  const normH = hTokens.map(t => t.text.replace(/\\\\([a-zA-Z@]+)/g, '\\$1'))
-
-  const matchIndices = []
-
-  for (let i = 0; i <= normH.length - normN.length; i++) {
-    let match = true
-    for (let j = 0; j < normN.length; j++) {
-      if (normH[i + j] !== normN[j]) {
-        match = false
-        break
-      }
-    }
-    if (match) {
-      matchIndices.push(i)
-    }
+/** Where `run` occurs in `items`, when it does so exactly once. Else -1. */
+function uniqueRunIndex(items, run) {
+  let found = -1
+  let comparisons = 0
+  for (let i = 0; i <= items.length - run.length; i++) {
+    let j = 0
+    while (j < run.length && items[i + j] === run[j]) j++
+    comparisons += j + 1
+    if (comparisons > MAX_RUN_COMPARISONS) return -1
+    if (j < run.length) continue
+    if (found !== -1) return -1
+    found = i
   }
-
-  if (matchIndices.length === 1) {
-    const startIdx = matchIndices[0]
-    const endIdx = startIdx + normN.length - 1
-    const charStart = hTokens[startIdx].start
-    const charEnd = hTokens[endIdx].end
-    return {
-      matchedText: haystack.slice(charStart, charEnd),
-      charStart,
-      charEnd,
-    }
-  }
-
-  return null
+  return found
 }
 
-function locateAnchorInText(docText, anchor) {
+function findWhitespaceAgnosticAnchor(haystack, needle) {
+  if (!needle || !haystack) return null
+  const hTokens = tokenizeCode(haystack)
+  const nTokens = tokenizeCode(needle)
+  if (nTokens.length === 0) return null
+
+  const index = uniqueRunIndex(
+    hTokens.map(t => t.text),
+    nTokens.map(t => t.text)
+  )
+  if (index === -1) return null
+  const charStart = hTokens[index].start
+  const charEnd = hTokens[index + nTokens.length - 1].end
+  return {
+    matchedText: haystack.slice(charStart, charEnd),
+    charStart,
+    charEnd,
+  }
+}
+
+/**
+ * The quoted text as given, then without line numbers and, in a LaTeX file,
+ * without doubled backslashes. `wholeText` is the document when docText is only
+ * a part of it: line numbers count from its start.
+ */
+function anchorForms(anchor, { latex = true, wholeText }) {
+  const bare = unnumberAnchor(wholeText, anchor)
+  return [...new Set([anchor, bare, latex ? unescapeCommands(bare) : bare])]
+}
+
+/**
+ * Whether the text is in the document exactly once, as it is. countOccurrences
+ * also counts text that differs in the spaces at the end of a line.
+ */
+function occursOnce(docText, text) {
+  const doc = normalizeLines(docText)
+  const quote = normalizeLines(text)
+  const at = quote ? doc.indexOf(quote) : -1
+  return at !== -1 && doc.indexOf(quote, at + 1) === -1
+}
+
+function locateAnchorInText(docText, anchor, { latex, wholeText = docText } = {}) {
   if (!docText || !anchor) return null
+  const forms = anchorForms(anchor, { latex, wholeText })
 
-  // 1. Exact match
-  let count = countOccurrences(docText, anchor)
-  if (count === 1) return { type: 'exact', anchor }
-
-  // 2. Cleaned backslashes / line numbers
-  const cleaned = cleanOldText(anchor)
-  if (cleaned && cleaned !== anchor) {
-    count = countOccurrences(docText, cleaned)
-    if (count === 1) return { type: 'cleaned', anchor: cleaned }
+  // 1. Exact match, 2. cleaned backslashes / line numbers
+  for (const form of forms) {
+    if (occursOnce(docText, form)) {
+      return { type: form === anchor ? 'exact' : 'cleaned', anchor: form }
+    }
   }
 
   // 3. Fuzzy anchor matching
-  const fuzzy =
-    findFuzzyUniqueAnchor(docText, anchor) ||
-    (cleaned ? findFuzzyUniqueAnchor(docText, cleaned) : null)
-  if (fuzzy) return { type: 'fuzzy', anchor: fuzzy }
+  for (const form of forms) {
+    const fuzzy = findFuzzyUniqueAnchor(docText, form)
+    if (fuzzy) {
+      // The place is counted in text without "\r\n"
+      return docText.includes('\r\n')
+        ? { type: 'fuzzy', anchor: fuzzy.anchor }
+        : { type: 'fuzzy', ...fuzzy }
+    }
+  }
 
   // 4. Whitespace-agnostic token matching
-  const wsMatch =
-    findWhitespaceAgnosticAnchor(docText, anchor) ||
-    (cleaned ? findWhitespaceAgnosticAnchor(docText, cleaned) : null)
-  if (wsMatch) {
-    return {
-      type: 'whitespace',
-      anchor: wsMatch.matchedText,
-      charStart: wsMatch.charStart,
-      charEnd: wsMatch.charEnd,
+  for (const form of forms) {
+    const match = findWhitespaceAgnosticAnchor(docText, form)
+    if (match) {
+      return {
+        type: 'whitespace',
+        anchor: match.matchedText,
+        charStart: match.charStart,
+        charEnd: match.charEnd,
+      }
     }
   }
 
   // 5. Fuzzy word window matching
-  const wordMatch =
-    findFuzzyWordWindow(docText, anchor) ||
-    (cleaned ? findFuzzyWordWindow(docText, cleaned) : null)
-  if (wordMatch) {
-    return {
-      type: 'fuzzy_words',
-      anchor: wordMatch.anchor,
-      charStart: wordMatch.charStart,
-      charEnd: wordMatch.charEnd,
-      score: wordMatch.score,
+  for (const form of forms) {
+    const match = findFuzzyWordWindow(docText, form)
+    if (match) {
+      return {
+        type: 'fuzzy_words',
+        anchor: match.anchor,
+        charStart: match.charStart,
+        charEnd: match.charEnd,
+        score: match.score,
+      }
     }
   }
 
@@ -495,6 +715,7 @@ function locateAnchorInText(docText, anchor) {
 
 const MAX_FUZZY_WORDS = 20_000
 const MAX_FUZZY_HITS = 200
+const MAX_FUZZY_NEEDLE_WORDS = 1000
 // Other documents scanned for an edit whose named file misses
 const MAX_CROSS_FILE_DOCS = 200
 
@@ -510,14 +731,12 @@ function countWords(text) {
 }
 
 /** Exact or line-number-cleaned match only: no fuzzy cascade. */
-function locateExactAnchor(docText, anchor) {
+function locateExactAnchor(docText, anchor, latex) {
   if (!docText || !anchor) return null
-  if (countOccurrences(docText, anchor) === 1) {
-    return { type: 'exact', anchor }
-  }
-  const cleaned = cleanOldText(anchor)
-  if (cleaned && cleaned !== anchor && countOccurrences(docText, cleaned) === 1) {
-    return { type: 'cleaned', anchor: cleaned }
+  for (const form of anchorForms(anchor, { latex, wholeText: docText })) {
+    if (occursOnce(docText, form)) {
+      return { type: form === anchor ? 'exact' : 'cleaned', anchor: form }
+    }
   }
   return null
 }
@@ -531,25 +750,22 @@ function findFuzzyWordWindow(docText, needleText, threshold = 0.75) {
   // The window search is O(words x window) and runs per edit: a long file
   // would stall the run, so it is skipped above this many words.
   if (countWords(docText) > MAX_FUZZY_WORDS) return null
-  const docWords = []
-  const wordRe = /\S+/g
-  let m
-  while ((m = wordRe.exec(docText)) !== null) {
-    const raw = m[0]
-    const clean = cleanWord(raw)
-    if (clean) {
-      docWords.push({ clean, start: m.index, end: m.index + raw.length })
+  // Signs alone ("- ", "}") are not compared
+  const wordsOf = text => {
+    const all = []
+    for (const m of text.matchAll(/\S+/g)) {
+      const clean = cleanWord(m[0])
+      all.push({ raw: m[0], clean, start: m.index, end: m.index + m[0].length })
     }
+    return { all, words: all.filter(word => word.clean) }
   }
-
-  const needleWords = []
-  while ((m = wordRe.exec(needleText)) !== null) {
-    const clean = cleanWord(m[0])
-    if (clean) needleWords.push(clean)
-  }
+  const { all: docAll, words: docWords } = wordsOf(docText)
+  const { all: needleAll, words } = wordsOf(needleText)
+  const needleWords = words.map(word => word.clean)
 
   if (needleWords.length < 3 || docWords.length < 3) return null
   const nLen = needleWords.length
+  if (nLen > MAX_FUZZY_NEEDLE_WORDS) return null
 
   const hits = []
   const minW = Math.max(3, nLen - 4)
@@ -590,7 +806,8 @@ function findFuzzyWordWindow(docText, needleText, threshold = 0.75) {
     if (hits.length >= MAX_FUZZY_HITS) break
   }
 
-  if (hits.length === 0) return null
+  // So many are not one place in the document
+  if (hits.length === 0 || hits.length >= MAX_FUZZY_HITS) return null
 
   hits.sort((a, b) => b.score - a.score)
   const clusters = []
@@ -612,8 +829,19 @@ function findFuzzyWordWindow(docText, needleText, threshold = 0.75) {
 
   if (clusters.length === 1 && clusters[0].best.score >= threshold) {
     const best = clusters[0].best
-    const startChar = docWords[best.startIdx].start
-    const endChar = docWords[best.endIdx].end
+    // The signs the quote starts and ends with belong to the match
+    let from = docAll.indexOf(docWords[best.startIdx])
+    for (let n = needleAll.indexOf(words[0]) - 1; n >= 0; n--) {
+      if (docAll[from - 1]?.raw !== needleAll[n].raw) break
+      from--
+    }
+    let to = docAll.indexOf(docWords[best.endIdx])
+    for (let n = needleAll.indexOf(words.at(-1)) + 1; n < needleAll.length; n++) {
+      if (docAll[to + 1]?.raw !== needleAll[n].raw) break
+      to++
+    }
+    const startChar = docAll[from].start
+    const endChar = docAll[to].end
     return {
       anchor: docText.slice(startChar, endChar),
       charStart: startChar,
@@ -648,89 +876,49 @@ function formatAmbiguousOccurrences(
 
 function findMatchingLines(haystack, needle) {
   if (!needle || !haystack) return []
-  const normH = normalizeLines(haystack)
-  const normN = cleanOldText(normalizeLines(needle))
-  const hLines = normH.split('\n')
-  const nLines = normN
-    .split('\n')
-    .map(l => l.trim())
-    .filter(Boolean)
-  if (nLines.length === 0) return []
+  const hLines = normalizeLines(haystack).split('\n')
+  for (const text of [needle, cleanOldText(normalizeLines(needle))]) {
+    const targetLine = normalizeLines(text)
+      .split('\n')
+      .map(l => l.trim())
+      .find(Boolean)
+    if (!targetLine) continue
 
-  const targetLine = nLines[0]
-  const results = []
-
-  for (let i = 0; i < hLines.length; i++) {
-    const trimmedH = hLines[i].trim()
-    if (
-      trimmedH === targetLine ||
-      (targetLine.length > 5 && trimmedH.includes(targetLine))
-    ) {
-      results.push(i + 1)
-    }
-  }
-  return results.slice(0, 5)
-}
-
-function findFuzzyUniqueAnchor(haystack, needle) {
-  if (!needle) return null
-  const normH = normalizeLines(haystack)
-  const normN = normalizeLines(needle)
-
-  // 1. Try stripped line numbers
-  const stripped = cleanLineNumbers(normN)
-  if (stripped && stripped !== normN) {
-    const strippedOccurrences = countOccurrences(normH, stripped)
-    if (strippedOccurrences === 1) {
-      return stripped
-    }
-  }
-
-  // Also try cleaned old text (stripped line numbers + normalized backslashes)
-  const cleaned = cleanOldText(normN)
-  if (cleaned && cleaned !== normN) {
-    const cleanedOccurrences = countOccurrences(normH, cleaned)
-    if (cleanedOccurrences === 1) {
-      return cleaned
-    }
-  }
-
-  // 2. Line-by-line trimmed matching against haystack lines
-  const hLines = normH.split('\n')
-  const nLines = (cleaned || stripped || normN).split('\n')
-
-  while (nLines.length > 1 && nLines[nLines.length - 1].trim() === '') {
-    nLines.pop()
-  }
-  while (nLines.length > 1 && nLines[0].trim() === '') {
-    nLines.shift()
-  }
-
-  const trimmedN = nLines.map(l => l.trim())
-  if (trimmedN.length === 0 || trimmedN.every(l => l === '')) return null
-
-  const hTrim = hLines.map(l => l.trim())
-  const matchIndices = []
-
-  for (let i = 0; i <= hLines.length - trimmedN.length; i++) {
-    let matches = true
-    for (let j = 0; j < trimmedN.length; j++) {
-      if (hTrim[i + j] !== trimmedN[j]) {
-        matches = false
-        break
+    const results = []
+    for (let i = 0; i < hLines.length; i++) {
+      const trimmedH = hLines[i].trim()
+      if (
+        trimmedH === targetLine ||
+        (targetLine.length > 5 && trimmedH.includes(targetLine))
+      ) {
+        results.push(i + 1)
       }
     }
-    if (matches) {
-      matchIndices.push(i)
-    }
+    if (results.length > 0) return results.slice(0, 5)
   }
+  return []
+}
 
-  if (matchIndices.length === 1) {
-    const startIdx = matchIndices[0]
-    return hLines.slice(startIdx, startIdx + trimmedN.length).join('\n')
-  }
+/** The lines of the document the needle matches when indentation is ignored. */
+function findFuzzyUniqueAnchor(haystack, needle) {
+  if (!needle) return null
+  const hLines = normalizeLines(haystack).split('\n')
+  const nLines = normalizeLines(needle)
+    .split('\n')
+    .map(l => l.trim())
+  while (nLines.length > 0 && nLines[nLines.length - 1] === '') nLines.pop()
+  if (nLines.length === 0) return null
+  const trimmedN = nLines.slice(nLines.findIndex(l => l !== ''))
 
-  return null
+  const index = uniqueRunIndex(
+    hLines.map(l => l.trim()),
+    trimmedN
+  )
+  if (index === -1) return null
+  const anchor = hLines.slice(index, index + trimmedN.length).join('\n')
+  // The same words can come earlier, inside another line
+  const charStart = hLines.slice(0, index).join('\n').length + (index ? 1 : 0)
+  return { anchor, charStart, charEnd: charStart + anchor.length }
 }
 
 function nearestLines(text, oldText, limit = 5) {
@@ -830,6 +1018,49 @@ export function endDocumentLine(docText) {
   for (let index = lines.length - 1; index >= 0; index--) {
     const code = lines[index].replace(/(^|[^\\])%.*$/, '$1')
     if (code.includes('\\end{document}')) return index + 1
+  }
+  return null
+}
+
+/**
+ * Whether an edit starting on startLine puts new text below the last
+ * `\end{document}`. Editing text that is already there is allowed.
+ */
+function addsAfterEndDocument(before, after, startLine) {
+  const end = endDocumentLine(before)
+  if (!end || startLine > end) return false
+  const tail = text => {
+    const line = endDocumentLine(text)
+    if (!line) return []
+    const lines = text.split('\n')
+    return [lines[line - 1].split('\\end{document}')[1], ...lines.slice(line)]
+      .map(rest => rest.trim())
+      .filter(rest => rest && !rest.startsWith('%'))
+  }
+  const had = new Set(tail(before))
+  return tail(after).some(line => !had.has(line))
+}
+
+const isProse = path => ['latex', 'typst', 'markdown'].includes(formatOf(path))
+
+/** Why a planned edit must not be written, or null. */
+function editFault({ path, baseText, lines, oldText, newText, startLine }) {
+  const format = formatOf(path)
+  const after = lines.join('\n')
+  const stray = strayLineNumber(
+    newText,
+    baseText,
+    startLine,
+    startLine + oldText.split('\n').length - 1,
+    isProse(path)
+  )
+  if (stray) return lineNumberError(stray)
+  if (format === 'markdown') {
+    const chunk = proseInChunk(baseText, after)
+    if (chunk) return proseInChunkError(path, chunk)
+  }
+  if (format === 'latex' && addsAfterEndDocument(baseText, after, startLine)) {
+    return `That edit would put new text after \\end{document} in ${path}, where LaTeX ignores it. Insert it before the \\end{document} line.`
   }
   return null
 }
@@ -1135,6 +1366,8 @@ export class AiAssistTools {
     pdfVisualDiff = projectGateway.pdfVisualDiff,
     collaborator = projectGateway.collaborator,
     history = projectGateway.history,
+    crossReferences = projectGateway.crossReferences,
+    library = projectGateway.library,
   } = {}) {
     this.docUpdater = docUpdater
     this.entityHandler = entityHandler
@@ -1150,6 +1383,8 @@ export class AiAssistTools {
     this.pdfVisualDiff = pdfVisualDiff
     this.collaborator = collaborator
     this.history = history
+    this.crossReferences = crossReferences
+    this.library = library
     this.lastCompileResult = new Map()
     this._lastEdits = new Map()
     this._snapshots = new Map()
@@ -1272,7 +1507,7 @@ export class AiAssistTools {
     this.invalidateSnapshot(projectId)
     const snapshot = await this._getSnapshot(projectId)
     const project = await this.projectGetter
-      .getProject(projectId, { compiler: 1, imageName: 1 })
+      .getProject(projectId, { compiler: 1, imageName: 1, typstVersion: 1 })
       .catch(() => null)
     const entries = [
       ...snapshot.docs.map(doc => ({
@@ -1287,7 +1522,10 @@ export class AiAssistTools {
     return buildFingerprint({
       rootDocPath: snapshot.rootPath,
       compiler: project?.compiler ?? null,
-      imageName: project?.imageName ?? null,
+      imageName:
+        (project?.compiler === 'typst'
+          ? project.typstVersion
+          : project?.imageName) ?? null,
       entries,
     })
   }
@@ -1398,6 +1636,30 @@ export class AiAssistTools {
     }
   }
 
+  /** Whether the project compiles with Typst, for the run's system prompt. */
+  async isTypstProject(projectId, userId) {
+    if (!(await this._resolveValidUserId(userId))) return false
+    return runInProjectScope({ projectId, userId }, () =>
+      this._isTypstProject(projectId)
+    )
+  }
+
+  async _isTypstProject(projectId) {
+    try {
+      const project = await this.projectGetter.getProject(projectId, {
+        compiler: 1,
+        owner_ref: 1,
+      })
+      return (
+        project?.compiler === 'typst' &&
+        (await canUseTypst(project.owner_ref))
+      )
+    } catch (err) {
+      logger.warn({ err, projectId }, '[AiAssist] Could not read the compiler')
+      return false
+    }
+  }
+
   _normalizePath(filePath) {
     return normalizeProjectPath(filePath)
   }
@@ -1479,6 +1741,12 @@ export class AiAssistTools {
    * that could never apply.
    */
   async _planEdit(projectId, args = {}) {
+    const plan = await this._draftEdit(projectId, args)
+    const error = plan.result ? null : editFault(plan)
+    return error ? { result: { status: 'error', error } } : plan
+  }
+
+  async _draftEdit(projectId, args) {
     if (args._parseError) {
       return {
         result: {
@@ -1501,13 +1769,7 @@ export class AiAssistTools {
     let docText = ''
     if (doc) docText = (await this._getLines(projectId, doc)).join('\n')
 
-    const strippedOld = cleanLineNumbers(args.oldText || '')
-    const oldTextWasStripped =
-      strippedOld !== args.oldText && strippedOld.length > 0
-    const sanitizedNewText = cleanLineNumberPrefixes(
-      args.newText || '',
-      oldTextWasStripped
-    )
+    const newText = args.newText || ''
 
     // Line-range mode: startLine..endLine name the block, so replacing or
     // deleting a long block does not require copying it into oldText. Copying
@@ -1547,7 +1809,11 @@ export class AiAssistTools {
             },
           }
         }
-        const rangeNewText = cleanLineNumberPrefixes(args.newText || '', false)
+        // An empty range or document has no numbered lines to copy from
+        const rangeNewText =
+          from > docLines.length || docText.trim() === ''
+            ? newText
+            : cleanLineNumberPrefixes(newText, docText, from, to)
         const inserted = rangeNewText === '' ? [] : rangeNewText.split('\n')
         return {
           doc,
@@ -1577,16 +1843,25 @@ export class AiAssistTools {
       (isDocEmpty && args.oldText === '')
 
     if (isFullFileReplace && doc) {
-      const updatedLines = sanitizedNewText.split('\n')
+      const lineCount = docText.split('\n').length
+      // Blank lines around the text that the quote leaves out stay
+      const at = isDocEmpty ? 0 : Math.max(0, docText.indexOf(args.oldText))
+      const isQuoted = !isDocEmpty && docText.startsWith(args.oldText, at)
+      const before = docText.slice(0, at)
+      const startLine = before.split('\n').length
+      const fullNewText = isDocEmpty
+        ? newText
+        : cleanLineNumberPrefixes(newText, docText, startLine, lineCount)
+      const after = isQuoted ? docText.slice(at + args.oldText.length) : ''
       return {
         doc,
         baseText: docText,
-        lines: updatedLines,
+        lines: (before + fullNewText + after).split('\n'),
         path: doc.path,
         oldText: args.oldText,
-        newText: sanitizedNewText,
-        startLine: 1,
-        previousLineCount: docText.split('\n').length,
+        newText: fullNewText,
+        startLine,
+        previousLineCount: lineCount,
       }
     }
 
@@ -1601,19 +1876,21 @@ export class AiAssistTools {
           },
         }
       }
-      const appended =
-        docText.endsWith('\n') || docText.length === 0
-          ? docText + sanitizedNewText
-          : docText + '\n' + sanitizedNewText
-      const startLine =
-        appended.split('\n').length - sanitizedNewText.split('\n').length + 1
+      const before =
+        docText.endsWith('\n') || docText.length === 0 ? docText : docText + '\n'
+      const startLine = before.split('\n').length
+      const addedText =
+        docText.trim() && isProse(doc.path)
+          ? cleanLineNumberPrefixes(newText, docText, startLine, startLine)
+          : newText
+      const appended = before + addedText
       return {
         doc,
         baseText: docText,
         lines: appended.split('\n'),
         path: doc.path,
         oldText: '',
-        newText: sanitizedNewText,
+        newText: addedText,
         startLine,
         previousLineCount: docText.split('\n').length,
       }
@@ -1629,6 +1906,10 @@ export class AiAssistTools {
     }
 
     const targetAnchor = args.oldText
+    const search = {
+      latex: formatOf(doc?.path) === 'latex',
+      wholeText: docText,
+    }
     let resolvedDoc = doc
     let resolvedDocText = docText
     let searchDocText = resolvedDocText
@@ -1649,7 +1930,7 @@ export class AiAssistTools {
         ? until
         : Math.min(docLines.length, startIdx + windowRadius)
       const localSearchText = docLines.slice(startIdx, localEndIdx).join('\n')
-      const localMatch = locateAnchorInText(localSearchText, targetAnchor)
+      const localMatch = locateAnchorInText(localSearchText, targetAnchor, search)
 
       if (localMatch) {
         searchDocText = localSearchText
@@ -1662,12 +1943,12 @@ export class AiAssistTools {
     }
 
     let targetMatch = doc
-      ? locateAnchorInText(searchDocText, targetAnchor)
+      ? locateAnchorInText(searchDocText, targetAnchor, search)
       : null
 
     // If scoped search didn't match, fall back to searching the full document
     if (!targetMatch && searchDocText !== resolvedDocText && doc) {
-      targetMatch = locateAnchorInText(resolvedDocText, targetAnchor)
+      targetMatch = locateAnchorInText(resolvedDocText, targetAnchor, search)
       searchLineOffset = 0
     }
 
@@ -1685,10 +1966,10 @@ export class AiAssistTools {
         if (doc && String(other._id) === String(doc._id)) continue
         if (scanned >= MAX_CROSS_FILE_DOCS) break
         scanned += 1
-        if (!locateExactAnchor((other.lines || []).join('\n'), targetAnchor))
-          continue
-
+        const latex = formatOf(other.path) === 'latex'
         let liveText = (other.lines || []).join('\n')
+        if (!locateExactAnchor(liveText, targetAnchor, latex)) continue
+
         try {
           const fetched = await this.docUpdater.getDocument(
             projectId,
@@ -1697,7 +1978,7 @@ export class AiAssistTools {
           )
           if (fetched?.lines) liveText = fetched.lines.join('\n')
         } catch {}
-        const liveMatch = locateExactAnchor(liveText, targetAnchor)
+        const liveMatch = locateExactAnchor(liveText, targetAnchor, latex)
         if (!liveMatch) continue
 
         resolvedDoc = other
@@ -1710,11 +1991,10 @@ export class AiAssistTools {
 
     if (!targetMatch || !resolvedDoc) {
       if (resolvedDocText) {
-        const cleanedOld = cleanOldText(targetAnchor)
         const checkAnchor =
-          countOccurrences(resolvedDocText, cleanedOld) > 0
-            ? cleanedOld
-            : targetAnchor
+          anchorForms(targetAnchor, search).find(
+            form => countOccurrences(resolvedDocText, form) > 0
+          ) ?? targetAnchor
         const matches = countOccurrences(resolvedDocText, checkAnchor)
         if (matches > 1) {
           const occurrences = findMatchingLines(resolvedDocText, checkAnchor)
@@ -1766,56 +2046,49 @@ export class AiAssistTools {
       }
     }
 
-    let replaced
-    let matchStartOffset
-    let resolvedOldText
+    let baseText = resolvedDocText
+    let matchStart
+    let matchEnd
     if (
       targetMatch.charStart !== undefined &&
       targetMatch.charEnd !== undefined
     ) {
-      matchStartOffset = searchDocOffset + targetMatch.charStart
-      const matchEndOffset = searchDocOffset + targetMatch.charEnd
-      resolvedOldText = resolvedDocText.slice(matchStartOffset, matchEndOffset)
-      replaced =
-        resolvedDocText.slice(0, matchStartOffset) +
-        sanitizedNewText +
-        resolvedDocText.slice(matchEndOffset)
+      matchStart = searchDocOffset + targetMatch.charStart
+      matchEnd = searchDocOffset + targetMatch.charEnd
     } else {
-      const matchedAnchor = targetMatch.anchor
-      resolvedOldText = matchedAnchor
-      matchStartOffset = resolvedDocText.indexOf(matchedAnchor, searchDocOffset)
-      if (matchStartOffset === -1) {
-        matchStartOffset = resolvedDocText.indexOf(matchedAnchor)
+      let matchedAnchor = targetMatch.anchor
+      matchStart = baseText.indexOf(matchedAnchor, searchDocOffset)
+      if (matchStart === -1) matchStart = baseText.indexOf(matchedAnchor)
+      if (matchStart === -1) {
+        baseText = normalizeLines(baseText)
+        matchedAnchor = normalizeLines(matchedAnchor)
+        matchStart = baseText.indexOf(matchedAnchor)
       }
-      if (matchStartOffset !== -1) {
-        replaced =
-          resolvedDocText.slice(0, matchStartOffset) +
-          sanitizedNewText +
-          resolvedDocText.slice(matchStartOffset + matchedAnchor.length)
-      } else {
-        // Slice-based splice: String.replace would read $&, $$, $` and $' in
-        // the LaTeX replacement text ($$x$$ would become $x$).
-        const normDoc = normalizeLines(resolvedDocText)
-        const normAnchor = normalizeLines(matchedAnchor)
-        const normStart = normDoc.indexOf(normAnchor)
-        if (normStart === -1) {
-          return {
-            result: {
-              status: 'noMatch',
-              error: `Could not find target text in ${args.path}. Use read_file to inspect ${args.path} and copy the exact lines to replace.`,
-            },
-          }
+      if (matchStart === -1) {
+        return {
+          result: {
+            status: 'noMatch',
+            error: `Could not find target text in ${args.path}. Use read_file to inspect ${args.path} and copy the exact lines to replace.`,
+          },
         }
-        matchStartOffset = normStart
-        replaced =
-          normDoc.slice(0, normStart) +
-          sanitizedNewText +
-          normDoc.slice(normStart + normAnchor.length)
       }
+      matchEnd = matchStart + matchedAnchor.length
     }
-    const startLine = resolvedDocText
-      .slice(0, Math.max(0, matchStartOffset))
-      .split('\n').length
+    const replacement = fitReplacement(
+      baseText,
+      matchStart,
+      matchEnd,
+      targetAnchor,
+      newText,
+      ['exact', 'cleaned'].includes(targetMatch.type)
+    )
+    // Slice-based splice: String.replace would read $&, $$, $` and $' in
+    // the LaTeX replacement text ($$x$$ would become $x$).
+    const replaced =
+      baseText.slice(0, replacement.start) +
+      replacement.newText +
+      baseText.slice(matchEnd)
+    const startLine = baseText.slice(0, replacement.start).split('\n').length
 
     const redirected = !doc || resolvedDoc.path !== doc.path
     const note = redirected
@@ -1831,8 +2104,8 @@ export class AiAssistTools {
       // | 'fuzzy_words'. The run loop asks for approval unless it is exact.
       matchKind: targetMatch.type,
       crossFile: redirected,
-      oldText: resolvedOldText,
-      newText: sanitizedNewText,
+      oldText: baseText.slice(replacement.start, matchEnd),
+      newText: replacement.newText,
       startLine,
       previousLineCount: resolvedDocText.split('\n').length,
     }
@@ -1858,24 +2131,98 @@ export class AiAssistTools {
     }
     return runInProjectScope({ projectId, userId }, async () => {
       const plan = await this._planEdit(projectId, args)
-      return this._checkEditResult(plan)
+      return this._checkEditResult(projectId, plan)
     })
   }
 
   /**
-   * Refuses an edit that adds a LaTeX reference outside the project or a
+   * Refuses a write that adds a LaTeX reference outside the project or a
    * command-execution primitive. Pre-existing text is not judged.
    */
-  _latexEscapeRefusal(plan) {
-    const label = introducedLatexEscape(plan.baseText, plan.lines.join('\n'))
+  async _latexEscapeRefusal(projectId, path, before, after) {
+    const label =
+      introducedLatexEscape(before, after, path) ??
+      (await this._inputEscape(projectId, path, before, after))
     if (!label) return null
-    logger.warn({ label, path: plan.path }, '[AiAssist] edit refused: LaTeX reference outside the project')
+    logger.warn({ label, path }, '[AiAssist] write refused: LaTeX reference outside the project')
     return { status: 'error', error: LATEX_ESCAPE_MESSAGE }
   }
 
-  _checkEditResult(plan) {
+  /**
+   * A Markdown or Python file is judged as such, but LaTeX runs all of it once a
+   * document has an \input of it. So its whole text counts when a document
+   * names it, whichever of the two is written last.
+   */
+  async _inputEscape(projectId, path, before, after) {
+    if (isPartlyJudged(path)) {
+      const label = introducedLatexEscape(before, after)
+      if (!label) return null
+      const { docs, docTexts } = await this._getSnapshot(projectId)
+      const isNamed = docs.some(
+        doc =>
+          doc.path !== path &&
+          (!isPartlyJudged(doc.path) || hasRChunks(doc.path)) &&
+          namesFile(docTexts[doc.path] ?? '', path)
+      )
+      return isNamed ? label : null
+    }
+    const names = newlyNamedFiles(before, after)
+    if (names.length === 0) return null
+    const { docs, docTexts } = await this._getSnapshot(projectId)
+    for (const doc of docs) {
+      if (names.some(name => doc.path.toLowerCase().endsWith(name))) {
+        const label = introducedLatexEscape('', docTexts[doc.path] ?? '')
+        if (label) return label
+      }
+    }
+    return null
+  }
+
+  /**
+   * Whether the write changes code that runs when the project compiles: in the
+   * file itself, or because a document of the project runs or reads the file.
+   */
+  async _runsCode(projectId, path, before, after) {
+    if (changesRCode(path, before, after)) return true
+    const format = formatOf(path)
+    const isProgram = format === 'code' || format === 'text'
+    // A Markdown file runs as LaTeX, code blocks and all, in a document with an
+    // \input of it
+    const isInput = isPartlyJudged(path) && changesRCode('', before, after)
+    const isChild = changesChildCode(path, before, after)
+    const names = isPartlyJudged(path) ? [] : newlyNamedFiles(before, after)
+    if (
+      before === after ||
+      !(isProgram || isInput || isChild || names.length > 0)
+    ) {
+      return false
+    }
+    const { docs, docTexts } = await this._getSnapshot(projectId)
+    return docs.some(doc => {
+      if (doc.path === path) return false
+      const text = docTexts[doc.path] ?? ''
+      return (
+        // The name of a child document can be put together by R
+        (isChild &&
+          hasRChunks(doc.path) &&
+          (/child|knit|render/.test(text) || runsFile(doc.path, text, path))) ||
+        (isProgram && runsFile(doc.path, text, path)) ||
+        (isInput && namesFile(text, path)) ||
+        (names.some(name => doc.path.toLowerCase().endsWith(name)) &&
+          changesRCode('', '', text))
+      )
+    })
+  }
+
+  async _checkEditResult(projectId, plan) {
     if (plan.result) return markErrorResult(plan.result)
-    const refusal = this._latexEscapeRefusal(plan)
+    const after = plan.lines.join('\n')
+    const refusal = await this._latexEscapeRefusal(
+      projectId,
+      plan.path,
+      plan.baseText,
+      after
+    )
     if (refusal) return markErrorResult(refusal)
     return {
       status: 'ok',
@@ -1886,13 +2233,20 @@ export class AiAssistTools {
       // Line-range, full-file and append plans are exact by construction.
       matchKind: plan.matchKind ?? 'exact',
       crossFile: Boolean(plan.crossFile),
+      // This code runs at the next compile, so the user approves a change to it
+      runsCode: await this._runsCode(
+        projectId,
+        plan.path,
+        plan.baseText,
+        after
+      ),
       // Passed back to execute() so a write that now lands somewhere else
       // (the file or text moved since review) is refused as 'drifted'.
       reviewAnchor: {
         path: plan.path,
         docId: String(plan.doc._id),
         baseDigest: digestContent(plan.baseText),
-        resultDigest: digestContent(plan.lines.join('\n')),
+        resultDigest: digestContent(after),
         startLine: plan.startLine,
         matchedText: plan.oldText,
       },
@@ -1908,7 +2262,13 @@ export class AiAssistTools {
     const plan = await this._planEdit(projectId, args)
     if (plan.result) return plan
     const refuse = error => ({ result: { status: 'error', error } })
-    const latexRefusal = this._latexEscapeRefusal(plan)
+    const after = plan.lines.join('\n')
+    const latexRefusal = await this._latexEscapeRefusal(
+      projectId,
+      plan.path,
+      plan.baseText,
+      after
+    )
     if (latexRefusal) return { result: latexRefusal }
     if (plan.crossFile) {
       return refuse(
@@ -1925,7 +2285,16 @@ export class AiAssistTools {
         `${plan.path} holds the project's instructions for you, so it takes no tracked changes. Use edit_file, which asks the user first.`
       )
     }
-    if (plan.lines.join('\n') === plan.baseText) {
+    // A tracked change is in the text at once, so the next compile runs it
+    if (
+      isProgramPath(plan.path) ||
+      (await this._runsCode(projectId, plan.path, plan.baseText, after))
+    ) {
+      return refuse(
+        `This change is to code that runs when the project compiles, so ${plan.path} takes no tracked change for it. Use edit_file, which asks the user first.`
+      )
+    }
+    if (after === plan.baseText) {
       return refuse(
         `newText is what ${plan.path} already says, so there is nothing to suggest.`
       )
@@ -1936,7 +2305,7 @@ export class AiAssistTools {
   /** What checkEdit is to edit_file, for add_review. */
   async checkReview(args = {}, { projectId, userId } = {}) {
     return this._preflight(args, { projectId, userId }, async () =>
-      this._checkEditResult(await this._planReview(projectId, args))
+      this._checkEditResult(projectId, await this._planReview(projectId, args))
     )
   }
 
@@ -1946,9 +2315,31 @@ export class AiAssistTools {
       markErrorResult(
         await previewCommentCall(
           name,
-          this._commentArgs(args),
+          await this._commentArgs(projectId, args),
           this._collaboratorContext(projectId, { timeZone })
         )
+      )
+    )
+  }
+
+  /** Whether a compile would run the new file, which a document can name already. */
+  async checkCreate(args = {}, { projectId, userId } = {}) {
+    return this._preflight(args, { projectId, userId }, async () => {
+      const path = this._normalizePath(args.path)
+      return {
+        status: 'ok',
+        runsCode:
+          Boolean(path) &&
+          (await this._runsCode(projectId, path, '', String(args.content ?? ''))),
+      }
+    })
+  }
+
+  /** What a rename, move or deletion would change, for the user to approve. */
+  async checkFileChange(name, args = {}, { projectId, userId } = {}) {
+    return this._preflight(args, { projectId, userId }, async () =>
+      markErrorResult(
+        await previewFileChange(this, name, { projectId, userId }, args)
       )
     )
   }
@@ -1966,10 +2357,13 @@ export class AiAssistTools {
   }
 
   /** The quoted text without the line numbers read_file puts before it. */
-  _commentArgs(args) {
-    return typeof args.oldText === 'string'
-      ? { ...args, oldText: cleanLineNumberPrefixes(args.oldText) }
-      : args
+  async _commentArgs(projectId, args) {
+    if (typeof args.oldText !== 'string') return args
+    const doc = await this._resolveDoc(projectId, args.path)
+    if (!doc) return args
+    const docText = (await this._getLines(projectId, doc)).join('\n')
+    if (docText.includes(args.oldText)) return args
+    return { ...args, oldText: unnumberAnchor(docText, args.oldText) }
   }
 
   _collaboratorContext(projectId, { timeZone, signal, onCommit } = {}) {
@@ -2039,7 +2433,7 @@ export class AiAssistTools {
   }
 
   _traversalError(args) {
-    for (const candidate of [args?.path, args?.rootDocPath]) {
+    for (const candidate of [args?.path, args?.newPath, args?.rootDocPath]) {
       if (candidate && typeof candidate === 'string') {
         if (this._normalizePath(candidate) === null) {
           return 'Path traversal forbidden: file path cannot reference parent directories.'
@@ -2113,9 +2507,9 @@ export class AiAssistTools {
           ? `The project compiled with 0 errors and ${warnings.length} warning(s).`
           : 'The project compiled without errors.'
     } else if (status === 'success_with_errors') {
-      message = `The project has ${errors.length} error(s), but LaTeX still wrote a PDF, so the pages can be viewed: parts after an error may be missing or misplaced. Fix the errors first, then compile again.`
+      message = `The project has ${errors.length} error(s), but a PDF was still written, so the pages can be viewed: parts after an error may be missing or misplaced. Fix the errors first, then compile again.`
     } else if (previous && delta.regressed) {
-      message = `WARNING: Compilation worsened. Error count changed by ${delta.countDelta >= 0 ? `+${delta.countDelta}` : delta.countDelta} (${delta.newErrorsCount} new error(s) introduced, ${delta.resolvedErrorsCount} resolved). Recent edits likely introduced invalid LaTeX syntax. Focus on fixing the primary error first.`
+      message = `WARNING: Compilation worsened. Error count changed by ${delta.countDelta >= 0 ? `+${delta.countDelta}` : delta.countDelta} (${delta.newErrorsCount} new error(s) introduced, ${delta.resolvedErrorsCount} resolved). Recent edits likely introduced a syntax error. Focus on fixing the primary error first.`
     } else if (previous && delta.resolvedErrorsCount > 0) {
       message = `The project compiled with ${errors.length} error(s) (${delta.resolvedErrorsCount} error(s) resolved).`
     } else {
@@ -2153,7 +2547,7 @@ export class AiAssistTools {
   _visualCheckHint(projectId) {
     const edit = this._lastEdits.get(String(projectId))
     const check =
-      'A PDF was built, but 0 errors does not mean it looks right. If your edits change what a page shows (tables, figures, TikZ, math, page breaks), look before you reply: '
+      'A PDF was built, but 0 errors does not mean it looks right. If your edits change what a page shows (tables, figures, drawings, math, page breaks), look before you reply: '
     if (!edit) {
       return `${check}view_compiled_pdf_page with page, or with path and line, for the page your change affects; view_compiled_pdf_overview with fromPage 1 for the layout across pages.`
     }
@@ -2466,8 +2860,10 @@ export class AiAssistTools {
 
     let preambleText = ''
     let documentClass = null
+    let typst = false
     try {
       const snapshot = await this._getSnapshot(projectId)
+      typst = /\.typ$/i.test(snapshot.rootPath ?? '')
       const index = await this._getIndex(projectId)
       documentClass = index.outline?.documentClass ?? null
       if (snapshot.rootPath && snapshot.docTexts?.[snapshot.rootPath]) {
@@ -2500,6 +2896,7 @@ export class AiAssistTools {
       })
       return {
         status: 'ok',
+        ...(typst ? { typst: true } : {}),
         ...outcome,
       }
     } catch (err) {
@@ -2599,7 +2996,8 @@ export class AiAssistTools {
    * project access is checked for them), callId, compileInEditor, images,
    * imageProvider, `signal` (an AbortSignal: stops a long scan or compile
    * wait early), `reviewAnchor` (from checkEdit: an edit_file whose target
-   * moved since review is refused as 'drifted'), and `timeZone` (the user's,
+   * moved since review is refused as 'drifted'), `beforeChange` (saves what a
+   * rename, move or deletion is about to change), and `timeZone` (the user's,
    * for the times of comments, tracked changes and history).
    */
   async execute(name, args = {}, options = {}) {
@@ -2642,6 +3040,7 @@ export class AiAssistTools {
       signal,
       onCommit,
       reviewAnchor = null,
+      beforeChange,
       timeZone,
     }
   ) {
@@ -2843,7 +3242,12 @@ export class AiAssistTools {
       case 'edit_file': {
         const plan = await this._planEdit(projectId, args)
         if (plan.result) return plan.result
-        const latexRefusal = this._latexEscapeRefusal(plan)
+        const latexRefusal = await this._latexEscapeRefusal(
+          projectId,
+          plan.path,
+          plan.baseText,
+          plan.lines.join('\n')
+        )
         if (latexRefusal) return latexRefusal
         return this._applyPlan(
           projectId,
@@ -2892,7 +3296,7 @@ export class AiAssistTools {
       case 'get_history_diff':
         return runCollaboratorTool(
           name,
-          this._commentArgs(args),
+          await this._commentArgs(projectId, args),
           this._collaboratorContext(projectId, { timeZone, signal, onCommit })
         )
 
@@ -2909,10 +3313,13 @@ export class AiAssistTools {
           }
         }
         // A new file is all new text: the same refusal as an edit.
-        if (introducedLatexEscape('', args.content || '')) {
-          logger.warn({ path: normalizedPath }, '[AiAssist] create refused: LaTeX reference outside the project')
-          return { status: 'error', error: LATEX_ESCAPE_MESSAGE }
-        }
+        const latexRefusal = await this._latexEscapeRefusal(
+          projectId,
+          normalizedPath,
+          '',
+          args.content || ''
+        )
+        if (latexRefusal) return latexRefusal
         // Creating never replaces: an upsert would silently wipe a document,
         // and a doc over a binary ref would change the file's type. Exact
         // paths only, read fresh (not the cached snapshot).
@@ -2993,6 +3400,18 @@ export class AiAssistTools {
           )
         })
       }
+
+      case 'rename_symbol':
+      case 'move_file':
+      case 'delete_file':
+        return runFileChange(this, name, { projectId, userId }, args, {
+          reviewAnchor,
+          beforeChange,
+          commit: () => commitPoint(signal, onCommit),
+        })
+
+      case 'search_library':
+        return searchLibrary(this, projectId, args)
 
       case 'compile_project': {
         const clean = wantsCleanCompile(args)
@@ -3088,6 +3507,23 @@ export class AiAssistTools {
               return summary
             })
             warnings = (parsed.warnings || []).map(logEntry)
+            // R runs before LaTeX, so its errors come first
+            const r = parseRLog(rawLog)
+            errors = [
+              ...r.errors.map(e => ({
+                ...e,
+                file:
+                  e.file?.replace(/^\/compile\/|^\/compiles\/[^/]+\//, '') ?? null,
+              })),
+              ...withoutRErrors(errors, r.errors),
+            ]
+            warnings.push(...r.warnings)
+            if (errors.length === 0) {
+              const typst = parseTypstLog(rawLog)
+              if (typst.errors.length || typst.warnings.length) {
+                ;({ errors, warnings } = typst)
+              }
+            }
           } catch {
             // Log fetch failure is non-fatal
           }
@@ -3279,13 +3715,17 @@ export class AiAssistTools {
 
       case 'get_references': {
         const index = await this._getIndex(projectId)
-        const refs = index.references
+        const refs = {
+          ...index.references,
+          ...unusedReferences(index.references),
+        }
         const kind = typeof args.kind === 'string' ? args.kind : 'all'
         const pick =
           {
             labels: {
               labels: refs.labels,
               duplicateLabels: refs.duplicateLabels,
+              unusedLabels: refs.unusedLabels,
             },
             refs: { refs: refs.refs },
             citations: {
@@ -3293,6 +3733,7 @@ export class AiAssistTools {
               bibKeys: refs.bibKeys,
               duplicateBibKeys: refs.duplicateBibKeys,
               incompleteBibEntries: refs.incompleteBibEntries,
+              uncitedBibKeys: refs.uncitedBibKeys,
             },
             all: refs,
           }[kind] ?? refs
@@ -3328,6 +3769,7 @@ export class AiAssistTools {
         const project = await this.projectGetter.getProject(projectId, {
           compiler: 1,
           imageName: 1,
+          typstVersion: 1,
           rootDoc_id: 1,
           draft: 1,
           stopOnFirstError: 1,
@@ -3370,6 +3812,9 @@ export class AiAssistTools {
                 this.settings?.allowedImageNames?.find(
                   img => img.imageName === imageName
                 )?.imageDesc || null,
+              ...(project.compiler === 'typst' && {
+                typstVersion: getTypstVersion(project),
+              }),
               rootDocId: project.rootDoc_id ? String(project.rootDoc_id) : null,
               rootDocPath,
               draft: Boolean(project.draft),
@@ -3518,6 +3963,7 @@ export class AiAssistTools {
         const project = await this.projectGetter.getProject(projectId, {
           _id: 1,
           owner_ref: 1,
+          compiler: 1,
         })
         if (!project) return { error: 'Project not found' }
 
@@ -3570,6 +4016,11 @@ export class AiAssistTools {
             error: 'PhiTeX is not available for this project.',
           }
         }
+        if (compiler === 'typst' && !(await canUseTypst(project.owner_ref))) {
+          return {
+            error: 'Typst is turned off for the owner of this project.',
+          }
+        }
         if (imageName !== null && !imageName.trim()) {
           return { error: 'imageName must not be empty.' }
         }
@@ -3583,6 +4034,15 @@ export class AiAssistTools {
         ) {
           return {
             error: `Unsupported imageName '${imageName}'.`,
+          }
+        }
+        const { typstVersion } = args
+        if (
+          typstVersion != null &&
+          !this.settings?.typstVersions?.includes(typstVersion)
+        ) {
+          return {
+            error: `Unsupported typstVersion '${typstVersion}'. Allowed: ${(this.settings?.typstVersions || []).join(', ')}.`,
           }
         }
 
@@ -3609,6 +4069,35 @@ export class AiAssistTools {
         commitPoint(signal, onCommit)
         const updated = {}
 
+        // Before the compiler: a main document of another kind changes the
+        // compiler
+        if (effectiveRootDocId != null) {
+          if (this.editorController?.promises?.setRootDoc) {
+            await this.editorController.promises.setRootDoc(
+              projectId,
+              effectiveRootDocId
+            )
+          } else if (this.editorController?.setRootDoc) {
+            await new Promise((resolve, reject) => {
+              this.editorController.setRootDoc(
+                projectId,
+                effectiveRootDocId,
+                err => (err ? reject(err) : resolve())
+              )
+            })
+          }
+          updated.rootDocId = String(effectiveRootDocId)
+          if (args.rootDocPath) updated.rootDocPath = args.rootDocPath
+          if (compiler === null) {
+            const after = await this.projectGetter.getProject(projectId, {
+              compiler: 1,
+            })
+            if (after?.compiler && after.compiler !== project.compiler) {
+              updated.compiler = after.compiler
+            }
+          }
+        }
+
         if (compiler !== null) {
           if (this.editorController?.promises?.setCompiler) {
             await this.editorController.promises.setCompiler(projectId, compiler)
@@ -3631,23 +4120,12 @@ export class AiAssistTools {
           updated.imageName = imageName
         }
 
-        if (effectiveRootDocId != null) {
-          if (this.editorController?.promises?.setRootDoc) {
-            await this.editorController.promises.setRootDoc(
-              projectId,
-              effectiveRootDocId
-            )
-          } else if (this.editorController?.setRootDoc) {
-            await new Promise((resolve, reject) => {
-              this.editorController.setRootDoc(
-                projectId,
-                effectiveRootDocId,
-                err => (err ? reject(err) : resolve())
-              )
-            })
-          }
-          updated.rootDocId = String(effectiveRootDocId)
-          if (args.rootDocPath) updated.rootDocPath = args.rootDocPath
+        if (typstVersion != null) {
+          await this.editorController.promises.setTypstVersion(
+            projectId,
+            typstVersion
+          )
+          updated.typstVersion = typstVersion
         }
 
         // Reached only when the handler exists (checked above).
@@ -3769,7 +4247,7 @@ export class AiAssistTools {
           'xelatex',
           'lualatex',
         ]
-        if (compilers.includes('phitex')) {
+        if (compilers.includes('phitex') || compilers.includes('typst')) {
           const project = await this.projectGetter.getProject(projectId, {
             owner_ref: 1,
           })
@@ -3840,6 +4318,9 @@ export class AiAssistTools {
           status: 'ok',
           options: {
             compilers,
+            ...(compilers.includes('typst') && {
+              typstVersions: this.settings.typstVersions,
+            }),
             imageNames:
               imageNames.length > 0
                 ? imageNames
@@ -3880,7 +4361,7 @@ export class AiAssistTools {
       {
         name: 'get_outline',
         description:
-          "The section tree of the document, each section with its file and line range, plus the \\input graph of which file pulls in which. It reads the project index, so it is instant and needs no build. Use it to find where a part of the document lives before you read it: the line ranges it gives are what read_file takes. Pass section to get one section and its subsections only.",
+          "The section tree of the document, each section with its file and line range, plus the \\input graph of which file pulls in which. In .typ files these are the = headings and the #include and #import graph, in Markdown the # headings and child documents. It reads the project index, so it is instant and needs no build. Use it to find where a part of the document lives before you read it: the line ranges it gives are what read_file takes. Pass section to get one section and its subsections only.",
         parameters: {
           type: 'object',
           properties: {
@@ -3894,7 +4375,7 @@ export class AiAssistTools {
       {
         name: 'get_packages',
         description:
-          'The document class and every \\usepackage and \\RequirePackage in the project, each with the file and line that loads it. Instant, from the project source. Check it before you rely on a package and before you add one: a package the class already provides, or one already loaded, needs no new line.',
+          'The document class and every \\usepackage, \\RequirePackage and Typst @preview import in the project, each with the file and line that loads it. Instant, from the project source. Check it before you rely on a package and before you add one: a package the class already provides, or one already loaded, needs no new line.',
         parameters: {
           type: 'object',
           properties: {},
@@ -3903,7 +4384,7 @@ export class AiAssistTools {
       {
         name: 'get_references',
         description:
-          'Every \\label, \\ref and \\cite in the project, each with its file, line and whether it resolves, plus any duplicated labels. Instant, from the project source. Pass kind to narrow to labels, refs or citations, or unresolvedOnly to see only what is broken. Before you rename a label, list its refs here and update each one: a rename that misses a ref leaves ?? in the PDF.',
+          'Every \\label, \\ref and \\cite in the project, and in .typ files every <label>, @key, #ref and #cite, and in Markdown every {#id}, @key and \\@ref, each with its file, line and whether it resolves, plus any duplicated labels, the bibliography keys nothing cites (uncitedBibKeys) and the labels nothing refers to (unusedLabels). Use these two lists to say what is unused. Instant, from the project source. Pass kind to narrow to labels, refs or citations, or unresolvedOnly to see only what is broken. To rename a label, use rename_symbol, which changes its refs too.',
         parameters: {
           type: 'object',
           properties: {
@@ -3975,9 +4456,25 @@ export class AiAssistTools {
         },
       },
       {
+        name: 'search_library',
+        description:
+          "Search the user's own Library of references by author, title, journal, year or key; every word must match. Use it before the web when you need a citation. inProject tells whether the project already has the entry: if not, add it to the .bib file before you cite its key.",
+        parameters: {
+          type: 'object',
+          properties: {
+            query: { type: 'string', description: 'e.g. Knuth 1986' },
+            limit: {
+              type: 'number',
+              description: 'Defaults to 10, at most 20.',
+            },
+          },
+          required: ['query'],
+        },
+      },
+      {
         name: 'edit_file',
         description:
-          'Propose or make an edit to a project file. Replace oldText with newText; for a block longer than a few lines, pass startLine and endLine without oldText to replace those lines. Pass oldText: "" to append newText to the end of the file, and newText: "" to delete. oldText must match the file exactly once: if its result says it did not match, read those lines again. Each call is one change the user accepts or rejects in Manual mode. Refused in Plan mode.',
+          'Propose or make an edit to a project file. Replace oldText with newText; for a block longer than a few lines, pass startLine and endLine without oldText to replace those lines. Pass oldText: "" to append newText to the end of the file, and newText: "" to delete. oldText must match the file exactly once: if its result says it did not match, read those lines again. The line numbers read_file shows are not part of the file. Each call is one change the user accepts or rejects in Manual mode. Refused in Plan mode.',
         parameters: {
           type: 'object',
           properties: {
@@ -4018,6 +4515,54 @@ export class AiAssistTools {
         },
       },
       {
+        name: 'rename_symbol',
+        description:
+          'Rename a label, a citation key or a macro where it is defined and everywhere it is used, in all LaTeX, Typst and bibliography files at once. It does not change Markdown syntax such as [@key]: the result lists those lines, so update them with edit_file. It fails when the new name is taken. Prefer it to editing each use.',
+        parameters: {
+          type: 'object',
+          properties: {
+            kind: { type: 'string', enum: ['label', 'citation', 'macro'] },
+            from: {
+              type: 'string',
+              description: 'The name now; a LaTeX macro with its backslash',
+            },
+            to: { type: 'string' },
+            path: {
+              type: 'string',
+              description:
+                'A file that uses the name; only when several files define it',
+            },
+          },
+          required: ['kind', 'from', 'to'],
+        },
+      },
+      {
+        name: 'move_file',
+        description:
+          'Move or rename one file, not a folder. Missing folders are created and nothing is overwritten. It does not change the lines that name the file: the result lists them, so update them with edit_file.',
+        parameters: {
+          type: 'object',
+          properties: {
+            path: { type: 'string' },
+            newPath: {
+              type: 'string',
+              description: 'The whole new path, with the file name',
+            },
+          },
+          required: ['path', 'newPath'],
+        },
+      },
+      {
+        name: 'delete_file',
+        description:
+          'Delete one file, not a folder or the main document. The user always confirms it. The result lists the lines that still name the file.',
+        parameters: {
+          type: 'object',
+          properties: { path: { type: 'string' } },
+          required: ['path'],
+        },
+      },
+      {
         name: 'compile_project',
         description:
           'Compile the project and return the errors and warnings from its log. It rebuilds, which takes a while; get_compile_result re-reads the last log without rebuilding. A build with errors can still write a PDF: status success_with_errors and pdfProduced true mean the pages can be viewed with the PDF tools. Set clean to rebuild from scratch, only after a build with no output, output that contradicts the source, or a change to the root document, bibliography or a package that caches state.',
@@ -4051,7 +4596,7 @@ export class AiAssistTools {
             includeRaw: {
               type: 'boolean',
               description:
-                'Include the TeX log lines of each error. Defaults to true.',
+                'Include the log lines of each error. Defaults to true.',
             },
           },
         },
@@ -4274,16 +4819,25 @@ export class AiAssistTools {
                 'xelatex',
                 'lualatex',
               ],
-              description: 'LaTeX compiler engine',
+              description: this.settings?.safeCompilers?.includes('typst')
+                ? 'Compiler engine; typst is for .typ projects'
+                : 'LaTeX compiler engine',
             },
             imageName: {
               type: 'string',
               description:
                 'TeX Live version/image name (e.g. "texlive-2024.1")',
             },
+            ...(this.settings?.safeCompilers?.includes('typst') && {
+              typstVersion: {
+                type: 'string',
+                enum: this.settings.typstVersions,
+                description: 'Typst version, for projects that compile with typst',
+              },
+            }),
             rootDocPath: {
               type: 'string',
-              description: 'Path of the root document, e.g. main.tex',
+              description: 'Path of the root document, e.g. main.tex or main.typ',
             },
             draft: {
               type: 'boolean',

@@ -2,6 +2,7 @@ import i18next from 'i18next'
 import { tabularCells } from '../generator/clipboard'
 import { SelectionKind } from './context'
 import { findTabulars, splitBody } from './columns'
+import { typstCells } from './typst'
 
 /** How a value reads without LaTeX markup, for comparison only. */
 export function plainValue(text: string): string {
@@ -39,11 +40,14 @@ function tableCells(text: string): string[] {
  */
 export function givenValues(
   prompt: string,
-  selection: { kind: SelectionKind; text: string } | null
+  selection: { kind: SelectionKind; text: string } | null,
+  typst = false
 ): string[] {
   const values = tabularCells(prompt)
   if (selection?.kind === 'data') values.push(...tabularCells(selection.text))
-  if (selection?.kind === 'table') values.push(...tableCells(selection.text))
+  if (selection?.kind === 'table') {
+    values.push(...(typst ? typstCells : tableCells)(selection.text))
+  }
   return [...new Set(values.map(plainValue).filter(Boolean))]
 }
 

@@ -15,6 +15,7 @@ export type ApprovalKind =
   | 'plan'
   | 'connector'
   | 'connectorAuth'
+  | 'file'
 
 export type SettingsApproval = {
   toolName: string
@@ -36,12 +37,53 @@ export type CommentApproval = {
   reopen?: boolean
 }
 
+/** A line of the project that a file operation names or changes. */
+export type FileReference = { path: string; line: number; text: string }
+
+/** What a rename, move or delete tool would do. */
+export type FileApproval =
+  | {
+      toolName: 'rename_symbol'
+      symbol: 'label' | 'citation' | 'macro'
+      from: string
+      to: string
+      total: number
+      files: Array<{
+        path: string
+        count: number
+        edits: Array<{ line: number; before: string; after: string }>
+      }>
+      moreFiles?: number
+      references: FileReference[]
+      moreReferences?: number
+    }
+  | {
+      toolName: 'move_file'
+      path: string
+      newPath: string
+      fileKind: 'doc' | 'file'
+      runsCode: boolean
+      references: FileReference[]
+      moreReferences?: number
+    }
+  | {
+      toolName: 'delete_file'
+      path: string
+      fileKind: 'doc' | 'file'
+      lines?: number
+      losesComments: boolean
+      references: FileReference[]
+      moreReferences?: number
+    }
+
 export type ConnectorApproval = {
   connectorId: string
   connectorName: string
   toolName: string
   toolTitle?: string
   args?: Record<string, unknown>
+  /** False for a tool that is asked about each time, whatever is chosen. */
+  allowAlways?: boolean
 }
 
 export type ApprovalDecision = {
@@ -62,6 +104,7 @@ export type ApprovalContext = {
   edit?: EditRequest
   kind?: ApprovalKind
   comment?: CommentApproval
+  file?: FileApproval
   connector?: Partial<ConnectorApproval>
 }
 
@@ -93,6 +136,7 @@ export type AgentEvent =
       kind?: ApprovalKind
       edit?: EditRequest
       comment?: CommentApproval
+      file?: FileApproval
       settings?: SettingsApproval
       plan?: string
       connector?: ConnectorApproval

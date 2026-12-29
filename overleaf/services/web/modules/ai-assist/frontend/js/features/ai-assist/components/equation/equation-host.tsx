@@ -11,7 +11,11 @@ import { AgentMessage } from '../../providers/types'
 import { isWritingToolsAvailable } from '../../writing-tools/availability'
 import { contextAround, documentHints } from '../../writing-tools/prompt'
 import { useProjectSource } from '../../texgpt/use-project-source'
-import { projectClass, projectPackages } from '../../texgpt/project-text'
+import {
+  flattenDocument,
+  projectClass,
+  projectPackages,
+} from '../../texgpt/project-text'
 import { preambleChange } from '../../texgpt/insert'
 import { GeneratorImage, normalizeImage } from '../../generator/image'
 import { GeneratorRun, useGeneratorRun } from '../../generator/use-generator-run'
@@ -48,6 +52,13 @@ import { applyEquation } from '../../equation/apply'
 import { checkMath, documentDefinitions } from '../../equation/math-render'
 import { EquationDialog } from './equation-dialog'
 import { EquationCard } from './equation-card'
+import { isTypst } from '../../writing-tools/typst'
+import {
+  numbersEquations,
+  typstHints,
+  typstLabelsIn,
+  typstNames,
+} from '../../equation/typst'
 import '../../../../../stylesheets/ai-assist.scss'
 
 /**
@@ -83,6 +94,7 @@ export function EquationHostView({
   const [applyEdits, setApplyEdits] = useState(true)
   const [addPackages, setAddPackages] = useState(true)
   const definitions = useMemo(() => documentDefinitions(state), [state])
+  const typst = isTypst(state)
 
   /** The facts and the first message: read once per Generate. */
   const prepare = async ({
@@ -93,8 +105,14 @@ export function EquationHostView({
     const source = await loadSource()
     const loaded = projectPackages(source)
     const docClass = projectClass(source)
-    const hints = documentHints(extra.doc)
-    const labels = new Set([...(metadata?.labels ?? []), ...labelsIn(extra.doc)])
+    const hints = typst ? typstHints(extra.doc) : documentHints(extra.doc)
+    const labels = new Set([
+      ...(metadata?.labels ?? []),
+      ...(typst ? typstLabelsIn : labelsIn)(extra.doc),
+    ])
+    const numbering = typst
+      ? numbersEquations(flattenDocument(source))
+      : undefined
     const { before, after } = contextAround(extra.doc, extra.parts.from, extra.parts.to)
     const facts: EquationFacts = {
       where: extra.where,
@@ -103,9 +121,12 @@ export function EquationHostView({
       after: extra.parts.after,
       indent: lineIndent(extra.doc, extra.parts.from + extra.parts.before.length),
       labels,
-      parenInline: prefersParenInline(extra.doc),
+      parenInline: !typst && prefersParenInline(extra.doc),
       loaded,
       docClass,
+      typst,
+      numbering,
+      names: typst ? typstNames(extra.doc) : undefined,
     }
     const content = buildEquationMessage({
       docClass,
@@ -113,7 +134,8 @@ export function EquationHostView({
       packages: [...loaded].sort(),
       macros: hints.macros,
       labelStyle: labelStyle(labels),
-      habits: equationHabits(extra.doc),
+      habits: typst ? '' : equationHabits(extra.doc),
+      numbering,
       before,
       after,
       where: extra.where,
@@ -186,7 +208,7 @@ export function EquationHostView({
   /** Fixes the passage, opens the card on it and sends the first request. */
   const beginAt = (where: CursorWhere, anchor: EquationAnchor) => {
     const doc = view.state.doc.toString()
-    const parts = findPassage(doc, anchor, where)
+    const parts = findPassage(doc, anchor, where, typst)
     const prompt = run.draft.prompt.trim()
     view.dispatch({ effects: startEquationReview.of({ from: parts.from, to: parts.to }) })
     run.begin(prompt || t('ai_assist_equation_from_image', 'From image'), { doc, where, parts })
@@ -262,6 +284,7 @@ export function EquationHostView({
       original={session.passage.original}
       math={extra?.where.kind === 'math' ? extra.where.math : undefined}
       definitions={definitions}
+      typst={typst}
       applyEdits={applyEdits}
       onApplyEdits={setApplyEdits}
       canAddPackages={canAddPackages}

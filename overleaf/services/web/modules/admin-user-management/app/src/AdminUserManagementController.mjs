@@ -23,6 +23,7 @@ import {
   ForbiddenError,
   NotFoundError,
   ConflictError,
+  isSameUser,
 } from './AdminUserGuards.mjs'
 import {
   authMethodsOf,
@@ -274,7 +275,7 @@ export const AdminUserManagementController = {
         })
       }
       const callerUserId = SessionManager.getLoggedInUserId(req.session)
-      const isSelf = String(callerUserId) === String(userId)
+      const isSelf = isSameUser(callerUserId, userId)
       const { user: login, locked } = await loadAccountAuth(userId)
       const { effectiveFeatures, getAdminOverride } = await import(
         './AdminUserFeatures.mjs'
@@ -342,7 +343,7 @@ export const AdminUserManagementController = {
       )
 
       // the session keeps a copy of the own name, as on the settings page
-      if (String(userId) === String(callerUserId)) {
+      if (isSameUser(callerUserId, userId)) {
         SessionManager.setInSessionUser(req.session, {
           first_name: firstNameSafe,
           last_name: lastNameSafe,
@@ -403,7 +404,7 @@ export const AdminUserManagementController = {
     try {
       const { userId } = req.params
       const callerUserId = SessionManager.getLoggedInUserId(req.session)
-      if (String(userId) === String(callerUserId)) {
+      if (isSameUser(callerUserId, userId)) {
         return res.status(400).json({ error: 'cannot_reset_own_password' })
       }
       if (!ObjectId.isValid(userId)) {
@@ -569,7 +570,9 @@ export const AdminUserManagementController = {
         return res.status(400).json({ error: 'invalid_user_id' })
       }
 
-      const retainSessionID = callerUserId === userId ? req.sessionID : null
+      const retainSessionID = isSameUser(callerUserId, userId)
+        ? req.sessionID
+        : null
 
       const sessionsManager =
         UserSessionsManager.promises || UserSessionsManager
@@ -785,7 +788,7 @@ export const AdminUserManagementController = {
       )
 
       // the session keeps a copy of the own email, as on the settings page
-      const isSelf = String(userId) === String(callerUserId)
+      const isSelf = isSameUser(callerUserId, userId)
       if (isSelf) {
         SessionManager.setInSessionUser(req.session, { email: parsedEmail })
       }
@@ -1013,11 +1016,11 @@ export const AdminUserManagementController = {
       }
 
       const callerUserId = SessionManager.getLoggedInUserId(req.session)
-      if (String(userId) === String(callerUserId)) {
+      if (isSameUser(callerUserId, userId)) {
         return res.status(400).json({ error: 'cannot_change_own_account' })
       }
 
-      if (String(userId) === String(destinationUserId)) {
+      if (isSameUser(userId, destinationUserId)) {
         return res.status(400).json({ error: 'cannot_transfer_to_self' })
       }
 
@@ -1400,7 +1403,7 @@ export const AdminUserManagementController = {
           continue
         }
 
-        if (callerUserId && callerUserId.toString() === userId) {
+        if (isSameUser(callerUserId, userId)) {
           skippedSelf = true
           continue
         }
@@ -1470,11 +1473,7 @@ export const AdminUserManagementController = {
         }
 
         const options = {}
-        if (
-          callerUserId &&
-          callerUserId.toString() === userId &&
-          req.sessionID
-        ) {
+        if (isSameUser(callerUserId, userId) && req.sessionID) {
           options.retainSessionID = req.sessionID
         }
 

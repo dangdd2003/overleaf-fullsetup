@@ -192,6 +192,7 @@ export const SLASH_HARNESS: Record<SlashCommandId, string> = {
     '   candidate entries with read_file, or search_text the .bib files for the',
     "   claim's key terms. Use an entry only when its title or abstract supports",
     '   the claim; never choose a key by its name alone.',
+    "   With search_library, search the user's own reference library next.",
     '2. If sources in <params> is the bibliography only and nothing fits, say so,',
     '   suggest "/cite web", and stop.',
     '3. Web sources, only when this run has web_search: find a peer-reviewed or',
@@ -220,6 +221,7 @@ export const SLASH_HARNESS: Record<SlashCommandId, string> = {
   bib: [
     'Tidy the bibliography. The focus in <params> picks the checks; the notes',
     'may narrow to one .bib file or key. The files are those in <bib-keys>.',
+    "With search_library, the user's own reference library can be searched first.",
     '',
     '- duplicates: entries for the same work (same DOI, or same title and year)',
     '  under different keys. Keep the key cited most (counts in <bib-keys>),',

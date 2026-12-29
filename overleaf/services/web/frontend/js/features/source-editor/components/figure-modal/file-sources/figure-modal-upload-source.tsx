@@ -15,6 +15,7 @@ import { FileRelocator } from '../file-relocator'
 import { useTranslation } from 'react-i18next'
 import { useCodeMirrorViewContext } from '../../codemirror-context'
 import { waitForFileTreeUpdate } from '../../../extensions/figure-modal'
+import { isTypst } from '../../../languages/typst/state'
 import getMeta from '@/utils/meta'
 import OLFormGroup from '@/shared/components/ol/ol-form-group'
 import OLButton from '@/shared/components/ol/ol-button'
@@ -51,7 +52,9 @@ export const FigureModalUploadFileSource: FC = () => {
       restrictions: {
         maxNumberOfFiles: 1,
         maxFileSize: getMeta('ol-ExposedSettings').maxUploadSize,
-        allowedFileTypes: ['image/*', '.pdf', '.eps', '.svg'],
+        allowedFileTypes: isTypst(view.state)
+          ? ['.png', '.jpg', '.jpeg', '.gif', '.svg', '.pdf', '.webp']
+          : ['image/*', '.pdf', '.eps', '.svg'],
       },
       autoProceed: false,
       locale: getUppyLocale(t),

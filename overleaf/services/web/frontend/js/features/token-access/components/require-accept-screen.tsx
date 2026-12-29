@@ -19,7 +19,7 @@ export const RequireAcceptScreen: FC<{
   if (isSharingUpdatesEnabled) {
     return (
       <Invite
-        projectName={requireAcceptData.projectName || 'This project'}
+        projectName={requireAcceptData.projectName || t('admin_this_project')}
         email={user?.email || ''}
         submitHandler={() => sendPostRequest(true)}
       />
@@ -39,7 +39,7 @@ export const RequireAcceptScreen: FC<{
                     <br />
                     <em>
                       <strong>
-                        {requireAcceptData.projectName || 'This project'}
+                        {requireAcceptData.projectName || t('admin_this_project')}
                       </strong>
                     </em>
                     {user && (

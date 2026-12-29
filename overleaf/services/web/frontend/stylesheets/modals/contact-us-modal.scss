@@ -7,6 +7,23 @@
   z-index: 1060;
 }
 
+.contact-profile-icon {
+  display: inline-block;
+  width: 20px;
+  height: 20px;
+  vertical-align: middle;
+  background-color: currentColor;
+  mask: no-repeat center / contain;
+}
+
+.contact-profile-github {
+  mask-image: url('../../../public/img/third-party-icons/github.svg');
+}
+
+.contact-profile-linkedin {
+  mask-image: url('../../../public/img/third-party-icons/linkedin.svg');
+}
+
 // CE's typed text input rule misses email and inputs without a type.
 .contact-page,
 .contact-modal {

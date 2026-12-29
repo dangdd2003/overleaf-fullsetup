@@ -27,3 +27,9 @@ export function normalizeProjectPath(filePath) {
   }
   return resolved.join('/')
 }
+
+/**
+ * The path as core's calls that create a file need it. They take the folder of
+ * a path with no slash for one named ".", and refuse that name.
+ */
+export const fromRoot = path => `/${path.replace(/^\/+/, '')}`

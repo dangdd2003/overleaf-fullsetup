@@ -30,6 +30,9 @@ describe('AdminController', function () {
     ctx.Features = { hasFeature: sinon.stub().returns(false) }
 
     vi.doMock('@overleaf/settings', () => ({ default: ctx.Settings }))
+    ctx.policy = { revision: 2, pageCompile: { memoryMiB: 2048 }, typstPackages: { downloads: 4, cacheGB: 2 } }
+    ctx.store = { getCompilerPolicy: sinon.stub().resolves(ctx.policy), saveCompilerPolicy: sinon.stub().resolves() }
+    vi.doMock('../../../../app/src/Features/ServerAdmin/CompilerPolicyStore.mjs', () => ctx.store)
     vi.doMock(
       '../../../../app/src/Features/ThirdPartyDataStore/TpdsUpdateSender',
       () => ({ default: ctx.TpdsUpdateSender })
@@ -54,6 +57,12 @@ describe('AdminController', function () {
     }))
     vi.doMock('../../../../app/src/infrastructure/Features', () => ({
       default: ctx.Features,
+    }))
+
+    ctx.fetchJson = sinon.stub().resolves({ bytes: 5, packages: 1 })
+    vi.doMock('@overleaf/fetch-utils', async () => ({
+      ...(await vi.importActual('@overleaf/fetch-utils')),
+      fetchJson: ctx.fetchJson,
     }))
 
     ctx.controller = (await import(modulePath)).default
@@ -254,6 +263,140 @@ describe('AdminController', function () {
       ctx.SystemMessageManager.clearMessages.callsFake(cb => cb())
       ctx.controller.clearMessages(ctx.req, ctx.res, ctx.next)
       ctx.res.redirect.calledWith('/admin#system-messages').should.equal(true)
+    })
+  })
+
+  describe('compiler settings', function () {
+    beforeEach(function (ctx) {
+      ctx.res.status = sinon.stub().returns(ctx.res)
+    })
+
+    it('are given to clsi', async function (ctx) {
+      ctx.res.json = sinon.stub()
+      await ctx.controller.compilerPolicy(ctx.req, ctx.res, ctx.next)
+      ctx.res.json.calledOnceWithExactly(ctx.policy).should.equal(true)
+    })
+
+    describe('memory of kept pages', function () {
+      beforeEach(function (ctx) {
+        ctx.Settings.enableCurrentPageCompile = true
+        ctx.req.body = { action: 'save-memory', revision: '2', 'pageCompile.memoryMiB': '8192' }
+      })
+
+      it('is on the page with "Current page" compiles or PhiTeX, else the tab is hidden', async function (ctx) {
+        const shown = async () => {
+          await ctx.controller.index(ctx.req, ctx.res, ctx.next)
+          const { compilerEnabled, pageCompileEnabled, compilerPolicy } = ctx.res.render.lastCall.args[1]
+          return [compilerEnabled, pageCompileEnabled, compilerPolicy]
+        }
+        ;(await shown()).should.deep.equal([true, true, ctx.policy])
+        ctx.Settings.enableCurrentPageCompile = false
+        ctx.Settings.safeCompilers = ['pdflatex', 'phitex']
+        ;(await shown()).should.deep.equal([true, true, ctx.policy])
+        ctx.Settings.safeCompilers = ['pdflatex']
+        ;(await shown()).should.deep.equal([false, false, undefined])
+      })
+
+      it('can be saved', async function (ctx) {
+        await ctx.controller.updateCompilerPolicy(ctx.req, ctx.res, ctx.next)
+        ctx.store.saveCompilerPolicy.calledOnceWithExactly(2, { pageCompile: { memoryMiB: 8192 } }).should.equal(true)
+        ctx.res.redirect.calledWith('/admin?compilerSaved=1#site-compilers').should.equal(true)
+      })
+
+      for (const [name, value] of [['pageCompile.memoryMiB', '127'], ['pageCompile.memoryMiB', ''], ['pageCompile.memoryMiB', undefined], ['revision', '-1'], ['revision', 'x'], ['action', 'save']]) {
+        it(`rejects ${JSON.stringify(value)} for ${name} and keeps the form`, async function (ctx) {
+          ctx.req.body[name] = value
+          await ctx.controller.updateCompilerPolicy(ctx.req, ctx.res, ctx.next)
+          ctx.res.status.calledWith(400).should.equal(true)
+          ctx.store.saveCompilerPolicy.called.should.equal(false)
+          ctx.res.render.calledWithMatch('admin/index', { compilerForm: ctx.req.body }).should.equal(true)
+        })
+      }
+
+      it('cannot be changed without the feature', async function (ctx) {
+        ctx.Settings.enableCurrentPageCompile = false
+        await ctx.controller.updateCompilerPolicy(ctx.req, ctx.res, ctx.next)
+        ctx.res.status.calledWith(400).should.equal(true)
+        ctx.store.saveCompilerPolicy.called.should.equal(false)
+      })
+    })
+
+    describe('Typst packages', function () {
+      beforeEach(function (ctx) {
+        ctx.Settings.safeCompilers = ['pdflatex', 'typst']
+        ctx.Settings.apis = { clsi: { url: 'http://clsi:3013' } }
+        ctx.req.body = { action: 'save-typst-packages', revision: '2', 'typstPackages.downloads': '8', 'typstPackages.cacheGB': '10' }
+        ctx.shown = async () => {
+          await ctx.controller.index(ctx.req, ctx.res, ctx.next)
+          const { typstPackagesEnabled, typstPackagesUsage } = ctx.res.render.lastCall.args[1]
+          return [Boolean(typstPackagesEnabled), typstPackagesUsage]
+        }
+      })
+
+      it('are on the page with their size', async function (ctx) {
+        ;(await ctx.shown()).should.deep.equal([true, { bytes: 5, packages: 1 }])
+        const [url, { method }] = ctx.fetchJson.firstCall.args
+        url.href.should.equal('http://clsi:3013/internal/typst-packages')
+        method.should.equal('GET')
+      })
+
+      it('are on the page when clsi does not answer', async function (ctx) {
+        ctx.fetchJson.rejects(new Error('timed out'))
+        ;(await ctx.shown()).should.deep.equal([true, undefined])
+      })
+
+      it('are not on the page without a shared cache, or without Typst', async function (ctx) {
+        ctx.fetchJson.resolves(null)
+        ;(await ctx.shown())[0].should.equal(false)
+        ctx.fetchJson.resetHistory()
+        ctx.Settings.safeCompilers = ['pdflatex']
+        ;(await ctx.shown())[0].should.equal(false)
+        ctx.fetchJson.called.should.equal(false)
+      })
+
+      it('have settings, saved with the expected revision', async function (ctx) {
+        await ctx.controller.updateCompilerPolicy(ctx.req, ctx.res, ctx.next)
+        ctx.store.saveCompilerPolicy.calledOnceWithExactly(2, { typstPackages: { downloads: 8, cacheGB: 10 } }).should.equal(true)
+        ctx.res.redirect.calledWith('/admin?compilerSaved=1#site-compilers').should.equal(true)
+      })
+
+      for (const [key, value] of [['downloads', '0'], ['downloads', '17'], ['downloads', ''], ['cacheGB', '51'], ['cacheGB', '1.5'], ['cacheGB', undefined]]) {
+        it(`reject ${JSON.stringify(value)} for ${key}`, async function (ctx) {
+          ctx.req.body[`typstPackages.${key}`] = value
+          await ctx.controller.updateCompilerPolicy(ctx.req, ctx.res, ctx.next)
+          ctx.res.status.calledWith(400).should.equal(true)
+          ctx.store.saveCompilerPolicy.called.should.equal(false)
+        })
+      }
+
+      it('report a conflict and show the latest values', async function (ctx) {
+        ctx.store.saveCompilerPolicy.rejects(Object.assign(new Error('conflict'), { statusCode: 409 }))
+        await ctx.controller.updateCompilerPolicy(ctx.req, ctx.res, ctx.next)
+        ctx.res.status.calledWith(409).should.equal(true)
+        ctx.res.render.calledWithMatch('admin/index', { compilerPolicy: ctx.policy, compilerForm: null }).should.equal(true)
+      })
+
+      it('can be cleared', async function (ctx) {
+        ctx.req.body = { action: 'clear-typst-packages' }
+        await ctx.controller.updateCompilerPolicy(ctx.req, ctx.res, ctx.next)
+        ctx.fetchJson.firstCall.args[1].method.should.equal('DELETE')
+        ctx.res.redirect.calledWith('/admin?typstCacheCleared=1#site-compilers').should.equal(true)
+        ctx.fetchJson.rejects(new Error('timed out'))
+        await ctx.controller.updateCompilerPolicy(ctx.req, ctx.res, ctx.next)
+        ctx.res.redirect.calledWith('/admin?typstCacheCleared=0#site-compilers').should.equal(true)
+        ctx.store.saveCompilerPolicy.called.should.equal(false)
+      })
+
+      it('cannot be changed or cleared without Typst', async function (ctx) {
+        ctx.Settings.safeCompilers = ['pdflatex']
+        await ctx.controller.updateCompilerPolicy(ctx.req, ctx.res, ctx.next)
+        ctx.req.body = { action: 'clear-typst-packages' }
+        await ctx.controller.updateCompilerPolicy(ctx.req, ctx.res, ctx.next)
+        ctx.res.status.alwaysCalledWith(400).should.equal(true)
+        ctx.res.status.calledTwice.should.equal(true)
+        ctx.fetchJson.called.should.equal(false)
+        ctx.store.saveCompilerPolicy.called.should.equal(false)
+      })
     })
   })
 })

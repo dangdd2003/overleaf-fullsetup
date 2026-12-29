@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ParsedEquation } from '../../equation/parse-output'
 import { EquationResult } from '../../equation/generate'
@@ -5,12 +6,14 @@ import type { RetryingState } from '../../agent/agent-state'
 import { MathKind } from '../../equation/context'
 import { previewTex } from '../../equation/math-render'
 import { normalizeBody } from '../../equation/wrap'
+import { normalizeTypstBody } from '../../equation/typst'
 import { GeneratorPhase, Versioned } from '../../generator/types'
 import { GeneratorCard } from '../generator/generator-card'
 import { StreamingCodeBlock } from '../generator/streaming-text'
 import { DiffText } from '../writing-tools/diff-text'
 import { CodeBlock } from '../texgpt/texgpt-result'
 import { MathPreview } from './math-preview'
+import { typstMathToLatex } from '@/features/source-editor/languages/typst/math/to-latex'
 
 /** One result, with the conversation that produced it (for follow-ups and retries). */
 export type EquationVersion = Versioned<EquationResult>
@@ -33,6 +36,8 @@ export type EquationCardProps = {
   math?: MathKind
   /** The author's definitions, for the preview. */
   definitions: string
+  /** A .typ file: the math is Typst. */
+  typst?: boolean
   applyEdits: boolean
   onApplyEdits: (value: boolean) => void
   canAddPackages: boolean
@@ -59,6 +64,7 @@ export function EquationCard(props: EquationCardProps) {
   const { t } = useTranslation()
   const { phase, versions, index } = props
   const current: EquationVersion | undefined = versions[index]
+  const [failedTex, setFailedTex] = useState<string | null>(null)
 
   const editsLabel =
     current?.editCount === 1
@@ -67,22 +73,72 @@ export function EquationCard(props: EquationCardProps) {
           count: current?.editCount ?? 0,
         })
 
+  /** The math typeset, or for Typst that MathJax cannot show, its source. */
+  const preview = (form: EquationResult['form'], body: string) => {
+    if (!props.typst) {
+      return (
+        <MathPreview
+          {...previewTex(form, body, props.math)}
+          definitions={props.definitions}
+          onFailed={setFailedTex}
+        />
+      )
+    }
+    const tex = typstMathToLatex(body)
+    return tex === null ? (
+      <div className="ai-generator-latex ai-equation-latex">
+        <CodeBlock code={body} language="typst" />
+      </div>
+    ) : (
+      <MathPreview
+        tex={tex}
+        display={form !== 'inline' && !(form === 'body' && props.math === 'inline')}
+        definitions=""
+        typst
+        onFailed={setFailedTex}
+      />
+    )
+  }
+
+  /** Why the result must not read as done; null when it may. */
+  const doubt = () => {
+    if (!current) return null
+    if (current.warnings.some(warning => warning.kind === 'problem')) {
+      return t(
+        'ai_assist_equation_status_problem',
+        'Check before inserting: this may not compile.'
+      )
+    }
+    const tex = props.typst
+      ? typstMathToLatex(current.body)
+      : previewTex(current.form, current.body, props.math).tex
+    return tex === null || tex === failedTex
+      ? t(
+          'ai_assist_equation_status_no_preview',
+          'No preview: check the code before inserting.'
+        )
+      : null
+  }
+
   const streamingPreview = (() => {
     if (phase.name !== 'streaming') return null
     const reply = phase.reply
     if (reply?.kind !== 'equation') return null
     if (reply.bodyComplete) {
-      const body = normalizeBody(reply.body).body
+      const body = (props.typst ? normalizeTypstBody : normalizeBody)(
+        reply.body
+      ).body
       if (!body) return null
-      const preview = previewTex(reply.form ?? 'display', body, props.math)
-      return (
-        <MathPreview tex={preview.tex} display={preview.display} definitions={props.definitions} />
-      )
+      return preview(reply.form ?? 'display', body)
     }
     if (reply.body) {
       return (
         <div className="ai-generator-latex ai-equation-latex">
-          <StreamingCodeBlock code={reply.body} isLive language="latex" />
+          <StreamingCodeBlock
+            code={reply.body}
+            isLive
+            language={props.typst ? 'typst' : 'latex'}
+          />
         </div>
       )
     }
@@ -104,7 +160,9 @@ export function EquationCard(props: EquationCardProps) {
           'ai_assist_equation_image_unsupported',
           "AI cannot read images here. Please describe the equation in words."
         ),
-        repairing: t('ai_assist_equation_repairing', 'Fixing the LaTeX…'),
+        repairing: props.typst
+          ? t('ai_assist_equation_repairing_typst', 'Fixing the Typst…')
+          : t('ai_assist_equation_repairing', 'Fixing the LaTeX…'),
         followUpPlaceholder: t('ai_assist_equation_follow_up', 'Ask for changes, e.g. only the first one'),
         retry: t('ai_assist_writing_tools_retry', 'Retry'),
       }}
@@ -121,6 +179,7 @@ export function EquationCard(props: EquationCardProps) {
       retry={props.retry}
       notes={current?.notes ?? null}
       warnings={current?.warnings ?? []}
+      doubt={doubt()}
       packages={current?.packages ?? []}
       canAddPackages={props.canAddPackages}
       addPackages={props.addPackages}
@@ -141,14 +200,16 @@ export function EquationCard(props: EquationCardProps) {
     >
       {current && (
         <>
-          <MathPreview
-            {...previewTex(current.form, current.body, props.math)}
-            definitions={props.definitions}
-          />
+          {preview(current.form, current.body)}
           <details className="ai-generator-latex-details">
-            <summary>{t('ai_assist_equation_latex', 'LaTeX')}</summary>
+            <summary>
+              {props.typst ? 'Typst' : t('ai_assist_equation_latex', 'LaTeX')}
+            </summary>
             <div className="ai-generator-latex ai-equation-latex">
-              <CodeBlock code={current.wrapped} />
+              <CodeBlock
+                code={current.wrapped}
+                language={props.typst ? 'typst' : 'latex'}
+              />
             </div>
           </details>
           <p className="ai-generator-section-title">

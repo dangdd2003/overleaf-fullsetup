@@ -1,29 +1,14 @@
 import Path from 'node:path'
-import fs from 'node:fs'
 import { callbackifyMultiResult } from '@overleaf/promise-utils'
-
-async function walkFolder(compileDir, d, files, allEntries) {
-  const dirents = await fs.promises.readdir(Path.join(compileDir, d), {
-    withFileTypes: true,
-  })
-  for (const dirent of dirents) {
-    const p = Path.join(d, dirent.name)
-    if (dirent.isDirectory()) {
-      await walkFolder(compileDir, p, files, allEntries)
-      allEntries.push(p + '/')
-    } else if (dirent.isFile()) {
-      files.push(p)
-      allEntries.push(p)
-    } else {
-      allEntries.push(p)
-    }
-  }
-}
+import { walk } from './UntrustedFiles.js'
 
 async function findOutputFiles(resources, directory) {
   const files = []
   const allEntries = []
-  await walkFolder(directory, '', files, allEntries)
+  await walk(directory, (path, dirent) => {
+    if (dirent.isFile()) files.push(path)
+    allEntries.push(dirent.isDirectory() ? `${path}/` : path)
+  })
 
   const incomingResources = new Set(resources.map(resource => resource.path))
 

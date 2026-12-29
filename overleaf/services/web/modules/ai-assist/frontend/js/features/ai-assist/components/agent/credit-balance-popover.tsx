@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import type { Placement } from "@floating-ui/react";
 import { useTranslation } from "react-i18next";
 import RequestCreditsButton from "@/features/subscription/components/shared/request-credits-button";
+import CreditAmount from "@/features/subscription/components/shared/credit-amount";
 import { MonthlyUsageLimit } from "@/features/subscription/components/shared/credit-usage";
 import { formatCreditBalance } from "@/shared/utils/format-credit-balance";
 import { useFloatingBox } from "../../floating/use-floating-box";
@@ -39,13 +40,15 @@ export function CreditBalancePopover({
       placement === "left-end"
         ? ["right-end", "top-end", "left-start", "right-start"]
         : undefined,
-    gap: 6,
+    // As the Effort submenu's, next to the model menu
+    gap: portal ? 4 : 6,
   });
 
   useLayoutEffect(() => {
     const meter = targetRef.current;
     if (!show || !meter) return;
-    refs.setReference(meter);
+    // In the model menu the box lines up with the menu, not with its row
+    refs.setReference(meter.closest(".ai-assist-model-menu") ?? meter);
     setPanel(portal ? null : meter.closest(".ai-assist-panel"));
   }, [show, refs, targetRef, portal]);
 
@@ -109,41 +112,41 @@ export function CreditBalancePopover({
         <strong>{t("ai_assist_credits_popover_title", "AI Credits")}</strong>
       </div>
 
-      {/* No monthly limit: nothing to meter, and nothing to request */}
-      {balance.allowance != null && balance.remaining != null && (
-        <>
-          <div className="ai-assist-credit-popover-section">
-            <MonthlyUsageLimit balance={balance} />
-          </div>
+      <div className="ai-assist-credit-popover-section">
+        <MonthlyUsageLimit balance={balance} />
+      </div>
 
-          <div className="ai-assist-credit-popover-section">
-            <div className="ai-assist-credit-popover-row">
-              <span>{t("ai_assist_topup_wallet", "Top-up wallet")}</span>
-              <span>{formatCreditBalance(balance.topUpRemaining, i18n.language)}</span>
-            </div>
-            {balance.topUpNextExpiry && (
-              <div className="ai-assist-credit-popover-sub">
-                {t("ai_assist_next_expiry", "Next expiry __date__", {
-                  date: formatCreditDeadline(balance.topUpNextExpiry),
-                })}
-              </div>
-            )}
+      <div className="ai-assist-credit-popover-section">
+        <div className="ai-assist-credit-popover-row">
+          <span>{t("ai_assist_topup_wallet", "Top-up wallet")}</span>
+          <span>{formatCreditBalance(balance.topUpRemaining, i18n.language)}</span>
+        </div>
+        {balance.topUpNextExpiry && (
+          <div className="ai-assist-credit-popover-sub">
+            {t("ai_assist_next_expiry", "Next expiry __date__", {
+              date: formatCreditDeadline(balance.topUpNextExpiry),
+            })}
           </div>
+        )}
+      </div>
 
-          <div className="ai-assist-credit-popover-total">
-            <span>{t("ai_assist_total_remaining", "Total available")}</span>
-            <strong>{formatCreditBalance(balance.remaining, i18n.language)}</strong>
-          </div>
+      <div className="ai-assist-credit-popover-total">
+        <span>{t("ai_assist_total_remaining", "Total available")}</span>
+        <strong>
+          <CreditAmount credits={balance.remaining} />
+        </strong>
+      </div>
 
-          <div className="ai-assist-credit-popover-actions">
-            <RequestCreditsButton
-              onClick={() => {
-                onHide();
-                onRequestCredits();
-              }}
-            />
-          </div>
-        </>
+      {/* Without a monthly limit there is nothing to request */}
+      {balance.allowance !== null && (
+        <div className="ai-assist-credit-popover-actions">
+          <RequestCreditsButton
+            onClick={() => {
+              onHide();
+              onRequestCredits();
+            }}
+          />
+        </div>
       )}
     </div>
   );

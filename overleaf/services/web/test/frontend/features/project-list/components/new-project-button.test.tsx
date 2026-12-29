@@ -179,3 +179,48 @@ describe('<NewProjectButton />', function () {
     })
   })
 })
+
+describe('Typst projects in the New project menu', function () {
+  afterEach(function () {
+    window.metaAttributesCache.delete('ol-safeCompilers')
+    fetchMock.removeRoutes().clearHistory()
+  })
+
+  const openMenu = () => {
+    renderWithProjectListContext(<NewProjectButton id="test" />)
+    fireEvent.click(screen.getByRole('button', { name: 'New project' }))
+  }
+
+  it('hides the entries when Typst is not available', function () {
+    window.metaAttributesCache.set('ol-safeCompilers', ['pdflatex'])
+    openMenu()
+    expect(screen.queryByText(/typst/i)).to.be.null
+  })
+
+  for (const [name, template] of [
+    ['Blank Typst project', 'blank_typst'],
+    ['Example Typst project', 'example_typst'],
+  ]) {
+    it(`creates a project from the ${template} template`, async function () {
+      window.metaAttributesCache.set('ol-safeCompilers', ['typst'])
+      // never answers, so the page is not left
+      fetchMock.post('/project/new', new Promise(() => {}))
+      openMenu()
+
+      fireEvent.click(screen.getByRole('menuitem', { name }))
+      fireEvent.change(screen.getByLabelText(/Project name/i), {
+        target: { value: 'My paper' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Create' }))
+
+      await waitFor(() =>
+        expect(fetchMock.callHistory.called('/project/new')).to.be.true
+      )
+      const [call] = fetchMock.callHistory.calls('/project/new')
+      expect(JSON.parse(call.options.body as string)).to.deep.equal({
+        projectName: 'My paper',
+        template,
+      })
+    })
+  }
+})

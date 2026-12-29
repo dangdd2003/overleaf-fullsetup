@@ -97,6 +97,16 @@ export const ToolbarProjectTitle = () => {
           label={t('export_as_html')}
           menuBarId="export-as-html"
         />
+        <ExportProjectWithConversionButton
+          conversionType="html5"
+          label={t('export_as_html5')}
+          menuBarId="export-as-html5"
+        />
+        <ExportProjectWithConversionButton
+          conversionType="epub"
+          label={t('export_as_epub')}
+          menuBarId="export-as-epub"
+        />
         <OLDropdownDivider />
         <DuplicateProject />
         <DropdownMenuItem

@@ -36,6 +36,7 @@ const EditorController = {
     renameProject: vi.fn(),
     setCompiler: vi.fn(),
     setImageName: vi.fn(),
+    setTypstVersion: vi.fn(),
     setSpellCheckLanguage: vi.fn(),
     setRootDoc: vi.fn(),
   },
@@ -83,7 +84,7 @@ vi.mock(
   '../../../../../app/src/Features/Project/ProjectEntityUpdateHandler.mjs',
   () => ({
     default: {
-      isPathValidForRootDoc: docPath => /\.tex$/i.test(docPath),
+      isPathValidForRootDoc: docPath => /\.(tex|typ)$/i.test(docPath),
     },
   })
 )
@@ -628,6 +629,32 @@ describe('McpProjectsController.createProject', () => {
     )
   })
 
+  it('adopts main.typ in an empty project when Typst is on', async () => {
+    ProjectCreationHandler.promises.createBlankProject.mockResolvedValue({
+      _id: 'pT',
+      name: 'Typst',
+    })
+    ProjectEntityHandler.promises.getAllEntities.mockResolvedValue(
+      tree({ docs: [['d5', 'main.typ']] })
+    )
+    ProjectGetter.promises.getProject.mockResolvedValueOnce({ compiler: 'typst' })
+    const r = res()
+    await McpProjectsController.createProject(
+      {
+        mcpUserId: 'u1',
+        body: {
+          name: 'Typst',
+          template: 'empty',
+          initialFiles: [{ path: 'main.typ', content: '= Hi' }],
+        },
+      },
+      r
+    )
+    expect(EditorController.promises.setRootDoc).toHaveBeenCalledWith('pT', 'd5')
+    expect(r.body.rootDocPath).toBe('/main.typ')
+    expect(r.body.project.compiler).toBe('typst')
+  })
+
   it('leaves the root document unset for an empty project with no main.tex', async () => {
     ProjectCreationHandler.promises.createBlankProject.mockResolvedValue({
       _id: 'pE',
@@ -711,6 +738,7 @@ describe('McpProjectsController.getProject', () => {
       name: 'Thesis',
       compiler: 'xelatex',
       imageName: 'texlive/x:2024',
+      typstVersion: null,
       spellCheckLanguage: 'en',
       rootDocPath: '/main.tex',
       rootDocId: 'd1',
@@ -829,6 +857,20 @@ describe('McpProjectsController.updateSettings', () => {
     }
   })
 
+  it('takes Typst when the server has it', async () => {
+    const original = Settings.safeCompilers
+    Settings.safeCompilers = [...original, 'typst']
+    try {
+      await McpProjectsController.updateSettings(
+        { mcpUserId: 'u1', params: { projectId: 'p1' }, body: { compiler: 'typst' } },
+        res()
+      )
+      expect(EditorController.promises.setCompiler).toHaveBeenCalledWith('p1', 'typst')
+    } finally {
+      Settings.safeCompilers = original
+    }
+  })
+
   it('accepts a compiler regardless of letter case', async () => {
     const r = res()
     await McpProjectsController.updateSettings(
@@ -878,6 +920,26 @@ describe('McpProjectsController.updateSettings', () => {
       'texlive/x:2024'
     )
     expect(r.body.changes[0].after).toBe('texlive/x:2024')
+  })
+
+  it('sets a Typst version of the server only', async () => {
+    const update = async typstVersion => {
+      const r = res()
+      await McpProjectsController.updateSettings(
+        { mcpUserId: 'u1', params: { projectId: 'p1' }, body: { typstVersion } },
+        r
+      )
+      return r
+    }
+    const refused = await update('0.1.0')
+    expect(refused.statusCode).toBe(400)
+    expect(refused.body.details.allowed).toEqual(Settings.typstVersions)
+    expect(EditorController.promises.setTypstVersion).not.toHaveBeenCalled()
+    await update(Settings.typstVersions[1])
+    expect(EditorController.promises.setTypstVersion).toHaveBeenCalledWith(
+      'p1',
+      Settings.typstVersions[1]
+    )
   })
 
   it('rejects an unknown spell-check language and lists the allowed codes', async () => {
@@ -948,6 +1010,46 @@ describe('McpProjectsController.updateSettings', () => {
     expect(r.statusCode).toBe(400)
     expect(r.body.message).toContain('cannot be a root document')
     expect(EditorController.promises.setRootDoc).not.toHaveBeenCalled()
+  })
+
+  it('reports the compiler that a new root document brought', async () => {
+    ProjectGetter.promises.getProject
+      .mockResolvedValueOnce(project)
+      .mockResolvedValueOnce({ compiler: 'typst' })
+    const r = res()
+    await McpProjectsController.updateSettings(
+      {
+        mcpUserId: 'u1',
+        params: { projectId: 'p1' },
+        body: { rootDocPath: 'appendix.tex' },
+      },
+      r
+    )
+    expect(r.body.settings.compiler).toBe('typst')
+    expect(r.body.changes).toContainEqual({
+      field: 'compiler',
+      before: 'xelatex',
+      after: 'typst',
+      changed: true,
+    })
+  })
+
+  it('sets a given compiler after the root document, so it stays', async () => {
+    const r = res()
+    await McpProjectsController.updateSettings(
+      {
+        mcpUserId: 'u1',
+        params: { projectId: 'p1' },
+        body: { compiler: 'lualatex', rootDocPath: 'appendix.tex' },
+      },
+      r
+    )
+    const [rootDocOrder] =
+      EditorController.promises.setRootDoc.mock.invocationCallOrder
+    const [compilerOrder] =
+      EditorController.promises.setCompiler.mock.invocationCallOrder
+    expect(rootDocOrder).toBeLessThan(compilerOrder)
+    expect(r.body.settings.compiler).toBe('lualatex')
   })
 
   it('accepts rootDocId as an alternative to rootDocPath, but not both', async () => {
@@ -1101,7 +1203,9 @@ describe('McpProjectsController.setStatus', () => {
 
 describe('McpProjectsController.copyProject', () => {
   it('copies into a unique "(Copy)" name when no name is given', async () => {
-    ProjectGetter.promises.getProject.mockResolvedValue({ _id: 'p1', name: 'Thesis' })
+    ProjectGetter.promises.getProject
+      .mockResolvedValueOnce({ _id: 'p1', name: 'Thesis' })
+      .mockResolvedValueOnce(null)
     ProjectDetailsHandler.promises.generateUniqueName.mockResolvedValue(
       'Thesis (Copy)'
     )
@@ -1133,6 +1237,25 @@ describe('McpProjectsController.copyProject', () => {
       accessLevel: 'owner',
     })
     expect(r.body.sourceProjectId).toBe('p1')
+  })
+
+  it('reports the compiler that the copy got after it was made', async () => {
+    ProjectGetter.promises.getProject.mockImplementation(async id =>
+      id === 'p9'
+        ? { _id: 'p9', name: 'Copy', compiler: 'typst' }
+        : { _id: 'p1', name: 'Thesis' }
+    )
+    ProjectDuplicator.promises.duplicate.mockResolvedValue({
+      _id: 'p9',
+      name: 'Copy',
+      compiler: 'pdflatex',
+    })
+    const r = res()
+    await McpProjectsController.copyProject(
+      { mcpUserId: 'u1', params: { projectId: 'p1' }, body: { name: 'Copy' } },
+      r
+    )
+    expect(r.body.project).toMatchObject({ id: 'p9', compiler: 'typst' })
   })
 
   it('rejects an invalid requested name before copying', async () => {

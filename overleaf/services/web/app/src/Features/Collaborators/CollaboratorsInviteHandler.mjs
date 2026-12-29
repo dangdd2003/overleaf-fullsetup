@@ -14,6 +14,7 @@ import PrivilegeLevels, {
 } from '../Authorization/PrivilegeLevels.mjs'
 import LimitationsManager from '../Subscription/LimitationsManager.mjs'
 import ProjectAuditLogHandler from '../Project/ProjectAuditLogHandler.mjs'
+import LockManager from '../../infrastructure/LockManager.mjs'
 import _ from 'lodash'
 
 const CollaboratorsInviteHandler = {
@@ -152,7 +153,42 @@ const CollaboratorsInviteHandler = {
     )
   },
 
+  /**
+   * Everything that checks the edit collaborator limit and then adds somebody
+   * runs in here, in every web process, so that two people who join at once
+   * cannot both take the last place.
+   */
+  async withJoinLock(projectId, task) {
+    return await LockManager.promises.runWithLock(
+      'project-join',
+      // An id from a URL can be in upper case
+      String(projectId).toLowerCase(),
+      task
+    )
+  },
+
   async acceptInvite(invite, projectId, user) {
+    await CollaboratorsInviteHandler.withJoinLock(projectId, () =>
+      CollaboratorsInviteHandler._addInvitedUser(invite, projectId, user)
+    )
+
+    // Remove single-use invite
+    if (!invite.reusable) {
+      const inviteId = invite._id
+      logger.debug({ projectId, inviteId }, 'removing invite')
+      await ProjectInvite.deleteOne({ _id: inviteId }).exec()
+      CollaboratorsInviteHandler._tryCancelInviteNotification(inviteId).catch(
+        err => {
+          logger.error(
+            { err, projectId, inviteId },
+            'failed to cancel invite notification'
+          )
+        }
+      )
+    }
+  },
+
+  async _addInvitedUser(invite, projectId, user) {
     const project = await ProjectGetter.promises.getProject(projectId, {
       owner_ref: 1,
     })
@@ -203,21 +239,6 @@ const CollaboratorsInviteHandler = {
       privilegeLevel,
       opts
     )
-
-    // Remove single-use invite
-    if (!invite.reusable) {
-      const inviteId = invite._id
-      logger.debug({ projectId, inviteId }, 'removing invite')
-      await ProjectInvite.deleteOne({ _id: inviteId }).exec()
-      CollaboratorsInviteHandler._tryCancelInviteNotification(inviteId).catch(
-        err => {
-          logger.error(
-            { err, projectId, inviteId },
-            'failed to cancel invite notification'
-          )
-        }
-      )
-    }
   },
 
   async upgradeUserPrivileges(invite, projectId, user) {

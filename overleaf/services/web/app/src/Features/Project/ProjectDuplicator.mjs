@@ -22,6 +22,7 @@ import TpdsProjectFlusher from '../ThirdPartyDataStore/TpdsProjectFlusher.mjs'
 import _ from 'lodash'
 import TagsHandler from '../Tags/TagsHandler.mjs'
 import ClsiCacheManager from '../Compile/ClsiCacheManager.mjs'
+import { canUseTypst } from '../Compile/TypstAccess.mjs'
 import Modules from '../../infrastructure/Modules.mjs'
 import ChatApiHandler from '../Chat/ChatApiHandler.mjs'
 
@@ -51,6 +52,8 @@ async function duplicate(
     originalProjectId,
     {
       compiler: true,
+      latexCompiler: true,
+      typstVersion: true,
       imageName: true,
       rootFolder: true,
       rootDoc_id: true,
@@ -142,10 +145,28 @@ async function duplicate(
   }
 
   try {
-    // the copy gets the default compiler when PhiTeX was turned off since
+    // the LaTeX compiler to go back to from Typst
     if (
-      originalProject.compiler !== 'phitex' ||
-      Settings.safeCompilers.includes('phitex')
+      originalProject.compiler === 'typst' &&
+      Settings.safeCompilers.includes(originalProject.latexCompiler)
+    ) {
+      await ProjectOptionsHandler.promises.setCompiler(
+        newProject._id,
+        originalProject.latexCompiler
+      )
+    }
+    if (Settings.typstVersions.includes(originalProject.typstVersion)) {
+      await ProjectOptionsHandler.promises.setTypstVersion(
+        newProject._id,
+        originalProject.typstVersion
+      )
+    }
+    // the copy gets the default compiler when PhiTeX was turned off since, or
+    // its owner may not use Typst
+    if (
+      (originalProject.compiler !== 'phitex' ||
+        Settings.safeCompilers.includes('phitex')) &&
+      (originalProject.compiler !== 'typst' || (await canUseTypst(owner._id)))
     ) {
       await ProjectOptionsHandler.promises.setCompiler(
         newProject._id,

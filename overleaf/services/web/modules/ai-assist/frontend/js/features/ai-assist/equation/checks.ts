@@ -1,6 +1,7 @@
 import { diffArrays } from 'diff'
 import { KEYED_COMMAND_PATTERN } from '../writing-tools/latex-patterns'
 import { braceBalance } from '../writing-tools/latex-check'
+import { checkTypst, typstProblems } from '../writing-tools/typst'
 
 /** Where the equation goes in the model's passage. */
 export const SLOT = '<equation/>'
@@ -77,26 +78,11 @@ function environmentCounts(text: string): string {
     .join(',')
 }
 
-/**
- * Whether the model's passage only made the small edits it was allowed:
- * the slot once, every key kept, balanced braces, unchanged environments,
- * no added comments or blank lines, and at most 12 changed words.
- */
-export function guardPassage(
-  original: { before: string; after: string },
-  reply: string
-): GuardResult {
-  const pieces = normalizeSlots(reply).split(SLOT)
-  if (pieces.length !== 2) {
-    return { ok: false, problems: [`The <passage> must contain ${SLOT} exactly once.`] }
-  }
-  const [left, right] = pieces
+function latexPassageProblems(was: string, now: string): string[] {
   const problems: string[] = []
-  const kept = keysIn(left + right)
-  const lost = [...keysIn(original.before + original.after)].filter(key => !kept.has(key))
+  const kept = keysIn(now)
+  const lost = [...keysIn(was)].filter(key => !kept.has(key))
   if (lost.length > 0) problems.push(`Keep these keys: ${lost.join(', ')}.`)
-  const was = original.before + original.after
-  const now = left + right
   if (braceBalance(now) !== braceBalance(was)) {
     problems.push('Keep the braces in the passage balanced as they were.')
   }
@@ -106,11 +92,48 @@ export function guardPassage(
   if (commentCount(now) > commentCount(was)) {
     problems.push('Do not add comments to the passage.')
   }
+  return problems
+}
+
+function typstPassageProblems(was: string, now: string): string[] {
+  const problems = typstProblems(was, now)
+  if (checkTypst(was, now).some(({ kind }) => kind === 'droppedKey')) {
+    problems.push('Keep every label, reference and citation of the passage.')
+  }
+  const comments = (text: string) => text.match(/(?<!:)\/\/|\/\*/g)?.length ?? 0
+  if (comments(now) > comments(was)) {
+    problems.push('Do not add comments to the passage.')
+  }
+  return problems
+}
+
+/**
+ * Whether the model's passage only made the small edits it was allowed:
+ * the slot once, every key kept, balanced braces, unchanged environments,
+ * no added comments or blank lines, and at most 12 changed words.
+ */
+export function guardPassage(
+  original: { before: string; after: string },
+  reply: string,
+  typst = false
+): GuardResult {
+  const pieces = normalizeSlots(reply).split(SLOT)
+  if (pieces.length !== 2) {
+    return { ok: false, problems: [`The <passage> must contain ${SLOT} exactly once.`] }
+  }
+  const [left, right] = pieces
+  const problems: string[] = []
+  const was = original.before + original.after
+  const now = left + right
+  if (typst) {
+    problems.push(...typstPassageProblems(was, now))
+  } else {
+    problems.push(...latexPassageProblems(was, now))
+  }
   if (blankLines(now) > blankLines(was)) {
     problems.push('Do not add blank lines to the passage.')
   }
   if (problems.length > 0) return { ok: false, problems }
-
   const before = editStats(original.before, left)
   const after = editStats(original.after, right)
   const changedWords = before.words + after.words

@@ -13,7 +13,12 @@ import {
 import { archiveTodayRoute, waybackRoute } from './routes/archives.mjs'
 import { directRoute } from './routes/direct.mjs'
 import { READERS, readerTimeoutMs } from './routes/readers.mjs'
-import { parseFetchUrl, MAX_DOWNLOAD_BYTES, MAX_PDF_BYTES } from './transport.mjs'
+import {
+  parseFetchUrl,
+  guardedLookup,
+  MAX_DOWNLOAD_BYTES,
+  MAX_PDF_BYTES,
+} from './transport.mjs'
 import { byteBudget } from './limits.mjs'
 import { HOUR_MS, clip, webError } from './util.mjs'
 import { cacheKeyFor } from './urls.mjs'
@@ -77,6 +82,15 @@ export function clearFailureCache() {
 
 function cancelled() {
   return new ProviderError('Request was cancelled', { code: 'aborted' })
+}
+
+/** True when the name resolves to a private or reserved address. */
+function resolvesPrivate(host) {
+  return new Promise(resolve => {
+    guardedLookup(host, { all: true }, err =>
+      resolve(err?.code === 'EADDRBLOCKED')
+    )
+  })
 }
 
 function reasonOf(err) {
@@ -469,6 +483,16 @@ export class WebFetcher {
     if (!gone && this.rotator) {
       const readerPlan = this.rotator.plan('read')
 
+      // A self-hosted reader sits on this server's network and resolves the
+      // name itself, so a name pointing inside is refused before it is handed on
+      const selfHosted = readerPlan.some(step =>
+        step.endpoints.some(endpoint => endpoint.baseUrl)
+      )
+      if (selfHosted && (await resolvesPrivate(host.replace(/^\[|\]$/g, '')))) {
+        throw webError(
+          `${host} is not a public address. Only public web pages can be fetched.`
+        )
+      }
       if (readerPlan.length > 0) {
         const firstTimeout = readerTimeoutMs(
           readerPlan[0].provider,

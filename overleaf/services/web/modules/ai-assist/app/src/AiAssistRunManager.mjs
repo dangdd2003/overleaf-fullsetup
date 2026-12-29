@@ -19,6 +19,7 @@ import defaultChatHistoryStore, {
   hydrateTranscript,
 } from "./AiAssistChatHistoryStore.mjs";
 import defaultCheckpointStore from "./AiAssistCheckpointStore.mjs";
+import { listEntities, missingFolders } from "./AiAssistFileTools.mjs";
 import { labelBeforeChange as defaultLabelBeforeChange } from "./AiAssistVersionLabels.mjs";
 import { generateChatTitle } from "./AiAssistChatTitler.mjs";
 import { createRequestClientFactory } from "./AiAssistRequestClient.mjs";
@@ -75,7 +76,8 @@ import {
   isUpstreamAiSearchSupported,
   upstreamAiSearchCacheIdentity,
 } from "./web-fetch/upstream-ai-search.mjs";
-import { cacheKeyFor } from "./web-fetch/urls.mjs";
+import { cacheKeyFor, requestAddress } from "./web-fetch/urls.mjs";
+import { ownerLinks } from "./web-fetch/cache-store.mjs";
 import {
   decide,
   toolSpecsFor,
@@ -84,8 +86,10 @@ import {
   modeLabel,
   COLLABORATOR_TOOLS,
   COMMENT_TOOLS,
+  FILE_CHANGE_TOOLS,
   FILE_EDIT_TOOLS,
   HISTORY_TOOLS,
+  LIBRARY_TOOL,
   READ_ONLY_TOOLS,
   REVIEW_TOOL,
   REVIEWING_TOOLS,
@@ -802,8 +806,8 @@ function isElided(message) {
 }
 
 const KNOWN_TOOLS = new Set([
-  "edit_file",
-  "create_file",
+  ...FILE_EDIT_TOOLS,
+  LIBRARY_TOOL,
   "read_file",
   "search_text",
   "compile_project",
@@ -1105,9 +1109,9 @@ function classifyIncompleteCalls(calls, truncated, toolSpecs = []) {
 }
 
 function incompleteCallError(call, reason, maxTokens) {
-  return reason === "cutOff"
+  return reason === "cutOff" && !FILE_CHANGE_TOOLS.has(call.name)
     ? `This ${call.name} call was cut off at the ${maxTokens}-token output limit, so its arguments are incomplete and it was not run. Make the change in smaller pieces: replace a smaller line range per edit_file call, or create the file with part of its content and add the rest with edit_file.`
-    : `The arguments of this ${call.name} call were not valid JSON, so it was not run. Send the call again with complete arguments.`;
+    : `The arguments of this ${call.name} call were not ${reason === "cutOff" ? "complete" : "valid JSON"}, so it was not run. Send the call again with complete arguments.`;
 }
 
 /** The result a tool call that threw is reported with. */
@@ -1213,7 +1217,7 @@ function isValidDecision(decision) {
 
 function isDecisionForPending(resolver, decision) {
   const pending = resolver.pendingId;
-  return isValidDecision(decision) && typeof pending === "string" && pending.length > 0 && decision.id === pending && (!decision.revise || ["edit", "comment", "settings", "connector"].includes(resolver.pendingKind));
+  return isValidDecision(decision) && typeof pending === "string" && pending.length > 0 && decision.id === pending && (!decision.revise || ["edit", "file", "comment", "settings", "connector"].includes(resolver.pendingKind));
 }
 
 /**
@@ -1253,22 +1257,89 @@ export function canonicalJson(value) {
 }
 
 const URL_IN_TEXT = /https?:\/\/[^\s<>"'`)\]}\\]+/g;
+// In a page's Markdown, where an address may hold pairs of parentheses
+const URL_IN_PAGE =
+  /https?:\/\/(?:[^\s<>"'`()[\]{}\\]|\([^\s<>"'`()[\]{}\\]*\))+/g;
+// Tried only where a run of signs starts: a page can have a very long one
+const SIGNS_AFTER_URL = /(?<![.,;:!?*_])[.,;:!?*_]+$/;
 
 /**
- * Remembers the http(s) URLs in `text`: the set web_fetch checks a URL against
- * before it is fetched without asking. Only URLs the user typed vouch for
- * their whole origin. A search result or an approved fetch vouches for that one
- * URL, or a prompt could search for a host it controls and then fetch it with
- * project text in the address.
+ * Saves `url` as one web_fetch may open without asking (see isKnownUrl). Only
+ * a URL the user typed, or a site they always allow, vouches for its whole
+ * origin. A search result, a link on a page or an approved fetch vouches for
+ * that one URL, or a prompt could search for a host it controls and then fetch
+ * it with project text in the address.
  */
-export function rememberUrls(known, text, { hosts = false } = {}) {
+export function rememberUrl(known, url, { host = false } = {}) {
+  const address = requestAddress(url);
+  if (!address) return;
+  // The full address, so that a site's front page is not its whole origin
+  known.add(address.href);
+  if (host) known.add(address.origin);
+}
+
+/** Saves the http(s) URLs in `text`, which the user typed, and their sites. */
+export function rememberTypedUrls(known, text) {
   if (typeof text !== "string" || !text) return;
-  for (const raw of text.match(URL_IN_TEXT) ?? []) {
-    known.add(raw);
-    if (!hosts) continue;
-    try {
-      known.add(new URL(raw).origin);
-    } catch {}
+  for (const url of text.match(URL_IN_TEXT) ?? []) {
+    rememberUrl(known, url, { host: true });
+  }
+}
+
+/**
+ * Whether an address is part of `asked`, which the model wrote. A result or a
+ * page that repeats such an address does not make it a found one.
+ */
+function repeats(asked) {
+  const plain = (text) =>
+    text
+      .replace(/(?:%[0-9a-f]{2})+/gi, (bytes) => {
+        try {
+          return decodeURIComponent(bytes);
+        } catch {
+          return bytes;
+        }
+      })
+      .replace(/[\s+]/g, "")
+      .toLowerCase();
+  const written = plain(String(asked ?? ""));
+  return (url) =>
+    written.includes(plain(url).replace(/^https?:\/\/(?:www\.)?|\/$/g, ""));
+}
+
+/**
+ * Saves the pages a search returned. The query, which the result repeats, and
+ * the snippets do not count: the model writes the one and any page the other.
+ * A result that is an address from the query is the model's own too.
+ */
+export function rememberSearchResults(known, result) {
+  const isRepeat = repeats(result?.query);
+  for (const { url } of Array.isArray(result?.results) ? result.results : []) {
+    if (typeof url === "string" && !isRepeat(url)) rememberUrl(known, url);
+  }
+}
+
+/**
+ * Saves the links in the part of a page web_fetch returned, and the address
+ * the page was read from. `asked` is the URL the model gave: an address inside
+ * its path or query came from the model, not from the page.
+ */
+export function rememberPageLinks(known, result, asked) {
+  if (typeof result?.url === "string") rememberUrl(known, result.url);
+  const address = requestAddress(asked);
+  const isRepeat = repeats(address && address.pathname + address.search);
+  const texts = [
+    result?.content,
+    ...(Array.isArray(result?.matches) ? result.matches : []).map(
+      (match) => match?.text,
+    ),
+  ];
+  for (const text of texts) {
+    if (typeof text !== "string") continue;
+    for (const raw of new Set(text.match(URL_IN_PAGE))) {
+      const url = raw.replace(SIGNS_AFTER_URL, "");
+      if (!isRepeat(url)) rememberUrl(known, url);
+    }
   }
 }
 
@@ -1481,6 +1552,34 @@ export class AiAssistRunManager {
     }
 
     try {
+      if (toolName === "create_file") {
+        let folders = [];
+        if (this.tools?.entityHandler?.getAllEntities) {
+          const entities = await runInProjectScope({ projectId, userId }, () =>
+            this.tools.entityHandler.getAllEntities(projectId),
+          );
+          folders = missingFolders(listEntities(entities), normalizedPath);
+        }
+        // It never replaces a file, so what is at the path now is not changed
+        const saved = await this.checkpointStore.saveCheckpoint(
+          projectId,
+          userId,
+          chatId,
+          activeUserMessageId,
+          {
+            files: {
+              [normalizedPath]: {
+                originalContent: "",
+                docId: null,
+                isNew: true,
+                isPlanned: true,
+              },
+            },
+          },
+        );
+        return { ...saved, folders };
+      }
+
       let doc = null;
       let originalContent = null;
       if (typeof this.tools?.readLiveDocument === "function") {
@@ -1497,13 +1596,6 @@ export class AiAssistRunManager {
         const resolveScoped = async () => {
           if (typeof this.tools?._resolveDoc === "function") {
             return this.tools._resolveDoc(projectId, filePath);
-          }
-          if (toolName === "create_file" && this.tools?.entityHandler?.getDocIdByPath) {
-            const docId = await this.tools.entityHandler.getDocIdByPath(
-              projectId,
-              normalizedPath,
-            );
-            return docId ? { _id: docId } : null;
           }
           if (this.tools?.entityHandler?.getAllDocs) {
             const all = await this.tools.entityHandler.getAllDocs(projectId);
@@ -1553,34 +1645,16 @@ export class AiAssistRunManager {
       }
 
       if (!doc) {
-        if (toolName !== "create_file") {
-          // Do not persist an empty-string checkpoint for an existing file
-          // whose content could not be resolved.
-          throw new Error("Original document unavailable");
-        }
-        await this.checkpointStore.saveCheckpoint(
-          projectId,
-          userId,
-          chatId,
-          activeUserMessageId,
-          {
-            files: {
-              [normalizedPath]: {
-                originalContent: "",
-                docId: null,
-                isNew: true,
-              },
-            },
-          },
-        );
-        return;
+        // Do not persist an empty-string checkpoint for an existing file
+        // whose content could not be resolved.
+        throw new Error("Original document unavailable");
       }
 
       const docId = doc?._id || null;
       if (!docId || typeof originalContent !== "string") {
         throw new Error("Original document content or id unavailable");
       }
-      await this.checkpointStore.saveCheckpoint(
+      const saved = await this.checkpointStore.saveCheckpoint(
         projectId,
         userId,
         chatId,
@@ -1595,6 +1669,7 @@ export class AiAssistRunManager {
           },
         },
       );
+      return { ...saved, docs: [{ docId: String(docId), path: normalizedPath }] };
     } catch (err) {
       logger.warn(
         {
@@ -1608,6 +1683,22 @@ export class AiAssistRunManager {
         "[AiAssist] failed to record checkpoint before file change"
       );
       throw new Error("Cannot save a restorable checkpoint. No file was changed; check checkpoint storage and document access, then try again.");
+    }
+  }
+
+  /** Saves what a rename, move or deletion is about to change, by path. */
+  async _saveFileChangeCheckpoint({ projectId, userId, chatId, activeUserMessageId, files }) {
+    try {
+      if (!this.checkpointStore?.saveCheckpoint || !chatId || !activeUserMessageId) {
+        throw new Error("no chat or checkpoint storage");
+      }
+      return await this.checkpointStore.saveCheckpoint(projectId, userId, chatId, activeUserMessageId, { files });
+    } catch (err) {
+      logger.warn(
+        { err, projectId, chatId, userMessageId: activeUserMessageId, paths: Object.keys(files) },
+        "[AiAssist] failed to record checkpoint before file change",
+      );
+      throw new Error("Cannot save a restorable checkpoint. No file was changed; check checkpoint storage and try again.");
     }
   }
 
@@ -2147,17 +2238,125 @@ export class AiAssistRunManager {
       const gate = newGate();
       return raceAbort(dispatchTool(call, gate), controller.signal, timeoutMs, gate);
     };
+    // What was saved for the write that runs now. The files that it did not
+    // change are taken out again, or a rewind would undo what the user typed.
+    let savedCheckpoint = null;
+    const dropUnchanged = async (isChanged, skipped = []) => {
+      const { chatId: savedChatId, userMessageId, added = [] } = savedCheckpoint ?? {};
+      savedCheckpoint = null;
+      const dropped = isChanged
+        ? added.filter(({ path }) => skipped.some((file) => file.path === path))
+        : added;
+      if (dropped.length === 0) return;
+      await this.checkpointStore
+        .dropEntries(projectId, userId, savedChatId, userMessageId, dropped)
+        .catch((err) => logger.warn({ err, projectId, chatId, dropped }, "[AiAssist] unchanged files stay in the checkpoint"));
+    };
+    // The documents' live text and version; one that cannot be read is left out
+    const readDocs = async (docs = []) => {
+      const read = new Map();
+      if (!this.tools?.docUpdater?.getDocument) return read;
+      for (const { docId } of docs) {
+        try {
+          const doc = await runInProjectScope({ projectId, userId }, () =>
+            this.tools.docUpdater.getDocument(projectId, docId, -1),
+          );
+          if (Array.isArray(doc?.lines)) read.set(docId, { text: doc.lines.join("\n"), version: doc.version });
+        } catch (err) {
+          logger.debug({ err, projectId, docId }, "[AiAssist] document not read for the checkpoint");
+        }
+      }
+      return read;
+    };
+    // What the write left behind, so that a rewind can tell the user's later
+    // text from the agent's. Without a record it leaves the file alone.
+    const recordWrite = async (saved, name, args, result) => {
+      if (!saved || !this.checkpointStore.recordWrites) return;
+      try {
+        const writes = [];
+        if (name === "create_file") {
+          if (result?.status === "applied" && result.docId) {
+            writes.push({ docId: String(result.docId), before: null, after: args.content || "" });
+          }
+        } else {
+          const skipped = new Set((result?.skipped ?? []).map((file) => file.path));
+          const docs = (saved.docs ?? []).filter((doc) => !skipped.has(doc.path));
+          // A deletion writes no text: what was deleted is what is recorded
+          const after = name === "delete_file" ? saved.before : await readDocs(docs);
+          for (const { docId } of docs) {
+            const was = saved.before?.get(docId);
+            const now = after?.get(docId);
+            // One write moves the version by one: more means someone typed too
+            if (was && now) writes.push({ docId, before: was.text, after: now.text, concurrent: now.version > was.version + 1 });
+          }
+        }
+        let folders = [];
+        if (saved.folders?.length && this.tools?.entityHandler?.getAllEntities) {
+          const entities = await runInProjectScope({ projectId, userId }, () =>
+            this.tools.entityHandler.getAllEntities(projectId),
+          );
+          folders = listEntities(entities)
+            .filter(({ kind, path }) => kind === "folder" && saved.folders.includes(path))
+            .map(({ id }) => id);
+        }
+        if (writes.length === 0 && folders.length === 0) return;
+        await this.checkpointStore.recordWrites(
+          projectId,
+          userId,
+          saved.chatId ?? chatId,
+          saved.userMessageId ?? activeUserMessageId,
+          { writes, folders },
+        );
+      } catch (err) {
+        logger.warn({ err, projectId, chatId }, "[AiAssist] write not recorded in the checkpoint");
+      }
+    };
     // A write that is not run through runTool (the approved edit and settings
     // paths) is raced the same way, with its own gate
-    const runWrite = (name, args, call, extra = {}) => {
+    const runWrite = async (name, args, call, extra = {}) => {
       const gate = newGate();
-      return raceAbort(
-        this.tools.execute(name, args, toolContext(call, { ...extra, onCommit: gate.onCommit })),
-        controller.signal,
-        0,
-        gate,
-      );
+      let result;
+      if (savedCheckpoint) savedCheckpoint.before = await readDocs(savedCheckpoint.docs);
+      try {
+        result = await raceAbort(
+          this.tools.execute(name, args, toolContext(call, { ...extra, onCommit: gate.onCommit })),
+          controller.signal,
+          0,
+          gate,
+        );
+      } finally {
+        const saved = savedCheckpoint;
+        const isChanged = gate.committed && !["drifted", "error"].includes(result?.status);
+        await dropUnchanged(isChanged, result?.skipped);
+        if (isChanged) await recordWrite(saved, name, args, result);
+      }
+      if (name === "create_file" && result?.status === "applied" && result.docId && chatId && activeUserMessageId) {
+        // Until its id is saved, rewind does not take the file for one that
+        // the agent made, and leaves it when this fails.
+        await this._saveFileChangeCheckpoint({
+          projectId, userId, chatId, activeUserMessageId,
+          files: { [result.path]: { docId: result.docId, isNew: true } },
+        }).catch(() => {});
+      }
+      return result;
     };
+    // The plan is made again when the call runs: the tool refuses when it is not
+    // the one that was reviewed, and saves the checkpoint only when it is
+    const runFileChange = (call, plan) =>
+      runWrite(call.name, call.args, call, {
+        reviewAnchor: plan.reviewAnchor,
+        beforeChange: async (files, folders) => {
+          const saved = await this._saveFileChangeCheckpoint({
+            projectId, userId, chatId, activeUserMessageId, files,
+          });
+          const docs = Object.entries(files)
+            .filter(([, info]) => info.docId && info.kind !== "file")
+            .map(([path, info]) => ({ docId: info.docId, path }));
+          savedCheckpoint = { ...saved, docs, folders };
+          await labelBeforeFileChange();
+          savedCheckpoint.before = await readDocs(docs);
+        },
+      });
     // One history label per user message, on the version before its first file
     // change. Marked as tried first, so a failed label is not tried again.
     let labelTriedFor = null;
@@ -2338,11 +2537,11 @@ export class AiAssistRunManager {
       // Per call: the result it gave last and the steps in a row that gave it
       const sameResults = new Map();
       let replyOnly = false;
-      // Addresses web_fetch may use without asking: the user's own URLs and
-      // hosts, the pages search results gave, and the ones the user approved
-      const knownUrls = new Set();
+      // Addresses web_fetch may use without asking, saved per user next to the
+      // web cache: see rememberUrl. A run without web tools has none.
+      const knownUrls = webTools ? ownerLinks(userId) : new Set();
       for (const entry of transcript) {
-        if (entry?.role === "user") rememberUrls(knownUrls, entry.text, { hosts: true });
+        if (entry?.role === "user") rememberTypedUrls(knownUrls, entry.text);
       }
       // The tools and the system prompt start every request, ahead of the
       // conversation, so they are settled once for the run and sent the same
@@ -2401,6 +2600,8 @@ export class AiAssistRunManager {
           failed: connectorsFailed,
         },
         projectInstructions: await this._projectInstructions(projectId, userId),
+        // Settled once a run, like the rest: a change of compiler applies next run
+        typst: await this.tools?.isTypstProject?.(projectId, userId),
       });
       const baseSystemPrompt = joinSystemBlocks(systemBlocks);
 
@@ -2508,7 +2709,7 @@ export class AiAssistRunManager {
           for (const queued of injected) {
             // Appended after the tool results, never inserted earlier: the
             // prefix the provider cached is untouched.
-            rememberUrls(knownUrls, queued.text, { hosts: true });
+            rememberTypedUrls(knownUrls, queued.text);
             const msg = { role: "user", content: queued.content };
             if (Array.isArray(queued.images) && queued.images.length > 0) {
               msg.images = queued.images;
@@ -3179,9 +3380,13 @@ export class AiAssistRunManager {
           const planEdit =
             call.name === "edit_file"
               ? "checkEdit"
-              : call.name === REVIEW_TOOL
-                ? "checkReview"
-                : null;
+              : call.name === "create_file"
+                ? "checkCreate"
+                : call.name === REVIEW_TOOL
+                  ? "checkReview"
+                  : FILE_CHANGE_TOOLS.has(call.name)
+                    ? "checkFileChange"
+                    : null;
           if (
             planEdit &&
             this.tools?.[planEdit] &&
@@ -3190,11 +3395,11 @@ export class AiAssistRunManager {
           ) {
             try {
               editPlan = await raceAbort(
-                this.tools[planEdit](call.args, {
-                  projectId,
-                  userId,
-                  signal: controller.signal,
-                }),
+                this.tools[planEdit](
+                  ...(planEdit === "checkFileChange" ? [call.name] : []),
+                  call.args,
+                  { projectId, userId, signal: controller.signal },
+                ),
                 controller.signal,
                 READ_CALL_DEADLINE_MS,
               );
@@ -3237,6 +3442,7 @@ export class AiAssistRunManager {
             {
               ...(connectorDesc || {}),
               path: call.args?.path,
+              runsCode: editPlan?.runsCode,
             },
             { args: call.args, knownUrls },
           );
@@ -3350,7 +3556,7 @@ export class AiAssistRunManager {
                 // acceptEdits mode: auto-apply directly
                 try {
                   if (!permitsToolForTurn(call.name)) throw new Error(capabilities.toolRefusal(call.name).error);
-                  await raceAbort(this._recordCheckpointBeforeFileChange({
+                  savedCheckpoint = await raceAbort(this._recordCheckpointBeforeFileChange({
                     projectId,
                     userId,
                     chatId,
@@ -3400,7 +3606,7 @@ export class AiAssistRunManager {
                 } else {
                   try {
                     if (!permitsToolForTurn(call.name)) throw new Error(capabilities.toolRefusal(call.name).error);
-                    await raceAbort(this._recordCheckpointBeforeFileChange({
+                    savedCheckpoint = await raceAbort(this._recordCheckpointBeforeFileChange({
                       projectId,
                       userId,
                       // A fix has no chat. Group its checkpoints so the normal
@@ -3430,6 +3636,51 @@ export class AiAssistRunManager {
                 }
               }
             }
+          } else if (FILE_CHANGE_TOOLS.has(call.name)) {
+            if (userDeclinedEdit) {
+              result = {
+                status: "rejected",
+                error:
+                  "The user declined an edit earlier in this turn, so file changes are blocked until they send a new message. Say what you would change and why, or ask how they want to proceed.",
+              };
+            } else if (editPlan?.status !== "ok") {
+              // Never run without a plan
+              result = editPlan ?? { status: "error", error: "This change could not be checked, so it was not made." };
+            } else {
+              const decision =
+                verdict === "allow" && !revisionRequiresApproval
+                  ? { accepted: true }
+                  : await awaitUserApproval({
+                      id: call.id,
+                      kind: "file",
+                      file: editPlan.file,
+                    });
+
+              if (decision?.revise) {
+                revisionInStep = true;
+                revisionRequiresApproval = true;
+                result = revisionResult(decision.note);
+              } else if (!decision?.accepted) {
+                userDeclinedEdit = true;
+                const userNote = decision?.note
+                  ? ` with note: "${decision.note}"`
+                  : "";
+                result = {
+                  status: "rejected",
+                  message: `The user declined this change${userNote}. Do not attempt any further file modifications in this turn. Address their feedback, or ask how they would like to proceed.`,
+                  note: decision?.note,
+                };
+              } else {
+                try {
+                  if (!permitsToolForTurn(call.name)) throw new Error(capabilities.toolRefusal(call.name).error);
+                  result = await runFileChange(call, editPlan);
+                } catch (err) {
+                  rethrowEnded(err, controller);
+                  result = toolFailure(err);
+                  isError = true;
+                }
+              }
+            }
           } else if (call.name === REVIEW_TOOL) {
             // No approval: a tracked change is itself put to people to accept
             // or reject. It still changes the file's text, so it is
@@ -3452,7 +3703,7 @@ export class AiAssistRunManager {
                   }
                 : call.args;
               try {
-                await raceAbort(this._recordCheckpointBeforeFileChange({
+                savedCheckpoint = await raceAbort(this._recordCheckpointBeforeFileChange({
                   projectId,
                   userId,
                   chatId,
@@ -3621,6 +3872,8 @@ export class AiAssistRunManager {
                 toolName: call.name,
                 toolTitle: desc.title,
                 args: call.args,
+                // decide() asks for a destructive tool each time
+                allowAlways: desc.destructive === false,
               },
             });
 
@@ -3665,7 +3918,7 @@ export class AiAssistRunManager {
               }
             }
           } else if (call.name === "web_fetch" && verdict === "ask") {
-            // A page no message or result has given: the user decides first
+            // An address nobody and nothing has given: the user decides first
             const decision = await awaitUserApproval({
               id: call.id,
               kind: "connector",
@@ -3673,7 +3926,6 @@ export class AiAssistRunManager {
                 connectorId: "web",
                 connectorName: "Web",
                 toolName: call.name,
-                toolTitle: "Open a web page",
                 args: call.args,
               },
             });
@@ -3691,7 +3943,10 @@ export class AiAssistRunManager {
               };
               isError = true;
             } else {
-              rememberUrls(knownUrls, call.args?.url);
+              // "Always allow" is for the page's whole site
+              rememberUrl(knownUrls, call.args?.url, {
+                host: decision.always === true,
+              });
               try {
                 result = await runTool(call);
                 if (result?.error) isError = true;
@@ -3721,13 +3976,11 @@ export class AiAssistRunManager {
             isError = true;
           }
 
-          // Pages a search returned may be fetched later without asking
-          if (
-            call.name === "web_search" &&
-            result &&
-            !toolMessageIsError(result, isError)
-          ) {
-            rememberUrls(knownUrls, JSON.stringify(result));
+          // Pages a search returned and links on a page may be fetched later
+          // without asking
+          if (WEB_TOOL_NAMES.has(call.name) && result && !toolMessageIsError(result, isError)) {
+            if (call.name === "web_search") rememberSearchResults(knownUrls, result);
+            else rememberPageLinks(knownUrls, result, call.args?.url);
           }
           // A page image goes to the provider with this step's message, never
           // into the emitted event or the stored transcript.
@@ -3852,7 +4105,7 @@ export class AiAssistRunManager {
             turnSucceeded = true;
             // The project changed, so a call that failed before may succeed
             // now, and repeating a compile or read is no longer a loop.
-            if (result?.status === "applied" || result?.status === "suggested") {
+            if (["applied", "suggested", "renamed", "moved", "deleted"].includes(result?.status)) {
               failedCallSignatures.clear();
               doomCalls.clear();
               sameResults.clear();
@@ -4316,7 +4569,7 @@ export class AiAssistRunManager {
     } catch {
       return false;
     }
-    if (run?.status !== 'awaitingApproval' || pending?.id !== decision.id || (decision.revise && !['edit', 'comment', 'settings', 'connector'].includes(pending.kind))) return false;
+    if (run?.status !== 'awaitingApproval' || pending?.id !== decision.id || (decision.revise && !['edit', 'file', 'comment', 'settings', 'connector'].includes(pending.kind))) return false;
     try {
       await this.control.publish(runId, { action: "approve", decision });
       return true; // Published to the owner; execution is confirmed by run events.

@@ -47,9 +47,11 @@ async function extract(locale, keys, fallbackTranslations = null) {
   const allTranslations = await getAllTranslations(locale)
   // TeXGPT selects these activity labels at runtime (for example, one of 165
   // spinner verbs). A regenerated static extraction list can miss them.
+  // Typst completion descriptions also use dynamic keys.
   const selectedKeys = Object.keys(allTranslations).filter(
     key =>
       Object.hasOwn(keys, key) ||
+      key.startsWith('typst_info_') ||
       /^ai_assist_(status_|recap_|inflight_|activity_|popup_past_)/.test(key)
   )
 

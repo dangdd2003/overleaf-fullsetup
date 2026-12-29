@@ -39,8 +39,9 @@ export const ToolbarMenuBar = () => {
   const { t } = useTranslation()
 
   const { setView, view } = useLayoutContext()
-  const { pdfUrl } = useCompileContext()
-  const wordCountEnabled = pdfUrl || isSplitTestEnabled('word-count-client')
+  const { pdfUrl, isTypstProject } = useCompileContext()
+  const wordCountEnabled =
+    pdfUrl || isTypstProject || isSplitTestEnabled('word-count-client')
   const isDisabledDueToNetworkStall = useIsNetworkStalled()
   const [showWordCountModal, setShowWordCountModal] = useState(false)
   const [showCloneProjectModal, setShowCloneProjectModal] = useState(false)
@@ -103,6 +104,8 @@ export const ToolbarMenuBar = () => {
               'export-as-docx',
               'export-as-markdown',
               'export-as-html',
+              'export-as-html5',
+              'export-as-epub',
             ],
           },
         ],

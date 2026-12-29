@@ -258,6 +258,8 @@ export function useAgentRun({
         setForCall({ kind: event.kind, connector: event.connector })
       } else if (event.comment) {
         setForCall({ kind: event.kind, comment: event.comment })
+      } else if (event.file) {
+        setForCall({ kind: event.kind, file: event.file })
       } else if (event.edit) {
         const edit = event.edit
         setForCall({ edit })
@@ -834,6 +836,12 @@ export function useAgentRun({
             callId: pending.id,
             kind: pending.kind,
             comment: pending.comment,
+          })
+        } else if (pending.file) {
+          setApprovalContext({
+            callId: pending.id,
+            kind: pending.kind,
+            file: pending.file,
           })
         } else if (pending.edit) {
           setApprovalContext({

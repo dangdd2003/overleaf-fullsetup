@@ -94,6 +94,30 @@ set a limit in MB for one user, or switch publishing off for them, on the
 Features tab of user management. Templates from projects do not count. Deleting an account
 removes its uploads that are not in the gallery.
 
+## Typst templates
+
+A project whose main file is `.typ` publishes and uploads like a LaTeX one.
+The server keeps its Typst version with the template and adds the `Typst` tag,
+so visitors find these templates by search and at `/gallery/tagged/typst`.
+Templates published before this get the tag when they are published again.
+
+"Open as template" makes a Typst project on that version, or on the newest one
+if the server no longer has it. A user without Typst gets an error instead of a
+project that LaTeX cannot compile.
+
+`starter-templates/typst` has five templates of our own (article, report,
+letter, CV, slides). They need Typst 0.11 or later and only the fonts that come
+with Typst. To add them to the gallery, owned by an admin, run in the web
+container, from `services/web`:
+
+```bash
+node modules/template-gallery/scripts/add-starter-templates.mjs --email=admin@example.com
+```
+
+It needs the gallery, Typst and a working compile. It never runs by itself, and
+running it again skips the templates that are there, including ones an admin
+unpublished. A deleted one is added again.
+
 ## What the mirror does
 
 - **Sync runs:** started by an admin ("Sync now") or by auto sync. Only the

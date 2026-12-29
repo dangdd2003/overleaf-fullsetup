@@ -71,7 +71,8 @@ describe('language suggestions: prompt', function () {
   })
 
   it('keeps one constant system prompt with the two-result reply contract', function () {
-    expect(PROMPT_VERSION).to.equal(5)
+    expect(PROMPT_VERSION).to.equal(6)
+    expect(LANGUAGE_SUGGESTIONS_SYSTEM).to.contain('<ok id="…"/>')
     expect(LANGUAGE_SUGGESTIONS_SYSTEM).to.contain('<s id="…" kind="grammar">the whole corrected sentence</s>')
     expect(LANGUAGE_SUGGESTIONS_SYSTEM).to.contain('<s id="…" kind="style">the whole reworded sentence, corrections included</s>')
     expect(LANGUAGE_SUGGESTIONS_SYSTEM).not.to.contain('why=')

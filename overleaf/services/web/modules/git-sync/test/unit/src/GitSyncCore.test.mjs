@@ -460,6 +460,22 @@ function managerFor(overrides) {
   return createGitSyncManager(makeProvider(overrides))
 }
 
+describe('text files', function () {
+  it('reads .typ as text only when the server has Typst', async function () {
+    const { default: Settings } = await import('@overleaf/settings')
+    const { classifyText } = await import('../../../app/src/Exclusions.mjs')
+    const original = Settings.textExtensions
+    try {
+      Settings.textExtensions = ['tex']
+      expect(classifyText('main.typ')).toBe(false)
+      Settings.textExtensions = ['tex', 'typ']
+      expect(classifyText('ch/Main.TYP')).toBe(true)
+    } finally {
+      Settings.textExtensions = original
+    }
+  })
+})
+
 describe('shared git sync core, second provider', function () {
   it('pull applies remote changes, stores origin as base and tags editor changes with the provider source', async function () {
     const manager = managerFor()

@@ -2,6 +2,7 @@ import { Extension } from '@codemirror/state'
 import importOverleafModules from '../../../../macros/import-overleaf-module.macro'
 import { isValidTeXFile } from '../../../main/is-valid-tex-file'
 import { getFileExtension } from './file'
+import { isTypstFile } from '@/shared/utils/typst'
 
 const visualEditorProviders = importOverleafModules('visualEditorProviders')
 const cmVisualEditorProviders: Array<{
@@ -48,7 +49,8 @@ function getVisualEditorProvider(
  * component instead, so they must NOT enable the CodeMirror visual extensions.
  */
 export function isCmVisualEditorAvailable(filename: string): boolean {
-  if (isValidTeXFile(filename)) {
+  // .typ can be a main document, but the visual mode is for LaTeX
+  if (isValidTeXFile(filename) && !isTypstFile(filename)) {
     return true
   }
 

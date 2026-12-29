@@ -3,6 +3,8 @@ import '@overleaf/metrics/initialize.js'
 
 import CompileController from './app/js/CompileController.js'
 import CommandRunner, { usesDockerRunner } from './app/js/CommandRunner.js'
+import TypstPackages from './app/js/TypstPackages.js'
+import TypstProxy from './app/js/TypstProxy.js'
 import Settings from '@overleaf/settings'
 import logger from '@overleaf/logger'
 import LoggerSerializers from './app/js/LoggerSerializers.js'
@@ -194,6 +196,15 @@ app.get('/internal/compiler-capability', (req, res) => {
   res.set('Cache-Control', 'no-store').json({ dockerRunner: usesDockerRunner })
 })
 
+// The shared cache of Typst packages: its size, and removing what is not in use.
+// Null when there is none.
+app.get('/internal/typst-packages', (req, res, next) => {
+  TypstPackages.getUsage().then(usage => res.json(usage), next)
+})
+app.delete('/internal/typst-packages', (req, res, next) => {
+  TypstPackages.clear().then(usage => res.json(usage), next)
+})
+
 app.get('/health_check', function (req, res) {
   if (Settings.processTooOld) {
     return res.status(500).json({ processTooOld: true })
@@ -310,6 +321,11 @@ const loadHttpPort = Settings.internal.load_balancer_agent.local_port
 
 if (import.meta.main) {
   // Called directly
+
+  if (usesDockerRunner && Settings.clsi?.docker?.typstImage) {
+    TypstProxy.start()
+    TypstPackages.start()
+  }
 
   // handle uncaught exceptions when running in production
   if (Settings.catchErrors) {

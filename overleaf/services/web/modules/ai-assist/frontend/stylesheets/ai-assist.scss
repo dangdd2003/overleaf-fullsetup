@@ -105,6 +105,12 @@ $ai-card-shadow:
     color: var(--content-primary-themed);
     background-color: var(--bg-tertiary-themed) !important;
   }
+
+  // The disabled composer box dims its buttons; they must not light up either
+  &:disabled {
+    color: var(--content-secondary-themed);
+    background-color: transparent !important;
+  }
 }
 
 // AI Assist provider widget — settings page.
@@ -501,6 +507,7 @@ textarea.web-search-lines {
 
   .ai-assist-queued-row {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: flex-end;
     gap: var(--spacing-03);
@@ -514,6 +521,8 @@ textarea.web-search-lines {
   // assistant act on the message, so it reads ahead of Edit
   .ai-assist-queued-send-now {
     display: inline-flex;
+    flex-shrink: 0;
+    white-space: nowrap;
     align-items: center;
     gap: var(--spacing-01);
     padding: 1px var(--spacing-03);
@@ -546,6 +555,8 @@ textarea.web-search-lines {
   }
 
   .ai-assist-queued-take-back {
+    flex-shrink: 0;
+    white-space: nowrap;
     padding: 0;
     border: 0;
     background: none;
@@ -579,6 +590,7 @@ textarea.web-search-lines {
 
 .ai-assist-msg-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 2px;
   opacity: 0.8;
@@ -662,6 +674,7 @@ textarea.web-search-lines {
 // User message footer with timestamp, status and action buttons (Claude Code style)
 .ai-assist-user-message-footer {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: 6px;
@@ -2613,6 +2626,36 @@ textarea.web-search-lines {
   .ai-assist-settings-empty {
     color: var(--content-secondary-themed);
   }
+
+  // A long path:line must not squeeze the line's text to one word per row
+  .ai-assist-settings-row.is-reference {
+    flex-wrap: wrap;
+
+    .ai-assist-settings-key {
+      flex-shrink: 1;
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+
+    .ai-assist-settings-value {
+      flex: 1 1 12em;
+    }
+  }
+}
+
+// In a very narrow chat, changed lines wrap so the changed words stay visible
+@container (max-width: 320px) {
+  .ai-assist-transcript .ai-suggest-code-diff.is-diff {
+    .cm-scroller {
+      width: 100%;
+    }
+
+    .diff-content {
+      min-width: 0;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+  }
 }
 
 .ai-assist-connector-auth .ai-assist-settings-list {
@@ -3288,6 +3331,7 @@ textarea.web-search-lines {
 
     .ai-assist-code-header {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
       padding: 4px 8px 4px 12px;
@@ -3310,6 +3354,8 @@ textarea.web-search-lines {
 
       .ai-assist-code-actions {
         display: inline-flex;
+        flex-wrap: wrap;
+        margin-left: auto;
         align-items: center;
         gap: 4px;
       }
@@ -4518,8 +4564,7 @@ textarea.web-search-lines {
     }
 
     &::placeholder {
-      color: var(--content-placeholder-themed);
-      opacity: 0.6;
+      color: var(--content-secondary-themed);
       font-size: 0.875rem;
     }
   }
@@ -4905,8 +4950,7 @@ textarea.web-search-lines {
   color: transparent;
 
   .ai-assist-slash-ghost-hint {
-    color: var(--content-placeholder-themed);
-    opacity: 0.6;
+    color: var(--content-secondary-themed);
   }
 }
 
@@ -5577,8 +5621,7 @@ textarea.web-search-lines {
   }
 }
 
-.ai-assist-edit-approval,
-.ai-assist-connector-approval {
+.ai-assist-edit-approval {
   display: flex;
   flex-direction: column;
   gap: var(--spacing-02);
@@ -5593,8 +5636,7 @@ textarea.web-search-lines {
   overflow: hidden;
   animation: ai-assist-approval-in 0.15s ease-out both;
 
-  .ai-assist-edit-approval-header,
-  .ai-assist-connector-approval-title {
+  .ai-assist-edit-approval-header {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -5698,179 +5740,18 @@ textarea.web-search-lines {
     flex-wrap: wrap;
     gap: var(--spacing-02);
     justify-content: flex-end;
-  }
-}
 
-.ai-assist-connector-approval {
-  outline: none;
-
-  &:focus-visible {
-    box-shadow: 0 0 0 2px
-      color-mix(in srgb, var(--link-ui-themed) 35%, transparent);
-  }
-
-  .ai-assist-connector-approval-title {
-    margin-bottom: 2px;
-    font-size: var(--font-size-01);
-  }
-
-  .ai-assist-connector-approval-call {
-    display: flex;
-    flex-direction: column;
-    gap: var(--spacing-01);
-    padding: var(--spacing-02) var(--spacing-03);
-    border: 1px solid var(--border-divider-themed);
-    border-radius: var(--border-radius-base);
-    background: var(--bg-primary-themed);
-    min-width: 0;
-  }
-
-  .ai-assist-connector-approval-name {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: var(--spacing-02);
-    font-family: $code-font-family;
-    font-size: var(--font-size-01);
-    line-height: var(--line-height-01);
-    font-weight: 600;
-    overflow-wrap: anywhere;
-  }
-
-  .ai-assist-connector-approval-tag {
-    padding: 0 var(--spacing-02);
-    border: 1px solid var(--border-divider-themed);
-    border-radius: var(--border-radius-base);
-    font-family: inherit;
-    font-size: var(--font-size-01);
-    font-weight: 500;
-    color: var(--content-secondary-themed);
-  }
-
-  .ai-assist-connector-approval-args {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    margin: var(--spacing-01) 0 0;
-    font-family: $code-font-family;
-    font-size: var(--font-size-01);
-
-    > div {
-      display: flex;
-      gap: var(--spacing-02);
-      min-width: 0;
-    }
-
-    dt {
-      flex-shrink: 0;
-      font-weight: 400;
-      color: var(--content-secondary-themed);
-
-      &::after {
-        content: ':';
-      }
-    }
-
-    dd {
-      margin: 0;
-      min-width: 0;
+    // A site name can be longer than the panel is wide
+    .btn {
+      max-width: 100%;
+      white-space: normal;
       overflow-wrap: anywhere;
-      color: var(--content-primary-themed);
     }
-  }
-
-  .ai-assist-connector-approval-question {
-    font-size: var(--font-size-01);
-    font-weight: 600;
-    margin-top: var(--spacing-01);
-  }
-
-  .ai-assist-connector-approval-options {
-    display: flex;
-    flex-direction: column;
-    gap: var(--spacing-01);
-    margin: 0;
-    padding: 0;
-    list-style: none;
-
-    li {
-      display: flex;
-      align-items: flex-start;
-      gap: var(--spacing-02);
-      padding: var(--spacing-02) var(--spacing-03);
-      border-radius: var(--border-radius-base);
-      border: 1px solid transparent;
-      cursor: pointer;
-      color: var(--content-secondary-themed);
-      font-size: var(--font-size-02);
-      font-weight: 400;
-      transition:
-        color 0.15s ease,
-        background-color 0.15s ease,
-        border-color 0.15s ease;
-
-      &:hover {
-        background: var(--bg-tertiary-themed);
-        color: var(--content-primary-themed);
-      }
-
-      &:hover,
-      &:active {
-        transform: none !important;
-        scale: none !important;
-      }
-
-      &.is-selected {
-        background: color-mix(
-          in srgb,
-          var(--link-ui-themed) 10%,
-          var(--bg-primary-themed)
-        );
-        border-color: color-mix(
-          in srgb,
-          var(--link-ui-themed) 35%,
-          var(--border-divider-themed)
-        );
-        color: var(--content-primary-themed);
-        font-size: var(--font-size-02);
-        font-weight: 400;
-      }
-    }
-  }
-
-  .ai-assist-connector-approval-cursor {
-    width: 1ch;
-    flex-shrink: 0;
-    color: var(--link-ui-themed);
-  }
-
-  .ai-assist-connector-approval-index {
-    flex-shrink: 0;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .ai-assist-connector-approval-label {
-    min-width: 0;
-    overflow-wrap: anywhere;
-  }
-
-  .ai-assist-connector-approval-note {
-    width: 100%;
-    min-width: 0;
-    margin-top: var(--spacing-01);
-  }
-
-  .ai-assist-connector-approval-hint {
-    font-size: var(--font-size-01);
-    color: var(--content-secondary-themed);
-    padding-top: var(--spacing-01);
-    border-top: 1px solid var(--border-divider-themed);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ai-assist-edit-approval,
-  .ai-assist-connector-approval {
+  .ai-assist-edit-approval {
     animation: none;
   }
 }
@@ -7578,9 +7459,8 @@ $ai-card-width: 600px;
   }
 
   &::placeholder {
-    color: var(--content-placeholder-themed);
+    color: var(--content-secondary-themed);
     font-size: 0.875rem;
-    opacity: 0.6;
   }
 }
 
@@ -7739,11 +7619,10 @@ $ai-card-width: 600px;
 
   &::placeholder {
     overflow: hidden;
-    color: var(--content-placeholder-themed);
+    color: var(--content-secondary-themed);
     text-overflow: ellipsis;
     white-space: nowrap;
     font-size: 0.875rem;
-    opacity: 0.6;
   }
 }
 
@@ -7917,9 +7796,8 @@ $ai-card-width: 600px;
     line-height: 1.5;
 
     &::placeholder {
-      color: var(--content-placeholder-themed);
+      color: var(--content-secondary-themed);
       font-size: 0.875rem;
-      opacity: 0.6;
     }
   }
 }
@@ -8179,9 +8057,8 @@ $ai-card-width: 600px;
   line-height: 1.5;
 
   &::placeholder {
-    color: var(--content-placeholder-themed);
+    color: var(--content-secondary-themed);
     font-size: 0.875rem;
-    opacity: 0.6;
   }
 
   &:focus {
@@ -10222,16 +10099,12 @@ html:has(#ai-assist-admin-container) {
       transform: rotate(180deg);
     }
   }
-
-  &:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
 }
 
 .ai-assist-model-trigger-name {
   font-weight: 600;
-  line-height: 1;
+  // Room for descenders, which overflow: hidden would clip
+  line-height: 1.3;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

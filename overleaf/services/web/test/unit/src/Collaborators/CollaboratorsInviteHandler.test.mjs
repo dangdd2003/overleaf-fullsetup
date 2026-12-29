@@ -163,6 +163,17 @@ describe('CollaboratorsInviteHandler', function () {
       })
     )
 
+    ctx.LockManager = {
+      promises: {
+        runWithLock: sinon
+          .stub()
+          .callsFake((namespace, projectId, task) => task()),
+      },
+    }
+    vi.doMock('../../../../app/src/infrastructure/LockManager.mjs', () => ({
+      default: ctx.LockManager,
+    }))
+
     vi.doMock(
       '../../../../app/src/Features/Project/ProjectAuditLogHandler.mjs',
       () => ({
@@ -591,6 +602,44 @@ describe('CollaboratorsInviteHandler', function () {
           .calledWith({ _id: ctx.inviteId })
           .should.equal(true)
       })
+    })
+
+    it('checks the limit and adds the user in one hold of the join lock', async function (ctx) {
+      const steps = []
+      ctx.LockManager.promises.runWithLock.callsFake(
+        async (namespace, projectId, task) => {
+          steps.push(`${namespace} ${projectId}`)
+          await task()
+          steps.push('unlock')
+        }
+      )
+      ctx.LimitationsManager.promises.canAcceptEditCollaboratorInvite.callsFake(
+        async () => {
+          steps.push('limit')
+          return true
+        }
+      )
+      ctx.CollaboratorsHandler.promises.addUserIdToProject.callsFake(
+        async () => {
+          steps.push('add')
+        }
+      )
+      await ctx.call()
+      expect(steps).to.deep.equal([
+        `project-join ${ctx.projectId}`,
+        'limit',
+        'add',
+        'unlock',
+      ])
+    })
+
+    it('adds nobody and keeps the invite when the join lock cannot be taken', async function (ctx) {
+      ctx.LockManager.promises.runWithLock.rejects(new Error('Timeout'))
+      await expect(ctx.call()).to.be.rejectedWith('Timeout')
+      ctx.CollaboratorsHandler.promises.addUserIdToProject.callCount.should.equal(
+        0
+      )
+      ctx.ProjectInvite.deleteOne.callCount.should.equal(0)
     })
 
     describe('when the invite is for readOnly access', function () {

@@ -14,6 +14,11 @@ export function isObjectIdString(value) {
   return typeof value === 'string' && OBJECT_ID_RE.test(value)
 }
 
+// MongoDB matches an id in any letter case, so the own-account checks must too
+export function isSameUser(userId, otherUserId) {
+  return String(userId).toLowerCase() === String(otherUserId).toLowerCase()
+}
+
 export class BadRequestError extends Error {
   constructor(message) {
     super(message)
@@ -66,14 +71,16 @@ export async function withAdminChangeLock(userId, task) {
 }
 
 // A removal in another process may not have reached the user document yet.
-// Do not count that account (or our own target) as a remaining administrator.
+// Do not count that account (or our own target) as a remaining administrator,
+// nor one who never logged in: that account may not be able to.
 export async function ensureOtherAdminAvailable(user, locks) {
-  if (!user.isAdmin || user.suspended) return
+  if (!isActiveAdmin(user)) return
   const reserved = await locks.distinct('_id')
   const remaining = await db.users.countDocuments({
     _id: { $nin: [...reserved, user._id] },
     isAdmin: true,
     suspended: { $ne: true },
+    loginCount: { $gt: 0 },
   })
   if (!Number.isInteger(remaining) || remaining < 1) {
     throw new ForbiddenError('cannot_modify_last_admin')
@@ -88,7 +95,7 @@ export async function restoreActiveAdmin(userId) {
 }
 
 export async function ensureCanModifyAdmin(callerUserId, targetUserId, newIsAdmin) {
-  if (String(callerUserId) === String(targetUserId) && !newIsAdmin) {
+  if (isSameUser(callerUserId, targetUserId) && !newIsAdmin) {
     throw new BadRequestError('cannot_demote_self')
   }
 
@@ -100,11 +107,9 @@ export async function ensureCanModifyAdmin(callerUserId, targetUserId, newIsAdmi
           ? { _id: new ObjectId(String(targetUserId)) }
           : { _id: targetUserId }
       const targetUser = await db.users.findOne(targetQuery, {
-        projection: { isAdmin: 1, suspended: 1 },
+        projection: { isAdmin: 1, suspended: 1, loginCount: 1 },
       })
-      if (targetUser && (!targetUser.isAdmin || targetUser.suspended)) {
-        targetIsActiveAdmin = false
-      }
+      if (targetUser) targetIsActiveAdmin = isActiveAdmin(targetUser)
     }
     if (targetIsActiveAdmin) {
       const activeAdminCount = await countActiveAdmins()
@@ -119,11 +124,17 @@ export async function countActiveAdmins() {
   return db.users.countDocuments({
     isAdmin: true,
     suspended: { $ne: true },
+    loginCount: { $gt: 0 },
   })
 }
 
+// The same rule as countActiveAdmins, for one loaded user
+function isActiveAdmin(user) {
+  return Boolean(user.isAdmin && !user.suspended && user.loginCount > 0)
+}
+
 async function ensureNotLastActiveAdmin(targetUser) {
-  if (targetUser.isAdmin && !targetUser.suspended) {
+  if (isActiveAdmin(targetUser)) {
     const activeAdminCount = await countActiveAdmins()
     if (!Number.isInteger(activeAdminCount) || activeAdminCount <= 1) {
       throw new ForbiddenError('cannot_modify_last_admin')
@@ -136,7 +147,7 @@ export async function ensureCanDeleteUser(callerUserId, targetUser) {
     throw new NotFoundError('user_not_found')
   }
 
-  if (String(callerUserId) === String(targetUser._id)) {
+  if (isSameUser(callerUserId, targetUser._id)) {
     throw new BadRequestError('cannot_delete_self')
   }
 
@@ -148,7 +159,7 @@ export async function ensureCanSuspendUser(callerUserId, targetUser) {
     throw new NotFoundError('user_not_found')
   }
 
-  if (String(callerUserId) === String(targetUser._id)) {
+  if (isSameUser(callerUserId, targetUser._id)) {
     throw new BadRequestError('cannot_change_own_account')
   }
 

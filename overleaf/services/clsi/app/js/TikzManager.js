@@ -10,12 +10,10 @@
  * DS207: Consider shorter variations of null checks
  * Full docs: https://github.com/decaffeinate/decaffeinate/blob/master/docs/suggestions.md
  */
-import fs from 'node:fs'
-import Path from 'node:path'
 import { promisify } from 'node:util'
-import ResourceWriter from './ResourceWriter.js'
 import SafeReader from './SafeReader.js'
 import logger from '@overleaf/logger'
+import { copyFile, within, writeFile } from './UntrustedFiles.js'
 let TikzManager
 
 // for \tikzexternalize, pstool or auto-pst-pdf to work the main file needs to
@@ -46,11 +44,7 @@ export default TikzManager = {
   async writeOutputFileIfNeeded(compileDir, snapshot, content) {
     if (snapshot.getFile(TikzManager.OUTPUT_TEX)) return
     if (!TikzManager.usesTikzExternalize(content)) return
-    await fs.promises.writeFile(
-      Path.join(compileDir, TikzManager.OUTPUT_TEX),
-      content,
-      'utf-8'
-    )
+    await writeFile(compileDir, TikzManager.OUTPUT_TEX, content)
   },
 
   checkMainFile(compileDir, mainFile, resources, callback) {
@@ -68,66 +62,36 @@ export default TikzManager = {
       }
     }
     // if there's no output.tex, see if we are using tikz/pgf or pstool in the main file
-    return ResourceWriter.checkPath(
-      compileDir,
-      mainFile,
-      function (error, path) {
-        if (error != null) {
-          return callback(error)
-        }
-        return SafeReader.readFile(
-          path,
-          65536,
-          'utf8',
-          function (error, content) {
-            if (error != null) {
-              return callback(error)
-            }
-            const needsMainFile = TikzManager.usesTikzExternalize(content)
-            logger.debug(
-              { compileDir, mainFile, needsMainFile },
-              'checked for packages needing main file as output.tex'
-            )
-            return callback(null, needsMainFile)
-          }
-        )
-      }
+    within(compileDir, mainFile, file =>
+      SafeReader.promises.readFile(file, 65536, 'utf8')
     )
+      .catch(error => {
+        if (error.code === 'ENOENT') return { result: '' }
+        throw error
+      })
+      .then(({ result: content }) => {
+        const needsMainFile = TikzManager.usesTikzExternalize(content)
+        logger.debug(
+          { compileDir, mainFile, needsMainFile },
+          'checked for packages needing main file as output.tex'
+        )
+        return needsMainFile
+      })
+      .then(needsMainFile => callback(null, needsMainFile), callback)
   },
 
-  injectOutputFile(compileDir, mainFile, callback) {
-    if (callback == null) {
-      callback = function () {}
-    }
-    return ResourceWriter.checkPath(
-      compileDir,
-      mainFile,
-      function (error, path) {
-        if (error != null) {
-          return callback(error)
-        }
-        return fs.readFile(path, 'utf8', function (error, content) {
-          if (error != null) {
-            return callback(error)
-          }
-          logger.debug(
-            { compileDir, mainFile },
-            'copied file to output.tex as project uses packages which require it'
-          )
-          // use wx flag to ensure that output file does not already exist
-          return fs.writeFile(
-            Path.join(compileDir, TikzManager.OUTPUT_TEX),
-            content,
-            { flag: 'wx' },
-            callback
-          )
-        })
-      }
+  async injectOutputFile(compileDir, mainFile) {
+    await within(compileDir, mainFile, from =>
+      within(compileDir, TikzManager.OUTPUT_TEX, to => copyFile(from, to))
+    )
+    logger.debug(
+      { compileDir, mainFile },
+      'copied file to output.tex as project uses packages which require it'
     )
   },
 }
 
 TikzManager.promises = {
   checkMainFile: promisify(TikzManager.checkMainFile),
-  injectOutputFile: promisify(TikzManager.injectOutputFile),
+  injectOutputFile: TikzManager.injectOutputFile,
 }

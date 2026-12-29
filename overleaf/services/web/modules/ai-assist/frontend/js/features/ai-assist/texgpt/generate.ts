@@ -8,7 +8,13 @@ import {
 import { runWritingTool, StreamingClient } from '../writing-tools/run-writing-tool'
 import { splitWhitespace } from '../writing-tools/prompt'
 import { Expect, parseReply, ParsedReply } from './parse-output'
-import { buildRepairMessage, TEXGPT_SYSTEM, listGeneratorSystem } from './prompt'
+import {
+  buildRepairMessage,
+  TEXGPT_SYSTEM,
+  TEXGPT_SYSTEM_TYPST,
+  listGeneratorSystem,
+} from './prompt'
+import { checkTypst, editingTypst, typstProblems } from '../writing-tools/typst'
 import {
   editWarnings,
   missingPackages,
@@ -81,10 +87,17 @@ export async function generateTexGpt({
   modelOverride?: ModelRole
   onMeta?: (meta: RequestMeta) => void
 }): Promise<TexGptOutcome> {
+  const typst = editingTypst()
+  const problemsIn = typst ? typstProblems : structureProblems
   const call = (conversation: AgentMessage[], onText: (text: string) => void) =>
     runWritingTool({
       settings,
-      system: expect === 'latex' ? TEXGPT_SYSTEM : listGeneratorSystem(expect),
+      system:
+        expect !== 'latex'
+          ? listGeneratorSystem(expect, typst)
+          : typst
+            ? TEXGPT_SYSTEM_TYPST
+            : TEXGPT_SYSTEM,
       messages: conversation,
       maxTokens: TEXGPT_MAX_TOKENS,
       signal,
@@ -98,9 +111,12 @@ export async function generateTexGpt({
     })
 
   const raw = await call(messages, text =>
-    onProgress({ stage: 'writing', reply: parseReply(text, false, expect) })
+    onProgress({
+      stage: 'writing',
+      reply: parseReply(text, false, expect, typst),
+    })
   )
-  const reply = parseReply(raw, true, expect)
+  const reply = parseReply(raw, true, expect, typst)
   if (reply.kind === 'cannot') return { kind: 'cannot', reason: reply.reason }
   if (reply.kind === 'answer') {
     return reply.text ? { kind: 'answer', text: reply.text, raw } : { kind: 'empty' }
@@ -123,7 +139,7 @@ export async function generateTexGpt({
   let text = shape(reply.text)
   let declared = reply.packages
   let finalRaw = raw
-  let problems = structureProblems(original, text)
+  let problems = problemsIn(original, text)
   if (problems.length > 0) {
     onProgress({ stage: 'repairing' })
     try {
@@ -131,14 +147,14 @@ export async function generateTexGpt({
         [
           ...messages,
           { role: 'assistant', content: raw },
-          { role: 'user', content: buildRepairMessage(problems) },
+          { role: 'user', content: buildRepairMessage(problems, typst) },
         ],
         () => {}
       )
-      const repaired = parseReply(repairedRaw, true, 'latex')
+      const repaired = parseReply(repairedRaw, true, 'latex', typst)
       if (repaired.kind === 'latex' && repaired.text.trim()) {
         const repairedText = shape(repaired.text)
-        const repairedProblems = structureProblems(original, repairedText)
+        const repairedProblems = problemsIn(original, repairedText)
         if (repairedProblems.length < problems.length) {
           text = repairedText
           declared = repaired.packages.length ? repaired.packages : declared
@@ -153,13 +169,22 @@ export async function generateTexGpt({
   }
 
   const warnings: TexGptWarning[] = [
-    ...structureProblems(original, text, 'author').map(message => ({
+    ...problemsIn(original, text, 'author').map(message => ({
       kind: 'structure' as const,
       message,
     })),
-    ...(replacing ? editWarnings(original, text) : []),
+    ...(!replacing
+      ? []
+      : typst
+        ? checkTypst(original, text).flatMap(({ kind, message }) =>
+            kind === 'droppedKey' || kind === 'addedKey' || kind === 'math'
+              ? [{ kind, message }]
+              : []
+          )
+        : editWarnings(original, text)),
   ]
-  const missing = missingPackages(text, declared, loaded, docClass)
+  // Typst imports are written in the text; there is no preamble to add them to
+  const missing = typst ? [] : missingPackages(text, declared, loaded, docClass)
   const note = packageWarning(missing)
   if (note) warnings.push(note)
   return { kind: 'latex', text, packages: missing, warnings, raw: finalRaw }

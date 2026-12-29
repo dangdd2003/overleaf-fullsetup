@@ -18,27 +18,17 @@ it('matches the exact deployment and coalesces lookups without caching admin ove
   expect(listModels).toHaveBeenCalledTimes(4)
 })
 
-it('caches a lookup with a reported context window for five minutes, and one without for a minute', async () => {
+it('caches a successful lookup for five minutes even without a reported context window', async () => {
   let time = 0
   const getModelLimits = vi.fn(async () => ({ supportsImages: true }))
   const resolve = createCapacityResolver({ clientFactory: () => ({ getModelLimits }), now: () => time })
   expect((await resolve(base)).supportsImages).toBe(true)
-  time += 59999
+  time += 299999
   await resolve(base)
   expect(getModelLimits).toHaveBeenCalledTimes(1)
   time += 2
   await resolve(base)
   expect(getModelLimits).toHaveBeenCalledTimes(2)
-
-  const withWindow = vi.fn(async () => ({ contextWindow: 128000 }))
-  const sized = createCapacityResolver({ clientFactory: () => ({ getModelLimits: withWindow }), now: () => time })
-  await sized(base)
-  time += 299999
-  await sized(base)
-  expect(withWindow).toHaveBeenCalledTimes(1)
-  time += 2
-  await sized(base)
-  expect(withWindow).toHaveBeenCalledTimes(2)
 })
 
 it('keeps the known lower limit during failure, retries later, and never borrows another slot on a cold miss', async () => {
@@ -53,6 +43,8 @@ it('keeps the known lower limit during failure, retries later, and never borrows
   expect((await resolve(config)).contextWindow).toBe(128000)
   expect((await resolve(config)).contextWindow).toBe(128000)
   time += 60001
+  // The request that starts a refresh is not held up by it
+  expect((await resolve(config)).contextWindow).toBe(128000)
   expect((await resolve(config)).contextWindow).toBe(64000)
   expect((await resolve({ ...base, model: 'unknown' })).contextWindow).toBeUndefined()
   expect(getModelLimits).toHaveBeenCalledTimes(4)

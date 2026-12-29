@@ -138,6 +138,32 @@ describe('global provider admin API', () => {
     expect(read.body).toEqual(res.body)
   })
 
+  it('lists all users without counting the collection', async () => {
+    const cursor = {
+      sort: vi.fn().mockReturnThis(), skip: vi.fn().mockReturnThis(),
+      limit: vi.fn().mockReturnThis(), lean: vi.fn().mockReturnThis(),
+      exec: async () => [],
+    }
+    const userModel = {
+      countDocuments: vi.fn(),
+      estimatedDocumentCount: vi.fn(() => ({ exec: async () => 45 })),
+      find: vi.fn(() => cursor),
+    }
+    const creditService = { getCreditsForUsers: vi.fn().mockResolvedValue([]) }
+    const controller = new AiAssistGlobalProviderController({ creditService, userModel })
+    const res = response()
+    await controller.listCredits({ query: { page: '2' } }, res)
+    expect(res.body).toEqual({ users: [], page: 2, limit: 20, total: 45 })
+    expect(userModel.countDocuments).not.toHaveBeenCalled()
+  })
+
+  it('redirects legacyPage to /admin/ai', async () => {
+    const controller = new AiAssistGlobalProviderController({ providerStore: {} })
+    const res = { redirect: vi.fn() }
+    await controller.legacyPage({}, res)
+    expect(res.redirect).toHaveBeenCalledWith(302, '/admin/ai')
+  })
+
   it('lists users with their credit balances', async () => {
     const creditService = {
       getCreditsForUsers: vi.fn().mockResolvedValue([{ allowance: 50, bonus: 0, used: 0, remaining: 50 }]),

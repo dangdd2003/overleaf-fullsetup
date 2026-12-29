@@ -126,6 +126,16 @@ describe('config', function () {
       expect(Object.isFrozen(loadConfig(BASE).allowedHosts)).to.be.true
     })
 
+    it('trusts the same proxies as web, only loopback by default', function () {
+      expect(loadConfig(BASE).trustedProxyIps).to.equal('loopback')
+      expect(
+        loadConfig({
+          ...BASE,
+          OVERLEAF_TRUSTED_PROXY_IPS: 'loopback,uniquelocal',
+        }).trustedProxyIps
+      ).to.equal('loopback,uniquelocal')
+    })
+
     describe('stdio', function () {
       it('serves the site given by OVERLEAF_SITE_URL instead of web', function () {
         const config = loadConfig(

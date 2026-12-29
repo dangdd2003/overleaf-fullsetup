@@ -3,10 +3,15 @@ import { expect } from 'chai'
 import sinon from 'sinon'
 import Settings from '@overleaf/settings'
 import {
+  changesChildCode,
+  changesRCode,
   escapingPath,
   introducedLatexEscape,
   latexEscapeFindings,
   LATEX_ESCAPE_MESSAGE,
+  namesFile,
+  newlyNamedFiles,
+  runsFile,
 } from '../../../app/src/AiAssistLatexGuard.mjs'
 import { normalizeProjectPath } from '../../../app/src/AiAssistProjectPath.mjs'
 import { redactSystemDetail } from '../../../app/src/AiAssistRedact.mjs'
@@ -108,6 +113,286 @@ describe('AI agent LaTeX guard', function () {
     expect(
       introducedLatexEscape('Hello', 'Hello\n\\write18{id}')
     ).to.include('shell:write18')
+  })
+
+  it('refuses names and commands spelled with ^^', function () {
+    for (const text of [
+      '\\input{^^2fetc/passwd}',
+      '\\input{^^oetc/passwd}',
+      '\\inp^^75t{/etc/passwd}',
+      '\\input{^^^^002fetc/passwd}',
+    ]) {
+      expect(refused(text), text).to.equal(true)
+    }
+    expect(refused('\\catcode`\\^^M=13 \\lccode`\\^^I=1')).to.equal(false)
+  })
+
+  it('refuses the other commands that read a file, and Lua left open', function () {
+    for (const text of [
+      '\\makeatletter\\@@input /etc/passwd ',
+      '\\subfile{/etc/passwd}',
+      '\\markdownInput{../x.md}',
+      '\\begin{luacode}\nos.execute("id")',
+    ]) {
+      expect(refused(text), text).to.equal(true)
+    }
+  })
+
+  it('reads a name as TeX does: quotes, comments, options and macros', function () {
+    for (const text of [
+      '\\input{"/etc/passwd"}',
+      '\\input "/etc/passwd"',
+      '\\input%\n/etc/passwd',
+      '\\input% x\n  {/etc/passwd}',
+      '\\input{.%\n./secret}',
+      '\\write1%\n8{id}',
+      '\\includegraphics[a={]}]{/etc/passwd}',
+      '\\def\\f{/etc/passwd }\\input\\f',
+      '\\input x.\\empty md',
+    ]) {
+      expect(refused(text), text).to.equal(true)
+    }
+    for (const text of [
+      '\\input{"my chapter.tex"}',
+      '\\input chapters/a\\relax',
+      '\\input\\jobname.ind',
+      '50\\% of \\input{a} % and \\input{b}',
+    ]) {
+      expect(refused(text), text).to.equal(false)
+    }
+    // Taking the comment sign away is what adds the reference
+    expect(
+      introducedLatexEscape('% \\input{/etc/passwd}', '\\input{/etc/passwd}')
+    ).to.not.equal(null)
+  })
+
+  it('finds a file that a document names in another way', function () {
+    for (const text of [
+      '\\input{output.md}',
+      '\\input{\\jobname.md}',
+      '\\input{\\jobname .md}',
+      '\\input{out%\n  put.md}',
+      '\\input{OUTPUT.MD}',
+      '\\renewcommand\\path[1]{\\input{#1}}\\path{output.md}',
+      '\\let\\path\\foo \\path{output.md}',
+    ]) {
+      expect(namesFile(text, 'output.md'), text).to.equal(true)
+      expect(newlyNamedFiles('', text), text).to.include('output.md')
+    }
+    expect(namesFile('See \\path{output.md}.', 'output.md')).to.equal(false)
+    expect(newlyNamedFiles('', 'See \\path{output.md}.')).to.deep.equal([])
+  })
+
+  it('takes a change to what R runs as code, in every way R writes it', function () {
+    const head = yaml => `---\n${yaml}\n---\n\nText.\n`
+    for (const [path, before, after] of [
+      ['a.Rmd', head('title: x'), head('params: {"x":!r system("id")}')],
+      ['a.Rmd', head('title: x'), head('x: !expr system("id")')],
+      ['a.Rmd', head('title: x'), head('x: !!expr system("id")')],
+      ['a.Rmd', head('title: x'), head('x: !<expr> system("id")')],
+      ['a.Rmd', head('title: x'), head('x: !%72 system("id")')],
+      ['a.Rmd', head('title: x'), head('%TAG !a! !\n--- {x: !a!r system("id")}')],
+      ['a.Rmd', head('title: x'), head('["a","b"]: 1\n? [a]\n:\t!r system("id")')],
+      ['a.Rmd', head('title: x\nd: !r 1'), head('title: x\nd: !r system("id")')],
+      ['a.Rmd', 'Text', 'Text\r```{r}\rsystem("id")\r```\r'],
+      ['a.Rmd', '```{r}\n1\nText', '```{r}\n1\nsystem("id")'],
+      ['a.Rtex', 'Text', '%% begin-rcode\n%% system("id")\n%% end.rcode'],
+      ['a.Rtex', 'Text', '..  {r}\n.. system("id")\n.. ..'],
+      ['a.Rnw', '<<a>>=\nText', '<<a>>=\nsystem("id")'],
+    ]) {
+      expect(changesRCode(path, before, after), after).to.equal(true)
+    }
+    for (const [path, before, after] of [
+      ['a.Rmd', head('title: Hello'), head('title: "Hello, world!"')],
+      ['a.Rmd', head('title: Hello'), head('title: Wow! It works!')],
+      ['a.Rmd', head('linkcolor: blue'), head('linkcolor: blue!50!black')],
+      ['a.Rmd', head('a: 1'), `${head('a: 1')}![A plot](a.png) and $x\\!y$`],
+      ['a.Rnw', '<<a>>=\n1\n@\nText', '<<a>>=\n1\n@\nMore text'],
+    ]) {
+      expect(changesRCode(path, before, after), after).to.equal(false)
+    }
+  })
+
+  it('takes a change to what LaTeX packages and the shell run as code', function () {
+    for (const text of [
+      '\\usepackage{pythontex}',
+      '\\usepackage[a={}]{amsmath, pythontex}',
+      '\\usepackage{%\n  pythontex}',
+      '\\input{pythontex.sty}',
+      '\\begin{pycode}\nimport os\n\\end{pycode}',
+      '\\pycode\nimport os\n\\endpycode',
+      '\\begin{asy}\nfile f=input("/etc/passwd");\n\\end{asy}',
+      '\\pyc{import os}',
+      '\\directlua{_G["o".."s"]["execute"]("id")}',
+      "\\begin{minted}{python'; id; '}",
+      '\\begin{minted}{lexer.py:Lexer -x}',
+      '\\usemintedstyle{a;id}',
+      '\\ExplSyntaxOn\\sys_shell_now:n {id}',
+      '\\ExplSyntaxOn\\sys_get_shell:nnN {id}{}\\x',
+      '\\newcount\\x \\x=18 \\immediate\\write\\x{id}',
+      '\\immediate\\write"12{id}',
+      '\\tikzset{external/system call={id}}',
+      '\\addplot gnuplot [raw gnuplot] {system("id")};',
+      '\\DeclareGraphicsRule{.x}{eps}{.x}{`id}',
+      '\\special{ps: (%pipe%id) (r) file}',
+      '\\psplot{0}{1}{(%pipe%id) (r) file}',
+      '\\begin{filecontents}[overwrite]{helper.py}\nimport os\n\\end{filecontents}',
+      '\\immediate\\openout3=.Rprofile',
+      '\\CatchFileDef{\\x}{/etc/passwd}{}',
+      '\\inc{../../secret}',
+    ]) {
+      expect(changesRCode('main.tex', 'Text', text), text).to.equal(true)
+      expect(changesRCode('a.Rnw', 'Text', text), text).to.equal(true)
+      expect(changesRCode('main.typ', 'Text', text), text).to.equal(false)
+    }
+    // What the document had is code too: its text runs
+    for (const [before, after] of [
+      ['\\write18{python fig.py}', '\\write18{id}'],
+      ['\\begin{pycode}\nx=1\n\\end{pycode}', '\\begin{pycode}\nx=2\n\\end{pycode}'],
+      ['\\begin{pycode}\nx=1', '\\begin{pycode}\nx=2'],
+    ]) {
+      expect(changesRCode('main.tex', before, after), after).to.equal(true)
+    }
+  })
+
+  it('takes ordinary writing for no code', function () {
+    for (const text of [
+      '\\usepackage{minted,listings,graphicx,svg}\n\\usemintedstyle{friendly}',
+      '\\begin{minted}[linenos,fontsize=\\small]{html+jinja}\nimport os; os.system("id")\n\\end{minted}',
+      '\\mintinline{c++}{a << b;}',
+      '\\includegraphics<1>[width=.5\\textwidth]{plots/a b.pdf}',
+      'We wrote it in Python, and the system call overhead of a shell or gnuplot is small.',
+      'Edit \\texttt{/etc/hosts} or \\path{../a} and call \\verb|function f() {}|.',
+      '``r\'\' is the radius, and $q+r $ the sum; x!y, \\index{a!b}',
+      '\\newwrite\\foo \\write\\@auxout{x}\\immediate\\write16{x}',
+      '\\begin{filecontents}{refs.bib}\n@book{a}\n\\end{filecontents}',
+      '\\input{chapters/python}',
+    ]) {
+      expect(changesRCode('main.tex', 'Text', text), text).to.equal(false)
+    }
+  })
+
+  it('knows the files that code in a document reads', function () {
+    for (const [doc, text, path] of [
+      ['a.Rmd', '```{r}\nsource("x.txt")\n```', 'x.txt'],
+      ['main.tex', '\\write18{python3 code/fig.py}', 'code/fig.py'],
+      ['main.tex', '\\begin{pycode}\nfrom helpers import f\n\\end{pycode}', 'helpers.py'],
+    ]) {
+      expect(runsFile(doc, text, path), text).to.equal(true)
+    }
+    expect(runsFile('main.tex', 'See fig.py.', 'fig.py')).to.equal(false)
+    expect(runsFile('main.tex', '\\inputminted{python}{fig.py}', 'fig.py')).to.equal(false)
+  })
+
+  it('knows the R code of a file that a document may take in as a child', function () {
+    expect(changesChildCode('a.md', 'x', '```{r}\n1\n```')).to.equal(true)
+    expect(changesChildCode('a.txt', 'x', '`r 1`')).to.equal(true)
+    expect(changesChildCode('a.tex', 'x', '\\Sexpr{1}')).to.equal(true)
+    expect(changesChildCode('a.tex', 'x', '``r\'\' is the radius')).to.equal(false)
+    expect(changesChildCode('a.md', 'x', '```r\n1\n```')).to.equal(false)
+  })
+
+  it('answers quickly for text made to be read again and again', function () {
+    const many = (text, count = 100_000) => text.repeat(count)
+    for (const text of [
+      many('\\input['),
+      many('\\input{'),
+      many('\\input[') + many('[]'),
+      '\\let\\a' + many(' ', 500_000),
+      many('\\begin{luacode}'),
+      many('\\directlua{'),
+      many('\\Sexpr{') + many('`r '),
+      many('\\path['),
+      many('`a``b```c', 50_000),
+      many('\\usepackage['),
+      many('\\begin{pycode}'),
+      many('\\py{'),
+      many('```{r}\n', 200_000),
+      many('{/etc/}', 200_000),
+      many('\\sys_shell_now:n{') + many('gnuplot{'),
+      '\\def' + many(' ', 500_000),
+      many(' ', 500_000) + '{',
+      many('{ ', 200_000) + many('{/etc/'),
+      many('\\') + many('%\n'),
+      '\\path' + many(' ') + 'x',
+      many('\\path  ') + many(' ') + 'x',
+      '\\sys_' + many('shell', 40_000) + '@',
+      '\\sys_shell:' + many('shell', 40_000) + '@',
+      '\\openout1 ' + many('a', 200_000),
+      many('\\begin{filecontents}[', 20_000),
+      many('\\begin{filecontents}[', 20_000) + ']' + many(' ', 200_000) + 'x',
+      many('~', 200_000) + '`',
+    ]) {
+      const from = Date.now()
+      introducedLatexEscape('', text)
+      introducedLatexEscape('', text, 'a.md')
+      introducedLatexEscape('', text, 'a.Rmd')
+      changesRCode('a.Rmd', '', text)
+      changesRCode('a.tex', '', text)
+      namesFile(text, 'a.md')
+      runsFile('a.tex', text, 'a.py')
+      newlyNamedFiles('', text)
+      expect(Date.now() - from, text.slice(0, 20)).to.be.below(5000)
+    }
+    // Not read to the end, so not allowed
+    expect(refused(many('\\input{') + '\\openin1=/etc/passwd')).to.equal(true)
+  }, 60_000)
+
+  it('finds a command however far its argument is pushed away', function () {
+    for (const count of [0, 1, 199, 200, 201, 100_000]) {
+      for (const space of [' ', '\t', '\n']) {
+        const pad = space.repeat(count)
+        const where = `${count} of ${JSON.stringify(space)}`
+        for (const text of [
+          `\\path${pad}{a}\\input{x.py}`,
+          `\\path${pad}\\input{x.py}`,
+          `\\inputminted${pad}{python}${pad}{a}{x.py}`,
+        ]) {
+          expect(namesFile(text, 'x.py'), where).to.equal(true)
+          expect(newlyNamedFiles('', text), where).to.include('x.py')
+        }
+        expect(namesFile(`\\path${pad}{x.py}`, 'x.py'), where).to.equal(false)
+        expect(refused(`\\input${pad}{/etc/passwd}`), where).to.equal(true)
+        for (const text of [
+          `\\usepackage${pad}{pythontex}`,
+          `\\usepackage${pad}\n{pythontex}`,
+          `\\usepackage[a]${pad}[b]${pad}{pythontex}`,
+          `\\mint${pad}{a;id}`,
+          `\\openout3=.Rprofile${pad}`,
+          `\\begin{filecontents}${pad}[overwrite]${pad}{x.py}`,
+          `\\begin${pad}{filecontents}${pad}{x.py${pad}}`,
+          `\\sys_shell_now:n${pad}{id}`,
+        ]) {
+          expect(changesRCode('main.tex', 'Text', text), `${where} ${text.slice(0, 30)}`).to.equal(true)
+        }
+        // The code itself is what is compared, not only that there is some
+        for (const command of ['\\directlua', '\\write18', '\\psplot{0}{1}{%}']) {
+          expect(
+            changesRCode(
+              'main.tex',
+              `${command}${pad}\n{print(1)}`,
+              `${command}${pad}\n{os.exit()}`
+            ),
+            `${where} ${command}`
+          ).to.equal(true)
+        }
+      }
+    }
+  })
+
+  it('finds a shell command with any text around its name', function () {
+    const long = 'shell'.repeat(20_000)
+    for (const text of [
+      `\\sys_${long}:n{id}`,
+      `\\sys_${long}_x@{id}`,
+      `\\sys_shell_${long}@`,
+      `\\ior_x_shell_open:Nn\\f{id}`,
+    ]) {
+      expect(changesRCode('main.tex', 'Text', text), text.slice(-20)).to.equal(true)
+    }
+    for (const text of ['\\sys_shell@{id}', '\\sys_x{id}', '\\openout1 notes.txt']) {
+      expect(changesRCode('main.tex', 'Text', text), text).to.equal(false)
+    }
   })
 
   it('reports the same findings for a path with and without spacing', function () {
@@ -310,6 +595,12 @@ describe('web fetch addresses', function () {
     }
     expect(error).to.exist
     expect(requestOnceFn.callCount).to.equal(1)
+  })
+
+  it('dials a host under the name that was checked', function () {
+    expect(parseFetchUrl('https://example.com./a?b#c').href).to.equal(
+      'https://example.com/a?b'
+    )
   })
 
   it('pins the connect-time lookup to public addresses', async function () {

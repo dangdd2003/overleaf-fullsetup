@@ -161,4 +161,40 @@ describe('equation: card', function () {
     expect(onIndex.calledWith(0)).to.equal(true)
     expect(screen.getByText('Also add \\usepackage{mathtools} to the preamble')).to.exist
   })
+
+  it('does not read as success without a preview or with problems', async function () {
+    const status = () =>
+      [...document.querySelectorAll('[role="status"]')]
+        .map(node => node.textContent)
+        .join(' ')
+
+    // a name the Typst preview cannot typeset
+    render(
+      <EquationCard
+        {...props({ typst: true, versions: [{ ...VERSION, body: 'foo' }] })}
+      />
+    )
+    expect(status()).to.include('No preview')
+    expect(status()).not.to.include('Typeset')
+    cleanup()
+
+    render(
+      <EquationCard
+        {...props({
+          versions: [
+            {
+              ...VERSION,
+              warnings: [{ kind: 'problem', message: 'May not compile' }],
+            },
+          ],
+        })}
+      />
+    )
+    expect(status()).to.include('Check before inserting')
+    expect(status()).not.to.include('Typeset')
+    expect(screen.getByRole('button', { name: /Insert/ })).to.have.property(
+      'disabled',
+      false
+    )
+  })
 })

@@ -90,7 +90,7 @@ export default function PauseSubscriptionModal() {
         <OLModalHeader style={{ border: 0 }} />
         <img
           src={PauseDuck}
-          alt="Need to duck out for a while?"
+          alt={t('need_to_duck_out_for_a_while')}
           style={{ display: 'block', margin: '-32px auto 0 auto' }}
         />
         {pauseError && <GenericErrorAlert />}

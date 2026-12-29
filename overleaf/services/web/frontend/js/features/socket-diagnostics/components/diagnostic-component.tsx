@@ -1,5 +1,6 @@
 import React from 'react'
 import classnames from 'classnames'
+import { useTranslation } from 'react-i18next'
 import type { ConnectionStatus } from './types'
 import { Badge, Button } from 'react-bootstrap'
 import Notification from '@/shared/components/notification'
@@ -11,11 +12,20 @@ const variants = {
   disconnected: 'danger',
 }
 
-export const ConnectionBadge = ({ state }: { state: ConnectionStatus }) => (
-  <Badge className="px-2 py-1" bg={variants[state]}>
-    {state}
-  </Badge>
-)
+export const ConnectionBadge = ({ state }: { state: ConnectionStatus }) => {
+  const { t } = useTranslation()
+  const labels = {
+    connected: t('connected'),
+    connecting: t('connecting'),
+    disconnected: t('disconnected'),
+  }
+
+  return (
+    <Badge className="px-2 py-1" bg={variants[state]}>
+      {labels[state]}
+    </Badge>
+  )
+}
 
 export const DiagnosticItem = ({
   icon,

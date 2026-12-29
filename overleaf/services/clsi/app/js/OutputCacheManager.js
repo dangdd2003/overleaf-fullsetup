@@ -9,6 +9,7 @@ import crypto from 'node:crypto'
 import Metrics from '@overleaf/metrics'
 import OutputFileOptimiser from './OutputFileOptimiser.js'
 import ContentCacheManager from './ContentCacheManager.js'
+import { copyFile, within } from './UntrustedFiles.js'
 import {
   QueueLimitReachedError,
   TimedOutError,
@@ -365,14 +366,20 @@ export default OutputCacheManager = {
                 if (!shouldCopy) {
                   return cb()
                 }
-                OutputCacheManager._copyFile(src, dst, dirCache, err => {
-                  if (err) {
-                    return cb(err)
+                OutputCacheManager._copyFile(
+                  compileDir,
+                  file.path,
+                  dst,
+                  dirCache,
+                  err => {
+                    if (err) {
+                      return cb(err)
+                    }
+                    file.build = buildId
+                    results.push(file)
+                    cb()
                   }
-                  file.build = buildId
-                  results.push(file)
-                  cb()
-                })
+                )
               }
             )
           },
@@ -587,7 +594,13 @@ export default OutputCacheManager = {
               if (!shouldArchive) {
                 return cb()
               }
-              OutputCacheManager._copyFile(src, dst, dirCache, cb)
+              OutputCacheManager._copyFile(
+                compileDir,
+                file.path,
+                dst,
+                dirCache,
+                cb
+              )
             }
           )
         },
@@ -707,7 +720,8 @@ export default OutputCacheManager = {
     }
   },
 
-  _copyFile(src, dst, dirCache, callback) {
+  _copyFile(compileDir, path, dst, dirCache, callback) {
+    const src = Path.join(compileDir, path)
     OutputCacheManager._ensureParentExists(dst, dirCache, err => {
       if (err) {
         logger.warn(
@@ -717,7 +731,7 @@ export default OutputCacheManager = {
         return callback(err, false)
       }
       // copy output file into the cache
-      fs.copyFile(src, dst, function (err) {
+      const onCopied = err => {
         if (err?.code === 'ENOENT') {
           logger.warn(
             { err, file: src },
@@ -733,11 +747,16 @@ export default OutputCacheManager = {
             // in the docker container
             callback()
           } else {
-            // call the optimiser for the file too
-            OutputFileOptimiser.optimiseFile(src, dst, callback)
+            // call the optimiser for the file too, on our copy: the compile
+            // can still change src
+            OutputFileOptimiser.optimiseFile(dst, dst, callback)
           }
         }
-      })
+      }
+      within(compileDir, path, file => copyFile(file, dst)).then(
+        () => onCopied(),
+        onCopied
+      )
     })
   },
 

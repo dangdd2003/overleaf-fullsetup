@@ -20,7 +20,7 @@ import {
 import { reviewTooltipField } from '@/features/source-editor/extensions/review-tooltip'
 import { buildAddNewCommentRangeEffect } from '@/features/source-editor/extensions/add-comment'
 import { selectHighlightedOrNearestToken } from '@/features/source-editor/utils/select-highlighted-or-nearest-token'
-import { EditorSelection } from '@codemirror/state'
+import { EditorSelection, type EditorState } from '@codemirror/state'
 import { EditorView, getTooltip } from '@codemirror/view'
 import usePreviousValue from '@/shared/hooks/use-previous-value'
 import { useLayoutContext } from '@/shared/context/layout-context'
@@ -43,19 +43,23 @@ const CM_LINE_RIGHT_PADDING = 8
 const TOOLTIP_SHOW_DELAY = 120
 
 type ReviewTooltipMenuAction = {
-  import: { default: ComponentType; isAvailable?: () => boolean }
+  import: {
+    default: ComponentType
+    isAvailable?: (state?: EditorState) => boolean
+  }
   path: string
 }
 
 // Extra rows from modules, shown under "Add comment". Each module decides at
-// runtime whether its row exists via its `isAvailable` export.
+// runtime whether its row exists via its `isAvailable` export, which gets the
+// editor state when the menu is shown.
 const reviewTooltipMenuActions = importOverleafModules(
   'reviewTooltipMenuActions'
 ) as ReviewTooltipMenuAction[]
 
-function availableReviewTooltipMenuActions() {
+function availableReviewTooltipMenuActions(state: EditorState) {
   return reviewTooltipMenuActions.filter(
-    ({ import: { isAvailable } }) => isAvailable?.() ?? true
+    ({ import: { isAvailable } }) => isAvailable?.(state) ?? true
   )
 }
 
@@ -81,7 +85,10 @@ const ReviewTooltipMenu: FC<{ reviewFeaturesVisible?: boolean }> = ({
   const { openReviewPanel } = useReviewPanelLayout()
   const tooltipState = state.field(reviewTooltipField, false)
   const previousTooltipState = usePreviousValue(tooltipState)
-  const actions = useMemo(availableReviewTooltipMenuActions, [])
+  const actions = useMemo(
+    () => availableReviewTooltipMenuActions(state),
+    [state]
+  )
   const canComment = reviewFeaturesVisible && permissions.comment
   const hasContent = canComment || actions.length > 0
 

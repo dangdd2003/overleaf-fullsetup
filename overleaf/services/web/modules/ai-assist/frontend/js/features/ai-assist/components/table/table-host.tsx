@@ -36,6 +36,8 @@ import { colorTableReady } from '../../table/packages'
 import { givenValues } from '../../table/values'
 import { TableDialog } from './table-dialog'
 import { TableCard } from './table-card'
+import { isTypst } from '../../writing-tools/typst'
+import { typstHints, typstLabelsIn } from '../../equation/typst'
 import '../../../../../stylesheets/ai-assist.scss'
 
 /**
@@ -71,6 +73,7 @@ export function TableHostView({
   const metadata = useContext(MetadataContext)
   const loadSource = useProjectSource()
   const [addPackages, setAddPackages] = useState(true)
+  const typst = isTypst(state)
 
   /** The facts and the first message: read once per Generate. */
   const prepare = async ({ extra, prompt, image }: GeneratorRun<TableFacts, TableExtra>) => {
@@ -78,15 +81,16 @@ export function TableHostView({
     const loaded = projectPackages(source)
     const docClass = projectClass(source)
     const whole = flattenDocument(source)
-    const hints = documentHints(extra.doc)
+    const hints = typst ? typstHints(extra.doc) : documentHints(extra.doc)
+    const readLabels = typst ? typstLabelsIn : labelsIn
     const labels = new Set([
       ...(metadata?.labels ?? []),
-      ...labelsIn(whole),
-      ...labelsIn(extra.doc),
+      ...readLabels(whole),
+      ...readLabels(extra.doc),
     ])
     const habits = tableHabits(whole, labels, loaded)
     const { before, after } = contextAround(extra.doc, extra.range.from, extra.range.to)
-    const selectedLabels = extra.selection?.kind === 'table' ? [...labelsIn(extra.selection.text)] : []
+    const selectedLabels = extra.selection?.kind === 'table' ? [...readLabels(extra.selection.text)] : []
     const facts: TableFacts = {
       where: extra.where,
       habits,
@@ -100,7 +104,8 @@ export function TableHostView({
         lineAfter: extra.range.lineAfter,
         indent: extra.range.indent,
       },
-      values: givenValues(prompt, extra.selection),
+      values: givenValues(prompt, extra.selection, typst),
+      typst,
     }
     const content = buildTableMessage({
       docClass,
@@ -114,6 +119,7 @@ export function TableHostView({
       selection: extra.selection,
       imageAttached: image !== null,
       prompt,
+      typst,
     })
     const messages: AgentMessage[] = [
       image
@@ -200,7 +206,7 @@ export function TableHostView({
     const doc = view.state.doc.toString()
     const range = blockRange(doc, anchor)
     const text = doc.slice(anchor.from, anchor.to)
-    const selection = text.trim() ? { kind: selectionKind(text), text } : null
+    const selection = text.trim() ? { kind: selectionKind(text, typst), text } : null
     view.dispatch({ effects: startTableReview.of({ from: range.from, to: range.to }) })
     run.begin(titleFor(selection, run.draft.image !== null), { doc, where, range, selection })
   }

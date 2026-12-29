@@ -6,7 +6,6 @@ import {
 } from '@codemirror/state'
 import {
   EditorView,
-  hoverTooltip,
   keymap,
   showTooltip,
   Tooltip,
@@ -17,6 +16,7 @@ import { CompletionContext, CompletionResult } from '@codemirror/autocomplete'
 import { syntaxTree } from '@codemirror/language'
 import { pythonLanguage } from '@codemirror/lang-python'
 import type { TFunction } from 'i18next'
+import { hoverCard } from '@/features/source-editor/extensions/hover-card'
 import { debugConsole } from '@/utils/debugging'
 import { createPythonWorker } from '../create-python-worker'
 import { WorkerClient } from './worker-client'
@@ -135,15 +135,21 @@ export const completionSource =
 
 function buildSignature({ name, params, index }: Signature) {
   const dom = document.createElement('div')
-  dom.className = 'python-tooltip python-tooltip-code'
-  dom.append(`${name}(`)
+  dom.className = 'ol-cm-math-tooltip-container'
+  const box = document.createElement('div')
+  box.className = 'ol-cm-math-tooltip ol-cm-hover-card'
+  const text = document.createElement('div')
+  text.className = 'python-tooltip-code'
+  box.append(text)
+  dom.append(box)
+  text.append(`${name}(`)
   params.forEach((param, i) => {
-    if (i > 0) dom.append(', ')
+    if (i > 0) text.append(', ')
     const element = document.createElement(i === index ? 'strong' : 'span')
     element.textContent = param
-    dom.append(element)
+    text.append(element)
   })
-  dom.append(')')
+  text.append(')')
   return dom
 }
 
@@ -228,11 +234,12 @@ const signatureHelp = (options: JediOptions): Extension => [
 ]
 
 const hoverDocs = (options: JediOptions) =>
-  hoverTooltip(
-    async (view, pos) => {
-      const { state } = view
+  hoverCard({
+    find(state, pos) {
       const word = state.wordAt(pos)
-      if (!word || isText(nodeAt(state, pos, 1).name)) return null
+      return word && !isText(nodeAt(state, pos, 1).name) ? word : null
+    },
+    async load(word, state) {
       const answer = await ask('hover', state, word.from, options)
       if (!answer) return null
       const { docs, definition } = answer
@@ -244,35 +251,26 @@ const hoverDocs = (options: JediOptions) =>
       const target = isDefinition ? null : definition
       if (!docs && !target) return null
 
-      return {
-        pos: word.from,
-        end: word.to,
-        above: true,
-        create() {
-          const dom = document.createElement('div')
-          dom.className = 'python-tooltip'
-          if (docs) {
-            const text = document.createElement('div')
-            text.className = 'python-tooltip-code'
-            text.textContent = docs
-            dom.append(text)
-          }
-          if (target) {
-            const button = document.createElement('button')
-            button.type = 'button'
-            button.className = 'btn btn-link btn-sm'
-            button.textContent = options.t('go_to_definition')
-            button.addEventListener('click', () =>
-              options.openDefinition(target)
-            )
-            dom.append(button)
-          }
-          return { dom }
-        },
+      return () => {
+        const text = document.createElement('div')
+        text.className = 'python-tooltip-code'
+        text.textContent = docs || state.sliceDoc(word.from, word.to)
+        return {
+          elements: [text],
+          note: target ? `${target.path}:${target.line}` : undefined,
+          actions: target
+            ? [
+                {
+                  icon: 'link',
+                  label: options.t('go_to_definition'),
+                  run: () => options.openDefinition(target),
+                },
+              ]
+            : [],
+        }
       }
     },
-    { hideOnChange: true }
-  )
+  })
 
 const goToDefinition = (options: JediOptions) => (view: EditorView) => {
   const { state } = view

@@ -88,7 +88,7 @@ describe('HistoryResourceWriter', function () {
       default: { writeOutputFileIfNeeded: sinon.stub().resolves() },
     }))
     vi.doMock('../../../app/js/DraftModeManager', () => ({
-      default: { PREFIX: '' },
+      default: { PREFIX: '\\draft ' },
     }))
     vi.doMock('../../../app/js/CLSICacheHandler', () => ({
       default: { downloadHistorySnapshot: sinon.stub().resolves(false) },
@@ -174,20 +174,38 @@ describe('HistoryResourceWriter', function () {
     })
   })
 
+  describe('draft mode', function () {
+    for (const [compiler, rootResourcePath, changed] of [
+      ['pdflatex', 'root.tex', true],
+      ['typst', 'root.typ', false],
+    ]) {
+      it(`${changed ? 'changes' : 'does not change'} the main file for ${compiler}`, async function (ctx) {
+        ctx.rawSnapshot.files[rootResourcePath] = { content: '= Title' }
+        await ctx.sync({ compiler, rootResourcePath, draft: true })
+        const content = fs.readFileSync(
+          Path.join(ctx.compileDir, rootResourcePath),
+          'utf-8'
+        )
+        expect(content.endsWith('= Title')).to.equal(true)
+        expect(content !== '= Title').to.equal(changed)
+      })
+    }
+  })
+
   describe('slow-list-gated conversion', function () {
     it('does not convert PNGs until they are known to be slow, then converts once', async function (ctx) {
       // Sync 1: no slow-list yet -> the PNG is downloaded normally, not converted.
       await ctx.sync()
       expect(ctx.downloadUrlToFile.callCount).to.equal(1)
-      expect(ctx.downloadUrlToFile.getCall(0).args[3]).to.equal(
-        Path.join(ctx.compileDir, 'fig.png')
-      )
+      expect(
+        fs.readFileSync(Path.join(ctx.compileDir, 'fig.png'), 'utf-8')
+      ).to.equal('png-bytes')
       expect(ctx.downloadUrlToFile).to.have.been.calledOnce
       expect(ctx.downloadUrlToFile).to.have.been.calledWithMatch(
         ctx.projectId,
         sinon.match.string,
         null,
-        Path.join(ctx.compileDir, 'fig.png'),
+        sinon.match(/\/fig\.png$/), // through the open folder
         sinon.match.date
       )
       expect(ctx.convertPng.called).to.equal(false)

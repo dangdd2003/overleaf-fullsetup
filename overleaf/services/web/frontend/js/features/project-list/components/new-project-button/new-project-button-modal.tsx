@@ -14,6 +14,8 @@ const ImportDocumentModal = lazy(() => import('./import-document-modal'))
 export type NewProjectButtonModalVariant =
   | 'blank_project'
   | 'example_project'
+  | 'blank_typst_project'
+  | 'example_typst_project'
   | 'upload_project'
   | 'import_from_github'
   | 'import_from_gitlab'
@@ -74,6 +76,22 @@ function NewProjectButtonModal({
       return <BlankProjectModal onHide={onHide} initialTags={initialTags} />
     case 'example_project':
       return <ExampleProjectModal onHide={onHide} initialTags={initialTags} />
+    case 'blank_typst_project':
+      return (
+        <BlankProjectModal
+          onHide={onHide}
+          initialTags={initialTags}
+          template="blank_typst"
+        />
+      )
+    case 'example_typst_project':
+      return (
+        <ExampleProjectModal
+          onHide={onHide}
+          initialTags={initialTags}
+          template="example_typst"
+        />
+      )
     case 'upload_project':
       if (BulkImportModal && getMeta('ol-ExposedSettings').bulkImportEnabled) {
         return <BulkImportModal onHide={onHide} openProject={openProject} />

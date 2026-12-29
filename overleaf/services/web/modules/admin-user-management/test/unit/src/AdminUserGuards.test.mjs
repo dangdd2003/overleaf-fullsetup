@@ -2,7 +2,10 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import {
   ensureCanModifyAdmin,
   ensureCanDeleteUser,
+  ensureCanSuspendUser,
+  ensureOtherAdminAvailable,
   isObjectIdString,
+  isSameUser,
   countActiveAdmins,
   BadRequestError,
   ForbiddenError,
@@ -46,6 +49,7 @@ describe('AdminUserGuards', () => {
       expect(db.users.countDocuments).toHaveBeenCalledWith({
         isAdmin: true,
         suspended: { $ne: true },
+        loginCount: { $gt: 0 },
       })
     })
 
@@ -80,7 +84,7 @@ describe('AdminUserGuards', () => {
     })
 
     it('still blocks demoting an active admin when only one active admin exists', async () => {
-      db.users.findOne.mockResolvedValue({ isAdmin: true, suspended: false })
+      db.users.findOne.mockResolvedValue({ isAdmin: true, suspended: false, loginCount: 4 })
       db.users.countDocuments.mockResolvedValue(1)
 
       await expect(
@@ -99,7 +103,7 @@ describe('AdminUserGuards', () => {
 
     it('throws ForbiddenError if deleting the last active administrator', async () => {
       db.users.countDocuments.mockResolvedValue(1)
-      const targetAdmin = { _id: 'admin-2', isAdmin: true }
+      const targetAdmin = { _id: 'admin-2', isAdmin: true, loginCount: 4 }
 
       await expect(
         ensureCanDeleteUser('admin-1', targetAdmin)
@@ -118,7 +122,7 @@ describe('AdminUserGuards', () => {
 
     it('allows deleting an administrator when multiple active admins exist', async () => {
       db.users.countDocuments.mockResolvedValue(2)
-      const targetAdmin = { _id: 'admin-2', isAdmin: true }
+      const targetAdmin = { _id: 'admin-2', isAdmin: true, loginCount: 4 }
 
       await expect(
         ensureCanDeleteUser('admin-1', targetAdmin)
@@ -133,6 +137,71 @@ describe('AdminUserGuards', () => {
       ).resolves.not.toThrow()
       expect(db.users.countDocuments).not.toHaveBeenCalled()
     })
+  })
+})
+
+describe('an admin who never logged in, next to one active admin', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    db.users.countDocuments = vi.fn().mockResolvedValue(1)
+  })
+
+  it.each([0, undefined])('can be demoted, suspended and deleted (loginCount %s)', async loginCount => {
+    const target = { _id: 'admin-2', isAdmin: true, loginCount }
+    db.users.findOne.mockResolvedValue(target)
+    await expect(ensureCanModifyAdmin('admin-1', 'admin-2', false)).to.be.fulfilled
+    await expect(ensureCanSuspendUser('admin-1', target)).to.be.fulfilled
+    await expect(ensureCanDeleteUser('admin-1', target)).to.be.fulfilled
+  })
+
+  it('leaves the last admin who did log in protected', async () => {
+    const target = { _id: 'admin-2', isAdmin: true, loginCount: 1 }
+    db.users.findOne.mockResolvedValue(target)
+    for (const attempt of [
+      ensureCanModifyAdmin('admin-1', 'admin-2', false),
+      ensureCanSuspendUser('admin-1', target),
+      ensureCanDeleteUser('admin-1', target),
+    ]) {
+      await expect(attempt).to.be.rejectedWith(ForbiddenError, 'cannot_modify_last_admin')
+    }
+  })
+})
+
+describe('own account in another letter case', () => {
+  const own = '65abcdef65abcdef65abcdef'
+
+  it('is the same user', () => {
+    expect(isSameUser(own, own.toUpperCase())).toBe(true)
+    expect(isSameUser(own, '65abcdef65abcdef65abcde0')).toBe(false)
+  })
+
+  it('cannot be demoted, suspended or deleted', async () => {
+    const other = own.toUpperCase()
+    await expect(ensureCanModifyAdmin(own, other, false)).to.be.rejectedWith(BadRequestError, 'cannot_demote_self')
+    await expect(ensureCanSuspendUser(own, { _id: other })).to.be.rejectedWith(BadRequestError, 'cannot_change_own_account')
+    await expect(ensureCanDeleteUser(own, { _id: other })).to.be.rejectedWith(BadRequestError, 'cannot_delete_self')
+  })
+})
+
+describe('ensureOtherAdminAvailable', () => {
+  it('does not count an admin who never logged in', async () => {
+    db.users.countDocuments = vi.fn().mockResolvedValue(0)
+    await expect(
+      ensureOtherAdminAvailable({ _id: 'a', isAdmin: true, loginCount: 1 }, { distinct: async () => ['b'] })
+    ).to.be.rejectedWith(ForbiddenError, 'cannot_modify_last_admin')
+    expect(db.users.countDocuments).toHaveBeenCalledWith({
+      _id: { $nin: ['b', 'a'] },
+      isAdmin: true,
+      suspended: { $ne: true },
+      loginCount: { $gt: 0 },
+    })
+  })
+
+  it('lets an admin who never logged in go, as that leaves as many as before', async () => {
+    db.users.countDocuments = vi.fn().mockResolvedValue(0)
+    await expect(
+      ensureOtherAdminAvailable({ _id: 'a', isAdmin: true }, { distinct: async () => [] })
+    ).to.be.fulfilled
   })
 })
 
@@ -152,12 +221,13 @@ describe('isObjectIdString', () => {
 })
 
 describe('countActiveAdmins', () => {
-  it('counts unsuspended admins', async () => {
+  it('counts unsuspended admins who have logged in', async () => {
     db.users.countDocuments = vi.fn().mockResolvedValue(3)
     expect(await countActiveAdmins()).toBe(3)
     expect(db.users.countDocuments).toHaveBeenCalledWith({
       isAdmin: true,
       suspended: { $ne: true },
+      loginCount: { $gt: 0 },
     })
   })
 })

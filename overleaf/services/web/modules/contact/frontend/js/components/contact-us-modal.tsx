@@ -162,6 +162,9 @@ function ContactUsModalContent({
                 <option value="logging_in_or_managing_your_account">
                   {t('logging_in_or_managing_your_account')}
                 </option>
+                <option value="contacting_the_maintainer">
+                  {t('contacting_the_maintainer')}
+                </option>
                 <option value="other">{t('other')}</option>
               </OLFormSelect>
               {errorText('subSubject')}

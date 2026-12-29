@@ -4,6 +4,7 @@ const getAccess = vi.hoisted(() => vi.fn())
 const LibraryManager = vi.hoisted(() => ({
   LibraryError: class extends Error {},
   listEntries: vi.fn(async () => ({ entries: [], usedBytes: 7 })),
+  countTrashed: vi.fn(async () => 4),
 }))
 const pass = (req, res, next) => next()
 
@@ -45,9 +46,9 @@ const add = method => (path, ...handlers) => {
 }
 LibraryRouter.apply({ get: add('get'), post: add('post'), patch: add('patch') })
 
-async function list(req) {
+async function list(req, path = '/library/references') {
   const res = { status: vi.fn(() => res), json: vi.fn(() => res) }
-  for (const handler of routes['get /library/references']) {
+  for (const handler of routes[`get ${path}`]) {
     const next = vi.fn()
     await handler(req, res, next)
     if (next.mock.calls.length === 0) break
@@ -74,6 +75,16 @@ describe('LibraryRouter', () => {
     })
     await list(request())
     expect(getAccess).toHaveBeenCalledTimes(2)
+  })
+
+  it('counts the references in the trash of the account', async () => {
+    getAccess.mockResolvedValue({ library: true })
+    const res = await list(
+      { session: { userId: 'u1' }, query: {} },
+      '/library/references/trashed-count'
+    )
+    expect(LibraryManager.countTrashed).toHaveBeenCalledWith('u1')
+    expect(res.json).toHaveBeenCalledWith({ count: 4 })
   })
 
   it('answers 403 without My Library', async () => {

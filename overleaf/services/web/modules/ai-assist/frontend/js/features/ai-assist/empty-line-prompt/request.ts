@@ -38,7 +38,10 @@ export function buildEmptyLineRequest({
   })
 }
 
-/** Ghost text is LaTeX only: an answer or a refusal shows nothing. */
+/**
+ * The bar runs in LaTeX and Typst files. `latex` is the reply's tag for text
+ * to insert in either: an answer or a refusal shows nothing.
+ */
 export function shapeLatex(raw: string, done: boolean): ShapedText {
   const parsed = parseReply(raw, done, 'latex')
   return { text: parsed.kind === 'latex' ? parsed.text : '' }

@@ -79,6 +79,9 @@ const fake = vi.hoisted(() => {
       }
       return { modifiedCount }
     },
+    async countDocuments(filter) {
+      return docs.filter(doc => matches(doc, filter)).length
+    },
     async deleteMany(filter) {
       const before = docs.length
       for (let i = docs.length - 1; i >= 0; i--) {
@@ -89,6 +92,18 @@ const fake = vi.hoisted(() => {
   }
   return { ObjectId, docs, collection, matches }
 })
+
+const lock = vi.hoisted(() => ({ held: [] }))
+vi.mock('../../../../../app/src/infrastructure/LockManager.mjs', () => ({
+  default: {
+    promises: {
+      runWithLock: async (namespace, id, task) => {
+        lock.held.push([namespace, id])
+        return await task()
+      },
+    },
+  },
+}))
 
 vi.mock('../../../../../app/src/infrastructure/mongodb.mjs', () => ({
   ObjectId: fake.ObjectId,
@@ -241,6 +256,7 @@ describe('My Library store', () => {
     expect((await LibraryManager.listEntries(USER)).entries.length).toBe(0)
     const { entries: trashed } = await LibraryManager.listEntries(USER, { trashed: true })
     expect(trashed.map(e => e.key)).toEqual(['k1'])
+    expect(await LibraryManager.countTrashed(USER)).toBe(1)
 
     // A new entry takes the key while the first one is in the trash
     await LibraryManager.addEntries(
@@ -251,6 +267,17 @@ describe('My Library store', () => {
     await LibraryManager.restoreEntries(USER, [entry.id], { limitBytes: LIMIT })
     const keys = (await LibraryManager.listEntries(USER)).entries.map(e => e.key)
     expect(keys).toEqual(['k1', 'k1'])
+    expect(await LibraryManager.countTrashed(USER)).toBe(0)
+  })
+
+  it('holds the lock of the user, shared by all web processes, while it adds', async () => {
+    lock.held.length = 0
+    await LibraryManager.addEntries(
+      USER,
+      [{ type: 'misc', key: 'e1', fields: { note: 'x' } }],
+      { limitBytes: LIMIT }
+    )
+    expect(lock.held).toEqual([['library-write', USER]])
   })
 
   it('allows an edit that does not grow the entry when over the cap', async () => {

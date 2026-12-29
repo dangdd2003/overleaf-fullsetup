@@ -177,7 +177,7 @@ describe('RequestParser', () => {
       ctx.callback
         .calledWithMatch({
           message:
-            'compiler attribute should be one of: pdflatex, latex, xelatex, lualatex, phitex',
+            'compiler attribute should be one of: pdflatex, latex, xelatex, lualatex, phitex, typst',
         })
         .should.equal(true)
     })
@@ -186,6 +186,33 @@ describe('RequestParser', () => {
       ctx.callback
         .calledWithMatch(sinon.match.instanceOf(ctx.Errors.InvalidParameter))
         .should.equal(true)
+    })
+  })
+
+  describe('with Typst', () => {
+    it('has draft mode, but not png2pdf, which is for LaTeX', ctx => {
+      const parse = compiler => {
+        Object.assign(ctx.validRequest.compile.options, {
+          compiler,
+          draft: true,
+          png2pdf: true,
+        })
+        ctx.RequestParser.parse(ctx.validRequest, ctx.callback)
+        const { draft, png2pdf } = ctx.callback.lastCall.args[1]
+        return { compiler, draft, png2pdf }
+      }
+      expect(parse('pdflatex')).to.include({ draft: true, png2pdf: true })
+      expect(parse('typst')).to.include({ draft: true, png2pdf: false })
+    })
+
+    it('takes a version, and nothing that could name another program', ctx => {
+      const { options } = ctx.validRequest.compile
+      options.typstVersion = '0.12.0'
+      ctx.RequestParser.parse(ctx.validRequest, ctx.callback)
+      expect(ctx.callback.lastCall.args[1].typstVersion).to.equal('0.12.0')
+      options.typstVersion = '../sh'
+      ctx.RequestParser.parse(ctx.validRequest, ctx.callback)
+      expect(ctx.callback.lastCall.args[0]).to.be.an('error')
     })
   })
 

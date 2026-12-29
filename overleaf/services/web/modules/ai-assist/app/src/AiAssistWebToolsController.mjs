@@ -32,6 +32,7 @@ function pickResultFields(result) {
     'published',
     'page',
     'totalPages',
+    'liveSearchFailed',
   ]) {
     if (result[key] !== undefined) picked[key] = result[key]
   }

@@ -21,6 +21,8 @@ const CONVERSION_CONFIGS = {
   docx: { extension: 'docx' },
   markdown: { extension: 'zip' },
   html: { extension: 'zip' },
+  html5: { extension: 'zip' },
+  epub: { extension: 'epub' },
 }
 
 // Shared by every multer route: validate the schema and, if that fails,
@@ -189,7 +191,7 @@ const convertProjectToDocumentSchema = z.object({
   // and compileGroup to this route's URL (same as CompileController.js's
   // clsiRoutingQueryFields), so the strict query schema must allow them too.
   query: z.strictObject({
-    type: z.enum(['docx', 'markdown', 'html']),
+    type: z.enum(['docx', 'markdown', 'html', 'html5', 'epub']),
     responseFormat: z.enum(['json', 'stream']).optional().default('stream'),
     compileBackendClass: zz.compileBackendClass().optional(),
     compileGroup: zz.compileGroup().optional(),
@@ -209,7 +211,7 @@ const convertProjectToDocumentFallbackSchema = z.object({
     user_id: z.string(),
   }),
   query: z.object({
-    type: z.enum(['docx', 'markdown', 'html']),
+    type: z.enum(['docx', 'markdown', 'html', 'html5', 'epub']),
     responseFormat: z.enum(['json', 'stream']).optional().default('stream'),
   }),
   body: compileRequestBodySchema,
@@ -293,7 +295,8 @@ async function convertProjectToDocument(req, res) {
         conversionId,
         conversionDir,
         request.rootResourcePath,
-        type
+        type,
+        request
       )
 
     const outputName = `output.${config.extension}`

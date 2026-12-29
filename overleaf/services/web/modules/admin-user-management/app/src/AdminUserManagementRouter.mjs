@@ -5,6 +5,7 @@ import RateLimiterMiddleware from '../../../../app/src/Features/Security/RateLim
 import { RateLimiter } from '../../../../app/src/infrastructure/RateLimiter.mjs'
 import Features from '../../../../app/src/infrastructure/Features.mjs'
 import AuthenticationController from '../../../../app/src/Features/Authentication/AuthenticationController.mjs'
+import SessionManager from '../../../../app/src/Features/Authentication/SessionManager.mjs'
 import CaptchaMiddleware from '../../../../app/src/Features/Captcha/CaptchaMiddleware.mjs'
 import UserEmailsController from '../../../../app/src/Features/User/UserEmailsController.mjs'
 import AdminUserManagementController from './AdminUserManagementController.mjs'
@@ -14,7 +15,7 @@ import AdminUserCredentialsRoutes from './AdminUserCredentialsRoutes.mjs'
 import AdminUserIntegrationsRoutes from './AdminUserIntegrationsRoutes.mjs'
 import AdminUserProjectsRoutes from './AdminUserProjectsRoutes.mjs'
 import AdminStatsRoutes from './AdminStatsRoutes.mjs'
-import { isObjectIdString } from './AdminUserGuards.mjs'
+import { isObjectIdString, isSameUser } from './AdminUserGuards.mjs'
 
 // Self-service secondary email code flow (per user, hard-coded)
 const SECONDARY_EMAIL_SEND_RATE_LIMIT = { points: 5, duration: 10 * 60 }
@@ -26,6 +27,20 @@ function refuseWithExternalLogin(req, res, next) {
   res.status(403).json({
     message: { text: req.i18n.translate('primary_email_external_login') },
   })
+}
+
+// The same on the admin route: an admin must not lose their own login
+function refuseOwnWithExternalLogin(req, res, next) {
+  if (
+    !Features.externalAuthenticationSystemUsed() ||
+    !isSameUser(
+      SessionManager.getLoggedInUserId(req.session),
+      req.params.userId
+    )
+  ) {
+    return next()
+  }
+  res.status(400).json({ error: 'cannot_change_own_account' })
 }
 
 export default {
@@ -71,11 +86,16 @@ export default {
       AuthorizationMiddleware.ensureUserIsSiteAdmin
     )
 
-    // Route ids are checked once, strictly, before any handler reads them
-    const requireIdParam = (errorCode) => (req, res, next, id) => {
-      if (!req.path.startsWith('/admin/users/')) return next()
-      if (isObjectIdString(id)) return next()
-      res.status(400).json({ error: errorCode })
+    // Route ids are checked once, strictly, before any handler reads them, and
+    // lowercased as in the session and in Redis keys. Express matches the path
+    // in any letter case.
+    const requireIdParam = (errorCode) => (req, res, next, id, name) => {
+      if (!req.path.toLowerCase().startsWith('/admin/users/')) return next()
+      if (!isObjectIdString(id)) {
+        return res.status(400).json({ error: errorCode })
+      }
+      req.params[name] = id.toLowerCase()
+      next()
     }
     webRouter.param('userId', requireIdParam('invalid_user_id'))
     webRouter.param('projectId', requireIdParam('invalid_project_id'))
@@ -245,6 +265,7 @@ export default {
       '/admin/users/api/users/:userId/emails/set-primary',
       rateLimit,
       AuthorizationMiddleware.ensureUserIsSiteAdmin,
+      refuseOwnWithExternalLogin,
       AdminUserManagementController.setPrimaryEmail
     )
 

@@ -6,6 +6,7 @@ import os from 'node:os'
 import Settings from '@overleaf/settings'
 import store, {
   MAX_CHECKPOINTS_PER_CHAT,
+  MAX_CHECKPOINT_BYTES_PER_USER,
   saveCheckpoint,
   getCheckpoint,
   checkRewind,
@@ -110,7 +111,7 @@ describe('AiAssistCheckpointStore', function () {
 
   describe('saveCheckpoint and getCheckpoint', function () {
     it('saves and retrieves a checkpoint', async function () {
-      const saved = await saveCheckpoint(PROJECT, USER, CHAT_ID, MSG_ID_1, {
+      const { added, ...saved } = await saveCheckpoint(PROJECT, USER, CHAT_ID, MSG_ID_1, {
         files: {
           'main.tex': {
             originalContent: '\\documentclass{article}\n\\begin{document}\nHello\n\\end{document}',
@@ -130,6 +131,7 @@ describe('AiAssistCheckpointStore', function () {
 
       const retrieved = await getCheckpoint(PROJECT, USER, CHAT_ID, MSG_ID_1)
       expect(retrieved).to.deep.equal(saved)
+      expect(added.map(({ path }) => path)).to.deep.equal(Object.keys(saved.files))
     })
 
     it('returns null for non-existent checkpoint', async function () {
@@ -558,6 +560,26 @@ describe('AiAssistCheckpointStore', function () {
       // Rewind works inside the fork
       const rewind = await getRewindCheckpoint(PROJECT, USER, FORK_CHAT, MSG_ID_1)
       expect(Object.keys(rewind.files).sort()).to.deep.equal(['a.tex', 'b.tex'])
+    })
+
+    it('copies nothing once the checkpoints of the user, in any project, fill their quota', async function () {
+      await saveCheckpoint(PROJECT, USER, CHAT_ID, MSG_ID_1, {
+        files: { 'a.tex': { originalContent: 'A0' } },
+      })
+      // A sparse file: it takes no room on the disk
+      const fill = async user => {
+        const dir = Path.join(testDir, `fedcba9876543210fedcba98-${user}`, 'chat')
+        await fs.mkdir(dir, { recursive: true })
+        await fs.writeFile(Path.join(dir, 'u.json'), '')
+        await fs.truncate(Path.join(dir, 'u.json'), MAX_CHECKPOINT_BYTES_PER_USER)
+      }
+
+      await fill('111111111111111111111111')
+      expect(await copyCheckpoints(PROJECT, USER, CHAT_ID, 'fork_1', [MSG_ID_1])).to.deep.equal([MSG_ID_1])
+
+      await fill(USER)
+      expect(await copyCheckpoints(PROJECT, USER, CHAT_ID, FORK_CHAT, [MSG_ID_1])).to.deep.equal([])
+      expect(await getCheckpoint(PROJECT, USER, FORK_CHAT, MSG_ID_1)).to.be.null
     })
 
     it('returns [] for the same chat, invalid ids or non-array userMessageIds', async function () {

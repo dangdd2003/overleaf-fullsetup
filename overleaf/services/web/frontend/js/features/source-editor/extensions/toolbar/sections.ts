@@ -3,8 +3,11 @@ import { EditorView } from '@codemirror/view'
 import { syntaxTree } from '@codemirror/language'
 import { ancestorOfNodeWithType } from '../../utils/tree-operations/ancestors'
 import { SyntaxNode } from '@lezer/common'
+import * as typst from '../../languages/typst/commands'
+import { isTypst } from '../../languages/typst/state'
 
 export const findCurrentSectionHeadingLevel = (state: EditorState) => {
+  if (isTypst(state)) return typst.headingLevel(state)
   const selections = state.selection.ranges.map(range =>
     rangeInfo(state, range)
   )
@@ -62,6 +65,10 @@ export const rangeInfo = (
 }
 
 export const setSectionHeadingLevel = (view: EditorView, level: string) => {
+  if (isTypst(view.state)) {
+    typst.setHeadingLevel(view, level)
+    return
+  }
   view.dispatch(
     view.state.changeByRange(range => {
       const info = rangeInfo(view.state, range)

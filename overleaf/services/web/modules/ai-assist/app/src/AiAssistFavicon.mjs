@@ -131,7 +131,7 @@ export function iconLinksIn(html, baseUrl) {
     }
     if (url.protocol !== 'http:' && url.protocol !== 'https:') continue
     const size = parseInt(
-      /(\d+)x\d+/i.exec(attribute(tag, SIZES_ATTRIBUTE) || '')?.[1],
+      /(?<!\d)(\d+)x\d/i.exec(attribute(tag, SIZES_ATTRIBUTE) || '')?.[1],
       10
     )
     icons.push({

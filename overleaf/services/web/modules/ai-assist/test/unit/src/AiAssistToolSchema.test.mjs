@@ -57,7 +57,7 @@ describe('AiAssistToolSchema', () => {
         node = node.properties.child
         depth++
       }
-      expect(depth).to.be.greaterThan(1)
+      expect(depth).to.equal(1)
       expect(node).to.deep.equal({ type: 'object' })
     })
 
@@ -152,6 +152,112 @@ describe('AiAssistToolSchema', () => {
         required: ['limit'],
       }
       expect(flattenJsonSchema(plain)).to.deep.equal(plain)
+    })
+  })
+
+  describe('flattenJsonSchema on crafted schemas', () => {
+    const wide = (count, child) =>
+      Object.fromEntries(Array.from({ length: count }, (_, i) => [`p${i}`, child(i)]))
+    const quickly = run => {
+      const started = Date.now()
+      const result = run()
+      expect(Date.now() - started).to.be.below(2000)
+      return result
+    }
+
+    it('stops at a reference it is already inside, and keeps the rest', () => {
+      const node = keyword => ({
+        type: 'object',
+        properties: { name: { type: 'string' }, ...keyword },
+      })
+      const self = { $ref: '#/$defs/Node', description: 'child' }
+      const stopped = { type: 'object', description: 'child' }
+      for (const [keyword, expected] of [
+        [{ next: self }, { next: stopped }],
+        [
+          { next: { type: 'array', items: self } },
+          { next: { type: 'array', items: stopped } },
+        ],
+        [
+          { next: { anyOf: [self, { type: 'null' }] } },
+          { next: { ...stopped, nullable: true } },
+        ],
+        [{ next: { allOf: [self] } }, { next: stopped }],
+      ]) {
+        const result = flattenJsonSchema({
+          type: 'object',
+          properties: { root: { $ref: '#/$defs/Node' } },
+          $defs: { Node: node(keyword) },
+        })
+        expect(result.properties.root).to.deep.equal(node(expected))
+      }
+    })
+
+    it('answers quickly for a schema that refers to itself many times', () => {
+      const props = wide(6, () => ({ $ref: '#/$defs/A' }))
+      for (const child of [
+        { type: 'object', properties: props },
+        { type: 'object', properties: { p: { anyOf: Object.values(props) } } },
+        { allOf: Object.values(props) },
+      ]) {
+        quickly(() =>
+          flattenJsonSchema({ type: 'object', properties: props, $defs: { A: child } })
+        )
+      }
+    }, 60_000)
+
+    it('answers quickly for references that multiply without a cycle', () => {
+      const $defs = {}
+      for (let i = 0; i < 8; i++) {
+        $defs[`D${i}`] = {
+          type: 'object',
+          properties: wide(8, () => ({ $ref: `#/$defs/D${i + 1}` })),
+        }
+      }
+      $defs.D8 = { type: 'string', description: 'x'.repeat(1000) }
+      const result = quickly(() =>
+        flattenJsonSchema({ type: 'object', properties: { a: { $ref: '#/$defs/D0' } }, $defs })
+      )
+      expect(JSON.stringify(result).length).to.be.below(2_000_000)
+    }, 60_000)
+
+    it('answers quickly for many allOf parts and for nested unions', () => {
+      const count = 20_000
+      const merged = quickly(() =>
+        flattenJsonSchema({
+          allOf: Array.from({ length: count }, (_, i) => ({
+            properties: { [`p${i}`]: { type: 'string' } },
+            required: [`p${i}`],
+          })),
+        })
+      )
+      expect(Object.keys(merged.properties)).to.have.length(count)
+      expect(merged.required).to.have.length(count)
+
+      let nested = { type: 'object', properties: wide(20_000, () => ({ type: 'string' })) }
+      for (let i = 0; i < 500; i++) nested = { anyOf: [nested] }
+      quickly(() => flattenJsonSchema(nested))
+    }, 60_000)
+
+    it('still inlines references that are nested or repeated', () => {
+      const $defs = { D12: { type: 'integer' } }
+      for (let i = 0; i < 12; i++) {
+        $defs[`D${i}`] = {
+          type: 'object',
+          properties: { a: { $ref: `#/$defs/D${i + 1}` }, b: { $ref: '#/$defs/Leaf' } },
+        }
+      }
+      $defs.Leaf = { type: 'string', enum: ['x', 'y'] }
+      let node = flattenJsonSchema({
+        type: 'object',
+        properties: { a: { $ref: '#/$defs/D0' } },
+        $defs,
+      })
+      for (let i = 0; i <= 12; i++) {
+        node = node.properties.a
+        if (i < 12) expect(node.properties.b).to.deep.equal($defs.Leaf)
+      }
+      expect(node).to.deep.equal({ type: 'integer' })
     })
   })
 

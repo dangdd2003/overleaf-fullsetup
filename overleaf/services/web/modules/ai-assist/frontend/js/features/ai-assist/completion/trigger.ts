@@ -1,4 +1,5 @@
 import { closeCompletion, completionStatus } from '@codemirror/autocomplete'
+import { EditorState } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import i18next from 'i18next'
 import { hasConsented } from '../provider-store'
@@ -20,8 +21,21 @@ import { canTriggerAt } from '../inline-suggestion/guards'
 import { readInlineSuggestionsPreferences } from '../inline-suggestion/preferences'
 import { mathAncestorNode } from '@/features/source-editor/utils/tree-operations/math'
 import { CompletionKind, Detection, detectCompletion } from './detect'
-import { completionFacts, completionWindow, CompletionWindow } from './context'
-import { buildCompletionMessage, COMPLETION_SYSTEM, MAX_TOKENS } from './prompt'
+import {
+  completionFacts,
+  completionWindow,
+  CompletionWindow,
+  typstCompletionFacts,
+} from './context'
+import {
+  buildCompletionMessage,
+  COMPLETION_SYSTEM,
+  COMPLETION_SYSTEM_TYPST,
+  describeTypstCursor,
+  MAX_TOKENS,
+} from './prompt'
+import { formatOfState } from '../inline-context/editor-format'
+import { codeLanguageAt, isPlainFormat, plainRequest } from './plain'
 import { cleanCompletion } from './clean'
 import { indentUnit } from './layout'
 import { CursorSituation, describeCursor } from './placement'
@@ -61,12 +75,13 @@ type CompletionRun = {
   window: CompletionWindow
   /** The whole document when the request was made. */
   text: string
+  doc: EditorState['doc']
   key: string
   manual: boolean
   /** Shift+Space where a suggestion was already shown: the words to write differently from. */
   rejected: string | undefined
-  /** Where the cursor is, and what may be written there. */
-  situation: CursorSituation
+  /** Where the cursor is, and what may be written there: LaTeX and Typst only. */
+  situation: CursorSituation | null
 }
 
 /**
@@ -139,7 +154,15 @@ export function requestCompletion(
   const doc = state.doc
   const text = doc.toString()
   const window = completionWindow(text, pos)
-  const key = cacheKey(primaryModel.model, kind, window.prefix, window.suffix)
+  const format = formatOfState(state)
+  // The same text is asked for differently in each format
+  const model =
+    format === 'latex'
+      ? primaryModel.model
+      : format === 'code'
+        ? `code:${codeLanguageAt(state)}:${primaryModel.model}`
+        : `${format}:${primaryModel.model}`
+  const key = cacheKey(model, kind, window.prefix, window.suffix)
   const current = view.state.field(suggestionField, false)
   const rejected = manual
     ? current?.pos === pos && current.text
@@ -155,8 +178,12 @@ export function requestCompletion(
     }
   }
   const inMath = kind === 'math' || Boolean(mathAncestorNode(state, pos))
-  const situation = describeCursor(text, pos, kind, inMath)
-  const run = { pos, kind, model: primaryModel, window, text, key, manual, rejected, situation }
+  const situation = isPlainFormat(format)
+    ? null
+    : format === 'typst'
+      ? describeTypstCursor(text, pos, kind)
+      : describeCursor(text, pos, kind, inMath)
+  const run = { pos, kind, model: primaryModel, window, text, doc, key, manual, rejected, situation }
   if (!manual) {
     runCompletion(view, run)
     return true
@@ -188,29 +215,42 @@ function showCached(
   })
 }
 
-function runCompletion(view: EditorView, run: CompletionRun) {
-  const { pos, kind, model, window, text, key, manual, rejected, situation } = run
-  const facts = completionFacts(text, pos)
-  const stream = chatTextStream({
-    settings: model.settings,
-    system: COMPLETION_SYSTEM,
-    messages: [
-      {
-        role: 'user',
-        content: buildCompletionMessage({ window, facts, kind, situation, rejected }),
-      },
-    ],
-    maxTokens:
-      MAX_TOKENS[kind] +
-      (thinksBeforeAnswering(model.settings) ? THINKING_ALLOWANCE : 0),
-  })
+/** The prompt of a LaTeX or Typst completion, and how its reply is cleaned. */
+function markupRequest(
+  state: EditorState,
+  { pos, kind, window, text, rejected }: CompletionRun,
+  situation: CursorSituation
+) {
+  const typst = formatOfState(state) === 'typst'
+  const facts = typst ? typstCompletionFacts(text, pos) : completionFacts(text, pos)
   const options = {
     kind,
     before: window.prefix,
     after: window.suffix,
     situation,
+    typst,
     unit: indentUnit(window.prefix + window.suffix),
   }
+  return {
+    system: typst ? COMPLETION_SYSTEM_TYPST : COMPLETION_SYSTEM,
+    content: buildCompletionMessage({ window, facts, kind, situation, rejected }),
+    clean: (raw: string, done: boolean) => cleanCompletion(raw, done, options),
+  }
+}
+
+function runCompletion(view: EditorView, run: CompletionRun) {
+  const { pos, kind, model, key, manual, situation } = run
+  const request = situation
+    ? markupRequest(view.state, run, situation)
+    : plainRequest(view.state, run)
+  const stream = chatTextStream({
+    settings: model.settings,
+    system: request.system,
+    messages: [{ role: 'user', content: request.content }],
+    maxTokens:
+      MAX_TOKENS[kind] +
+      (thinksBeforeAnswering(model.settings) ? THINKING_ALLOWANCE : 0),
+  })
   let final = ''
   // The language check on the same server makes way until this one ends
   const release = claimModel(model.settings)
@@ -220,13 +260,28 @@ function runCompletion(view: EditorView, run: CompletionRun) {
     pos,
     stream,
     shape: (raw, done) => {
-      const cleaned = cleanCompletion(raw, done, options)
+      const cleaned = request.clean(raw, done)
       if (done) final = cleaned.text
       return { text: cleaned.text, stop: cleaned.complete }
     },
   })
     .then(outcome => {
       if (outcome.status === 'shown' && final) completionCache.set(key, final)
+      // Shift+Space says when nothing came back, unless the author moved on
+      if (
+        manual &&
+        outcome.status === 'empty' &&
+        view.state.doc === run.doc &&
+        view.state.selection.main.head === pos
+      ) {
+        showNotice(view, pos, {
+          name: 'cannot',
+          reason: i18next.t(
+            'ai_assist_completion_no_suggestion',
+            'No suggestion here.'
+          ),
+        })
+      }
     })
     .catch((error: unknown) => {
       if (error instanceof ProviderError && error.code === 'aiCreditsExhausted') {

@@ -8,6 +8,9 @@ import { UserSettings } from '../../../../../types/user-settings'
 type ProjectSettingsSetterContextValue = {
   setCompiler: (compiler: ProjectSettings['compiler']) => Promise<void>
   setImageName: (imageName: ProjectSettings['imageName']) => Promise<void>
+  setTypstVersion: (
+    typstVersion: ProjectSettings['typstVersion']
+  ) => Promise<void>
   setPng2pdf: (png2pdf: ProjectSettings['png2pdf']) => Promise<void>
   setRootDocId: (rootDocId: ProjectSettings['rootDocId']) => void
   setSpellCheckLanguage: (
@@ -36,6 +39,9 @@ type ProjectSettingsSetterContextValue = {
   setLineHeight: (lineHeight: UserSettings['lineHeight']) => void
   setPdfViewer: (pdfViewer: UserSettings['pdfViewer']) => void
   setMathPreview: (mathPreview: UserSettings['mathPreview']) => void
+  setReferencePreview: (
+    referencePreview: UserSettings['referencePreview']
+  ) => void
   setBreadcrumbs: (breadcrumbs: UserSettings['breadcrumbs']) => void
   setEditorTabs: (editorTabs: UserSettings['editorTabs']) => void
   setNonBlinkingCursor: (
@@ -64,6 +70,8 @@ export const ProjectSettingsProvider: FC<React.PropsWithChildren> = ({
     setCompiler,
     imageName,
     setImageName,
+    typstVersion,
+    setTypstVersion,
     png2pdf,
     setPng2pdf,
     rootDocId,
@@ -103,6 +111,8 @@ export const ProjectSettingsProvider: FC<React.PropsWithChildren> = ({
     setPdfViewer,
     mathPreview,
     setMathPreview,
+    referencePreview,
+    setReferencePreview,
     breadcrumbs,
     setBreadcrumbs,
     editorTabs,
@@ -129,6 +139,8 @@ export const ProjectSettingsProvider: FC<React.PropsWithChildren> = ({
       setCompiler,
       imageName,
       setImageName,
+      typstVersion,
+      setTypstVersion,
       png2pdf,
       setPng2pdf,
       rootDocId,
@@ -163,6 +175,8 @@ export const ProjectSettingsProvider: FC<React.PropsWithChildren> = ({
       setPdfViewer,
       mathPreview,
       setMathPreview,
+      referencePreview,
+      setReferencePreview,
       breadcrumbs,
       setBreadcrumbs,
       editorTabs,
@@ -187,6 +201,8 @@ export const ProjectSettingsProvider: FC<React.PropsWithChildren> = ({
       setCompiler,
       imageName,
       setImageName,
+      typstVersion,
+      setTypstVersion,
       png2pdf,
       setPng2pdf,
       rootDocId,
@@ -221,6 +237,8 @@ export const ProjectSettingsProvider: FC<React.PropsWithChildren> = ({
       setPdfViewer,
       mathPreview,
       setMathPreview,
+      referencePreview,
+      setReferencePreview,
       breadcrumbs,
       setBreadcrumbs,
       editorTabs,

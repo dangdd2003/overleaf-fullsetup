@@ -1,4 +1,4 @@
-import { render, screen, fireEvent } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import fetchMock from 'fetch-mock'
@@ -83,6 +83,44 @@ describe('<IntegrationsPanel />', function () {
     expect(screen.getByText('Integrations')).to.exist
     expect(screen.getByText('Git')).to.exist
     expect(gitRow()).to.exist
+  })
+
+  it('lists the integrations in order', async function () {
+    const flags = ['github', 'gitlab', 'gitea', 'dropbox', 'nextcloud'].map(
+      name => `ol-${name}SyncEnabled` as const
+    )
+    flags.forEach(flag => window.metaAttributesCache.set(flag as any, true))
+    const settings = window.metaAttributesCache.get('ol-ExposedSettings')
+    window.metaAttributesCache.set('ol-ExposedSettings', {
+      ...settings,
+      references: {
+        accountLinking: true,
+        providers: { zotero: true, mendeley: true },
+        linked: {},
+      },
+    } as any)
+    fetchMock.get('*', { linked: false })
+    const { container } = renderPanel()
+    await googleDriveRow()
+    await waitFor(() =>
+      expect(
+        [...container.querySelectorAll('.integrations-panel-card-title')].map(
+          title => title.textContent
+        )
+      ).to.deep.equal([
+        'GitHub',
+        'Git',
+        'GitLab',
+        'Gitea',
+        'Dropbox',
+        'Nextcloud',
+        'Google Drive',
+        'Zotero',
+        'Mendeley',
+      ])
+    )
+    flags.forEach(flag => window.metaAttributesCache.delete(flag as any))
+    window.metaAttributesCache.set('ol-ExposedSettings', settings)
   })
 
   it('renders Google Drive row when googleDriveSyncEnabled is true', async function () {

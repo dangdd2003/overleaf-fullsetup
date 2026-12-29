@@ -18,6 +18,7 @@ import fs from 'node:fs'
 import Path from 'node:path'
 import { callbackify } from 'node:util'
 import Metrics from '@overleaf/metrics'
+import { copyFile } from './UntrustedFiles.js'
 
 const PENDING_DOWNLOADS = new Map()
 
@@ -51,7 +52,7 @@ async function createProjectDir(projectId) {
 
 async function tryCopyFile(src, dest) {
   try {
-    await fs.promises.copyFile(src, dest)
+    await copyFile(src, dest)
     return true
   } catch (err) {
     if (err.code === 'ENOENT') return false
@@ -75,7 +76,7 @@ async function tryCopyFile(src, dest) {
  * @param {string} projectId
  * @param {string} url
  * @param {string|null} fallbackURL
- * @param {string} destPath
+ * @param {string} destPath from `within` for a file in a compile folder
  * @param {Date} lastModified
  * @param {string} [conversionSuffix] when set the download is deferred to a
  *   conversion path for processing + commitConversion instead of being copied
@@ -138,7 +139,7 @@ async function downloadUrlToFile(
       status: 'cache-miss',
       path: 'copy',
     })
-    await fs.promises.copyFile(cachePath, destPath)
+    await copyFile(cachePath, destPath)
     timer.done()
   }
 }
@@ -182,7 +183,7 @@ async function commitConversion(conversionPath, cachePath, destPath) {
     status: 'cache-miss',
     path: 'copy',
   })
-  await fs.promises.copyFile(cachePath, destPath)
+  await copyFile(cachePath, destPath)
   timer.done()
 }
 

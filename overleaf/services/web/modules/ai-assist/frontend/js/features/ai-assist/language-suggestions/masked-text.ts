@@ -34,6 +34,10 @@ export type MaskedText = {
   /** Per character: index into `placeholders`, or -1. */
   owners: number[]
   placeholders: Placeholder[]
+  /** From a .typ file: edits follow Typst's syntax. */
+  typst?: boolean
+  /** From a Markdown or plain-text file; LaTeX or Typst otherwise. */
+  format?: 'markdown' | 'text'
 }
 
 export class MaskedBuilder {
@@ -137,7 +141,12 @@ export function sliceMasked(
       i++
     }
   }
-  return builder.build()
+  const { typst, format } = masked
+  return {
+    ...builder.build(),
+    ...(typst ? { typst } : {}),
+    ...(format ? { format } : {}),
+  }
 }
 
 /** Plain text as a masked text: every character stands for itself. */

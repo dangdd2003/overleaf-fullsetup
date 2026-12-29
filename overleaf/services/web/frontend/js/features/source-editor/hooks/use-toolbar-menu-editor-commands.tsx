@@ -29,6 +29,8 @@ export const useToolbarMenuBarEditorCommands = () => {
   const { trackedWrite, comment } = usePermissionsContext()
   const languageName = state.facet(language)?.name
   const isTeXFile = languageName === 'latex'
+  // the commands below write the markup of either language
+  const hasMarkupCommands = isTeXFile || languageName === 'typst'
   const canComment = !isCursorOnEmptyLine(state)
 
   const openFigureModal = useCallback((source: FigureModalSource) => {
@@ -89,10 +91,12 @@ export const useToolbarMenuBarEditorCommands = () => {
     ]
   }, [editorIsVisible, t, view, trackedWrite])
 
-  const { writefullInstance } = useEditorContext()
+  const editorContext = useEditorContext()
+  // Writefull's generators write LaTeX only
+  const writefullInstance = isTeXFile ? editorContext.writefullInstance : null
   const canGenerate =
     editorIsVisible &&
-    isTeXFile &&
+    hasMarkupCommands &&
     trackedWrite &&
     !state.readOnly &&
     !getMeta('ol-showAiFeaturesDisabled')
@@ -133,12 +137,12 @@ export const useToolbarMenuBarEditorCommands = () => {
     if (generators.length) return generators
   }, [canGenerate, writefullInstance, mathGenerator, tableGenerator, t, view])
 
-  // LaTeX commands
+  // LaTeX and Typst commands
   useCommandProvider(() => {
     if (!editorIsVisible) {
       return
     }
-    if (!isTeXFile || !trackedWrite) {
+    if (!hasMarkupCommands || !trackedWrite) {
       return
     }
 
@@ -181,13 +185,20 @@ export const useToolbarMenuBarEditorCommands = () => {
         },
       },
     ]
-  }, [view, t, editorIsVisible, openFigureModal, trackedWrite, isTeXFile])
+  }, [
+    view,
+    t,
+    editorIsVisible,
+    openFigureModal,
+    trackedWrite,
+    hasMarkupCommands,
+  ])
 
   useCommandProvider(() => {
     if (!editorIsVisible) {
       return
     }
-    if (!isTeXFile || !trackedWrite) {
+    if (!hasMarkupCommands || !trackedWrite) {
       return
     }
     if (!hasLinkedProjectFileFeature || !hasLinkedProjectOutputFileFeature) {
@@ -208,7 +219,7 @@ export const useToolbarMenuBarEditorCommands = () => {
     editorIsVisible,
     openFigureModal,
     trackedWrite,
-    isTeXFile,
+    hasMarkupCommands,
     hasLinkedProjectFileFeature,
     hasLinkedProjectOutputFileFeature,
   ])
@@ -217,7 +228,7 @@ export const useToolbarMenuBarEditorCommands = () => {
     if (!editorIsVisible) {
       return
     }
-    if (!isTeXFile || !trackedWrite) {
+    if (!hasMarkupCommands || !trackedWrite) {
       return
     }
     if (!hasLinkUrlFeature) {
@@ -238,7 +249,7 @@ export const useToolbarMenuBarEditorCommands = () => {
     editorIsVisible,
     openFigureModal,
     trackedWrite,
-    isTeXFile,
+    hasMarkupCommands,
     hasLinkUrlFeature,
   ])
 
@@ -246,7 +257,7 @@ export const useToolbarMenuBarEditorCommands = () => {
     if (!editorIsVisible) {
       return
     }
-    if (!isTeXFile || !trackedWrite) {
+    if (!hasMarkupCommands || !trackedWrite) {
       return
     }
 
@@ -356,7 +367,7 @@ export const useToolbarMenuBarEditorCommands = () => {
       },
       {
         id: 'format-style-section',
-        label: 'Section',
+        label: t('section_heading_section'),
         handler: () => {
           setSectionHeadingLevel(view, 'section')
           view.focus()
@@ -364,7 +375,7 @@ export const useToolbarMenuBarEditorCommands = () => {
       },
       {
         id: 'format-style-subsection',
-        label: 'Subsection',
+        label: t('section_heading_subsection'),
         handler: () => {
           setSectionHeadingLevel(view, 'subsection')
           view.focus()
@@ -372,7 +383,7 @@ export const useToolbarMenuBarEditorCommands = () => {
       },
       {
         id: 'format-style-subsubsection',
-        label: 'Subsubsection',
+        label: t('section_heading_subsubsection'),
         handler: () => {
           setSectionHeadingLevel(view, 'subsubsection')
           view.focus()
@@ -380,7 +391,7 @@ export const useToolbarMenuBarEditorCommands = () => {
       },
       {
         id: 'format-style-paragraph',
-        label: 'Paragraph',
+        label: t('section_heading_paragraph'),
         handler: () => {
           setSectionHeadingLevel(view, 'paragraph')
           view.focus()
@@ -388,7 +399,7 @@ export const useToolbarMenuBarEditorCommands = () => {
       },
       {
         id: 'format-style-subparagraph',
-        label: 'Subparagraph',
+        label: t('section_heading_subparagraph'),
         handler: () => {
           setSectionHeadingLevel(view, 'subparagraph')
           view.focus()
@@ -400,7 +411,7 @@ export const useToolbarMenuBarEditorCommands = () => {
     t,
     editorIsVisible,
     trackedWrite,
-    isTeXFile,
+    hasMarkupCommands,
     canComment,
     comment,
     hasTableGenerator,
@@ -417,7 +428,7 @@ export const useToolbarMenuBarEditorCommands = () => {
       return
     }
 
-    if (!isTeXFile || !trackedWrite) {
+    if (!hasMarkupCommands || !trackedWrite) {
       return
     }
 
@@ -435,7 +446,7 @@ export const useToolbarMenuBarEditorCommands = () => {
     t,
     toggleSymbolPalette,
     editorIsVisible,
-    isTeXFile,
+    hasMarkupCommands,
     trackedWrite,
   ])
 }

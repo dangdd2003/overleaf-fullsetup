@@ -10,6 +10,7 @@ import {
   getAdminOverride,
   saveAdminOverride,
 } from './AdminUserFeatures.mjs'
+import { isSameUser } from './AdminUserGuards.mjs'
 
 const ONE_WEEK_IN_S = 7 * 24 * 60 * 60
 const ONE_HOUR_IN_S = 60 * 60
@@ -172,9 +173,6 @@ export const AdminUserCredentialsController = {
         return res.status(400).json({ error: 'invalid_user_id' })
       }
       const callerUserId = SessionManager.getLoggedInUserId(req.session)
-      if (String(callerUserId) === userId) {
-        return res.status(400).json({ error: 'cannot_change_own_account' })
-      }
       const validationError = validateFeatureChanges(req.body)
       if (validationError) {
         return res.status(400).json({ error: validationError })
@@ -196,6 +194,8 @@ export const AdminUserCredentialsController = {
           !Settings.enableCurrentPageCompile) ||
         (Object.hasOwn(req.body, 'phitex') &&
           !Settings.safeCompilers?.includes('phitex')) ||
+        (Object.hasOwn(req.body, 'typst') &&
+          !Settings.safeCompilers?.includes('typst')) ||
         (!Settings.enableTemplateGallery &&
           ['templatePublishing', 'templateStorage'].some(key =>
             Object.hasOwn(req.body, key)
@@ -302,7 +302,7 @@ export const AdminUserCredentialsController = {
       )
 
       // The admin keeps their own session; everyone else is signed out
-      const isSelf = String(callerUserId) === userId
+      const isSelf = isSameUser(callerUserId, userId)
       await UserSessionsManager.promises.removeSessionsFromRedis(
         { _id: user._id },
         isSelf ? req.sessionID : undefined
@@ -331,7 +331,7 @@ export const AdminUserCredentialsController = {
         return res.status(400).json({ error: 'invalid_user_id' })
       }
       const callerUserId = SessionManager.getLoggedInUserId(req.session)
-      if (String(callerUserId) === userId) {
+      if (isSameUser(callerUserId, userId)) {
         return res.status(400).json({ error: 'cannot_change_own_account' })
       }
 
@@ -367,7 +367,7 @@ export const AdminUserCredentialsController = {
         return res.status(400).json({ error: 'invalid_user_id' })
       }
       const callerUserId = SessionManager.getLoggedInUserId(req.session)
-      if (String(callerUserId) === userId) {
+      if (isSameUser(callerUserId, userId)) {
         return res.status(400).json({ error: 'cannot_change_own_account' })
       }
       const user = await findUser(userId, ACTIVATION_PROJECTION)
@@ -404,7 +404,7 @@ export const AdminUserCredentialsController = {
         return res.status(400).json({ error: 'invalid_user_id' })
       }
       const callerUserId = SessionManager.getLoggedInUserId(req.session)
-      if (String(callerUserId) === userId) {
+      if (isSameUser(callerUserId, userId)) {
         return res.status(400).json({ error: 'cannot_reset_own_password' })
       }
 
@@ -459,7 +459,7 @@ export const AdminUserCredentialsController = {
           failed.push({ userId: rawId, reason: 'invalid_user_id' })
           continue
         }
-        if (String(callerUserId) === userId) {
+        if (isSameUser(callerUserId, userId)) {
           failed.push({ userId, reason: 'cannot_change_own_account' })
           continue
         }

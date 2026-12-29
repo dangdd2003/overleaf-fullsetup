@@ -79,6 +79,7 @@ export const db = {
   aiAssistOAuthStates: internalDb.collection('aiAssistOAuthStates'),
   adminStats: internalDb.collection('adminStats'),
   compileStats: internalDb.collection('compileStats'),
+  compilerPolicies: internalDb.collection('compilerPolicies'),
   contacts: internalDb.collection('contacts'),
   deletedProjects: internalDb.collection('deletedProjects'),
   deletedSubscriptions: internalDb.collection('deletedSubscriptions'),

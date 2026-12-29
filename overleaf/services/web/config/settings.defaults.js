@@ -94,6 +94,13 @@ const httpPermissionsPolicy = {
 const safeCompilers = ['xelatex', 'pdflatex', 'latex', 'lualatex']
 // Typesets again only what an edit changes. Needs TeX Live images that have it
 if (process.env.PHITEX_ENABLED === 'true') safeCompilers.push('phitex')
+// Typst compiles .typ files. Its file extensions exist only when it is on
+const typstEnabled = process.env.TYPST_ENABLED === 'true'
+if (typstEnabled) safeCompilers.push('typst')
+// The only versions of Typst to use, the newest first
+const typstVersions = (process.env.ALL_TYPST_VERSIONS || '')
+  .split(/[ ,]+/)
+  .filter(Boolean)
 
 module.exports = {
   env: 'server-ce',
@@ -470,9 +477,27 @@ module.exports = {
   disableChat: process.env.OVERLEAF_DISABLE_CHAT === 'true',
   disableLinkSharing: process.env.OVERLEAF_DISABLE_LINK_SHARING === 'true',
   safeCompilers,
-  defaultLatexCompiler: safeCompilers.includes(
-    process.env.DEFAULT_LATEX_COMPILER
-  )
+  // the newest first: server-ce/typst/versions.txt
+  typstVersions: typstVersions.length
+    ? typstVersions
+    : [
+        '0.15.1',
+        '0.15.0',
+        '0.14.2',
+        '0.14.1',
+        '0.14.0',
+        '0.13.1',
+        '0.13.0',
+        '0.12.0',
+        '0.11.1',
+        '0.11.0',
+        '0.10.0',
+        '0.9.0',
+        '0.8.0',
+      ],
+  defaultLatexCompiler: safeCompilers
+    .filter(compiler => compiler !== 'typst')
+    .includes(process.env.DEFAULT_LATEX_COMPILER)
     ? process.env.DEFAULT_LATEX_COMPILER
     : 'pdflatex',
   enableSubscriptions: false,
@@ -852,6 +877,7 @@ module.exports = {
       ? // Enforce matching of the entire input.
         new RegExp(`^${process.env.CAPTCHA_TRUSTED_USERS_REGEX}$`)
       : null,
+    // Nothing is checked without a siteKey. Invites have no server-side check.
     disabled: {
       invite: true,
       login: false,
@@ -894,7 +920,8 @@ module.exports = {
   // The defaults come from overleaf-editor-core so that every service that
   // classifies a file as a doc or as a binary file works from the same list.
   textExtensions: DEFAULT_TEXT_EXTENSIONS.concat(
-    parseTextExtensions(process.env.ADDITIONAL_TEXT_EXTENSIONS)
+    parseTextExtensions(process.env.ADDITIONAL_TEXT_EXTENSIONS),
+    typstEnabled ? ['typ'] : []
   ),
 
   // case-insensitive file names that is editable (doc) in the editor
@@ -904,7 +931,13 @@ module.exports = {
     process.env.FILE_IGNORE_PATTERN ||
     '**/{{__MACOSX,.git,.texpadtmp,.R,.venv,venv}{,/**},.!(latexmkrc),*.{dvi,aux,log,toc,out,pdfsync,synctex,synctex(busy),fdb_latexmk,fls,nlo,ind,glo,gls,glg,bbl,blg,doc,docx,gz,swp}}',
 
-  validRootDocExtensions: ['tex', 'Rtex', 'ltx', 'Rnw'],
+  validRootDocExtensions: [
+    'tex',
+    'Rtex',
+    'ltx',
+    'Rnw',
+    ...(typstEnabled ? ['typ'] : []),
+  ],
 
   emailConfirmationDisabled:
     process.env.EMAIL_CONFIRMATION_DISABLED === 'true' || false,
@@ -1171,6 +1204,10 @@ module.exports = {
         __dirname,
         '../modules/references/frontend/js/entry/component-reference-picker.tsx'
       ),
+      Path.resolve(
+        __dirname,
+        '../modules/cross-references/frontend/js/entry/component-cross-references.tsx'
+      ),
     ],
     pdfLogEntryHeaderActionComponents: [
       Path.resolve(
@@ -1378,6 +1415,10 @@ module.exports = {
         __dirname,
         '../modules/references/frontend/js/entry/toast-generators.tsx'
       ),
+      Path.resolve(
+        __dirname,
+        '../modules/cross-references/frontend/js/entry/toast-generators.tsx'
+      ),
     ],
     editorSidebarComponents: [
       Path.resolve(
@@ -1401,6 +1442,10 @@ module.exports = {
       Path.resolve(
         __dirname,
         '../modules/github-sync/frontend/js/features/github-sync/components/github-sync-panel.tsx'
+      ),
+      Path.resolve(
+        __dirname,
+        '../frontend/js/features/integrations-panel/git-integration-card.tsx'
       ),
       Path.resolve(
         __dirname,
@@ -1507,6 +1552,7 @@ module.exports = {
     'bulk-import',
     'pandoc-conversions',
     'python-runner',
+    'cross-references',
     'references',
     'template-gallery',
     ...(hasSymbolPalette ? ['symbol-palette'] : []),

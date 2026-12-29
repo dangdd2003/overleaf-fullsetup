@@ -1,8 +1,11 @@
 import type { TextContainer } from '../inline-context/cursor-context'
+import type { FileFormat } from '../inline-context/editor-format'
+import { scanMarkdownProse, scanTextProse } from './markdown-prose'
 import { MaskedText, sliceMasked, wordCount } from './masked-text'
 import { scanProse } from './prose'
 import { normalizeForCheck } from './semantic'
 import { foreignParagraphs, inRanges, switchedOffRanges } from './skip'
+import { scanTypstProse } from './typst-prose'
 
 export { wordCount }
 
@@ -101,9 +104,16 @@ export function splitSentences(text: string): Array<[number, number]> {
 /**
  * cyrb53, a fast 53-bit string hash in base 36, of the text as a check reads
  * it: sentences differing only in whitespace or placeholder numbers share it.
+ * Markdown and text are hashed apart: a stored edit is written for its format.
  */
-export function hashUnit(container: TextContainer, text: string): string {
-  const input = `${container}\u0000${normalizeForCheck(text).text}`
+export function hashUnit(
+  container: TextContainer,
+  text: string,
+  format: FileFormat = 'latex'
+): string {
+  const own =
+    format === 'markdown' || format === 'text' ? `${format}\u0000` : ''
+  const input = `${own}${container}\u0000${normalizeForCheck(text).text}`
   let h1 = 0xdeadbeef
   let h2 = 0x41c6ce57
   for (let i = 0; i < input.length; i++) {
@@ -118,14 +128,22 @@ export function hashUnit(container: TextContainer, text: string): string {
   return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36)
 }
 
-/** Every sentence worth checking in a LaTeX file, in document order (see skip.ts). */
-export function buildUnits(doc: string): Unit[] {
+const SCANNERS: Partial<Record<FileFormat, typeof scanProse>> = {
+  latex: scanProse,
+  typst: scanTypstProse,
+  markdown: scanMarkdownProse,
+  text: scanTextProse,
+}
+
+/** Every sentence worth checking in a file, in document order (see skip.ts). */
+export function buildUnits(doc: string, format: FileFormat = 'latex'): Unit[] {
   const units: Unit[] = []
-  const paragraphs = scanProse(doc)
-  const off = switchedOffRanges(doc)
+  const paragraphs = SCANNERS[format]?.(doc) ?? []
+  const off = switchedOffRanges(doc, format)
   const foreign = foreignParagraphs(
     doc,
-    paragraphs.map(paragraph => paragraph.masked.text)
+    paragraphs.map(paragraph => paragraph.masked.text),
+    format
   )
   paragraphs.forEach((paragraph, index) => {
     if (foreign.has(index)) return
@@ -137,7 +155,7 @@ export function buildUnits(doc: string): Unit[] {
       if (words < MIN_WORDS || masked.placeholders.length > words) continue
       if (off.length > 0 && inRanges(off, masked.starts[0])) continue
       units.push({
-        hash: hashUnit(paragraph.container, masked.text),
+        hash: hashUnit(paragraph.container, masked.text, format),
         container: paragraph.container,
         paragraph: index,
         masked,

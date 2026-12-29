@@ -91,6 +91,27 @@ describe('admin user account cards', function () {
       ).to.exist
     })
 
+    it('lets the own account restore a deleted project but not purge it', async function () {
+      fetchMock.get(projectsEndpoint, {
+        ...projects,
+        projects: [{ ...projects.projects[0], status: 'deleted', deletedAt: '2026-01-01T00:00:00.000Z' }],
+      })
+      render(
+        <AdminUserProjectsCard
+          userId="u1"
+          userEmail="user@example.com"
+          isSelf
+          onError={sinon.spy()}
+          onSuccess={sinon.spy()}
+        />
+      )
+
+      await screen.findByText('Thesis')
+      expect((screen.getByRole('button', { name: 'Restore' }) as HTMLButtonElement).disabled).to.be.false
+      fireEvent.click(screen.getByRole('button', { name: 'More actions' }))
+      expect(screen.getByRole('menuitem', { name: 'Permanently Delete' }).classList.contains('disabled')).to.be.true
+    })
+
     it('enables the transfer buttons for another account', async function () {
       fetchMock.get(
         projectsEndpoint,

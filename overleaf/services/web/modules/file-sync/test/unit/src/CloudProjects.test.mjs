@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import Errors from '../../../../../app/src/Features/Errors/Errors.js'
 import { createCloudProjects } from '../../../app/src/CloudProjects.mjs'
 import { backoffMs, localPending, saveThreshold } from '../../../app/src/CloudRun.mjs'
 
@@ -140,6 +141,18 @@ vi.mock('../../../../../app/src/Features/Security/RateLimiterMiddleware.mjs', ()
   },
 }))
 vi.mock('../../../../../app/src/Features/Authentication/AuthenticationController.mjs', () => ({ default: { requireLogin: () => () => {} } }))
+vi.mock('../../../../../app/src/Features/Authorization/AuthorizationManager.mjs', () => ({
+  default: {
+    promises: {
+      canUserReadProject: async (userId, projectId) => {
+        if (projectId === 'f'.repeat(24)) {
+          throw new Errors.NotFoundError('no project')
+        }
+        return userId !== 'mallory'
+      },
+    },
+  },
+}))
 vi.mock('../../../../../app/src/Features/Authentication/SessionManager.mjs', () => ({ default: { getLoggedInUserId: () => 'alice' } }))
 vi.mock('../../../../../app/src/Features/Docstore/DocstoreManager.mjs', () => ({ default: { promises: { getDoc: async () => ({ rev: 1 }) } } }))
 vi.mock('../../../../../app/src/Features/Project/ProjectGetter.mjs', () => ({
@@ -793,6 +806,17 @@ describe('cloud projects', () => {
       expect(res.body.canSync).toBe(false)
       expect(res.body.canUnlink).toBe(false)
       expect(res.body.syncState).toBe('idle')
+    })
+
+    it('someone without access to the project reads nothing', async () => {
+      const res = await call('GET /project/:projectId/test/status', { user: 'mallory' })
+      expect(res.code).toBe(403)
+      expect(res.body).toBeUndefined()
+    })
+
+    it('a project that does not exist answers like one without access', async () => {
+      const res = await call('GET /project/:projectId/test/status', { projectId: 'f'.repeat(24) })
+      expect(res.code).toBe(403)
     })
 
     it('the owner reads the folder, the folder URL and the controls, with no provider request', async () => {

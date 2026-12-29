@@ -11,6 +11,8 @@ import {
   isInMathMode,
 } from '../../frontend/js/editor/insertSymbol'
 import type { SymbolEntry } from '../../frontend/js/data/types'
+import { toTypstSymbols } from '../../frontend/js/data/typst'
+import { typst } from '@/features/source-editor/languages/typst'
 
 const ALPHA: SymbolEntry = {
   id: 'latex:alpha',
@@ -373,5 +375,54 @@ describe('AST math detection & insertSymbol', function () {
     expect(view.state.selection.main.from).to.equal(14)
     nextSnippetField(view)
     expect(view.state.selection.main.from).to.equal(18)
+  })
+
+  it('inserts Typst in a .typ file', function () {
+    const insert = (
+      entry: SymbolEntry,
+      doc: string,
+      ...ranges: [number, number?][]
+    ) => {
+      const view = new EditorView({
+        doc,
+        selection: EditorSelection.create(
+          ranges.map(([from, to]) => EditorSelection.range(from, to ?? from))
+        ),
+        extensions: [
+          typst(),
+          EditorState.allowMultipleSelections.of(true),
+        ],
+      })
+      insertSymbolIntoView(view, toTypstSymbols([entry])[0], 'auto')
+      const text = view.state.doc.toString()
+      view.destroy()
+      return text
+    }
+    expect(insert(ALPHA, 'a ', [2])).to.equal('a $α$')
+    expect(insert(ALPHA, '$x $', [3])).to.equal('$x α$')
+    expect(insert(FRAC_SNIPPET, '$$', [1])).to.equal('$frac(, )$')
+    // text in a formula
+    expect(insert(ALPHA, '$#text[x ]$', [9])).to.equal('$#text[x $α$]$')
+
+    // letters next to a symbol stay apart from it
+    expect(insert(ALPHA, '$x$', [2])).to.equal('$x α$')
+    expect(insert(ALPHA, '$x2$', [2])).to.equal('$x α 2$')
+    expect(insert(ALPHA, '$x_$', [3])).to.equal('$x_α$')
+    expect(insert(FRAC_SNIPPET, '$x$', [2])).to.equal('$x frac(, )$')
+
+    // the selection is one argument
+    expect(insert(SQRT_SNIPPET, '$f(a, b), c$', [1, 11])).to.equal(
+      '$sqrt(f(a, b)\\, c)$'
+    )
+    expect(insert(FRAC_SNIPPET, '$a; b$', [1, 5])).to.equal('$frac(a\\; b, )$')
+
+    // without a cursor for each argument, they need a value
+    expect(insert(SQRT_SNIPPET, 'a b', [1], [3])).to.equal(
+      'a$sqrt("")$ b$sqrt("")$'
+    )
+
+    // `${` would be a field of the snippet
+    expect(insert(LEFT_BRACE_SNIPPET, '', [0])).to.equal('$lr({})$')
+    expect(insert({ ...ALPHA, glyph: ']' }, '$$', [1])).to.equal('$\\]$')
   })
 })

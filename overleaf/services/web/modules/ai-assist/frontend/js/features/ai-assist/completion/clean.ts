@@ -2,6 +2,7 @@ import type { CompletionKind } from './detect'
 import type { CursorSituation } from './placement'
 import { ALL_TABLE_ENVS, BLOCK_START_PATTERN, MAJOR_BLOCK_PATTERN } from './structure'
 import { layoutLatex } from './layout'
+import { latexAt, openMathAt, unwrapTypstFence } from '../writing-tools/typst'
 
 export type CleanCompletion = {
   text: string
@@ -31,6 +32,8 @@ export type CleanOptions = {
     | 'region'
     | 'announces'
   >
+  /** The file is a .typ one. */
+  typst?: boolean
   /** One level of indentation, as the document writes it (layout.ts `indentUnit`). */
   unit?: string
 }
@@ -158,10 +161,16 @@ export const MAX_BLOCK_LINES = 16
 export const MAX_OPEN_BLOCK_LINES = 80
 
 /** Fences and a wrapping quote off; null while a fence may still be opening. */
-function unwrap(reply: string, done: boolean, kind: CompletionKind): string | null {
+function unwrap(
+  reply: string,
+  done: boolean,
+  kind: CompletionKind,
+  typst = false
+): string | null {
   if (!done && /^\s*`{1,3}[A-Za-z]*$/.test(reply)) return null
-  let text = reply.replace(/^\s*```[A-Za-z]*[ \t]*\n?/, '')
-  text = text.replace(/\n?```\s*$/, '')
+  let text = typst
+    ? unwrapTypstFence(reply)
+    : reply.replace(/^\s*```[A-Za-z]*[ \t]*\n?/, '').replace(/\n?```\s*$/, '')
   text = text.replace(/^\s*<completion>\s*/i, '')
   text = text.replace(/\s*<\/completion>\s*$/i, '')
   // The request's own markers, echoed
@@ -177,7 +186,8 @@ function unwrap(reply: string, done: boolean, kind: CompletionKind): string | nu
     kind === 'block' || kind === 'code'
       ? text.replace(/^[ \t]*(?=\n)/, '')
       : text.replace(/^\s+/, '')
-  if (/^["“]/.test(text)) {
+  // In Typst code a quote opens a string
+  if (/^["“]/.test(text) && !(typst && kind === 'code')) {
     text = text.slice(1)
     if (done) text = text.replace(/["”]\s*$/, '')
   }
@@ -209,7 +219,7 @@ const ERROR_REMARK =
  * LaTeX code was cut off.") instead of continuing the text; null while a
  * streaming reply that opens like one cannot tell yet.
  */
-function isRemark(text: string, done: boolean): boolean | null {
+export function isRemark(text: string, done: boolean): boolean | null {
   const head = text.trimStart()
   if (COMPILER_MESSAGE.test(head) || ERROR_REMARK.test(head.slice(0, REMARK_WINDOW))) return true
   if (ASSISTANT_OPENER.test(head)) {
@@ -223,7 +233,7 @@ function isRemark(text: string, done: boolean): boolean | null {
  * The reply without the text before the cursor it repeats (matched from a
  * word start); null while a streaming reply may still turn into a repeat.
  */
-function dropOverlap(text: string, before: string, done: boolean): string | null {
+export function dropOverlap(text: string, before: string, done: boolean): string | null {
   const trimmed = before.replace(/\s+$/, '')
   for (let n = Math.min(OVERLAP_MAX, trimmed.length); n >= OVERLAP_MIN; n--) {
     const start = trimmed.length - n
@@ -421,7 +431,7 @@ function repeatsShortTail(body: string, piece: string): boolean {
 }
 
 /** The text without a tail that repeats the start of `after`. */
-function dropSuffixOverlap(text: string, after: string): string {
+export function dropSuffixOverlap(text: string, after: string): string {
   const head = after.replace(/^\s+/, '')
   const body = text.replace(/\s+$/, '')
   for (let n = Math.min(OVERLAP_MAX, body.length, head.length); n >= 1; n--) {
@@ -437,7 +447,7 @@ function dropSuffixOverlap(text: string, after: string): string {
 }
 
 /** One space between the text before the cursor and the completion, where words meet. */
-function spaced(text: string, before: string): string {
+export function spaced(text: string, before: string): string {
   const body = text.replace(/^[ \t]+/, '')
   if (before === '' || /\s$/.test(before)) return body
   if (
@@ -504,13 +514,57 @@ function holdToLine(text: string): { text: string; cut: boolean } {
   return { text: text.slice(0, newline), cut: true }
 }
 
+/** Typst needs no layout: the reply is held to the cursor's place and its natural end. */
+function cleanTypst(
+  reply: string,
+  done: boolean,
+  { kind, before, after, situation }: CleanOptions
+): CleanCompletion {
+  let text = reply
+  let cut = false
+  const stopAt = (at: number) => {
+    if (at === -1) return
+    text = text.slice(0, at)
+    cut = true
+  }
+  stopAt(latexAt(text, before))
+  if (kind === 'math') {
+    // Already between the dollars
+    text = text.replace(/^\s*\$\s*/, '')
+    stopAt(text.indexOf('$'))
+  }
+  // A heading or a statement starts the next part
+  if (kind === 'prose') stopAt(text.search(/\n[ \t]*(?:=+\s|#)/))
+  if (situation?.sameLine) {
+    const held = holdToLine(text)
+    text = held.text
+    cut ||= held.cut
+  }
+  const stopped = applyStops(text, kind, done, false)
+  text = stopped.text
+  const complete = stopped.complete || cut
+  if (done || complete) {
+    const open = openMathAt(text, before)
+    if (open !== -1) text = text.slice(0, open)
+    text = dropSuffixOverlap(text, after).replace(/\s+$/, '')
+  }
+  if (kind !== 'block' && kind !== 'code' && !/^[ \t]*\n/.test(text)) {
+    text =
+      /^[@#]/.test(text) && /[\p{L}\p{N},.;:!?)]$/u.test(before)
+        ? ` ${text}`
+        : spaced(text, before)
+  }
+  return { text: text.trim() ? text : '', complete }
+}
+
 /** The model's reply (so far) → the ghost text at the cursor. */
 export function cleanCompletion(
   reply: string,
   done: boolean,
-  { kind, before, after, situation, unit }: CleanOptions
+  options: CleanOptions
 ): CleanCompletion {
-  const unwrapped = unwrap(reply, done, kind)
+  const { kind, before, after, situation, unit, typst } = options
+  const unwrapped = unwrap(reply, done, kind, typst)
   if (unwrapped === null) return EMPTY
   // Nothing is shown of a remark, and nothing more is read
   const remark = isRemark(unwrapped, done)
@@ -518,6 +572,7 @@ export function cleanCompletion(
   if (remark) return { text: '', complete: true }
   const rest = dropOverlap(unwrapped, before, done)
   if (rest === null) return EMPTY
+  if (typst) return cleanTypst(rest, done, options)
   let text = rest
 
   // In the document body, preamble commands never fit: the reply ends before the first

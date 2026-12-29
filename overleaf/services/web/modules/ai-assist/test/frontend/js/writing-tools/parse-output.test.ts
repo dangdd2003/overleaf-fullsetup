@@ -121,6 +121,24 @@ describe('writing tools: parseSynonyms', function () {
     })
   })
 
+  it('rejects explanations, measured against the selection', function () {
+    const options = (reply: string) => {
+      const parsed = parseSynonyms(reply, true, 'system')
+      return parsed.kind === 'synonyms' && parsed.options
+    }
+    expect(
+      options('Sure, a system is a group of parts that work together.')
+    ).to.deep.equal([])
+    expect(
+      options('Here are some words for it, in context:\nframework, setup.')
+    ).to.deep.equal(['framework', 'setup'])
+    expect(
+      options(
+        '<synonyms><s>set of rules</s><s>a word that means a group of parts</s></synonyms>'
+      )
+    ).to.deep.equal(['set of rules'])
+  })
+
   it('passes a cannot reply through', function () {
     expect(parseSynonyms('<cannot>No word selected.</cannot>', true).kind).to.equal(
       'cannot'

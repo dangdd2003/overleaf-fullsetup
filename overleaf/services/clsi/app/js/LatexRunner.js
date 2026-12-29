@@ -45,6 +45,45 @@ const PHITEX_COMMAND = [
   '/opt/phitex/compile.sh',
 ]
 
+const TYPST_NAME = 'typst=typst${TYPST_VERSION:+-$TYPST_VERSION}; '
+const TYPST_PROXY =
+  'if [ -S /typst-proxy/proxy.sock ]; then ' +
+  'socat TCP-LISTEN:443,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:/typst-proxy/proxy.sock >/dev/null 2>&1 & ' +
+  'while kill -0 $! && ! grep -q :01BB /proc/net/tcp; do sleep 0.01; done; fi; '
+
+// Typst, for <folder> <main file> [draft source]. It has no log file, so what it
+// says goes to output.log, with paths from the folder of the project. An error in
+// the document (exit code 1) is a compile without a PDF, as with latexmk. The
+// Typst image has each version as typst-<version>, and the newest as typst. Its
+// container has no network: packages come through the socket of TypstProxy.
+// A draft source is compiled in place of the main file, which it includes.
+const TYPST_COMMAND = [
+  'sh',
+  '-c',
+  'cd "$0" || exit; ' +
+    'case $1 in *.[tT][yY][pP]) ;; ' +
+    '*) echo "error: Typst needs a .typ file as the main document" >output.log; exit ;; esac; ' +
+    TYPST_NAME +
+    'command -v "$typst" >/dev/null || ' +
+    '{ echo "error: this version of Typst is not on the server, choose another one" >output.log; exit; }; ' +
+    TYPST_PROXY +
+    'main=$1; [ -z "$2" ] || { main=output.draft.typ; printf %s "$2" >$main; }; ' +
+    '"$typst" compile --root . --font-path . -- "$main" output.pdf 2>output.log; ' +
+    'code=$?; [ -z "$2" ] || rm -f $main; [ $code = 1 ] || exit $code',
+]
+
+// Typst has no draft mode: this leaves an empty frame of the same size for each
+// image. Not put before the first line of the main file, as for LaTeX: a heading
+// there would be plain text.
+function typstDraftSource(mainFile) {
+  const path = mainFile.replace(/[\\"]/g, '\\$&')
+  return `#show image: it => block(stroke: 0.5pt, hide(it));#include "/${path}"`
+}
+
+// LaTeX would only print confusing errors about Typst source
+const TYP_WITH_LATEX_LOG =
+  'error: the main document is a .typ file and the compiler is not Typst. Choose Typst if it is offered, or a LaTeX file as the main document\n'
+
 function runLatex(projectId, options, callback) {
   const {
     directory,
@@ -54,6 +93,7 @@ function runLatex(projectId, options, callback) {
     flags,
     compileGroup,
     stopOnFirstError,
+    draft,
     stats,
     timings,
   } = options
@@ -74,11 +114,20 @@ function runLatex(projectId, options, callback) {
     'starting compile'
   )
 
+  // Here for all LaTeX runs, also before one in a TeX Live container
+  if (compiler !== 'typst' && /\.typ$/i.test(mainFile)) {
+    const file = Path.join(directory, 'output.log')
+    return fs.unlink(file, () => {
+      fs.writeFile(file, TYP_WITH_LATEX_LOG, { flag: 'wx' }, callback)
+    })
+  }
+
   let command
   try {
     command = _buildLatexCommand(mainFile, {
       compiler,
       stopOnFirstError,
+      draft,
       flags,
       extraOptions: options.container?.latexmkOptions(compiler),
     })
@@ -201,6 +250,12 @@ function _buildLatexCommand(mainFile, opts = {}) {
     command.push(...Settings.clsi.latexmkCommandPrefix)
   }
 
+  if (opts.compiler === 'typst') {
+    command.push(...TYPST_COMMAND, '$COMPILE_DIR', mainFile)
+    if (opts.draft) command.push(typstDraftSource(mainFile))
+    return command
+  }
+
   if (opts.compiler === 'phitex') {
     command.push(...PHITEX_COMMAND)
   }
@@ -255,6 +310,8 @@ function _buildLatexCommand(mainFile, opts = {}) {
 }
 
 export default {
+  // the program to run, as $typst, and its way to the packages
+  TYPST_SETUP: TYPST_NAME + TYPST_PROXY,
   isRunning,
   runLatex,
   killLatex,

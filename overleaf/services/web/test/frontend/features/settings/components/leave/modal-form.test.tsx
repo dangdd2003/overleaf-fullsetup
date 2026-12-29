@@ -170,6 +170,29 @@ describe('<LeaveModalForm />', function () {
     })
   })
 
+  it('handles site admin error', async function () {
+    fetchMock.post('/user/delete', {
+      status: 422,
+      body: {
+        error: 'cannot_change_own_account',
+      },
+    })
+
+    render(
+      <LeaveModalForm
+        setInFlight={() => {}}
+        isFormValid
+        setIsFormValid={() => {}}
+      />
+    )
+
+    fireEvent.submit(screen.getByLabelText('Email'))
+
+    await waitFor(() => {
+      screen.getByText('You cannot change your own account this way.')
+    })
+  })
+
   it('handles generic error', async function () {
     fetchMock.post('/user/delete', 500)
     render(

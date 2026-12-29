@@ -1,4 +1,14 @@
+import { unusedReferences } from '../../../../../../shared/markdown-scan.mjs'
 import { AgentTool } from './registry'
+
+// The result is sent again on every later step
+const MAX_UNUSED_ROWS = 300
+
+/** An "@name" reads as one word, any other use as "command key". */
+function useText({ command, key }: { command: string; key: string }) {
+  if (command === '\\@ref') return `\\@ref(${key})`
+  return command === '@' ? `@${key}` : `${command} ${key}`
+}
 
 export const getReferencesTool: AgentTool = {
   suspends: false,
@@ -6,7 +16,7 @@ export const getReferencesTool: AgentTool = {
   spec: {
     name: 'get_references',
     description:
-      'Every \\label, \\ref and \\cite in the project with its file, line and whether it resolves, plus any duplicated labels. Pass kind to narrow, or unresolvedOnly to see just what is broken.',
+      'Every \\label, \\ref and \\cite in the project, in .typ files every <label>, @key, #ref and #cite, and in Markdown every {#id}, @key and \\@ref, with its file, line and whether it resolves, plus any duplicated labels, the bibliography keys nothing cites (uncitedBibKeys) and the labels nothing refers to (unusedLabels). Pass kind to narrow, or unresolvedOnly to see just what is broken.',
     parameters: {
       type: 'object',
       properties: {
@@ -35,15 +45,25 @@ export const getReferencesTool: AgentTool = {
     handle
   ) {
     const index = await handle.index()
-    const refs = index.references
+    const unused = unusedReferences(index.references)
+    const refs = {
+      ...index.references,
+      uncitedBibKeys: unused.uncitedBibKeys.slice(0, MAX_UNUSED_ROWS),
+      unusedLabels: unused.unusedLabels.slice(0, MAX_UNUSED_ROWS),
+    }
     const pick = {
-      labels: { labels: refs.labels, duplicateLabels: refs.duplicateLabels },
+      labels: {
+        labels: refs.labels,
+        duplicateLabels: refs.duplicateLabels,
+        unusedLabels: refs.unusedLabels,
+      },
       refs: { refs: refs.refs },
       citations: {
         citations: refs.citations,
         bibKeys: refs.bibKeys,
         duplicateBibKeys: refs.duplicateBibKeys,
         incompleteBibEntries: refs.incompleteBibEntries,
+        uncitedBibKeys: refs.uncitedBibKeys,
       },
       all: refs,
     }[kind] ?? refs
@@ -79,14 +99,14 @@ export const getReferencesTool: AgentTool = {
     if (result.refs) {
       lines.push(
         ...result.refs.map(
-          (r: any) => `${r.command} ${r.key}  ${r.path}:${r.line}  ${r.resolved ? 'ok' : 'UNRESOLVED'}`
+          (r: any) => `${useText(r)}  ${r.path}:${r.line}  ${r.resolved ? 'ok' : 'UNRESOLVED'}`
         )
       )
     }
     if (result.citations) {
       lines.push(
         ...result.citations.map(
-          (c: any) => `${c.command} ${c.key}  ${c.path}:${c.line}  ${c.resolved ? 'ok' : 'MISSING'}`
+          (c: any) => `${useText(c)}  ${c.path}:${c.line}  ${c.resolved ? 'ok' : 'MISSING'}`
         )
       )
     }
@@ -106,6 +126,10 @@ export const getReferencesTool: AgentTool = {
         )
       )
     }
+    lines.push(
+      ...(result.uncitedBibKeys ?? []).map((k: string) => `UNCITED bib key ${k}`),
+      ...(result.unusedLabels ?? []).map((k: string) => `UNUSED label ${k}`)
+    )
     return lines.length > 0
       ? lines.join('\n')
       : '(no labels, references, or citations found in project)'

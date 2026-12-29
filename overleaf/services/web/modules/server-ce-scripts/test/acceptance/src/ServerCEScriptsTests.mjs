@@ -114,6 +114,17 @@ describe('ServerCEScripts', function () {
       expect(await getUser('foo@bar.com')).to.deep.equal({ isAdmin: true })
     })
 
+    it('should not demote an existing admin without --admin flag', async function () {
+      const user = new User()
+      await user.login()
+      await user.ensureAdmin()
+      await run(
+        'node modules/server-ce-scripts/scripts/create-user.mjs --email=' +
+          user.email
+      )
+      expect(await getUser(user.email)).to.deep.equal({ isAdmin: true })
+    })
+
     it('should exit with code 1 on missing email', async function () {
       await runAndExpectError(
         'node modules/server-ce-scripts/scripts/create-user.js'
@@ -158,6 +169,32 @@ describe('ServerCEScripts', function () {
       })
       expect(softDeletedEntry).to.exist
       expect(softDeletedEntry.deleterData.deleterIpAddress).to.equal('0.0.0.0')
+    })
+
+    it('should refuse to delete the last admin', async function () {
+      await user.ensureAdmin()
+      // this admin never logged in, so it does not count
+      await run(
+        'node modules/server-ce-scripts/scripts/create-user.mjs --admin --email=foo@bar.com'
+      )
+      await runAndExpectError(
+        'node modules/server-ce-scripts/scripts/delete-user.mjs --email=' +
+          user.email,
+        ['is the last site admin and was not deleted']
+      )
+      expect(await getUser(user.email)).to.deep.equal({ isAdmin: true })
+    })
+
+    it('should delete an admin while another one remains', async function () {
+      await user.ensureAdmin()
+      const otherAdmin = new User()
+      await otherAdmin.login()
+      await otherAdmin.ensureAdmin()
+      await run(
+        'node modules/server-ce-scripts/scripts/delete-user.mjs --email=' +
+          user.email
+      )
+      expect(await getUser(user.email)).to.equal(null)
     })
 
     it('should exit with code 1 on missing email', async function () {

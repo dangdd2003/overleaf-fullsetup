@@ -38,9 +38,16 @@ export const Editor = () => {
   )
 
   const canShowPalette =
-    showSymbolPalette && trackedWrite && !opening && !errorState &&
-    openEntity?.type === 'doc' && openEntity.entity._id === currentDocumentId &&
-    LanguageDescription.matchFilename(languages, openEntity.entity.name)?.name === 'latex'
+    showSymbolPalette &&
+    trackedWrite &&
+    !opening &&
+    !errorState &&
+    openEntity?.type === 'doc' &&
+    openEntity.entity._id === currentDocumentId &&
+    /^(latex|typst)$/.test(
+      LanguageDescription.matchFilename(languages, openEntity.entity.name)
+        ?.name ?? ''
+    )
 
   const isPythonDocument =
     openEntity?.type === 'doc' &&

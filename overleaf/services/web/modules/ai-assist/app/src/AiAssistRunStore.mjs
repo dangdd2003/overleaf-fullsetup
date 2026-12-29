@@ -440,14 +440,35 @@ export class AiAssistRunStore {
     if (event?.type !== 'turnFinished') {
       this.touchHeartbeat(runId).catch(() => {})
     }
-    // The seq key and events list are created here, so they take their TTL
-    // here too; sent together, the EXPIREs add no round trip
-    await Promise.all([
-      rclient.expire(seqKey, RUN_TTL_SECONDS),
-      rclient.rpush(eventsKey, payload),
-      rclient.expire(eventsKey, RUN_TTL_SECONDS),
-      rclient.publish(this._channel(runId), payload),
-    ])
+    // Set on the first event, the TTL already outlasts the run's own hash,
+    // which expires RUN_TTL_SECONDS after createRun
+    const refreshTtl = seq === 1 || seq % 32 === 0
+    if (typeof rclient.pipeline === 'function') {
+      const pipe = rclient.pipeline()
+      pipe.rpush(eventsKey, payload)
+      pipe.publish(this._channel(runId), payload)
+      if (refreshTtl) {
+        pipe.expire(seqKey, RUN_TTL_SECONDS)
+        pipe.expire(eventsKey, RUN_TTL_SECONDS)
+      }
+      // exec() resolves even when a command failed
+      const results = await pipe.exec()
+      if (!results) throw new Error('the run event could not be stored')
+      const failed = results.find(([err]) => err)
+      if (failed) throw failed[0]
+    } else {
+      const ops = [
+        rclient.rpush(eventsKey, payload),
+        rclient.publish(this._channel(runId), payload),
+      ]
+      if (refreshTtl) {
+        ops.push(
+          rclient.expire(seqKey, RUN_TTL_SECONDS),
+          rclient.expire(eventsKey, RUN_TTL_SECONDS)
+        )
+      }
+      await Promise.all(ops)
+    }
     return seq
   }
 

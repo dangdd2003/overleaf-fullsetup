@@ -73,8 +73,15 @@ describe('ProjectController', function () {
       promises: {
         createExampleProject: sinon.stub().resolves({ _id: ctx.project_id }),
         createBasicProject: sinon.stub().resolves({ _id: ctx.project_id }),
+        createExampleTypstProject: sinon
+          .stub()
+          .resolves({ _id: ctx.project_id }),
+        createBasicTypstProject: sinon
+          .stub()
+          .resolves({ _id: ctx.project_id }),
       },
     }
+    ctx.canUseTypst = sinon.stub().resolves(true)
     ctx.SubscriptionLocator = {
       promises: {
         getUsersSubscription: sinon.stub().resolves(),
@@ -271,6 +278,11 @@ describe('ProjectController', function () {
 
     vi.doMock('@overleaf/settings', () => ({
       default: ctx.settings,
+    }))
+
+    vi.doMock('../../../../app/src/Features/Compile/TypstAccess.mjs', () => ({
+      canUseTypst: ctx.canUseTypst,
+      getTypstVersion: () => '0.15.1',
     }))
 
     vi.doMock(
@@ -923,6 +935,36 @@ describe('ProjectController', function () {
         ctx.ProjectController.newProject(ctx.req, ctx.res)
       })
     })
+
+    for (const [template, creator] of [
+      ['blank_typst', 'createBasicTypstProject'],
+      ['example_typst', 'createExampleTypstProject'],
+    ]) {
+      it(`should create a Typst project for ${template}`, async function (ctx) {
+        ctx.req.body.template = template
+        ctx.res.json = sinon.stub()
+        await ctx.ProjectController.newProject(ctx.req, ctx.res)
+        expect(ctx.res.json).to.have.been.calledOnce
+        expect(ctx.canUseTypst).to.have.been.calledWith(ctx.user._id)
+        expect(
+          ctx.ProjectCreationHandler.promises[creator]
+        ).to.have.been.calledWith(ctx.user._id, ctx.projectName)
+        expect(ctx.ProjectCreationHandler.promises.createBasicProject).not.to
+          .have.been.called
+      })
+
+      it(`should refuse ${template} without Typst`, async function (ctx) {
+        ctx.canUseTypst.resolves(false)
+        ctx.req.body.template = template
+        ctx.req.i18n = { translate: key => key }
+        ctx.res.status = sinon.stub().returns(ctx.res)
+        ctx.res.json = sinon.stub()
+        await ctx.ProjectController.newProject(ctx.req, ctx.res)
+        expect(ctx.res.status).to.have.been.calledWith(403)
+        expect(ctx.ProjectCreationHandler.promises[creator]).not.to.have.been
+          .called
+      })
+    }
 
     it('adds project audit log for managed for managed users', async function (ctx) {
       await new Promise(resolve => {

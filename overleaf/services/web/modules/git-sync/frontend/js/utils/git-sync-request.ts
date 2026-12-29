@@ -91,6 +91,8 @@ export function describeGitSyncError(
     }
     const options = { provider: provider.label }
     switch (error.code) {
+      case 'disabled_by_admin':
+        return t('feature_currently_unavailable', 'This feature is currently unavailable.')
       case 'branch_not_found':
         return t('git_sync_branch_not_found', 'The branch was not found in __provider__. It may have been renamed or deleted.', options)
       case 'repo_not_found':

@@ -27,6 +27,7 @@ export const defaultSettings: UserSettings = {
   fontFamily: 'monaco',
   lineHeight: 'normal',
   mathPreview: true,
+  referencePreview: true,
   editorTabs: true,
   referencesSearchMode: 'advanced',
   breadcrumbs: false,

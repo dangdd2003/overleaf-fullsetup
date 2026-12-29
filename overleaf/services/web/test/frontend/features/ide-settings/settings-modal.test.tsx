@@ -1,4 +1,4 @@
-import { screen, render, waitFor } from '@testing-library/react'
+import { fireEvent, screen, render, waitFor, within } from '@testing-library/react'
 import { expect } from 'chai'
 import fetchMock from 'fetch-mock'
 import { EditorProviders } from '../../helpers/editor-providers'
@@ -113,6 +113,7 @@ describe('<SettingsModal />', function () {
   afterEach(function () {
     fetchMock.removeRoutes().clearHistory()
     window.metaAttributesCache.delete('ol-aiAssistEnabled')
+    window.metaAttributesCache.delete('ol-user_id')
     window.metaAttributesCache.set('ol-ExposedSettings', originalSettings)
   })
 
@@ -130,6 +131,47 @@ describe('<SettingsModal />', function () {
       selectTab(tabName)
       settings.forEach(setting => assertSettingIsVisible(setting))
     })
+  })
+
+  it('shows usage as a settings tab and switches panels without another dialog', async function () {
+    window.metaAttributesCache.set('ol-aiAssistEnabled', true)
+    window.metaAttributesCache.set('ol-user_id', 'user-id')
+    fetchMock.get('/ai-assist/credits', {
+      allowance: 900,
+      bonus: 100,
+      used: 130,
+      monthlyRemaining: 870,
+      remaining: 870,
+      featureUsage: {
+        pending: 0,
+        features: {
+          chat: { credits: 0, requests: 0 },
+          'suggest-fix': { credits: 0, requests: 0 },
+          completion: { credits: 0, requests: 0 },
+          language: { credits: 0, requests: 0 },
+          writing: { credits: 130, requests: 6 },
+          texgpt: { credits: 0, requests: 0 },
+          generators: { credits: 0, requests: 0 },
+        },
+      },
+    })
+    render(
+      <EditorProviders
+        rootFolder={[rootFolder as any]}
+        layoutContext={{ settingsShown: true }}
+      >
+        <SettingsModal />
+      </EditorProviders>
+    )
+
+    const tab = await screen.findByRole('tab', { name: 'Usage 13%' })
+    fireEvent.click(tab)
+    expect(tab.getAttribute('aria-selected')).to.equal('true')
+    const panel = screen.getByRole('tabpanel', { name: 'Usage 13%' })
+    expect(within(panel).getByText('130 of 1,000 credits used')).to.exist
+    expect(within(panel).getByRole('row', { name: 'Writing Tools 6 130 100%' })).to.exist
+    expect(screen.getAllByRole('dialog')).to.have.length(1)
+    expect(fetchMock.callHistory.calls('/ai-assist/credits')).to.have.length(1)
   })
 
   describe('when AI is enabled', function () {

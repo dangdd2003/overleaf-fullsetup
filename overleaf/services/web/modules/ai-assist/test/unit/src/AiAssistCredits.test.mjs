@@ -3,7 +3,7 @@ import { createSearchBilling } from '../../../app/src/web-fetch/search-billing.m
 import { noteSearchResponse } from '../../../app/src/web-fetch/search-response.mjs'
 import { describe, it, expect } from 'vitest'
 import assert from 'node:assert/strict'
-import { createCreditService, creditCycle } from '../../../app/src/AiAssistCredits.mjs'
+import { createCreditService, primaryEmailUnconfirmed, creditCycle } from '../../../app/src/AiAssistCredits.mjs'
 import { MAX_OUTPUT_TOKENS, heldInput, meteredProvider, requestCredits } from '../../../app/src/AiAssistMeteredProvider.mjs'
 import { openAiUsage } from '../../../app/src/AiAssistProviders.mjs'
 
@@ -139,6 +139,42 @@ describe('personal AI credits', () => {
     expect(await s.getCredits(uid)).toMatchObject({ allowance: null, remaining: null, used: 500 })
     expect(await s.setMonthlyAllowance(uid, 600)).toMatchObject({ allowance: 600, remaining: 100 })
     expect(await s.setMonthlyAllowance(uid, null)).toMatchObject({ allowance: null, remaining: null })
+  })
+
+  it('holds back the monthly credits of the site until the account email is confirmed', async () => {
+    for (const monthlyAllowance of [null, 40]) {
+      let unconfirmed = true
+      const s = service({
+        getCreditsConfig: async () => ({ monthlyAllowance, topUpExpiryDays: null }),
+        isEmailUnconfirmed: async () => unconfirmed,
+        getUnconfirmedUsers: async uids => new Set(unconfirmed ? uids : []),
+      })
+      const held = { allowance: 0, customAllowance: null, remaining: 0, emailConfirmationRequired: true }
+      expect(await s.getCredits(uid)).toMatchObject(held)
+      expect(await s.getCreditsForUsers([uid])).toMatchObject([held])
+      await assert.rejects(s.debitCredits(uid, 1), { name: 'CreditExhaustedError' })
+      unconfirmed = false
+      const free = { allowance: monthlyAllowance, remaining: monthlyAllowance, emailConfirmationRequired: false }
+      expect(await s.getCredits(uid)).toMatchObject(free)
+      expect(await s.getCreditsForUsers([uid])).toMatchObject([free])
+    }
+  })
+
+  it('does not hold back what an admin gave a user', async () => {
+    const s = service({ isEmailUnconfirmed: async () => true, getUnconfirmedUsers: async uids => new Set(uids) })
+    await s.grantCredits(uid, 5, { bucket: 'topup' })
+    expect(await s.debitCredits(uid, 2)).toMatchObject({ remaining: 3 })
+    expect(await s.setMonthlyAllowance(uid, 50)).toMatchObject({ allowance: 50, emailConfirmationRequired: false })
+    expect(await s.getCreditsForUsers([uid])).toMatchObject([{ allowance: 50, emailConfirmationRequired: false }])
+  })
+
+  it.each([
+    [undefined, true],
+    [{ email: 'a@b.c' }, true],
+    [{ email: 'a@b.c', emails: [{ email: 'a@b.c' }, { email: 'x@b.c', confirmedAt: new Date() }] }, true],
+    [{ email: 'A@b.c', emails: [{ email: 'a@B.c', confirmedAt: new Date() }] }, false],
+  ])('for the user %j the primary email is unconfirmed: %s', (user, unconfirmed) => {
+    expect(primaryEmailUnconfirmed(user)).toBe(unconfirmed)
   })
 
   it('follows the site default at once, without touching a value set for one user', async () => {

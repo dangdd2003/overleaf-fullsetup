@@ -41,7 +41,6 @@ describe('ExtractWorkerPool', function () {
 
   it('parses a PDF in a worker thread', async function () {
     pool = new ExtractWorkerPool({ workerCount: 1 })
-    const workerBefore = pool.workers[0]
     const res = await pool.runJob({
       kind: 'pdf',
       body: makePdf(['Parsed in a worker. '.repeat(8)], 'Worker PDF'),
@@ -50,7 +49,22 @@ describe('ExtractWorkerPool', function () {
     expect(res.text).to.include('Parsed in a worker')
     expect(res.title).to.equal('Worker PDF')
     // The job ran on a pool worker, not in this thread
-    expect(pool.workers).to.include(workerBefore)
+    expect(pool.workers).to.have.lengthOf(1)
+  })
+
+  it('starts workers for jobs, and ends them once idle', async function () {
+    pool = new ExtractWorkerPool({ workerCount: 2, idleMs: 50 })
+    expect(pool.workers).to.have.lengthOf(0)
+    const job = {
+      kind: 'html',
+      html: '<html><body><main><h1>Title</h1><p>Some body text in worker.</p></main></body></html>',
+      url: 'https://example.com/idle',
+    }
+    await pool.runJob(job)
+    expect(pool.workers).to.have.lengthOf(1)
+    await vi.waitFor(() => expect(pool.workers).to.have.lengthOf(0))
+    // The next job starts one again
+    expect((await pool.runJob(job)).markdown).to.include('Title')
   })
 
   it('runs jobs through worker threads when worker count > 0', async function () {

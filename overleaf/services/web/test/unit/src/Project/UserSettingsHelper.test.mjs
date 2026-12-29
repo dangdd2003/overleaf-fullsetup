@@ -57,6 +57,21 @@ describe('UserSettingsHelper', function () {
     })
   })
 
+  describe('reference preview', function () {
+    it('should be on unless the user switched it off', async function (ctx) {
+      const build = ace =>
+        ctx.UserSettingsHelper.buildUserSettings(ctx.req, ctx.res, {
+          ace,
+          signUpDate: new Date('2022-01-01'),
+        })
+
+      expect((await build({})).referencePreview).toBe(true)
+      expect((await build({ referencePreview: false })).referencePreview).toBe(
+        false
+      )
+    })
+  })
+
   describe('reference provider settings', function () {
     it('should drop the _id from group entries', async function (ctx) {
       const user = {

@@ -32,6 +32,22 @@ describe('get_references', function () {
     expect(missing.resolved).to.equal(false)
   })
 
+  it('lists uncited keys and unused labels, honouring nocite', async function () {
+    const run = async (body: string) => {
+      const { handle } = createFakeHandle({
+        docs: {
+          'main.tex': body,
+          'refs.bib': '@book{a,\n}\n@book{b,\n}\n@book{c,\n}\n',
+        },
+      })
+      return (await getReferencesTool.execute({}, handle)) as any
+    }
+    const some = await run('\\label{x}\\label{y}\\ref{x}\\cite{a}\\nocite{b}')
+    expect(some.uncitedBibKeys).to.deep.equal(['c'])
+    expect(some.unusedLabels).to.deep.equal(['y'])
+    expect((await run('\\nocite{*}')).uncitedBibKeys).to.deep.equal([])
+  })
+
   it('returns only unresolved entries when asked', async function () {
     const { handle } = createFakeHandle({
       docs: { 'main.tex': '\\label{a}\n\\ref{a}\n\\ref{missing}\n' },
@@ -57,5 +73,15 @@ describe('get_references', function () {
     })
     const result: any = await getReferencesTool.execute({}, handle)
     expect(getReferencesTool.render!(result)).to.include('label a')
+  })
+
+  it('prints a Typst reference as @key', async function () {
+    const { handle } = createFakeHandle({
+      docs: { 'main.typ': '= A <a>\nSee @a and @gone.' },
+    })
+    const result: any = await getReferencesTool.execute({}, handle)
+    const text = getReferencesTool.render!(result)
+    expect(text).to.include('@a  main.typ:2  ok')
+    expect(text).to.include('@gone  main.typ:2  UNRESOLVED')
   })
 })

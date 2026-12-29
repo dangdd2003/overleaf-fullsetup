@@ -39,7 +39,7 @@ export default function ConfirmActionModal({
   const isDanger = variant === 'danger'
 
   return (
-    <OLModal show={show} onHide={onHide} size="sm">
+    <OLModal show={show} onHide={onHide} size="sm" themed>
       <OLModalHeader>
         <OLModalTitle className="d-flex align-items-center gap-2">
           {isDanger && <MaterialIcon type="warning" className="text-danger" />}

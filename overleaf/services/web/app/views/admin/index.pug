@@ -16,12 +16,21 @@ block content
 										+bookmarkable-tabset-header('system-messages', translate('admin_tab_system_messages'), true)
 										+bookmarkable-tabset-header('open-sockets', translate('admin_tab_open_sockets'))
 										+bookmarkable-tabset-header('open-close-editor', translate('admin_tab_open_close_editor'))
+										if compilerEnabled
+											+bookmarkable-tabset-header('site-compilers', translate('admin_tab_site_compilers'))
 										if hasFeature('saas')
 											+bookmarkable-tabset-header('privileges-matrix', translate('admin_tab_privileges_matrix'))
 											+bookmarkable-tabset-header('tpds', translate('admin_tab_tpds'))
 											+bookmarkable-tabset-header('debug-projects', translate('admin_tab_debug_projects'))
 
+								if compilerEnabled && compilerError
+									.alert.alert-danger(role='alert')
+										= compilerError
+										|  #{translate('compiler_review_values')}
 								.tab-content
+									if compilerEnabled
+										.tab-pane(role='tabpanel' id='site-compilers')
+											include ./_compiler-settings
 									.tab-pane.active(role='tabpanel' id='system-messages')
 										each message in systemMessages
 											ul.system-messages

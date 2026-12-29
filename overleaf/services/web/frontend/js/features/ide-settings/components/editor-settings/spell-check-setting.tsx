@@ -18,13 +18,13 @@ export default function SpellCheckSetting() {
       .filter(language => language.dic !== undefined)
 
     return {
-      label: 'Language',
+      label: t('language'),
       options: options.map(language => ({
         value: language.code,
         label: language.name,
       })),
     }
-  }, [])
+  }, [t])
 
   return (
     <DropdownSetting

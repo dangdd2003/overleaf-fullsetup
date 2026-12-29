@@ -7,8 +7,8 @@ import '../ModuleSettings.mjs'
 import { HOUR_MS, collapse } from './util.mjs'
 
 /**
- * Web search results and the pages web_fetch read, per user, in one SQLite
- * file on the data volume. They outlive a restart and stay out of the web
+ * Web search results, the pages web_fetch read and the addresses it may open
+ * without asking, per user, in one SQLite file on the data volume. They outlive a restart and stay out of the web
  * process's memory. Pages are full-text indexed, so a search can find a page
  * the user already read.
  *
@@ -47,6 +47,14 @@ CREATE TABLE IF NOT EXISTS pages (
 );
 CREATE INDEX IF NOT EXISTS pages_used ON pages (owner, used);
 CREATE INDEX IF NOT EXISTS pages_at ON pages (at);
+
+CREATE TABLE IF NOT EXISTS links (
+  owner TEXT NOT NULL,
+  url TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  PRIMARY KEY (owner, url)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS links_at ON links (at);
 
 CREATE VIRTUAL TABLE IF NOT EXISTS pages_fts USING fts5(
   title, text,
@@ -152,6 +160,7 @@ function purgeExpired() {
   const before = Date.now() - MAX_AGE_MS
   statement('DELETE FROM searches WHERE at < ?').run(before)
   statement('DELETE FROM pages WHERE at < ?').run(before)
+  statement('DELETE FROM links WHERE at < ?').run(before)
   // Bounded, because this runs on the web process's event loop: give up to
   // 8 MB of freed pages back to the disk (a no-op on files made before
   // auto_vacuum was set), tidy a little of the page index, refresh the query
@@ -326,6 +335,49 @@ class StoredCache {
   }
 }
 
+/**
+ * The addresses web_fetch may open for one user without asking, for as long
+ * as the longest cache: a full URL stands for itself, a bare origin for its
+ * whole site. Same interface as a Set. A store that cannot be read or written
+ * makes web_fetch ask, never fail.
+ */
+class StoredLinks {
+  constructor(owner) {
+    this.owner = String(owner)
+  }
+
+  add(url) {
+    try {
+      const now = Date.now()
+      statement(
+        `INSERT INTO links (owner, url, at) VALUES (?, ?, ?)
+         ON CONFLICT (owner, url) DO UPDATE SET at = excluded.at`
+      ).run(this.owner, url, now)
+      if (now - lastPurge > HOUR_MS) purgeExpired()
+    } catch (err) {
+      logger.warn({ err }, 'AI Assist cannot save a link web_fetch may open')
+    }
+    return this
+  }
+
+  has(url) {
+    try {
+      return Boolean(
+        statement(
+          'SELECT 1 FROM links WHERE owner = ? AND url = ? AND at > ?'
+        ).get(this.owner, url, Date.now() - MAX_AGE_MS)
+      )
+    } catch (err) {
+      logger.warn({ err }, 'AI Assist cannot read the links web_fetch may open')
+      return false
+    }
+  }
+}
+
+export function ownerLinks(owner) {
+  return new StoredLinks(owner)
+}
+
 /** A user's search and page caches, holding at most the given entries. */
 export function ownerWebCaches(owner, { searches, pages, pageBytes }) {
   return {
@@ -337,4 +389,5 @@ export function ownerWebCaches(owner, { searches, pages, pageBytes }) {
 export function clearWebCacheStore() {
   statement('DELETE FROM searches').run()
   statement('DELETE FROM pages').run()
+  statement('DELETE FROM links').run()
 }

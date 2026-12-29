@@ -1,4 +1,5 @@
 import { formatCreditBalance } from '@/shared/utils/format-credit-balance'
+import CreditAmount from '@/features/subscription/components/shared/credit-amount'
 import { forwardRef } from "react";
 import { useTranslation } from "react-i18next";
 import { CaretRight, Coins } from "@phosphor-icons/react";
@@ -22,14 +23,16 @@ export const CreditBalanceMeter = forwardRef<
   ref,
 ) {
   const { t, i18n } = useTranslation();
-  // No meter without a monthly limit
-  if (!balance || balance.allowance == null || balance.remaining == null) return null;
+  if (!balance) return null;
 
-  const formattedRemaining = formatCreditBalance(balance.remaining, i18n.language);
-  const isLow = balance.remaining <= Math.max(10, balance.allowance * 0.1);
-  const label = t("ai_assist_credit_balance_label", "__creditCount__ AI credits left", {
-    creditCount: formattedRemaining,
-  });
+  const { allowance, remaining } = balance;
+  const unlimited = allowance === null || remaining === null;
+  const isLow = !unlimited && remaining <= Math.max(10, allowance * 0.1);
+  const label = unlimited
+    ? `${t("ai_assist_credits_popover_title", "AI Credits")}: ${t("unlimited")}`
+    : t("ai_assist_credit_balance_label", "__creditCount__ AI credits left", {
+        creditCount: formatCreditBalance(remaining, i18n.language),
+      });
 
   if (variant === "menu-row") {
     return (
@@ -48,7 +51,7 @@ export const CreditBalanceMeter = forwardRef<
         </span>
         <span className="ai-assist-model-credit-trailing">
           <span className="ai-assist-credit-meter-text">
-            {formattedRemaining}
+            <CreditAmount credits={remaining} />
           </span>
           <CaretRight
             size={13}
@@ -78,7 +81,9 @@ export const CreditBalanceMeter = forwardRef<
         aria-label={label}
       >
         <Coins size={14} weight="regular" aria-hidden="true" />
-        <span className="ai-assist-credit-meter-text">{formattedRemaining}</span>
+        <span className="ai-assist-credit-meter-text">
+          <CreditAmount credits={remaining} />
+        </span>
       </button>
     </OLTooltip>
   );

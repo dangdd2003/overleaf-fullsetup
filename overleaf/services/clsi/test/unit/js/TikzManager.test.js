@@ -1,170 +1,69 @@
-import { vi, describe, beforeEach, it } from 'vitest'
+import { describe, beforeEach, afterEach, it, expect } from 'vitest'
 
-import sinon from 'sinon'
+import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 
 const modulePath = path.join(import.meta.dirname, '../../../app/js/TikzManager')
 
 describe('TikzManager', () => {
   beforeEach(async ctx => {
-    vi.doMock('../../../app/js/ResourceWriter', () => ({
-      default: (ctx.ResourceWriter = {}),
-    }))
-
-    vi.doMock('../../../app/js/SafeReader', () => ({
-      default: (ctx.SafeReader = {}),
-    }))
-
-    vi.doMock('fs', () => ({
-      default: (ctx.fs = {}),
-    }))
-
     ctx.TikzManager = (await import(modulePath)).default
+    ctx.compileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tikz-manager-'))
+    ctx.mainFile = 'main.tex'
+    ctx.write = content =>
+      fs.writeFileSync(path.join(ctx.compileDir, ctx.mainFile), content)
+  })
+
+  afterEach(ctx => {
+    fs.rmSync(ctx.compileDir, { recursive: true })
   })
 
   describe('checkMainFile', () => {
     beforeEach(ctx => {
-      ctx.compileDir = 'compile-dir'
-      ctx.mainFile = 'main.tex'
-      ctx.callback = sinon.stub()
-    })
-
-    describe('if there is already an output.tex file in the resources', () => {
-      beforeEach(ctx => {
-        ctx.resources = [{ path: 'main.tex' }, { path: 'output.tex' }]
-        ctx.TikzManager.checkMainFile(
+      ctx.check = (resources = [{ path: 'main.tex' }]) =>
+        ctx.TikzManager.promises.checkMainFile(
           ctx.compileDir,
           ctx.mainFile,
-          ctx.resources,
-          ctx.callback
+          resources
         )
-      })
-
-      it('should call the callback with false ', ctx => {
-        ctx.callback.calledWithExactly(null, false).should.equal(true)
-      })
     })
 
-    describe('if there is no output.tex file in the resources', () => {
-      beforeEach(ctx => {
-        ctx.resources = [{ path: 'main.tex' }]
-        ctx.ResourceWriter.checkPath = sinon
-          .stub()
-          .withArgs(ctx.compileDir, ctx.mainFile)
-          .callsArgWith(2, null, `${ctx.compileDir}/${ctx.mainFile}`)
-      })
+    it('is false if there is already an output.tex file in the resources', async ctx => {
+      ctx.write('hello \\tikzexternalize')
+      const resources = [{ path: 'main.tex' }, { path: 'output.tex' }]
+      expect(await ctx.check(resources)).to.equal(false)
+    })
 
-      describe('and the main file contains tikzexternalize', () => {
-        beforeEach(ctx => {
-          ctx.SafeReader.readFile = sinon
-            .stub()
-            .withArgs(`${ctx.compileDir}/${ctx.mainFile}`)
-            .callsArgWith(3, null, 'hello \\tikzexternalize')
-          ctx.TikzManager.checkMainFile(
-            ctx.compileDir,
-            ctx.mainFile,
-            ctx.resources,
-            ctx.callback
-          )
-        })
+    it.for([
+      ['hello \\tikzexternalize', true],
+      ['hello', false],
+      ['hello \\usepackage[random-options]{pstool}', true],
+      ['hello \\usepackage[random-options]{auto-pst-pdf}', true],
+    ])('looks at the main file: %j', async ([content, expected], ctx) => {
+      ctx.write(content)
+      expect(await ctx.check()).to.equal(expected)
+    })
 
-        it('should look at the file on disk', ctx => {
-          ctx.SafeReader.readFile
-            .calledWith(`${ctx.compileDir}/${ctx.mainFile}`)
-            .should.equal(true)
-        })
+    it('does not look at a file outside of the project', async ctx => {
+      const target = `${ctx.compileDir}.other`
+      fs.writeFileSync(target, 'hello \\tikzexternalize')
+      try {
+        fs.symlinkSync(target, path.join(ctx.compileDir, ctx.mainFile))
+        expect(await ctx.check()).to.equal(false)
+      } finally {
+        fs.rmSync(target)
+      }
+    })
 
-        it('should call the callback with true ', ctx => {
-          ctx.callback.calledWithExactly(null, true).should.equal(true)
-        })
-      })
-
-      describe('and the main file does not contain tikzexternalize', () => {
-        beforeEach(ctx => {
-          ctx.SafeReader.readFile = sinon
-            .stub()
-            .withArgs(`${ctx.compileDir}/${ctx.mainFile}`)
-            .callsArgWith(3, null, 'hello')
-          ctx.TikzManager.checkMainFile(
-            ctx.compileDir,
-            ctx.mainFile,
-            ctx.resources,
-            ctx.callback
-          )
-        })
-
-        it('should look at the file on disk', ctx => {
-          ctx.SafeReader.readFile
-            .calledWith(`${ctx.compileDir}/${ctx.mainFile}`)
-            .should.equal(true)
-        })
-
-        it('should call the callback with false', ctx => {
-          ctx.callback.calledWithExactly(null, false).should.equal(true)
-        })
-      })
-
-      describe('and the main file contains \\usepackage{pstool}', () => {
-        beforeEach(ctx => {
-          ctx.SafeReader.readFile = sinon
-            .stub()
-            .withArgs(`${ctx.compileDir}/${ctx.mainFile}`)
-            .callsArgWith(3, null, 'hello \\usepackage[random-options]{pstool}')
-          ctx.TikzManager.checkMainFile(
-            ctx.compileDir,
-            ctx.mainFile,
-            ctx.resources,
-            ctx.callback
-          )
-        })
-
-        it('should look at the file on disk', ctx => {
-          ctx.SafeReader.readFile
-            .calledWith(`${ctx.compileDir}/${ctx.mainFile}`)
-            .should.equal(true)
-        })
-
-        it('should call the callback with true ', ctx => {
-          ctx.callback.calledWithExactly(null, true).should.equal(true)
-        })
-      })
-
-      describe('and the main file contains \\usepackage{auto-pst-pdf}', () => {
-        beforeEach(ctx => {
-          ctx.SafeReader.readFile = sinon
-            .stub()
-            .withArgs(`${ctx.compileDir}/${ctx.mainFile}`)
-            .callsArgWith(
-              3,
-              null,
-              'hello \\usepackage[random-options]{auto-pst-pdf}'
-            )
-          ctx.TikzManager.checkMainFile(
-            ctx.compileDir,
-            ctx.mainFile,
-            ctx.resources,
-            ctx.callback
-          )
-        })
-
-        it('should look at the file on disk', ctx => {
-          ctx.SafeReader.readFile
-            .calledWith(`${ctx.compileDir}/${ctx.mainFile}`)
-            .should.equal(true)
-        })
-
-        it('should call the callback with true ', ctx => {
-          ctx.callback.calledWithExactly(null, true).should.equal(true)
-        })
-      })
+    it('is false without a main file', async ctx => {
+      ctx.mainFile = 'folder/main.tex'
+      expect(await ctx.check()).to.equal(false)
     })
   })
 
   describe('injectOutputFile', () => {
     beforeEach(ctx => {
-      ctx.rootDir = '/mock'
-      ctx.filename = 'filename.tex'
-      ctx.callback = sinon.stub()
       ctx.content = `\
 \\documentclass{article}
 \\usepackage{tikz}
@@ -173,34 +72,28 @@ describe('TikzManager', () => {
 Hello world
 \\end{document}\
 `
-      ctx.fs.readFile = sinon.stub().callsArgWith(2, null, ctx.content)
-      ctx.fs.writeFile = sinon.stub().callsArg(3)
-      ctx.ResourceWriter.checkPath = sinon
-        .stub()
-        .callsArgWith(2, null, `${ctx.rootDir}/${ctx.filename}`)
-      ctx.TikzManager.injectOutputFile(ctx.rootDir, ctx.filename, ctx.callback)
+      ctx.write(ctx.content)
+      ctx.output = path.join(ctx.compileDir, 'output.tex')
+      ctx.inject = () =>
+        ctx.TikzManager.promises.injectOutputFile(ctx.compileDir, ctx.mainFile)
     })
 
-    it('should check the path', ctx => {
-      ctx.ResourceWriter.checkPath
-        .calledWith(ctx.rootDir, ctx.filename)
-        .should.equal(true)
+    it('writes out the same file as output.tex', async ctx => {
+      await ctx.inject()
+      expect(fs.readFileSync(ctx.output, 'utf8')).to.equal(ctx.content)
     })
 
-    it('should read the file', ctx => {
-      ctx.fs.readFile
-        .calledWith(`${ctx.rootDir}/${ctx.filename}`, 'utf8')
-        .should.equal(true)
+    it('replaces a symlink that a compile left', async ctx => {
+      const target = `${ctx.compileDir}.other`
+      fs.symlinkSync(target, ctx.output)
+      await ctx.inject()
+      expect(fs.lstatSync(ctx.output).isFile()).to.equal(true)
+      expect(fs.existsSync(target)).to.equal(false)
     })
 
-    it('should write out the same file as output.tex', ctx => {
-      ctx.fs.writeFile
-        .calledWith(`${ctx.rootDir}/output.tex`, ctx.content, { flag: 'wx' })
-        .should.equal(true)
-    })
-
-    it('should call the callback', ctx => {
-      ctx.callback.called.should.equal(true)
+    it('refuses a main file outside of the project', async ctx => {
+      ctx.mainFile = '../main.tex'
+      await expect(ctx.inject()).to.be.rejectedWith('outside of the folder')
     })
   })
 })

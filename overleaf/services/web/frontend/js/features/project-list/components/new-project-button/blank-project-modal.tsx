@@ -6,9 +6,14 @@ import { useFeatureFlag } from '@/shared/context/split-test-context'
 type BlankProjectModalProps = {
   onHide: () => void
   initialTags?: Tag[]
+  template?: string
 }
 
-function BlankProjectModal({ onHide, initialTags }: BlankProjectModalProps) {
+function BlankProjectModal({
+  onHide,
+  initialTags,
+  template,
+}: BlankProjectModalProps) {
   const themed = useFeatureFlag('themed-modals')
 
   return (
@@ -21,7 +26,11 @@ function BlankProjectModal({ onHide, initialTags }: BlankProjectModalProps) {
       themed={themed}
       className="project-list-modal"
     >
-      <ModalContentNewProjectForm onCancel={onHide} initialTags={initialTags} />
+      <ModalContentNewProjectForm
+        onCancel={onHide}
+        initialTags={initialTags}
+        template={template}
+      />
     </OLModal>
   )
 }

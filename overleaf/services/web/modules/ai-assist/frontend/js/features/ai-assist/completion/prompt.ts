@@ -3,6 +3,7 @@ import { documentTag } from '../inline-context/document-tag'
 import type { CompletionFacts, CompletionWindow } from './context'
 import type { CompletionKind } from './detect'
 import type { CursorSituation } from './placement'
+import { TYPST_RULES } from '../writing-tools/typst'
 
 /** Output budget per kind: a sentence is short, a block of rows is longer. */
 export const MAX_TOKENS: Record<CompletionKind, number> = {
@@ -18,10 +19,10 @@ const MAX_PACKAGES = 30
 const MAX_KEYS = 25
 /** The end of the text before the cursor, repeated in the task so the reply joins it exactly. */
 const TAIL_CHARS = 120
-const MAX_REJECTED = 400
+export const MAX_REJECTED = 400
 
 /** Where the reply goes in the excerpt. */
-const CURSOR = '<cursor/>'
+export const CURSOR = '<cursor/>'
 
 /**
  * The system prompt of every completion. The model is a completion engine,
@@ -39,6 +40,60 @@ How to continue:
 6. Be brief: the task gives the length. A short, likely continuation is better than a long, uncertain one.
 
 Reply with only the text to insert: no explanation, no quotation marks, no Markdown fences, no tags. If nothing sensible fits, reply with nothing.`
+
+/** `COMPLETION_SYSTEM` for a .typ file. */
+export const COMPLETION_SYSTEM_TYPST = [
+  'You are the autocompletion engine of a Typst editor. The author paused at the <cursor/> in an excerpt of their document; you write the text that most likely comes next there. It is shown as ghost text they accept with Tab, so it must fit in place exactly as written.',
+  '',
+  'How to continue:',
+  '1. Start exactly where the text before <cursor/> stops. If it stops in the middle of a word, finish that word without repeating its letters. Never repeat text that is already before or after the cursor.',
+  "2. Read the text from before the cursor, through your words, into the text after it: the result must be grammatical and natural, in the same language, tense, person, register and terminology as the author's.",
+  "3. Stay on the topic of the paragraph and the section; carry the argument forward with specific content instead of generic filler. Reuse the document's own notation, definitions, labels and citation keys; do not invent references, labels, file names, numbers or results — word the text so that it does not need them.",
+  '4. Respect the place of the cursor, as the task describes it: math only inside math, code only inside code.',
+  '5. Be brief: the task gives the length. A short, likely continuation is better than a long, uncertain one.',
+  '',
+  'Write Typst that compiles where it is inserted: balanced brackets and `$`, and no `#set`, `#show` or `#import` in the middle of the text.',
+  ...TYPST_RULES,
+  '',
+  'Reply with only the text to insert: no explanation, no quotation marks, no Markdown fences, no tags. If nothing sensible fits, reply with nothing.',
+].join('\n')
+
+/** `describeCursor` for a .typ file. */
+export function describeTypstCursor(
+  doc: string,
+  pos: number,
+  kind: CompletionKind
+): CursorSituation {
+  const before = doc.slice(doc.lastIndexOf('\n', pos - 1) + 1, pos)
+  const sameLine = kind === 'prose' && !/[.?!:]['")\]]*\s*$/.test(before)
+  const instruction = {
+    math: 'The cursor is in Typst math. Continue the formula with Typst math only (no $ and no prose), using the notation of the text above.',
+    code: 'The cursor is in Typst code or a raw block. Continue the code with its indentation and style; no prose.',
+    block:
+      'The cursor is on an empty line. Write what comes next here: the next sentence of the paragraph, or the next block the text calls for.',
+    prose: sameLine
+      ? 'The cursor is in the middle of a sentence. Finish this sentence on the same line, and end it with the right punctuation.'
+      : 'The sentence before the cursor is complete. Write the next sentence of the paragraph, on the same line.',
+  }[kind]
+  return {
+    kind,
+    region: 'body',
+    envs: [],
+    rows: null,
+    argumentOf: null,
+    argumentClosed: false,
+    newLine: false,
+    sameLine,
+    introducesDisplay: false,
+    announces: null,
+    rowEndAfter: false,
+    lineRest: '',
+    indent: /^[ \t]*/.exec(before)![0],
+    forbidBegin: [],
+    forbidEnd: [],
+    instruction,
+  }
+}
 
 /** How much to write, by kind and by place. */
 function lengthHint(kind: CompletionKind, situation: CursorSituation): string {
@@ -87,7 +142,7 @@ function documentFacts(facts: CompletionFacts, window: CompletionWindow): string
 }
 
 /** The end of the text before the cursor, on one line, for the model to join to. */
-function tailOf(prefix: string): string {
+export function tailOf(prefix: string): string {
   const lastLine = prefix.slice(prefix.lastIndexOf('\n') + 1)
   const tail = lastLine.length > TAIL_CHARS ? `…${lastLine.slice(-TAIL_CHARS)}` : lastLine
   return tail.trim() ? tail : ''

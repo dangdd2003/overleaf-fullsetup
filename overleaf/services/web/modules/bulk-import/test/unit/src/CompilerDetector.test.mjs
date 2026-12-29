@@ -99,6 +99,17 @@ describe("CompilerDetector", () => {
     ).toBe("xelatex");
   });
 
+  it("detects a Typst main file only when the owner may use Typst", () => {
+    const detectTypst = (allowed) =>
+      detectCompiler(
+        docs({ "/main.typ": "= Title", "/latexmkrc": "$pdf_mode = 4;" }),
+        "/main.typ",
+        allowed,
+      );
+    expect(detectTypst(true)).toBe("typst");
+    expect(detectTypst(false)).toBe("lualatex");
+  });
+
   it("ignores files the main document does not load", () => {
     expect(detect("hello", { "/old.tex": "\\usepackage{fontspec}" })).toBe(
       undefined,

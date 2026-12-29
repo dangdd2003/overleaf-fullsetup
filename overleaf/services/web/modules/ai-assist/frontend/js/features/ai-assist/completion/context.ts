@@ -2,6 +2,9 @@ import type { DocumentFacts } from '../inline-context/document-tag'
 import { cursorContext } from '../inline-context/cursor-context'
 import { documentClassOf, maskComments, matchingBrace, stripComments } from '../texgpt/latex-text'
 import { documentHints } from '../writing-tools/prompt'
+import { typstOutline } from '@/features/source-editor/languages/typst/document-outline'
+import { walkTypst } from '@/features/source-editor/languages/typst/walk-typst'
+import { typstLanguageOf } from '../language-suggestions/skip'
 
 /** Up to this much text before the cursor, from a paragraph or line start… */
 export const PREFIX_CHARS = 3000
@@ -114,6 +117,52 @@ function distinct(values: Iterable<string>): string[] {
     if (key) seen.add(key)
   }
   return [...seen]
+}
+
+/** `completionFacts` for a .typ file: headings, labels and the keys already used. */
+export function typstCompletionFacts(
+  doc: string,
+  pos: number
+): CompletionFacts {
+  const found: Array<{ key: string; at: number }> = []
+  walkTypst(doc, {
+    token: ({ value, style, from }) => {
+      if (style?.includes('attributeValue')) {
+        found.push({ key: value, at: from })
+      }
+    },
+  })
+  found.sort((a, b) => Math.abs(a.at - pos) - Math.abs(b.at - pos))
+  const keys = (open: string) =>
+    distinct(
+      found
+        .filter(entry => entry.key.startsWith(open))
+        .map(entry => entry.key.replace(/^[@<]|>$/g, ''))
+    )
+  const labels = keys('<')
+  const headings = typstOutline(doc)
+  const cursorLine = doc.slice(0, pos).split('\n').length
+  const path: typeof headings = []
+  for (const heading of headings) {
+    if (heading.line > cursorLine) break
+    while (path.length && path[path.length - 1].level >= heading.level) {
+      path.pop()
+    }
+    path.push(heading)
+  }
+  return {
+    language: typstLanguageOf(doc),
+    outline: headings
+      .slice(0, MAX_OUTLINE)
+      .map(h => oneLine(h.title, MAX_HEADING)),
+    section: path.map(h => oneLine(h.title, MAX_HEADING)).join(' / '),
+    envs: [],
+    labels: labels.slice(0, MAX_KEYS),
+    // `@name` is a citation or a reference to a label
+    cites: keys('@')
+      .filter(key => !labels.includes(key))
+      .slice(0, MAX_KEYS),
+  }
 }
 
 export function completionFacts(doc: string, pos: number): CompletionFacts {

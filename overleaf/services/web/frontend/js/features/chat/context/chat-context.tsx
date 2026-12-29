@@ -8,6 +8,7 @@ import {
   useRef,
   FC,
 } from 'react'
+import { useTranslation } from 'react-i18next'
 import clientIdGenerator from '@/utils/client-id'
 import { useUserContext } from '../../../shared/context/user-context'
 import { useProjectContext } from '../../../shared/context/project-context'
@@ -278,6 +279,7 @@ export const ChatProvider: FC<React.PropsWithChildren> = ({ children }) => {
     flashTitle,
     stopFlashingTitle,
   } = useBrowserWindow()
+  const { t } = useTranslation()
 
   const [state, dispatch] = useReducer(chatReducer, initialState)
 
@@ -532,12 +534,13 @@ export const ChatProvider: FC<React.PropsWithChildren> = ({ children }) => {
       }
     }
     if (!windowHasFocus && state.unreadMessageCount > 0) {
-      flashTitle('New Message')
+      flashTitle(t('new_message'))
     }
   }, [
     windowHasFocus,
     chatIsOpen,
     state.unreadMessageCount,
+    t,
     flashTitle,
     stopFlashingTitle,
     markMessagesAsRead,

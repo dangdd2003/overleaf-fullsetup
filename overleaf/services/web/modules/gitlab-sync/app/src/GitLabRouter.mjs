@@ -1,6 +1,8 @@
 import logger from '@overleaf/logger'
 import Settings from '@overleaf/settings'
 import AuthenticationController from '../../../../app/src/Features/Authentication/AuthenticationController.mjs'
+import RateLimiterMiddleware from '../../../../app/src/Features/Security/RateLimiterMiddleware.mjs'
+import { RateLimiter } from '../../../../app/src/infrastructure/RateLimiter.mjs'
 import UserAuditLogHandler from '../../../../app/src/Features/User/UserAuditLogHandler.mjs'
 import { createGitAccountRouter, createGitSyncRouter, sendSyncError } from '../../../git-sync/app/src/GitSyncRouter.mjs'
 import { normalizeServerUrl } from '../../../gitea-sync/app/src/GiteaServerUrl.mjs'
@@ -69,7 +71,8 @@ async function link(req, res) {
 
 export default {
   apply(router) {
-    router.post('/auth/gitlab/link', AuthenticationController.requireLogin(), link)
+    const linkLimit = RateLimiterMiddleware.rateLimit(new RateLimiter('gitlab-link', { points: 10, duration: 3600 }))
+    router.post('/auth/gitlab/link', AuthenticationController.requireLogin(), linkLimit, link)
     router.get('/auth/gitlab/oauth', AuthenticationController.requireLogin(), start)
     accountRouter.apply(router)
     syncRouter.apply(router)

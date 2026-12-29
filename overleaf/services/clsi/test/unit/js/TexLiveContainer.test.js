@@ -77,6 +77,10 @@ describe('TexLiveContainer', () => {
         .map(call => call[0].reason)
 
     vi.doMock('../../../app/js/Metrics.js', () => ({ default: Metrics }))
+    ctx.policy = null
+    vi.doMock('../../../app/js/CompilerPolicy.js', () => ({
+      default: { get: async () => ctx.policy },
+    }))
 
     const actual = await vi.importActual('../../../app/js/AutoPullManager.js')
     vi.doMock('../../../app/js/AutoPullManager.js', () => ({
@@ -373,6 +377,41 @@ describe('TexLiveContainer', () => {
       await ctx.compile({ stopOnFirstError: true })
       expect(ctx.verbs()).toEqual(['full', 'full'])
       expect(ctx.containers).toHaveLength(1)
+    })
+
+    it('gives only a container of Typst the socket for packages', async ctx => {
+      const hostConfig = () => ctx.containers.at(-1).options.HostConfig
+      await ctx.compile()
+      expect(hostConfig().Binds.join()).not.toContain('typst-proxy')
+      expect(hostConfig().ExtraHosts).toBe(undefined)
+
+      ctx.Settings.clsi.docker.typstImage = 'typst:latest'
+      await ctx.compile({ compiler: 'typst', rootResourcePath: 'main.typ' })
+      const { Binds, ExtraHosts, NetworkMode } = hostConfig()
+      expect(NetworkMode).toBe('none')
+      expect(Binds).toContain(
+        `${ctx.root}/cache/typst-proxy:/typst-proxy:ro`
+      )
+      expect(ExtraHosts).toEqual(['packages.typst.org:127.0.0.1'])
+      expect(ctx.containers.at(-1).options.name).toMatch(
+        new RegExp(`^typst-compiler-${NAME}-[0-9a-f]{32}$`)
+      )
+    })
+
+    it('gives only a container of Typst the shared packages, read-only', async ctx => {
+      const binds = () => ctx.containers.at(-1).options.HostConfig.Binds
+      ctx.Settings.clsi.docker.typstImage = 'typst:latest'
+      ctx.Settings.clsi.docker.typstPackagesVolume = 'my-volume'
+      const { default: TypstVolume } = await import(
+        '../../../app/js/TypstVolume.js'
+      )
+      await TypstVolume.start({
+        getVolume: () => ({ inspect: async () => {} }),
+      })
+      await ctx.compile()
+      expect(binds().join()).not.toContain('my-volume')
+      await ctx.compile({ compiler: 'typst', rootResourcePath: 'main.typ' })
+      expect(binds()).toContain('my-volume:/tmp/.local/share/typst/packages:ro')
     })
 
     it('keeps the container for other options of a compile, but not for another image', async ctx => {
@@ -1275,7 +1314,7 @@ describe('TexLiveContainer', () => {
         'priority'
       )
       expect(options.name).toMatch(
-        new RegExp(`^sandbox-compiler-${NAME}-[0-9a-f]{32}$`)
+        new RegExp(`^latex-compiler-${NAME}-[0-9a-f]{32}$`)
       )
       expect(options).toEqual({
         ...normal,
@@ -1535,23 +1574,29 @@ describe('TexLiveContainer', () => {
       }
     })
 
-    it('drops the pages of the project that is idle for longest over the limit', async ctx => {
-      ctx.Settings.currentPageCompileMemoryLimit = 100 * MB
-      const sizes = [80, 60]
-      ctx.answers.status = ({ reply, server }) => {
-        const size = server.dropped ? 10 : sizes[ctx.containers.indexOf(server)]
-        reply(`status\tpdflatex\t0,1\t${size * 1024}\tok`)
-      }
-      ctx.answers.drop = ({ reply, server }) => {
-        server.dropped = true
-        reply('ok')
-      }
-      await ctx.compile()
-      await ctx.after(1000)
-      await ctx.compile(ctx.other)
-      await ctx.after(1000)
-      expect(ctx.containers.map(c => c.dropped)).toEqual([true, undefined])
-    })
+    for (const source of ['settings', 'admin page']) {
+      it(`drops the pages of the project that is idle for longest over the limit of the ${source}`, async ctx => {
+        if (source === 'settings') {
+          ctx.Settings.currentPageCompileMemoryLimit = 100 * MB
+        } else {
+          ctx.policy = { pageCompile: { memoryMiB: 100 } }
+        }
+        const sizes = [80, 60]
+        ctx.answers.status = ({ reply, server }) => {
+          const size = server.dropped ? 10 : sizes[ctx.containers.indexOf(server)]
+          reply(`status\tpdflatex\t0,1\t${size * 1024}\tok`)
+        }
+        ctx.answers.drop = ({ reply, server }) => {
+          server.dropped = true
+          reply('ok')
+        }
+        await ctx.compile()
+        await ctx.after(1000)
+        await ctx.compile(ctx.other)
+        await ctx.after(1000)
+        expect(ctx.containers.map(c => c.dropped)).toEqual([true, undefined])
+      })
+    }
 
     it('removes a project that still needs much after the drop', async ctx => {
       ctx.Settings.currentPageCompileMemoryLimit = 1000 * MB

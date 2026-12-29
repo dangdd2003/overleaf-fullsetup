@@ -172,6 +172,7 @@ describe('ClsiManager', function () {
       histogram: sinon.stub(),
     }
     ctx.Settings = {
+      typstVersions: ['0.15.1'],
       apis: {
         filestore: {
           url: FILESTORE_URL,
@@ -461,6 +462,7 @@ describe('ClsiManager', function () {
           })
         )
         ctx.responseBody.compile.buildId = buildId
+        ctx.project.typstVersion = '0.12.0' // not in Settings.typstVersions
         ctx.timeout = 100
         ctx.result = await ctx.ClsiManager.promises.sendRequest(
           null,
@@ -491,6 +493,7 @@ describe('ClsiManager', function () {
                 options: {
                   compiler: ctx.project.compiler,
                   imageName: ctx.project.imageName,
+                  typstVersion: '0.15.1',
                   timeout: ctx.timeout,
                   draft: false,
                   compileGroup: 'standard',
@@ -519,6 +522,7 @@ describe('ClsiManager', function () {
             compiler: 1,
             rootDoc_id: 1,
             imageName: 1,
+            typstVersion: 1,
             rootFolder: 1,
             'overleaf.history.id': 1,
           }
@@ -860,6 +864,7 @@ describe('ClsiManager', function () {
               compiler: 1,
               rootDoc_id: 1,
               imageName: 1,
+              typstVersion: 1,
               rootFolder: 1,
               'overleaf.history.id': 1,
             }
@@ -959,6 +964,7 @@ describe('ClsiManager', function () {
             compiler: 1,
             rootDoc_id: 1,
             imageName: 1,
+            typstVersion: 1,
             rootFolder: 1,
             'overleaf.history.id': 1,
           }

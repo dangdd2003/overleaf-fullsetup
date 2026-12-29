@@ -23,6 +23,7 @@ export default function useUserWideSettings() {
     lineHeight,
     pdfViewer,
     mathPreview,
+    referencePreview,
     breadcrumbs,
     editorTabs,
     nonBlinkingCursor,
@@ -125,6 +126,13 @@ export default function useUserWideSettings() {
     [saveUserSettings]
   )
 
+  const setReferencePreview = useCallback(
+    (referencePreview: UserSettings['referencePreview']) => {
+      saveUserSettings('referencePreview', referencePreview)
+    },
+    [saveUserSettings]
+  )
+
   const setBreadcrumbs = useCallback(
     (breadcrumbs: UserSettings['breadcrumbs']) => {
       saveUserSettings('breadcrumbs', breadcrumbs)
@@ -210,6 +218,8 @@ export default function useUserWideSettings() {
     setPdfViewer,
     mathPreview,
     setMathPreview,
+    referencePreview,
+    setReferencePreview,
     breadcrumbs,
     setBreadcrumbs,
     editorTabs,

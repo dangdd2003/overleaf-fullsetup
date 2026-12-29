@@ -138,16 +138,76 @@ describe('writing tools: generate', function () {
     expect(requests).to.have.length(1)
   })
 
-  it('repairs a result that copied the following text', async function () {
+  it('cuts the following text a result copied, without a repair', async function () {
     const { client, requests } = scripted(
-      '<rewrite>The method is fast \\cite{a,b}.\nThe ablation study in Section 4 confirms this result.</rewrite>',
-      '<rewrite>The method is fast \\cite{a,b}.</rewrite>'
+      '<rewrite>The method is fast \\cite{a,b}.\nThe ablation study in Section 4 confirms this result.</rewrite>'
     )
     const { outcome } = await run(client)
-    expect(requests).to.have.length(2)
-    expect(requests[1].messages[2].content).to.include('repeats text')
+    expect(requests).to.have.length(1)
+    expect(outcome).to.deep.equal({
+      kind: 'rewrite',
+      text: ' The method is fast \\cite{a,b}.\n',
+      warnings: [],
+    })
+  })
+
+  it('cuts a short paragraph and list copied after a one line join', async function () {
+    const selection = 'It works. It is fast.'
+    const { client } = scripted(
+      '<rewrite>It works and is fast.\n\nUses:\n\n- tests\n- docs</rewrite>'
+    )
+    const { outcome } = await run(
+      client,
+      {
+        action: 'shorten',
+        selection,
+        before: '',
+        after: '\n\nUses:\n\n- tests\n- docs\n',
+      },
+      selection
+    )
+    expect(outcome).to.deep.equal({
+      kind: 'rewrite',
+      text: 'It works and is fast.',
+      warnings: [],
+    })
+  })
+
+  it('cuts the preceding text a result started with', async function () {
+    const before = 'We evaluate three baselines on the benchmark suite.\n'
+    const { client } = scripted(
+      `<rewrite>${before}The method is fast \\cite{a,b}.</rewrite>`
+    )
+    const { outcome } = await run(client)
     expect(outcome.kind === 'rewrite' && outcome.text).to.equal(
       ' The method is fast \\cite{a,b}.\n'
+    )
+  })
+
+  it('retries synonyms once after a long explanation', async function () {
+    const { client, requests } = scripted(
+      'The word you selected refers to a set of parts that work together as a whole.',
+      '<synonyms><s>framework</s></synonyms>'
+    )
+    const { outcome } = await run(
+      client,
+      { action: 'synonyms', selection: 'system' },
+      'system'
+    )
+    expect(requests).to.have.length(2)
+    expect(outcome).to.deep.equal({ kind: 'synonyms', options: ['framework'] })
+  })
+
+  it('ends empty after the retry, and on a refusal', async function () {
+    const request = { action: 'synonyms' as const, selection: 'system' }
+    const twice = scripted('', '')
+    expect((await run(twice.client, request, 'system')).outcome).to.deep.equal({
+      kind: 'empty',
+    })
+    expect(twice.requests).to.have.length(2)
+    const refusal = scripted('<cannot>A long explanation of why.</cannot>')
+    expect((await run(refusal.client, request, 'system')).outcome).to.deep.equal(
+      { kind: 'empty' }
     )
   })
 
@@ -199,5 +259,32 @@ describe('writing tools: context echo', function () {
     expect(contextEchoes('A.', `B. ${after}`, '', after)).to.have.length(1)
     expect(contextEchoes(`A. ${after}`, `B. ${after}`, '', after)).to.deep.equal([])
     expect(contextEchoes('A.', 'B.', '', 'short')).to.deep.equal([])
+  })
+
+  it('finds a true overrun at either end', function () {
+    const next = 'The ablation study in Section 4 confirms this result.'
+    expect(
+      contextEchoes('A.', `B. ${next.slice(0, 40)}`, '', next)
+    ).to.have.length(1)
+    expect(contextEchoes('A.', `${next} B.`, next, '')).to.have.length(1)
+    expect(
+      contextEchoes('A.', 'B.\n\n- one\n- two', '', '\n\n- one\n- two\n')
+    ).to.have.length(1)
+    expect(
+      contextEchoes('A.', `B.\n\n${next} Reworded.`, '', `\n\n${next}`)
+    ).to.have.length(1)
+  })
+
+  it('accepts a joined phrase that also occurs further on', function () {
+    const after = '\nthe error of the proposed estimator is bounded.'
+    expect(
+      contextEchoes(
+        'We show it. The error is bounded.',
+        'We show that the error of the proposed estimator is bounded, as claimed.',
+        '',
+        after
+      )
+    ).to.deep.equal([])
+    expect(contextEchoes('A.', 'It is done.', '', ' done.')).to.deep.equal([])
   })
 })

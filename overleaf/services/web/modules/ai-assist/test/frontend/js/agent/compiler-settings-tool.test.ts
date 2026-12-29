@@ -12,6 +12,15 @@ describe('configure_compiler_settings tool', function () {
     expect(names).to.include('configure_compiler_settings')
   })
 
+  it('offers the compilers the server lists', function () {
+    window.metaAttributesCache.set('ol-safeCompilers', ['pdflatex', 'typst'])
+    const { properties } = configureCompilerSettingsTool.spec.parameters as any
+
+    expect(properties.compiler.enum).to.deep.equal(['pdflatex', 'typst'])
+    window.metaAttributesCache.delete('ol-safeCompilers')
+    expect(properties.compiler.enum).to.not.include('typst')
+  })
+
   it('is marked mutating and non-suspending', function () {
     expect(configureCompilerSettingsTool.mutates).to.be.true
     expect(configureCompilerSettingsTool.suspends).to.be.false

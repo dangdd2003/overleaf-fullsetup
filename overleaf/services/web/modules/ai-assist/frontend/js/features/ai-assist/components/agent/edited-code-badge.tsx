@@ -8,14 +8,15 @@ import { DiffStatBadge } from './diff-stat-badge'
 import { useOpenFileInEditor } from '../../hooks/use-open-file'
 
 function isAppliedFileEdit(call: ToolCallRecord) {
+  if (call.isError) return false
+  const status = toArgs(call.result).status
+  if (call.name === 'rename_symbol') return status === 'renamed'
   return (call.name === 'edit_file' || call.name === 'create_file') &&
-    !call.isError && toArgs(call.result).status === 'applied'
+    status === 'applied'
 }
 
-/**
- * Extracts all edit_file and create_file tool calls from an assistant turn.
- */
-export function getFileEditCalls(
+/** Every call of an assistant turn once, in the order they were made. */
+function turnCalls(
   entry: Extract<TranscriptEntry, { role: 'assistant' }>
 ): ToolCallRecord[] {
   const calls: ToolCallRecord[] = []
@@ -23,20 +24,64 @@ export function getFileEditCalls(
 
   const candidateCalls = [
     ...(entry.toolCalls ?? []),
-    ...blocksForEntry(entry)
+    ...blocksForEntry({ ...entry, toolCalls: entry.toolCalls ?? [] })
       .filter((b): b is Extract<typeof b, { type: 'tool_call' }> => b.type === 'tool_call')
       .map(b => b.call),
   ]
 
   for (const call of candidateCalls) {
     if (!call || seenIds.has(call.id)) continue
-    if (isAppliedFileEdit(call)) {
-      seenIds.add(call.id)
-      calls.push(call)
-    }
+    seenIds.add(call.id)
+    calls.push(call)
   }
 
   return calls
+}
+
+/** The calls of an assistant turn that changed the text of files. */
+export function getFileEditCalls(
+  entry: Extract<TranscriptEntry, { role: 'assistant' }>
+): ToolCallRecord[] {
+  return turnCalls(entry).filter(isAppliedFileEdit)
+}
+
+function editedPathsOf(call: ToolCallRecord): string[] {
+  const args = toArgs(call.args)
+  const result = toArgs(call.result)
+  const paths =
+    call.name === 'rename_symbol'
+      ? (Array.isArray(result.files) ? result.files : []).map(
+          file => toArgs(file).path
+        )
+      : [result.path ?? args.path ?? args.filePath ?? args.file]
+  return paths.map(p => (typeof p === 'string' ? p.trim() : ''))
+}
+
+const bare = (path: unknown) =>
+  typeof path === 'string' ? path.replace(/^\/+/, '') : ''
+
+/**
+ * The files the edits of a turn changed, where they are now: later moves of
+ * the turn are followed, and a file it deleted is left out.
+ */
+function editedFiles(all: ToolCallRecord[], edits: ToolCallRecord[]) {
+  let files: Array<{ call: ToolCallRecord; path: string }> = []
+  for (const call of all) {
+    const result = toArgs(call.result)
+    if (edits.some(edit => edit.id === call.id)) {
+      files.push(...editedPathsOf(call).map(path => ({ call, path })))
+    } else if (call.name === 'move_file' && result.status === 'moved') {
+      const { from, path: to } = result
+      if (typeof to !== 'string' || !bare(from)) continue
+      files = files.map(file =>
+        bare(file.path) === bare(from) ? { ...file, path: to } : file
+      )
+    } else if (call.name === 'delete_file' && result.status === 'deleted') {
+      if (!bare(result.path)) continue
+      files = files.filter(file => bare(file.path) !== bare(result.path))
+    }
+  }
+  return files
 }
 
 function toArgs(value: unknown): Record<string, unknown> {
@@ -57,24 +102,25 @@ export const EditedCodeBadge: FC<EditedCodeBadgeProps> = ({
   const { t } = useTranslation()
   const openFile = useOpenFileInEditor()
 
-  const calls = useMemo(() => {
-    return toolCalls && toolCalls.length > 0
+  const files = useMemo(() => {
+    const edits = toolCalls?.length
       ? toolCalls.filter(isAppliedFileEdit)
       : getFileEditCalls(entry)
+    const all = turnCalls(entry)
+    const missing = edits.filter(edit => !all.some(call => call.id === edit.id))
+    return editedFiles([...missing, ...all], edits)
   }, [toolCalls, entry])
 
+  const calls = useMemo(
+    () => [...new Set(files.map(file => file.call))],
+    [files]
+  )
+
   // Extract affected file paths
-  const paths = useMemo(() => {
-    const list: string[] = []
-    for (const call of calls) {
-      const args = toArgs(call.args)
-      const p = toArgs(call.result).path ?? args.path ?? args.filePath ?? args.file
-      if (typeof p === 'string' && p.trim() && !list.includes(p.trim())) {
-        list.push(p.trim())
-      }
-    }
-    return list
-  }, [calls])
+  const paths = useMemo(
+    () => [...new Set(files.map(file => file.path).filter(Boolean))],
+    [files]
+  )
 
   // Compute diff stats (+added -removed)
   const stats = useMemo(() => sumDiffStats(calls), [calls])

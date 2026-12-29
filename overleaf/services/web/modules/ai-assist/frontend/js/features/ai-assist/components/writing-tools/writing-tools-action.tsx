@@ -1,13 +1,17 @@
 import { useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import type { EditorState } from '@codemirror/state'
 import {
   useCodeMirrorStateContext,
   useCodeMirrorViewContext,
 } from '@/features/source-editor/components/codemirror-context'
-import { isWritingToolsAvailable } from '../../writing-tools/availability'
+import {
+  isWritingToolsAvailable,
+  writesProse,
+} from '../../writing-tools/availability'
+import { formatIn } from '../../writing-tools/typst'
 import { WritingActionId } from '../../writing-tools/actions'
-import { writingMenu } from '../../writing-tools/selection-shape'
-import { cursorContext } from '../../inline-context/cursor-context'
+import { containerAt, writingMenu } from '../../writing-tools/selection-shape'
 import { openWritingSession } from '../../writing-tools/extension'
 import { rememberLanguage } from '../../writing-tools/preferences'
 import { openTexGpt } from '../../texgpt/target'
@@ -23,7 +27,8 @@ import '../../../../../stylesheets/ai-assist.scss'
  * Read by the selection box (review-tooltip-menu.tsx) before it renders this
  * row, and to decide whether the box is needed at all when comments are off.
  */
-export const isAvailable = isWritingToolsAvailable
+export const isAvailable = (state?: EditorState) =>
+  isWritingToolsAvailable() && (!state || writesProse(formatIn(state)))
 
 /**
  * "✨ Writing tools", the row under "Add comment" in the selection box. Same
@@ -43,10 +48,10 @@ export default function WritingToolsAction() {
       open
         ? writingMenu(
             doc.sliceString(from, to),
-            cursorContext(doc.toString(), from).container
+            containerAt(doc.toString(), from, formatIn(state))
           )
         : null,
-    [open, doc, from, to]
+    [open, doc, from, to, state]
   )
 
   const start = useCallback(
@@ -100,6 +105,8 @@ export default function WritingToolsAction() {
     }
     setOpen(true)
   }, [open, view, start])
+
+  if (!writesProse(formatIn(state))) return null
 
   return (
     <div className="ai-writing-tools-action">

@@ -31,6 +31,7 @@ const LibraryRouter = {
     webRouter.get('/library', auth, requireLibrary, LibraryController.renderLibrary)
     webRouter.get('/library/trashed', auth, requireLibrary, LibraryController.renderTrashed)
     webRouter.get('/library/references', auth, requireLibrary, LibraryController.list)
+    webRouter.get('/library/references/trashed-count', auth, requireLibrary, LibraryController.trashedCount)
     webRouter.get('/library/references/search', auth, requireLibrary, LibraryController.search)
     webRouter.get('/library/references/export', auth, requireLibrary, LibraryController.export)
     // With the ids in the body, for more of them than a URL can hold

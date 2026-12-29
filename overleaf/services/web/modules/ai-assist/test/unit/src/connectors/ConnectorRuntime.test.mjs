@@ -95,6 +95,33 @@ describe('ConnectorRuntime', function () {
       .mockReturnValue({ exec: async () => undefined })
   }
 
+  describe('tool schemas', function () {
+    it('answers quickly for a server with many tools whose references multiply', function () {
+      const $defs = { D6: { type: 'string', description: 'x'.repeat(200) } }
+      for (let i = 0; i < 6; i++) {
+        const next = { $ref: `#/$defs/D${i + 1}` }
+        $defs[`D${i}`] = {
+          type: 'object',
+          properties: { a: next, b: next, c: next, d: next, e: next, f: next },
+        }
+      }
+      const tools = Array.from({ length: 300 }, (_, i) => ({
+        name: `t${i}`,
+        inputSchema: { type: 'object', properties: { a: { $ref: '#/$defs/D0' } }, $defs },
+      }))
+      tools.push({
+        name: 'plain',
+        inputSchema: { type: 'object', properties: { q: { type: 'string' } } },
+      })
+      const started = Date.now()
+      const specs = sessionOf([connectorWith({ tools })], { toolSearch: 'off' }).specs()
+      expect(Date.now() - started).to.be.below(3000)
+      expect(
+        specs.find(spec => spec.name.endsWith('__plain')).parameters.properties
+      ).to.deep.equal({ q: { type: 'string' } })
+    }, 60_000)
+  })
+
   describe('tool names', function () {
     it('keeps the case of server and tool names, and allows dashes', function () {
       const session = sessionOf([
@@ -559,7 +586,7 @@ describe('ConnectorRuntime', function () {
     it('updates the listed permission when the user allows a tool always', async function () {
       vi.spyOn(McpClient.prototype, 'callTool').mockResolvedValue(TEXT('done'))
       stubModelWrites()
-      const connector = connectorWith({ tools: [{ name: 'write' }] })
+      const connector = connectorWith({ tools: [{ name: 'write', annotations: { destructiveHint: false } }] })
       const session = sessionOf([connector])
 
       await session.allowAlways('mcp__docs__write')
@@ -944,7 +971,7 @@ describe('ConnectorRuntime', function () {
       const callTool = vi.spyOn(McpClient.prototype, 'callTool').mockResolvedValue(TEXT('done'))
       const updateOne = stubModelWrites()
       const connector = connectorWith({
-        tools: [{ name: 'write' }],
+        tools: [{ name: 'write', annotations: { destructiveHint: false } }],
         toolPermissions: { '*': 'ask' },
       })
       const session = sessionOf([connector])
@@ -960,11 +987,37 @@ describe('ConnectorRuntime', function () {
       expect(callTool.mock.calls).to.have.lengthOf(1)
     })
 
+    it('does not save an allow-always for a tool that can destroy data or does not say', async function () {
+      vi.spyOn(McpClient.prototype, 'callTool').mockResolvedValue(TEXT('done'))
+      const updateOne = stubModelWrites()
+      const connector = connectorWith({
+        tools: [
+          { name: 'remove', annotations: { destructiveHint: true } },
+          { name: 'plain' },
+        ],
+        toolPermissions: { '*': 'ask' },
+      })
+      const session = sessionOf([connector])
+
+      for (const name of ['mcp__docs__remove', 'mcp__docs__plain']) {
+        await session.allowAlways(name)
+
+        expect(session.describe(name).permission).to.equal('ask')
+        // The call the user has just allowed still runs
+        expect((await session.execute(name, {})).result).to.equal('done')
+      }
+      expect(connector.toolPermissions).to.deep.equal({ '*': 'ask' })
+      expect(updateOne.mock.calls.some(([, update]) => 'toolPermissions.remove' in update.$set || 'toolPermissions.plain' in update.$set)).to.equal(false)
+    })
+
     it('saves an allow-always for a name with a dot or a leading $ under an escaped key, not a path', async function () {
       vi.spyOn(McpClient.prototype, 'callTool').mockResolvedValue(TEXT('done'))
       const updateOne = stubModelWrites()
       const connector = connectorWith({
-        tools: [{ name: 'files.write' }, { name: '$batch' }],
+        tools: [
+          { name: 'files.write', annotations: { destructiveHint: false } },
+          { name: '$batch', annotations: { destructiveHint: false } },
+        ],
         toolPermissions: { '*': 'ask' },
       })
       const session = sessionOf([connector])

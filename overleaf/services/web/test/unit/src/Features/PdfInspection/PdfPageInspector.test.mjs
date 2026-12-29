@@ -1305,6 +1305,31 @@ describe('createPdfPageInspector', () => {
       expect(shown.sourceNote).toMatch(/nothing to map/)
     })
 
+    it('does not tell a Typst build to compile again', async () => {
+      const missing = createPdfPageInspector({
+        getOutputFileStream,
+        syncTeX: vi.fn(async () => {
+          throw new Errors.NotFoundError('no positions')
+        }),
+        execFile,
+        tmpDir: os.tmpdir(),
+      })
+      const typst = { ...BUILD, rootDocPath: 'paper/main.typ' }
+      const shown = await missing.inspect({ ...typst, page: 2 })
+      expect(shown.typst).toBe(true)
+      expect(shown.sourceStatus).toBe('no_synctex')
+      expect(shown.sourceNote).toMatch(/search_compiled_pdf/)
+      expect(shown.sourceNote).not.toMatch(/synctex/i)
+      for (const call of [
+        missing.inspect({ ...typst, path: 'main.typ', line: 4 }),
+        missing.highlight({ ...typst, path: 'main.typ', line: 4 }),
+      ]) {
+        const err = await call.catch(error => error)
+        expect(err.code).toBe(PDF_PAGE_ERRORS.SYNCTEX_UNAVAILABLE)
+        expect(err.message).toMatch(/search_compiled_pdf/)
+      }
+    })
+
     it('reports the status of each overview page', async () => {
       syncTeX.mockImplementation(async () => ({ code: [] }))
       const shown = await inspector.overview({ ...BUILD })

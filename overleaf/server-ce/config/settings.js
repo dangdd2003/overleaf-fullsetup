@@ -92,6 +92,20 @@ const defaultTexLiveImage = texLiveImage || DEFAULT_TEXLIVE_IMAGE
 dockerOverrides.allowedImages = texLiveImages.includes(defaultTexLiveImage)
   ? texLiveImages
   : [defaultTexLiveImage, ...texLiveImages]
+// Typst has an image of its own (server-ce/typst), next to the TeX Live images
+if (process.env.TYPST_ENABLED === 'true') {
+  dockerOverrides.typstImage = defaultTexLiveImage.replace(
+    /[^/]*$/,
+    'typst:latest'
+  )
+  dockerOverrides.allowedImages = [
+    ...dockerOverrides.allowedImages,
+    dockerOverrides.typstImage,
+  ]
+  // The docker volume with the packages that all projects share
+  dockerOverrides.typstPackagesVolume =
+    process.env.TYPST_PACKAGES_VOLUME || 'typst-packages-cache'
+}
 
 // Word/Markdown import and Word/Markdown/HTML export. Upstream CE ships these
 // behind ENABLE_PANDOC_CONVERSIONS (still honoured) plus five split tests.
@@ -138,6 +152,7 @@ const settings = {
     'ltx',
     'Rnw',
     ...(sandboxedCompiles ? ['Rmd'] : []),
+    ...(process.env.TYPST_ENABLED === 'true' ? ['typ'] : []),
   ],
 
   clsi: {
@@ -337,7 +352,9 @@ const settings = {
 
   // If you are running Overleaf Community Edition over https, set this to true to send the
   // cookie with a secure flag (recommended).
-  secureCookie: process.env.OVERLEAF_SECURE_COOKIE != null,
+  secureCookie: !['', 'false'].includes(
+    process.env.OVERLEAF_SECURE_COOKIE?.trim().toLowerCase() ?? ''
+  ),
 
   // If you are running Overleaf Community Edition behind a proxy (like Apache, Nginx, etc)
   // then set this to true to allow it to correctly detect the forwarded IP

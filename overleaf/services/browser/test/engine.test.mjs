@@ -23,6 +23,29 @@ function tmpProfile() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'profile-test-'))
 }
 
+/**
+ * A fake shared Chrome context. Each read opens a context of its own from its
+ * browser; `readContext` overrides what those have.
+ */
+function fakeChrome(readContext = {}, shared = {}) {
+  return {
+    on: () => {},
+    close: async () => {},
+    cookies: async () => [],
+    addCookies: async () => {},
+    newPage: async () => ({ close: async () => {} }),
+    browser: () => ({
+      newContext: async () => ({
+        cookies: async () => [],
+        addCookies: async () => {},
+        close: async () => {},
+        ...readContext,
+      }),
+    }),
+    ...shared,
+  }
+}
+
 function fakeRoute({ navigation = false, type = 'document' } = {}) {
   const calls = []
   return {
@@ -260,11 +283,7 @@ test('BrowserEngine closes the page and reports cancellation when the read is ab
       },
       url: () => 'https://example.com/',
     }
-    const context = {
-      on: () => {},
-      close: async () => {},
-      newPage: async () => page,
-    }
+    const context = fakeChrome({ newPage: async () => page })
     const engine = new BrowserEngine({
       profileDir: tmp,
       sandboxCheck: SANDBOXED,
@@ -324,11 +343,7 @@ test('BrowserEngine reads a bare favicon.ico by its empty-query form', async () 
     const engine = new BrowserEngine({
       profileDir: tmp,
       sandboxCheck: SANDBOXED,
-      launcher: async () => ({
-        on: () => {},
-        close: async () => {},
-        newPage: async () => page,
-      }),
+      launcher: async () => fakeChrome({ newPage: async () => page }),
     })
     const read = await engine.raw('https://github.com/favicon.ico')
     assert.deepEqual(visited, ['https://github.com/favicon.ico?'])
@@ -615,13 +630,15 @@ test('BrowserEngine defers restart close until activeReads reaches 0', async () 
       profileDir: tmp,
       sandboxCheck: SANDBOXED,
       maxReadsBeforeRestart: 1,
-      launcher: async () => ({
-        on: () => {},
-        close: async () => {
-          closes++
-        },
-        newPage: async () => makePage(),
-      }),
+      launcher: async () =>
+        fakeChrome(
+          { newPage: async () => makePage() },
+          {
+            close: async () => {
+              closes++
+            },
+          }
+        ),
     })
 
     const r1 = engine.raw('https://example.com/1')
@@ -634,6 +651,184 @@ test('BrowserEngine defers restart close until activeReads reaches 0', async () 
     releaseFirstGoto()
     await r1
     assert.equal(closes, 1)
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('routeRender and routeRaw abort loopback, localhost, and private URLs', async () => {
+  for (const url of [
+    'http://127.0.0.1:3000/v1/health',
+    'http://localhost:8080/',
+    'http://sub.localhost/',
+    'http://[::1]:3000/',
+    'http://169.254.169.254/latest/meta-data/',
+    'http://internalservice/',
+    'file:///etc/passwd',
+  ]) {
+    const calls = []
+    const route = {
+      request: () => ({
+        isNavigationRequest: () => false,
+        resourceType: () => 'xhr',
+        url: () => url,
+      }),
+      continue: async () => calls.push('continue'),
+      abort: async () => calls.push('abort'),
+    }
+    await routeRender(route)
+    assert.deepEqual(calls, ['abort'], url)
+
+    const navCalls = []
+    const navRoute = {
+      request: () => ({
+        isNavigationRequest: () => true,
+        resourceType: () => 'document',
+        url: () => url,
+      }),
+      continue: async () => navCalls.push('continue'),
+      abort: async () => navCalls.push('abort'),
+    }
+    await routeRaw(navRoute)
+    assert.deepEqual(navCalls, ['abort'], url)
+  }
+
+  const publicCalls = []
+  await routeRender({
+    request: () => ({
+      isNavigationRequest: () => false,
+      resourceType: () => 'xhr',
+      url: () => 'https://example.com/api',
+    }),
+    continue: async () => publicCalls.push('continue'),
+    abort: async () => publicCalls.push('abort'),
+  })
+  assert.deepEqual(publicCalls, ['continue'])
+})
+
+/** A Chrome whose contexts each hold cookies of their own, as real ones do. */
+function chromeWithCookies(goto) {
+  const contexts = []
+  const makeContext = () => {
+    let jar = []
+    const context = {
+      closed: false,
+      on: () => {},
+      cookies: async () => {
+        if (context.closed) throw new Error('context closed')
+        return [...jar]
+      },
+      addCookies: async list => {
+        jar = [
+          ...jar.filter(({ name }) => !list.some(added => added.name === name)),
+          ...list,
+        ]
+      },
+      close: async () => {
+        context.closed = true
+      },
+      newPage: async () => {
+        let rejectGoto
+        const pageClosed = new Promise((_resolve, reject) => {
+          rejectGoto = reject
+        })
+        pageClosed.catch(() => {})
+        return {
+          route: async () => {},
+          goto: async url => {
+            await Promise.race([goto(url, context), pageClosed])
+            return {
+              body: async () => Buffer.from('ok'),
+              headers: () => ({ 'content-type': 'text/html' }),
+              status: () => 200,
+            }
+          },
+          url: () => 'https://example.com/doc',
+          close: async () => rejectGoto(new Error('page closed')),
+        }
+      },
+    }
+    return context
+  }
+  const shared = makeContext()
+  shared.browser = () => ({
+    newContext: async () => {
+      const context = makeContext()
+      contexts.push(context)
+      return context
+    },
+  })
+  return { shared, contexts }
+}
+
+const names = async context => (await context.cookies()).map(({ name }) => name)
+
+test('BrowserEngine reads never share site state, and keep only bot-check cookies', async () => {
+  const tmp = tmpProfile()
+  try {
+    const seen = {}
+    let releaseSlow
+    let slowStarted
+    const started = new Promise(resolve => {
+      slowStarted = resolve
+    })
+    const { shared, contexts } = chromeWithCookies(async (url, context) => {
+      seen[url] = await names(context)
+      await context.addCookies([{ name: 'session_id' }, { name: 'cf_clearance' }])
+      if (url.endsWith('/slow')) {
+        slowStarted()
+        await new Promise(resolve => {
+          releaseSlow = resolve
+        })
+        // A read that ended meanwhile must not have cleared this one's state
+        assert.deepEqual(await names(context), ['session_id', 'cf_clearance'])
+      }
+    })
+    const engine = new BrowserEngine({
+      profileDir: tmp,
+      sandboxCheck: SANDBOXED,
+      launcher: async () => shared,
+    })
+
+    const slow = engine.raw('https://example.com/slow')
+    await started
+    await engine.raw('https://example.com/during')
+    releaseSlow()
+    await slow
+    await engine.raw('https://example.com/after')
+
+    assert.deepEqual(seen, {
+      'https://example.com/slow': [],
+      'https://example.com/during': [],
+      'https://example.com/after': ['cf_clearance'],
+    })
+    assert.deepEqual(await names(shared), ['cf_clearance'])
+    assert.deepEqual(contexts.map(({ closed }) => closed), [true, true, true])
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('BrowserEngine drops the state of an aborted read', async () => {
+  const tmp = tmpProfile()
+  try {
+    const controller = new AbortController()
+    const { shared, contexts } = chromeWithCookies(async (_url, context) => {
+      await context.addCookies([{ name: 'session_id' }])
+      controller.abort()
+      await new Promise(() => {})
+    })
+    const engine = new BrowserEngine({
+      profileDir: tmp,
+      sandboxCheck: SANDBOXED,
+      launcher: async () => shared,
+    })
+    await assert.rejects(
+      engine.raw('https://example.com/', { signal: controller.signal }),
+      err => err.code === 'aborted'
+    )
+    assert.deepEqual(contexts.map(({ closed }) => closed), [true])
+    assert.deepEqual(await names(shared), [])
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })
   }

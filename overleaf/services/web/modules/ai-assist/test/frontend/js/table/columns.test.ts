@@ -24,6 +24,11 @@ describe('table: columns', function () {
     expect(countColumns('*{2}{*{2}{c}}').count).to.equal(4)
   })
 
+  it('stops expanding nested repeats', function () {
+    const { count } = countColumns('*{1000}{*{1000}{*{1000}{c}}}')
+    expect(count).to.be.within(1000, 2000)
+  })
+
   it("knows the document's own column types and flags unknown ones", function () {
     expect(countColumns('lY', new Set(['Y'])).count).to.equal(2)
     expect(countColumns('lQ')).to.deep.equal({

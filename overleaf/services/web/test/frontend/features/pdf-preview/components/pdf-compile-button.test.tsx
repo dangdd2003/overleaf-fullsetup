@@ -109,6 +109,20 @@ describe('<PdfCompileButton/>', function () {
     )
   })
 
+  it('has no LaTeX-only choices for a Typst project', function () {
+    context.isTypstProject = true
+    renderButton({ available: false })
+
+    expect(itemTexts()).to.deep.equal([
+      'On',
+      'Off',
+      'Normal',
+      'Fast [draft]',
+      'Stop compilation',
+      'Recompile from scratch',
+    ])
+  })
+
   it('keeps Normal and Fast [draft] as the only compile modes', function () {
     renderButton()
 

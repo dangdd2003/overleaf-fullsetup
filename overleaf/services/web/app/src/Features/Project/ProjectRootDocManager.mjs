@@ -34,12 +34,28 @@ function setRootDocAutomaticallyInBackground(projectId) {
   }, 30 * 1000)
 }
 
+// main.typ, else the first .typ file in the root folder unless there is a
+// main.tex. .typ files are root doc candidates only when Typst is on
+function findTypstRootPath(paths) {
+  const typstPaths = paths.filter(
+    path =>
+      /^\/?[^/]+\.typ$/i.test(path) &&
+      ProjectEntityUpdateHandler.isPathValidForRootDoc(path)
+  )
+  const mainPath = typstPaths.find(path => Path.basename(path) === 'main.typ')
+  if (mainPath || paths.some(path => /^\/?main\.tex$/i.test(path))) {
+    return mainPath
+  }
+  return typstPaths[0]
+}
+
 async function setRootDocAutomatically(projectId) {
   const docs = await ProjectEntityHandler.promises.getAllDocs(projectId)
 
   for (const [path, doc] of Object.entries(docs)) {
     if (
       ProjectEntityUpdateHandler.isPathValidForRootDoc(path) &&
+      !/\.typ$/i.test(path) && // can show LaTeX in a code block
       DocumentHelper.contentHasDocumentclass(doc.lines) &&
       doc._id
     ) {
@@ -48,6 +64,14 @@ async function setRootDocAutomatically(projectId) {
         doc._id
       )
     }
+  }
+
+  const typstPath = findTypstRootPath(Object.keys(docs))
+  if (typstPath) {
+    return await ProjectEntityUpdateHandler.promises.setRootDoc(
+      projectId,
+      docs[typstPath]._id
+    )
   }
 }
 
@@ -66,8 +90,10 @@ async function findRootDocFileFromDirectory(directoryPath) {
   // order to be deterministic
 
   const files = await _sortFileList(unsortedFiles, directoryPath)
+  const typstPath = findTypstRootPath(files)
   let firstFileInRootFolder
   let rMarkdownFile
+  let typstFile
   let doc = null
 
   while (files.length > 0 && doc == null) {
@@ -85,6 +111,13 @@ async function findRootDocFileFromDirectory(directoryPath) {
       }
       continue
     }
+    if (/\.typ$/i.test(file)) {
+      // no \documentclass in Typst: picked by name, after the LaTeX search
+      if (file === typstPath) {
+        typstFile = { path: file, content: normalizedContent }
+      }
+      continue
+    }
     if (DocumentHelper.contentHasDocumentclass(normalizedContent)) {
       doc = { path: file, content: normalizedContent }
     }
@@ -96,7 +129,7 @@ async function findRootDocFileFromDirectory(directoryPath) {
 
   // if no doc was found, use the first file in the root folder as the main doc
   if (!doc) {
-    doc = firstFileInRootFolder || rMarkdownFile
+    doc = typstFile || firstFileInRootFolder || rMarkdownFile
   }
 
   return { path: doc?.path, content: doc?.content }
@@ -206,6 +239,7 @@ function _rootDocSort(a, b) {
 
 const ProjectRootDocManager = {
   setRootDocAutomaticallyInBackground,
+  findTypstRootPath,
   setRootDocAutomatically: callbackify(setRootDocAutomatically),
   findRootDocFileFromDirectory: callbackifyMultiResult(
     findRootDocFileFromDirectory,

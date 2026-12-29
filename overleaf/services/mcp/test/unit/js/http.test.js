@@ -1,6 +1,7 @@
 import http from 'node:http'
 import { Readable } from 'node:stream'
 import { expect } from 'chai'
+import express from 'express'
 import sinon from 'sinon'
 import {
   createBearerAuthMiddleware,
@@ -11,6 +12,7 @@ import {
   proxyToInternalUrl,
 } from '../../../src/http.js'
 import { OverleafApiError } from '../../../src/errors.js'
+import { OverleafClient } from '../../../src/OverleafClient.js'
 
 function mockRes() {
   const res = {}
@@ -699,6 +701,28 @@ describe('pre-body rate limit behind nginx', function () {
     if (server) await new Promise(resolve => server.close(resolve))
   })
 
+  it('counts clients behind a further trusted proxy separately', async function () {
+    const { app } = createHttpApp({
+      config: { ...config, trustedProxyIps: 'loopback, 10.0.0.1' },
+      client: null,
+    })
+    const proxied = http.createServer(app)
+    await new Promise(resolve => proxied.listen(0, '127.0.0.1', resolve))
+    const send = ip =>
+      fetch(`http://127.0.0.1:${proxied.address().port}/mcp`, {
+        method: 'POST',
+        headers: { 'x-forwarded-for': `${ip}, 10.0.0.1` },
+      })
+    try {
+      await Promise.all(Array.from({ length: 600 }, () => send('198.51.100.1')))
+      expect((await send('198.51.100.2')).status).to.equal(401)
+      expect((await send('198.51.100.1')).status).to.equal(429)
+    } finally {
+      proxied.closeAllConnections()
+      await new Promise(resolve => proxied.close(resolve))
+    }
+  })
+
   it('counts each forwarded client separately', async function () {
     const send = ip =>
       fetch(`${baseUrl}/mcp`, { method: 'POST', headers: { 'x-forwarded-for': ip } })
@@ -708,6 +732,89 @@ describe('pre-body rate limit behind nginx', function () {
     expect(first.every(res => res.status === 401)).to.be.true
     expect((await send('198.51.100.2')).status).to.equal(401)
     expect((await send('198.51.100.1')).status).to.equal(429)
+  })
+})
+
+describe('client address forwarded to web', function () {
+  // web keys its per-IP limit on req.ip, trusting only loopback proxies, so the
+  // stand-in below resolves the address with the same setting.
+  const config = {
+    host: '127.0.0.1',
+    port: 0,
+    endpointPath: '/mcp',
+    internalUrl: '',
+    resourceUri: 'https://overleaf.example.com/mcp',
+    authServerUrl: 'https://overleaf.example.com',
+    allowedHosts: [],
+    allowedOrigins: [],
+  }
+  let web
+  let server
+  let baseUrl
+  let seen
+
+  beforeEach(async function () {
+    seen = []
+    const webApp = express()
+    webApp.set('trust proxy', 'loopback')
+    webApp.use((req, res) => {
+      seen.push({ path: req.path, ip: req.ip })
+      res.json({ projects: [], total: 0 })
+    })
+    web = http.createServer(webApp)
+    await new Promise(resolve => web.listen(0, '127.0.0.1', resolve))
+    const client = new OverleafClient({
+      baseUrl: `http://127.0.0.1:${web.address().port}`,
+    })
+    server = http.createServer(createHttpApp({ config, client }).app)
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+    baseUrl = `http://127.0.0.1:${server.address().port}`
+  })
+
+  afterEach(async function () {
+    for (const s of [server, web]) {
+      s.closeAllConnections()
+      await new Promise(resolve => s.close(resolve))
+    }
+  })
+
+  function callTool(forwardedFor, token) {
+    return fetch(`${baseUrl}/mcp`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+        'x-forwarded-for': forwardedFor,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'list_projects', arguments: {} },
+      }),
+    }).then(res => res.text())
+  }
+
+  it('sends it with the token check and with every tool call', async function () {
+    await Promise.all([
+      callTool('198.51.100.1', 'olp_a'),
+      callTool('198.51.100.2', 'olp_b'),
+    ])
+    for (const ip of ['198.51.100.1', '198.51.100.2']) {
+      const paths = seen.filter(call => call.ip === ip).map(call => call.path)
+      expect(paths).to.include('/api/v0/mcp/profile')
+      expect(paths).to.include('/api/v0/mcp/projects')
+    }
+    expect(seen.some(call => call.ip === '127.0.0.1')).to.be.false
+  })
+
+  it('does not let a client choose the address web sees', async function () {
+    // nginx appends the peer address to whatever the client sent
+    await callTool('203.0.113.9, 198.51.100.1', 'olp_c')
+    expect(new Set(seen.map(call => call.ip))).to.deep.equal(
+      new Set(['198.51.100.1'])
+    )
   })
 })
 

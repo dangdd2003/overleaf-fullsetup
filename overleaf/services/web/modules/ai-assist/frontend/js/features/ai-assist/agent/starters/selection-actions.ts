@@ -1,3 +1,4 @@
+import { formatOf } from '../../../../../../shared/file-format.mjs'
 import { classifySelectionText } from './classify-selection'
 import {
   MAX_SELECTION_ACTIONS,
@@ -165,6 +166,84 @@ const PROMPTS: Record<SelectionActionId, (where: string) => string> = {
     `Tighten the selected abstract text (${where}): state the problem, the approach, the key result and the contribution in that order, cut filler, and keep it within the usual 150-250 words. Keep every number and claim exactly as accurate as it is, and apply it with edit_file to the selected lines only.`,
   change_formatting: where =>
     `I want to change the formatting of the selected text (${where}). Ask me what I would like to change, with a few short suggestions for how you can help.`,
+  find_problem: where =>
+    `Find problems in the selected code (${where}): bugs, mistakes and anything that would stop it from working. Read the surrounding file as needed and report what you find. Do not edit any file.`,
+  fix_syntax: where =>
+    `Fix syntax errors in the selected code (${where}) with minimal edits via edit_file, limited to the selected lines. If there are none, say so and change nothing.`,
+}
+
+/** Actions offered outside LaTeX, where a kind's list differs from LaTeX's. */
+const MARKUP_RANKED: Partial<Record<SelectionKind, SelectionActionId[]>> = {
+  table: ['improve_table', 'fix_table', 'explain_table'],
+  figure: ['improve_caption', 'reference_figure', 'explain_code', 'fix_syntax'],
+  code: ['explain_code', 'find_problem', 'fix_syntax'],
+}
+
+/** Prompts that would name LaTeX commands or packages, per format. */
+const FORMAT_PROMPTS: Partial<Record<
+  ReturnType<typeof formatOf>,
+  Partial<Record<SelectionActionId, (where: string) => string>>
+>> = {
+  code: {
+    explain_code: where =>
+      `Explain the selected code (${where}). Do not edit any file.`,
+  },
+  text: {
+    prose_to_list: where =>
+      `Restructure the selected text (${where}) as a plain-text list, one point per line, keeping its wording. Apply it with edit_file to the selected lines only.`,
+  },
+  typst: {
+    prose_to_table: where =>
+      `The selected text (${where}) states several values in prose. Build a Typst table from exactly those values, inventing none, and insert it right after the passage as a #figure(table(...)) with a caption and a <label> that follow the document's conventions.`,
+    prose_to_list: where =>
+      `Restructure the selected text (${where}) as a Typst bullet or numbered list, one point per item, keeping its wording, citations and references. Apply it with edit_file to the selected lines only.`,
+    list_to_table: where =>
+      `Convert the selected list (${where}) into a Typst table whose columns follow the structure the items share, inside a #figure with a caption and a <label>. Replace the list with edit_file.`,
+    check_equation: where =>
+      `Check the selected math (${where}) for errors: Typst math syntax, unbalanced delimiters, notation that disagrees with the rest of the document, and algebraic slips you can verify. Report what you find, then propose fixes with edit_file limited to the selected lines.`,
+    align_equation: where =>
+      `Reformat the selected Typst math (${where}) for readability: break long expressions across lines, align on relation symbols with &, and keep its numbering and <label> as they are. Apply it with edit_file to the selected lines only.`,
+    equation_to_display: where =>
+      `Turn the selected inline math (${where}) into a Typst block equation with a <label> that follows the document's conventions, adjusting the surrounding sentence so it still reads correctly. Apply it with edit_file.`,
+    improve_table: where =>
+      `Polish the selected Typst table (${where}) for publication: few rules and no vertical lines, numeric columns aligned, consistent units and precision, and a clear caption. Keep every value unchanged, apply it with edit_file and compile to verify.`,
+    fix_table: where =>
+      `Find and fix Typst errors in the selected table (${where}): a wrong column count, missing commas, unbalanced brackets. Apply minimal fixes with edit_file and compile to verify.`,
+    explain_table: where =>
+      `Explain the selected table (${where}): what it shows, how its Typst code is built, and any trends in its values. Do not edit any file.`,
+    improve_caption: where =>
+      `Rewrite the caption of the selected figure (${where}) so it stands on its own: what is shown, the key takeaway, and any notation needed to read it. Keep its <label> and apply it with edit_file.`,
+    reference_figure: where =>
+      `Make sure the selected figure (${where}) has a <label> and is referenced with @label where the text discusses it; add whichever is missing, with one natural in-text reference. Apply it with edit_file.`,
+    explain_code: where =>
+      `Explain the selected Typst code (${where}): what it does and how it affects the output. Do not edit any file.`,
+  },
+  markdown: {
+    prose_to_table: where =>
+      `The selected text (${where}) states several values in prose. Build a Markdown pipe table from exactly those values, inventing none, and insert it right after the passage with a caption that follows the document's conventions.`,
+    prose_to_list: where =>
+      `Restructure the selected text (${where}) as a Markdown bullet or numbered list, one point per item, keeping its wording, citations and references. Apply it with edit_file to the selected lines only.`,
+    list_to_table: where =>
+      `Convert the selected list (${where}) into a Markdown pipe table whose columns follow the structure the items share. Replace the list with edit_file.`,
+    check_equation: where =>
+      `Check the selected math (${where}) for errors: math syntax, unbalanced delimiters, notation that disagrees with the rest of the document, and algebraic slips you can verify. Report what you find, then propose fixes with edit_file limited to the selected lines.`,
+    align_equation: where =>
+      `Reformat the selected math (${where}) for readability: break long expressions across lines and align on relation symbols. Apply it with edit_file to the selected lines only.`,
+    equation_to_display: where =>
+      `Turn the selected inline math (${where}) into a display equation between $$ lines, adjusting the surrounding sentence so it still reads correctly. Apply it with edit_file.`,
+    improve_table: where =>
+      `Polish the selected Markdown table (${where}): aligned columns, clear headers, consistent units and precision. Keep every value unchanged and apply it with edit_file.`,
+    fix_table: where =>
+      `Find and fix errors in the selected Markdown table (${where}): a missing separator row, a wrong column count, unescaped pipes. Apply minimal fixes with edit_file.`,
+    explain_table: where =>
+      `Explain the selected table (${where}): what it shows and any trends in its values. Do not edit any file.`,
+    improve_caption: where =>
+      `Rewrite the caption and alt text of the selected image (${where}) so they say what is shown and the key takeaway. Keep its path and apply it with edit_file.`,
+    reference_figure: where =>
+      `Make sure the selected image (${where}) has an identifier and is referred to where the text discusses it, using the document's own conventions. Apply it with edit_file.`,
+    explain_code: where =>
+      `Explain the selected code (${where}). Do not edit any file.`,
+  },
 }
 
 /** Actions expected to change the document. */
@@ -200,6 +279,7 @@ const EDITS = new Set<SelectionActionId>([
   'complete_bibtex',
   'fix_latex_errors',
   'tighten_abstract',
+  'fix_syntax',
 ])
 
 /** A bare term or noun phrase: defining it beats rewriting it. */
@@ -235,13 +315,17 @@ function promote(ids: SelectionActionId[], id: SelectionActionId, slot: number) 
  * few; `deriveSelectionActions` does that.
  */
 export function selectionActionIds(
-  scope: SelectionScope
+  scope: SelectionScope,
+  path = 'main.tex'
 ): SelectionActionId[] {
+  const format = formatOf(path)
   const cues = scope.cues ?? []
   const term = cues.includes('term') ? TERM_ACTIONS[scope.kind] : undefined
   if (term) return [...term]
 
-  const ids = [...RANKED[scope.kind]]
+  const ids = [
+    ...((format !== 'latex' && MARKUP_RANKED[scope.kind]) || RANKED[scope.kind]),
+  ]
   if (scope.kind === 'prose') {
     if (scope.numeric) ids.splice(1, 0, 'prose_to_table')
     if (scope.lines >= 8) ids.splice(2, 0, 'summarize_selection')
@@ -254,7 +338,13 @@ export function selectionActionIds(
     ids.splice(ids.indexOf('align_equation'), 1)
     ids.splice(1, 0, 'equation_to_display')
   }
-  return ids
+  if (format === 'latex') return ids
+  // A TikZ diagram is LaTeX only, and plain text has no tables
+  return ids.filter(
+    id =>
+      id !== 'prose_to_diagram' &&
+      !(format === 'text' && id === 'prose_to_table')
+  )
 }
 
 /**
@@ -269,7 +359,12 @@ export function deriveSelectionActions(
   const scope = selection.scope ?? classifySelectionText(text, path)
   const where =
     from === to ? `line ${from} of ${path}` : `lines ${from}-${to} of ${path}`
-  return selectionActionIds(scope)
+  const prompts = FORMAT_PROMPTS[formatOf(path)] ?? {}
+  return selectionActionIds(scope, path)
     .slice(0, max)
-    .map(id => ({ id, prompt: PROMPTS[id](where), edits: EDITS.has(id) }))
+    .map(id => ({
+      id,
+      prompt: (prompts[id] ?? PROMPTS[id])(where),
+      edits: EDITS.has(id),
+    }))
 }

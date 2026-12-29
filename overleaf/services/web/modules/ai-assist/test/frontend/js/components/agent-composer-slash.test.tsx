@@ -172,6 +172,14 @@ describe('AgentComposer slash commands', function () {
       expect(onSend.lastCall.args[3]).to.deep.equal({ id: 'proofread', args: '' })
     })
 
+    it('runs a command typed out in full that the open file hides', function () {
+      const { onSend } = renderComposer({ getOpenPath: () => 'refs.bib' })
+      const textarea = type('/equation')
+      fireEvent.keyDown(textarea, { key: 'Enter' })
+
+      expect(onSend.lastCall.args[3]).to.deep.equal({ id: 'equation', args: '' })
+    })
+
     it('completes rather than sends a full name on Tab', function () {
       const { onSend } = renderComposer()
       const textarea = type('/review')

@@ -21,6 +21,7 @@ function pickWebResult(result: unknown): unknown {
     'published',
     'page',
     'totalPages',
+    'liveSearchFailed',
   ] as const) {
     if (src[key] !== undefined) picked[key] = src[key]
   }
@@ -63,13 +64,11 @@ async function postJson(
 export function createFixWebTools({
   projectId,
   specs,
-  searchTurn,
   contextWindow,
   fetchImpl = fetch,
 }: {
   projectId: string
   specs: ToolSpec[]
-  searchTurn?: string
   contextWindow: number
   fetchImpl?: typeof fetch
 }): Record<string, AgentTool> {
@@ -95,7 +94,7 @@ export function createFixWebTools({
         const payload = await postJson(
           fetchImpl,
           `/ai-assist/projects/${encodeURIComponent(projectId)}/web-tools/${spec.name}`,
-          { args, contextWindow, knownCalls, requestId, ...(spec.name === 'web_search' && searchTurn ? { searchTurn } : {}) },
+          { args, contextWindow, knownCalls, requestId },
           options?.signal,
           requestId !== undefined
         )
@@ -146,7 +145,6 @@ export async function prepareFixWebTools({
     const tools = createFixWebTools({
       projectId,
       specs,
-      searchTurn: payload?.searchTurn,
       contextWindow,
       fetchImpl,
     })

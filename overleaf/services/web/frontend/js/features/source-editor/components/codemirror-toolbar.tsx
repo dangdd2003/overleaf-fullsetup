@@ -22,6 +22,8 @@ import DetachCompileButtonWrapper from '../../pdf-preview/components/detach-comp
 import { isVisual } from '../extensions/visual/visual'
 import { language } from '@codemirror/language'
 import { minimumListDepthForSelection } from '../utils/tree-operations/ancestors'
+import { listDepth as typstListDepth } from '../languages/typst/commands'
+import { isTypst } from '../languages/typst/state'
 import { debugConsole } from '@/utils/debugging'
 import { useTranslation } from 'react-i18next'
 import ReviewPanelHeader from '@/features/review-panel/components/review-panel-header'
@@ -66,7 +68,9 @@ const Toolbar = memo(function Toolbar() {
   const languageName = state.facet(language)?.name
   const visual = isVisual(view)
 
-  const listDepth = minimumListDepthForSelection(state)
+  const listDepth = isTypst(state)
+    ? typstListDepth(state)
+    : minimumListDepthForSelection(state)
 
   const { showHeader: showReviewPanelHeader } = useReviewPanelLayout()
 

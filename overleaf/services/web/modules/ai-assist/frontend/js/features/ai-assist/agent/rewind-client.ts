@@ -1,10 +1,18 @@
 import { postJSON } from '@/infrastructure/fetch-json'
 
+/** A file a rewind leaves as it is, so that no text is lost */
+export type RewindSkippedFile = {
+  path: string
+  /** 'unverified': there is no record of what the AI last wrote to it */
+  reason: 'edited' | 'unverified'
+}
+
 export type RewindCheckResponse = {
   canRewind: boolean
   filesChanged?: string[]
   insertions?: number
   deletions?: number
+  skippedFiles?: RewindSkippedFile[]
   error?: string
 }
 
@@ -21,6 +29,7 @@ export type RewindExecuteResponse = {
   canRewind?: boolean
   restoredFiles?: string[]
   failedFiles?: { path: string; error: string }[]
+  skippedFiles?: RewindSkippedFile[]
   error?: string
   [key: string]: any
 }

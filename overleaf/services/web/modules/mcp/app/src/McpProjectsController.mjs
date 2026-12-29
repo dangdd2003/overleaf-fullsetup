@@ -14,6 +14,7 @@ import ProjectAuditLogHandler from '../../../../app/src/Features/Project/Project
 import { DeletedProjectReasons } from '../../../../app/src/Features/Project/DeletedProjectReasons.mjs'
 import EditorController from '../../../../app/src/Features/Editor/EditorController.mjs'
 import { getSafeCompilers } from '../../../../app/src/Features/Compile/PhitexAccess.mjs'
+import { getTypstVersion } from '../../../../app/src/Features/Compile/TypstAccess.mjs'
 import AuthorizationManager from '../../../../app/src/Features/Authorization/AuthorizationManager.mjs'
 import UserGetter from '../../../../app/src/Features/User/UserGetter.mjs'
 import McpErrors from './McpErrors.mjs'
@@ -41,6 +42,7 @@ const SETTING_FIELDS = [
   'name',
   'compiler',
   'imageName',
+  'typstVersion',
   'spellCheckLanguage',
   'rootDocPath',
   'rootDocId',
@@ -59,6 +61,7 @@ const DETAIL_FIELDS = {
   lastUpdated: 1,
   compiler: 1,
   imageName: 1,
+  typstVersion: 1,
   spellCheckLanguage: 1,
   rootDoc_id: 1,
   owner_ref: 1,
@@ -210,6 +213,7 @@ function settingsOf(project, tree) {
     name: project.name,
     compiler: project.compiler || Settings.defaultLatexCompiler,
     imageName: bareImageName(project.imageName),
+    typstVersion: project.typstVersion ? getTypstVersion(project) : null,
     spellCheckLanguage: project.spellCheckLanguage || '',
     rootDocPath: rootDoc ? rootDoc.path : null,
     rootDocId: rootDoc ? rootDoc.id : null,
@@ -419,14 +423,25 @@ async function createProject(req, res) {
       filesCreated.push(path)
     }
 
-    // An empty project has no root document; adopt main.tex when it exists.
+    // An empty project has no root document; adopt main.tex or main.typ when it
+    // exists.
     const tree = await loadTree(project._id)
     rootDoc = findDocById(tree, project.rootDoc_id)
     if (!rootDoc) {
-      const mainTexDoc = tree.docs.find(d => d.path === '/main.tex')
-      if (mainTexDoc) {
-        await EditorController.promises.setRootDoc(project._id, mainTexDoc.id)
-        rootDoc = mainTexDoc
+      const mainDoc = ['/main.tex', '/main.typ']
+        .filter(isRootDocPath)
+        .map(path => tree.docs.find(d => d.path === path))
+        .find(Boolean)
+      if (mainDoc) {
+        await EditorController.promises.setRootDoc(project._id, mainDoc.id)
+        rootDoc = mainDoc
+        if (mainDoc.path === '/main.typ') {
+          // it can have changed to Typst
+          const updated = await ProjectGetter.promises.getProject(project._id, {
+            compiler: 1,
+          })
+          project.compiler = updated.compiler
+        }
       }
     }
   } catch (err) {
@@ -488,6 +503,8 @@ async function getProject(req, res) {
     AuthorizationManager.promises.canUserAdminProject(userId, projectId, null),
   ])
 
+  const compilers = await getSafeCompilers(project.owner_ref)
+
   res.json({
     project: {
       ...compactProject(project, {
@@ -502,8 +519,9 @@ async function getProject(req, res) {
     },
     settings: settingsOf(project, tree),
     allowedValues: {
-      compiler: await getSafeCompilers(project.owner_ref),
+      compiler: compilers,
       imageName: imageOptions(),
+      typstVersion: compilers.includes('typst') ? Settings.typstVersions : [],
       spellCheckLanguage: spellCheckOptions(),
     },
     files: {
@@ -597,6 +615,15 @@ async function updateSettings(req, res) {
     after.imageName = match
   }
 
+  if (body.typstVersion != null) {
+    if (!Settings.typstVersions.includes(body.typstVersion)) {
+      return invalid(res, `unsupported typstVersion "${body.typstVersion}"`, {
+        allowed: Settings.typstVersions,
+      })
+    }
+    after.typstVersion = body.typstVersion
+  }
+
   if (body.spellCheckLanguage != null) {
     const options = spellCheckOptions().map(option => option.value)
     if (!options.includes(body.spellCheckLanguage)) {
@@ -638,20 +665,34 @@ async function updateSettings(req, res) {
   if (after.name !== undefined) {
     await EditorController.promises.renameProject(projectId, after.name)
   }
+  // Before the compiler: a main document of another kind changes the compiler
+  if (after.rootDocId !== undefined) {
+    await EditorController.promises.setRootDoc(projectId, after.rootDocId)
+  }
   if (after.compiler !== undefined) {
     await EditorController.promises.setCompiler(projectId, after.compiler)
+  } else if (after.rootDocId !== undefined) {
+    const updated = await ProjectGetter.promises.getProject(projectId, {
+      compiler: 1,
+    })
+    if (updated && updated.compiler !== project.compiler) {
+      after.compiler = updated.compiler
+    }
   }
   if (after.imageName !== undefined) {
     await EditorController.promises.setImageName(projectId, after.imageName)
+  }
+  if (after.typstVersion !== undefined) {
+    await EditorController.promises.setTypstVersion(
+      projectId,
+      after.typstVersion
+    )
   }
   if (after.spellCheckLanguage !== undefined) {
     await EditorController.promises.setSpellCheckLanguage(
       projectId,
       after.spellCheckLanguage
     )
-  }
-  if (after.rootDocId !== undefined) {
-    await EditorController.promises.setRootDoc(projectId, after.rootDocId)
   }
 
   // rootDocId is an input alias for rootDocPath, so only the path is reported.
@@ -743,8 +784,12 @@ async function copyProject(req, res) {
   )
   auditLog(projectId, 'project-cloned', userId, req.ip)
 
+  // `copy` was read before it got the compiler of the original
+  const project =
+    (await ProjectGetter.promises.getProject(copy._id, LIST_FIELDS)) ?? copy
+
   res.json({
-    project: compactProject(copy, {
+    project: compactProject(project, {
       accessLevel: 'owner',
       owner: { id: userId.toString() },
       userId,

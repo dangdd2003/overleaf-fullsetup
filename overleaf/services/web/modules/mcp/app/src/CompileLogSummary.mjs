@@ -1,17 +1,17 @@
-// Turns the raw LaTeX and bibliography logs of one build into the structured
+// Turns the raw LaTeX or Typst and bibliography logs of one build into the structured
 // diagnostics the MCP compile tools return.
 //
 // Pure functions only: the caller reads the log files and passes the text in,
 // so this module is tested without CLSI.
 
 import { parseLatexLog } from '../../../../app/src/Features/PdfInspection/LatexLogParser.mjs'
+import { parseRLog, withoutRErrors } from '../../../ai-assist/shared/r-log.mjs'
+import { parseTypstLog } from '../../../ai-assist/shared/typst-log.mjs'
 import { parseBibLog } from './BibLogParser.mjs'
 
 
 const RERUN_REGEX = /may have changed|\brerun\b/i
 const UNDEFINED_SUMMARY_REGEX = /^There were undefined (references|citations)/i
-const UNDEFINED_REFERENCE_REGEX = /\bReference `.+' .*undefined/
-const UNDEFINED_CITATION_REGEX = /\bCitation `.+' .*undefined/
 const MISSING_BIB_ENTRY_REGEX =
   /didn't find a database entry|could not be found/i
 
@@ -60,8 +60,11 @@ function excerpt(lines) {
 
 function classifyWarning(message) {
   if (RERUN_REGEX.test(message)) return 'rerun'
-  if (UNDEFINED_REFERENCE_REGEX.test(message)) return 'undefined-reference'
-  if (UNDEFINED_CITATION_REGEX.test(message)) return 'undefined-citation'
+  // One pattern for the whole message would take minutes on a crafted log
+  if (message.includes('undefined')) {
+    if (/\bReference `/.test(message)) return 'undefined-reference'
+    if (/\bCitation `/.test(message)) return 'undefined-citation'
+  }
   if (/^(Package|Class|Module) /.test(message)) return 'package'
   if (/Font/.test(message)) return 'font'
   return 'other'
@@ -103,24 +106,24 @@ export function summarizeCompileLogs({
   let fatal = false
   let rerunNeeded = false
 
-  function addError(source, entry) {
+  function addError(source, entry, dir = baseDir) {
     counts.errors++
     errors.push({
       source,
-      file: normalizeLogPath(entry.file, baseDir),
+      file: normalizeLogPath(entry.file, dir),
       line: entry.line ?? null,
       message: entry.message,
       context: excerpt(entry.context),
     })
   }
 
-  function addWarning(source, entry) {
+  function addWarning(source, entry, dir = baseDir) {
     if (UNDEFINED_SUMMARY_REGEX.test(entry.message)) {
       // The summary repeats the individual warnings, so it is not listed.
       return
     }
     const kind =
-      source === 'latex'
+      source === 'latex' || source === 'typst' || source === 'r'
         ? classifyWarning(entry.message)
         : MISSING_BIB_ENTRY_REGEX.test(entry.message)
           ? 'missing-entry'
@@ -132,16 +135,34 @@ export function summarizeCompileLogs({
     warnings.push({
       source,
       kind,
-      file: normalizeLogPath(entry.file, baseDir),
+      file: normalizeLogPath(entry.file, dir),
       line: entry.line ?? null,
       message: entry.message,
     })
   }
 
-  if (latexLog != null) {
+  const typst = parseTypstLog(latexLog)
+  const isTypst = typst.errors.length > 0 || typst.warnings.length > 0
+
+  if (isTypst) {
+    // Any error stops Typst. Its paths start at the top of the project
+    fatal = typst.errors.length > 0
+    for (const entry of typst.errors) {
+      addError('typst', { ...entry, context: entry.excerpt?.split('\n') }, '')
+    }
+    for (const entry of typst.warnings) addWarning('typst', entry, '')
+  } else if (latexLog != null) {
     const parsed = parseLatexLog(latexLog)
     fatal = parsed.fatal
-    for (const entry of parsed.errors) addError('latex', entry)
+    // R runs before LaTeX, so its error comes first and replaces the vague one
+    const r = parseRLog(latexLog)
+    for (const entry of r.errors) {
+      addError('r', { ...entry, context: entry.excerpt?.split('\n') })
+    }
+    for (const entry of withoutRErrors(parsed.errors, r.errors)) {
+      addError('latex', entry)
+    }
+    for (const entry of r.warnings) addWarning('r', entry)
     for (const entry of parsed.warnings) addWarning('latex', entry)
     // LaTeX repeats a box that lands on several pages, so the parser keeps
     // one entry per page. The model acts on the source line, so count each
@@ -173,7 +194,7 @@ export function summarizeCompileLogs({
   const advice = []
   if (fatal) {
     advice.push(
-      'LaTeX stopped on a fatal error and produced no PDF. Fix the first entry in errors; later ones are often caused by it.'
+      `${isTypst ? 'Typst' : 'LaTeX'} stopped on a fatal error and produced no PDF. Fix the first entry in errors; later ones are often caused by it.`
     )
   } else if (counts.errors > 0) {
     advice.push(

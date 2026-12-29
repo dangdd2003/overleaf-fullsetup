@@ -9,7 +9,7 @@ import { useEditorManagerContext } from '@/features/ide-react/context/editor-man
 
 type ExportProjectWithConversionProps = {
   featureFlag?: string
-  conversionType: 'docx' | 'markdown' | 'html'
+  conversionType: 'docx' | 'markdown' | 'html' | 'html5' | 'epub'
   label: string
   menuBarId: string
 }

@@ -22,6 +22,13 @@ export const libraryApi = {
   list: (trashed: boolean) =>
     getJSON<LibraryList>(`/library/references?trashed=${trashed}`),
 
+  trashedCount: async () => {
+    const { count } = await getJSON<{ count: number }>(
+      '/library/references/trashed-count'
+    )
+    return count
+  },
+
   add: (entries: EntryPayload[]) =>
     postJSON<{ entries: LibraryEntry[] }>('/library/references', {
       body: { entries },

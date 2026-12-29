@@ -48,6 +48,11 @@ describe('RemoteFileFetcher', function () {
     for (const address of [
       '::1',
       '::',
+      '::7f00:1',
+      '::ffff:0:127.0.0.1',
+      '2001::1',
+      '3fff::1',
+      'fec0::1',
       'fd00::1',
       'fe80::1',
       '::ffff:127.0.0.1',

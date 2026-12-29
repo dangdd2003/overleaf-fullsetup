@@ -20,10 +20,10 @@ export const SettingsModalBody = ({
       activeKey={activeTab ?? undefined}
       id="ide-settings-tabs"
     >
-      <div className="d-flex flex-row">
+      <div className="d-flex flex-column flex-md-row">
         <Nav
           activeKey={activeTab ?? undefined}
-          className="d-flex flex-column ide-settings-tab-nav"
+          className="d-flex flex-row flex-md-column ide-settings-tab-nav"
         >
           {settingsTabs.map(entry => (
             <SettingsNavLink entry={entry} key={entry.key} />

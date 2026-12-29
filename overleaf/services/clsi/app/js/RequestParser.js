@@ -9,6 +9,7 @@ const VALID_COMPILERS = [
   'xelatex',
   'lualatex',
   'phitex',
+  'typst',
 ]
 const MAX_TIMEOUT = 600
 const MAX_CURRENT_PAGES = 5
@@ -96,6 +97,11 @@ function parse(body, callback) {
             : undefined,
       }
     )
+    response.typstVersion = _parseAttribute(
+      'typstVersion',
+      compile.options.typstVersion,
+      { type: 'string', regex: /^\d+\.\d+\.\d+$/ }
+    )
     response.draft = _parseAttribute('draft', compile.options.draft, {
       default: false,
       type: 'boolean',
@@ -119,6 +125,8 @@ function parse(body, callback) {
       default: false,
       type: 'boolean',
     })
+    // it changes files for LaTeX
+    if (response.compiler === 'typst') response.png2pdf = false
     response.stopOnFirstError = _parseAttribute(
       'stopOnFirstError',
       compile.options.stopOnFirstError,

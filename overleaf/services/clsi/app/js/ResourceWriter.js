@@ -23,6 +23,7 @@ import Metrics from '@overleaf/metrics'
 import logger from '@overleaf/logger'
 import settings from '@overleaf/settings'
 import ClsiMetrics from './Metrics.js'
+import { within, writeFile } from './UntrustedFiles.js'
 import { Minimatch } from 'minimatch'
 
 const { shouldSkipMetrics } = ClsiMetrics
@@ -220,10 +221,11 @@ export default ResourceWriter = {
           const shouldDelete = ResourceWriter.isExtraneousFile(path)
           if (shouldDelete) {
             jobs.push(callback =>
-              ResourceWriter._deleteFileIfNotDirectory(
-                Path.join(basePath, path),
-                callback
-              )
+              within(
+                basePath,
+                path,
+                promisify(ResourceWriter._deleteFileIfNotDirectory)
+              ).then(() => callback(), callback)
             )
           }
         }
@@ -307,7 +309,7 @@ export default ResourceWriter = {
     if (callback == null) {
       callback = function () {}
     }
-    return fs.stat(path, function (error, stat) {
+    return fs.lstat(path, function (error, stat) {
       if (error != null && error.code === 'ENOENT') {
         return callback()
       } else if (error != null) {
@@ -345,42 +347,42 @@ export default ResourceWriter = {
         if (error != null) {
           return callback(error)
         }
-        return fs.mkdir(
-          Path.dirname(path),
-          { recursive: true },
-          function (error) {
-            if (error != null) {
-              return callback(error)
-            }
-            // TODO: Don't overwrite file if it hasn't been modified
-            if (resource.url != null) {
-              return UrlCache.downloadUrlToFile(
+        const pathInFolder = Path.relative(basePath, path)
+        // TODO: Don't overwrite file if it hasn't been modified
+        if (resource.url == null) {
+          writeFile(basePath, pathInFolder, resource.content).then(
+            () => callback(),
+            callback
+          )
+          return
+        }
+        const download = async file => {
+          try {
+            await UrlCache.promises.downloadUrlToFile(
+              projectId,
+              resource.url,
+              resource.fallbackURL,
+              file,
+              resource.modified
+            )
+          } catch (err) {
+            // try and continue compiling even if http resource can not be downloaded at this time
+            logger.err(
+              {
+                err,
                 projectId,
-                resource.url,
-                resource.fallbackURL,
                 path,
-                resource.modified,
-                function (err) {
-                  if (err != null) {
-                    logger.err(
-                      {
-                        err,
-                        projectId,
-                        path,
-                        resourceUrl: resource.url,
-                        modified: resource.modified,
-                      },
-                      'error downloading file for resources'
-                    )
-                    Metrics.inc('download-failed')
-                  }
-                  return callback()
-                }
-              ) // try and continue compiling even if http resource can not be downloaded at this time
-            } else {
-              fs.writeFile(path, resource.content, callback)
-            }
+                resourceUrl: resource.url,
+                modified: resource.modified,
+              },
+              'error downloading file for resources'
+            )
+            Metrics.inc('download-failed')
           }
+        }
+        within(basePath, pathInFolder, download, { create: true }).then(
+          () => callback(),
+          callback
         )
       }
     )

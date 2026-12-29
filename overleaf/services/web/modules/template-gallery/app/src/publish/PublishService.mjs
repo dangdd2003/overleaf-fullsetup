@@ -30,6 +30,7 @@ import CompileManager from '../../../../../app/src/Features/Compile/CompileManag
 import HistoryManager from '../../../../../app/src/Features/History/HistoryManager.mjs'
 import ClsiManager from '../../../../../app/src/Features/Compile/ClsiManager.mjs'
 import UserGetter from '../../../../../app/src/Features/User/UserGetter.mjs'
+import { getTypstVersion } from '../../../../../app/src/Features/Compile/TypstAccess.mjs'
 import { isTurnedOff } from '../../../../admin-user-management/app/src/AdminUserFeatures.mjs'
 import { itemsCol, tagsCol, uploadsCol } from '../persistence/Collections.mjs'
 import { CATEGORIES } from '../util/GalleryCopy.mjs'
@@ -82,6 +83,7 @@ const CONTENT_FIELDS = Object.freeze([
   'mainFile',
   'compiler',
   'imageName',
+  'typstVersion',
   'mainText',
 ])
 
@@ -185,6 +187,11 @@ async function tagsFor(category) {
   return [{ name: category, title: doc?.canonicalTitle || category }]
 }
 
+/** Typst templates carry a tag, by which visitors find them. */
+export function withCompilerTag(tags, compiler) {
+  return compiler === 'typst' ? [...tags, { name: 'typst', title: 'Typst' }] : tags
+}
+
 // ---------------------------------------------------------------------------
 // project snapshot: zip, PDF and main file
 
@@ -227,6 +234,12 @@ export async function compileSnapshot(projectId, userId, path) {
     throw codedError('recompile_required', result.status, 409)
   }
   await writeCompiledPdf({ projectId, userId, build, clsiServerId: result.clsiServerId }, path)
+  if (snapshot.compiler === 'typst') {
+    const project = await ProjectGetter.promises.getProject(projectId, {
+      typstVersion: 1,
+    })
+    snapshot.typstVersion = getTypstVersion(project)
+  }
   return snapshot
 }
 
@@ -265,7 +278,13 @@ export async function assertSize(path) {
   return size
 }
 
-export function snapshotMetadata({ docs, rootResourcePath, compiler, imageName }) {
+export function snapshotMetadata({
+  docs,
+  rootResourcePath,
+  compiler,
+  imageName,
+  typstVersion,
+}) {
   const doc = docs[`/${rootResourcePath}`] ?? docs[rootResourcePath]
   const text = doc?.lines.join('\n')
   return {
@@ -273,6 +292,7 @@ export function snapshotMetadata({ docs, rootResourcePath, compiler, imageName }
     mainText: text && text.length <= LIMITS.mainText ? text : null,
     compiler,
     imageName: imageName || null,
+    typstVersion: typstVersion || null,
   }
 }
 
@@ -327,7 +347,8 @@ function contentView(content) {
     author: content.author || '',
     description: content.description || '',
     license: licenseOf(content),
-    category: content.tags?.[0]?.name || '',
+    category:
+      content.tags?.find(tag => CATEGORY_SLUGS.has(tag.name))?.name || '',
   }
 }
 
@@ -439,7 +460,7 @@ export async function publishFromProject({
     author: form.author,
     description: form.description,
     license: form.license,
-    tags,
+    tags: withCompilerTag(tags, metadata.compiler),
     ...metadata,
   }
 
@@ -635,7 +656,7 @@ export async function publishUpload({ token, userId, isAdmin, fields, expectedVe
   }
   const col = await uploadsCol()
   // Read before the copy, so that a failure here leaves no copied files
-  const tags = await tagsFor(form.category)
+  const tags = withCompilerTag(await tagsFor(form.category), doc.compiler)
   const recentOrder = await nextRecentOrder()
   // An admin reviews one version. Give every submission its own, so that an
   // approval of the previous one cannot list this one.

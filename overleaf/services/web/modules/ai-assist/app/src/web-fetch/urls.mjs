@@ -24,6 +24,18 @@ export function stripTrackingParams(url) {
   return parsed.toString()
 }
 
+/** `url` as it is requested: normalized, without the fragment. Null when not http(s). */
+export function requestAddress(url) {
+  try {
+    const parsed = new URL(url)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+    parsed.hash = ''
+    return parsed
+  } catch {
+    return null
+  }
+}
+
 /**
  * Canonical cache key for a URL: lowercase protocol and hostname, no www,
  * default ports, trailing slash, fragment or tracking parameters. Search

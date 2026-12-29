@@ -1942,6 +1942,7 @@ function AgentPanelInner({
       const restoreCode = choice === "both" || choice === "code";
       const restoreConversation = choice === "both" || choice === "conversation";
 
+      let skippedFiles: string[] = []
       if (restoreCode) {
         const failed = await executeRewind(projectId, chatId, {
           userMessageId: entry.id,
@@ -1949,7 +1950,10 @@ function AgentPanelInner({
           restoreCode: true,
           restoreConversation: false,
         }).then(
-          (result) => result.failedFiles ?? [],
+          (result) => {
+            skippedFiles = (result.skippedFiles ?? []).map((f) => f.path)
+            return result.failedFiles ?? []
+          },
           // A 500 when every file failed carries the same list in its body
           (err: unknown) => {
             if (hasFailedFiles(err)) {
@@ -1975,6 +1979,16 @@ function AgentPanelInner({
 
       if (restoreConversation) {
         forkChat(entry);
+      }
+      // After the fork, which clears the notice
+      if (skippedFiles.length > 0) {
+        setCompactNotice(
+          t(
+            "ai_assist_rewind_skipped_result",
+            "Not rewound, so that no edits are lost: __files__",
+            { files: skippedFiles.join(", ") },
+          ),
+        );
       }
       setRewindDialogState(createClosedRewindDialogState());
     },
@@ -2366,6 +2380,7 @@ function AgentPanelInner({
         modeUpdating={modeUpdating}
         onModeChange={handleModeChange}
         paths={files.map((file) => file.path)}
+        getOpenPath={() => handle.openFile?.()?.path ?? null}
         onSend={onSend}
         onStop={stop}
         attachments={attachments}

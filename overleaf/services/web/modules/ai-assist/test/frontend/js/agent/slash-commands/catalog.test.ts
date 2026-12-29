@@ -167,4 +167,30 @@ describe('slash command catalog', function () {
       }
     })
   })
+
+  describe('the format of the open file', function () {
+    const ids = (query: string, format?: 'latex' | 'typst' | 'markdown' | 'code' | 'bib' | 'text') =>
+      filterSlashCommands(query, format).map(command => command.id)
+
+    it('leaves out the commands that do not fit it', function () {
+      expect(ids('', 'code')).to.not.include.members(['equation', 'rewrite'])
+      expect(ids('equation', 'code')).to.not.include('equation')
+      expect(ids('', 'bib')).to.include('bib')
+      expect(ids('', 'text')).to.include('rewrite')
+      expect(ids('', 'text')).to.not.include('equation')
+    })
+
+    it('keeps every command for documents and when no file is open', function () {
+      const all = ids('').length
+      for (const format of ['latex', 'typst', 'markdown'] as const) {
+        expect(ids('', format)).to.have.length(all)
+      }
+    })
+
+    it('still runs a hidden command that is typed out in full', function () {
+      expect(parseSlashInput('/equation in main.tex')?.command.id).to.equal(
+        'equation'
+      )
+    })
+  })
 })

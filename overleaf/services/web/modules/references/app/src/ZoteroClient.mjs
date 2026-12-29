@@ -35,9 +35,8 @@ export function libraryPath({ libraryType, libraryId }) {
  */
 async function request(account, path, options = {}) {
   const { query = {}, version, signal, interactive } = options
-  const url = path.startsWith(BASE_URL)
-    ? new URL(path)
-    : new URL(`${BASE_URL}${path}`)
+  const url = new URL(path, BASE_URL)
+  if (url.origin !== BASE_URL) throw new ProviderError('provider_error')
   for (const [name, value] of Object.entries(query)) {
     if (value !== undefined) url.searchParams.set(name, String(value))
   }

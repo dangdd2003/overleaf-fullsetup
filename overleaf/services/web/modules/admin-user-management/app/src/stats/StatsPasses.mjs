@@ -259,6 +259,7 @@ export const COMPILERS = [
   'xelatex',
   'lualatex',
   'phitex',
+  'typst',
 ]
 export const FILE_ORIGINS = [
   'uploaded',

@@ -96,6 +96,29 @@ describe('admin user list table layout', function () {
     expect(screen.getByRole('checkbox', { name: /Select user/ })).to.exist
   })
 
+  it('leaves the own account out of select all', async function () {
+    window.metaAttributesCache.set('ol-user_id', 'me')
+    fetchMock.removeRoutes().clearHistory()
+    fetchMock.get(/\/admin\/users\/api\/users\?/, {
+      ...usersResponse,
+      users: [
+        { ...usersResponse.users[0], status: 'active' },
+        { ...usersResponse.users[0], _id: 'me', email: 'me@example.com', status: 'active' },
+      ],
+    })
+    render(<AdminUserListPage />)
+    const all = (await screen.findByRole('checkbox', {
+      name: 'Select all active users on page',
+    })) as HTMLInputElement
+    fireEvent.click(all)
+    expect(all.checked).to.be.true
+    const row = (name: string) =>
+      screen.getByRole('checkbox', { name: `Select user ${name}` }) as HTMLInputElement
+    expect(row('a@example.com').checked).to.be.true
+    expect(row('me@example.com').checked).to.be.false
+    window.metaAttributesCache.delete('ol-user_id')
+  })
+
   it('shows the chosen status in the column header', async function () {
     render(<AdminUserListPage />)
     fireEvent.click(await screen.findByRole('button', { name: /^Status/ }))

@@ -190,7 +190,7 @@ The CLSI is based on a JSON API.
 {
   compile: {
     options: {
-      // Which compiler to use. Can be latex, pdflatex, xelatex, lualatex or phitex
+      // Which compiler to use. Can be latex, pdflatex, xelatex, lualatex, phitex or typst
       compiler: "lualatex",
       // How many seconds to wait before killing the process. Default is 60.
       timeout: 40,

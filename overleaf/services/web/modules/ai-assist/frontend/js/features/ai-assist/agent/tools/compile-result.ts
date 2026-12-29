@@ -79,7 +79,7 @@ export const compileResultTool: AgentTool = {
         },
         includeRaw: {
           type: 'boolean',
-          description: 'Include the TeX log lines of each error. Defaults to true.',
+          description: 'Include the log lines of each error. Defaults to true.',
         },
       },
       required: [],

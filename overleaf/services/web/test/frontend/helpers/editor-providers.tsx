@@ -1,6 +1,7 @@
 // Disable prop type checks for test harnesses
 /* eslint-disable react/prop-types */
 import fetchMock from 'fetch-mock'
+import getMeta from '@/utils/meta'
 import { merge } from 'lodash'
 import { SocketIOMock } from '@/ide/connection/SocketIoShim'
 import { IdeContext } from '@/shared/context/ide-context'
@@ -72,10 +73,11 @@ const defaultUserSettings = {
 
 const CHANGES_USERS_ROUTE = 'editor-providers-changes-users'
 
-// ChangesUsersProvider fetches this on mount, so every test rendering the editor
-// context needs the route. Tests that care about the response register their own
+// With track changes, ChangesUsersProvider fetches this on mount, so every test
+// rendering the editor context needs the route. Tests that care about the response register their own
 // route before rendering, which takes precedence over this one.
 function mockChangesUsers() {
+  if (!getMeta('ol-hasTrackChangesFeature')) return
   const alreadyMocked = fetchMock.router.routes.some(
     route => route.config.name === CHANGES_USERS_ROUTE
   )
@@ -747,6 +749,7 @@ const BASE_COMPILE_CONTEXT_MOCK = {
   hasShortCompileTimeout: false,
   highlights: undefined,
   isProjectOwner: true,
+  isTypstProject: false,
   lastCompileOptions: {},
   logEntryAnnotations: undefined,
   logEntries: undefined,

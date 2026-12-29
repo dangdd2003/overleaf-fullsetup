@@ -21,6 +21,7 @@ import SplitTestHandler from '../SplitTests/SplitTestHandler.mjs'
 import SplitTestUserGetter from '../SplitTests/SplitTestUserGetter.mjs'
 import ClsiCacheManager from '../Compile/ClsiCacheManager.mjs'
 import crypto from 'node:crypto'
+import { getTypstVersion } from '../Compile/TypstAccess.mjs'
 
 const { ObjectId } = mongodb
 
@@ -105,6 +106,28 @@ async function createBasicProject(ownerId, projectName) {
   return project
 }
 
+// Set at creation, so the main file (main.typ) finds the compiler in place
+function typstAttributes() {
+  return { compiler: 'typst', typstVersion: getTypstVersion() }
+}
+
+async function createBasicTypstProject(ownerId, projectName) {
+  const project = await _createBlankProject(
+    ownerId,
+    projectName,
+    typstAttributes()
+  )
+
+  const docLines = await _buildTemplate('mainbasic.typ', ownerId, projectName)
+  await _createRootDoc(project, ownerId, docLines, 'main.typ')
+
+  AnalyticsManager.recordEventForUserInBackground(ownerId, 'project-created', {
+    projectId: project._id,
+  })
+
+  return project
+}
+
 function hashProjectContent({ fileEntries, docEntries }) {
   const entries = []
   for (const {
@@ -124,7 +147,8 @@ function hashProjectContent({ fileEntries, docEntries }) {
   return hash.digest('hex')
 }
 
-let exampleProjectContentHash
+// one per example, by the name of its main file
+const exampleProjectContentHashes = new Map()
 
 async function populateClsiCacheForExampleProject(
   ownerId,
@@ -133,14 +157,16 @@ async function populateClsiCacheForExampleProject(
   docEntries
 ) {
   const hash = hashProjectContent({ fileEntries, docEntries })
-  if (exampleProjectContentHash && exampleProjectContentHash !== hash) {
+  const mainName = docEntries[0].path
+  const knownHash = exampleProjectContentHashes.get(mainName)
+  if (knownHash && knownHash !== hash) {
     // We need a stable identifier for example projects. Otherwise we will
     // generate a lot of cruft in clsi-cache/GCS.
     const err = new Error('example project content is not static')
     logger.error({ err }, err.message)
     return
   }
-  exampleProjectContentHash = hash
+  exampleProjectContentHashes.set(mainName, hash)
 
   const templateVersionId = `example-project-${hash}`
   const { _id: projectId, imageName } = project
@@ -171,12 +197,27 @@ async function populateClsiCacheForExampleProject(
 }
 
 async function createExampleProject(ownerId, projectName, attributes = {}) {
+  return await _createExampleProject(ownerId, projectName, attributes, {
+    mainTemplate: `${templateProjectDir}/main.tex`,
+    mainName: 'main.tex',
+  })
+}
+
+async function createExampleTypstProject(ownerId, projectName) {
+  return await _createExampleProject(ownerId, projectName, typstAttributes(), {
+    mainTemplate: 'example-project-typst/main.typ',
+    mainName: 'main.typ',
+  })
+}
+
+async function _createExampleProject(ownerId, projectName, attributes, main) {
   const project = await _createBlankProject(ownerId, projectName, attributes)
 
   const { fileEntries, docEntries } = await _addExampleProjectFiles(
     ownerId,
     projectName,
-    project
+    project,
+    main
   )
   await populateClsiCacheForExampleProject(
     ownerId,
@@ -192,13 +233,14 @@ async function createExampleProject(ownerId, projectName, attributes = {}) {
   return project
 }
 
-async function _addExampleProjectFiles(ownerId, projectName, project) {
-  const mainDocLines = await _buildTemplate(
-    `${templateProjectDir}/main.tex`,
-    ownerId,
-    projectName
-  )
-  const rootDoc = await _createRootDoc(project, ownerId, mainDocLines)
+async function _addExampleProjectFiles(
+  ownerId,
+  projectName,
+  project,
+  { mainTemplate, mainName }
+) {
+  const mainDocLines = await _buildTemplate(mainTemplate, ownerId, projectName)
+  const rootDoc = await _createRootDoc(project, ownerId, mainDocLines, mainName)
 
   const bibDocLines = await _buildTemplate(
     `${templateProjectDir}/sample.bib`,
@@ -230,7 +272,7 @@ async function _addExampleProjectFiles(ownerId, projectName, project) {
   return {
     fileEntries: [{ path: fileRef.name, file: fileRef }],
     docEntries: [
-      { path: 'main.tex', doc: rootDoc, docLines: mainDocLines.join('\n') },
+      { path: mainName, doc: rootDoc, docLines: mainDocLines.join('\n') },
       { path: 'sample.bib', doc: bibDoc, docLines: bibDocLines.join('\n') },
     ],
   }
@@ -338,6 +380,11 @@ async function _createRootDoc(
   }
 }
 
+// Inside a Typst string literal, a name is never read as markup or code
+function typstString(value) {
+  return `"${String(value).replace(/["\\]/g, '\\$&')}"`
+}
+
 async function _buildTemplate(templateName, userId, projectName) {
   const user = await User.findById(userId, 'first_name last_name')
 
@@ -351,6 +398,7 @@ async function _buildTemplate(templateName, userId, projectName) {
     user,
     year: new Date().getUTCFullYear(),
     month: MONTH_NAMES[new Date().getUTCMonth()],
+    typst_string: typstString,
   }
   const output = _.template(template.toString())(data)
   return output.split('\n')
@@ -360,11 +408,15 @@ export default {
   createBlankProject: callbackify(createBlankProject),
   createProjectFromSnippet: callbackify(createProjectFromSnippet),
   createBasicProject: callbackify(createBasicProject),
+  createBasicTypstProject: callbackify(createBasicTypstProject),
   createExampleProject: callbackify(createExampleProject),
+  createExampleTypstProject: callbackify(createExampleTypstProject),
   promises: {
     createBlankProject,
     createProjectFromSnippet,
     createBasicProject,
+    createBasicTypstProject,
     createExampleProject,
+    createExampleTypstProject,
   },
 }

@@ -6,6 +6,7 @@ import { EditUnit } from './apply'
 import { RephraseSettings } from './prompt'
 import { GeneratorId } from '../texgpt/generators'
 import { TexGptVersion } from '../components/texgpt/texgpt-result'
+import { editingFormat } from './typst'
 
 export type WritingToolHistoryVersion = {
   text: string
@@ -50,7 +51,17 @@ export type TexGptHistoryEntry = {
 export type SelectionHistoryEntry = WritingToolHistoryEntry | TexGptHistoryEntry
 
 export function normalizeSelectionKey(text: string): string {
-  return text.trim()
+  const key = text.trim()
+  // A result belongs to the file it was made in: Replace would paste one made
+  // for another file, or another format of it, into this one
+  return key && `${openDocKey()}\u0000${editingFormat()}\u0000${key}`
+}
+
+function openDocKey(): string {
+  const store = window.overleaf?.unstable?.store
+  return (
+    store?.get('editor.open_doc_id') ?? store?.get('editor.open_doc_name') ?? ''
+  )
 }
 
 const MAX_CACHE_ENTRIES = 50

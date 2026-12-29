@@ -13,17 +13,6 @@ import { useTranslation } from 'react-i18next'
 import { ToolbarButtonMenu } from './button-menu'
 import OLListGroupItem from '@/shared/components/ol/ol-list-group-item'
 
-const levels = new Map([
-  ['text', 'Normal text'],
-  ['section', 'Section'],
-  ['subsection', 'Subsection'],
-  ['subsubsection', 'Subsubsection'],
-  ['paragraph', 'Paragraph'],
-  ['subparagraph', 'Subparagraph'],
-])
-
-const levelsEntries = [...levels.entries()]
-
 export const SectionHeadingDropdown = () => {
   const state = useCodeMirrorStateContext()
   const view = useCodeMirrorViewContext()
@@ -33,6 +22,15 @@ export const SectionHeadingDropdown = () => {
     () => findCurrentSectionHeadingLevel(state),
     [state]
   )
+
+  const levels = [
+    ['text', t('normal_text')],
+    ['section', t('section_heading_section')],
+    ['subsection', t('section_heading_subsection')],
+    ['subsubsection', t('section_heading_subsubsection')],
+    ['paragraph', t('section_heading_paragraph')],
+    ['subparagraph', t('section_heading_subparagraph')],
+  ]
 
   return (
     <ToolbarButtonMenu
@@ -49,7 +47,7 @@ export const SectionHeadingDropdown = () => {
         </>
       }
     >
-      {levelsEntries.map(([level, label]) => (
+      {levels.map(([level, label]) => (
         <OLListGroupItem
           role="menuitem"
           key={level}

@@ -73,7 +73,7 @@ const countsSchema = looseObject({
 }).describe('Totals across the whole log')
 
 const logEntry = looseObject({
-  source: z.string().describe('latex, bibtex or biber'),
+  source: z.string().describe('latex, typst, r, bibtex or biber'),
   kind: z
     .string()
     .optional()
@@ -1165,7 +1165,7 @@ export function registerCompileTools(server, deps) {
             .get(token, `/projects/${id}/synctex`, { ...common, page, h, v })
             .then(r => r?.synctex?.code ?? [])
             .catch(err => {
-              if (spots.length === 1 || err?.status === 403) throw err
+              if (spots.length === 1 || [400, 403].includes(err?.status)) throw err
               return []
             })
         )

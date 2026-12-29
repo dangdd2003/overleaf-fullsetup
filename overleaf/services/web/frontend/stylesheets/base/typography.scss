@@ -82,7 +82,7 @@ samp {
 }
 
 .dm-mono {
-  @include font-mono;
+  @include font-mono-text;
 }
 
 @include media-breakpoint-up(lg) {

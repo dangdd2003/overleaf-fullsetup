@@ -236,3 +236,28 @@ describe('<WelcomeMessage />', function () {
     })
   })
 })
+
+describe('Typst projects on the welcome page', function () {
+  afterEach(function () {
+    window.metaAttributesCache.delete('ol-safeCompilers')
+  })
+
+  const openMenu = (compilers: string[]) => {
+    window.metaAttributesCache.set('ol-safeCompilers', compilers)
+    render(<WelcomeMessage />)
+    fireEvent.click(screen.getByRole('button', { name: 'Create a new project' }))
+  }
+
+  it('hides the entries when Typst is not available', function () {
+    openMenu(['pdflatex'])
+    expect(screen.queryByText(/typst/i)).to.be.null
+  })
+
+  it('opens the new project modal from both entries', function () {
+    openMenu(['typst'])
+    const entries = screen.getAllByRole('menuitem', { name: /typst/i })
+    expect(entries).to.have.length(2)
+    fireEvent.click(entries[1])
+    screen.getByLabelText(/Project name/i)
+  })
+})

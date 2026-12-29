@@ -8,7 +8,7 @@ import {
 import { connectorFetch } from "../connectors/ConnectorFetch.mjs";
 import { ProviderError } from "../AiAssistErrors.mjs";
 import { resolveDockerHostUrl } from "../AiAssistProviders.mjs";
-import { clip, collapse, webError } from "./util.mjs";
+import { clip, collapse, scrubSecrets, webError } from "./util.mjs";
 
 /**
  * A custom search endpoint that does not speak MCP at all (no handshake, or
@@ -258,7 +258,8 @@ function mcpError(err, { url, callerSignal, deadlineSignal, timeoutMs }) {
     });
   }
   if (/fetch failed|socket hang up|ECONN|ENOTFOUND|network|EAI_AGAIN/i.test(message)) {
-    return webError(`Could not reach the MCP search server at ${url}: ${message}`, {
+    // The origin only: a path or query can hold the server's token
+    return webError(`Could not reach the MCP search server at ${URL.parse(url)?.origin ?? "its URL"}: ${message}`, {
       kind: "network",
     });
   }
@@ -302,6 +303,13 @@ async function withMcpClient(target, run) {
     await client.connect({ signal, timeoutMs });
     return await run(client, { signal, timeoutMs });
   } catch (err) {
+    // The server's URL, key and headers never reach the model or the user
+    if (typeof err?.message === "string") {
+      err.message = scrubSecrets(
+        err.message,
+        Object.values(target.headers || {}).flatMap((value) => [value, value.replace(/^\w+\s+/, "")]),
+      );
+    }
     if (err?.kind === "network" || err?.code === "aborted" || err?.code === "webToolError") {
       throw err;
     }

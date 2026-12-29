@@ -26,6 +26,8 @@ function LeaveModalFormError({ error }: LeaveModalFormErrorProps) {
     }
   } else if (error.data?.error === 'SubscriptionAdminDeletionError') {
     errorMessage = t('subscription_admins_cannot_be_deleted')
+  } else if (error.data?.error === 'cannot_change_own_account') {
+    errorMessage = t('admin_cannot_change_own_account')
   } else {
     errorMessage = t('user_deletion_error')
   }

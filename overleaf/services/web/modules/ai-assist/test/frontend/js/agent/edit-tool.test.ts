@@ -236,6 +236,69 @@ describe('edit_file', function () {
     )
   })
 
+  const run = async (path: string, doc: string, args: object) => {
+    const { handle, calls } = createFakeHandle({
+      docs: { [path]: doc },
+      onEdit: () => ({ status: 'applied' }),
+    })
+    const result: any = await TOOLS.edit_file.execute(
+      { path, ...args } as any,
+      handle
+    )
+    const proposed = calls.find(call => call.name === 'proposeEdit')
+    return { result, proposed: proposed?.args as any }
+  }
+
+  it('takes leaked line numbers off appended Typst', async function () {
+    const { proposed } = await run('main.typ', '= A\ntext', {
+      oldText: '',
+      newText: '3: #bibliography("refs.bib")',
+    })
+    expect(proposed.newText).to.equal('#bibliography("refs.bib")')
+  })
+
+  it('refuses text that still has line numbers', async function () {
+    const { result, proposed } = await run('main.typ', '= A\ntext', {
+      oldText: 'text',
+      newText: 'text\n5: #pagebreak()',
+    })
+    expect(result.error).to.include('line numbers')
+    expect(proposed).to.equal(undefined)
+  })
+
+  it('refuses prose inside a code chunk, but not a code edit', async function () {
+    const doc = '# T\n\n```{r}\nx <- 1\nplot(x)\n```\n'
+    const prose = await run('a.Rmd', doc, {
+      oldText: 'plot(x)',
+      newText:
+        'plot(x)\n\nThe plot above shows the value of the variable.',
+    })
+    expect(prose.result.error).to.include('closes on line 6')
+    expect(prose.proposed).to.equal(undefined)
+
+    const code = await run('a.Rmd', doc, {
+      oldText: 'plot(x)',
+      newText: '# Draw the value of x.\nplot(x, main = "All of the values.")',
+    })
+    expect(code.proposed).to.not.equal(undefined)
+  })
+
+  it('refuses new text after \\end{document}, not edits of text there', async function () {
+    const doc = '\\begin{document}\nHi\n\\end{document}\nold note\n'
+    const after = await run('p.tex', doc, {
+      oldText: '\\end{document}',
+      newText: '\\end{document}\nMore text',
+    })
+    expect(after.result.error).to.include('end{document}')
+    expect(after.proposed).to.equal(undefined)
+
+    const existing = await run('p.tex', doc, {
+      oldText: 'old note',
+      newText: 'new note',
+    })
+    expect(existing.proposed.newText).to.equal('new note')
+  })
+
   it('reports candidate line numbers on ambiguous matches', async function () {
     const { handle, calls } = createFakeHandle({ docs: DOCS })
 
@@ -363,5 +426,85 @@ describe('edit_file', function () {
     )
 
     expect(result.error).to.include("Parameter 'oldText' is required")
+  })
+
+  // The server runs the same cases: test/unit/src/AiAssistTools.test.mjs
+  describe('what it replaces and writes', function () {
+    const PY = 'def f():\n    if a:\n        b = 1\n    return b\n'
+    for (const [title, path, doc, oldText, newText, expected] of [
+      [
+        'keeps times',
+        'day.md',
+        '# Day\n\nold\n',
+        'old',
+        '09:30 Opening\n10:15 Keynote',
+        '# Day\n\n09:30 Opening\n10:15 Keynote\n',
+      ],
+      [
+        'keeps keys that are numbers',
+        'codes.py',
+        'x = {\n200: "ok",\n404: "gone",\n}',
+        '404: "gone",',
+        '404: "missing",',
+        'x = {\n200: "ok",\n404: "missing",\n}',
+      ],
+      [
+        'takes off line numbers',
+        'a.py',
+        PY,
+        '3:         b = 1\n4:     return b',
+        '3:         b = 2\n4:     return 0',
+        'def f():\n    if a:\n        b = 2\n    return 0\n',
+      ],
+      [
+        'keeps the indentation',
+        'a.py',
+        PY,
+        '    if  a:',
+        '    if c:',
+        'def f():\n    if c:\n        b = 1\n    return b\n',
+      ],
+      [
+        'adds the indentation the quote left out',
+        'a.py',
+        PY,
+        'if a:\n    b = 1\nreturn b',
+        'if c:\n    b = 2\nreturn 3',
+        'def f():\n    if c:\n        b = 2\n    return 3\n',
+      ],
+      [
+        'keeps the sign of a list item',
+        'a.md',
+        'x\n- one two three four, five six seven\ny',
+        '- one two 3 four five six seven',
+        '- all of them',
+        'x\n- all of them\ny',
+      ],
+    ]) {
+      it(title, async function () {
+        const { handle, calls } = createFakeHandle({
+          docs: { [path]: doc },
+          onEdit: () => ({ status: 'applied' }),
+        })
+        await TOOLS.edit_file.execute({ path, oldText, newText }, handle)
+        const propose = calls.find(call => call.name === 'proposeEdit')
+          ?.args as any
+        expect(doc.split(propose.oldText)).to.have.length(2)
+        expect(doc.replace(propose.oldText, () => propose.newText)).to.equal(
+          expected
+        )
+      })
+    }
+
+    it('takes doubled backslashes for one only in LaTeX files', async function () {
+      const { handle } = createFakeHandle({
+        docs: { 'a.py': 's = "\\centering"' },
+      })
+      const result: any = await TOOLS.edit_file.execute(
+        { path: 'a.py', oldText: '\\\\centering', newText: 'x' },
+        handle
+      )
+      expect(result.status).to.equal('noMatch')
+    })
   })
 })

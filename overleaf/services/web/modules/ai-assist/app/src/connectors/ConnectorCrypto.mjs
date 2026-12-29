@@ -44,10 +44,40 @@ function encryptorOptions() {
   return options
 }
 
+function deriveMacKey(password) {
+  return Buffer.from(
+    crypto.hkdfSync(
+      'sha256',
+      password,
+      'overleaf-ai-assist-seal-v3',
+      'connector-hmac-key',
+      32
+    )
+  )
+}
+
+function macMatches(mac, expected) {
+  if (typeof mac !== 'string') return false
+  const a = Buffer.from(mac)
+  const b = Buffer.from(expected)
+  return a.length === b.length && crypto.timingSafeEqual(a, b)
+}
+
+function macPayload(json, context) {
+  return JSON.stringify(['ai-assist', String(context || ''), json])
+}
+
 function macFor(password, json, context) {
   return crypto
+    .createHmac('sha256', deriveMacKey(password))
+    .update(macPayload(json, context))
+    .digest('base64')
+}
+
+function legacyMacFor(password, json, context) {
+  return crypto
     .createHmac('sha256', password)
-    .update(JSON.stringify(['ai-assist', String(context || ''), json]))
+    .update(macPayload(json, context))
     .digest('base64')
 }
 
@@ -75,8 +105,11 @@ export async function open(sealed, context) {
   try {
     const { json, mac } = await encryptor.promises.decryptToJson(sealed)
     const [label] = sealed.split(':', 1)
-    const expected = macFor(options.cipherPasswords[label], json, context)
-    if (crypto.timingSafeEqual(Buffer.from(mac), Buffer.from(expected))) {
+    const password = options.cipherPasswords[label]
+    if (
+      macMatches(mac, macFor(password, json, context)) ||
+      macMatches(mac, legacyMacFor(password, json, context))
+    ) {
       return JSON.parse(json)
     }
   } catch {}

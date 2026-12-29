@@ -2,6 +2,7 @@ import { Project } from '../../models/Project.mjs'
 import settings from '@overleaf/settings'
 import { callbackify } from 'node:util'
 import { db, ObjectId } from '../../infrastructure/mongodb.mjs'
+import { getTypstVersion } from '../Compile/TypstAccess.mjs'
 import Errors from '../Errors/Errors.js'
 import mongodb from 'mongodb-legacy'
 import OError from '@overleaf/o-error'
@@ -28,6 +29,20 @@ const ProjectOptionsHandler = {
     compiler = ProjectOptionsHandler.normalizeCompiler(compiler)
     const conditions = { _id: projectId }
     const update = { compiler }
+    if (compiler === 'typst') {
+      // remember the LaTeX compiler for when the main file is LaTeX again
+      const project = await Project.findOne(conditions, {
+        compiler: 1,
+        typstVersion: 1,
+      })
+        .lean()
+        .exec()
+      if (project?.compiler && project.compiler !== 'typst') {
+        update.latexCompiler = project.compiler
+      }
+      // stays when the server gets a newer one, as the TeX Live version does
+      update.typstVersion = getTypstVersion(project)
+    }
     return Project.updateOne(conditions, update, {})
   },
 
@@ -60,6 +75,13 @@ const ProjectOptionsHandler = {
     const conditions = { _id: projectId }
     const update = { imageName }
     return Project.updateOne(conditions, update, {})
+  },
+
+  async setTypstVersion(projectId, typstVersion) {
+    if (!settings.typstVersions.includes(typstVersion)) {
+      throw new Errors.InvalidError('invalid typstVersion', { typstVersion })
+    }
+    return Project.updateOne({ _id: projectId }, { typstVersion }, {})
   },
 
   async setPng2pdf(projectId, png2pdf) {
@@ -136,6 +158,7 @@ const ProjectOptionsHandler = {
 export default {
   setCompiler: callbackify(ProjectOptionsHandler.setCompiler),
   setImageName: callbackify(ProjectOptionsHandler.setImageName),
+  setTypstVersion: callbackify(ProjectOptionsHandler.setTypstVersion),
   setPng2pdf: callbackify(ProjectOptionsHandler.setPng2pdf),
   setSpellCheckLanguage: callbackify(
     ProjectOptionsHandler.setSpellCheckLanguage

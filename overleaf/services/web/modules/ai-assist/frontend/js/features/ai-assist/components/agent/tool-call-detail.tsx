@@ -26,6 +26,8 @@ import { PdfDiffDetail } from './pdf-diff-detail'
 import { PdfStyleDetail } from './pdf-style-detail'
 import { PdfBlockDetail, PdfHighlightDetail } from './pdf-locate-detail'
 import { CollaboratorDetail } from './collaborator-detail'
+import { FileOperationDetail } from './file-operation-detail'
+import { FILE_OPERATION_TOOLS, filePathError } from './file-operations'
 import { COLLABORATOR_TOOLS } from '../../agent/tools/collaborator-tools'
 import { formatSettingValue, getSettingLabel } from './setting-labels'
 
@@ -881,6 +883,76 @@ function PdfOverviewDetail({
   )
 }
 
+// Some stored results have only the model-facing error, without an error code.
+function fileOperationError(
+  tool: string,
+  status: unknown,
+  error: string,
+  t: TranslateFn,
+  renamedFrom?: string
+) {
+  if (tool === 'rename_symbol' && typeof renamedFrom === 'string') {
+    const prefix = `${renamedFrom} is only in files that rename_symbol does not change. Change these lines with edit_file: `
+    if (error.startsWith(prefix) && error.endsWith('.')) {
+      const label = t('ai_assist_rename_manual', { name: renamedFrom })
+      const lines = error.slice(prefix.length, -1).replace(/, and (\d+) more$/, (_, n) =>
+        ` ${t('ai_assist_tool_more_count', { count: Number(n) })}`
+      )
+      return `${label} ${lines}`
+    }
+  }
+  if (status === 'drifted') return t('ai_assist_tool_file_drifted')
+  if (status === 'cancelled') return t('ai_assist_tool_file_cancelled')
+  if (status === 'rejected') {
+    if (error.startsWith('The user declined an edit earlier in this turn')) {
+      return t('ai_assist_tool_change_blocked')
+    }
+    if (error.startsWith('Not run: the user ')) {
+      return t('ai_assist_tool_file_skipped')
+    }
+  }
+  if (error.startsWith('Cannot save a restorable checkpoint.')) {
+    if (error.includes('start a new chat')) {
+      return t('ai_assist_tool_checkpoint_chat')
+    }
+    if (error.includes('document access')) {
+      return t('ai_assist_tool_checkpoint_access')
+    }
+    return t('ai_assist_tool_checkpoint_failed')
+  }
+  if (error.startsWith('Renaming symbols is turned off for this account.')) {
+    return t('ai_assist_rename_disabled')
+  }
+  if (error === 'The new name is the same as the old one.') {
+    return t('ai_assist_rename_unchanged')
+  }
+  const afterEnd = /^That edit would put new text after (\\end\{document\}) in (.+), where LaTeX ignores it\./.exec(error)
+  if (afterEnd) {
+    return t('ai_assist_edit_after_document', {
+      command: afterEnd[1],
+      path: afterEnd[2],
+    })
+  }
+  const chunk = /^That edit puts Markdown text inside a code chunk of (.+)\. The chunk closes on line (\d+):/.exec(error)
+  if (chunk) {
+    return t('ai_assist_edit_inside_code', { path: chunk[1], line: chunk[2] })
+  }
+  const numbered = /^newText still has the line numbers of the context \(the line "(.*)"\)\. The "N: "/.exec(error)
+  if (numbered) {
+    return t('ai_assist_edit_line_numbers', { example: numbered[1] })
+  }
+  if (error === 'This change could not be checked, so it was not made.') {
+    return t('ai_assist_tool_change_unchecked')
+  }
+  if (/^The arguments of this \w+ call were not /.test(error)) {
+    return t('ai_assist_tool_file_invalid_arguments')
+  }
+  if (tool === 'move_file' || tool === 'delete_file') {
+    return filePathError(error, t)
+  }
+  return error
+}
+
 export const ToolCallDetailView: FC<{ call: ToolCallRecord }> = ({ call }) => {
   const { t } = useTranslation()
   const args = (call.args ?? {}) as any
@@ -919,17 +991,57 @@ export const ToolCallDetailView: FC<{ call: ToolCallRecord }> = ({ call }) => {
     return <McpToolDetail call={call} result={rawResult} />
   }
 
+  const isFileOperation = FILE_OPERATION_TOOLS.has(call.name)
+  if (isFileOperation && result?.status === 'rejected' && !result.error) {
+    return (
+      <div className="ai-assist-tool-detail-note">
+        {result.note ? (
+          <>
+            <strong>{t('ai_assist_user_reason', 'User note:')}</strong>{' '}
+            {result.note}
+          </>
+        ) : (
+          t('ai_assist_decision_rejected', 'Rejected')
+        )}
+      </div>
+    )
+  }
+
   if (call.isError || result?.error) {
-    const errorMsg =
+    const isFileChange =
+      isFileOperation ||
+      call.name === 'edit_file' ||
+      call.name === 'create_file' ||
+      call.name === 'add_review'
+    let errorMsg =
       result?.error ||
       (typeof result === 'string'
         ? result
         : t('ai_assist_tool_execution_failed', 'The tool execution failed.'))
+    if (isFileChange && typeof errorMsg === 'string') {
+      errorMsg = fileOperationError(call.name, result?.status, errorMsg, t, args.from)
+    } else if (call.name === 'search_library') {
+      if (errorMsg === "Parameter 'query' is required.") {
+        errorMsg = t('ai_assist_library_query_required')
+      } else if (
+        result?.status === 'denied' &&
+        errorMsg === 'The user has no Library of references on this site. Do not search it again.'
+      ) {
+        errorMsg = t('ai_assist_library_unavailable')
+      }
+    }
     return (
       <div className="ai-assist-tool-detail-error" role="alert">
         ✗ {errorMsg}
       </div>
     )
+  }
+
+  if (
+    (isFileOperation && result?.status === FILE_OPERATION_TOOLS.get(call.name)) ||
+    (call.name === 'search_library' && result?.status === 'ok')
+  ) {
+    return <FileOperationDetail call={call} result={result} />
   }
 
   // 1. read_file
@@ -983,7 +1095,12 @@ export const ToolCallDetailView: FC<{ call: ToolCallRecord }> = ({ call }) => {
             >
               {args.path}
             </span>{' '}
-            {args.from ? `(lines ${args.from}-${args.to ?? ''})` : ''}
+            {args.from
+              ? t('ai_assist_tool_line_range', {
+                  from: args.from,
+                  to: args.to ?? '',
+                })
+              : ''}
           </div>
         </div>
       )
@@ -1043,7 +1160,7 @@ export const ToolCallDetailView: FC<{ call: ToolCallRecord }> = ({ call }) => {
               </FileLink>
               <span className="ai-assist-file-meta">
                 {file.lines != null
-                  ? `${file.lines} lines`
+                  ? t('ai_assist_rewind_line_count', { count: file.lines })
                   : file.size != null
                     ? `${Math.max(1, Math.round(file.size / 1024))} KB`
                     : file.type}
@@ -1414,10 +1531,20 @@ export const ToolCallDetailView: FC<{ call: ToolCallRecord }> = ({ call }) => {
             )}
           </div>
         )}
-        {result.results.length === 0 ? (
+        {result.liveSearchFailed && (
           <div className="ai-assist-web-note">
-            {t('ai_assist_web_search_empty', 'No results.')}
+            {t(
+              'ai_assist_web_search_live_failed',
+              'The live search failed. These are pages read earlier.'
+            )}
           </div>
+        )}
+        {result.results.length === 0 ? (
+          !result.liveSearchFailed && (
+            <div className="ai-assist-web-note">
+              {t('ai_assist_web_search_empty', 'No results.')}
+            </div>
+          )
         ) : (
           result.results.map((entry: any, idx: number) => (
             <WebPageRow
@@ -1492,7 +1619,7 @@ export const ToolCallDetailView: FC<{ call: ToolCallRecord }> = ({ call }) => {
                       {match.heading ||
                         t('ai_assist_web_fetch_passage', 'Passage')}
                       {typeof match.page === 'number' && result?.totalPages > 1
-                        ? ` (page ${match.page})`
+                        ? ` (${t('ai_assist_activity_connector_page', { page: match.page })})`
                         : ''}
                     </div>
                   )}

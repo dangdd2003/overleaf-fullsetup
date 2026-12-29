@@ -7,6 +7,10 @@ import {
   matchingBrace,
   stripComments,
 } from './latex-text'
+import { isTypstFile } from '@/shared/utils/typst'
+import { walkTypst } from '@/features/source-editor/languages/typst/walk-typst'
+import { editingTypst } from '../writing-tools/typst'
+import { resolveTypstPath } from '../../../../../shared/typst-scan.mjs'
 
 /** What TeXGPT knows about the project for one request. */
 export type ProjectSource = {
@@ -54,6 +58,12 @@ export function flattenDocument(source: ProjectSource): string {
     source.rootPath && typeof source.docs[source.rootPath] === 'string'
       ? source.rootPath
       : source.openPath
+  if (isTypstFile(source.openPath)) {
+    return flattenTypst(
+      source.docs,
+      isTypstFile(start) ? start : source.openPath
+    )
+  }
   const seen = new Set<string>()
   const expand = (path: string, depth: number): string => {
     seen.add(path)
@@ -70,6 +80,36 @@ export function flattenDocument(source: ProjectSource): string {
   return expand(start, 0)
 }
 
+const TYPST_INCLUDE = /#include\s+"([^"]+)"/g
+
+/** The Typst document in reading order, its `#include` files inlined, comments stripped. */
+function flattenTypst(docs: Record<string, string>, start: string): string {
+  const seen = new Set<string>()
+  const expand = (path: string, depth: number): string => {
+    seen.add(path)
+    let text = ''
+    let at = 0
+    const source = docs[path] ?? ''
+    walkTypst(source, {
+      token: ({ from, to, style }) => {
+        if (style !== 'comment') return
+        text += source.slice(at, from)
+        at = to
+      },
+    })
+    text += source.slice(at)
+    return text.replace(TYPST_INCLUDE, (whole: string, name: string) => {
+      const target = resolveTypstPath(path, name)
+      return depth < MAX_DEPTH &&
+        typeof docs[target] === 'string' &&
+        !seen.has(target)
+        ? expand(target, depth + 1)
+        : whole
+    })
+  }
+  return expand(start, 0)
+}
+
 /** The first closing section after the start: its text is kept whole. */
 const CLOSING_HEADING =
   /^[ \t]*\\(?:section|chapter)\*?\s*(?:\[[^\]]*\]\s*)?\{[^}]*(?:conclu|discussion|summary|outlook|future work)/im
@@ -81,7 +121,8 @@ function skeleton(text: string, budget: number): string[] {
   const items: Array<{ at: number; line: string }> = []
   let offset = 0
   for (const line of text.split('\n')) {
-    if (HEADING.test(line)) items.push({ at: offset, line: line.trim() })
+    if (HEADING.test(line) || (editingTypst() && /^=+\s/.test(line)))
+      items.push({ at: offset, line: line.trim() })
     offset += line.length + 1
   }
   for (const match of text.matchAll(CAPTION)) {

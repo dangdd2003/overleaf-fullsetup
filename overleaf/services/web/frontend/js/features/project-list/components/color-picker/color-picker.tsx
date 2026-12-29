@@ -2,19 +2,23 @@ import useSelectColor from '../../hooks/use-select-color'
 import { SketchPicker } from 'react-color'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import type { TFunction } from 'i18next'
 import OLTooltip from '@/shared/components/ol/ol-tooltip'
 import MaterialIcon from '@/shared/components/material-icon'
 
-const PRESET_COLORS: ReadonlyArray<{ color: string; name: string }> = [
-  { color: '#A7B1C2', name: 'Grey' },
-  { color: '#F04343', name: 'Red' },
-  { color: '#DD8A3E', name: 'Orange' },
-  { color: '#E4CA3E', name: 'Yellow' },
-  { color: '#33CF67', name: 'Green' },
-  { color: '#43A7F0', name: 'Light blue' },
-  { color: '#434AF0', name: 'Dark blue' },
-  { color: '#B943F0', name: 'Purple' },
-  { color: '#FF4BCD', name: 'Pink' },
+const PRESET_COLORS: ReadonlyArray<{
+  color: string
+  getName: (t: TFunction) => string
+}> = [
+  { color: '#A7B1C2', getName: t => t('color_grey') },
+  { color: '#F04343', getName: t => t('color_red') },
+  { color: '#DD8A3E', getName: t => t('color_orange') },
+  { color: '#E4CA3E', getName: t => t('color_yellow') },
+  { color: '#33CF67', getName: t => t('color_green') },
+  { color: '#43A7F0', getName: t => t('color_light_blue') },
+  { color: '#434AF0', getName: t => t('color_dark_blue') },
+  { color: '#B943F0', getName: t => t('color_purple') },
+  { color: '#FF4BCD', getName: t => t('color_pink') },
 ]
 
 type ColorPickerItemProps = {
@@ -153,6 +157,7 @@ export function ColorPicker({
 }: {
   disableCustomColor?: boolean
 }) {
+  const { t } = useTranslation()
   const { selectColor, selectedColor } = useSelectColor()
 
   useEffect(() => {
@@ -165,8 +170,8 @@ export function ColorPicker({
 
   return (
     <>
-      {PRESET_COLORS.map(({ color, name }) => (
-        <ColorPickerItem color={color} name={name} key={color} />
+      {PRESET_COLORS.map(({ color, getName }) => (
+        <ColorPickerItem color={color} name={getName(t)} key={color} />
       ))}
       {!disableCustomColor && <MoreButton />}
     </>

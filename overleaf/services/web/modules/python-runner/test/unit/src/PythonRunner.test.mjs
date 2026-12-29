@@ -104,12 +104,12 @@ describe('python-runner', () => {
       }
       const checkPolicy = fetch =>
         runInNewContext(`${worker.text}\ncheckPolicy()`, { self, URL, fetch })
-      await expect(checkPolicy(() => Promise.resolve())).rejects.toThrow(
-        'does not isolate'
-      )
-      await expect(
-        checkPolicy(() => Promise.reject(new TypeError('Failed to fetch')))
-      ).resolves.toBeUndefined()
+      // promises and errors of another realm, which .rejects does not know
+      const error = await checkPolicy(() => Promise.resolve()).catch(err => err)
+      expect(error.message).toContain('does not isolate')
+      expect(
+        await checkPolicy(() => Promise.reject(new TypeError('Failed to fetch')))
+      ).toBe(undefined)
     }
   )
 

@@ -31,6 +31,8 @@ block append meta
 		meta(name='ol-admin-current-page-compile-enabled' content='true')
 	if settings.safeCompilers.includes('phitex')
 		meta(name='ol-admin-phitex-enabled' content='true')
+	if settings.safeCompilers.includes('typst')
+		meta(name='ol-admin-typst-enabled' content='true')
 	if settings.enableTemplateGallery
 		meta(name='ol-admin-template-gallery-enabled' content='true')
 	if settings.splitTestOverrides && settings.splitTestOverrides['intermittent-connection-improvements'] === 'enabled'

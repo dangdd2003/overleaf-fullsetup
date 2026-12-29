@@ -41,7 +41,28 @@ const ExportDocumentErrorToast = ({ data }: { data?: any }) => {
   )
 }
 
+const ConverterMissingToast = () => {
+  const { t } = useTranslation()
+  return (
+    <>
+      <p>
+        <b>{t('we_couldnt_export_this_document')}</b>
+      </p>
+      {t('tex_live_version_cannot_export_this_format')}
+    </>
+  )
+}
+
 const generators: GlobalToastGeneratorEntry[] = [
+  {
+    key: 'export-document:converter-missing',
+    generator: () => ({
+      content: <ConverterMissingToast />,
+      type: 'error',
+      autoHide: false,
+      isDismissible: true,
+    }),
+  },
   {
     key: 'export-document:error',
     generator: (data: any) => ({
@@ -76,6 +97,17 @@ export const showExportDocumentError = (errorMessage?: string) => {
         key: 'export-document:error',
         handle: EXPORT_DOCUMENT_ERROR_HANDLE,
         errorMessage,
+      },
+    })
+  )
+}
+
+export const showConverterMissingError = () => {
+  window.dispatchEvent(
+    new CustomEvent('ide:show-toast', {
+      detail: {
+        key: 'export-document:converter-missing',
+        handle: EXPORT_DOCUMENT_ERROR_HANDLE,
       },
     })
   )

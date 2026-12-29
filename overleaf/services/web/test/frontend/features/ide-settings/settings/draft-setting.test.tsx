@@ -66,6 +66,7 @@ describe('<DraftSetting />', function () {
     it('offers one of three modes', async function () {
       const { select, labels } = renderSetting()
       expect(labels).to.deep.equal(['Normal', 'Current page', 'Fast [draft]'])
+      expect(select.options[1].disabled).to.be.false
 
       await userEvent.selectOptions(select, 'current_page')
       expect(select.value).to.equal('current_page')
@@ -93,6 +94,24 @@ describe('<DraftSetting />', function () {
         expect(labels).to.deep.equal(['Normal', 'Fast [draft]'])
       })
     }
+  })
+
+  it('offers a Typst project draft mode, but not Current page', function () {
+    window.metaAttributesCache.set('ol-safeCompilers', ['typst'])
+    window.metaAttributesCache.set('ol-canUseCurrentPageCompile', true)
+    render(
+      <EditorProviders compiler="typst">
+        <SettingsModalProvider>
+          <DraftSetting />
+        </SettingsModalProvider>
+      </EditorProviders>
+    )
+    const select = screen.getByLabelText<HTMLSelectElement>('Compile mode')
+    expect([...select.options].map(option => option.text)).to.deep.equal([
+      'Normal',
+      'Fast [draft]',
+    ])
+    window.metaAttributesCache.delete('ol-safeCompilers')
   })
 
   it('does not persist a project setting when switching to draft mode', async function () {

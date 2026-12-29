@@ -26,6 +26,7 @@ import Metrics from '@overleaf/metrics'
 import TikzManager from './TikzManager.js'
 import DraftModeManager from './DraftModeManager.js'
 import Png2Pdf from './Png2Pdf.js'
+import { walk, within, writeFile } from './UntrustedFiles.js'
 
 const gzip = promisify(zlib.gzip)
 const gunzip = promisify(zlib.gunzip)
@@ -316,22 +317,13 @@ async function deleteResyncSnapshot(projectId, userId, cacheKey) {
 
 /**
  * @param {string} compileDir
- * @param {string} subDir
- * @param {Map<string, boolean>} entries
- * @return {Promise<Map<string, boolean>>}
+ * @return {Promise<Map<string, boolean>>} path -> whether it is a folder
  */
-async function discoverExistingEntries(
-  compileDir,
-  subDir = '.',
-  entries = new Map()
-) {
-  const dirents = await fs.promises.readdir(Path.join(compileDir, subDir), {
-    withFileTypes: true,
-  })
-  for (const dirent of dirents) {
-    const path = Path.join(subDir, dirent.name)
+async function discoverExistingEntries(compileDir) {
+  const entries = new Map()
+  await walk(compileDir, async (path, dirent, usePath) => {
     if (dirent.isDirectory()) {
-      await discoverExistingEntries(compileDir, path, entries)
+      entries.set(path, true)
     } else if (dirent.isFile()) {
       entries.set(path, false)
     } else if (
@@ -341,15 +333,15 @@ async function discoverExistingEntries(
     ) {
       // should not happen, delete right away
       logger.warn(
-        { compileDir, subDir, dirent },
+        { compileDir, path, dirent },
         'compile from cache: found blocked dirent'
       )
-      await fs.promises.unlink(Path.join(compileDir, path))
+      await fs.promises.unlink(usePath)
     } else {
-      throw new OError('unexpected dir entry', { compileDir, subDir, dirent })
+      throw new OError('unexpected dir entry', { compileDir, path, dirent })
     }
-  }
-  entries.set(subDir, true)
+  })
+  entries.set('.', true)
   return entries
 }
 
@@ -374,7 +366,7 @@ async function removeExtraneousEntries(
           keepFolders.add(Path.dirname(path))
         } else {
           // empty folder
-          await fs.promises.rmdir(Path.join(compileDir, path))
+          await within(compileDir, path, fs.promises.rmdir)
           entriesDepthFirst.delete(path)
         }
         continue
@@ -388,13 +380,13 @@ async function removeExtraneousEntries(
       for (const [child, childIsDir] of entriesDepthFirst) {
         if (!child.startsWith(needle)) continue
         if (childIsDir) {
-          await fs.promises.rmdir(Path.join(compileDir, child))
+          await within(compileDir, child, fs.promises.rmdir)
         } else {
-          await fs.promises.unlink(Path.join(compileDir, child))
+          await within(compileDir, child, fs.promises.unlink)
         }
         entriesDepthFirst.delete(child)
       }
-      await fs.promises.rmdir(Path.join(compileDir, path))
+      await within(compileDir, path, fs.promises.rmdir)
       entriesDepthFirst.delete(path)
       continue
     }
@@ -403,22 +395,9 @@ async function removeExtraneousEntries(
       keepFolders.add(Path.dirname(path))
       continue
     }
-    await fs.promises.unlink(Path.join(compileDir, path))
+    await within(compileDir, path, fs.promises.unlink)
     entriesDepthFirst.delete(path)
   }
-}
-
-/**
- * @param {string} compileDir
- * @param {string} path
- * @param {Map<string, boolean>} entriesDepthFirst
- */
-async function ensureHasParentFolder(compileDir, path, entriesDepthFirst) {
-  const parentFolderPath = Path.dirname(path)
-  if (entriesDepthFirst.has(parentFolderPath)) return
-  await ensureHasParentFolder(compileDir, parentFolderPath, entriesDepthFirst)
-  await fs.promises.mkdir(Path.join(compileDir, parentFolderPath))
-  entriesDepthFirst.set(parentFolderPath, true)
 }
 
 /**
@@ -650,11 +629,6 @@ export async function syncResourcesToDisk(
       timings.snapshotLoadEager / 1_000
     )
   }
-  for (const path of changedPaths) {
-    const file = snapshot.getFile(path)
-    if (!file) continue // deleted, handled by removeExtraneousEntries
-    await ensureHasParentFolder(compileDir, path, entriesDepthFirst)
-  }
 
   const wasDirty = dirty.length > 0
   dirty = []
@@ -672,7 +646,7 @@ export async function syncResourcesToDisk(
       let content = file.getContent({ filterTrackedDeletes: true })
       if (typeof content === 'string') {
         if (path === request.rootResourcePath) {
-          if (request.draft) {
+          if (request.draft && request.compiler !== 'typst') {
             content = DraftModeManager.PREFIX + content
             dirty.push(path)
           }
@@ -682,11 +656,7 @@ export async function syncResourcesToDisk(
             content
           )
         }
-        await fs.promises.writeFile(
-          Path.join(compileDir, path),
-          content,
-          'utf-8'
-        )
+        await writeFile(compileDir, path, content)
       } else {
         const hash = file.getHash()
         if (!hash) {
@@ -697,33 +667,32 @@ export async function syncResourcesToDisk(
         }
         await createCacheFolder
         const url = blobStore.getBlobURL(hash).href
-        const destPath = Path.join(compileDir, path)
+        const download = suffix =>
+          within(
+            compileDir,
+            path,
+            destPath =>
+              UrlCache.promises.downloadUrlToFile(
+                projectId,
+                url,
+                null, // no fallback
+                destPath,
+                new Date(0), // content is static
+                suffix
+              ),
+            { create: true }
+          )
         try {
-          const fallbackURL = null // no fallback
-          const lastModified = new Date(0) // content is static
           // PNGs selected for conversion go through a batch conversion process
           // first (see shouldConvert above).
           if (shouldConvert.has(path)) {
-            const toConvert = await UrlCache.promises.downloadUrlToFile(
-              projectId,
-              url,
-              fallbackURL,
-              destPath,
-              lastModified,
-              // Avoid sharing the conversion file between two users.
-              cacheKey
-            )
+            // Avoid sharing the conversion file between two users.
+            const toConvert = await download(cacheKey)
             if (toConvert) {
-              pngFilesToConvert.push(toConvert)
+              pngFilesToConvert.push({ ...toConvert, path })
             }
           } else {
-            await UrlCache.promises.downloadUrlToFile(
-              projectId,
-              url,
-              fallbackURL,
-              destPath,
-              lastModified
-            )
+            await download()
           }
         } catch (err) {
           logger.err(
@@ -759,14 +728,16 @@ export async function syncResourcesToDisk(
     }
     for (const f of pngFilesToConvert) {
       try {
-        await UrlCache.promises.commitConversion(
-          f.conversionPath,
-          f.cachePath,
-          f.destPath
+        await within(compileDir, f.path, destPath =>
+          UrlCache.promises.commitConversion(
+            f.conversionPath,
+            f.cachePath,
+            destPath
+          )
         )
       } catch (err) {
         logger.err(
-          { err, projectId, userId, path: f.destPath },
+          { err, projectId, userId, path: f.path },
           'error copying file for resources'
         )
         Metrics.inc('download-failed')

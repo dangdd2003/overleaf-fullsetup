@@ -212,11 +212,11 @@ describe('AgentPanel messages sent while a run is going', function () {
     const args = { url: 'https://example.org/paper' }
     stream.emit({ type: 'toolCallStarted', id: 'fetch-one', name: 'web_fetch', args, step: 1 })
     stream.emit({ type: 'awaitingApproval', id: 'fetch-one', kind: 'connector', connector: {
-      connectorId: 'web', connectorName: 'Web', toolName: 'web_fetch', toolTitle: 'Open a web page', args,
+      connectorId: 'web', connectorName: 'Web', toolName: 'web_fetch', args,
     } })
-    fireEvent.click(await screen.findByRole('option', { name: /yes/i }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Accept' }))
     await screen.findByText(/could not submit your decision/i)
-    fireEvent.click(screen.getByRole('option', { name: /yes/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Accept' }))
     await waitFor(() => expect(bodiesTo(approve)).to.have.length(2))
     for (const body of bodiesTo(approve)) expect(body).to.include({ id: 'fetch-one', accepted: true })
     await waitFor(() => expect(screen.queryByTestId('connector-approval-card')).to.equal(null))

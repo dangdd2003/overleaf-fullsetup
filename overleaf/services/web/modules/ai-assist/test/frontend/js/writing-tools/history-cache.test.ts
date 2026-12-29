@@ -24,9 +24,59 @@ describe('writing tools: history cache', function () {
   })
 
   it('normalizes selection keys by trimming whitespace', function () {
-    expect(normalizeSelectionKey('  hello world  ')).to.equal('hello world')
-    expect(normalizeSelectionKey('\n\tSample text.\n')).to.equal('Sample text.')
+    expect(normalizeSelectionKey('  hello world  ')).to.equal(
+      normalizeSelectionKey('hello world')
+    )
     expect(normalizeSelectionKey('   ')).to.equal('')
+  })
+
+  it('keeps a result in the file it was made in', function () {
+    const previous = window.overleaf
+    let docId: string | null = 'notes'
+    window.overleaf = {
+      unstable: {
+        store: {
+          get: (key: string) =>
+            key === 'editor.open_doc_id' ? docId : 'notes.md',
+        },
+      },
+    } as any
+    try {
+      saveWritingToolHistory({
+        kind: 'writing-tool',
+        originalText: 'Same text.',
+        action: 'shorten',
+        history: { versions: [], index: 0 },
+        synonyms: [],
+        durationMs: null,
+        timestamp: 1000,
+      })
+      docId = 'report'
+      expect(getSelectionHistory('Same text.')).to.be.null
+      docId = 'notes'
+      expect(getSelectionHistory('Same text.')).to.not.be.null
+    } finally {
+      window.overleaf = previous
+    }
+  })
+
+  it('ignores entries stored under the text alone', function () {
+    const meta = window.metaAttributesCache
+    const previous = new Map(meta)
+    try {
+      meta.set('ol-project_id', 'old-keys')
+      meta.set('ol-user_id', 'user')
+      customSessionStorage.setItem('ai-assist:selection-history', {
+        scope: 'old-keys:user',
+        entries: [
+          ['Old text.', { kind: 'writing-tool' }],
+          ['markdown\u0000Old text.', { kind: 'writing-tool' }],
+        ],
+      })
+      expect(getSelectionHistory('Old text.')).to.be.null
+    } finally {
+      window.metaAttributesCache = previous
+    }
   })
 
   it('saves and retrieves writing tool history for selected text', function () {

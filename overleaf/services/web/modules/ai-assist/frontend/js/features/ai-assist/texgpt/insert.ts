@@ -1,14 +1,22 @@
 import { EditorState } from '@codemirror/state'
 import { TextChange } from '../writing-tools/apply'
 import { maskComments } from './latex-text'
+import { isTypst } from '../writing-tools/typst'
 
 /** Starts that make a snippet a paragraph-level block of its own. */
 const BLOCK_START =
   /^\s*(?:\\begin\s*\{|\\(?:part|chapter|section|subsection|subsubsection|paragraph|subparagraph)\*?\s*[[{]|\\item\b|\\\[|\\maketitle\b)/
 
+/** The same in Typst: a heading, a list item, a statement, a figure, display math. */
+const TYPST_BLOCK_START =
+  /^\s*(?:=+\s|[-+/]\s|#(?:set|show|let|import|include|figure|table|bibliography)\b|\$\s)/
+
 /** Several lines, an environment, a heading…: code that wants its own lines. */
-export function isBlock(code: string): boolean {
-  return code.trim().includes('\n') || BLOCK_START.test(code)
+export function isBlock(code: string, typst = false): boolean {
+  return (
+    code.trim().includes('\n') ||
+    (typst ? TYPST_BLOCK_START : BLOCK_START).test(code)
+  )
 }
 
 /** Blank lines around a block are the document's business, not the snippet's. */
@@ -25,7 +33,7 @@ export function insertChange(
   state: EditorState,
   pos: number,
   code: string,
-  { block = isBlock(code) }: { block?: boolean } = {}
+  { block = isBlock(code, isTypst(state)) }: { block?: boolean } = {}
 ): TextChange {
   if (!block) return { from: pos, to: pos, insert: code.trim() }
   const line = state.doc.lineAt(pos)
@@ -47,7 +55,7 @@ export function insertBelowChange(
 ): TextChange {
   const last = to > from && state.doc.lineAt(to).from === to ? to - 1 : to
   const end = state.doc.lineAt(last).to
-  const body = isBlock(code) ? blockBody(code) : code.trim()
+  const body = isBlock(code, isTypst(state)) ? blockBody(code) : code.trim()
   return { from: end, to: end, insert: `\n${body}` }
 }
 

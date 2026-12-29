@@ -108,7 +108,9 @@ describe('reference search setting', function () {
     setup(form, {
       references: { ...ACCESS, liveReferenceSearch: false },
     })
-    expect(screen.getByDisplayValue('Simple search')).to.exist
+    const select = screen.getByDisplayValue('Simple search')
+    expect((select as HTMLInputElement).disabled).to.be.true
+    screen.getByText('Search .bib files and Library, by citekey.')
     expect(screen.queryByRole('checkbox')).to.be.null
   })
 

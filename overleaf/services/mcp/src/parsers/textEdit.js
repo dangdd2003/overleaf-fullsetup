@@ -5,6 +5,8 @@ import { CODES, OverleafApiError } from '../errors.js'
 // stalling the event loop on a large document.
 const MAX_NEAREST_WORK = 20000
 const MAX_NEAREST_NEEDLE_LINES = 200
+// The same limit for documents with very long lines, in characters
+const MAX_NEAREST_CHARS = 5_000_000
 const NEAREST_MIN_SIMILARITY = 0.4
 
 /**
@@ -120,6 +122,41 @@ export function readBraceGroup(text, openIndex) {
   return { content: text.slice(openIndex + 1, index), endIndex: index }
 }
 
+// How many times over one parse may read its text inside nested groups. Real
+// documents nest a few deep; in text made of nested groups the time and the
+// output would grow with the square of its length.
+const MAX_NESTED_READS = 20
+
+/**
+ * readBraceGroup and skipOptional for a parser that reads many commands of one
+ * text. After MAX_NESTED_READS they find nothing more.
+ */
+export function groupReader(text) {
+  let left = MAX_NESTED_READS * text.length
+  return {
+    readGroup(index) {
+      const group = left > 0 ? readBraceGroup(text, index) : null
+      if (group) left -= group.content.length
+      return group
+    },
+    /** Skip whitespace and an optional [..] argument, returning the next index. */
+    skipOptional(index) {
+      if (left <= 0) return text.length
+      let i = index
+      while (i < text.length && /\s/.test(text[i])) i++
+      if (text[i] === '[') {
+        const found = findCloser(text, i, '[', ']')
+        // An unclosed one is looked up, not read
+        if (found.index === NEVER_CLOSED) return found.end
+        i = found.index + 1
+        while (i < text.length && /\s/.test(text[i])) i++
+      }
+      left -= i - index
+      return i
+    },
+  }
+}
+
 /**
  * Split text into lines. A single trailing newline ends the last line rather
  * than starting an empty one, so "drop me\n" is one line.
@@ -153,9 +190,34 @@ export function escapeRegex(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
+// Above this, String.indexOf can take the product of both lengths on repetitive
+// text, so the search keeps what it has matched (Knuth-Morris-Pratt).
+const MAX_INDEX_OF_NEEDLE = 200
+
+function findLong(text, needle) {
+  // borders[i]: the longest start of needle that also ends needle[0..i]
+  const borders = new Int32Array(needle.length)
+  for (let i = 1, k = 0; i < needle.length; i++) {
+    while (k > 0 && needle[i] !== needle[k]) k = borders[k - 1]
+    if (needle[i] === needle[k]) k++
+    borders[i] = k
+  }
+  const spans = []
+  for (let i = 0, k = 0; i < text.length; i++) {
+    while (k > 0 && text[i] !== needle[k]) k = borders[k - 1]
+    if (text[i] === needle[k]) k++
+    if (k === needle.length) {
+      spans.push({ index: i + 1 - k, length: k })
+      k = 0
+    }
+  }
+  return spans
+}
+
 /** Non-overlapping exact occurrences of needle, as { index, length }. */
 export function findExact(text, needle) {
   if (!needle) return []
+  if (needle.length > MAX_INDEX_OF_NEEDLE) return findLong(text, needle)
   const spans = []
   let at = text.indexOf(needle)
   while (at !== -1) {
@@ -170,13 +232,24 @@ export function findExact(text, needle) {
  * run of whitespace in the needle. Catches indentation and line-break drift.
  */
 export function findLoose(text, needle) {
-  const tokens = String(needle ?? '').trim().split(/\s+/).filter(Boolean)
-  if (tokens.length === 0) return []
-  const pattern = new RegExp(tokens.map(escapeRegex).join('\\s+'), 'g')
-  return [...text.matchAll(pattern)].map(match => ({
-    index: match.index,
-    length: match[0].length,
-  }))
+  const wanted = squash(needle ?? '')
+  if (!wanted) return []
+  // Both with single spaces; every position is then moved back to the text
+  const words = []
+  let at = 0
+  for (const { 0: word, index } of text.matchAll(/\S+/g)) {
+    words.push({ word, at, index })
+    at += word.length + 1
+  }
+  let w = 0
+  const inText = position => {
+    while (w + 1 < words.length && words[w + 1].at <= position) w++
+    return words[w].index + position - words[w].at
+  }
+  return findExact(words.map(({ word }) => word).join(' '), wanted).map(span => {
+    const index = inText(span.index)
+    return { index, length: inText(span.index + span.length - 1) + 1 - index }
+  })
 }
 
 function bigrams(text) {
@@ -213,6 +286,7 @@ export function nearestWindow(text, needle) {
   const lines = text.split('\n')
   const want = squash(needle)
   if (!want || lines.length * size > MAX_NEAREST_WORK) return null
+  if (text.length * size + want.length > MAX_NEAREST_CHARS) return null
   const target = bigrams(want)
   let best = null
   for (let start = 0; start < lines.length; start++) {

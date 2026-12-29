@@ -21,6 +21,8 @@ const SUPPORTED_CONVERSION_TYPES = new Map([
   ['docx', 'docx'],
   ['markdown', 'zip'],
   ['html', 'zip'],
+  ['html5', 'zip'],
+  ['epub', 'epub'],
 ])
 
 const exportProjectConversionSchema = z.object({
@@ -168,6 +170,8 @@ async function exportProjectConversion(req, res) {
     if (error instanceof DocumentConversionError) {
       return res.status(422).json({
         error: error.message,
+        ...(error.info?.converterMissing && { code: 'converter_missing' }),
+        ...(error.info?.unavailable && { code: 'conversion_unavailable' }),
       })
     }
     throw error

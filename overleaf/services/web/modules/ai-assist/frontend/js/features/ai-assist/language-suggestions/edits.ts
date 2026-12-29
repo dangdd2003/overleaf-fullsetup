@@ -1,4 +1,5 @@
 import { diffWordsWithSpace } from 'diff'
+import type { FileFormat } from '../inline-context/editor-format'
 import { type MaskedText, wordCount } from './masked-text'
 import { REPLY_TAG } from './parse-reply'
 
@@ -50,12 +51,56 @@ const PLACEHOLDER = /\[\[[MCRX]\d+\]\]/g
 const FORBIDDEN_IN_INSERT = /\[\[|\]\]|[\\{}~]/
 const QUOTES = /[`'"“”‘’]/g
 
-/** Typographic characters a model likes, written the way LaTeX source does. */
-export function normaliseRewrite(text: string): string {
+/** What a Typst edit must not add: it would be read as markup or code. */
+const TYPST_SYNTAX = /[#$@<>*_`[\]]|\/\/|\/\*/
+
+/** What a Markdown edit must not add: it would be read as markup. */
+const MARKDOWN_SYNTAX = /[#$@<>*_`[\]|^]|:\/\//
+/** At the start of a line, these open a list or a heading underline. */
+const MARKDOWN_BLOCK = /^\s*(?:[-+=]+|\d+[.)])(?:\s|$)/
+
+const formatOfMasked = (masked: MaskedText): FileFormat =>
+  masked.typst ? 'typst' : (masked.format ?? 'latex')
+
+/** Markdown and text keep the quotes and dashes the sentence already uses. */
+function ordinaryRewrite(text: string, original: string): string {
+  // The author's own pair: “ ”, German „ “ or Swedish ” ”
+  const open = /(?<![^\s([{—–-])[“”„]/.exec(original)?.[0] ?? '“'
+  const close = /[“”](?![\p{L}\p{N}])/u.exec(original)?.[0] ?? '”'
+  let result = /[“”„]/.test(original)
+    ? text.replace(/["“”„]/g, (_, at, all) =>
+        at === 0 || /[\s([{—–-]/.test(all[at - 1]) ? open : close
+      )
+    : text.replace(/[“”]/g, '"')
+  result = /’/.test(original)
+    ? result.replace(/(?<=\p{L})'/gu, '’')
+    : result.replace(/[‘’]/g, "'")
+  if (!original.includes('—')) {
+    const ascii = /---?/.exec(original)?.[0]
+    const spaced = !ascii || original.includes(` ${ascii} `)
+    const dash = spaced ? ` ${ascii ?? '-'} ` : ascii
+    result = result.replace(/ ?— ?/g, dash)
+  }
+  return original.includes('–') ? result : result.replace(/–/g, '-')
+}
+
+/**
+ * Typographic characters a model likes, written the way the source does:
+ * `original` is the sentence, for the formats that follow the author.
+ */
+export function normaliseRewrite(
+  text: string,
+  format: FileFormat = 'latex',
+  original = ''
+): string {
+  if (format === 'markdown' || format === 'text') {
+    return ordinaryRewrite(text, original).replace(/\s+/g, ' ').trim()
+  }
+  const typst = format === 'typst'
   return text
-    .replace(/“/g, '``')
-    .replace(/”/g, "''")
-    .replace(/‘/g, '`')
+    .replace(/“/g, typst ? '"' : '``')
+    .replace(/”/g, typst ? '"' : "''")
+    .replace(/‘/g, typst ? "'" : '`')
     .replace(/’/g, "'")
     .replace(/—/g, '---')
     .replace(/–/g, '--')
@@ -180,12 +225,20 @@ export function editIsSafe(masked: MaskedText, edit: MaskedEdit): boolean {
     edit.to > masked.text.length ||
     masked.text.slice(edit.from, edit.to) !== edit.original ||
     FORBIDDEN_IN_INSERT.test(edit.insert) ||
-    REPLY_TAG.test(edit.insert)
+    REPLY_TAG.test(edit.insert) ||
+    (masked.typst && TYPST_SYNTAX.test(edit.insert))
   ) return false
+  if (masked.format === 'markdown') {
+    if (MARKDOWN_SYNTAX.test(edit.insert)) return false
+    const lineStart = edit.from === 0 || kinds[edit.from - 1] === 'break'
+    if (lineStart && MARKDOWN_BLOCK.test(edit.insert)) return false
+  }
   // Only whitespace or quote characters change: not worth a suggestion, unless the spacing shows
   if (plain(edit.original) === plain(edit.insert) && !isSpacingFix(edit, masked.text)) return false
   for (let i = edit.from; i < edit.to; i++) {
     if (kinds[i] === 'placeholder' || kinds[i] === 'hard') return false
+    // Its backslash would go, leaving Typst or Markdown syntax behind
+    if ((masked.typst || masked.format) && kinds[i] === 'escaped') return false
     // Hidden LaTeX (a formatting command, a comment) between two covered characters
     if (i + 1 < edit.to && ends[i] !== starts[i + 1]) return false
   }
@@ -211,7 +264,8 @@ export function editsForRewrite(
   maxChangedShare = MAX_CHANGED_SHARE
 ): MaskedEdit[] | null {
   const original = masked.text
-  const rewrite = normaliseRewrite(rawRewrite)
+  const format = formatOfMasked(masked)
+  const rewrite = normaliseRewrite(rawRewrite, format, original)
   if (!rewrite || rewrite === original) return []
   if (REPLY_TAG.test(rewrite)) return null
   if (placeholders(original).join() !== placeholders(rewrite).join()) return null
@@ -318,10 +372,24 @@ export function sourceChange(
     const after = starts[edit.from]
     from = to = before === after || /^[,.;:!?)\]]/.test(edit.insert) ? after : before
   }
-  let insert = edit.insert.replace(/[%&#_$]/g, char => `\\${char}`)
+  let insert = masked.typst || masked.format
+    ? edit.insert
+    : edit.insert.replace(/[%&#_$]/g, char => `\\${char}`)
   const breaks: number[] = []
   for (let i = edit.from; i < edit.to; i++) {
     if (kinds[i] === 'break') breaks.push(i - edit.from)
+  }
+  // Words added after a line break would land before the next line's `>` or
+  // indentation: they go at the end of the line instead
+  if (
+    masked.format &&
+    edit.to === edit.from &&
+    kinds[edit.from - 1] === 'break' &&
+    /\s$/.test(insert) &&
+    ends[edit.from - 1] !== starts[edit.from]
+  ) {
+    from = to = starts[edit.from - 1]
+    insert = ` ${insert.trimEnd()}`
   }
   if (breaks.length > 0) insert = keepLineBreaks(insert, breaks, edit.to - edit.from)
   return { from: from + delta, to: to + delta, insert }
