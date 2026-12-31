@@ -6,15 +6,10 @@ FROM base
 # install-texlive.sh links the programs of this architecture here
 ENV PATH=/usr/local/texlive/bin:$PATH
 
-# 1. TeX Live, which lacks biber for arm64
-ARG TARGETARCH
+# 1. TeX Live
 RUN --mount=type=bind,from=tlnet,source=/tlnet,target=/tlnet \
     --mount=type=bind,source=common/install-texlive.sh,target=/common/install-texlive.sh \
-    --mount=type=bind,source=common/install-biber.sh,target=/common/install-biber.sh \
     sh /common/install-texlive.sh 2023 scheme-full && \
-    if [ "$TARGETARCH" = arm64 ]; then \
-      sh /common/install-biber.sh; \
-    fi && \
     asy --version
 
 # 2. Formats and font caches, so a compile builds none of them
