@@ -17,16 +17,118 @@ export const ORPHAN_GRACE_MS = 90_000
 
 export const TERMINAL_STATUSES = ['done', 'stopped', 'error', 'interrupted']
 
+// ioredis sends each script by its hash. None of them brings back a run record
+// that has expired or was purged: it would never expire again.
+const SCRIPTS = {
+  aiRunSet: {
+    numberOfKeys: 1,
+    lua: `
+if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
+redis.call('HSET', KEYS[1], unpack(ARGV))
+return 1`,
+  },
+  // The sequence number is the event's place in the list. The first event sets
+  // the expiry, which outlasts the run record's.
+  aiRunAppend: {
+    numberOfKeys: 3,
+    lua: `
+if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
+local seq = redis.call('INCR', KEYS[2])
+local payload = '{"seq":' .. seq .. ',"event":' .. ARGV[2] .. '}'
+redis.call('RPUSH', KEYS[3], payload)
+if seq == 1 then
+  redis.call('EXPIRE', KEYS[2], ARGV[3])
+  redis.call('EXPIRE', KEYS[3], ARGV[3])
+end
+redis.call('PUBLISH', ARGV[1], payload)
+return seq`,
+  },
+  // Returns the run's user, or nothing when the run was not finished here. The
+  // events keep their expiry: the panel saves the reply to the chat history, so
+  // that of a run that ended with the panel closed is nowhere else.
+  aiRunFinish: {
+    numberOfKeys: 2,
+    lua: `
+local status = redis.call('HGET', KEYS[1], 'status')
+if ARGV[5] == '1' and (not status or status == 'done' or status == 'stopped'
+  or status == 'error' or status == 'interrupted') then return nil end
+redis.call('SREM', KEYS[2], ARGV[1])
+if not status then return nil end
+redis.call('HSET', KEYS[1], 'status', ARGV[2], 'heartbeat', ARGV[3])
+if ARGV[4] ~= '' then redis.call('HSET', KEYS[1], 'error', ARGV[4]) end
+return redis.call('HGET', KEYS[1], 'userId') or ''`,
+  },
+  // A connection that never finished subscribing must not drive the count below
+  // 0, or a later reconnect would look like a watcher that is not there. The
+  // orphan clock, which the reaper reads, runs while nobody at all is watching.
+  aiRunWatch: {
+    numberOfKeys: 1,
+    lua: `
+if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
+local count = redis.call('HINCRBY', KEYS[1], ARGV[1], ARGV[3])
+if count < 0 then
+  redis.call('HSET', KEYS[1], ARGV[1], '0')
+  return 0
+end
+if count > 0 then
+  redis.call('HSET', KEYS[1], 'zeroSince', '')
+elseif (tonumber(redis.call('HGET', KEYS[1], ARGV[2]) or '0') or 0) == 0 then
+  redis.call('HSET', KEYS[1], 'zeroSince', ARGV[4])
+end
+return count`,
+  },
+  // A local approval may resume and finish the run before this cleanup
+  // reaches Redis. Only change status while the approval is still pending,
+  // so a late cleanup cannot replace a terminal status with 'running'.
+  aiRunClearApproval: {
+    numberOfKeys: 1,
+    lua: `
+local status = redis.call('HGET', KEYS[1], 'status')
+if not status then return 0 end
+if status == 'awaitingApproval' then
+  redis.call('HSET', KEYS[1], 'status', ARGV[1])
+end
+redis.call('HSET', KEYS[1], 'pendingApproval', '', 'heartbeat', ARGV[2])
+return 1`,
+  },
+  aiLockRelease: {
+    numberOfKeys: 1,
+    lua: `
+if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end
+return 0`,
+  },
+  // Takes the lock back when it lapsed and nobody else has it
+  aiLockRenew: {
+    numberOfKeys: 1,
+    lua: `
+local holder = redis.call('GET', KEYS[1])
+if holder and holder ~= ARGV[1] then return 0 end
+redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2])
+return 1`,
+  },
+}
+
+function withScripts(rclient) {
+  for (const [name, script] of Object.entries(SCRIPTS)) {
+    rclient.defineCommand?.(name, script)
+  }
+  return rclient
+}
+
 export class AiAssistRunStore {
   constructor(redisClient = null) {
-    this._rclient = redisClient
+    this._rclient = redisClient && withScripts(redisClient)
     this._lastHeartbeats = new Map()
+    // Chat locks of this process's runs: lock key -> run id
+    this._chatLocks = new Map()
+    // Final statuses Redis did not take: run id -> [status, error]
+    this._unfinished = new Map()
   }
 
   getClient() {
     if (!this._rclient) {
       try {
-        this._rclient = RedisWrapper.client('ai-assist')
+        this._rclient = withScripts(RedisWrapper.client('ai-assist'))
       } catch (err) {
         return null
       }
@@ -48,6 +150,10 @@ export class AiAssistRunStore {
     return `ai-assist:run:${runId}:events`
   }
 
+  _seqKey(runId) {
+    return `ai-assist:run:${runId}:seq`
+  }
+
   _channel(runId) {
     return `ai-assist:run:${runId}:channel`
   }
@@ -60,18 +166,16 @@ export class AiAssistRunStore {
     return `ai-assist:chat-run:${projectId}:${userId}:${chatId}`
   }
 
+  /** Held by renewOwnerLease, so the lock of a process that died lapses with its lease. */
   async acquireChatRunLock(projectId, userId, chatId, runId) {
     if (!chatId) return true
     const rclient = this.getClient()
-    if (!rclient || typeof rclient.set !== 'function') return true
-    const res = await rclient.set(
-      this._chatLockKey(projectId, userId, chatId),
-      runId,
-      'EX',
-      3600,
-      'NX'
-    )
-    return res === 'OK' || res === true
+    if (!rclient) return true
+    const key = this._chatLockKey(projectId, userId, chatId)
+    const res = await rclient.set(key, runId, 'EX', OWNER_LEASE_TTL_SECONDS, 'NX')
+    if (res !== 'OK') return false
+    this._chatLocks.set(key, runId)
+    return true
   }
 
   async releaseChatRunLock(projectId, userId, chatId, runId) {
@@ -79,21 +183,8 @@ export class AiAssistRunStore {
     const rclient = this.getClient()
     if (!rclient) return
     const key = this._chatLockKey(projectId, userId, chatId)
-    if (typeof rclient.eval === 'function') {
-      await rclient
-        .eval(
-          `if redis.call('GET', KEYS[1]) == ARGV[1] then
-             return redis.call('DEL', KEYS[1])
-           end
-           return 0`,
-          1,
-          key,
-          runId
-        )
-        .catch(() => {})
-    } else if (typeof rclient.del === 'function') {
-      await rclient.del(key).catch(() => {})
-    }
+    if (this._chatLocks.get(key) === runId) this._chatLocks.delete(key)
+    await rclient.aiLockRelease(key, runId).catch(() => {})
   }
 
   async purgeUserRuns(userId, runIds = null) {
@@ -102,22 +193,39 @@ export class AiAssistRunStore {
     const ids = Array.isArray(runIds)
       ? runIds
       : await this.getActiveRunsForUser(userId)
-    for (const runId of ids) {
-      await Promise.allSettled([
-        rclient.del?.(this._key(runId)),
-        rclient.del?.(`${this._key(runId)}:seq`),
-        rclient.del?.(this._eventsKey(runId)),
-        rclient.srem?.(ACTIVE_RUNS_KEY, runId),
-      ])
-    }
-    await rclient.del?.(this._userActiveKey(userId))?.catch?.(() => {})
+    const keys = ids.flatMap(runId => [
+      this._key(runId),
+      this._seqKey(runId),
+      this._eventsKey(runId),
+    ])
+    await Promise.allSettled([
+      rclient.unlink(this._userActiveKey(userId), ...keys),
+      ...(ids.length ? [rclient.srem(ACTIVE_RUNS_KEY, ...ids)] : []),
+    ])
   }
 
-  /** Keeps this process's lease alive. Called by the run manager while it has runs. */
+  /**
+   * Keeps this process's lease and its chat locks alive, and writes the final
+   * statuses still owed: with the lease held, a run left at 'running' would
+   * pass for a live one. Called by the run manager while it has runs.
+   */
   async renewOwnerLease(ownerId = OWNER_ID) {
     const rclient = this.getClient()
     if (!rclient) return
-    await rclient.set(this._ownerKey(ownerId), '1', 'EX', OWNER_LEASE_TTL_SECONDS)
+    await Promise.all([
+      rclient.set(this._ownerKey(ownerId), '1', 'EX', OWNER_LEASE_TTL_SECONDS),
+      ...Array.from(this._chatLocks, ([key, runId]) =>
+        rclient.aiLockRenew(key, runId, OWNER_LEASE_TTL_SECONDS)
+      ),
+      ...Array.from(this._unfinished, ([runId, [status, error]]) =>
+        this._finish(runId, status, error, { onlyIfActive: true })
+      ),
+    ])
+  }
+
+  /** Whether a final status still has to be written by renewOwnerLease. */
+  hasUnfinished() {
+    return this._unfinished.size > 0
   }
 
   async isOwnerAlive(ownerId) {
@@ -152,29 +260,17 @@ export class AiAssistRunStore {
       zeroSince: '',
       metadata: JSON.stringify(metadata),
     }
-    if (typeof rclient.multi === 'function') {
-      const multi = rclient.multi()
-      multi.hset(key, fields)
-      multi.expire(key, RUN_TTL_SECONDS)
-      multi.sadd(ACTIVE_RUNS_KEY, runId)
-      multi.expire(ACTIVE_RUNS_KEY, RUN_TTL_SECONDS)
-      if (userId) {
-        const userKey = this._userActiveKey(userId)
-        multi.sadd(userKey, runId)
-        multi.expire(userKey, RUN_TTL_SECONDS)
-      }
-      await multi.exec()
-      return
-    }
-    await rclient.hset(key, fields)
-    await rclient.expire(key, RUN_TTL_SECONDS)
-    await rclient.sadd(ACTIVE_RUNS_KEY, runId)
-    await rclient.expire(ACTIVE_RUNS_KEY, RUN_TTL_SECONDS)
+    const multi = rclient.multi()
+    multi.hset(key, fields)
+    multi.expire(key, RUN_TTL_SECONDS)
+    multi.sadd(ACTIVE_RUNS_KEY, runId)
+    multi.expire(ACTIVE_RUNS_KEY, RUN_TTL_SECONDS)
     if (userId) {
       const userKey = this._userActiveKey(userId)
-      await rclient.sadd(userKey, runId)
-      await rclient.expire(userKey, RUN_TTL_SECONDS)
+      multi.sadd(userKey, runId)
+      multi.expire(userKey, RUN_TTL_SECONDS)
     }
+    await multi.exec()
   }
 
   async getRun(runId) {
@@ -199,53 +295,85 @@ export class AiAssistRunStore {
   async requestStop(runId) {
     const rclient = this.getClient()
     if (!rclient) return
-    await rclient.hset(this._key(runId), 'stopRequested', '1')
+    await rclient.aiRunSet(this._key(runId), 'stopRequested', '1')
   }
 
+  /**
+   * Also true when the run's record is gone (purged, or Redis was restored from
+   * a backup older than the run): nobody can watch, approve or stop it then.
+   */
   async isStopRequested(runId) {
     const rclient = this.getClient()
     if (!rclient) return false
-    return (await rclient.hget(this._key(runId), 'stopRequested')) === '1'
+    const [stop, id] = await rclient.hmget(this._key(runId), 'stopRequested', 'runId')
+    return stop === '1' || id == null
   }
 
   /** Where the run is now (provider, tool:<name>, approval, ...), for telemetry. */
   async setPhase(runId, phase) {
     const rclient = this.getClient()
     if (!rclient) return
-    await rclient.hset(this._key(runId), {
+    await rclient.aiRunSet(
+      this._key(runId),
+      'phase',
       phase,
-      phaseSince: String(Date.now()),
-    })
+      'phaseSince',
+      Date.now()
+    )
   }
 
   async setMode(runId, mode) {
     const rclient = this.getClient()
     if (!rclient) return
-    await rclient.hset(this._key(runId), {
-      mode: normalizeMode(mode),
-      heartbeat: String(Date.now()),
-    })
+    await rclient.aiRunSet(
+      this._key(runId),
+      'mode',
+      normalizeMode(mode),
+      'heartbeat',
+      Date.now()
+    )
   }
 
   async updateStatus(runId, status, error = null) {
     if (TERMINAL_STATUSES.includes(status)) {
-      this._lastHeartbeats.delete(runId)
+      await this._finish(runId, status, error)
+      return
     }
     const rclient = this.getClient()
     if (!rclient) return
-    const updates = {
+    await rclient.aiRunSet(
+      this._key(runId),
+      'status',
       status,
-      heartbeat: String(Date.now()),
-    }
-    if (error) {
-      updates.error = JSON.stringify(error)
-    }
-    await rclient.hset(this._key(runId), updates)
-    if (TERMINAL_STATUSES.includes(status)) {
-      await rclient.srem(ACTIVE_RUNS_KEY, runId)
-      const userId = await rclient.hget(this._key(runId), 'userId')
-      if (userId) await rclient.srem(this._userActiveKey(userId), runId)
-    }
+      'heartbeat',
+      Date.now(),
+      ...(error ? ['error', JSON.stringify(error)] : [])
+    )
+  }
+
+  /**
+   * Gives the run its final status and takes it off the active indexes. With
+   * `onlyIfActive`, a run that already has a final status is left alone. A
+   * status that Redis does not take is written with the next lease renewal.
+   * @returns {Promise<boolean>} whether the status was set
+   */
+  async _finish(runId, status, error, { onlyIfActive = false } = {}) {
+    this._lastHeartbeats.delete(runId)
+    const rclient = this.getClient()
+    if (!rclient) return false
+    this._unfinished.set(runId, [status, error])
+    const userId = await rclient.aiRunFinish(
+      this._key(runId),
+      ACTIVE_RUNS_KEY,
+      runId,
+      status,
+      Date.now(),
+      error ? JSON.stringify(error) : '',
+      onlyIfActive ? '1' : ''
+    )
+    this._unfinished.delete(runId)
+    if (userId) await rclient.srem(this._userActiveKey(userId), runId)
+    return userId != null
   }
 
   // `watchers` are editors showing the run: they can compile for it.
@@ -256,36 +384,23 @@ export class AiAssistRunStore {
   }
 
   async addWatcher(runId, { follower = false } = {}) {
-    const rclient = this.getClient()
-    if (!rclient) return 0
-    const count = Number(
-      await rclient.hincrby(this._key(runId), this._watchField(follower), 1)
-    )
-    // Somebody is watching again: the orphan clock stops.
-    if (count > 0) await rclient.hset(this._key(runId), 'zeroSince', '')
-    return count
+    return await this._watch(runId, follower, 1)
   }
 
   async removeWatcher(runId, { follower = false } = {}) {
+    return await this._watch(runId, follower, -1)
+  }
+
+  async _watch(runId, follower, by) {
     const rclient = this.getClient()
     if (!rclient) return 0
-    const field = this._watchField(follower)
-    const count = Number(await rclient.hincrby(this._key(runId), field, -1))
-    // A connection that never finished subscribing must not drive this below 0,
-    // or a later reconnect would look like a watcher that is not there.
-    if (count < 0) {
-      await rclient.hset(this._key(runId), { [field]: '0' })
-      return 0
-    }
-    // Nobody at all is watching now: start the orphan clock. The reaper reads this.
-    if (count === 0) {
-      const other = this._watchField(!follower)
-      const otherCount = await rclient.hget(this._key(runId), other)
-      if (!Number(otherCount || 0)) {
-        await rclient.hset(this._key(runId), 'zeroSince', String(Date.now()))
-      }
-    }
-    return count
+    return await rclient.aiRunWatch(
+      this._key(runId),
+      this._watchField(follower),
+      this._watchField(!follower),
+      by,
+      Date.now()
+    )
   }
 
   async getWatcherCount(runId) {
@@ -297,13 +412,13 @@ export class AiAssistRunStore {
   async setZeroSince(runId, ms) {
     const rclient = this.getClient()
     if (!rclient) return
-    await rclient.hset(this._key(runId), 'zeroSince', String(ms))
+    await rclient.aiRunSet(this._key(runId), 'zeroSince', ms)
   }
 
   async clearZeroSince(runId) {
     const rclient = this.getClient()
     if (!rclient) return
-    await rclient.hset(this._key(runId), 'zeroSince', '')
+    await rclient.aiRunSet(this._key(runId), 'zeroSince', '')
   }
 
   async getActiveRuns() {
@@ -324,34 +439,6 @@ export class AiAssistRunStore {
     await rclient.srem(this._userActiveKey(userId), runId)
   }
 
-  async _claimStaleTransition(rclient, runId, nextStatus, error = null) {
-    const key = this._key(runId)
-    const now = String(Date.now())
-    if (typeof rclient.eval === 'function') {
-      const res = await rclient.eval(
-        `local cur = redis.call('HGET', KEYS[1], 'status')
-         if not cur or cur == 'done' or cur == 'stopped' or cur == 'error' or cur == 'interrupted' then
-           return 0
-         end
-         redis.call('HSET', KEYS[1], 'status', ARGV[1], 'heartbeat', ARGV[2])
-         if ARGV[3] ~= '' then
-           redis.call('HSET', KEYS[1], 'error', ARGV[3])
-         end
-         return 1`,
-        1,
-        key,
-        nextStatus,
-        now,
-        error ? JSON.stringify(error) : ''
-      )
-      return Number(res) === 1
-    }
-    const fresh = await this.getRun(runId)
-    if (!fresh || TERMINAL_STATUSES.includes(fresh.status)) return false
-    await this.updateStatus(runId, nextStatus, error)
-    return true
-  }
-
   async reconcileStaleRuns({ heartbeatStaleMs = 1800_000 } = {}) {
     const rclient = this.getClient()
     if (!rclient) return []
@@ -370,38 +457,34 @@ export class AiAssistRunStore {
       if (run.ownerId && !(await this.isOwnerAlive(run.ownerId))) {
         const since = Number(run.ownerMissingSince || 0)
         if (!since) {
-          await rclient.hset(this._key(runId), 'ownerMissingSince', String(now))
+          await rclient.aiRunSet(this._key(runId), 'ownerMissingSince', now)
           continue
         }
         if (now - since < ORPHAN_GRACE_MS) continue
         const message = 'This run was interrupted: the server process running it stopped.'
-        const claimed = await this._claimStaleTransition(rclient, runId, 'error', { message })
+        const claimed = await this._finish(runId, 'error', { message }, { onlyIfActive: true })
         if (claimed) {
           await this.appendEvent(runId, { type: 'error', code: 'runOrphaned', message })
           await this.appendEvent(runId, { type: 'turnFinished', reason: 'stop' })
-          await rclient.srem(ACTIVE_RUNS_KEY, runId)
-          if (run.userId) await rclient.srem(this._userActiveKey(run.userId), runId)
           acted.push(runId)
         }
         continue
       }
       if (run.ownerMissingSince) {
-        await rclient.hset(this._key(runId), 'ownerMissingSince', '')
+        await rclient.aiRunSet(this._key(runId), 'ownerMissingSince', '')
       }
 
       if (now - (run.heartbeat || 0) < heartbeatStaleMs) continue
       // Nothing has emitted for a very long time: the process driving this run
       // is gone. Mark it so a reconnecting client stops showing "thinking"
       // forever. This never aborts a live loop — see the heartbeat trap.
-      const claimed = await this._claimStaleTransition(rclient, runId, 'interrupted')
+      const claimed = await this._finish(runId, 'interrupted', null, { onlyIfActive: true })
       if (claimed) {
         const events = await this.getEvents(runId)
         const alreadyFinished = events.some(e => e?.event?.type === 'turnFinished')
         if (!alreadyFinished) {
           await this.appendEvent(runId, { type: 'turnFinished', reason: 'interrupted' })
         }
-        await rclient.srem(ACTIVE_RUNS_KEY, runId)
-        if (run.userId) await rclient.srem(this._userActiveKey(run.userId), runId)
         acted.push(runId)
       }
     }
@@ -427,96 +510,63 @@ export class AiAssistRunStore {
       this._lastHeartbeats.delete(this._lastHeartbeats.keys().next().value)
     }
     this._lastHeartbeats.set(runId, now)
-    await rclient.hset(this._key(runId), 'heartbeat', String(now))
+    await rclient.aiRunSet(this._key(runId), 'heartbeat', now)
   }
 
   async appendEvent(runId, event) {
     const rclient = this.getClient()
     if (!rclient) return 0
-    const seqKey = `${this._key(runId)}:seq`
-    const eventsKey = this._eventsKey(runId)
-    const seq = await rclient.incr(seqKey)
-    const payload = JSON.stringify({ seq, event })
     if (event?.type !== 'turnFinished') {
       this.touchHeartbeat(runId).catch(() => {})
     }
-    // Set on the first event, the TTL already outlasts the run's own hash,
-    // which expires RUN_TTL_SECONDS after createRun
-    const refreshTtl = seq === 1 || seq % 32 === 0
-    if (typeof rclient.pipeline === 'function') {
-      const pipe = rclient.pipeline()
-      pipe.rpush(eventsKey, payload)
-      pipe.publish(this._channel(runId), payload)
-      if (refreshTtl) {
-        pipe.expire(seqKey, RUN_TTL_SECONDS)
-        pipe.expire(eventsKey, RUN_TTL_SECONDS)
-      }
-      // exec() resolves even when a command failed
-      const results = await pipe.exec()
-      if (!results) throw new Error('the run event could not be stored')
-      const failed = results.find(([err]) => err)
-      if (failed) throw failed[0]
-    } else {
-      const ops = [
-        rclient.rpush(eventsKey, payload),
-        rclient.publish(this._channel(runId), payload),
-      ]
-      if (refreshTtl) {
-        ops.push(
-          rclient.expire(seqKey, RUN_TTL_SECONDS),
-          rclient.expire(eventsKey, RUN_TTL_SECONDS)
-        )
-      }
-      await Promise.all(ops)
-    }
-    return seq
+    return await rclient.aiRunAppend(
+      this._key(runId),
+      this._seqKey(runId),
+      this._eventsKey(runId),
+      this._channel(runId),
+      JSON.stringify(event),
+      RUN_TTL_SECONDS
+    )
   }
 
   async getEvents(runId, sinceSeq = 0) {
     const rclient = this.getClient()
     if (!rclient) return []
-    // seq N normally sits at list index N-1, because appendEvent INCRs then
-    // RPUSHes and the run loop serialises its writes. Writers outside that
-    // chain (stale-run reconciliation, the no-control-channel stop fallback)
-    // can interleave, so read a little early and keep the seq filter.
+    // Event N is at index N-1: appendEvent numbers and stores it in one step.
+    // The version before did it in two, so a run it wrote may have a number
+    // missing or out of place: read a little early and keep the seq filter.
     const SLACK = 16
     const since = Math.max(0, Number(sinceSeq) || 0)
     const start = Math.max(0, since - SLACK)
     const rawList = await rclient.lrange(this._eventsKey(runId), start, -1)
-    const parsed = rawList.map(item => JSON.parse(item))
-    return parsed.filter(item => item.seq > since)
+    return rawList.map(item => JSON.parse(item)).filter(item => item.seq > since)
+  }
+
+  /** False once the events of a finished run have expired. */
+  async hasEvents(runId) {
+    const rclient = this.getClient()
+    if (!rclient) return false
+    return Number(await rclient.exists(this._eventsKey(runId))) > 0
   }
 
   async setPendingApproval(runId, approvalData) {
     const rclient = this.getClient()
     if (!rclient) return
-    await rclient.hset(this._key(runId), {
-      status: 'awaitingApproval',
-      pendingApproval: JSON.stringify(approvalData),
-      heartbeat: String(Date.now()),
-    })
+    await rclient.aiRunSet(
+      this._key(runId),
+      'status',
+      'awaitingApproval',
+      'pendingApproval',
+      JSON.stringify(approvalData),
+      'heartbeat',
+      Date.now()
+    )
   }
 
   async clearPendingApproval(runId, nextStatus = 'running') {
     const rclient = this.getClient()
     if (!rclient) return
-    const key = this._key(runId)
-    const heartbeat = String(Date.now())
-    // A local approval may resume and finish the run before this cleanup
-    // reaches Redis. Only change status while the approval is still pending,
-    // so a late cleanup cannot replace a terminal status with `running`.
-    await rclient.eval(
-      `if redis.call('HGET', KEYS[1], 'status') == 'awaitingApproval' then
-         redis.call('HSET', KEYS[1], 'status', ARGV[1], 'pendingApproval', '', 'heartbeat', ARGV[2])
-       else
-         redis.call('HSET', KEYS[1], 'pendingApproval', '', 'heartbeat', ARGV[2])
-       end
-       return 1`,
-      1,
-      key,
-      nextStatus,
-      heartbeat
-    )
+    await rclient.aiRunClearApproval(this._key(runId), nextStatus, Date.now())
   }
 }
 

@@ -622,7 +622,9 @@ export default function SuggestFixPanel({
       error.code !== 'aiCreditsExhausted' ? (() => {
         const failedModelRole =
           error.modelRole ?? (readSettings()?.model ? 'advanced' : 'fast')
-        const isAdvancedFailure = failedModelRole === 'advanced'
+        const isStopFailure = error.code === 'stopFailed'
+        const isAdvancedFailure =
+          !isStopFailure && failedModelRole === 'advanced'
         const showTryWithFast = canOfferTryWithFast({
           modelRole: failedModelRole,
           errorCode: error.code,
@@ -642,7 +644,9 @@ export default function SuggestFixPanel({
               canTryWithFast={showTryWithFast}
               onTryWithFast={() => void handleRetry('fast')}
               onRetryAdvanced={() => void handleRetry('advanced')}
-              onRetry={() => void handleRetry(failedModelRole)}
+              onRetry={() =>
+                void (isStopFailure ? stop() : handleRetry(failedModelRole))
+              }
             />
           </div>
         )

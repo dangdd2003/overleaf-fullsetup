@@ -7,84 +7,11 @@ import {
   AiAssistRunStore,
   OWNER_LEASE_TTL_SECONDS,
   ORPHAN_GRACE_MS,
+  OWNER_LEASE_RENEW_MS,
 } from '../../../app/src/AiAssistRunStore.mjs'
+import { AiAssistRunManager } from '../../../app/src/AiAssistRunManager.mjs'
 import { AiAssistRunReaper } from '../../../app/src/AiAssistRunReaper.mjs'
-
-// An in-memory stand-in for the Redis commands the run store uses
-function fakeRedis() {
-  const hashes = new Map()
-  const sets = new Map()
-  const strings = new Map()
-  const lists = new Map()
-  const expireCalls = []
-  const setCalls = []
-  const hash = key => {
-    if (!hashes.has(key)) hashes.set(key, {})
-    return hashes.get(key)
-  }
-  const api = {
-    hashes,
-    strings,
-    lists,
-    expireCalls,
-    setCalls,
-    hset: async (key, fieldOrObj, val) => {
-      const entry = hash(key)
-      if (typeof fieldOrObj === 'object') Object.assign(entry, fieldOrObj)
-      else entry[fieldOrObj] = val
-    },
-    hget: async (key, field) => hash(key)[field] ?? null,
-    hgetall: async key => ({ ...hash(key) }),
-    hincrby: async (key, field, by) => {
-      const entry = hash(key)
-      entry[field] = String(Number(entry[field] || 0) + by)
-      return Number(entry[field])
-    },
-    sadd: async (key, member) => {
-      if (!sets.has(key)) sets.set(key, new Set())
-      sets.get(key).add(member)
-    },
-    srem: async (key, member) => sets.get(key)?.delete(member),
-    smembers: async key => [...(sets.get(key) ?? [])],
-    expire: async (key, ttl) => {
-      expireCalls.push({ key, ttl })
-      return 1
-    },
-    set: async (key, value, ...args) => {
-      setCalls.push({ key, value, args })
-      strings.set(key, value)
-      return 'OK'
-    },
-    exists: async key => (strings.has(key) ? 1 : 0),
-    incr: async key => {
-      const next = Number(strings.get(key) || 0) + 1
-      strings.set(key, String(next))
-      return next
-    },
-    rpush: async (key, value) => {
-      if (!lists.has(key)) lists.set(key, [])
-      lists.get(key).push(value)
-      return lists.get(key).length
-    },
-    lrange: async (key, start) => (lists.get(key) ?? []).slice(start),
-    publish: async () => 1,
-    multi() {
-      const ops = []
-      const pipeline = {
-        hset: (...args) => (ops.push(() => api.hset(...args)), pipeline),
-        expire: (...args) => (ops.push(() => api.expire(...args)), pipeline),
-        sadd: (...args) => (ops.push(() => api.sadd(...args)), pipeline),
-        exec: async () => {
-          const out = []
-          for (const op of ops) out.push([null, await op()])
-          return out
-        },
-      }
-      return pipeline
-    },
-  }
-  return api
-}
+import { fakeRedis } from './helpers/fakeRunRedis.mjs'
 
 describe('AiAssistRunStore owner lease and durable stop', function () {
   let redis
@@ -93,6 +20,29 @@ describe('AiAssistRunStore owner lease and durable stop', function () {
   beforeEach(function () {
     redis = fakeRedis()
     store = new AiAssistRunStore(redis)
+  })
+
+  it('writes a final status that Redis refused, after the last run', async function () {
+    await store.createRun({ runId: 'r1', projectId: 'p', userId: 'u' })
+    const finish = sinon.stub(redis, 'aiRunFinish').rejects(new Error('down'))
+    await store.updateStatus('r1', 'done').catch(() => {})
+    expect((await store.getRun('r1')).status).to.equal('running')
+
+    vi.useFakeTimers()
+    const manager = new AiAssistRunManager({ store })
+    try {
+      manager._ensureLeaseTimer()
+      await vi.advanceTimersByTimeAsync(OWNER_LEASE_RENEW_MS)
+      finish.restore()
+      await vi.advanceTimersByTimeAsync(OWNER_LEASE_RENEW_MS)
+      expect((await store.getRun('r1')).status).to.equal('done')
+      // Nothing is left to write
+      await vi.advanceTimersByTimeAsync(OWNER_LEASE_RENEW_MS)
+      expect(manager._leaseTimer).to.equal(null)
+    } finally {
+      manager._stopLeaseTimer()
+      vi.useRealTimers()
+    }
   })
 
   it('records the owner, and reports its lease alive only while the lease is held', async function () {
@@ -113,11 +63,78 @@ describe('AiAssistRunStore owner lease and durable stop', function () {
     })
   })
 
+  it('renews the locks of its chats with the lease, until they are released', async function () {
+    await store.acquireChatRunLock('p', 'u', 'c1', 'r1')
+    await store.acquireChatRunLock('p', 'u', 'c2', 'r2')
+    await store.releaseChatRunLock('p', 'u', 'c2', 'r2')
+    redis.setCalls.length = 0
+
+    await store.renewOwnerLease('owner_a')
+
+    expect(redis.setCalls.map(({ key }) => key)).to.deep.equal([
+      'ai-assist:owner:owner_a',
+      'ai-assist:chat-run:p:u:c1',
+    ])
+    // The lock lapses with the lease when the process dies
+    expect(redis.setCalls[1].args).to.deep.equal(['EX', OWNER_LEASE_TTL_SECONDS])
+  })
+
+  it('leaves alone a chat lock that another run has taken', async function () {
+    const key = 'ai-assist:chat-run:p:u:c1'
+    await store.acquireChatRunLock('p', 'u', 'c1', 'r1')
+    redis.strings.set(key, 'r2')
+    await store.renewOwnerLease('owner_a')
+    await store.releaseChatRunLock('p', 'u', 'c1', 'r1')
+    expect(redis.strings.get(key)).to.equal('r2')
+    expect(await store.acquireChatRunLock('p', 'u', 'c1', 'r3')).to.be.false
+  })
+
   it('keeps a stop requested in the run record', async function () {
     await store.createRun({ runId: 'r2', projectId: 'p', userId: 'u' })
     expect(await store.isStopRequested('r2')).to.be.false
     await store.requestStop('r2')
     expect(await store.isStopRequested('r2')).to.be.true
+  })
+
+  it('stops a run whose record is gone, as nobody can see or stop it any more', async function () {
+    await store.createRun({ runId: 'r2', projectId: 'p', userId: 'u' })
+    expect(await store.isStopRequested('r2')).to.be.false
+    // Redis came back from a backup taken before the run started
+    redis.hashes.clear()
+    expect(await store.isStopRequested('r2')).to.be.true
+  })
+
+  it('writes the final status of a run that ended while Redis was down', async function () {
+    await store.createRun({ runId: 'r1', projectId: 'p', userId: 'u', ownerId: 'owner_a' })
+    const finish = redis.aiRunFinish
+    redis.aiRunFinish = async () => { throw new Error('Reached the max retries per request limit') }
+    let failure
+    await store.updateStatus('r1', 'done').catch(err => { failure = err })
+    expect(failure).to.be.an('error')
+    redis.aiRunFinish = finish
+
+    // The process still has other runs, so its lease never lapses
+    await store.renewOwnerLease('owner_a')
+    expect((await store.getRun('r1')).status).to.equal('done')
+    expect(await store.getActiveRunsForUser('u')).to.deep.equal([])
+  })
+
+  it('ends the runs of a two-day-old backup, whether or not their owner id is alive', async function () {
+    const twoDaysAgo = Date.now() - 2 * 24 * 3600 * 1000
+    for (const [runId, ownerId] of [['dead', 'owner_old'], ['same', 'owner_a']]) {
+      await store.createRun({ runId, projectId: 'p', userId: 'u', ownerId })
+      Object.assign(redis.hashes.get(`ai-assist:run:${runId}`), {
+        heartbeat: String(twoDaysAgo), createdAt: String(twoDaysAgo), watchers: '1',
+      })
+    }
+    await store.renewOwnerLease('owner_a')
+    await store.reconcileStaleRuns()
+    expect((await store.getRun('same')).status).to.equal('interrupted')
+    redis.hashes.get('ai-assist:run:dead').ownerMissingSince =
+      String(Date.now() - ORPHAN_GRACE_MS - 1)
+    await store.reconcileStaleRuns()
+    expect((await store.getRun('dead')).status).to.equal('error')
+    expect(await store.getActiveRuns()).to.deep.equal([])
   })
 
   it('stores the phase a run is in', async function () {

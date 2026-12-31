@@ -1,13 +1,5 @@
 # TeX Live 2025 on Ubuntu 24.04. Build with docker-bake.hcl, which gives it
-# base (base.Dockerfile) and tlnet (the packages that tlnet.txt says)
-
-# PhiTeX, compiled on the base of this year, with its libraries: phitex/README.md
-FROM base AS phitex
-# This file changes with each release, and so ends the cache of the build
-ADD https://github.com/accl-kaust/PhiTeX/releases/latest/download/SHA256SUMS /tmp/release
-COPY phitex/build.sh /tmp/build.sh
-RUN sh /tmp/build.sh
-COPY --chmod=755 phitex/compile.sh phitex/build-formats.sh /opt/phitex/
+# base (base/24.04) and tlnet (the packages that tlnet.txt says)
 
 FROM base
 
@@ -16,12 +8,12 @@ ENV PATH=/usr/local/texlive/bin:$PATH
 
 # 1. TeX Live
 RUN --mount=type=bind,from=tlnet,source=/tlnet,target=/tlnet \
-    --mount=type=bind,source=common,target=/common \
+    --mount=type=bind,source=common/install-texlive.sh,target=/common/install-texlive.sh \
     sh /common/install-texlive.sh 2025 scheme-full && \
     asy --version
 
 # 2. Formats and font caches, so a compile builds none of them
-COPY common/09-texlive.conf /etc/fonts/conf.d/09-texlive.conf
+COPY --link common/09-texlive.conf /etc/fonts/conf.d/09-texlive.conf
 RUN --mount=type=bind,source=common/cache-fonts.sh,target=/cache-fonts.sh \
     sh /cache-fonts.sh && \
     chown -R tex:tex "$TEXMFVAR"
@@ -32,16 +24,16 @@ RUN --mount=type=bind,source=common/cache-fonts.sh,target=/cache-fonts.sh \
 COPY common/texmf-local/ /usr/local/texlive/texmf-local/
 RUN mktexlsr /usr/local/texlive/texmf-local
 # Overleaf's latexmk setup: chktex, knitr, glossaries, qpdf post-processing
-COPY common/LatexMk /usr/local/share/latexmk/LatexMk
-COPY --chmod=755 common/run-chktex.sh common/patchSynctex.R /usr/local/bin/
+COPY --link common/LatexMk /usr/local/share/latexmk/LatexMk
+COPY --link --chmod=755 common/run-chktex.sh common/patchSynctex.R /usr/local/bin/
 # minted reads this from $HOME. It lets a project have a .latexminted_config of
 # its own, e.g. for a lexer
-COPY --chown=tex:tex common/.latexminted_config /tmp/.latexminted_config
+COPY --link --chown=tex:tex common/.latexminted_config /tmp/.latexminted_config
 
 # The init process of the container, which starts all compiles: compiler-init/README.md
 RUN --mount=type=bind,source=compiler-init/src,target=/src sh /src/build.sh
 # A fifth compiler: phitex/README.md
-COPY --from=phitex --chown=tex:tex /opt/phitex /opt/phitex
+COPY --link --from=phitex --chown=tex:tex /opt/phitex /opt/phitex
 
 USER tex
 WORKDIR /compile

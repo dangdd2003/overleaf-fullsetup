@@ -82,9 +82,17 @@ export function sanitizeChatTitle(raw) {
 function toTitleCase(str) {
   return str.replace(
     /[\p{L}\p{N}_]\S*/gu,
-    txt => txt.charAt(0).toUpperCase() + txt.slice(1).toLowerCase()
+    // A file name stays as it is
+    txt =>
+      /[\p{L}\p{N}]\.[\p{L}\p{N}]/u.test(txt)
+        ? txt
+        : txt.charAt(0).toUpperCase() + txt.slice(1).toLowerCase()
   )
 }
+
+// Words that a shortened title must not end on
+const DANGLING_WORDS =
+  /(?:\s+(?:an?|the|its?|this|that|these|those|my|your|our|their|and|or|but|of|in|on|at|to|for|from|with|without|by|as|into|is|are))+$/i
 
 export function reorganizePromptToTitle(rawText) {
   if (typeof rawText !== 'string' || !rawText.trim()) return 'New chat'
@@ -148,7 +156,7 @@ export function reorganizePromptToTitle(rawText) {
   }
 
   // 7. General prompt: strip filler words, drop mid-phrase punctuation so a
-  // 5-word slice never ends on a dangling comma, then take a clean title.
+  // shortened title never ends on a dangling comma, then take a clean title.
   const cleaned = text
     .replace(/^(?:please\s+)?(?:can\s+you\s+)?(?:help\s+me\s+)?(?:to\s+)?/i, '')
     .replace(
@@ -162,8 +170,9 @@ export function reorganizePromptToTitle(rawText) {
     .replace(/[,:;]/g, '')
     .trim()
 
-  const words = cleaned.split(' ').slice(0, 5).join(' ')
-  return sanitizeChatTitle(toTitleCase(words))
+  const whole = toTitleCase(cleaned)
+  const title = sanitizeChatTitle(whole)
+  return title.length < whole.length ? title.replace(DANGLING_WORDS, '') : title
 }
 
 export function fallbackTitleFor(transcript) {
@@ -248,6 +257,52 @@ export function compactEntriesProblem(transcript) {
     if (problem) return problem
   }
   return null
+}
+
+// Not a failed reply: a compaction with nothing to do, a Stop that did not land
+const UNSTORED_FAILURES = new Set(['compactNothing', 'stopFailed'])
+
+/**
+ * Why a run failed, as kept on a chat's last turn: codes and numbers only,
+ * never the provider's words. Null when there is nothing well-formed to keep.
+ */
+export function safeFailure(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  const {
+    code,
+    status,
+    modelRole,
+    fallbackFrom,
+    fastSupportsRequest,
+    limit,
+  } = raw
+  if (typeof code !== 'string' || !/^[A-Za-z][A-Za-z0-9_]{0,40}$/.test(code)) {
+    return null
+  }
+  if (UNSTORED_FAILURES.has(code)) return null
+  return {
+    code,
+    ...(Number.isInteger(status) && status >= 100 && status <= 599
+      ? { status }
+      : {}),
+    ...(modelRole === 'fast' || modelRole === 'advanced' ? { modelRole } : {}),
+    ...(fallbackFrom === 'advanced' ? { fallbackFrom } : {}),
+    ...(typeof fastSupportsRequest === 'boolean'
+      ? { fastSupportsRequest }
+      : {}),
+    ...(Number.isFinite(limit) ? { limit } : {}),
+  }
+}
+
+function withSafeFailures(transcript) {
+  return transcript.map(entry => {
+    if (!entry || typeof entry !== 'object' || !('failure' in entry)) {
+      return entry
+    }
+    const { failure: raw, ...rest } = entry
+    const failure = safeFailure(raw)
+    return failure ? { ...rest, failure } : rest
+  })
 }
 
 export function countSteps(transcript) {
@@ -883,7 +938,7 @@ async function enforceChatCap(userId, keep) {
 async function getChat(projectId, userId, chatId) {
   const chat = await readChat(fileFor(projectId, userId, chatId))
   if (!chat) return null
-  const transcript = dropRepeatedEntries(chat.transcript)
+  const transcript = withSafeFailures(dropRepeatedEntries(chat.transcript))
   return {
     version: chat.version || 2,
     ...chat,
@@ -913,6 +968,10 @@ async function saveChat(
     const existing = await readChat(file).catch(() => null)
     const now = Date.now()
 
+    if (typeof transcript === 'function') {
+      transcript = transcript(existing?.transcript ?? [])
+    }
+
     let finalTitle
     let isGenerated = Boolean(existing?.titleGenerated)
     if (typeof titleGenerated === 'boolean') {
@@ -931,8 +990,10 @@ async function saveChat(
       finalTitle = fallbackTitleFor(transcript)
     }
 
-    transcript = dropRepeatedEntries(
-      hydrateTranscript(transcript, dropRepeatedEntries(existing?.transcript))
+    transcript = withSafeFailures(
+      dropRepeatedEntries(
+        hydrateTranscript(transcript, dropRepeatedEntries(existing?.transcript))
+      )
     )
 
     // The counts come from the transcript being written, last, so the
@@ -999,6 +1060,27 @@ async function saveChat(
     )
   }
   return output
+}
+
+/**
+ * Records on a saved chat that its run failed, so a chat no page was following
+ * says so when opened. Kept on the last turn; a chat never saved is left alone.
+ */
+async function markChatFailed(projectId, userId, chatId, error) {
+  const failure = safeFailure(error)
+  if (!failure) return
+  const file = fileFor(projectId, userId, chatId)
+  if (!(await readChat(file).catch(() => null))) return
+  await saveChat(
+    projectId,
+    userId,
+    chatId,
+    stored =>
+      stored.map((entry, index) =>
+        index === stored.length - 1 ? { ...entry, failure } : entry
+      ),
+    null
+  )
 }
 
 /**
@@ -1108,6 +1190,7 @@ export default {
   listChatPage,
   getChat,
   saveChat,
+  markChatFailed,
   saveChatTitle,
   truncateChat,
   deleteChat,

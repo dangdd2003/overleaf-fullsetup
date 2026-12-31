@@ -10,6 +10,9 @@ import Settings from '@overleaf/settings'
 import logger from '@overleaf/logger'
 
 const DEBOUNCE_MS = 5 * 60 * 1000
+// Comments of the same minute share a wake-up job. It runs minutes after the
+// last of them was added, so none can miss it.
+const WAKE_UP_WINDOW_MS = 60 * 1000
 const MAX_DELAY_MS = 15 * 60 * 1000
 const LEASE_MS = 2 * 60 * 1000
 // After the last retry, until a comment is too old to be mailed
@@ -17,8 +20,8 @@ const RETRY_LATER_MS = 60 * 60 * 1000
 const MAX_AGE_MS = 24 * 60 * 60 * 1000
 let queue
 
-// Redis owns both the debounce clock and the batches. Each accepted comment
-// already has a durable Bull wake-up job before it is appended to the batch.
+// Redis owns both the debounce clock and the batches. There is a durable Bull
+// wake-up job for each accepted comment before it is appended to the batch.
 export const APPEND_BATCH = `
 local clock = redis.call('TIME')
 local now = clock[1] * 1000 + math.floor(clock[2] / 1000)
@@ -118,7 +121,11 @@ async function queueCommentNotification(
   if (!digestQueue) return
   const userId = recipient._id.toString()
   const projectId = project._id.toString()
-  await digestQueue.add({ userId, projectId }, { delay: DEBOUNCE_MS })
+  const window = Math.floor(Date.now() / WAKE_UP_WINDOW_MS)
+  await digestQueue.add(
+    { userId, projectId },
+    { delay: DEBOUNCE_MS, jobId: `${userId}-${projectId}-${window}` }
+  )
   const client = await digestQueue.client
   const [clockKey, pendingKey] = batchKeys(userId, projectId)
   await client.eval(

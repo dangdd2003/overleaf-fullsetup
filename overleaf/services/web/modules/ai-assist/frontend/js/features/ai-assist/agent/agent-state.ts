@@ -241,6 +241,31 @@ export function appendText(
 }
 
 /**
+ * A run replayed onto a chat that already holds the message at `index`, which
+ * the run read on its way: what the run wrote before reading it was rebuilt at
+ * the end of the chat, and takes the place of the copy above the message.
+ */
+function replaceReplayedReply(
+  transcript: TranscriptEntry[],
+  index: number
+): TranscriptEntry[] {
+  const at = transcript.length - 1 - countTrailingPendingUserEntries(transcript)
+  const rebuilt = transcript[at]
+  const previous = transcript[index - 1]
+  if (
+    at <= index ||
+    rebuilt.role !== 'assistant' ||
+    previous?.role !== 'assistant'
+  ) {
+    return transcript
+  }
+  const next = [...transcript]
+  next.splice(at, 1)
+  next[index - 1] = { ...rebuilt, id: previous.id }
+  return next
+}
+
+/**
  * Records that the run has read a message the user sent mid-run.
  *
  * The panel adds the entry optimistically the moment it is sent, so the usual
@@ -268,7 +293,9 @@ export function deliverUserMessage(
 ): TranscriptEntry[] {
   const index = transcript.findIndex(entry => entry.id === message.id)
   const found = index === -1 ? null : transcript[index]
-  if (found && (found.role !== 'user' || !found.pending)) return transcript
+  if (found && (found.role !== 'user' || !found.pending)) {
+    return replaceReplayedReply(transcript, index)
+  }
 
   const { pending: _pending, ...entry } =
     found && found.role === 'user'

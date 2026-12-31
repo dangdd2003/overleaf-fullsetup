@@ -44,7 +44,9 @@ export const ContextUsageMeter = forwardRef<
 
   if (!snapshot) return null;
 
-  const percent = Math.min(100, Math.max(0, snapshot.percentUsed));
+  const percent = snapshot.unmeasured
+    ? 0
+    : Math.min(100, Math.max(0, snapshot.percentUsed));
   const filled = (percent / 100) * RING_CIRCUMFERENCE;
   const visibleArc =
     percent > 0 ? Math.max(filled, MIN_VISIBLE_ARC) : 0;
@@ -83,7 +85,14 @@ export const ContextUsageMeter = forwardRef<
       hidden={open}
       description={
         <span className="ai-assist-context-meter-tooltip">
-          <span>{summary}</span>
+          <span>
+            {snapshot.unmeasured
+              ? t(
+                  "ai_assist_context_send_message",
+                  "Send a message to update context usage"
+                )
+              : summary}
+          </span>
           <span className="ai-assist-context-meter-tooltip-note">{note}</span>
         </span>
       }

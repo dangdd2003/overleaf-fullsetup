@@ -237,7 +237,37 @@ describe('file operation tools', function () {
           'Refs.bib exists and differs from refs.bib only in its spelling. Choose another path.',
           'Refs.bib already exists and differs from refs.bib only in spelling.',
         ],
-        ['rename_symbol', 'error', 'Unexpected diagnostic', 'Unexpected diagnostic'],
+        [
+          'rename_symbol',
+          'error',
+          'The storage of the project did not answer. Nothing was changed. Try once more; if it fails again, stop and tell the user.',
+          'Nothing was changed. Try once more. If it fails again, stop.',
+        ],
+        [
+          'edit_file',
+          'error',
+          "parts/a.tex cannot be changed: the editor holds an older copy of it than the server's storage, so a change could not be saved, or would replace newer text. Nothing was changed. Do not try to change this file again. Tell the user to stop editing it and to contact the administrator of the site.",
+          'Stop editing parts/a.tex and contact the site administrator.',
+        ],
+        [
+          'add_review',
+          'error',
+          'The change is in intro.typ, but the server could not save it to storage. Do not make it again. Stop changing this file, and tell the user that the last change is not saved yet.',
+          'The change is visible in intro.typ, but the server has not saved it.',
+        ],
+        [
+          'move_file',
+          'error',
+          'The server could not complete this call (HTTP 503). If this call changes a file or a comment, look at it again before you retry, as the change may have been made.',
+          'The server could not complete the request (HTTP 503).',
+        ],
+        [
+          'add_comment',
+          'error',
+          'The server did not answer in time. If this call changes a file or a comment, look at it again before you retry, as the change may have been made.',
+          'check it before retrying. The change may already have been applied.',
+        ],
+        ['rename_symbol', 'error', 'Unexpected diagnostic', 'The tool execution failed.'],
       ]) {
         const view = render(
           <ToolCallDetailView

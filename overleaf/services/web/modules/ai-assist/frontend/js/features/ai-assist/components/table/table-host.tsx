@@ -89,7 +89,12 @@ export function TableHostView({
       ...readLabels(extra.doc),
     ])
     const habits = tableHabits(whole, labels, loaded)
-    const { before, after } = contextAround(extra.doc, extra.range.from, extra.range.to)
+    const around = contextAround(extra.doc, extra.range.from, extra.range.to)
+    // A picture is the source of the table: no other table goes along
+    const unlessTable = (text: string) =>
+      image !== null && /\\begin\s*\{(?:tabular|longtable)|\btable\(/.test(text) ? '' : text
+    const before = unlessTable(around.before)
+    const after = unlessTable(around.after)
     const selectedLabels = extra.selection?.kind === 'table' ? [...readLabels(extra.selection.text)] : []
     const facts: TableFacts = {
       where: extra.where,

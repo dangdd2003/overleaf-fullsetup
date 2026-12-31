@@ -754,6 +754,32 @@ describe('AiAssistContextUsage', function () {
       expect(client.countTokens.callCount).to.equal(3)
     })
 
+    it('keeps the estimates when the count endpoint ignores the tools', async function () {
+      const client = countingClient({
+        countTokens: sinon.spy(async ({ system = '' }) => 10 + system.length),
+      })
+      const ready = sinon.spy()
+      const counter = createExactCounter({ client, type: 'anthropic', onReady: ready })
+      counter.lookup({ system: 'SYSTEM', tools: [spec('read_file')] })
+      await settle()
+
+      expect(ready.called).to.equal(false)
+      expect(counter.lookup({ system: 'SYSTEM', tools: [spec('read_file')] })).to.equal(null)
+    })
+
+    it('keeps the estimates when the count endpoint ignores the system prompt', async function () {
+      const client = countingClient({
+        countTokens: sinon.spy(async ({ tools = [] }) => 10 + tools.length * 50),
+      })
+      const ready = sinon.spy()
+      const counter = createExactCounter({ client, type: 'anthropic', onReady: ready })
+      counter.lookup({ system: 'SYSTEM', tools: [spec('read_file')] })
+      await settle()
+
+      expect(ready.called).to.equal(false)
+      expect(counter.lookup({ system: 'SYSTEM', tools: [spec('read_file')] })).to.equal(null)
+    })
+
     it('measures again when the tool list changes', async function () {
       const client = countingClient()
       const counter = createExactCounter({ client, type: 'anthropic', onReady: () => {} })
@@ -975,7 +1001,7 @@ describe('AiAssistContextUsage', function () {
         model: 'claude-sonnet-4-6',
         baseURL: 'https://api.anthropic.com',
         exactCountsSupported: true,
-        countTokens: async () => 10,
+        countTokens: async ({ system = '' }) => 10 + system.length,
       }
       const settle = () => new Promise(resolve => setTimeout(resolve, 0))
       const counter = createExactCounter({ client, type: 'anthropic', onReady: () => {} })

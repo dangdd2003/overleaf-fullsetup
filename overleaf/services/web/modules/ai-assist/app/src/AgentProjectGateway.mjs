@@ -12,9 +12,11 @@ import logger from '@overleaf/logger'
 import Settings from '@overleaf/settings'
 import { fetchJson } from '@overleaf/fetch-utils'
 import AuthorizationManager from '../../../../app/src/Features/Authorization/AuthorizationManager.mjs'
+import DocstoreManager from '../../../../app/src/Features/Docstore/DocstoreManager.mjs'
 import DocumentUpdaterHandler from '../../../../app/src/Features/DocumentUpdater/DocumentUpdaterHandler.mjs'
 import ProjectEntityHandler from '../../../../app/src/Features/Project/ProjectEntityHandler.mjs'
 import ProjectGetter from '../../../../app/src/Features/Project/ProjectGetter.mjs'
+import ProjectHelper from '../../../../app/src/Features/Project/ProjectHelper.mjs'
 import ProjectOptionsHandler from '../../../../app/src/Features/Project/ProjectOptionsHandler.mjs'
 import EditorController from '../../../../app/src/Features/Editor/EditorController.mjs'
 import CompileManager from '../../../../app/src/Features/Compile/CompileManager.mjs'
@@ -189,27 +191,50 @@ function callbackAsPromise(fn) {
     })
 }
 
+/**
+ * Whether what the user of the scope types is saved as tracked changes. Then
+ * what the tools write for them is, too.
+ */
+async function isTrackingUser() {
+  const { projectId, userId } = currentScope()
+  const project = await ProjectGetter.promises.getProject(projectId, {
+    track_changes: 1,
+  })
+  return ProjectHelper.isTrackChangesEnabledForUser(
+    project?.track_changes,
+    userId
+  )
+}
+
 // Document updater: the live text of the project's documents.
 const docUpdater = {
   getDocument: read((projectId, docId, fromVersion) =>
     DocumentUpdaterHandler.promises.getDocument(projectId, docId, fromVersion)
   ),
-  // Writes the live doc. `docId` is the audit target.
-  setDocument: async (projectId, docId, userId, lines, source, trackChanges, expectedVersion) => {
+  // Writes the live doc. `docId` is the audit target. `isTracked` in the
+  // result: the change waits in the review panel.
+  setDocument: async (projectId, docId, userId, lines, source, expectedVersion) => {
     await checkWrite(projectId, 'setDocument', docId)
-    return DocumentUpdaterHandler.promises.setDocument(
+    const isTracked = await isTrackingUser()
+    const result = await DocumentUpdaterHandler.promises.setDocument(
       projectId,
       docId,
       userId,
       lines,
       source,
-      trackChanges,
+      isTracked,
       expectedVersion
     )
+    return { ...result, isTracked }
   },
   flushProjectToMongo: read(projectId =>
     DocumentUpdaterHandler.promises.flushProjectToMongo(projectId)
   ),
+  // The version that each document has in storage, by document id
+  getStoredVersions: read(async projectId => {
+    const docs = await DocstoreManager.promises.getAllDocVersions(projectId)
+    return new Map(docs.map(({ _id, version }) => [String(_id), version]))
+  }),
 }
 
 const entityHandler = {
@@ -374,7 +399,8 @@ const clsiManager = {
   ),
 }
 
-// Reads the signed-in user's own record (the ACE settings), not a project.
+// The editor settings of the signed-in user, and nothing else of the account:
+// no email, password hash, role or token is ever loaded for a tool.
 const userModel = {
   // Returns the query, as the model does: callers add select() and exec()
   findById: userId => {
@@ -384,7 +410,7 @@ const userModel = {
       err.code = 'accessRevoked'
       throw err
     }
-    return User.findById(userId)
+    return User.findById(userId, { ace: 1 })
   },
 }
 
@@ -475,9 +501,14 @@ const crossReferences = {
   preview: read((projectId, change) =>
     Rename.preview(projectId, change, { withText: true })
   ),
-  apply: write('renameSymbol', (projectId, change) =>
-    Rename.apply(projectId, currentScope().userId, change)
-  ),
+  apply: write('renameSymbol', async (projectId, change) => {
+    const isTracked = await isTrackingUser()
+    const result = await Rename.apply(projectId, currentScope().userId, {
+      ...change,
+      trackChanges: isTracked,
+    })
+    return { ...result, isTracked }
+  }),
 }
 
 // The Library of the user of the scope, and never of another one

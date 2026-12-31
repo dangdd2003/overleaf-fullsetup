@@ -59,8 +59,12 @@ export function diffStatsForCall(call: ToolCallRecord): DiffStats | null {
   if (call.name !== 'edit_file' && call.name !== 'create_file') return null
   if (!('result' in call) || call.isError) return null
 
-  const result = call.result as { status?: string } | undefined
+  const result = call.result as
+    | { status?: string; diffStats?: DiffStats }
+    | undefined
   if (result?.status !== 'applied') return null
+  // Kept in place of the texts by a chat cut to fit the browser's storage
+  if (result.diffStats) return result.diffStats
 
   const { oldText, newText } = editTextsOf(call)
 

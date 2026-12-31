@@ -143,7 +143,10 @@ describe('durable comment digest worker', () => {
     )
     expect(mocks.queue.add).toHaveBeenCalledWith(
       { userId: 'recipient', projectId: 'project' },
-      { delay: 300000 }
+      {
+        delay: 300000,
+        jobId: expect.stringMatching(/^recipient-project-\d+$/),
+      }
     )
     expect(mocks.queue.add.mock.invocationCallOrder[0]).toBeLessThan(
       mocks.client.eval.mock.invocationCallOrder[0]
@@ -156,6 +159,28 @@ describe('durable comment digest worker', () => {
       expect.stringContaining('hello')
     )
     expect(mocks.cleanup).toHaveBeenCalledOnce()
+  })
+
+  it('shares a wake-up between comments of the same minute only', async () => {
+    const now = vi.spyOn(Date, 'now')
+    const minute = 60 * 1000
+    for (const at of [10 * minute, 11 * minute - 1, 11 * minute]) {
+      now.mockReturnValue(at)
+      await batcher.queueCommentNotification(
+        recipient,
+        project,
+        { _id: 'author' },
+        'thread',
+        'hello',
+        false
+      )
+    }
+    now.mockRestore()
+    const [first, second, third] = mocks.queue.add.mock.calls.map(
+      ([, { jobId }]) => jobId
+    )
+    expect(second).toBe(first)
+    expect(third).not.toBe(first)
   })
 
   it('does not accept batch contents if durable job creation fails', async () => {

@@ -8,6 +8,35 @@ import { PencilSimple, Check, X } from '@phosphor-icons/react'
 
 type TitleTransition = { from: string; to: string }
 
+const RAIL_PANEL_ID = 'ide-redesign-sidebar-panel-ai-assist'
+// Below this the chat breaks into a letter per line and the header is lost
+const MIN_RAIL_PANEL_WIDTH = 200
+
+/**
+ * Holds the chat in the rail to a readable width. The rail panel is shared with
+ * the other tabs and sized in percent, so it is widened once a drag ends, as
+ * the right-docked panel is. Dragged further in, it still collapses.
+ */
+function useRailMinWidth(inRail: boolean) {
+  const { panelRef, resizing, selectedTab, isOpen } = useRailContext()
+  const active = inRail && isOpen && selectedTab === 'ai-assist'
+
+  useEffect(() => {
+    if (!active || resizing) return
+    const fit = () => {
+      const panel = panelRef.current
+      const width =
+        document.getElementById(RAIL_PANEL_ID)?.parentElement?.offsetWidth
+      if (!panel || !width || panel.isCollapsed()) return
+      const minimum = Math.min(80, (MIN_RAIL_PANEL_WIDTH / width) * 100)
+      if (panel.getSize() < minimum) panel.resize(minimum)
+    }
+    fit()
+    window.addEventListener('resize', fit)
+    return () => window.removeEventListener('resize', fit)
+  }, [active, resizing, panelRef])
+}
+
 /**
  * How fast the green edge moves: about 1.9× the status line's shimmer, whose
  * band crosses two widths of the word ("Brewing…", about 60px) in 1.2s.
@@ -55,6 +84,7 @@ export default function AgentPanelHeader({
 }) {
   const { t } = useTranslation()
   const { handlePaneCollapse } = useRailContext()
+  useRailMinWidth(!onClose)
   const [isEditing, setIsEditing] = useState(false)
   const titleText = typeof title === 'string' ? title : ''
   const [draft, setDraft] = useState(titleText)
@@ -131,6 +161,8 @@ export default function AgentPanelHeader({
         commitRename()
       } else if (e.key === 'Escape') {
         e.preventDefault()
+        // Only the rename ends; the panel would also stop the run
+        e.stopPropagation()
         cancelRename()
       }
     },

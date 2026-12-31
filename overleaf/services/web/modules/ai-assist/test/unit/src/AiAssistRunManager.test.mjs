@@ -279,6 +279,17 @@ describe('AiAssistRunManager', function () {
     })).to.be.true
   })
 
+  it('releases the chat lock of a run that fails before its loop begins', async function () {
+    sinon.stub(manager, '_startRun').rejects(new Error('startup failed'))
+    mockStore.releaseChatRunLock = sinon.stub().resolves()
+    await manager._runInBackground({
+      runId: 'r1', projectId: 'p1', userId: 'u1', chatId: 'c1',
+    })
+    expect(
+      mockStore.releaseChatRunLock.calledOnceWith('p1', 'u1', 'c1', 'r1')
+    ).to.be.true
+  })
+
   it('saves the chat before the provider is reached', async function () {
     const order = []
     const chatHistoryStore = {
@@ -322,6 +333,41 @@ describe('AiAssistRunManager', function () {
     // The provider is called for the reply and for the chat's title
     expect(order[0]).to.equal('saveChat')
     expect(order).to.include('provider')
+  })
+
+  it('records a failed run on its chat, with no page following it', async function () {
+    const chatHistoryStore = {
+      saveChat: sinon.stub().resolves({}),
+      getChat: sinon.stub().resolves(null),
+      saveChatTitle: sinon.stub().resolves(null),
+      markChatFailed: sinon.stub().resolves(),
+    }
+    mockClient.streamChat.callsFake(async function* () {
+      throw Object.assign(new Error('refused'), { status: 401 })
+    })
+    manager = new AiAssistRunManager({
+      assertProjectAccess: async () => {},
+      store: mockStore,
+      tools: mockTools,
+      clientFactory: () => mockClient,
+      chatHistoryStore,
+    })
+
+    await startRunForTest(manager, {
+      runId: 'run-failed',
+      projectId: '0123456789abcdef01234567',
+      userId: 'abcdef0123456789abcdef01',
+      transcript: [{ id: 'u0', role: 'user', text: 'first message' }],
+      providerSettings: { type: 'openai', apiKey: 'k', model: 'm' },
+      chatId: 'chat_failed',
+    })
+
+    expect(chatHistoryStore.markChatFailed.calledOnce).to.be.true
+    expect(chatHistoryStore.markChatFailed.firstCall.args[2]).to.equal('chat_failed')
+    expect(chatHistoryStore.markChatFailed.firstCall.args[3]).to.include({
+      code: 'providerAuth',
+      status: 401,
+    })
   })
 
   it('does not announce a title for a chat that was not saved', async function () {
@@ -2616,6 +2662,81 @@ describe('AiAssistRunManager', function () {
         setMode: sinon.stub().resolves(),
       }
     }
+
+    it('gives the HTTP status of a write that another service refused', async () => {
+      const refusal = Object.assign(new Error('request failed'), { response: { status: 500 } })
+      const fakeStore = createMockStore()
+      const originalAppend = fakeStore.appendEvent
+      const events = []
+      fakeStore.appendEvent = async (runId, event) => {
+        events.push(event)
+        return originalAppend(runId, event)
+      }
+      let turn = 0
+      const manager = new AiAssistRunManager({
+        assertProjectAccess: async () => {},
+        store: fakeStore,
+        tools: {
+          _resolveDoc: async () => ({ _id: 'doc_123', lines: ['a'] }),
+          getToolSpecs: () => [{ name: 'edit_file' }],
+          checkEdit: async () => ({ status: 'ok', path: 'main.tex', matchKind: 'exact', crossFile: false, oldText: 'a', newText: 'b' }),
+          execute: async () => { throw refusal },
+        },
+        clientFactory: () => ({
+          streamChat: async function* () {
+            yield ++turn === 1
+              ? { type: 'tool_call', id: 'call_1', name: 'edit_file', args: { path: 'main.tex', oldText: 'a', newText: 'b' } }
+              : { type: 'text', text: 'Done' }
+          },
+        }),
+      })
+      manager.checkpointStore = { saveCheckpoint: sinon.stub().resolves({}) }
+      await startRunForTest(manager, {
+        runId: 'test_refused_write', chatId: 'chat_test', projectId: 'p1', userId: 'u1',
+        transcript: [{ role: 'user', text: 'fix typo' }],
+        providerSettings: { type: 'anthropic' }, mode: 'acceptEdits',
+      })
+      const failed = events.find(event => event.type.startsWith('toolCall') && event.result?.error)
+      expect(failed.result.error).to.include('HTTP 500')
+    })
+
+    it('does not call the timeout of another service a stopped run', async () => {
+      const refusal = Object.assign(new Error('The user aborted a request.'), { name: 'AbortError' })
+      const fakeStore = createMockStore()
+      const originalAppend = fakeStore.appendEvent
+      const events = []
+      fakeStore.appendEvent = async (runId, event) => {
+        events.push(event)
+        return originalAppend(runId, event)
+      }
+      let turn = 0
+      const manager = new AiAssistRunManager({
+        assertProjectAccess: async () => {},
+        store: fakeStore,
+        tools: {
+          _resolveDoc: async () => ({ _id: 'doc_123', lines: ['a'] }),
+          getToolSpecs: () => [{ name: 'edit_file' }],
+          checkEdit: async () => ({ status: 'ok', path: 'main.tex', matchKind: 'exact', crossFile: false, oldText: 'a', newText: 'b' }),
+          execute: async () => { throw refusal },
+        },
+        clientFactory: () => ({
+          streamChat: async function* () {
+            yield ++turn === 1
+              ? { type: 'tool_call', id: 'call_1', name: 'edit_file', args: { path: 'main.tex', oldText: 'a', newText: 'b' } }
+              : { type: 'text', text: 'Done' }
+          },
+        }),
+      })
+      manager.checkpointStore = { saveCheckpoint: sinon.stub().resolves({}) }
+      await startRunForTest(manager, {
+        runId: 'test_timed_out_write', chatId: 'chat_test', projectId: 'p1', userId: 'u1',
+        transcript: [{ role: 'user', text: 'fix typo' }],
+        providerSettings: { type: 'anthropic' }, mode: 'acceptEdits',
+      })
+      const failed = events.find(event => event.type.startsWith('toolCall') && event.result?.error)
+      expect(failed.result.status).to.equal(undefined)
+      expect(failed.result.error).to.include('did not answer in time')
+    })
 
     it('enforces acceptEdits mode: auto-applies file edits without emitting awaitingApproval', async () => {
       let approvalEmitted = false
@@ -6797,6 +6918,36 @@ describe('AiAssistRunManager context meter and automatic compaction', function (
     const compactIndex = events.indexOf(finished)
     const usage = events.filter(e => e.type === 'contextUsage')
     expect(events.indexOf(usage[1])).to.be.above(compactIndex)
+  })
+
+  it('keeps the image limit of a chat after a mid-run compaction', async function () {
+    const store = storeStub()
+    const compactor = sinon.stub().callsFake(async ({ transcript }) => ({
+      summary: 'Earlier work.', ledger: {}, tail: true, tailFromId: transcript[2].id,
+    }))
+    const client = usageClient([
+      toolReply('c1', { inputTokens: 90000, outputTokens: 10 }),
+      { text: 'Carrying on' },
+    ])
+    const manager = build({ client, store, history: chatStore(), compactor })
+    const images = Array.from({ length: 15 }, () => ({ mediaType: 'image/png', data: 'aGk=' }))
+
+    await startRunForTest(manager, {
+      runId: 'run-auto-images',
+      transcript: [
+        { id: 'u1', role: 'user', text: 'word '.repeat(4000) },
+        { id: 'a1', role: 'assistant', text: 'word '.repeat(4000), toolCalls: [] },
+        { id: 'u2', role: 'user', text: 'these', images },
+        { id: 'a2', role: 'assistant', text: 'seen', toolCalls: [] },
+        { id: 'u3', role: 'user', text: 'and these', images },
+      ],
+      providerSettings: PROVIDER,
+      ...withChat,
+    })
+
+    expect(eventsOf(store).some(e => e.type === 'compactFinished')).to.equal(true)
+    const second = client.streamChat.secondCall.args[0].messages
+    expect(second.flatMap(m => m.images ?? [])).to.have.length(20)
   })
 
   it('waits two steps between automatic compactions and blocks at blockAt when none can run', async function () {

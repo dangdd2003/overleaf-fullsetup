@@ -8,6 +8,7 @@ import {
   addFile,
   at,
   core,
+  docUpdater,
   editor,
   mockCore,
   PROJECT,
@@ -273,6 +274,21 @@ describe('rename_symbol', () => {
     expect((await checkTo('m1')).canRewind).toBe(false)
   })
 
+  it('refuses when the live text of a file is older than the stored one', async () => {
+    const before = tree()
+    const { getStoredVersions } = tools.docUpdater
+    tools.docUpdater = {
+      ...tools.docUpdater,
+      getStoredVersions: async projectId =>
+        (await getStoredVersions(projectId)).set(at('sec.tex').id, 9),
+    }
+    const [result] = await send('m1', [['rename_symbol', RENAME]])
+    expect(result.status).toBe('error')
+    expect(result.error).toContain('sec.tex cannot be changed')
+    expect(asked).toEqual([])
+    expect(tree()).toEqual(before)
+  })
+
   it('is off when cross references are, and says so', async () => {
     core.canRename = false
     const [result] = await send('m1', [['rename_symbol', RENAME]])
@@ -497,6 +513,26 @@ describe('move_file', () => {
     expect(await errorOf('x.tex', 'Intro.tex')).toContain('File not found')
     expect(editor.moveEntity).not.toHaveBeenCalled()
     expect(editor.mkdirp).not.toHaveBeenCalled()
+  })
+
+  it('keeps the file in its folder when only a new name is given', async () => {
+    addDoc('chapters/two.tex', 'Two')
+    const moved = await run('move_file', {
+      path: 'chapters/two.tex',
+      newPath: 'three.tex',
+    })
+    expect(moved.path).toBe('chapters/three.tex')
+    const { error } = await preview('move_file', {
+      path: 'chapters/three.tex',
+      newPath: 'chapters',
+    })
+    expect(error).toContain('is a folder')
+    // The main folder is still reachable
+    await run('move_file', { path: moved.path, newPath: '/four.tex' })
+    expect(textAt('four.tex')).toBe('Two')
+    await run('move_file', { path: 'four.tex', newPath: 'chapters/four.tex' })
+    await run('move_file', { path: 'chapters/four.tex', newPath: 'four.tex' })
+    expect(textAt('four.tex')).toBe('Two')
   })
 
   it('can change only the case of a name, and reads \\ as /', async () => {
@@ -1427,6 +1463,46 @@ describe('what the model reads', () => {
     expect(text).toContain('deleted c.tex')
     expect(text).toContain('delete_file d.tex rejected: no')
   })
+})
+
+describe('a user whose changes are tracked', () => {
+  const trackedArgs = () =>
+    docUpdater.setDocument.mock.calls.map(args => [args[5], args[7]])
+
+  beforeEach(() => {
+    core.trackChanges = { [USER]: true }
+    addDoc('main.tex', '\\title{Old}\n\\label{fig:a}')
+    docUpdater.setDocument.mockClear()
+  })
+
+  it('gets the edit as tracked changes, and a rewind that clears them', async () => {
+    const args = { path: 'main.tex', oldText: 'Old', newText: 'New' }
+    const [result] = await send('m1', [['edit_file', args]])
+    expect(result).toMatchObject({ status: 'applied', isTracked: true })
+    expect(renderToolResult('edit_file', result)).toContain('track changes on')
+    expect((await rewindTo('m1')).failedFiles).toEqual([])
+    expect(textAt('main.tex')).toContain('\\title{Old}')
+    expect(trackedArgs()).toEqual([
+      [true, undefined],
+      [true, true],
+    ])
+  })
+
+  it('gets a rename as tracked changes', async () => {
+    const [result] = await send('m1', [['rename_symbol', RENAME]])
+    expect(result).toMatchObject({ status: 'renamed', isTracked: true })
+    expect(renderToolResult('rename_symbol', result)).toContain('track changes on')
+    expect(trackedArgs()).toEqual([[true, false]])
+  })
+})
+
+it('gives the line of an edit that the user declined', async () => {
+  addDoc('main.tex', 'one\ntwo\nthree')
+  const args = { path: 'main.tex', oldText: 'three', newText: '3' }
+  const [result] = await send('m1', [['edit_file', args]], {
+    decide: () => ({ accepted: false }),
+  })
+  expect(result).toMatchObject({ status: 'rejected', startLine: 3 })
 })
 
 describe('what a rewind leaves alone', () => {

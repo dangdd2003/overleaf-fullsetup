@@ -200,6 +200,14 @@ describe('summarise with settings tools', function () {
     )
     expect(summary.action).to.equal('Configured project settings (failed)')
   })
+
+  it('names the file of an edit that failed', function () {
+    const summary = summarise(
+      { id: '1', name: 'edit_file', args: { path: 'main.tex', newText: 'a' }, result: { error: 'no' }, isError: true },
+      fakeT
+    )
+    expect(summary).to.include({ action: 'Edited file (failed)', target: 'main.tex', isFile: true })
+  })
 })
 
 describe('summarise with PDF tools', function () {

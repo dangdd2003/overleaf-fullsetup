@@ -156,7 +156,11 @@ export const AiAssistRightPanel: FC<{ order?: number }> = ({ order = 3 }) => {
         id={PANEL_ID}
         order={order}
         defaultSize={20}
-        minSize={5}
+        // Dragged narrower than a readable chat, the panel stops there, and
+        // collapses past half of it
+        minSize={
+          groupWidth && !narrow ? (MIN_PANEL_WIDTH / groupWidth) * 100 : 5
+        }
         maxSize={narrow ? 95 : 80}
         collapsible
         ref={panelRef}

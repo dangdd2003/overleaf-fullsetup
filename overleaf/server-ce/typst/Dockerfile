@@ -8,14 +8,21 @@
 # For a new release, add it to versions.txt and to typstVersions in web's
 # config/settings.defaults.js. Keep the others: projects name them
 
-FROM ubuntu:26.04 AS build
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends ca-certificates gcc libc6-dev python3
 # The init process of the container: texlive/compiler-init/README.md
+FROM ubuntu:26.04 AS compiler-init
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends ca-certificates gcc libc6-dev
 RUN --mount=type=bind,source=texlive/compiler-init/src,target=/src sh /src/build.sh
+
+# Typst download: matches server-ce/Dockerfile typst-download stage for registry cache sharing
+FROM ubuntu:26.04 AS typst-download
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends ca-certificates python3
 COPY typst/install-typst.py typst/versions.txt /tmp/
-RUN python3 /tmp/install-typst.py /tmp/versions.txt && \
-    mkdir /typst-old && cd /usr/local/bin && \
+RUN python3 /tmp/install-typst.py /tmp/versions.txt
+
+FROM typst-download AS typst-split
+RUN mkdir /typst-old && cd /usr/local/bin && \
     mv typst-0.[89].* typst-0.1[0-4].* /typst-old/
 
 # Google Fonts that Typst templates and Vietnamese documents ask for, all with
@@ -120,13 +127,13 @@ RUN export DEBIAN_FRONTEND=noninteractive && \
     test -e /usr/share/fonts/truetype/msttcorefonts/Arial.ttf && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
-COPY --from=fonts /fonts /usr/share/fonts/truetype/google-fonts
-COPY --from=build /compiler-init/compiler-init /compiler-init/compiler-init
+COPY --link --from=fonts /fonts /usr/share/fonts/truetype/google-fonts
+COPY --link --from=compiler-init /compiler-init/compiler-init /compiler-init/compiler-init
 # The releases that stay as they are have a layer of their own, so an update of
 # the image does not download them again. With --link, neither does one after a
 # change of the layers above
-COPY --link --from=build /typst-old/ /usr/local/bin/
-COPY --link --from=build /usr/local/bin/ /usr/local/bin/
+COPY --link --from=typst-split /typst-old/ /usr/local/bin/
+COPY --link --from=typst-split /usr/local/bin/ /usr/local/bin/
 
 ENV HOME=/tmp
 

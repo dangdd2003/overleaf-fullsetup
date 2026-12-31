@@ -16,8 +16,12 @@ vi.mock('../../../../../app/src/infrastructure/RedisWrapper.mjs', () => ({
       get: async key => fake.cache.get(key) ?? null,
       set: async (key, value) => fake.cache.set(key, value),
       del: async key => fake.cache.delete(key),
-      incr: async key =>
-        fake.cache.set(key, String(Number(fake.cache.get(key) ?? 0) + 1)),
+      defineCommand: () => {},
+      referencesNoteVersion: async (key, version) =>
+        fake.cache.set(
+          key,
+          String(Math.max(Number(fake.cache.get(key) ?? 0), version))
+        ),
     }),
   },
 }))
@@ -174,6 +178,16 @@ describe('searchProvider', () => {
     )
     await searchProvider('u', 'zotero', 'deep')
     expect(fake.searchItems).toHaveBeenCalledTimes(2)
+  })
+
+  it('never uses results from before a drop again, even once its marker has expired', async () => {
+    const marker = 'references:search:generation:mendeley:u'
+    for (let i = 0; i < 3; i++) {
+      await dropSearchCache('u', 'mendeley')
+      await searchProvider('u', 'mendeley', 'deep')
+      fake.cache.delete(marker)
+    }
+    expect(fake.searchDocuments).toHaveBeenCalledTimes(3)
   })
 
   it('shares one request between searches for the same thing', async () => {

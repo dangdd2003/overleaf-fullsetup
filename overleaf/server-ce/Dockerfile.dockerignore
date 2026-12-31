@@ -1,5 +1,5 @@
 # BuildKit uses this instead of a context .dockerignore when building with
-# --file server-ce/Dockerfile(.slim). Keeps standalone services, tests,
+# --file server-ce/Dockerfile. Keeps standalone services, tests,
 # dev tooling, and generated frontend build artifacts out of the image.
 .DS_Store
 .git/

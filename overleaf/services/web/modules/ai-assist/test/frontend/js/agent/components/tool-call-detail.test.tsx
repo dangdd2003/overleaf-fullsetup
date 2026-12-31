@@ -79,7 +79,8 @@ describe('ToolCallDetailView', function () {
     render(<ToolCallDetailView call={call} />)
     const alert = screen.getByRole('alert')
     expect(alert.classList.contains('ai-assist-tool-detail-error')).to.be.true
-    expect(alert.textContent).to.contain('Text not found in main.tex')
+    // The tool's own text is for the model
+    expect(alert.textContent).to.contain('The tool execution failed.')
   })
 
   it('renders compile log errors with file and line', function () {

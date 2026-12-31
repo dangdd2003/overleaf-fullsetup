@@ -402,7 +402,7 @@ async function putBack(renamed, write, projectId, skipped) {
         await DocumentUpdaterHandler.promises.getDocument(projectId, doc.docId)
       // Not when someone has typed in it since
       done =
-        lines.join('\n') === doc.after && (await write(doc, doc.text, version))
+        lines.join('\n') === doc.after && (await write(doc, doc.text, version, true))
     } catch (err) {
       logger.warn(
         { err, projectId, docId: doc.docId },
@@ -449,17 +449,29 @@ export async function apply(
     }
   }
 
-  const write = async ({ docId }, text, version) => {
-    const result = await DocumentUpdaterHandler.promises.setDocument(
-      projectId,
-      docId,
-      userId,
-      text.split('\n'),
-      SOURCE,
-      trackChanges,
-      version
-    )
-    return !result?.versionConflict
+  const write = async ({ docId }, text, version, undoing = false) => {
+    try {
+      const result = await DocumentUpdaterHandler.promises.setDocument(
+        projectId,
+        docId,
+        userId,
+        text.split('\n'),
+        SOURCE,
+        trackChanges,
+        version,
+        undoing
+      )
+      return !result?.versionConflict
+    } catch (err) {
+      // The live text is changed before it is saved, and saved again later
+      const { lines } = await DocumentUpdaterHandler.promises.getDocument(
+        projectId,
+        docId
+      )
+      if (lines.join('\n') !== text) throw err
+      logger.warn({ err, projectId, docId }, 'document renamed but not saved yet')
+      return true
+    }
   }
 
   let blocked = false

@@ -1,44 +1,13 @@
 import { describe, it, beforeEach } from 'vitest'
 import { expect } from 'chai'
 import { AiAssistRunStore } from '../../../app/src/AiAssistRunStore.mjs'
+import { fakeRedis } from './helpers/fakeRunRedis.mjs'
 
 describe('AiAssistRunStore mode support', () => {
-  let mockRedis
   let store
 
   beforeEach(() => {
-    const data = new Map()
-    mockRedis = {
-      hset: async (key, fieldOrObj, val) => {
-        let entry = data.get(key) || {}
-        if (typeof fieldOrObj === 'object') {
-          entry = { ...entry, ...fieldOrObj }
-        } else {
-          entry[fieldOrObj] = val
-        }
-        data.set(key, entry)
-      },
-      hgetall: async key => data.get(key) || {},
-      hget: async (key, field) => (data.get(key) || {})[field] ?? null,
-      hincrby: async (key, field, by) => {
-        const entry = data.get(key) || {}
-        entry[field] = String(Number(entry[field] || 0) + by)
-        data.set(key, entry)
-        return Number(entry[field])
-      },
-      sadd: async () => {},
-      srem: async () => {},
-      expire: async () => {},
-      eval: async (_lua, _numKeys, key, status, heartbeat) => {
-        const entry = data.get(key) || {}
-        if (entry.status === 'awaitingApproval') entry.status = status
-        entry.pendingApproval = ''
-        entry.heartbeat = heartbeat
-        data.set(key, entry)
-        return 1
-      },
-    }
-    store = new AiAssistRunStore(mockRedis)
+    store = new AiAssistRunStore(fakeRedis())
   })
 
   it('stores and retrieves mode on createRun', async () => {
@@ -98,81 +67,79 @@ describe('AiAssistRunStore mode support', () => {
 })
 
 describe('AiAssistRunStore event retention', () => {
-  it('gives the seq key and events list the run TTL when it writes an event', async () => {
-    const expires = []
-    const store = new AiAssistRunStore({
-      incr: async () => 1,
-      rpush: async () => 1,
-      publish: async () => 1,
-      hincrby: async () => 1,
-      hset: async () => 1,
-      expire: async (key, ttl) => {
-        expires.push([key, ttl])
-        return 1
-      },
-    })
+  const DAY = 24 * 3600
+  const seqKey = 'ai-assist:run:run_1:seq'
+  const eventsKey = 'ai-assist:run:run_1:events'
+  let redis
+  let store
 
-    await store.appendEvent('run_ttl', { type: 'text', text: 'hi' })
-
-    const seqExpire = expires.find(([key]) => key === 'ai-assist:run:run_ttl:seq')
-    const eventsExpire = expires.find(
-      ([key]) => key === 'ai-assist:run:run_ttl:events'
-    )
-    expect(seqExpire?.[1]).to.be.above(0)
-    expect(eventsExpire?.[1]).to.equal(seqExpire[1])
+  beforeEach(async () => {
+    redis = fakeRedis()
+    store = new AiAssistRunStore(redis)
+    await store.createRun({ runId: 'run_1', projectId: 'p', userId: 'u' })
+    redis.expireCalls.length = 0
   })
 
-  it('batches rpush, publish, and periodic expire through pipeline when available', async () => {
-    const calls = []
-    let seq = 0
-    const makePipeline = () => {
-      const pipe = {
-        rpush: (...args) => (calls.push(['rpush', ...args]), pipe),
-        publish: (...args) => (calls.push(['publish', ...args]), pipe),
-        expire: (...args) => (calls.push(['expire', ...args]), pipe),
-        exec: async () => (calls.push(['exec']), []),
-      }
-      return pipe
-    }
-    const store = new AiAssistRunStore({
-      incr: async () => ++seq,
-      pipeline: makePipeline,
-      hset: async () => 1,
-    })
-
-    await store.appendEvent('run_pipe', { type: 'text', text: 'first' })
-    expect(calls.map(c => c[0])).to.deep.equal([
-      'rpush',
-      'publish',
-      'expire',
-      'expire',
-      'exec',
+  it('sets the expiry of the events once, with the first one', async () => {
+    await store.appendEvent('run_1', { type: 'text', text: 'one' })
+    await store.appendEvent('run_1', { type: 'text', text: 'two' })
+    expect(redis.expireCalls).to.deep.equal([
+      { key: seqKey, ttl: 7 * DAY },
+      { key: eventsKey, ttl: 7 * DAY },
     ])
-
-    calls.length = 0
-    await store.appendEvent('run_pipe', { type: 'text', text: 'second' })
-    expect(calls.map(c => c[0])).to.deep.equal(['rpush', 'publish', 'exec'])
+    expect(await store.getEvents('run_1', 1)).to.deep.equal([
+      { seq: 2, event: { type: 'text', text: 'two' } },
+    ])
   })
 
-  it.each([
-    ['a failed command', [[null, 1], [new Error('OOM command not allowed'), null]], /OOM/],
-    ['a pipeline that did not run', null, /could not be stored/],
-  ])('rejects an event lost to %s', async (_case, results, message) => {
-    const pipe = {
-      rpush: () => pipe,
-      publish: () => pipe,
-      expire: () => pipe,
-      exec: async () => results,
+  it.each(['done', 'stopped', 'error'])(
+    'keeps the events of a run that is %s as long as its record',
+    async status => {
+      await store.appendEvent('run_1', { type: 'turnFinished' })
+      redis.expireCalls.length = 0
+      await store.updateStatus('run_1', status)
+      expect(redis.expireCalls).to.deep.equal([])
+      expect((await store.getRun('run_1')).status).to.equal(status)
+      expect(await store.getActiveRuns()).to.deep.equal([])
+      expect(await store.getActiveRunsForUser('u')).to.deep.equal([])
     }
-    const store = new AiAssistRunStore({
-      incr: async () => 1,
-      pipeline: () => pipe,
-      hset: async () => 1,
-    })
+  )
+
+  it('finds every event of a run the version before this one was writing', async () => {
+    // It numbered and stored in two steps: number 2 was lost between them, and
+    // 5 was stored before 4
+    redis.lists.set('ai-assist:run:r1:events', [1, 3, 5, 4, 6].map(seq =>
+      JSON.stringify({ seq, event: { type: 'text', text: String(seq) } })
+    ))
+    const after = async since =>
+      (await store.getEvents('r1', since)).map(({ seq }) => seq).sort()
+    expect(await after(3)).to.deep.equal([4, 5, 6])
+    expect(await after(4)).to.deep.equal([5, 6])
+    expect(await after(5)).to.deep.equal([6])
+  })
+
+  it('does not bring back a purged run when its last writes land', async () => {
+    await store.appendEvent('run_1', { type: 'text', text: 'hi' })
+    await store.purgeUserRuns('u')
+
+    await store.setPhase('run_1', 'idle')
+    await store.removeWatcher('run_1')
+    await store.touchHeartbeat('run_1', 0)
+    await store.appendEvent('run_1', { type: 'turnFinished' })
+    await store.updateStatus('run_1', 'stopped')
+
+    expect(await store.getRun('run_1')).to.equal(null)
+    expect(await store.hasEvents('run_1')).to.equal(false)
+  })
+
+  it('rejects an event that Redis did not store', async () => {
+    redis.aiRunAppend = async () => {
+      throw new Error('OOM command not allowed')
+    }
     const err = await store
-      .appendEvent('run_lost', { type: 'text', text: 'hi' })
+      .appendEvent('run_1', { type: 'text', text: 'hi' })
       .catch(e => e)
     expect(err).to.be.instanceOf(Error)
-    expect(err.message).to.match(message)
+    expect(err.message).to.match(/OOM/)
   })
 })

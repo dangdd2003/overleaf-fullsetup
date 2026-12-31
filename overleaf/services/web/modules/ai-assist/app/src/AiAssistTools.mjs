@@ -55,9 +55,11 @@ import {
   runCollaboratorTool,
 } from './AiAssistCollaboratorTools.mjs'
 import {
+  outdatedRefusal,
   previewFileChange,
   runFileChange,
   searchLibrary,
+  UNKNOWN_STORAGE_RESULT,
 } from './AiAssistFileTools.mjs'
 
 // A tool call reads the project through one snapshot: one flush plus one bulk
@@ -91,9 +93,6 @@ const OBJECT_ID_RE = /^[0-9a-f]{24}$/i
 const MAX_PDF_BOXES = 200
 const MAX_PDF_PAGE = 10_000
 const MAX_PDF_POINTS = 100_000
-// Free text the model may store on the account: a name, not a document
-const ACCOUNT_TEXT_CHARS = 100
-const accountText = value => String(value).slice(0, ACCOUNT_TEXT_CHARS)
 const BUILD_ID_RE = /^[a-f0-9]+-[a-f0-9]+$/
 const CLSI_SERVER_ID_RE = /^[a-z0-9-]+$/
 
@@ -180,6 +179,44 @@ export const LIGHT_EDITOR_THEMES = new Set([
   'tomorrow',
   'xcode',
 ])
+
+// The values the settings menu offers. The account's settings follow the user
+// into every project, where the model reads them back: free text in them would
+// carry what one project holds, or an instruction, into all the others.
+const EDITOR_THEMES = [...DARK_EDITOR_THEMES, ...LIGHT_EDITOR_THEMES]
+const FONT_FAMILIES = ['monaco', 'lucida', 'opendyslexicmono']
+const LINE_HEIGHTS = ['compact', 'normal', 'wide']
+const FONT_SIZES = [10, 11, 12, 13, 14, 16, 18, 20, 22, 24]
+const PDF_VIEWERS = ['pdfjs', 'native']
+const EDITOR_MODES = ['none', 'default', 'vim', 'emacs']
+const ON_OFF = [true, false]
+// What is stored for each name of an overall theme
+const OVERALL_THEMES = new Map([
+  ['', ''],
+  ['dark', ''],
+  ['default', ''],
+  ['light', 'light-'],
+  ['light-', 'light-'],
+  ['system', 'system'],
+])
+const overallThemeOf = value =>
+  OVERALL_THEMES.get(String(value).toLowerCase().trim())
+
+/** The setting whose value is not one of the allowed ones, as an error. */
+function refuseUnknownValues(args, allowed) {
+  const key = Object.keys(allowed).find(
+    k => args[k] != null && !allowed[k].includes(args[k])
+  )
+  return key
+    ? {
+        error: `Unsupported value for ${key}. Nothing was changed. list_available_settings has the allowed values.`,
+      }
+    : null
+}
+
+/** The stored value when it is one of the allowed ones, else the default. */
+const knownValue = (allowed, value, fallback) =>
+  allowed.includes(value) ? value : fallback
 
 const ALLOWED_COMPILER_KEYS = new Set([
   'compiler',
@@ -587,6 +624,56 @@ function cleanOldText(text) {
   return unescapeCommands(cleanLineNumbers(text))
 }
 
+// JSON reads "\\title" with one backslash as a tab and "itle"
+const LOST_COMMANDS = { '\t': '\\t', '\b': '\\b', '\f': '\\f', '\r': '\\r' }
+
+/** The text with the backslashes that the model's JSON lost. */
+function restoreCommands(text) {
+  return text.replace(/[\t\b\f\r](?=[a-zA-Z])/g, char => LOST_COMMANDS[char])
+}
+
+/**
+ * newText with the same mistakes put right as in the quote, for a quote whose
+ * commands were found only after that. `matched` is what the document has.
+ */
+function fitCommands(newText, anchor, matched) {
+  if (anchor === matched) return newText
+  // A tab before a word is indentation, unless the document has that command
+  const commands = matched.match(/\\[a-zA-Z]+/g) ?? []
+  const isLost = (anchor.match(/[\t\b\f\r][a-zA-Z]+/g) ?? []).some(word =>
+    commands.includes(restoreCommands(word))
+  )
+  const text = isLost ? restoreCommands(newText) : newText
+  return text.replace(/(?<!\\)\\(\\[a-zA-Z@]+)/g, (doubled, command) =>
+    anchor.includes(doubled) && !matched.includes(doubled) ? command : doubled
+  )
+}
+
+const ROW_END = /[ \t]*\\+\s*$/
+
+/**
+ * The quoted lines where only the end of the row differs: the last row of a table
+ * often has no "\\\\", but its quote does. Whole lines only, in one place only.
+ */
+function findRowWithOtherEnd(docText, quote) {
+  if (!ROW_END.test(quote)) return null
+  const row = quote.replace(ROW_END, '')
+  if (!row.trim()) return null
+  const restOfLine = /([ \t]*\\*)[ \t]*(?=\n|$)/y
+  let found = null
+  let at = docText.indexOf(row)
+  for (; at !== -1; at = docText.indexOf(row, at + 1)) {
+    const lineStart = at === 0 ? 0 : docText.lastIndexOf('\n', at - 1) + 1
+    restOfLine.lastIndex = at + row.length
+    const rest = restOfLine.exec(docText)
+    if (!rest || docText.slice(lineStart, at).trim()) continue
+    if (found) return null
+    const rowEnd = rest[1].trimEnd()
+    found = { charStart: at, charEnd: at + row.length + rowEnd.length, rowEnd }
+  }
+  return found
+}
+
 function tokenizeCode(str) {
   const tokens = []
   const re = /\\[a-zA-Z@]+|[^\s\\{}]+|[\\{}]/g
@@ -642,12 +729,16 @@ function findWhitespaceAgnosticAnchor(haystack, needle) {
 
 /**
  * The quoted text as given, then without line numbers and, in a LaTeX file,
- * without doubled backslashes. `wholeText` is the document when docText is only
+ * with the backslashes that JSON doubled or lost put right. `wholeText` is the document when docText is only
  * a part of it: line numbers count from its start.
  */
 function anchorForms(anchor, { latex = true, wholeText }) {
   const bare = unnumberAnchor(wholeText, anchor)
-  return [...new Set([anchor, bare, latex ? unescapeCommands(bare) : bare])]
+  if (!latex) return [...new Set([anchor, bare])]
+  const forms = [anchor, bare, unescapeCommands(bare)]
+  // In a document with tabs, one in newText can be meant
+  if (!wholeText.includes('\t')) forms.push(restoreCommands(bare))
+  return [...new Set(forms)]
 }
 
 /**
@@ -669,6 +760,14 @@ function locateAnchorInText(docText, anchor, { latex, wholeText = docText } = {}
   for (const form of forms) {
     if (occursOnce(docText, form)) {
       return { type: form === anchor ? 'exact' : 'cleaned', anchor: form }
+    }
+  }
+
+  for (const form of latex ? forms : []) {
+    const row = findRowWithOtherEnd(docText, form)
+    if (row) {
+      const anchor = docText.slice(row.charStart, row.charEnd)
+      return { type: 'cleaned', anchor, ...row }
     }
   }
 
@@ -1412,6 +1511,10 @@ export class AiAssistTools {
     return null
   }
 
+  _spellCheckLanguages() {
+    return (this.settings?.languages || []).map(({ code }) => code)
+  }
+
   async _loadUserForAce(userId) {
     try {
       return (await this.userModel.findById(userId).exec()) || null
@@ -2074,12 +2177,23 @@ export class AiAssistTools {
       }
       matchEnd = matchStart + matchedAnchor.length
     }
+    let fittedText = newText
+    if (search.latex) {
+      fittedText = fitCommands(
+        newText,
+        targetAnchor,
+        baseText.slice(matchStart, matchEnd)
+      )
+      if (targetMatch.rowEnd !== undefined) {
+        fittedText = fittedText.replace(ROW_END, targetMatch.rowEnd)
+      }
+    }
     const replacement = fitReplacement(
       baseText,
       matchStart,
       matchEnd,
       targetAnchor,
-      newText,
+      fittedText,
       ['exact', 'cleaned'].includes(targetMatch.type)
     )
     // Slice-based splice: String.replace would read $&, $$, $` and $' in
@@ -2400,6 +2514,9 @@ export class AiAssistTools {
     ) {
       return DRIFTED_EDIT_RESULT
     }
+    // Read before the live version, which can only be newer after that
+    const stored = await this._storedVersions(projectId)
+    if (!stored) return UNKNOWN_STORAGE_RESULT
     // Compare text and pass the corresponding version to the updater,
     // which checks it under the same lock used to apply the edit.
     const fresh = await this.docUpdater.getDocument(projectId, plan.doc._id, -1)
@@ -2411,8 +2528,24 @@ export class AiAssistTools {
     ) {
       return DRIFTED_EDIT_RESULT
     }
+    const outdated = outdatedRefusal(stored, {
+      docId: plan.doc._id,
+      path: plan.path,
+      version: fresh.version,
+    })
+    if (outdated) return outdated
     commitPoint(signal, onCommit)
-    const result = await write(fresh.version)
+    let result
+    try {
+      result = await write(fresh.version)
+    } catch (err) {
+      this.invalidateSnapshot(projectId)
+      if (!(await this._isWritten(projectId, plan))) throw err
+      logger.warn({ err, projectId, path: plan.path }, '[AiAssist] edit made but not saved')
+      throw new Error(
+        `The change is in ${plan.path}, but the server could not save it to storage. Do not make it again. Stop changing this file, and tell the user that the last change is not saved yet.`
+      )
+    }
     if (result?.versionConflict) return DRIFTED_EDIT_RESULT
     this.invalidateSnapshot(projectId)
     const newLines = plan.newText ? plan.newText.split('\n').length : 1
@@ -2429,6 +2562,34 @@ export class AiAssistTools {
       oldText: plan.oldText,
       ...describeAppliedEdit(plan),
       ...(plan.note ? { note: plan.note } : {}),
+      ...(result?.isTracked ? { isTracked: true } : {}),
+    }
+  }
+
+  /** The stored version of each document, or null when it cannot be read. */
+  async _storedVersions(projectId) {
+    if (!this.docUpdater.getStoredVersions) return new Map()
+    try {
+      return await this.docUpdater.getStoredVersions(projectId)
+    } catch (err) {
+      if (err.code === 'accessRevoked') throw err
+      logger.warn({ err, projectId }, '[AiAssist] stored versions not read')
+      return null
+    }
+  }
+
+  /**
+   * Whether the live text is what the plan would make. The updater changes the
+   * live text before it saves it, so a write that failed can be there.
+   */
+  async _isWritten(projectId, plan) {
+    const text = plan.lines.join('\n')
+    if (text === plan.baseText) return false
+    try {
+      const live = await this.docUpdater.getDocument(projectId, plan.doc._id, -1)
+      return live?.lines?.join('\n') === text
+    } catch {
+      return false
     }
   }
 
@@ -3260,7 +3421,6 @@ export class AiAssistTools {
               userId,
               plan.lines,
               'ai-assist',
-              false,
               version
             )
         )
@@ -3822,29 +3982,39 @@ export class AiAssistTools {
             },
             appearance: {
               overallTheme:
-                ace.overallTheme === ''
-                  ? 'dark'
-                  : ace.overallTheme === 'light-'
-                    ? 'light'
-                    : ace.overallTheme || 'system',
-              editorTheme: ace.theme || 'textmate',
-              editorLightTheme: ace.lightTheme || 'textmate',
-              editorDarkTheme: ace.darkTheme || 'overleaf_dark',
+                { '': 'dark', 'light-': 'light', system: 'system' }[
+                  overallThemeOf(ace.overallTheme ?? 'system')
+                ] ?? 'system',
+              editorTheme: knownValue(EDITOR_THEMES, ace.theme, 'textmate'),
+              editorLightTheme: knownValue(
+                EDITOR_THEMES,
+                ace.lightTheme,
+                'textmate'
+              ),
+              editorDarkTheme: knownValue(
+                EDITOR_THEMES,
+                ace.darkTheme,
+                'overleaf_dark'
+              ),
               darkModePdf: ace.darkModePdf ?? false,
               fontSize: ace.fontSize != null ? Number(ace.fontSize) : 12,
-              fontFamily: ace.fontFamily || null,
-              lineHeight: ace.lineHeight || null,
+              fontFamily: knownValue(FONT_FAMILIES, ace.fontFamily, null),
+              lineHeight: knownValue(LINE_HEIGHTS, ace.lineHeight, null),
             },
             editor: {
-              mode: ace.mode || 'none',
+              mode: knownValue(EDITOR_MODES, ace.mode, 'none'),
               autoComplete: ace.autoComplete ?? true,
               autoPairDelimiters: ace.autoPairDelimiters ?? true,
               syntaxValidation: ace.syntaxValidation ?? true,
-              pdfViewer: ace.pdfViewer || 'pdfjs',
+              pdfViewer: knownValue(PDF_VIEWERS, ace.pdfViewer, 'pdfjs'),
               mathPreview: ace.mathPreview ?? true,
               breadcrumbs: ace.breadcrumbs ?? true,
               editorTabs: ace.editorTabs ?? true,
-              spellCheckLanguage: ace.spellCheckLanguage || 'en',
+              spellCheckLanguage: knownValue(
+                this._spellCheckLanguages(),
+                ace.spellCheckLanguage || 'en',
+                'en'
+              ),
             },
             spelling: {
               spellCheckLanguage: project.spellCheckLanguage || null,
@@ -3870,14 +4040,26 @@ export class AiAssistTools {
           }
         }
 
-        const validKeys = providedKeys.filter(k =>
-          ALLOWED_APPEARANCE_KEYS.has(k)
+        const validKeys = providedKeys.filter(
+          k => ALLOWED_APPEARANCE_KEYS.has(k) && args[k] != null
         )
         if (validKeys.length === 0) {
           return {
             error: 'Supply at least one valid appearance setting to configure.',
           }
         }
+        const overallTheme = overallThemeOf(args.overallTheme)
+        const refusal = refuseUnknownValues(args, {
+          overallTheme: overallTheme === undefined ? [] : [args.overallTheme],
+          editorTheme: EDITOR_THEMES,
+          editorLightTheme: EDITOR_THEMES,
+          editorDarkTheme: EDITOR_THEMES,
+          darkModePdf: ON_OFF,
+          fontSize: FONT_SIZES,
+          fontFamily: FONT_FAMILIES,
+          lineHeight: LINE_HEIGHTS,
+        })
+        if (refusal) return refusal
 
         const user = await this._loadUserForAce(userId)
         if (!user) return { error: 'User not found' }
@@ -3885,62 +4067,35 @@ export class AiAssistTools {
         user.ace = user.ace || {}
         const updated = {}
 
-        if (args.overallTheme !== undefined) {
-          const lower = String(args.overallTheme).toLowerCase().trim()
-          let norm = accountText(args.overallTheme)
-          if (lower === 'dark' || lower === 'default') norm = ''
-          else if (lower === 'light' || lower === 'light-') norm = 'light-'
-          else if (lower === 'system') norm = 'system'
-          user.ace.overallTheme = norm
-          updated.overallTheme = norm
+        if (args.overallTheme != null) {
+          user.ace.overallTheme = overallTheme
+          updated.overallTheme = overallTheme
         }
-        if (args.editorTheme !== undefined) {
-          const themeName = accountText(args.editorTheme)
+        if (args.editorTheme != null) {
+          const themeName = args.editorTheme
           user.ace.theme = themeName
           updated.editorTheme = themeName
-          if (
-            args.editorDarkTheme === undefined &&
-            (DARK_EDITOR_THEMES.has(themeName) ||
-              !LIGHT_EDITOR_THEMES.has(themeName))
-          ) {
+          if (args.editorDarkTheme == null && DARK_EDITOR_THEMES.has(themeName)) {
             user.ace.darkTheme = themeName
             updated.editorDarkTheme = themeName
           }
-          if (
-            args.editorLightTheme === undefined &&
-            (LIGHT_EDITOR_THEMES.has(themeName) ||
-              !DARK_EDITOR_THEMES.has(themeName))
-          ) {
+          if (args.editorLightTheme == null && LIGHT_EDITOR_THEMES.has(themeName)) {
             user.ace.lightTheme = themeName
             updated.editorLightTheme = themeName
           }
         }
-        if (args.editorLightTheme !== undefined) {
-          user.ace.lightTheme = accountText(args.editorLightTheme)
-          updated.editorLightTheme = user.ace.lightTheme
+        if (args.editorLightTheme != null) {
+          user.ace.lightTheme = args.editorLightTheme
+          updated.editorLightTheme = args.editorLightTheme
         }
-        if (args.editorDarkTheme !== undefined) {
-          user.ace.darkTheme = accountText(args.editorDarkTheme)
-          updated.editorDarkTheme = user.ace.darkTheme
+        if (args.editorDarkTheme != null) {
+          user.ace.darkTheme = args.editorDarkTheme
+          updated.editorDarkTheme = args.editorDarkTheme
         }
-        if (args.darkModePdf !== undefined) {
-          user.ace.darkModePdf = Boolean(args.darkModePdf)
-          updated.darkModePdf = user.ace.darkModePdf
-        }
-        if (args.fontSize !== undefined) {
-          const fs = Number(args.fontSize)
-          if (Number.isFinite(fs) && fs > 0) {
-            user.ace.fontSize = fs
-            updated.fontSize = fs
-          }
-        }
-        if (args.fontFamily !== undefined) {
-          user.ace.fontFamily = args.fontFamily ? accountText(args.fontFamily) : null
-          updated.fontFamily = user.ace.fontFamily
-        }
-        if (args.lineHeight !== undefined) {
-          user.ace.lineHeight = args.lineHeight ? accountText(args.lineHeight) : null
-          updated.lineHeight = user.ace.lineHeight
+        for (const key of ['darkModePdf', 'fontSize', 'fontFamily', 'lineHeight']) {
+          if (args[key] == null) continue
+          user.ace[key] = args[key]
+          updated[key] = args[key]
         }
 
         commitPoint(signal, onCommit)
@@ -4168,12 +4323,27 @@ export class AiAssistTools {
           }
         }
 
-        const validKeys = providedKeys.filter(k => ALLOWED_EDITOR_KEYS.has(k))
+        const validKeys = providedKeys.filter(
+          k => ALLOWED_EDITOR_KEYS.has(k) && args[k] != null
+        )
         if (validKeys.length === 0) {
           return {
             error: 'Supply at least one valid editor setting to configure.',
           }
         }
+        const refusal = refuseUnknownValues(args, {
+          mode: EDITOR_MODES,
+          autoComplete: ON_OFF,
+          autoPairDelimiters: ON_OFF,
+          syntaxValidation: ON_OFF,
+          pdfViewer: PDF_VIEWERS,
+          mathPreview: ON_OFF,
+          breadcrumbs: ON_OFF,
+          editorTabs: ON_OFF,
+          // Empty is off
+          spellCheckLanguage: ['', ...this._spellCheckLanguages()],
+        })
+        if (refusal) return refusal
 
         const user = await this._loadUserForAce(userId)
         if (!user) return { error: 'User not found' }
@@ -4181,53 +4351,11 @@ export class AiAssistTools {
         user.ace = user.ace || {}
         const updated = {}
 
-        if (args.mode !== undefined) {
-          const modeVal = String(args.mode)
-          if (!['default', 'vim', 'emacs'].includes(modeVal)) {
-            return {
-              error: `Invalid editor mode '${modeVal}'. Allowed: default, vim, emacs.`,
-            }
-          }
-          user.ace.mode = modeVal
-          updated.mode = user.ace.mode
-        }
-        if (args.autoComplete !== undefined) {
-          user.ace.autoComplete = Boolean(args.autoComplete)
-          updated.autoComplete = user.ace.autoComplete
-        }
-        if (args.autoPairDelimiters !== undefined) {
-          user.ace.autoPairDelimiters = Boolean(args.autoPairDelimiters)
-          updated.autoPairDelimiters = user.ace.autoPairDelimiters
-        }
-        if (args.syntaxValidation !== undefined) {
-          user.ace.syntaxValidation = Boolean(args.syntaxValidation)
-          updated.syntaxValidation = user.ace.syntaxValidation
-        }
-        if (args.pdfViewer !== undefined) {
-          const viewerVal = String(args.pdfViewer)
-          if (!['pdfjs', 'native'].includes(viewerVal)) {
-            return {
-              error: `Invalid pdfViewer '${viewerVal}'. Allowed: pdfjs, native.`,
-            }
-          }
-          user.ace.pdfViewer = viewerVal
-          updated.pdfViewer = user.ace.pdfViewer
-        }
-        if (args.mathPreview !== undefined) {
-          user.ace.mathPreview = Boolean(args.mathPreview)
-          updated.mathPreview = user.ace.mathPreview
-        }
-        if (args.breadcrumbs !== undefined) {
-          user.ace.breadcrumbs = Boolean(args.breadcrumbs)
-          updated.breadcrumbs = user.ace.breadcrumbs
-        }
-        if (args.editorTabs !== undefined) {
-          user.ace.editorTabs = Boolean(args.editorTabs)
-          updated.editorTabs = user.ace.editorTabs
-        }
-        if (args.spellCheckLanguage !== undefined) {
-          user.ace.spellCheckLanguage = accountText(args.spellCheckLanguage)
-          updated.spellCheckLanguage = user.ace.spellCheckLanguage
+        for (const key of validKeys) {
+          // The settings menu saves "default" when no keybindings are chosen
+          const value = args[key] === 'none' ? 'default' : args[key]
+          user.ace[key] = value
+          updated[key] = value
         }
 
         commitPoint(signal, onCommit)
@@ -4344,9 +4472,9 @@ export class AiAssistTools {
             overallThemes: ['system', 'light', 'dark'],
             editorThemes,
             fontFamilies,
-            lineHeights: ['compact', 'normal', 'wide'],
-            fontSizes: [10, 11, 12, 13, 14, 16, 18, 20, 24],
-            pdfViewers: ['pdfjs', 'native'],
+            lineHeights: LINE_HEIGHTS,
+            fontSizes: FONT_SIZES,
+            pdfViewers: PDF_VIEWERS,
           },
         }
       }
@@ -4546,7 +4674,8 @@ export class AiAssistTools {
             path: { type: 'string' },
             newPath: {
               type: 'string',
-              description: 'The whole new path, with the file name',
+              description:
+                'The whole new path, with the file name. A new name alone keeps the file in its folder; /name.tex is in the main folder',
             },
           },
           required: ['path', 'newPath'],

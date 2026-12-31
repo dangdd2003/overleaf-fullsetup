@@ -11,6 +11,7 @@ import {
   getDetachedRuns,
 } from '../../../../frontend/js/features/ai-assist/agent/background/background-run-client'
 import { followDetachedRun } from '../../../../frontend/js/features/ai-assist/agent/background/detached-run-follower'
+import { loadConversation } from '../../../../frontend/js/features/ai-assist/agent/conversation-store'
 
 describe('background-run-client', function () {
   let fakeFetch: sinon.SinonStub
@@ -146,6 +147,29 @@ describe('background-run-client', function () {
     fakeFetch.resolves({ ok: true, json: sinon.stub().resolves({ ok: true }) })
     await stopBackgroundRun('run-abc')
     expect(fakeFetch.firstCall.args[0]).to.equal('/ai-assist/runs/run-abc/stop')
+  })
+
+  it('sends a stop again when the server could not take it', async function () {
+    fakeFetch.onCall(0).resolves({ ok: false, status: 500 })
+    fakeFetch.onCall(1).rejects(new TypeError('Failed to fetch'))
+    fakeFetch.onCall(2).resolves({ ok: true, status: 200 })
+    await stopBackgroundRun('run-abc', 0)
+    expect(fakeFetch.callCount).to.equal(3)
+  })
+
+  it('reports a stop the server never took, and takes a run that is gone as stopped', async function () {
+    fakeFetch.resolves({ ok: false, status: 500 })
+    let failure: unknown
+    await stopBackgroundRun('run-abc', 0).catch(err => {
+      failure = err
+    })
+    expect(failure).to.be.an('error')
+    expect(fakeFetch.callCount).to.equal(3)
+
+    fakeFetch.resetHistory()
+    fakeFetch.resolves({ ok: false, status: 404 })
+    await stopBackgroundRun('run-abc', 0)
+    expect(fakeFetch.callCount).to.equal(1)
   })
 
   it('posts approval decisions', async function () {
@@ -529,5 +553,30 @@ describe('background-run-client', function () {
 
     expect(result).to.equal(false)
     expect(getDetachedRuns('proj-1')).to.not.have.property('chat-1')
+  })
+
+  it('leaves no tool card pending in a chat whose run is gone', async function () {
+    const instances = installFakeEventSource()
+    fakeFetch.resolves({ ok: false, status: 404 })
+    followDetachedRun({
+      projectId: 'proj-1',
+      chatId: 'chat-gone',
+      runId: 'run-gone',
+      startedAt: Date.now(),
+      transcript: [{ id: 'u0', role: 'user', text: 'hi' }],
+      mode: 'manual',
+    })
+    instances[0].onmessage({
+      data: JSON.stringify({
+        seq: 1,
+        event: { type: 'toolCallStarted', id: 'c1', name: 'read_file', args: {} },
+      }),
+    })
+    instances[0].onerror(new Event('error'))
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    const reply = loadConversation('proj-1', 'chat-gone').at(-1) as any
+    expect(reply.toolCalls[0].result.status).to.equal('stopped')
+    expect(reply.blocks[0].call.result.status).to.equal('stopped')
   })
 })

@@ -735,6 +735,10 @@ function referenceLines({ references, moreReferences }, heading) {
   ]
 }
 
+// The user's own typing is tracked too
+const TRACKED_NOTE =
+  ' The user has track changes on, so it waits in the review panel for someone to accept or reject it.'
+
 const RENDERERS = {
   list_comments(result) {
     if (!Array.isArray(result.comments)) return JSON.stringify(result)
@@ -1077,7 +1081,7 @@ const RENDERERS = {
       ? ` Later lines moved by ${result.lineDelta > 0 ? '+' : ''}${result.lineDelta}; use these line numbers, not ones read before this edit.`
       : ''
     const note = result.note ? ` ${result.note}` : ''
-    const header = `Applied to ${result.path}, ${where}.${shift}${note}`
+    const header = `Applied to ${result.path}, ${where}.${result.isTracked ? TRACKED_NOTE : ''}${shift}${note}`
     return result.excerpt
       ? [header, '```', result.excerpt, '```'].join('\n')
       : header
@@ -1233,7 +1237,7 @@ const RENDERERS = {
   rename_symbol(result) {
     if (result.status !== 'renamed') return JSON.stringify(result)
     return [
-      `Renamed the ${result.kind} ${result.from} to ${result.to}: ${result.total} change(s).`,
+      `Renamed the ${result.kind} ${result.from} to ${result.to}: ${result.total} change(s).${result.isTracked ? TRACKED_NOTE : ''}`,
       ...result.files.map(({ path, count }) => `${path}: ${count}`),
       ...(result.skipped.length > 0
         ? [

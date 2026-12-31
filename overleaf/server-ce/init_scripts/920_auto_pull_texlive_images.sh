@@ -7,14 +7,8 @@ if [ "${DOCKER_RUNNER:-$SANDBOXED_COMPILES}" != "true" ]; then
 fi
 
 # Auto-pull is off by default: then only warn about TeX Live images missing
-# from the Docker host (a quick check, logged with the startup output)
+# from the Docker host (a quick check, logged with the startup output). When it
+# is on, clsi pulls the images itself: AutoPullManager.js
 if [ "$TEX_LIVE_AUTO_PULL_ENABLED" != "true" ]; then
   timeout 60 node /overleaf/services/clsi/bin/auto-pull-texlive.mjs || true
-  exit 0
 fi
-
-echo "Starting background TeX Live image auto-pull..."
-mkdir -p /var/log/overleaf
-
-# Launch detached in background so my_init proceeds immediately to boot Nginx, Web, and CLSI
-nohup node /overleaf/services/clsi/bin/auto-pull-texlive.mjs >> /var/log/overleaf/auto-pull-texlive.log 2>&1 &

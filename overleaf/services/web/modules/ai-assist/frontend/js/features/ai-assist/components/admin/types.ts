@@ -226,10 +226,17 @@ export function toDraft(raw: Record<string, any> | null): ProviderDraft {
 }
 
 // A catalog limit belongs to an exact model on the current endpoint. On a
-// refresh honor a smaller deployment cap entered by the administrator, but
-// never carry either limit from a different model when metadata is missing.
+// refresh honor the window and a smaller output cap entered by the administrator,
+// but never carry either limit from a different model when metadata is missing.
 export function selectModel(draft: ProviderDraft, id: string, entry?: ProviderModel, inlineFast = false): ProviderDraft {
-  const same = id.trim() === (inlineFast ? draft.fastModel : draft.model).trim()
+  const typed = (inlineFast ? draft.fastModel : draft.model).trim()
+  // The catalog also matches a model typed by its label
+  const same = id.trim() === typed ||
+    Boolean(typed) && entry?.label.trim().toLowerCase() === typed.toLowerCase()
+  function contextWindow(current: string, reported?: number) {
+    const local = Number(current)
+    return same && Number.isSafeInteger(local) && local > 0 ? current : limit(current, reported)
+  }
   function limit(current: string, reported?: number) {
     if (!Number.isSafeInteger(reported) || !reported || reported < 1) return same ? current : ''
     const local = Number(current)
@@ -237,11 +244,11 @@ export function selectModel(draft: ProviderDraft, id: string, entry?: ProviderMo
   }
   return inlineFast ? {
     ...draft, fastModel: id,
-    fastContextWindow: limit(draft.fastContextWindow, entry?.contextWindow),
+    fastContextWindow: contextWindow(draft.fastContextWindow, entry?.contextWindow),
     fastMaxOutputTokens: limit(draft.fastMaxOutputTokens, entry?.maxOutputTokens),
   } : {
     ...draft, model: id, modelName: entry && entry.label !== entry.id ? entry.label : same ? draft.modelName : '',
-    contextWindow: limit(draft.contextWindow, entry?.contextWindow),
+    contextWindow: contextWindow(draft.contextWindow, entry?.contextWindow),
     maxOutputTokens: limit(draft.maxOutputTokens, entry?.maxOutputTokens),
   }
 }

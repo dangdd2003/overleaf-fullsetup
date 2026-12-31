@@ -134,6 +134,8 @@ export default function SuggestFixButton({
       id={`suggest-fix-${entryId}`}
       description={label}
       overlayProps={{ placement: 'bottom' }}
+      // Not over the suggestion opening below
+      hidden={loading}
     >
       <OLButton
         type="button"

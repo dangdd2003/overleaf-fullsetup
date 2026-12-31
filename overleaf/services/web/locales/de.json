@@ -4077,7 +4077,7 @@
   "ai_assist_writing_repeats_context": "Das Ergebnis wiederholt Text aus der Umgebung der Auswahl",
   "ai_assist_writing_tools": "Schreibwerkzeuge",
   "ai_assist_writing_tools_already_in_language": "Der Text ist bereits auf __language__.",
-  "ai_assist_writing_tools_back": "zurück",
+  "ai_assist_writing_tools_back": "Zurück",
   "ai_assist_writing_tools_cannot": "Diese Aktion gilt nicht für den ausgewählten Text.",
   "ai_assist_writing_tools_choose_settings": "Einstellungen wählen:",
   "ai_assist_writing_tools_copied": "Kopiert",
@@ -9063,5 +9063,18 @@
   "git_sync_synced": "Projekt mit __provider__ synchronisiert.",
   "nextcloud_sync_invalid_server": "Diese Adresse kann nicht verwendet werden. Gib eine öffentliche HTTPS-Adresse an, die Port 443 oder 8443 verwendet.",
   "nextcloud_sync_server_redirects": "Diese Adresse leitet auf eine andere weiter. Gib die endgültige Adresse deines Nextcloud-Servers ein.",
-  "nextcloud_sync_server_unreachable": "Unter dieser Adresse wurde kein Nextcloud-Server gefunden. Prüfe sie und versuche es erneut."
+  "nextcloud_sync_server_unreachable": "Unter dieser Adresse wurde kein Nextcloud-Server gefunden. Prüfe sie und versuche es erneut.",
+  "ai_assist_tool_file_outdated": "Bearbeiten Sie __path__ nicht weiter und wenden Sie sich an die Administration der Website. Der Editor hat eine ältere Kopie als der Server. Beim Speichern können Fehler auftreten oder neuerer Text überschrieben werden. Es wurde nichts geändert.",
+  "ai_assist_tool_file_unsaved": "Die Änderung ist in __path__ sichtbar, aber der Server hat sie nicht gespeichert. Bearbeiten Sie diese Datei nicht weiter und wiederholen Sie die Änderung nicht.",
+  "ai_assist_context_send_message": "Sende eine Nachricht, um die Kontextnutzung zu aktualisieren",
+  "ai_assist_empty_line_latex_reply": "Die Antwort enthielt LaTeX-Code, der in einer Typst-Datei nicht funktioniert. Bitte versuche es erneut.",
+  "ai_assist_error_stop_failed": "Die KI konnte nicht gestoppt werden. Sie nimmt möglicherweise noch Änderungen vor.",
+  "ai_assist_tool_call_skipped": "Dieser Schritt wurde übersprungen, weil Sie auf eine frühere Anfrage geantwortet haben.",
+  "ai_assist_tool_change_declined": "Sie haben diese Anfrage abgelehnt.",
+  "ai_assist_tool_edit_ambiguous": "Der zu bearbeitende Text kommt in __path__ mehrmals vor.",
+  "ai_assist_tool_edit_not_found": "Der zu bearbeitende Text wurde in __path__ nicht gefunden.",
+  "ai_assist_tool_server_http": "Der Server konnte die Anfrage nicht abschließen (HTTP __status__). Falls die Anfrage eine Datei oder einen Kommentar ändern sollte, prüfen Sie diese vor einem erneuten Versuch. Die Änderung wurde möglicherweise bereits übernommen.",
+  "ai_assist_tool_server_timeout": "Der Server hat nicht rechtzeitig geantwortet. Falls die Anfrage eine Datei oder einen Kommentar ändern sollte, prüfen Sie diese vor einem erneuten Versuch. Die Änderung wurde möglicherweise bereits übernommen.",
+  "ai_assist_tool_storage_unavailable": "Der Projektspeicher hat nicht geantwortet. Es wurde nichts geändert. Versuchen Sie es noch einmal. Falls es erneut fehlschlägt, unternehmen Sie keine weiteren Versuche.",
+  "ai_assist_tool_unavailable": "Dieses Werkzeug ist nicht verfügbar."
 }

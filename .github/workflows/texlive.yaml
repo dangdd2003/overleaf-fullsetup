@@ -1,18 +1,19 @@
-# Builds the TeX Live images of overleaf/server-ce/texlive, one per year, and
-# publishes them for amd64 and arm64:
-#   texlive-base:<year>   Ubuntu, fonts and R of the year
-#   texlive-full:<year>   TeX Live on top of it. Also tagged <year>_<date>, and
-#                         latest for the newest year
+# Builds texlive-base:<Ubuntu version> (GHCR only) and texlive-full:<year> (GHCR and
+# Docker Hub) for amd64 and arm64, also tagged with the date, and latest for the newest year.
+# A push builds the years whose folder or base changed. The files that all years share
+# (common, data, compiler-init, phitex, test) build nothing by themselves: run it manually.
 name: TeX Live Images
 
 on:
   push:
     branches: [main]
-    paths: [overleaf/server-ce/texlive/**]
+    paths:
+      - overleaf/server-ce/texlive/20[0-9][0-9]/**
+      - overleaf/server-ce/texlive/base/**
   workflow_dispatch:
     inputs:
       years:
-        description: Years to build, e.g. 2025 2026. Empty builds the years whose files changed, or all after a release of PhiTeX
+        description: Years to build, e.g. 2025 2026. Empty builds all
         type: string
         default: ''
       no_cache:
@@ -24,12 +25,15 @@ permissions:
   contents: read
 
 env:
+  # docker-bake.hcl reads it
+  TEXLIVE_MIRROR: ${{ vars.TEXLIVE_MIRROR || 'https://mirrors.mit.edu/CTAN/systems/texlive/tlnet' }}
   # The label that links a GHCR package to its repository
   SOURCE_URL: https://github.com/dangdd2003/overleaf-fullsetup
   BUILDX_NO_DEFAULT_ATTESTATIONS: 1
 
 defaults:
   run:
+    shell: bash
     working-directory: overleaf/server-ce/texlive
 
 jobs:
@@ -38,18 +42,94 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: read
-      packages: read
     outputs:
-      years: ${{ steps.plan.outputs.years }}
-      bases: ${{ steps.plan.outputs.bases }}
-      newest: ${{ steps.plan.outputs.newest }}
-      phitex: ${{ steps.plan.outputs.phitex }}
-      date: ${{ steps.plan.outputs.date }}
-      registry: ${{ steps.plan.outputs.registry }}
+      years: ${{ steps.select.outputs.years }}
+      bases: ${{ steps.select.outputs.bases }}
+      versions: ${{ steps.map.outputs.versions }}
+      newest: ${{ steps.map.outputs.newest }}
+      phitex: ${{ steps.map.outputs.phitex }}
+      date: ${{ steps.map.outputs.date }}
+      registry: ${{ steps.map.outputs.registry }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
+          sparse-checkout: overleaf/server-ce/texlive
+      - id: map
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          all=(20[0-9][0-9])
+          # {"2021": "20.04", ...}, from docker-bake.hcl
+          versions=$(docker buildx bake --print "${all[@]/#/full-}" | jq -c '.target
+            | with_entries(select(.key | startswith("full-")))
+            | with_entries(.key |= .[5:] | .value |= (.contexts.base | ltrimstr("target:base-") | sub("-"; ".")))')
+          filters=$(jq -c 'def path: ["overleaf/server-ce/texlive/\(.)/**"];
+            with_entries(.value = (.key | path) + ("base/\(.value)" | path))
+            + ([.[]] | unique | map({key: "base-\(.)", value: ("base/\(.)" | path)}) | from_entries)' <<< "$versions")
+          # Of the last push that published: the commit before this one would miss a failed run
+          last=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/texlive.yaml/runs?branch=$GITHUB_REF_NAME&event=push&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // ""')
+          if [[ -n $last ]] && ! git fetch -q --filter=blob:none --no-tags --depth=1 origin "$last" 2>/dev/null; then
+            echo "Last successful commit $last is unreachable; rebuilding all years."
+            last=''
+          fi
+          phitex=$(curl -fsSLI --retry 5 -o /dev/null -w '%{url_effective}' https://github.com/accl-kaust/PhiTeX/releases/latest)
+          {
+            echo "versions=$versions"
+            echo "filters=$filters"
+            echo "last=$last"
+            echo "newest=${all[-1]}"
+            echo "phitex=${phitex##*/}"
+            echo "date=$(TZ=Asia/Ho_Chi_Minh date +%F)"
+            echo "registry=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
+          } | tee -a "$GITHUB_OUTPUT"
+      - id: filter
+        if: github.event_name == 'push' && steps.map.outputs.last != ''
+        uses: dorny/paths-filter@v4.0.3
+        with:
+          base: ${{ steps.map.outputs.last }}
+          filters: ${{ steps.map.outputs.filters }}
+      - id: select
+        env:
+          CHANGES: ${{ steps.filter.outputs.changes }}
+          VERSIONS: ${{ steps.map.outputs.versions }}
+          # Not YEARS, which docker-bake.hcl would read
+          WANTED: ${{ inputs.years }}
+        run: |
+          if [[ $GITHUB_EVENT_NAME == push && -n $CHANGES ]]; then
+            years=$(jq -c 'map(select(startswith("base-") | not))' <<< "$CHANGES")
+            bases=$(jq -c 'map(select(startswith("base-")) | ltrimstr("base-"))' <<< "$CHANGES")
+          else
+            years=$(jq -cn --arg wanted "$WANTED" --argjson versions "$VERSIONS" '[$wanted | scan("\\S+")] | unique
+              | if . == [] then $versions | keys elif all(in($versions)) then .
+                else error("No folder for \(. - ($versions | keys))") end')
+            bases=$(jq -c --argjson versions "$VERSIONS" 'map($versions[.]) | unique' <<< "$years")
+          fi
+          printf 'years=%s\nbases=%s\n' "$years" "$bases" | tee -a "$GITHUB_OUTPUT"
+
+  # Built once per arch and shared across all four Ubuntu base versions
+  fonts:
+    name: Google Fonts (${{ matrix.arch }})
+    needs: plan
+    if: needs.plan.outputs.bases != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    permissions: &packages
+      contents: read
+      packages: write
+    concurrency:
+      group: texlive-fonts-${{ matrix.arch }}
+      cancel-in-progress: ${{ github.run_attempt == 1 }}
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
           sparse-checkout: overleaf/server-ce/texlive
       - &login
         uses: docker/login-action@v4.6.0
@@ -57,211 +137,266 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - id: plan
+      - &buildx
+        uses: docker/setup-buildx-action@v4.3.0
+        with:
+          # The machine is deleted after the job: removing the builder takes a minute
+          cleanup: false
+      - name: Build shared Google Fonts cache
         env:
-          YEARS: ${{ inputs.years }}
-          NO_CACHE: ${{ inputs.no_cache || false }}
+          REGISTRY: ${{ needs.plan.outputs.registry }}
+          NO_CACHE: ${{ inputs.no_cache && '--no-cache' || '' }}
         run: |
-          registry=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}
-          all=(20[0-9][0-9])
+          cache=type=registry,ref=$REGISTRY/texlive-base:buildcache-fonts-$ARCH
+          docker buildx bake fonts --pull $NO_CACHE \
+            --set "fonts.cache-from=$cache" \
+            --set "fonts.cache-to=$cache,mode=max" \
+            --set "fonts.output=type=cacheonly"
 
-          # The labels of a published image, or nothing when there is no such image
-          labels_of() {
-            local errors=$RUNNER_TEMP/errors
-            if docker buildx imagetools inspect "$1" --format '{{json .Image}}' > "$RUNNER_TEMP/image" 2> "$errors"; then
-              jq -c '."linux/amd64".config.Labels // {}' "$RUNNER_TEMP/image"
-            elif ! grep -Eiq 'not found|denied|forbidden' "$errors"; then
-              cat "$errors" >&2
-              return 1
-            fi
-          }
-          # Whether files differ from those of a commit. True when it is unknown
-          changed_since() {
-            local commit=$1
-            shift
-            [[ -n $commit ]] || return 0
-            git cat-file -e "$commit^{commit}" 2>/dev/null ||
-              git fetch -q --filter=blob:none --no-tags --depth=1 origin "$commit" || return 0
-            ! git diff --quiet "$commit" HEAD -- "$@"
-          }
-
-          # The latest release of PhiTeX, which phitex/build.sh builds
-          phitex=$(curl -fsSLI --retry 5 -o /dev/null -w '%{url_effective}' https://github.com/accl-kaust/PhiTeX/releases/latest)
-          phitex=${phitex##*/}
-
-          years=() bases=()
-          for year in ${YEARS:-"${all[@]}"}; do
-            [[ -d $year && $year == 20[0-9][0-9] ]] || { echo "No such year: $year" >&2; exit 1; }
-            full=$(labels_of "$registry/texlive-full:$year")
-            base=$(labels_of "$registry/texlive-base:$year")
-            # The commit that the published image was built from
-            commit=$(jq -r '."org.opencontainers.image.revision" // ""' <<< "$full")
-            if [[ -n $YEARS || $NO_CACHE == true ]] ||
-                [[ $(jq -r '."phitex.version" // ""' <<< "$full") != "$phitex" ]] ||
-                changed_since "$commit" "$year" common data compiler-init/src phitex test; then
-              years+=("$year")
-              if [[ $NO_CACHE == true || -z $base ]] ||
-                  changed_since "$commit" "$year/base.Dockerfile" "$year/apt.txt" "$year/r-packages.txt" \
-                    common/install-r-packages.R data/fonts; then
-                bases+=("$year")
-              fi
-            fi
-          done
-
-          list() { jq -nc '$ARGS.positional' --args "$@"; }
-          {
-            echo "years=$(list "${years[@]}")"
-            echo "bases=$(list "${bases[@]}")"
-            echo "newest=${all[-1]}"
-            echo "phitex=$phitex"
-            echo "date=$(TZ=Asia/Ho_Chi_Minh date +%F)"
-            echo "registry=$registry"
-          } | tee -a "$GITHUB_OUTPUT"
-
-  # Each architecture builds on its own machine and pushes its images without a
-  # tag. The publish job joins the two under the tags. A tag holds the cache of
-  # one machine only, so the cache tags are buildcache-<year>-<arch>. The downloads
-  # (fonts, tlnet) are builds of their own that buildx always runs, so they read
-  # that cache too.
-  build:
-    name: TeX Live ${{ matrix.year }} (${{ matrix.arch }})
-    needs: plan
-    if: needs.plan.outputs.years != '[]'
+  # Each architecture pushes its image without a tag, the publish jobs join the two
+  base:
+    name: Ubuntu ${{ matrix.version }} (${{ matrix.arch }})
+    needs: [plan, fonts]
+    # Also after a failed fonts job, which only fills a cache: the fonts are then built here
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.bases != '[]' }}
     strategy:
       fail-fast: false
       matrix:
-        year: ${{ fromJson(needs.plan.outputs.years) }}
+        version: ${{ fromJson(needs.plan.outputs.bases) }}
         arch: [amd64, arm64]
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
-    permissions: &packages
-      contents: read
-      packages: write
+    permissions: *packages
     concurrency:
-      # A new build cancels an older one of the same year only, a retry cancels nothing
-      group: texlive-${{ matrix.year }}-${{ matrix.arch }}
+      # A new build cancels an older one of the same image only, a retry cancels nothing
+      group: texlive-base-${{ matrix.version }}-${{ matrix.arch }}
       cancel-in-progress: ${{ github.run_attempt == 1 }}
     env:
-      YEAR: ${{ matrix.year }}
+      NAME: texlive-base
+      TARGET: base-${{ matrix.version }}
+      VERSION: ${{ matrix.version }}
       ARCH: ${{ matrix.arch }}
-      REGISTRY: ${{ needs.plan.outputs.registry }}
-      PHITEX: ${{ needs.plan.outputs.phitex }}
-      NO_CACHE: ${{ inputs.no_cache && '--no-cache' || '' }}
-      CACHE_TAG: buildcache-${{ matrix.year }}-${{ matrix.arch }}
-    steps:
+    # Also the steps of the build job
+    steps: &build
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
           sparse-checkout: overleaf/server-ce/texlive
       - *login
       - name: Free disk space
+        # Takes up to 3 minutes, so the build does not wait for it
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/boost /usr/local/share/powershell > /dev/null 2>&1 &
+      # A base of this run, by digest. It is missing when that base failed, so this fails too
+      - if: contains(fromJson(needs.plan.outputs.bases), env.UBUNTU)
+        uses: actions/download-artifact@v4
+        with:
+          name: digest-texlive-base-${{ env.UBUNTU }}-${{ env.ARCH }}
+          path: ${{ runner.temp }}/base
+      - *buildx
+      - name: Build
+        env:
+          REGISTRY: ${{ needs.plan.outputs.registry }}
+          PHITEX: ${{ needs.plan.outputs.phitex }}
+          NO_CACHE: ${{ inputs.no_cache && '--no-cache' || '' }}
         run: |
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/boost /usr/local/share/powershell
-          docker system prune --all --force
-          df -h /
-      - uses: docker/setup-buildx-action@v4.3.0
-      - run: mkdir "$RUNNER_TEMP/digests"
-      - name: Build texlive-base
-        if: contains(fromJson(needs.plan.outputs.bases), matrix.year)
-        # No commit or date in its labels: they would change an unchanged base,
-        # and rebuild TeX Live on it without cache
-        run: |
-          target=base-$YEAR
-          image=$REGISTRY/texlive-base
-          docker buildx bake "$target" --pull $NO_CACHE --metadata-file "$RUNNER_TEMP/base.json" \
-            --set "$target.labels.org.opencontainers.image.title=texlive-base" \
-            --set "$target.labels.org.opencontainers.image.source=$SOURCE_URL" \
-            --set "$target.labels.org.opencontainers.image.version=$YEAR" \
-            --set "$target.cache-from=type=registry,ref=$image:$CACHE_TAG" \
-            --set "fonts.cache-from=type=registry,ref=$image:$CACHE_TAG" \
-            --set "$target.cache-to=type=registry,ref=$image:$CACHE_TAG,mode=max" \
-            --set "$target.tags=$image" \
-            --set "$target.output=type=image,push-by-digest=true,name-canonical=true,push=true"
-          jq -er --arg target "$target" '.[$target]["containerimage.digest"]' "$RUNNER_TEMP/base.json" \
-            > "$RUNNER_TEMP/digests/base-$YEAR-$ARCH"
-      - name: Build texlive-full
-        run: |
-          target=full-$YEAR
-          image=$REGISTRY/texlive-full
-          base=$REGISTRY/texlive-base:$YEAR
-          if [[ -f $RUNNER_TEMP/digests/base-$YEAR-$ARCH ]]; then
-            base=$REGISTRY/texlive-base@$(cat "$RUNNER_TEMP/digests/base-$YEAR-$ARCH")
+          target=${TARGET/./-} image=$REGISTRY/$NAME
+          cache=$image:buildcache-$VERSION-$ARCH
+          override="$RUNNER_TEMP/bake-override.json"
+          if [[ $NAME == texlive-base ]]; then
+            phitex_target=phitex-${VERSION/./-}
+            fonts_cache=$REGISTRY/texlive-base:buildcache-fonts-$ARCH
+            phitex_cache=$REGISTRY/texlive-base:buildcache-phitex-$VERSION-$ARCH
+            # No commit or date on a base: they would change an unchanged one
+            jq -n \
+              --arg target "$target" \
+              --arg phitex_target "$phitex_target" \
+              --arg image "$image" \
+              --arg cache "$cache" \
+              --arg fonts_cache "$fonts_cache" \
+              --arg phitex_cache "$phitex_cache" \
+              --arg name "$NAME" \
+              --arg src "$SOURCE_URL" \
+              --arg ver "$VERSION" \
+              '{
+                target: {
+                  fonts: {
+                    "cache-from": [{type: "registry", ref: $fonts_cache}]
+                  },
+                  ($phitex_target): {
+                    "cache-from": [{type: "registry", ref: $phitex_cache}],
+                    "cache-to": [{type: "registry", ref: $phitex_cache, mode: "max"}],
+                    output: [{type: "cacheonly"}]
+                  },
+                  ($target): {
+                    "cache-from": [{type: "registry", ref: $cache}],
+                    "cache-to": [{type: "registry", ref: $cache, mode: "max"}],
+                    labels: {
+                      "org.opencontainers.image.title": $name,
+                      "org.opencontainers.image.source": $src,
+                      "org.opencontainers.image.version": $ver
+                    },
+                    tags: [$image],
+                    output: [{type: "image", name: $image, "push-by-digest": true, "name-canonical": true, push: true}]
+                  }
+                }
+              }' > "$override"
+            docker buildx bake "$target" "$phitex_target" -f docker-bake.hcl -f "$override" --pull $NO_CACHE \
+              --metadata-file "$RUNNER_TEMP/bake.json"
+          else
+            base=$REGISTRY/texlive-base:$UBUNTU
+            [[ ! -f $RUNNER_TEMP/base/$ARCH ]] || base=$REGISTRY/texlive-base@$(< "$RUNNER_TEMP/base/$ARCH")
+            phitex_target=phitex-${UBUNTU/./-}
+            phitex_cache=$REGISTRY/texlive-base:buildcache-phitex-$UBUNTU-$ARCH
+            jq -n \
+              --arg target "$target" \
+              --arg tlnet_target "tlnet-$VERSION" \
+              --arg phitex_target "$phitex_target" \
+              --arg image "$image" \
+              --arg base "docker-image://$base" \
+              --arg cache "$cache" \
+              --arg phitex_cache "$phitex_cache" \
+              --arg name "$NAME" \
+              --arg desc "Full TeX Live $VERSION for an online AI-powered LaTeX editor" \
+              --arg src "$SOURCE_URL" \
+              --arg ver "$VERSION" \
+              --arg rev "$GITHUB_SHA" \
+              --arg created "$(date -u +%FT%TZ)" \
+              --arg phitex "$PHITEX" \
+              '{
+                target: {
+                  ($tlnet_target): {
+                    "cache-from": [{type: "registry", ref: $cache}]
+                  },
+                  ($phitex_target): {
+                    "cache-from": [{type: "registry", ref: $phitex_cache}],
+                    "cache-to": [{type: "registry", ref: $phitex_cache, mode: "max"}]
+                  },
+                  ($target): {
+                    contexts: {base: $base},
+                    "cache-from": [{type: "registry", ref: $cache}],
+                    "cache-to": [{type: "registry", ref: $cache, mode: "max"}],
+                    labels: {
+                      "org.opencontainers.image.title": $name,
+                      "org.opencontainers.image.description": $desc,
+                      "org.opencontainers.image.source": $src,
+                      "org.opencontainers.image.version": $ver,
+                      "org.opencontainers.image.revision": $rev,
+                      "org.opencontainers.image.created": $created,
+                      "phitex.version": $phitex
+                    },
+                    tags: [$image],
+                    output: [{type: "image", name: $image, "push-by-digest": true, "name-canonical": true, push: true}]
+                  }
+                }
+              }' > "$override"
+            docker buildx bake "$target" -f docker-bake.hcl -f "$override" --pull $NO_CACHE \
+              --metadata-file "$RUNNER_TEMP/bake.json"
           fi
-          docker buildx bake "$target" --pull $NO_CACHE --metadata-file "$RUNNER_TEMP/full.json" \
-            --set "$target.contexts.base=docker-image://$base" \
-            --set "$target.labels.org.opencontainers.image.title=texlive-full" \
-            --set "$target.labels.org.opencontainers.image.description=Full TeX Live $YEAR for an online AI-powered LaTeX editor" \
-            --set "$target.labels.org.opencontainers.image.source=$SOURCE_URL" \
-            --set "$target.labels.org.opencontainers.image.revision=$GITHUB_SHA" \
-            --set "$target.labels.org.opencontainers.image.version=$YEAR" \
-            --set "$target.labels.phitex.version=$PHITEX" \
-            --set "$target.labels.org.opencontainers.image.created=$(date -u +%FT%TZ)" \
-            --set "$target.cache-from=type=registry,ref=$image:$CACHE_TAG" \
-            --set "tlnet-$YEAR.cache-from=type=registry,ref=$image:$CACHE_TAG" \
-            --set "$target.cache-to=type=registry,ref=$image:$CACHE_TAG,mode=max" \
-            --set "$target.tags=$image" \
-            --set "$target.output=type=image,push-by-digest=true,name-canonical=true,push=true"
-          jq -er --arg target "$target" '.[$target]["containerimage.digest"]' "$RUNNER_TEMP/full.json" \
-            > "$RUNNER_TEMP/digests/full-$YEAR-$ARCH"
+          mkdir "$RUNNER_TEMP/digests"
+          jq -er --arg target "$target" '.[$target]["containerimage.digest"]' "$RUNNER_TEMP/bake.json" > "$RUNNER_TEMP/digests/$ARCH"
       - uses: actions/upload-artifact@v4
         with:
-          name: digest-${{ matrix.year }}-${{ matrix.arch }}
+          name: digest-${{ env.NAME }}-${{ env.VERSION }}-${{ env.ARCH }}
           path: ${{ runner.temp }}/digests
           # For a retry of the other architecture
           retention-days: 30
           overwrite: true
 
+  publish-base:
+    name: Publish Ubuntu ${{ matrix.version }}
+    needs: [plan, base]
+    # Also after a failed build: the other bases are published
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.bases != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ${{ fromJson(needs.plan.outputs.bases) }}
+    runs-on: ubuntu-latest
+    permissions: *packages
+    env:
+      NAME: texlive-base
+      VERSION: ${{ matrix.version }}
+      TAGS: ${{ matrix.version }} ${{ matrix.version }}_${{ needs.plan.outputs.date }}
+    # Also the steps of the publish job
+    steps: &publish
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: digest-${{ env.NAME }}-${{ env.VERSION }}-*
+          merge-multiple: true
+          path: digests
+      - *buildx
+      - *login
+      - name: Log in to Docker Hub
+        if: env.DOCKER_USERNAME != ''
+        uses: docker/login-action@v4.6.0
+        with:
+          username: ${{ env.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_TOKEN }}
+      - name: Join both architectures under the tags
+        working-directory: .
+        env:
+          REGISTRY: ${{ needs.plan.outputs.registry }}
+        run: |
+          if [[ ! -f digests/amd64 || ! -f digests/arm64 ]]; then
+            echo "::warning::$NAME $VERSION did not build, so its images stay as they are"
+            exit
+          fi
+          from=$REGISTRY/$NAME
+          # Prevent a retry of an older run from overwriting a newer published image
+          if [[ $NAME == texlive-full ]]; then
+            current=$(docker buildx imagetools inspect "$from:$VERSION" --format '{{json .Image}}' 2>/dev/null) || current='{}'
+            # Each architecture by itself: a retry may have rebuilt only one of them
+            for arch in amd64 arm64; do
+              new_created=$(docker buildx imagetools inspect "$from@$(< "digests/$arch")" --format '{{json .Image}}' | jq -r '.config.Labels["org.opencontainers.image.created"] // ""')
+              cur_created=$(jq -r --arg platform "linux/$arch" '(.[$platform] // .).config.Labels["org.opencontainers.image.created"] // ""' <<< "$current")
+              if [[ -n $cur_created && -n $new_created && $cur_created > $new_created ]]; then
+                echo "::warning::A newer $NAME:$VERSION for $arch ($cur_created > $new_created) is already published; skipping"
+                exit
+              fi
+            done
+          fi
+          read -ra tags <<< "$TAGS"
+          for image in "$from" ${DOCKER_USERNAME:+"$DOCKER_USERNAME/$NAME"}; do
+            docker buildx imagetools create "${tags[@]/#/--tag=$image:}" "$from@$(< digests/amd64)" "$from@$(< digests/arm64)"
+          done
+
+  build:
+    name: TeX Live ${{ matrix.year }} (${{ matrix.arch }})
+    # Starts as soon as base digests are uploaded (in parallel with publish-base)
+    needs: [plan, base]
+    # Also after a failed base: the years on the other bases are built
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.years != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        year: ${{ fromJson(needs.plan.outputs.years) }}
+        arch: [amd64, arm64]
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    permissions: *packages
+    concurrency:
+      group: texlive-${{ matrix.year }}-${{ matrix.arch }}
+      cancel-in-progress: ${{ github.run_attempt == 1 }}
+    env:
+      NAME: texlive-full
+      TARGET: full-${{ matrix.year }}
+      VERSION: ${{ matrix.year }}
+      UBUNTU: ${{ fromJson(needs.plan.outputs.versions)[matrix.year] }}
+      ARCH: ${{ matrix.arch }}
+    steps: *build
+
   publish:
-    name: Publish
+    name: Publish ${{ matrix.year }}
     needs: [plan, build]
     # Also after a failed build: the other years are published
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.years != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        year: ${{ fromJson(needs.plan.outputs.years) }}
     runs-on: ubuntu-latest
     permissions: *packages
-    defaults:
-      run:
-        working-directory: .
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: digest-*
-          merge-multiple: true
-          path: digests
-      - uses: docker/setup-buildx-action@v4.3.0
-      - *login
-      - name: Log in to Docker Hub
-        if: vars.DOCKER_USERNAME != ''
-        uses: docker/login-action@v4.6.0
-        with:
-          username: ${{ vars.DOCKER_USERNAME }}
-          password: ${{ secrets.DOCKER_TOKEN }}
-      - name: Join both architectures under the tags
-        env:
-          YEARS: ${{ join(fromJson(needs.plan.outputs.years), ' ') }}
-          NEWEST: ${{ needs.plan.outputs.newest }}
-          DATE: ${{ needs.plan.outputs.date }}
-          REGISTRY: ${{ needs.plan.outputs.registry }}
-          DOCKER_USERNAME: ${{ vars.DOCKER_USERNAME }}
-        run: |
-          # join <base|full> <year> <image to tag> <tag>...
-          join() {
-            local from=$REGISTRY/texlive-$1 amd64 arm64 image=$3 tags=() tag
-            amd64=$(cat "digests/$1-$2-amd64")
-            arm64=$(cat "digests/$1-$2-arm64")
-            for tag in "${@:4}"; do tags+=(-t "$image:$tag"); done
-            docker buildx imagetools create "${tags[@]}" "$from@$amd64" "$from@$arm64"
-          }
-          for year in $YEARS; do
-            if [[ ! -f digests/full-$year-amd64 || ! -f digests/full-$year-arm64 ]]; then
-              echo "::warning::TeX Live $year did not build, so its images stay as they are"
-              continue
-            fi
-            tags=("$year" "${year}_$DATE")
-            if [[ $year == "$NEWEST" ]]; then tags+=(latest); fi
-            if [[ -f digests/base-$year-amd64 ]]; then
-              join base "$year" "$REGISTRY/texlive-base" "$year"
-            fi
-            join full "$year" "$REGISTRY/texlive-full" "${tags[@]}"
-            if [[ -n $DOCKER_USERNAME ]]; then
-              join full "$year" "$DOCKER_USERNAME/texlive-full" "${tags[@]}"
-            fi
-          done
+    env:
+      NAME: texlive-full
+      VERSION: ${{ matrix.year }}
+      TAGS: ${{ matrix.year }} ${{ matrix.year }}_${{ needs.plan.outputs.date }} ${{ matrix.year == needs.plan.outputs.newest && 'latest' || '' }}
+      DOCKER_USERNAME: ${{ vars.DOCKER_USERNAME }}
+    steps: *publish

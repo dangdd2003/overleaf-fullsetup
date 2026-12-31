@@ -46,6 +46,14 @@ describe('file-format', () => {
     expect(unknown).to.deep.equal(['file.txt'])
   })
 
+  it('reads as LaTeX what the editor highlights as LaTeX', () => {
+    const extensions =
+      'hak brf hva pstex pstex_t gin fontspec pygstyle pygtex ps_tex'.split(' ')
+    expect(
+      extensions.filter(extension => formatOf(`a.${extension}`) !== 'latex')
+    ).to.deep.equal([])
+  })
+
   it('names the language of code files only', () => {
     expect(codeLanguageOf('a.py')).to.equal('Python')
     expect(codeLanguageOf('a.tex')).to.equal(null)

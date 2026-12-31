@@ -425,6 +425,38 @@ describe('writing tools: components', function () {
       expect(fetchMock.callHistory.calls(CHAT)).to.have.length(1)
     })
 
+    it('takes the keyboard into the rephrase settings', async function () {
+      fetchMock.post(
+        CHAT,
+        ndjson({ type: 'text', text: '<rewrite>First attempt.</rewrite>' })
+      )
+      const view = renderEditor(doc, { from, to }, <WritingToolsCard />)
+      openSession(view, from, to)
+      const tune = await screen.findByRole('button', { name: 'Settings' })
+      // Enter on a button is a click without a mouse press
+      fireEvent.click(tune)
+      const low = await screen.findByRole('button', { name: 'low' })
+      await waitFor(() => expect(document.activeElement).to.equal(low))
+      fireEvent.keyDown(low, { key: 'Escape' })
+      expect(document.activeElement).to.equal(tune)
+      expect(view.state.field(writingSessionField)).to.not.equal(null)
+    })
+
+    it('keeps reply tags out of the choices and says nothing changed', async function () {
+      fetchMock.post(
+        CHAT,
+        ndjson({ type: 'text', text: '<rewrite>quick</rewrite>' })
+      )
+      const view = renderEditor(
+        'We saw a quick result.',
+        { from: 9, to: 14 },
+        <WritingToolsCard />
+      )
+      openSession(view, 9, 14, 'synonyms')
+      await screen.findByText(/No changes suggested/)
+      expect(screen.queryByRole('button', { name: /rewrite>/ })).to.equal(null)
+    })
+
     it('replaces the selection with a chosen synonym', async function () {
       const synonymsDoc = 'We saw a quick result.'
       fetchMock.post(

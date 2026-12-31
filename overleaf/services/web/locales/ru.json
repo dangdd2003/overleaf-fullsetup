@@ -5410,7 +5410,7 @@
   "ai_assist_writing_repeats_context": "Результат повторяет текст из окружения выделения",
   "ai_assist_writing_tools": "Инструменты письма",
   "ai_assist_writing_tools_already_in_language": "Текст уже на языке __language__.",
-  "ai_assist_writing_tools_back": "назад",
+  "ai_assist_writing_tools_back": "Назад",
   "ai_assist_writing_tools_cannot": "Это действие неприменимо к выделенному тексту.",
   "ai_assist_writing_tools_choose_settings": "Выберите настройки:",
   "ai_assist_writing_tools_copied": "Скопировано",
@@ -9063,5 +9063,18 @@
   "git_sync_synced": "Проект синхронизирован с __provider__.",
   "nextcloud_sync_invalid_server": "Этот адрес нельзя использовать. Укажите общедоступный HTTPS-адрес на порту 443 или 8443.",
   "nextcloud_sync_server_redirects": "Этот адрес перенаправляет на другой. Укажите конечный адрес вашего сервера Nextcloud.",
-  "nextcloud_sync_server_unreachable": "По этому адресу сервер Nextcloud не найден. Проверьте адрес и повторите попытку."
+  "nextcloud_sync_server_unreachable": "По этому адресу сервер Nextcloud не найден. Проверьте адрес и повторите попытку.",
+  "ai_assist_tool_file_outdated": "Прекратите редактировать __path__ и обратитесь к администратору сайта. В редакторе более старая копия, чем на сервере. Сохранение может завершиться ошибкой или перезаписать более новый текст. Ничего не изменено.",
+  "ai_assist_tool_file_unsaved": "Изменение видно в __path__, но сервер его не сохранил. Прекратите редактировать этот файл и не повторяйте изменение.",
+  "ai_assist_context_send_message": "Отправьте сообщение, чтобы обновить использование контекста",
+  "ai_assist_empty_line_latex_reply": "Ответ содержал код LaTeX, который не работает в файле Typst. Попробуйте ещё раз.",
+  "ai_assist_error_stop_failed": "Не удалось остановить ИИ. Он может продолжать вносить изменения.",
+  "ai_assist_tool_call_skipped": "Этот шаг пропущен, поскольку вы ответили на предыдущий запрос.",
+  "ai_assist_tool_change_declined": "Вы отклонили этот запрос.",
+  "ai_assist_tool_edit_ambiguous": "Текст для изменения встречается в файле __path__ более одного раза.",
+  "ai_assist_tool_edit_not_found": "Не удалось найти текст для изменения в файле __path__.",
+  "ai_assist_tool_server_http": "Сервер не смог выполнить запрос (HTTP __status__). Если запрос изменял файл или комментарий, проверьте его перед повторной попыткой. Изменение уже могло быть применено.",
+  "ai_assist_tool_server_timeout": "Сервер не ответил вовремя. Если запрос изменял файл или комментарий, проверьте его перед повторной попыткой. Изменение уже могло быть применено.",
+  "ai_assist_tool_storage_unavailable": "Хранилище проекта не ответило. Ничего не изменено. Попробуйте ещё раз. Если снова не получится, остановитесь.",
+  "ai_assist_tool_unavailable": "Этот инструмент недоступен."
 }

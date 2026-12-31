@@ -213,6 +213,17 @@ describe('AiAssistChatHistoryStore', function () {
     ).to.equal('Draft Abstract in main.tex')
   })
 
+  it('does not end a title in the middle of a phrase', function () {
+    expect(
+      reorganizePromptToTitle('Read main.tex and list its sections')
+    ).to.equal('Read main.tex And List Its Sections')
+    expect(
+      reorganizePromptToTitle(
+        'Check that every figure in the results chapter is mentioned in the text'
+      )
+    ).to.equal('Check That Every Figure In The Results Chapter')
+  })
+
   it('preserves existing AI-generated title across subsequent saves', async function () {
     const chat = await store.saveChat(PROJECT, USER, 'chat_ai', [
       { role: 'user', text: 'first long prompt that could be anything' },
@@ -551,5 +562,32 @@ describe('AiAssistChatHistoryStore storage', function () {
     expect(await failure(store.deleteProjectChats('nope'))).to.equal(
       'invalid project id'
     )
+  })
+
+  it('marks a failed run on the saved chat with codes only', async function () {
+    await store.saveChat(PROJECT, USER, 'failed', [
+      { id: 'u0', role: 'user', text: 'hello' },
+    ])
+    await store.markChatFailed(PROJECT, USER, 'failed', {
+      type: 'error',
+      code: 'providerAuth',
+      status: 401,
+      message: 'key sk-secret refused',
+    })
+    const chat = await store.getChat(PROJECT, USER, 'failed')
+    expect(chat.transcript[0].failure).to.deep.equal({
+      code: 'providerAuth',
+      status: 401,
+    })
+
+    // A save cannot put provider text there, and a later one clears it
+    await store.saveChat(PROJECT, USER, 'failed', [
+      { id: 'u0', role: 'user', text: 'hello', failure: { code: 'bad code!' } },
+    ])
+    const saved = await store.getChat(PROJECT, USER, 'failed')
+    expect(saved.transcript[0]).to.not.have.property('failure')
+
+    await store.markChatFailed(PROJECT, USER, 'never-saved', { code: 'x' })
+    expect(await store.getChat(PROJECT, USER, 'never-saved')).to.equal(null)
   })
 })

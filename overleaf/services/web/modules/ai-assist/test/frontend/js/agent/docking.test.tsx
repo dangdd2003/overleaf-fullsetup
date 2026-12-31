@@ -1,4 +1,5 @@
 import { expect } from 'chai'
+import sinon from 'sinon'
 import { render, fireEvent, renderHook, act } from '@testing-library/react'
 import { useAiDock } from '../../../../frontend/js/features/ai-assist/hooks/use-ai-dock'
 import {
@@ -7,7 +8,7 @@ import {
 } from '../../../../frontend/js/features/ai-assist/components/agent/ai-assist-right-panel'
 import railEntry from '../../../../frontend/js/features/ai-assist/rail-entry'
 import AgentPanelHeader from '../../../../frontend/js/features/ai-assist/components/agent/agent-panel-header'
-import { RailProvider } from '@/features/ide-react/context/rail-context'
+import { RailProvider, useRailContext } from '@/features/ide-react/context/rail-context'
 import { ProjectContext } from '@/shared/context/project-context'
 import { Nav } from 'react-bootstrap'
 import { PanelGroup } from 'react-resizable-panels'
@@ -130,6 +131,48 @@ describe('AI panel docking', function () {
     it('keeps a width the user chose after it was enlarged', function () {
       const { enlarged } = fitPanelSize(5, 800, null)
       expect(fitPanelSize(50, 1600, enlarged).size).to.equal(50)
+    })
+  })
+
+  describe('AI chat width in the rail', function () {
+    function renderInRail(size: number) {
+      localStorage.setItem('rail-is-open-test-project', 'true')
+      localStorage.setItem('selected-rail-tab-test-project', '"ai-assist"')
+      const group = document.createElement('div')
+      const pane = document.createElement('div')
+      pane.id = 'ide-redesign-sidebar-panel-ai-assist'
+      group.appendChild(pane)
+      Object.defineProperty(group, 'offsetWidth', { value: 1000 })
+      document.body.appendChild(group)
+      const resize = sinon.stub()
+      function Rail() {
+        const { panelRef } = useRailContext()
+        ;(panelRef as any).current = {
+          getSize: () => size,
+          isCollapsed: () => false,
+          expand: () => {},
+          collapse: () => {},
+          resize,
+        }
+        return <AgentPanelHeader title="AI assistant" />
+      }
+      render(
+        <ProjectContext.Provider value={{ projectId: 'test-project' } as any}>
+          <RailProvider>
+            <Rail />
+          </RailProvider>
+        </ProjectContext.Provider>
+      )
+      group.remove()
+      return resize
+    }
+
+    it('widens a panel left too narrow to read', function () {
+      expect(renderInRail(5).calledWith(20)).to.equal(true)
+    })
+
+    it('leaves a readable width alone', function () {
+      expect(renderInRail(30).called).to.equal(false)
     })
   })
 

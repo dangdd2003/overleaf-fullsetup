@@ -9,6 +9,8 @@ import {
   OLModalTitle,
 } from '@/shared/components/ol/ol-modal'
 import OLButton from '@/shared/components/ol/ol-button'
+import { FetchError } from '@/infrastructure/fetch-json'
+import { describeRequestFailure } from '../../providers/request-failure'
 import {
   checkRewind,
   RewindCheckResponse,
@@ -16,6 +18,15 @@ import {
 import { useThemedModals } from '../language-suggestions/blocked-suggestions-modal'
 
 export type RewindChoice = 'both' | 'conversation' | 'code'
+
+/** The reason for the user; a failed request only has a technical one. */
+function describeError(err: unknown): string {
+  if (err instanceof TypeError) return describeRequestFailure({ code: 'network' })
+  if (err instanceof FetchError || !(err instanceof Error)) {
+    return describeRequestFailure({})
+  }
+  return err.message
+}
 
 type RewindOptionConfig = {
   value: RewindChoice
@@ -90,7 +101,7 @@ export const RewindDialog: FC<RewindDialogProps> = ({
       })
       .catch(err => {
         if (!active) return
-        setError(err instanceof Error ? err.message : String(err))
+        setError(describeError(err))
         setLoading(false)
       })
 
@@ -108,7 +119,7 @@ export const RewindDialog: FC<RewindDialogProps> = ({
     try {
       await onConfirm(choice)
     } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : String(err))
+      setSubmitError(describeError(err))
     } finally {
       setIsSubmitting(false)
     }
@@ -343,7 +354,7 @@ export const RewindDialog: FC<RewindDialogProps> = ({
           onClick={onClose}
           disabled={isSubmitting}
         >
-          {t('ai_assist_never_mind', 'Never mind')}
+          {t('cancel', 'Cancel')}
         </OLButton>
         <OLButton
           variant="primary"

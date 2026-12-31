@@ -318,6 +318,8 @@ export function ChatModelPicker({
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key !== "Escape") return;
       event.preventDefault();
+      // Only the menu closes; the panel would also stop the run
+      event.stopPropagation();
       if (effortOpen) {
         closeEffortOnly(true);
         return;

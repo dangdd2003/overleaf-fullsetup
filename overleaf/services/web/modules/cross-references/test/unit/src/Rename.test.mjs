@@ -290,6 +290,12 @@ describe('Rename', () => {
       .mockResolvedValueOnce({ versionConflict: true })
     const paths = ['a.tex', 'b.tex', 'c.tex'].map(path => ({ path }))
     expect(await run(label)).to.deep.equal({ renamed: [], skipped: paths })
+    // Undoing: a tracked rename leaves no suggestion behind
+    expect(spies.setDocument.mock.calls.map(args => args[7])).to.deep.equal([
+      false,
+      false,
+      true,
+    ])
     expect(project.docs.map(doc => doc.lines[0])).to.deep.equal([
       '\\label{a}',
       '\\label{a}',
@@ -379,7 +385,8 @@ describe('Rename', () => {
       ['\\label{b}', '\\ref{b}'],
       'ai-assist',
       true,
-      7
+      7,
+      false
     )
   })
 
@@ -437,6 +444,24 @@ describe('Rename', () => {
     expect(renamed).to.deep.equal([])
     expect(spies.setDocument).toHaveBeenCalledTimes(1)
     expect(project.docs[0].lines).to.deep.equal(['\\ref{a}'])
+  })
+
+  it('counts a file as renamed when only saving it failed', async () => {
+    addDoc('/a.tex', '\\label{a}')
+    addDoc('/b.tex', '\\ref{a}')
+    const write = spies.setDocument.getMockImplementation()
+    spies.setDocument.mockImplementationOnce(async (...args) => {
+      await write(...args)
+      throw new Error('not saved')
+    })
+    expect(await run(label)).to.deep.equal({
+      renamed: [
+        { path: 'a.tex', count: 1 },
+        { path: 'b.tex', count: 1 },
+      ],
+      skipped: [],
+    })
+    expect(project.docs[1].lines).to.deep.equal(['\\ref{b}'])
   })
 
   it('reports a file that uses the name only since the preview', async () => {

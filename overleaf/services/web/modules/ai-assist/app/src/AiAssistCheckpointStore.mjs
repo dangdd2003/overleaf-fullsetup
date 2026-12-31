@@ -308,6 +308,7 @@ function originalOf(files, docId) {
  * whether someone has written in them since. `before` is the text right before
  * a write (null for a new file): when it is not what the agent knew, someone
  * else's text is in the document, as it is when `concurrent` is set.
+ * `isTracked`: the write was saved as tracked changes.
  * `folders` are the ids of the folders that the write made.
  */
 export async function recordWrites(
@@ -321,7 +322,7 @@ export async function recordWrites(
   await withAiAssistFileLock(file, async () => {
     const checkpoint = await readCheckpoint(file)
     if (!checkpoint) return
-    for (const { docId, before, after, concurrent } of writes) {
+    for (const { docId, before, after, concurrent, isTracked } of writes) {
       checkpoint.written ??= {}
       const prior = checkpoint.written[docId]
       const first = before === null ? null : textDigest(before)
@@ -334,6 +335,7 @@ export async function recordWrites(
         first: prior ? prior.first : first,
         last: textDigest(after),
         userEdited: Boolean(prior?.userEdited || concurrent || !isKnown),
+        ...((prior?.isTracked || isTracked) && { isTracked: true }),
       }
     }
     if (folders.length > 0) {
@@ -614,7 +616,7 @@ export async function getRewindCheckpoint(
         if (!checkpoint.written?.[docId]) recordOf(docId).unverified = true
       }
     }
-    for (const [docId, { first, last, userEdited }] of Object.entries(
+    for (const [docId, { first, last, userEdited, isTracked }] of Object.entries(
       checkpoint?.written ?? {}
     )) {
       const record = recordOf(docId)
@@ -623,6 +625,7 @@ export async function getRewindCheckpoint(
         record.userEdited = true
       }
       record.userEdited ||= userEdited
+      if (isTracked) record.isTracked = true
       record.digests.push(...(first ? [first] : []), last)
     }
     for (const [filePath, fileInfo] of Object.entries(checkpoint?.files || {})) {

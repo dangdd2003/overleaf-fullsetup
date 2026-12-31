@@ -161,13 +161,17 @@ function internalServiceHosts() {
   return hosts
 }
 
-let internalAddressCache = { expiresAt: 0, addresses: null }
+// Public sites Settings.apis names by default. They are refused by name like
+// the rest, but nothing internal answers at their addresses, and a server with
+// slow or no public DNS would hold every AI request until their lookup ends.
+const PUBLIC_API_HOSTS = new Set([
+  'learnwiki.overleaf.com',
+  'api.pwnedpasswords.com',
+])
 
-/** IPs the internal service hosts resolve to, refreshed every minute. */
-async function internalServiceAddresses() {
-  if (internalAddressCache.expiresAt > Date.now()) {
-    return internalAddressCache.addresses
-  }
+const internalAddressCache = { expiresAt: 0, addresses: null, refresh: null }
+
+async function lookupInternalAddresses() {
   const addresses = new Set()
   const recordIp = ip => {
     const lower = String(ip ?? '').toLowerCase()
@@ -178,6 +182,7 @@ async function internalServiceAddresses() {
   await Promise.all(
     [...internalServiceHosts()].map(async host => {
       if (net.isIP(host)) return recordIp(host)
+      if (PUBLIC_API_HOSTS.has(host)) return
       try {
         for (const { address } of await dns.promises.lookup(host, {
           all: true,
@@ -187,8 +192,24 @@ async function internalServiceAddresses() {
       } catch {}
     })
   )
-  internalAddressCache = { expiresAt: Date.now() + 60_000, addresses }
-  return addresses
+  internalAddressCache.addresses = addresses
+  internalAddressCache.expiresAt = Date.now() + 60_000
+}
+
+/**
+ * IPs the internal service hosts resolve to, at most a minute old: a service
+ * that has moved must not be reachable at its new address. Requests made
+ * together share one refresh.
+ */
+async function internalServiceAddresses() {
+  const cache = internalAddressCache
+  if (cache.expiresAt <= Date.now()) {
+    cache.refresh ??= lookupInternalAddresses().finally(() => {
+      cache.refresh = null
+    })
+    await cache.refresh
+  }
+  return cache.addresses
 }
 
 function interfaceAddresses() {

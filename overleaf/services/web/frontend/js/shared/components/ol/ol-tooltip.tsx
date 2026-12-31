@@ -64,10 +64,11 @@ function OLTooltip({
   )
 
   useEffect(() => {
-    if (hidden) {
+    // Also when a show timer that was already running fires while hidden
+    if (hidden && show) {
       setShow(false)
     }
-  }, [hidden])
+  }, [hidden, show])
 
   useEffect(() => {
     document.addEventListener('keydown', handleKeyDown, true)

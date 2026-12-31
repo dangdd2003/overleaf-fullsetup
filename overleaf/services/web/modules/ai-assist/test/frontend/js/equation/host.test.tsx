@@ -320,6 +320,39 @@ describe('equation: host with images', function () {
     expect(screen.getByText('From image')).to.exist
   })
 
+  it('takes a pictured equation from the picture, not from a formula nearby', async function () {
+    fetchMock.post(CHAT, reply('<equation form="equation">E = mc^2 + 7</equation><passage><equation/></passage>'))
+    const doc = 'The volume is $V = A h$ for a prism.\n\nMore text.\n\n'
+    const view = renderEditor(
+      doc,
+      { from: doc.length, to: doc.length },
+      <EquationHostView normalize={async () => IMAGE} />
+    )
+    openDialog(view)
+    await dropImage()
+    fireEvent.click(screen.getByRole('button', { name: /^Generate$/ }))
+    const insert = await enabled(/^Insert/)
+    const message = requestBody().request.messages[0]
+    expect(message.content).not.to.include('V = A h')
+    expect(message.content).to.include('<passage><cursor/></passage>')
+    expect(message.images).to.have.length(1)
+    fireEvent.click(insert)
+    expect(view.state.doc.toString()).to.include(`${doc}\\begin{equation}\n  E = mc^2 + 7`)
+  })
+
+  it('cannot delete the bibliography through the edits around an equation', async function () {
+    fetchMock.post(CHAT, reply('<equation form="equation">E = mc^2</equation><passage>We hope it is useful!\n<equation/></passage>'))
+    const doc = 'We hope it is useful!\n\n\\bibliographystyle{alpha}\n\\bibliography{sample}'
+    const pos = doc.indexOf('\n\n') + 1
+    const view = renderEditor(doc, { from: pos, to: pos }, <EquationHost />)
+    openDialog(view)
+    generate('mass-energy')
+    const insert = await enabled(/^Insert/)
+    expect(screen.queryByLabelText(/small edit/)).to.equal(null)
+    fireEvent.click(insert)
+    expect(view.state.doc.toString()).to.include('\\bibliographystyle{alpha}\n\\bibliography{sample}')
+  })
+
   it('says why an image could not be used', async function () {
     const view = renderEditor(
       DOC,

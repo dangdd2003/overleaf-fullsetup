@@ -1,5 +1,5 @@
 import HoverHint from '@/shared/components/hover-hint'
-import { FC, memo, useState } from 'react'
+import { FC, memo, useState, useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   Copy,
@@ -23,6 +23,7 @@ import { UsingFastBadge } from '../retry-status'
 import OLTooltip from '@/shared/components/ol/ol-tooltip'
 import { ImageLightbox } from './image-lightbox'
 import { suggestCaptureTitle } from '../../pdf/crop'
+import type { PdfSelectionContext } from '../../agent/context/types'
 
 export { EditedCodeBadge }
 
@@ -58,6 +59,43 @@ function formatMessageTime(
     }
   }
   return rtf.format(0, 'second')
+}
+
+// One timer for every "29 seconds ago" on screen, running only while one is
+const TIME_REFRESH_MS = 10_000
+const timeListeners = new Set<() => void>()
+let timeTimer: ReturnType<typeof setInterval> | undefined
+let timeTick = 0
+
+function subscribeTime(listener: () => void) {
+  timeListeners.add(listener)
+  timeTimer ??= setInterval(() => {
+    timeTick += 1
+    timeListeners.forEach(notify => notify())
+  }, TIME_REFRESH_MS)
+  return () => {
+    timeListeners.delete(listener)
+    if (timeListeners.size === 0) {
+      clearInterval(timeTimer)
+      timeTimer = undefined
+    }
+  }
+}
+
+const getTimeTick = () => timeTick
+
+function MessageTime({ createdAt, id }: { createdAt?: number; id: string }) {
+  const { i18n } = useTranslation()
+  useSyncExternalStore(subscribeTime, getTimeTick)
+  const text = formatMessageTime(i18n.language, createdAt, id)
+  return text ? (
+    <span className="ai-assist-user-message-time">{text}</span>
+  ) : null
+}
+
+function snippet(text: string) {
+  const line = text.replace(/\s+/g, ' ').trim()
+  return line.length > 40 ? `${line.slice(0, 40)}…` : line
 }
 
 type MessageSegment =
@@ -169,7 +207,7 @@ export const AgentMessageView: FC<AgentMessageViewProps> = memo(
     compacted = false,
     read = false,
   }) {
-  const { t, i18n } = useTranslation()
+  const { t } = useTranslation()
   const { copied, copy } = useCopyFeedback()
   const copyLabel = copied ? t('copied', 'Copied') : t('copy', 'Copy')
   const copyIcon = copied ? (
@@ -190,7 +228,9 @@ export const AgentMessageView: FC<AgentMessageViewProps> = memo(
   }
 
   if (entry.role === 'user') {
-    const timeText = formatMessageTime(i18n.language, entry.createdAt, entry.id)
+    const { pdfSelections = [] } = entry as {
+      pdfSelections?: PdfSelectionContext[]
+    }
 
     const handleCopyPrompt = () => {
       copy(entry.text)
@@ -230,9 +270,10 @@ export const AgentMessageView: FC<AgentMessageViewProps> = memo(
         <div
           className={`ai-assist-message ai-assist-message-user${entry.pending ? ' is-queued' : ''}`}
         >
-          {entry.attachments && entry.attachments.length > 0 && (
+          {((entry.attachments?.length ?? 0) > 0 ||
+            pdfSelections.length > 0) && (
             <div className="ai-assist-selection-chip-wrapper">
-              {entry.attachments.map((attachment, index) => (
+              {entry.attachments?.map((attachment, index) => (
                 <span
                   key={`${attachment.path}-${index}`}
                   className="ai-assist-selection-chip"
@@ -241,6 +282,19 @@ export const AgentMessageView: FC<AgentMessageViewProps> = memo(
                     {attachment.from != null && attachment.to != null
                       ? `${attachment.path}:${attachment.from}-${attachment.to}`
                       : attachment.path}
+                  </span>
+                </span>
+              ))}
+              {pdfSelections.map((selection, index) => (
+                <span
+                  key={`pdf-${index}`}
+                  className="ai-assist-selection-chip"
+                >
+                  <span className="ai-assist-selection-chip-label">
+                    {`${t('ai_assist_pdf_page_chip', {
+                      defaultValue: 'PDF p.__page__',
+                      page: selection.page,
+                    })}: "${snippet(selection.text)}"`}
                   </span>
                 </span>
               ))}
@@ -305,11 +359,13 @@ export const AgentMessageView: FC<AgentMessageViewProps> = memo(
                   : t('ai_assist_queued', 'Queued')}
               </span>
               {onSendNow && !sendingNow && (
-                <HoverHint
+                <OLTooltip
+                  id={`queued-send-now-${entry.id}`}
                   description={t(
                     'ai_assist_queued_send_now_hint',
                     'Stop the current reply and have the assistant read this message now'
                   )}
+                  overlayProps={{ placement: 'top' }}
                 >
                   <button
                     type="button"
@@ -322,14 +378,16 @@ export const AgentMessageView: FC<AgentMessageViewProps> = memo(
                     <ArrowUp size={12} weight="bold" aria-hidden="true" />
                     {t('ai_assist_queued_send_now', 'Send now')}
                   </button>
-                </HoverHint>
+                </OLTooltip>
               )}
               {onTakeBack && !sendingNow && (
-                <HoverHint
+                <OLTooltip
+                  id={`queued-take-back-${entry.id}`}
                   description={t(
                     'ai_assist_queued_take_back_hint',
                     'Take this message back to edit it before the assistant reads it'
                   )}
+                  overlayProps={{ placement: 'top' }}
                 >
                   <button
                     type="button"
@@ -338,7 +396,7 @@ export const AgentMessageView: FC<AgentMessageViewProps> = memo(
                   >
                     {t('edit', 'Edit')}
                   </button>
-                </HoverHint>
+                </OLTooltip>
               )}
             </div>
           )}
@@ -347,9 +405,7 @@ export const AgentMessageView: FC<AgentMessageViewProps> = memo(
         {/* Small function buttons right under the user's prompt (as in Claude Code) */}
         {!entry.pending && (
           <div className="ai-assist-user-message-footer">
-            {timeText && (
-              <span className="ai-assist-user-message-time">{timeText}</span>
-            )}
+            <MessageTime createdAt={entry.createdAt} id={entry.id} />
             <OLTooltip
               id={`status-prompt-${entry.id}`}
               description={

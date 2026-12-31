@@ -25,6 +25,7 @@ function redis() {
       events.emit('message', channel, payload)
     },
     get: key => data.get(key),
+    set: (key, value) => data.set(key, value),
     mget: (...keys) => keys.map(key => data.get(key)),
     zrangebyscore: (_, min) =>
       [...owners.keys()].filter(key => owners.get(key) >= min),
@@ -73,8 +74,9 @@ describe('AI request monitor', () => {
   let admin, worker, close
   beforeEach(async () => {
     const client = redis()
-    const a = new AiAssistRunControl({ clientFactory: () => client })
-    const b = new AiAssistRunControl({ clientFactory: () => client })
+    const gate = { isClosed: async () => false }
+    const a = new AiAssistRunControl({ clientFactory: () => client, gate })
+    const b = new AiAssistRunControl({ clientFactory: () => client, gate })
     admin = new AiAssistRequestRegistry()
     worker = registry
     const cleanups = []

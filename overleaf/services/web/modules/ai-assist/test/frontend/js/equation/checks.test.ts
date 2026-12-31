@@ -82,4 +82,20 @@ describe('equation: checks', function () {
       )
     ).to.deep.equal({ ok: true, editCount: 1, changedWords: 2 })
   })
+
+  it('never lets an edit around the math touch the structure', function () {
+    const refused: Array<[string, string, string, ('latex' | 'typst' | 'markdown')?]> = [
+      ['Useful!\n', '\n\\bibliographystyle{alpha}\n\\bibliography{sample}', 'Useful!\n<equation/>'],
+      ['Useful!\n', '\n\\input{appendix}', 'Useful!\n<equation/>\n\\input{other}'],
+      ['See it\n', ' now.', '\\section{New}\nSee it\n<equation/> now.'],
+      ['See it', '.\nWe end here.', 'See it<equation/>.'],
+      ['See it\n', '\n#bibliography("refs.bib")', 'See it\n<equation/>', 'typst'],
+      ['= Results\nSee it', '.', 'See it<equation/>.', 'typst'],
+      ['## Results\nSee it', '.', 'See it<equation/>.', 'markdown'],
+      ['See [the paper](a.pdf)', '.', 'See the paper<equation/>.', 'markdown'],
+    ]
+    for (const [before, after, reply, format] of refused) {
+      expect(guardPassage({ before, after }, reply, format).ok, reply).to.equal(false)
+    }
+  })
 })

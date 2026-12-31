@@ -1,5 +1,6 @@
 import { expect } from 'chai'
 import customLocalStorage from '@/infrastructure/local-storage'
+import { diffStatsForCall } from '../../../../frontend/js/features/ai-assist/components/agent/diff-stats'
 import {
   clearConversation,
   dropOldestImages,
@@ -569,5 +570,100 @@ describe('old images in a large chat', function () {
     expect(runTranscriptBudget()).to.equal(900)
     window.metaAttributesCache.delete('ol-aiAssistMaxTranscriptBytes')
     expect(runTranscriptBudget()).to.equal(Math.floor(32 * 1024 * 1024 * 0.9))
+  })
+})
+
+describe('edit counts of a large edit after save and reload', function () {
+  const lines = (word: string, count: number) =>
+    Array.from({ length: count }, (_, i) => `${word} line number ${i}`).join('\n')
+
+  function chatWith(size: number, later: any[] = []) {
+    const oldText = lines('old', 13)
+    const newText = lines('new', size)
+    const call = {
+      id: 'edit',
+      name: 'edit_file',
+      args: { path: 'main.tex', startLine: 1, endLine: 13, newText },
+      result: {
+        status: 'applied',
+        path: 'main.tex',
+        startLine: 1,
+        oldText,
+        newText,
+        excerpt: newText,
+      },
+    }
+    return [
+      { id: 'u0', role: 'user' as const, text: 'go' },
+      {
+        id: 'a1',
+        role: 'assistant' as const,
+        text: '',
+        toolCalls: [call],
+        blocks: [{ type: 'tool_call' as const, call }],
+      },
+      ...later,
+    ]
+  }
+
+  const statsOf = (transcript: any[]) =>
+    diffStatsForCall(transcript[1].toolCalls[0])
+
+  afterEach(function () {
+    clearConversation('counts')
+  })
+
+  it('keeps the counts', function () {
+    const transcript = chatWith(400)
+    saveConversation('counts', 'chat', transcript)
+    const reloaded = loadConversation('counts', 'chat')
+    expect(statsOf(transcript)).to.deep.equal({ added: 400, removed: 13 })
+    expect(statsOf(reloaded)).to.deep.equal(statsOf(transcript))
+  })
+
+  it('keeps the counts, and the size limit, when the chat is cut to fit', function () {
+    // Far past the limit with the texts kept in the result
+    const transcript = chatWith(10_000, [
+      { id: 'a2', role: 'assistant', text: 'done', toolCalls: [] },
+    ])
+    saveConversation('counts', 'chat', transcript)
+    const reloaded = loadConversation('counts', 'chat')
+    expect(statsOf(reloaded)).to.deep.equal({ added: 10_000, removed: 13 })
+    const kept = (reloaded[1] as any).toolCalls[0].result
+    expect(JSON.stringify(kept).length).to.be.lessThan(500)
+  })
+})
+
+describe('a large rename after save and reload', function () {
+  const rename = {
+    id: 'rename',
+    name: 'rename_symbol',
+    args: { from: 'sec:a', to: 'sec:b' },
+    result: {
+      status: 'renamed',
+      kind: 'label',
+      from: 'sec:a',
+      to: 'sec:b',
+      total: 400,
+      files: Array.from({ length: 200 }, (_, i) => ({ path: `chapter-${i}.tex`, count: 2 })),
+      skipped: [{ path: 'busy.tex' }],
+      references: [{ path: 'notes.md', line: 3, text: 'sec:a' }],
+      moreReferences: 2,
+    },
+  }
+  const reload = () => {
+    saveConversation('rename', 'chat', [
+      { id: 'u0', role: 'user', text: 'go' },
+      { id: 'a1', role: 'assistant', text: '', toolCalls: [rename], blocks: [{ type: 'tool_call', call: rename }] },
+    ] as any)
+    return (loadConversation('rename', 'chat')[1] as any).toolCalls[0].result
+  }
+
+  afterEach(function () {
+    clearConversation('rename')
+  })
+
+  it('keeps what its row and detail show', function () {
+    expect(reload()).to.deep.include(rename.result)
   })
 })

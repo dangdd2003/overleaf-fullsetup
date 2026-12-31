@@ -1,5 +1,5 @@
 # TeX Live 2019 on Ubuntu 20.04. Build with docker-bake.hcl, which gives it
-# base (base.Dockerfile) and tlnet (the packages that tlnet.txt says)
+# base (base/20.04) and tlnet (the packages that tlnet.txt says)
 
 # The Asymptote of 2019 for arm64 needs GLEW 2.0, which Ubuntu 20.04 lacks. A
 # program and its modules must match, so both are of 2020
@@ -11,14 +11,6 @@ ADD --checksum=sha256:5b8f26491e04c7e0e192342ad2e04060d2462a14373841a7349a7a01e9
   https://ftp.math.utah.edu/pub/tex/historic/systems/texlive/2020/tlnet-final/archive/asymptote.aarch64-linux.tar.xz /
 FROM extra-${TARGETARCH} AS extra
 
-# PhiTeX, compiled on the base of this year, with its libraries: phitex/README.md
-FROM base AS phitex
-# This file changes with each release, and so ends the cache of the build
-ADD https://github.com/accl-kaust/PhiTeX/releases/latest/download/SHA256SUMS /tmp/release
-COPY phitex/build.sh /tmp/build.sh
-RUN sh /tmp/build.sh
-COPY --chmod=755 phitex/compile.sh phitex/build-formats.sh /opt/phitex/
-
 FROM base
 
 # install-texlive.sh links the programs of this architecture here
@@ -29,7 +21,8 @@ ENV PATH=/usr/local/texlive/bin:$PATH
 ARG TARGETARCH
 RUN --mount=type=bind,from=tlnet,source=/tlnet,target=/tlnet \
     --mount=type=bind,from=extra,target=/extra \
-    --mount=type=bind,source=common,target=/common \
+    --mount=type=bind,source=common/install-texlive.sh,target=/common/install-texlive.sh \
+    --mount=type=bind,source=common/install-biber.sh,target=/common/install-biber.sh \
     sh /common/install-texlive.sh 2019 scheme-full && \
     if [ "$TARGETARCH" = arm64 ]; then \
       sh /common/install-biber.sh && \
@@ -42,7 +35,7 @@ RUN --mount=type=bind,from=tlnet,source=/tlnet,target=/tlnet \
     asy --version
 
 # 2. Formats and font caches, so a compile builds none of them
-COPY common/09-texlive.conf /etc/fonts/conf.d/09-texlive.conf
+COPY --link common/09-texlive.conf /etc/fonts/conf.d/09-texlive.conf
 RUN --mount=type=bind,source=common/cache-fonts.sh,target=/cache-fonts.sh \
     sh /cache-fonts.sh && \
     chown -R tex:tex "$TEXMFVAR"
@@ -54,16 +47,16 @@ COPY common/texmf-local/ /usr/local/texlive/texmf-local/
 RUN rm -r /usr/local/texlive/texmf-local/tex/latex/ex_test && \
     mktexlsr /usr/local/texlive/texmf-local
 # Overleaf's latexmk setup: chktex, knitr, glossaries, qpdf post-processing
-COPY common/LatexMk /usr/local/share/latexmk/LatexMk
-COPY --chmod=755 common/run-chktex.sh common/patchSynctex.R /usr/local/bin/
+COPY --link common/LatexMk /usr/local/share/latexmk/LatexMk
+COPY --link --chmod=755 common/run-chktex.sh common/patchSynctex.R /usr/local/bin/
 # minted reads this from $HOME. It lets a project have a .latexminted_config of
 # its own, e.g. for a lexer
-COPY --chown=tex:tex common/.latexminted_config /tmp/.latexminted_config
+COPY --link --chown=tex:tex common/.latexminted_config /tmp/.latexminted_config
 
 # The init process of the container, which starts all compiles: compiler-init/README.md
 RUN --mount=type=bind,source=compiler-init/src,target=/src sh /src/build.sh
 # A fifth compiler: phitex/README.md
-COPY --from=phitex --chown=tex:tex /opt/phitex /opt/phitex
+COPY --link --from=phitex --chown=tex:tex /opt/phitex /opt/phitex
 
 USER tex
 WORKDIR /compile

@@ -177,4 +177,9 @@ describe('completion: Typst', function () {
       expect(typstProblems('', text), text).not.to.include(latex)
     }
   })
+
+  it("turns a Markdown heading into Typst's", function () {
+    const { text } = cleanCompletion('# Bees', true, { kind: 'block', before: 'Intro.\n\n', after: '', typst: true })
+    expect(text.trim()).to.equal('= Bees')
+  })
 })

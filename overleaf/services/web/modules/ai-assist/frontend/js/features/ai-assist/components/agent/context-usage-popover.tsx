@@ -1,6 +1,5 @@
 import {
   CSSProperties,
-  KeyboardEvent,
   RefObject,
   useCallback,
   useEffect,
@@ -12,6 +11,7 @@ import { CaretDown } from "@phosphor-icons/react";
 import OLTooltip from "@/shared/components/ol/ol-tooltip";
 import HoverHint from "@/shared/components/hover-hint";
 import { useFloatingBox } from "../../floating/use-floating-box";
+import { useEscapeToClose } from "./use-escape-to-close";
 import type {
   ContextCategory,
   ContextCategoryId,
@@ -273,11 +273,6 @@ export function ContextUsagePopover({
     setPanelOpen(next);
   };
 
-  const close = () => {
-    onHideRef.current();
-    targetRef.current?.focus();
-  };
-
   // Closing on everything but this box and the meter: the meter's own click
   // toggles the panel from the composer, and must not be eaten by root-close.
   useEffect(() => {
@@ -293,12 +288,7 @@ export function ContextUsagePopover({
     return () => document.removeEventListener("mousedown", onMouseDown);
   }, [show, targetRef]);
 
-  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "Escape") {
-      event.stopPropagation();
-      close();
-    }
-  };
+  useEscapeToClose(show, onHide, boxRef, targetRef);
 
   if (!show) {
     return null;
@@ -312,7 +302,6 @@ export function ContextUsagePopover({
       role="dialog"
       aria-label={t("ai_assist_context_usage", "Context usage")}
       data-testid="ai-assist-context-popover"
-      onKeyDown={onKeyDown}
     >
       <button
         type="button"
@@ -329,7 +318,7 @@ export function ContextUsagePopover({
             aria-hidden="true"
           />
         </span>
-        {!panelOpen && (
+        {!panelOpen && !snapshot.unmeasured && (
           <span className="ai-assist-context-popover-folded">
             <span className="ai-assist-context-popover-folded-percent">
               {percentUsed}
@@ -346,7 +335,18 @@ export function ContextUsagePopover({
         )}
       </button>
 
-      {panelOpen && (
+      {panelOpen && snapshot.unmeasured && (
+        <div className="ai-assist-context-popover-body">
+          <div className="ai-assist-context-popover-footer">
+            {t(
+              "ai_assist_context_send_message",
+              "Send a message to update context usage"
+            )}
+          </div>
+        </div>
+      )}
+
+      {panelOpen && !snapshot.unmeasured && (
         <div className="ai-assist-context-popover-body">
           <HoverHint description={summaryHint}>
             <div className="ai-assist-context-popover-summary">

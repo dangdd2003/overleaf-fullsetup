@@ -2,6 +2,7 @@ import { expect } from 'chai'
 import sinon from 'sinon'
 import { act } from 'react'
 import { render, screen, fireEvent } from '@testing-library/react'
+import { FileTreeDataContext } from '@/shared/context/file-tree-data-context'
 import {
   AgentComposer,
   mentionQueryAt,
@@ -100,6 +101,42 @@ describe('AgentComposer attachments', function () {
     expect(onSend.lastCall.args[1]).to.deep.equal([
       { path: 'sections/results.tex' },
     ])
+  })
+
+  it('waits for a loading picture only in the chat it is for', function () {
+    const fetchStub = sinon.stub(globalThis, 'fetch').returns(new Promise(() => {}))
+    const onSend = sinon.stub()
+    const fileTreeData = {
+      docs: [],
+      folders: [],
+      fileRefs: [{ _id: 'f1', name: 'plot.png', hash: 'abc' }],
+    }
+    const composer = (chatId: string) => (
+      <FileTreeDataContext.Provider value={{ fileTreeData } as any}>
+        <AgentComposer
+          running={false}
+          paths={['plot.png']}
+          projectId="p1"
+          chatId={chatId}
+          onSend={onSend}
+          onStop={() => {}}
+        />
+      </FileTreeDataContext.Provider>
+    )
+    try {
+      const { rerender } = render(composer('a'))
+      type('@plot')
+      fireEvent.click(screen.getByRole('option', { name: /plot\.png/ }))
+      sinon.assert.calledWith(fetchStub, '/project/p1/blob/abc')
+      fireEvent.keyDown(type('in a'), { key: 'Enter' })
+      sinon.assert.notCalled(onSend)
+
+      rerender(composer('b'))
+      fireEvent.keyDown(type('in b'), { key: 'Enter' })
+      expect(onSend.args.map(([text]) => text)).to.deep.equal(['in b'])
+    } finally {
+      fetchStub.restore()
+    }
   })
 
   it('allows sending attachments when text is empty', function () {

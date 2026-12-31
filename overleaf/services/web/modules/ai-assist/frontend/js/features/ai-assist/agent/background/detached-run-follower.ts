@@ -2,11 +2,12 @@ import { TranscriptEntry } from '../agent-messages'
 import { AgentMode } from '../agent-mode'
 import {
   AgentState,
+  cancelPendingToolCalls,
   emptyAgentState,
   reduceAgentEvent,
   withoutLiveReply,
 } from '../agent-state'
-import { saveConversation } from '../conversation-store'
+import { saveConversation, withFailure } from '../conversation-store'
 import { saveChat } from '../chat-history-client'
 import { nextStatusWord } from '../../components/agent/status-words'
 import { connectRunStream, setDetachedRun } from './background-run-client'
@@ -111,7 +112,12 @@ function settle(follower: Follower, finished: boolean, gone: boolean = false) {
   if (!forget(follower)) return
 
   const { state } = follower
-  let entries = state.transcript
+  // Nothing more comes from a run that is over: a tool still shown as running
+  // would stay so in the saved chat
+  let entries =
+    finished || gone
+      ? cancelPendingToolCalls(state.transcript)
+      : state.transcript
   const last = entries.at(-1)
   if (
     finished &&
@@ -163,6 +169,15 @@ function connect(follower: Follower) {
       }
       follower.seq = Math.max(follower.seq, seq)
       follower.state = reduceAgentEvent(follower.state, event)
+      if (!follower.state.running && follower.state.error) {
+        follower.state = {
+          ...follower.state,
+          transcript: withFailure(
+            follower.state.transcript,
+            follower.state.error
+          ),
+        }
+      }
       if (event.type === 'toolCallFinished') {
         const name = event.name || ''
         const result = event.result as { status?: string } | undefined

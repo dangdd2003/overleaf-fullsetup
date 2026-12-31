@@ -53,6 +53,7 @@ import { checkMath, documentDefinitions } from '../../equation/math-render'
 import { EquationDialog } from './equation-dialog'
 import { EquationCard } from './equation-card'
 import { isTypst } from '../../writing-tools/typst'
+import { formatOfState } from '../../inline-context/editor-format'
 import {
   numbersEquations,
   typstHints,
@@ -69,6 +70,14 @@ import '../../../../../stylesheets/ai-assist.scss'
 export default function EquationHost() {
   if (!isWritingToolsAvailable()) return null
   return <EquationHostView />
+}
+
+function hasMath(text: string, typst: boolean): boolean {
+  return (
+    typst
+      ? /(?<!\\)\$/
+      : /(?<!\\)\$|\\[([]|\\begin\s*\{(?:equation|align|gather|multline|math|displaymath)/
+  ).test(text)
 }
 
 /** What one Generate fixed besides the prompt and image. */
@@ -113,7 +122,16 @@ export function EquationHostView({
     const numbering = typst
       ? numbersEquations(flattenDocument(source))
       : undefined
-    const { before, after } = contextAround(extra.doc, extra.parts.from, extra.parts.to)
+    // A picture is the source of the math: no formula from the text around it
+    // goes along, or a small model copies that one instead
+    const { before, after } =
+      image === null
+        ? contextAround(extra.doc, extra.parts.from, extra.parts.to)
+        : { before: '', after: '' }
+    const passageHidden =
+      image !== null &&
+      (extra.where.kind === 'math' ||
+        hasMath(extra.parts.before + extra.parts.selection + extra.parts.after, typst))
     const facts: EquationFacts = {
       where: extra.where,
       before: extra.parts.before,
@@ -127,6 +145,8 @@ export function EquationHostView({
       typst,
       numbering,
       names: typst ? typstNames(extra.doc) : undefined,
+      markdown: formatOfState(view.state) === 'markdown',
+      passageHidden,
     }
     const content = buildEquationMessage({
       docClass,
@@ -139,7 +159,7 @@ export function EquationHostView({
       before,
       after,
       where: extra.where,
-      passage: passageMarkup(extra.parts),
+      passage: passageHidden ? '<cursor/>' : passageMarkup(extra.parts),
       imageAttached: image !== null,
       prompt,
     })

@@ -19,7 +19,10 @@ export function renderAttachments(attachments: Attachment[]): string | null {
 
   const body = attachments.map(attachment => {
     if (attachment.text === null) {
-      return `<file path="${escapeAttribute(attachment.path)}">no longer in the project</file>`
+      const reason = attachment.isBinary
+        ? 'a binary file in the project; its contents are not attached'
+        : 'no longer in the project'
+      return `<file path="${escapeAttribute(attachment.path)}">${reason}</file>`
     }
     return [
       label(attachment),
@@ -71,7 +74,8 @@ export async function resolveAttachments(
   return Promise.all(
     refs.map(async ref => {
       const file = byPath.get(ref.path)
-      if (!file || file.type === 'binary') return { ...ref, text: null }
+      if (!file) return { ...ref, text: null }
+      if (file.type === 'binary') return { ...ref, text: null, isBinary: true }
 
       try {
         const range = ref.from && ref.to ? { from: ref.from, to: ref.to } : undefined

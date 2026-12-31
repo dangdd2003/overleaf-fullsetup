@@ -5,6 +5,7 @@ import {
   buildTableRepair,
   buildTableRetry,
   TABLE_SYSTEM,
+  TABLE_SYSTEM_TYPST,
   TableRequest,
 } from '../../../../frontend/js/features/ai-assist/table/prompt'
 
@@ -85,5 +86,11 @@ describe('table: prompt', function () {
     expect(buildTableRepair(['Row 1 has 3 cells but the spec has 2 columns.'])).to.equal(
       '<problems>\n- Row 1 has 3 cells but the spec has 2 columns.\n</problems>\nReply again in the same format, fixing every problem.'
     )
+  })
+
+  it("asks for the author's own caption word for word", function () {
+    for (const system of [TABLE_SYSTEM, TABLE_SYSTEM_TYPST]) {
+      expect(system).to.include('a caption the request gives, word for word')
+    }
   })
 })

@@ -139,6 +139,8 @@ function InlinePopupContent({ popup }: { popup: InlinePopup }) {
       const at = view.state.field(inlinePopupField, false)
       if (run !== runRef.current || at?.id !== popup.id) return
       pos = at.pos
+      const typst = editingTypst()
+      const ahead = view.state.sliceDoc(0, pos)
       const outcome = await startSuggestion(view, {
         source: 'prompt',
         pos,
@@ -149,7 +151,7 @@ function InlinePopupContent({ popup }: { popup: InlinePopup }) {
           onMeta: meta => {
             activeModelRole = meta.modelSlot
           },
-          system: editingTypst() ? TEXGPT_SYSTEM_TYPST : TEXGPT_SYSTEM,
+          system: typst ? TEXGPT_SYSTEM_TYPST : TEXGPT_SYSTEM,
           messages: [
             {
               role: 'user',
@@ -166,7 +168,7 @@ function InlinePopupContent({ popup }: { popup: InlinePopup }) {
           retryPolicy: 'interactive',
           onRetry: next => setProviderRetry(retryingState(next)),
         }),
-        shape: shapeLatex,
+        shape: (raw, done) => shapeLatex(raw, done, typst, ahead),
         // The rest streams in the editor, where Tab and Esc work
         onFirstText: () => close(true),
       })

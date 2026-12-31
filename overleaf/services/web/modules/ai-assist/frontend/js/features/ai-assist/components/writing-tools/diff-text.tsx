@@ -86,7 +86,11 @@ export function DiffText({
     taken
       ? [
           { text: change.original, tag: 'del' },
-          { text: change.insert, tag: 'ins' },
+          {
+            text: change.insert,
+            tag: 'ins',
+            className: 'ai-writing-tools-diff-new',
+          },
         ]
       : [
           {

@@ -31,13 +31,21 @@ it('caches a successful lookup for five minutes even without a reported context 
   expect(getModelLimits).toHaveBeenCalledTimes(2)
 })
 
-it('keeps the known lower limit during failure, retries later, and never borrows another slot on a cold miss', async () => {
+it('keeps the context window set by the administrator over the reported one', async () => {
+  const getModelLimits = vi.fn(async () => ({ contextWindow: 200000, maxOutputTokens: 64000 }))
+  const resolve = createCapacityResolver({ clientFactory: () => ({ getModelLimits }) })
+  expect(await resolve({ ...base, contextWindow: 1000000, maxOutputTokens: 128000 }))
+    .toMatchObject({ contextWindow: 1000000, maxOutputTokens: 64000 })
+  expect((await resolve(base)).contextWindow).toBe(200000)
+})
+
+it('keeps the known limit during failure, retries later, and never borrows another slot on a cold miss', async () => {
   let time = 0
   const getModelLimits = vi.fn().mockResolvedValueOnce({ contextWindow: 128000 })
     .mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ contextWindow: 64000 })
     .mockRejectedValueOnce(new Error('offline'))
   const resolve = createCapacityResolver({ clientFactory: () => ({ getModelLimits }), now: () => time })
-  const config = { ...base, contextWindow: 1000000 }
+  const config = base
   expect((await resolve(config)).contextWindow).toBe(128000)
   time += 300001
   expect((await resolve(config)).contextWindow).toBe(128000)

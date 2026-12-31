@@ -86,6 +86,7 @@ describe('TexLiveContainer', () => {
     vi.doMock('../../../app/js/AutoPullManager.js', () => ({
       ...actual,
       pullImage: image => ctx.pullImage(image),
+      getImageId: () => ctx.imageId,
     }))
 
     ctx.containers = []
@@ -956,6 +957,17 @@ describe('TexLiveContainer', () => {
       await ctx.containers[0].container.stop()
       await until(() => ctx.isGone())
       Object.assign(ctx.containers[0], { removed: false, running: true })
+      await ctx.plain()
+      expect(ctx.containers).toHaveLength(2)
+      expect(ctx.isGone()).toBe(true)
+    })
+
+    it('gets a new container when the image has a new build', async ctx => {
+      ctx.imageId = 'sha256:old'
+      await ctx.plain()
+      await ctx.plain()
+      expect(ctx.containers).toHaveLength(1)
+      ctx.imageId = 'sha256:new'
       await ctx.plain()
       expect(ctx.containers).toHaveLength(2)
       expect(ctx.isGone()).toBe(true)

@@ -187,7 +187,12 @@ export function WritingToolsPanel({
     settingsCloseTimerRef.current = null
   }, [])
 
-  const toggleSettings = useCallback(() => {
+  // Opened with Enter or Space: the focus follows into the settings, which
+  // are portalled where Tab would not reach them
+  const focusSettingsRef = useRef(false)
+
+  const toggleSettings = useCallback((byKeys = false) => {
+    focusSettingsRef.current = byKeys
     if (settingsOpen && !settingsClosing) {
       setSettingsClosing(true)
       cancelSettingsTimer()
@@ -298,6 +303,12 @@ export function WritingToolsPanel({
   useLayoutEffect(() => {
     refs.setReference(cardRef.current)
   }, [refs])
+
+  useEffect(() => {
+    if (!focusSettingsRef.current || !settingsOpen || !isPositioned) return
+    focusSettingsRef.current = false
+    refs.floating.current?.querySelector('button')?.focus()
+  }, [refs, settingsOpen, isPositioned])
 
   const close = useCallback(() => {
     abortRef.current?.abort()
@@ -650,6 +661,12 @@ export function WritingToolsPanel({
     if (event.key === 'Escape') {
       event.preventDefault()
       event.stopPropagation()
+      // From inside the settings, back to the button that opened them
+      if (refs.floating.current?.contains(node)) {
+        cardRef.current?.querySelector<HTMLElement>('[aria-expanded]')?.focus()
+        toggleSettings()
+        return
+      }
       close()
       view.focus()
       return
@@ -793,7 +810,7 @@ export function WritingToolsPanel({
                 active={settingsOpen && !settingsClosing}
                 aria-expanded={settingsOpen && !settingsClosing}
                 accessibilityLabel={t('ai_assist_writing_tools_settings', 'Settings')}
-                onClick={toggleSettings}
+                onClick={event => toggleSettings(event.detail === 0)}
               />
             )}
           </span>
@@ -806,7 +823,7 @@ export function WritingToolsPanel({
           leadingIcon="arrow_back_ios_new"
           onClick={back}
         >
-          {t('ai_assist_writing_tools_back', 'back')}
+          {t('ai_assist_writing_tools_back', 'Back')}
         </OLButton>
 
         <div

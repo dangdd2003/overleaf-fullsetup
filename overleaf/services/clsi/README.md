@@ -61,7 +61,7 @@ Enable the runner and select the default TeX Live image in `variable.env`:
 | `TEX_LIVE_DOCKER_IMAGE`                | `dangdoan2003/texlive-full:2026`    | Default compile image.                                                        |
 | `ALL_TEX_LIVE_DOCKER_IMAGES`           | 2026 to 2019 images                 | Images users can select.                                                      |
 | `ALL_TEX_LIVE_DOCKER_IMAGE_NAMES`      | `2026 (Latest),2025,2024,2023,2022,2021,2020,2019` | Display names in the same order as the image list.                            |
-| `TEX_LIVE_AUTO_PULL_ENABLED`           | `false`                             | Pull configured images automatically when missing.                            |
+| `TEX_LIVE_AUTO_PULL_ENABLED`           | `false`                             | Pull new builds of the configured images at startup and every hour, and remove the replaced ones. |
 | `SANDBOXED_COMPILES_HOST_DIR_COMPILES` | detected                            | Host-visible compile directory; set if automatic volume-path detection fails. |
 | `SANDBOXED_COMPILES_HOST_DIR_OUTPUT`   | detected                            | Host-visible output directory; set if automatic volume-path detection fails.  |
 

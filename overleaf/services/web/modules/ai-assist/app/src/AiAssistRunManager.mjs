@@ -1115,11 +1115,11 @@ function incompleteCallError(call, reason, maxTokens) {
 }
 
 /** The result a tool call that threw is reported with. */
-function toolFailure(err) {
+function toolFailure(err, signal) {
   // Stop cancelled the call. Recorded as a result, so the transcript and the
   // next run know the call ended, and what it may have changed is not known
   // from here (a write that started is awaited; see raceAbort)
-  if (err?.code === "aborted" || err?.name === "AbortError") {
+  if (err?.code === "aborted" || (err?.name === "AbortError" && signal?.aborted)) {
     return {
       status: "cancelled",
       error: "The run was stopped while this tool call was running, so it was cancelled before it finished. A change it had not yet committed was not made; a request already sent to an external service may or may not have taken effect.",
@@ -1128,6 +1128,20 @@ function toolFailure(err) {
   // The message may name server detail: the model gets it redacted, and the
   // full error stays in the server log
   logger.warn({ err }, "[AiAssist] tool call failed");
+  // Another service of the site refused the request: its message is only
+  // "request failed", and a write may have been made before the failure
+  const httpStatus = err?.response?.status;
+  if (httpStatus) {
+    return {
+      error: `The server could not complete this call (HTTP ${httpStatus}). If this call changes a file or a comment, look at it again before you retry, as the change may have been made.`,
+    };
+  }
+  // The time limit of a request to another service, not a Stop
+  if (err?.name === "AbortError") {
+    return {
+      error: "The server did not answer in time. If this call changes a file or a comment, look at it again before you retry, as the change may have been made.",
+    };
+  }
   return { error: redactSystemDetail(err?.message) || "Tool execution failed" };
 }
 
@@ -1430,8 +1444,9 @@ export class AiAssistRunManager {
   }
 
   /**
-   * Keeps this process's owner lease alive while it has runs. The timer is
-   * unref'd and stops by itself once no run is left; shutdown() stops it now.
+   * Keeps this process's owner lease alive while it has runs, or final statuses
+   * that Redis did not take yet. The timer is unref'd and stops by itself once
+   * none is left; shutdown() stops it now.
    */
   _ensureLeaseTimer() {
     if (this._leaseTimer) return;
@@ -1439,7 +1454,8 @@ export class AiAssistRunManager {
       if (
         this.activeRuns.size === 0 &&
         this._background.size === 0 &&
-        this._pendingStarts === 0
+        this._pendingStarts === 0 &&
+        !this.store.hasUnfinished?.()
       ) {
         this._stopLeaseTimer();
         return;
@@ -1758,6 +1774,10 @@ export class AiAssistRunManager {
           message: redactSystemDetail(err.message),
         }),
       );
+      // The loop releases it itself, unless it failed before it began
+      await this.store
+        .releaseChatRunLock?.(args.projectId, args.userId, args.chatId, args.runId)
+        ?.catch?.(() => {});
     }
   }
 
@@ -1876,7 +1896,7 @@ export class AiAssistRunManager {
     let watchdog = null;
     let connectorSession = null;
     // Streamed text and thinking are buffered and written in batches: every
-    // appendEvent is INCR + RPUSH + PUBLISH, and the provider stream is not
+    // appendEvent is a Redis round trip, and the provider stream is not
     // read again until the write resolves. Only one kind is buffered at a
     // time, so a switch between thinking and text flushes first and order
     // is preserved.
@@ -1884,7 +1904,7 @@ export class AiAssistRunManager {
     let pendingText = "";
     let flushTimer = null;
     let flushChain = Promise.resolve();
-    const FLUSH_MS = 16;
+    const FLUSH_MS = 40;
     const FLUSH_CHARS = 256;
 
     // A failed append must not poison the chain: every later write would
@@ -1934,6 +1954,14 @@ export class AiAssistRunManager {
     };
 
     const emitEvent = async (event) => {
+      // Before the event: a page following the run saves over this afterwards
+      if (event.type === "error" && chatId && userId) {
+        await this.chatHistoryStore
+          ?.markChatFailed?.(projectId, userId, chatId, event)
+          ?.catch?.((err) =>
+            logger.warn({ err, projectId, chatId }, "[AiAssist] failure not saved"),
+          );
+      }
       await flushText();
       await write(event);
     };
@@ -2089,11 +2117,13 @@ export class AiAssistRunManager {
       // keeping every earlier request a prefix of the next.
       // Old user images go first: a long chat keeps its words, not every
       // picture it was ever shown
-      const rebuilt = applyContextTrim(
+      const messagesOf = (entries) =>
         limitUserImages(
-          toAgentMessages(transcript, resolvedLimits.contextWindow),
+          toAgentMessages(entries, resolvedLimits.contextWindow),
           Settings.aiAssist?.maxHistoryImages ?? MAX_HISTORY_IMAGES,
-        ),
+        );
+      const rebuilt = applyContextTrim(
+        messagesOf(transcript),
         latestContextTrim(transcript),
       );
       let messages = rebuilt.messages;
@@ -2287,7 +2317,15 @@ export class AiAssistRunManager {
             const was = saved.before?.get(docId);
             const now = after?.get(docId);
             // One write moves the version by one: more means someone typed too
-            if (was && now) writes.push({ docId, before: was.text, after: now.text, concurrent: now.version > was.version + 1 });
+            if (was && now) {
+              writes.push({
+                docId,
+                before: was.text,
+                after: now.text,
+                concurrent: now.version > was.version + 1,
+                isTracked: Boolean(result?.isTracked || result?.status === "suggested"),
+              });
+            }
           }
         }
         let folders = [];
@@ -2826,12 +2864,12 @@ export class AiAssistRunManager {
                 estimateRequestTokens({
                   system: currentSystemPrompt,
                   tools: modeToolSpecs,
-                  messages: toAgentMessages(entries, resolvedLimits.contextWindow),
+                  messages: messagesOf(entries),
                   provider: providerSettings?.type,
                   model: providerSettings?.model,
                 }) <= sizeBefore * (1 - MID_RUN_MIN_REDUCTION),
             });
-            messages = keepProviderState(toAgentMessages(runEntries, resolvedLimits.contextWindow), messages);
+            messages = keepProviderState(messagesOf(runEntries), messages);
             contextTrim = null;
             anchor = null;
             autoCompaction.failures = 0;
@@ -3343,7 +3381,7 @@ export class AiAssistRunManager {
                     return { result: value, isError: false };
                   } catch (err) {
                     rethrowEnded(err, controller);
-                    return { result: toolFailure(err), isError: true };
+                    return { result: toolFailure(err, controller.signal), isError: true };
                   }
                 })();
                 if (fetchKey) inflightWebFetch.set(fetchKey, promise);
@@ -3577,7 +3615,7 @@ export class AiAssistRunManager {
                   );
                 } catch (err) {
                   rethrowEnded(err, controller);
-                  result = toolFailure(err);
+                  result = toolFailure(err, controller.signal);
                   isError = true;
                 }
               } else {
@@ -3602,6 +3640,7 @@ export class AiAssistRunManager {
                     status: "rejected",
                     message: `The user declined this change${userNote}. Do not attempt any further file modifications or repeat this edit in this turn. Acknowledge to the user that the edit was rejected, address their feedback, and explain alternatives or ask how they would like to proceed.`,
                     note: decision?.note,
+                    ...(editPlan?.startLine ? { startLine: editPlan.startLine } : {}),
                   };
                 } else {
                   try {
@@ -3630,7 +3669,7 @@ export class AiAssistRunManager {
                     );
                   } catch (err) {
                     rethrowEnded(err, controller);
-                    result = toolFailure(err);
+                    result = toolFailure(err, controller.signal);
                     isError = true;
                   }
                 }
@@ -3676,7 +3715,7 @@ export class AiAssistRunManager {
                   result = await runFileChange(call, editPlan);
                 } catch (err) {
                   rethrowEnded(err, controller);
-                  result = toolFailure(err);
+                  result = toolFailure(err, controller.signal);
                   isError = true;
                 }
               }
@@ -3721,7 +3760,7 @@ export class AiAssistRunManager {
                 );
               } catch (err) {
                 rethrowEnded(err, controller);
-                result = toolFailure(err);
+                result = toolFailure(err, controller.signal);
                 isError = true;
               }
             }
@@ -3736,7 +3775,7 @@ export class AiAssistRunManager {
               );
             } catch (err) {
               rethrowEnded(err, controller);
-              preview = toolFailure(err);
+              preview = toolFailure(err, controller.signal);
               isError = true;
             }
             if (preview.status !== "ok") {
@@ -3773,7 +3812,7 @@ export class AiAssistRunManager {
                   result = await runWrite(call.name, call.args, call);
                 } catch (err) {
                   rethrowEnded(err, controller);
-                  result = toolFailure(err);
+                  result = toolFailure(err, controller.signal);
                   isError = true;
                 }
               }
@@ -3804,7 +3843,7 @@ export class AiAssistRunManager {
                 result = await runWrite(call.name, call.args, call);
               } catch (err) {
                 rethrowEnded(err, controller);
-                result = toolFailure(err);
+                result = toolFailure(err, controller.signal);
                 isError = true;
               }
             }
@@ -3906,7 +3945,7 @@ export class AiAssistRunManager {
                 if (result?.error) isError = true;
               } catch (err) {
                 rethrowEnded(err, controller);
-                result = toolFailure(err);
+                result = toolFailure(err, controller.signal);
                 isError = true;
               }
               // What the user said when allowing it follows the result
@@ -3952,7 +3991,7 @@ export class AiAssistRunManager {
                 if (result?.error) isError = true;
               } catch (err) {
                 rethrowEnded(err, controller);
-                result = toolFailure(err);
+                result = toolFailure(err, controller.signal);
                 isError = true;
               }
             }
@@ -3965,7 +4004,7 @@ export class AiAssistRunManager {
               result = await runTool(call);
             } catch (err) {
               rethrowEnded(err, controller);
-              result = toolFailure(err);
+              result = toolFailure(err, controller.signal);
               isError = true;
             }
           } else {

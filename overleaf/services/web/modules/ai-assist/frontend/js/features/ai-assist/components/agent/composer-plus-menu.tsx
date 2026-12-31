@@ -274,6 +274,8 @@ export function ComposerPlusMenu({
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault()
+        // Only the menu closes; the panel would also stop the run
+        event.stopPropagation()
         if (submenuOpenRef.current) {
           // Escape backs out of the submenu first; the menu stays open
           closeSubmenu(true)

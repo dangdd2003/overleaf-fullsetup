@@ -490,14 +490,40 @@ function safely(fn: () => void) {
   }
 }
 
-export async function stopBackgroundRun(runId: string): Promise<void> {
-  await fetch(`/ai-assist/runs/${encodeURIComponent(runId)}/stop`, {
-    method: 'POST',
-    signal: AbortSignal.timeout(15_000),
-    headers: {
-      ...getCsrfHeaders(),
-    },
-  })
+const STOP_ATTEMPTS = 3
+
+/**
+ * Asks the server to stop a run, again when the network or the server fails: a
+ * lost stop leaves the run editing files while the panel shows it stopped.
+ */
+export async function stopBackgroundRun(
+  runId: string,
+  retryDelayMs = 500
+): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    const last = attempt === STOP_ATTEMPTS
+    try {
+      const res = await fetch(
+        `/ai-assist/runs/${encodeURIComponent(runId)}/stop`,
+        {
+          method: 'POST',
+          signal: AbortSignal.timeout(15_000),
+          headers: {
+            ...getCsrfHeaders(),
+          },
+        }
+      )
+      // 404: the run is gone, which is as good as stopped
+      if (res.ok || res.status === 404) return
+      if (last || res.status < 500) {
+        throw new Error(`Failed to stop the run: ${res.status}`)
+      }
+    } catch (err) {
+      // Only a connection that failed at once (TypeError) is tried again
+      if (last || !(err instanceof TypeError)) throw err
+    }
+    await new Promise(resolve => setTimeout(resolve, retryDelayMs * attempt))
+  }
 }
 
 const MAX_REPORTED_LOG_CHARS = 1_000_000

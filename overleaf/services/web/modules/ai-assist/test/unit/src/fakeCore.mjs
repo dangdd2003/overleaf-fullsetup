@@ -64,6 +64,7 @@ export function reset() {
     library: { [USER]: [] },
     hasLibrary: true,
     failing: {},
+    trackChanges: false,
   })
 }
 
@@ -194,7 +195,16 @@ export const docUpdater = {
     return { lines: [...lines], version, ranges, ops: [] }
   }),
   setDocument: vi.fn(
-    async (projectId, id, userId, lines, source, trackChanges, expected) => {
+    async (
+      projectId,
+      id,
+      userId,
+      lines,
+      source,
+      trackChanges,
+      expected,
+      undoing
+    ) => {
       const doc = found(id)
       core.failing.beforeSet?.(doc)
       if (expected !== undefined && expected !== doc.version) {
@@ -202,6 +212,9 @@ export const docUpdater = {
       }
       if (doc.lines.join('\n') !== lines.join('\n')) doc.version++
       doc.lines = lines
+      if (trackChanges && !undoing) {
+        doc.ranges = { changes: [{ metadata: { user_id: userId } }] }
+      }
       return {}
     }
   ),
@@ -253,6 +266,7 @@ export function mockCore() {
   mock('Project/ProjectGetter', {
     getProject: async () => ({
       rootDoc_id: core.rootDocId,
+      track_changes: core.trackChanges,
       compiler: 'pdflatex',
     }),
   })

@@ -5,11 +5,24 @@ variable "REGISTRY" {
   default = "dangdoan2003"
 }
 
-# For a new year, copy the folder of the last one and add it here. The slim
-# image, and the tag "latest" (.github/workflows/texlive.yaml), name their year
-# themselves
+# The server to download TeX Live packages from first, e.g. a CTAN mirror near you
+variable "TEXLIVE_MIRROR" {
+  default = ""
+}
+
+# The Ubuntu version of each year. For a new year, copy the folder of the last one
+# and add it here. The slim image names its year itself
 variable "YEARS" {
-  default = ["2019", "2020", "2021", "2022", "2023", "2024", "2025", "2026"]
+  default = {
+    "2019" = "20.04"
+    "2020" = "20.04"
+    "2021" = "20.04"
+    "2022" = "22.04"
+    "2023" = "22.04"
+    "2024" = "24.04"
+    "2025" = "24.04"
+    "2026" = "26.04"
+  }
 }
 
 group "default" {
@@ -19,32 +32,41 @@ group "default" {
 # Steps of the images below, not images of their own: the TeX Live packages of a
 # year, and Google Fonts
 target "tlnet" {
-  matrix     = { year = YEARS }
+  matrix     = { year = keys(YEARS) }
   name       = "tlnet-${year}"
   dockerfile = "data/tlnet/Dockerfile"
-  args       = { YEAR = year }
+  args       = { YEAR = year, TEXLIVE_MIRROR = TEXLIVE_MIRROR }
 }
 
 target "fonts" {
   dockerfile = "data/fonts/Dockerfile"
 }
 
-# System packages, fonts and R of a year
+target "phitex" {
+  matrix     = { version = distinct(values(YEARS)) }
+  name       = "phitex-${replace(version, ".", "-")}"
+  dockerfile = "phitex/Dockerfile"
+  args       = { UBUNTU = version }
+}
+
+# System packages, fonts and R of an Ubuntu version, which its years share. The
+# name of a target cannot have a dot: base-20-04
 target "base" {
-  matrix     = { year = YEARS }
-  name       = "base-${year}"
-  dockerfile = "${year}/base.Dockerfile"
+  matrix     = { version = distinct(values(YEARS)) }
+  name       = "base-${replace(version, ".", "-")}"
+  dockerfile = "base/${version}/Dockerfile"
   contexts   = { fonts = "target:fonts" }
-  tags       = ["${REGISTRY}/texlive-base:${year}"]
+  tags       = ["${REGISTRY}/texlive-base:${version}"]
 }
 
 target "full" {
-  matrix     = { year = YEARS }
+  matrix     = { year = keys(YEARS) }
   name       = "full-${year}"
   dockerfile = "${year}/Dockerfile"
   contexts = {
-    base  = "target:base-${year}"
-    tlnet = "target:tlnet-${year}"
+    base   = "target:base-${replace(YEARS[year], ".", "-")}"
+    tlnet  = "target:tlnet-${year}"
+    phitex = "target:phitex-${replace(YEARS[year], ".", "-")}"
   }
   tags = ["${REGISTRY}/texlive-full:${year}"]
 }
@@ -52,6 +74,9 @@ target "full" {
 # A small TeX Live 2026 for the dev server, never published
 target "slim" {
   dockerfile = "slim/Dockerfile"
-  contexts   = { tlnet = "target:tlnet-2026" }
-  tags       = ["${REGISTRY}/texlive-slim:2026"]
+  contexts = {
+    tlnet  = "target:tlnet-2026"
+    phitex = "target:phitex-26-04"
+  }
+  tags = ["${REGISTRY}/texlive-slim:2026"]
 }

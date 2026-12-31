@@ -6,14 +6,6 @@ FROM ubuntu:26.04 AS compiler-init
 RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev
 RUN --mount=type=bind,source=compiler-init/src,target=/src sh /src/build.sh
 
-# PhiTeX, compiled on the Ubuntu of this image: phitex/README.md
-FROM ubuntu:26.04 AS phitex
-# This file changes with each release, and so ends the cache of the build
-ADD https://github.com/accl-kaust/PhiTeX/releases/latest/download/SHA256SUMS /tmp/release
-COPY phitex/build.sh /tmp/build.sh
-RUN sh /tmp/build.sh
-COPY --chmod=755 phitex/compile.sh phitex/build-formats.sh /opt/phitex/
-
 FROM ubuntu:26.04
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -47,7 +39,7 @@ RUN apt-get update && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
 RUN --mount=type=bind,from=tlnet,source=/tlnet,target=/tlnet \
-    --mount=type=bind,source=common,target=/common \
+    --mount=type=bind,source=common/install-texlive.sh,target=/common/install-texlive.sh \
     sh /common/install-texlive.sh 2026 scheme-basic \
       biber \
       biblatex \
@@ -71,17 +63,17 @@ RUN --mount=type=bind,from=tlnet,source=/tlnet,target=/tlnet \
     kpsewhich article.cls amsmath.sty graphicx.sty hyperref.sty \
       fontspec.sty unicode-math.sty minted.sty biblatex.sty
 
-COPY common/09-texlive.conf /etc/fonts/conf.d/09-texlive.conf
+COPY --link common/09-texlive.conf /etc/fonts/conf.d/09-texlive.conf
 RUN fc-cache -f && \
     TEXMFCACHE=$TEXMFVAR luaotfload-tool --update && \
     chown -R tex:tex "$TEXMFVAR"
 
 # Overleaf's latexmk setup: chktex, glossaries, qpdf post-processing
-COPY common/LatexMk /usr/local/share/latexmk/LatexMk
-COPY --chmod=755 common/run-chktex.sh common/patchSynctex.R /usr/local/bin/
-COPY --chown=tex:tex common/.latexminted_config /tmp/.latexminted_config
-COPY --from=compiler-init /compiler-init /compiler-init
-COPY --from=phitex --chown=tex:tex /opt/phitex /opt/phitex
+COPY --link common/LatexMk /usr/local/share/latexmk/LatexMk
+COPY --link --chmod=755 common/run-chktex.sh common/patchSynctex.R /usr/local/bin/
+COPY --link --chown=tex:tex common/.latexminted_config /tmp/.latexminted_config
+COPY --link --from=compiler-init /compiler-init /compiler-init
+COPY --link --from=phitex --chown=tex:tex /opt/phitex /opt/phitex
 
 USER tex
 WORKDIR /compile

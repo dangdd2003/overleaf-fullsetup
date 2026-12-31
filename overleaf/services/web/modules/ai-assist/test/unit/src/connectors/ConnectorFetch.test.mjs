@@ -720,3 +720,62 @@ describe('provider trusted endpoints', function () {
     expect(() => validateConnectorUrl('http://169.254.169.254/', { trusted: true })).to.throw(/destination not allowed/)
   })
 })
+
+describe('internal service addresses', function () {
+  let lookup, fresh, savedApis, settings
+  const known = [{ address: '10.0.0.7', family: 4 }]
+
+  beforeEach(async function () {
+    vi.resetModules()
+    settings = (await import('@overleaf/settings')).default
+    savedApis = settings.apis
+    settings.apis = {
+      docstore: { url: 'http://docstore.internal:3016' },
+      wiki: { url: 'https://learnwiki.overleaf.com' },
+      haveIBeenPwned: { url: 'https://api.pwnedpasswords.com' },
+    }
+    vi.spyOn(dns, 'lookup').mockImplementation((host, options, callback) =>
+      callback(null, [{ address: '93.184.216.34', family: 4 }])
+    )
+    lookup = vi.spyOn(dns.promises, 'lookup').mockResolvedValue(known)
+    fresh = await import('../../../../app/src/connectors/ConnectorFetch.mjs')
+  })
+
+  afterEach(function () {
+    settings.apis = savedApis
+    vi.restoreAllMocks()
+  })
+
+  const resolve = () =>
+    new Promise((resolve, reject) =>
+      fresh.connectorLookup('ai.example.com', {}, (err, address) =>
+        err ? reject(err) : resolve(address)
+      )
+    )
+  const looked = name => lookup.mock.calls.filter(([host]) => host === name).length
+
+  it('never waits for the public sites in Settings.apis', async function () {
+    await resolve()
+    expect(looked('docstore.internal')).to.equal(1)
+    expect(looked('learnwiki.overleaf.com')).to.equal(0)
+    expect(looked('api.pwnedpasswords.com')).to.equal(0)
+    // They are still refused by name
+    expect(() =>
+      fresh.validateConnectorUrl('https://learnwiki.overleaf.com/')
+    ).to.throw(/destination not allowed/)
+  })
+
+  it('looks the names up once for requests made together', async function () {
+    await Promise.all([resolve(), resolve(), resolve()])
+    expect(looked('docstore.internal')).to.equal(1)
+  })
+
+  it('checks against addresses at most a minute old', async function () {
+    await resolve()
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61_000)
+    // The service has moved to the address the name now points at
+    lookup.mockResolvedValue([{ address: '93.184.216.34', family: 4 }])
+    await rejects(resolve(), /destination not allowed/)
+    expect(looked('docstore.internal')).to.equal(2)
+  })
+})

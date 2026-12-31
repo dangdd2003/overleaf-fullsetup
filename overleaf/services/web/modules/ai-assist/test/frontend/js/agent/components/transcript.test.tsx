@@ -105,7 +105,7 @@ describe('ToolCallCard', function () {
         }}
       />
     )
-    expect(screen.getByText(/failed/i)).to.exist
+    expect(screen.getByText('Read file (failed)')).to.exist
   })
 
   it('shows a running call with no result yet', function () {

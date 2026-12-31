@@ -49,6 +49,8 @@ import { resolveAttachments } from "../../agent/context/attachments";
 import {
   clearConversation,
   loadConversation,
+  storedFailure,
+  withoutFailure,
   mergeStoredTranscript,
   saveConversation,
 } from "../../agent/conversation-store";
@@ -469,6 +471,9 @@ function AgentPanelInner({
   const showConsent = needsConsent || (unanswered && !hasConsented());
   const shownError: AgentState["error"] =
     state.error ??
+    (state.running || state.stoppedByUser
+      ? null
+      : storedFailure(state.transcript)) ??
     (unanswered && hasConsented()
       ? { code: "interrupted", message: "The message was not answered." }
       : null);
@@ -806,6 +811,8 @@ function AgentPanelInner({
         const keyboardEvent = event as KeyboardEvent;
         if (
           keyboardEvent.key === "Escape" &&
+          // Not the Esc that closed a menu, popover or dialog
+          !keyboardEvent.defaultPrevented &&
           state.running &&
           !boxSelecting
         ) {
@@ -859,6 +866,7 @@ function AgentPanelInner({
       overrides: { modelOverride?: "fast" | "advanced" } = {},
     ) => {
       const epoch = chatEpochRef.current;
+      const wasStopped = stateRef.current.stoppedByUser;
       // A run still stopping is followed to its end first: the transcript
       // read below is what the new run is rebuilt from, and has to hold
       // everything the stopped run sent the provider
@@ -891,6 +899,8 @@ function AgentPanelInner({
         ).catch(() => {});
         if (chatEpochRef.current !== epoch) return;
       }
+      // Stopped before there was a run to stop
+      if (!wasStopped && stateRef.current.stoppedByUser) return;
       await run(prepared, overrides);
     },
     [run, whenRunEnded, chatId, projectId, chatTitle],
@@ -1118,6 +1128,11 @@ function AgentPanelInner({
         ...(prompt ? { prompt } : {}),
         ...(command ? { command } : {}),
         ...(images && images.length > 0 ? { images } : {}),
+        // Kept for the chips of the sent message; the model reads them
+        // from the envelope
+        ...(pdfContext?.selections.length
+          ? { pdfSelections: pdfContext.selections }
+          : {}),
         ...(queueing ? { pending: true } : {}),
       };
       const epoch = chatEpochRef.current;
@@ -1126,7 +1141,11 @@ function AgentPanelInner({
       const abandoned = () => takenBack() || chatLeft();
       if (queueing) waitingIdsRef.current.add(entryId);
 
-      updateTranscript((transcript) => [...transcript, optimisticEntry]);
+      // A new message: the failure the chat ended on no longer stands
+      updateTranscript((transcript) => [
+        ...withoutFailure(transcript),
+        optimisticEntry,
+      ]);
       setState((current) => ({
         ...current,
         running: true,
@@ -1161,6 +1180,10 @@ function AgentPanelInner({
             // A failed automatic compaction leaves the trim to the budget
             if (outcome === "failed") {
               setState((current) => ({ ...current, error: null }));
+            }
+            if (takenBack()) {
+              setState((current) => ({ ...current, running: false }));
+              return;
             }
             setState((current) => ({ ...current, running: true }));
           }
@@ -1205,6 +1228,9 @@ function AgentPanelInner({
           const userEntry: TranscriptEntry = {
             ...built,
             ...(prompt ? { prompt } : {}),
+            ...(pdfContext?.selections.length
+              ? { pdfSelections: pdfContext.selections }
+              : {}),
             webSearchEnabled: optimisticEntry.webSearchEnabled,
             id: entryId,
             createdAt: optimisticEntry.createdAt ?? Date.now(),
@@ -1257,6 +1283,8 @@ function AgentPanelInner({
             await whenRunEnded();
             if (abandoned()) return;
           }
+          // Stopped while the message was being prepared
+          if (!queueing && stateRef.current.stoppedByUser) return;
           await startRunWith([entryId]);
         } catch (err: unknown) {
           if (chatEpochRef.current !== epoch) return;
@@ -2200,7 +2228,7 @@ function AgentPanelInner({
             !state.running &&
             !state.pendingApproval &&
             !state.stoppedByUser &&
-            !state.error &&
+            !shownError &&
             state.transcript.length > 0 &&
             state.transcript.at(-1)?.role === "assistant" ? (
             <AgentStatusLine
@@ -2296,6 +2324,19 @@ function AgentPanelInner({
                       {t("ai_assist_retry", "Retry")}
                     </OLButton>
                   </div>
+                </>
+              ) : shownError.code === "stopFailed" ? (
+                <>
+                  <div className="ai-assist-error-body">
+                    <p className="ai-assist-error-message">
+                      {describeRequestFailure(shownError)}
+                    </p>
+                  </div>
+                  <RequestFailureActions
+                    isAdvanced={false}
+                    canTryWithFast={false}
+                    onRetry={() => void stop()}
+                  />
                 </>
               ) : (() => {
                 const failedModelRole =

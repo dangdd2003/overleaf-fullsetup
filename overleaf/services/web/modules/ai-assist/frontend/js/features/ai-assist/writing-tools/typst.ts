@@ -77,6 +77,28 @@ function openFrames(text: string): number {
   )
 }
 
+let lastTail = { before: '', tail: '' }
+
+/**
+ * The end of `before` that decides how the text after it is read: from the last
+ * blank line outside every bracket, math and raw text. The same `before` comes
+ * with each piece of a streamed reply, so it is read once.
+ */
+export function typstTail(before: string): string {
+  if (lastTail.before === before) return lastTail.tail
+  let start = 0
+  let isBlank = false
+  walkTypst(before, {
+    token: () => (isBlank = false),
+    blank: () => (isBlank = true),
+    newline: (at, state) => {
+      if (isBlank && state.stack.length === 1) start = at
+    },
+  })
+  lastTail = { before, tail: before.slice(start) }
+  return lastTail.tail
+}
+
 /** Typst escapes are one symbol (or `\u{…}`): a longer name is a LaTeX command. */
 const LATEX_COMMAND = /\\[A-Za-z]{2,}/
 
@@ -86,8 +108,10 @@ const LATEX_COMMAND = /\\[A-Za-z]{2,}/
  * say anything.
  */
 export function latexAt(text: string, before = ''): number {
-  const code = (before + text).split('')
-  walkTypst(before + text, {
+  if (!LATEX_COMMAND.test(text)) return -1
+  const tail = typstTail(before)
+  const code = (tail + text).split('')
+  walkTypst(tail + text, {
     token: ({ from, to, style, stack }) => {
       const frame = stack[stack.length - 1].type
       if (style === 'comment' || frame === 'raw' || frame === 'string') {
@@ -97,7 +121,7 @@ export function latexAt(text: string, before = ''): number {
   })
   return (
     code
-      .slice(before.length)
+      .slice(tail.length)
       .join('')
       // A line break (`\\`) and a Windows path are not commands
       .replace(/\\\\|\b[A-Za-z]:\\\S*/g, match => ' '.repeat(match.length))

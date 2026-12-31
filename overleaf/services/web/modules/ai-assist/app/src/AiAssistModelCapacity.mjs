@@ -44,7 +44,8 @@ export function createCapacityResolver({ clientFactory = createProviderClient, n
     if (!entry.isRefresh) await entry.pending
     return { ...provider,
       ...(entry.limits?.supportsImages && { supportsImages: true }),
-      contextWindow: tighter(provider.contextWindow, entry.limits?.contextWindow),
+      // The administrator's window wins: gateways often report an outdated one
+      contextWindow: valid(provider.contextWindow) ? provider.contextWindow : entry.limits?.contextWindow,
       maxOutputTokens: tighter(provider.maxOutputTokens, entry.limits?.maxOutputTokens),
     }
   }

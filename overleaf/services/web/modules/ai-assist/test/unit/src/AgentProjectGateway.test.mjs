@@ -11,6 +11,16 @@ vi.mock(
   () => ({ default: { promises: { setDocument: mockSetDocument } } })
 )
 
+const mockProject = vi.hoisted(() => ({ track_changes: false }))
+vi.mock('../../../../../app/src/Features/Project/ProjectGetter.mjs', () => ({
+  default: { promises: { getProject: async () => mockProject } },
+}))
+
+const mockDocVersions = vi.hoisted(() => vi.fn())
+vi.mock('../../../../../app/src/Features/Docstore/DocstoreManager.mjs', () => ({
+  default: { promises: { getAllDocVersions: mockDocVersions } },
+}))
+
 const mockCompile = vi.hoisted(() => vi.fn(async () => ({ status: 'success' })))
 vi.mock('../../../../../app/src/Features/Compile/CompileManager.mjs', () => ({
   default: { promises: { compile: mockCompile } },
@@ -58,11 +68,35 @@ describe('assertProjectAccess', function () {
   it('forwards the expected version through the authorized gateway', async function () {
     mockSetDocument.mockClear()
     await runInProjectScope({ projectId: 'p1', userId: USER }, () =>
-      projectGateway.docUpdater.setDocument('p1', 'doc', USER, ['x'], 'ai-assist', false, 42)
+      projectGateway.docUpdater.setDocument('p1', 'doc', USER, ['x'], 'ai-assist', 42)
     )
     expect(mockSetDocument.mock.calls[0]).to.deep.equal([
       'p1', 'doc', USER, ['x'], 'ai-assist', false, 42,
     ])
+  })
+
+  it.each([
+    ['for everyone', true, true],
+    ['for this user', { [USER]: true }, true],
+    ['for someone else', { other: true }, false],
+    ['for no one', false, false],
+  ])('saves an edit as the user would, with track changes on %s', async function (_who, state, isTracked) {
+    mockProject.track_changes = state
+    mockSetDocument.mockClear()
+    const result = await runInProjectScope({ projectId: 'p1', userId: USER }, () =>
+      projectGateway.docUpdater.setDocument('p1', 'doc', USER, ['x'], 'ai-assist', 42)
+    )
+    mockProject.track_changes = false
+    expect(mockSetDocument.mock.calls[0][5]).to.equal(isTracked)
+    expect(result.isTracked).to.equal(isTracked)
+  })
+
+  it('gives the stored version of each document by its id', async function () {
+    mockDocVersions.mockResolvedValue([{ _id: 'd1', version: 103, rev: 4 }])
+    const versions = await runInProjectScope({ projectId: 'p1', userId: USER }, () =>
+      projectGateway.docUpdater.getStoredVersions('p1')
+    )
+    expect([...versions]).to.deep.equal([['d1', 103]])
   })
 
   it('checks read and write through AuthorizationManager', async function () {
@@ -98,7 +132,7 @@ describe('assertProjectAccess', function () {
     let caught
     try {
       await runInProjectScope(scope, () =>
-        projectGateway.docUpdater.setDocument('p1', 'doc', USER, ['x'], 'ai-assist', false, 1)
+        projectGateway.docUpdater.setDocument('p1', 'doc', USER, ['x'], 'ai-assist', 1)
       )
     } catch (err) {
       caught = err
@@ -114,6 +148,8 @@ describe('assertProjectAccess', function () {
       projectGateway.userModel.findById(USER).select('ace').exec()
     )
     expect(found).to.equal(user)
+    // The rest of the account is not even loaded
+    expect(mockFindById.mock.calls).to.deep.equal([[USER, { ace: 1 }]])
   })
 
   it('refuses a gateway read with no project scope', async function () {

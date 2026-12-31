@@ -3204,7 +3204,7 @@
   "ai_assist_writing_repeats_context": "The result repeats text from around the selection",
   "ai_assist_writing_tools": "Writing tools",
   "ai_assist_writing_tools_already_in_language": "The text is already in __language__.",
-  "ai_assist_writing_tools_back": "back",
+  "ai_assist_writing_tools_back": "Back",
   "ai_assist_writing_tools_cannot": "This action does not apply to the selected text.",
   "ai_assist_writing_tools_choose_settings": "Choose your settings:",
   "ai_assist_writing_tools_copied": "Copied",
@@ -9063,5 +9063,18 @@
   "git_sync_synced": "Project synced with __provider__.",
   "nextcloud_sync_invalid_server": "This address cannot be used. Enter a public HTTPS address on port 443 or 8443.",
   "nextcloud_sync_server_redirects": "This address redirects to another one. Enter the final address of your Nextcloud server.",
-  "nextcloud_sync_server_unreachable": "No Nextcloud server was found at this address. Check it and try again."
+  "nextcloud_sync_server_unreachable": "No Nextcloud server was found at this address. Check it and try again.",
+  "ai_assist_tool_file_outdated": "Stop editing __path__ and contact the site administrator. The editor has an older copy than the server. Saving could fail or overwrite newer text. Nothing was changed.",
+  "ai_assist_tool_file_unsaved": "The change is visible in __path__, but the server has not saved it. Stop editing this file and do not repeat the change.",
+  "ai_assist_context_send_message": "Send a message to update context usage",
+  "ai_assist_empty_line_latex_reply": "The reply was LaTeX, which does not work in a Typst file. Please try again.",
+  "ai_assist_error_stop_failed": "Couldn’t stop the AI. It may still be making changes.",
+  "ai_assist_tool_call_skipped": "This step was skipped because you responded to an earlier request.",
+  "ai_assist_tool_change_declined": "You declined this request.",
+  "ai_assist_tool_edit_ambiguous": "The text to edit appears more than once in __path__.",
+  "ai_assist_tool_edit_not_found": "Could not find the text to edit in __path__.",
+  "ai_assist_tool_server_http": "The server could not complete the request (HTTP __status__). If the request involved changing a file or comment, check it before retrying. The change may already have been applied.",
+  "ai_assist_tool_server_timeout": "The server did not respond in time. If the request involved changing a file or comment, check it before retrying. The change may already have been applied.",
+  "ai_assist_tool_storage_unavailable": "Project storage did not respond. Nothing was changed. Try once more. If it fails again, stop.",
+  "ai_assist_tool_unavailable": "This tool is not available."
 }

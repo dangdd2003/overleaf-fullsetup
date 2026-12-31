@@ -19,8 +19,12 @@ vi.mock('../../../../../app/src/infrastructure/RedisWrapper.mjs', () => ({
       get: async key => fake.cache.get(key) ?? null,
       set: async (key, value) => fake.cache.set(key, value),
       del: async key => fake.cache.delete(key),
-      incr: async key =>
-        fake.cache.set(key, String(Number(fake.cache.get(key) ?? 0) + 1)),
+      defineCommand: () => {},
+      referencesNoteVersion: async (key, version) =>
+        fake.cache.set(
+          key,
+          String(Math.max(Number(fake.cache.get(key) ?? 0), version))
+        ),
     }),
   },
 }))

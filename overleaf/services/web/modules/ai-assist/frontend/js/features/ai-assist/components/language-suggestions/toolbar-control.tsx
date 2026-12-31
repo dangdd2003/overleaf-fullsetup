@@ -104,6 +104,8 @@ function ToolbarControl() {
 
   const count = suggestionCount(value)
   const { status } = value
+  // No tooltip over the card these buttons open
+  const cardOpen = Boolean(value.card)
 
   const go = (direction: 1 | -1) => {
     const target = nextSuggestion(
@@ -189,6 +191,7 @@ function ToolbarControl() {
         id="toolbar-language-suggestions"
         description={label}
         overlayProps={{ placement: 'bottom' }}
+        hidden={cardOpen}
       >
         <button
           type="button"
@@ -217,6 +220,7 @@ function ToolbarControl() {
           'Previous suggestion'
         )}
         overlayProps={{ placement: 'bottom' }}
+        hidden={cardOpen}
       >
         <button
           type="button"
@@ -236,6 +240,7 @@ function ToolbarControl() {
         id="toolbar-language-suggestions-next"
         description={t('ai_assist_next_suggestion', 'Next suggestion')}
         overlayProps={{ placement: 'bottom' }}
+        hidden={cardOpen}
       >
         <button
           type="button"

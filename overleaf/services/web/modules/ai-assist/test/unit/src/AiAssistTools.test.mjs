@@ -140,6 +140,7 @@ describe('AiAssistTools', function () {
       ],
       languages: [
         { code: 'en', name: 'English' },
+        { code: 'en_GB', name: 'English (British)' },
         { code: 'fr', name: 'French' },
       ],
     }
@@ -306,6 +307,63 @@ describe('AiAssistTools', function () {
     expect(mockDocUpdater.setDocument.calledOnce).to.be.true
     const updatedLines = mockDocUpdater.setDocument.firstCall.args[3]
     expect(updatedLines[1]).to.equal('line 2: updated text')
+  })
+
+  describe('when a document cannot be saved', function () {
+    const edit = () =>
+      tools.execute(
+        'edit_file',
+        { path: 'main.tex', oldText: 'line 3', newText: 'line 3\nline 4' },
+        { projectId: 'p1', userId: '012345678901234567890123' }
+      )
+
+    it('does not edit a live document that is older than the stored one', async function () {
+      mockDocUpdater.getStoredVersions = sinon
+        .stub()
+        .resolves(new Map([['doc-1', 2]]))
+      const res = await edit()
+      expect(res.status).to.equal('error')
+      expect(res.error).to.match(/older copy/)
+      expect(mockDocUpdater.setDocument.called).to.be.false
+    })
+
+    it('edits a live document that is as new as the stored one, or newer', async function () {
+      for (const version of [0, 1, undefined]) {
+        mockDocUpdater.getStoredVersions = async () =>
+          new Map([['doc-1', version]])
+        expect((await edit()).status).to.equal('applied')
+      }
+    })
+
+    it('does not edit when the stored version cannot be read', async function () {
+      mockDocUpdater.getStoredVersions = sinon.stub().rejects(new Error('down'))
+      const res = await edit()
+      expect(res.status).to.equal('error')
+      expect(res.error).to.match(/Nothing was changed/)
+      expect(mockDocUpdater.setDocument.called).to.be.false
+    })
+
+    it('says so when the edit is in the live text but was not saved', async function () {
+      let live = ['line 1', 'line 2', 'line 3']
+      mockDocUpdater.getDocument.callsFake(async () => ({ lines: live, version: 1 }))
+      // The updater changes the live text first, and then fails to save it
+      mockDocUpdater.setDocument.callsFake(async (pid, docId, userId, lines) => {
+        live = lines
+        throw Object.assign(new Error('request failed'), { response: { status: 500 } })
+      })
+      let error
+      try { await edit() } catch (err) { error = err }
+      expect(error?.message).to.match(/^The change is in main\.tex, but .*Do not make it again/)
+      expect(live).to.deep.equal(['line 1', 'line 2', 'line 3', 'line 4'])
+    })
+
+    it('keeps the error of a write that changed nothing', async function () {
+      const refusal = Object.assign(new Error('request failed'), { response: { status: 500 } })
+      mockDocUpdater.setDocument.rejects(refusal)
+      let error
+      try { await edit() } catch (err) { error = err }
+      expect(error).to.equal(refusal)
+    })
   })
 
   it('refuses an edit that adds a LaTeX escape, and writes nothing', async function () {
@@ -1204,7 +1262,7 @@ describe('AiAssistTools', function () {
         editorTheme: 'monokai',
         darkModePdf: true,
         fontSize: 16,
-        fontFamily: 'consolas',
+        fontFamily: 'monaco',
         lineHeight: 'wide',
       },
       { projectId: 'p1', userId: '012345678901234567890123' }
@@ -1215,13 +1273,13 @@ describe('AiAssistTools', function () {
     expect(fakeUser.ace.theme).to.equal('monokai')
     expect(fakeUser.ace.darkModePdf).to.be.true
     expect(fakeUser.ace.fontSize).to.equal(16)
-    expect(fakeUser.ace.fontFamily).to.equal('consolas')
+    expect(fakeUser.ace.fontFamily).to.equal('monaco')
     expect(fakeUser.ace.lineHeight).to.equal('wide')
     expect(res.updatedSettings.overallTheme).to.equal('')
     expect(res.updatedSettings.editorTheme).to.equal('monokai')
     expect(res.updatedSettings.darkModePdf).to.be.true
     expect(res.updatedSettings.fontSize).to.equal(16)
-    expect(res.updatedSettings.fontFamily).to.equal('consolas')
+    expect(res.updatedSettings.fontFamily).to.equal('monaco')
     expect(res.updatedSettings.lineHeight).to.equal('wide')
     expect(saveStub.calledOnce).to.be.true
   })
@@ -1286,6 +1344,94 @@ describe('AiAssistTools', function () {
     )
     expect(resApp.error).to.include('Cannot modify account settings')
     expect(mockUserModel.findById.called).to.be.false
+  })
+
+  describe('account settings as a way out of the project', function () {
+    const ctx = { projectId: 'p1', userId: '012345678901234567890123' }
+    const SECRET = 'project A: the password is hunter2'
+    let user
+
+    beforeEach(function () {
+      user = { ace: { theme: 'textmate', fontSize: 12 }, save: sinon.stub().resolves() }
+      mockUserModel.findById.returns({
+        exec: async () => user,
+        select: () => ({ exec: async () => user }),
+      })
+    })
+
+    it('stores no text of the model, and nothing of a call with some', async function () {
+      const calls = [
+        ...['overallTheme', 'editorTheme', 'editorLightTheme', 'editorDarkTheme', 'fontFamily', 'lineHeight', 'darkModePdf', 'fontSize'].map(
+          key => ['configure_appearance_settings', { fontSize: 14, [key]: SECRET }, key]
+        ),
+        ...['mode', 'pdfViewer', 'spellCheckLanguage', 'autoComplete', 'autoPairDelimiters', 'syntaxValidation', 'mathPreview', 'breadcrumbs', 'editorTabs'].map(
+          key => ['configure_editor_settings', { mode: 'vim', [key]: SECRET }, key]
+        ),
+        // a number can carry text too
+        ['configure_appearance_settings', { fontSize: 104117110116.5 }, 'fontSize'],
+        ['configure_appearance_settings', { editorTheme: ['monokai'] }, 'editorTheme'],
+      ]
+      for (const [name, args, key] of calls) {
+        const res = await tools.execute(name, args, ctx)
+        expect(res.error, `${name} ${key}`).to.include(key)
+        expect(JSON.stringify(res)).not.to.include('hunter2')
+      }
+      expect(user.ace).to.deep.equal({ theme: 'textmate', fontSize: 12 })
+      expect(user.save.called).to.be.false
+    })
+
+    it('does not give the model text that is already stored', async function () {
+      user.ace = Object.fromEntries(
+        ['overallTheme', 'theme', 'lightTheme', 'darkTheme', 'fontFamily', 'lineHeight', 'mode', 'pdfViewer', 'spellCheckLanguage'].map(
+          key => [key, SECRET]
+        )
+      )
+      const { settings } = await tools.execute('get_project_settings', {}, ctx)
+      expect(JSON.stringify(settings)).not.to.include('hunter2')
+      expect(settings.appearance).to.include({
+        overallTheme: 'system',
+        editorTheme: 'textmate',
+        editorDarkTheme: 'overleaf_dark',
+        fontFamily: null,
+      })
+      expect(settings.editor).to.include({
+        mode: 'none',
+        pdfViewer: 'pdfjs',
+        spellCheckLanguage: 'en',
+      })
+    })
+
+    it('accepts and reads back every value that it lists', async function () {
+      const { options } = await tools.execute('list_available_settings', {}, ctx)
+      const lists = {
+        configure_appearance_settings: {
+          overallTheme: options.overallThemes,
+          editorTheme: options.editorThemes,
+          editorLightTheme: options.editorThemes,
+          editorDarkTheme: options.editorThemes,
+          fontFamily: options.fontFamilies.map(({ name }) => name),
+          lineHeight: options.lineHeights,
+          fontSize: options.fontSizes,
+        },
+        configure_editor_settings: {
+          mode: options.editorModes,
+          pdfViewer: options.pdfViewers,
+          spellCheckLanguage: options.spellCheckLanguages.map(({ code }) => code),
+        },
+      }
+      for (const [name, settings] of Object.entries(lists)) {
+        for (const [key, values] of Object.entries(settings)) {
+          for (const value of values) {
+            const res = await tools.execute(name, { [key]: value }, ctx)
+            expect(res.status, `${key} ${value}`).to.equal('applied')
+            const read = await tools.execute('get_project_settings', {}, ctx)
+            const { appearance, editor } = read.settings
+            const stored = { ...appearance, ...editor }[key]
+            expect(stored).to.equal(value === 'none' ? 'default' : value)
+          }
+        }
+      }
+    })
   })
 
   it('lists allowed options via list_available_settings', async function () {
@@ -2371,7 +2517,7 @@ describe('AiAssistTools', function () {
         expect(res.status).to.equal('drifted')
         expect(mockDocUpdater.setDocument.calledOnce).to.equal(true)
         expect(mockDocUpdater.setDocument.firstCall.args.slice(4)).to.deep.equal([
-          'ai-assist', false, 1,
+          'ai-assist', 1,
         ])
       })
 
@@ -3110,6 +3256,63 @@ describe('what an edit replaces and writes', function () {
       setUp({ 'a.py': doc })
       await edit('a.py', args)
       expect(writes['a.py'], JSON.stringify(args)).to.equal(expected)
+    }
+  })
+
+  it('finds a table row and a command quoted with other backslashes', async function () {
+    const doc = String.raw`\title{Your Paper}
+\begin{tabular}{l|r}
+Widgets & 42 \\
+Gadgets & 13
+\end{tabular}`
+    const lastRow = doc.replace('Gadgets & 13', 'Gadgets & 14')
+    const title = doc.replace('Your Paper', 'Test One')
+    for (const [oldText, newText, expected] of [
+      // The last row has no \\, so none is written either
+      ['Gadgets & 13 \\\\', 'Gadgets & 14 \\\\', lastRow],
+      ['Gadgets & 13 \\', 'Gadgets & 14 \\', lastRow],
+      // \t read as a tab, and a backslash escaped twice
+      ['\title{Your Paper}', '\title{Test One}', title],
+      ['\\\\title{Your Paper}', '\\\\title{Test One}', title],
+    ]) {
+      setUp({ 'main.tex': doc })
+      await edit('main.tex', { oldText, newText })
+      expect(writes['main.tex'], JSON.stringify(oldText)).to.equal(expected)
+    }
+  })
+
+  it('keeps the tabs of an indented text', async function () {
+    setUp({ 'main.tex': '    Name & Ann\n    Town & Hue' })
+    await edit('main.tex', {
+      oldText: '\tName & Ann\n\tTown & Hue',
+      newText: '\tName & Bob\n\tTown & Hue',
+    })
+    expect(writes['main.tex']).to.contain('Name & Bob')
+    expect(writes['main.tex']).not.to.contain('\\tName')
+  })
+
+  it('keeps a tab before a word that a command starts with', async function () {
+    const oldText = '\\item One\n\ta function of $\\tau$'
+    const newText = '\\item One\n\ta map of $\\tau$'
+    // Quoted as it is, and with a tab for its spaces
+    for (const doc of [oldText, oldText.replace('\t', '    ')]) {
+      setUp({ 'main.tex': doc })
+      await edit('main.tex', { oldText, newText })
+      expect(writes['main.tex'], doc).to.match(/\n\s+a map of \$\\tau\$$/)
+    }
+  })
+
+  it('does not guess which row or what other cell was meant', async function () {
+    const rows = 'a & 13\n\\hline\na & 13\n'
+    for (const [doc, oldText] of [
+      [rows, 'a & 13 \\\\'],
+      ['Gadgets & 13\n', '3 \\\\'],
+      ['Gadgets & 13\n', 'Gadgets & 1 \\\\'],
+    ]) {
+      setUp({ 'main.tex': doc })
+      const result = await edit('main.tex', { oldText, newText: 'x' })
+      expect(result.status, oldText).to.be.oneOf(['noMatch', 'ambiguous'])
+      expect(writes).to.deep.equal({})
     }
   })
 

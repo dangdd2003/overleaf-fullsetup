@@ -1,4 +1,4 @@
-# System packages, fonts and R for TeX Live 2023: Ubuntu 22.04 with R 4.1
+# System packages, fonts and R 4.1 on Ubuntu 22.04, for TeX Live 2022 and 2023
 
 FROM ubuntu:22.04
 
@@ -12,7 +12,7 @@ RUN useradd -u 1000 -d /tmp -s /bin/bash tex && \
     install -d -o tex -g tex /compile
 
 # 1. System packages
-RUN --mount=type=bind,source=2023/apt.txt,target=/apt.txt \
+RUN --mount=type=bind,source=base/22.04/apt.txt,target=/apt.txt \
     apt-get update && \
     apt-get upgrade -y && \
     apt-get install -y --no-install-recommends $(sed 's/#.*//' /apt.txt) && \
@@ -32,11 +32,11 @@ RUN echo "ttf-mscorefonts-installer msttcorefonts/accepted-mscorefonts-eula sele
       $fonts culmus culmus-fancy gsfonts t1-cyrillic ttf-bitstream-vera ttf-mscorefonts-installer && \
     test -e /usr/share/fonts/truetype/msttcorefonts/Arial.ttf && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
-COPY --from=fonts /google-fonts /usr/share/fonts/truetype/google-fonts
+COPY --link --from=fonts /google-fonts /usr/share/fonts/truetype/google-fonts
 
 # 3. R
 RUN --mount=type=bind,source=common/install-r-packages.R,target=/install-r-packages.R \
-    --mount=type=bind,source=2023/r-packages.txt,target=/r-packages.txt \
+    --mount=type=bind,source=base/22.04/r-packages.txt,target=/r-packages.txt \
     apt-get update && \
     apt-get install -y --no-install-recommends r-base-core r-base-dev r-recommended && \
     apt-get clean && rm -rf /var/lib/apt/lists/* && \

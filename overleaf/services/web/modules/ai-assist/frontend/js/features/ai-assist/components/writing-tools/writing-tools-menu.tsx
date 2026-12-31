@@ -14,8 +14,6 @@ import { FLOATING_MARGIN } from '../../floating/editor-card'
 
 // The menu's offset from the button (4px in .ai-writing-tools-menu)
 const MENU_GAP = 4
-// The Translate flyout's offset from its row (--spacing-02 + --spacing-03)
-const SUBMENU_GAP = 20
 
 /**
  * The action list under the Writing tools button or the TeXGPT prompt bar.
@@ -28,6 +26,7 @@ export function WritingToolsMenu({
   onChoose,
   onClose,
   inline = false,
+  textTop,
 }: {
   actions: WritingActionId[]
   /** Why there are no actions; "Select some text" when not given. */
@@ -36,17 +35,23 @@ export function WritingToolsMenu({
   onClose: () => void
   /** Inside the TeXGPT popup: part of the page, under its prompt bar, which keeps the focus. */
   inline?: boolean
+  /** The top of the selected text, which a menu opening upward stays above. */
+  textTop?: () => number | undefined
 }) {
   const { t } = useTranslation()
   const label = useActionLabel()
   const menuRef = useRef<HTMLDivElement>(null)
   const translateRef = useRef<HTMLDivElement>(null)
-  const [translateOpen, setTranslateOpen] = useState(false)
+  // Opened from the keyboard, the flyout takes the focus
+  const [translate, setTranslate] = useState<'pointer' | 'keys' | null>(null)
+  const translateOpen = translate !== null
   const [above, setAbove] = useState(false)
-  const [submenuLeft, setSubmenuLeft] = useState(false)
+  // How far above the button an upward menu ends, to leave the text readable
+  const [lift, setLift] = useState(0)
+  const textTopRef = useRef(textTop)
+  textTopRef.current = textTop
   // Set only when the window is too narrow for the default horizontal place
   const [menuShift, setMenuShift] = useState(0)
-  const [submenuOver, setSubmenuOver] = useState<number>()
   const closeTimerRef = useRef<number | null>(null)
 
   const cancelClose = () => {
@@ -58,8 +63,16 @@ export function WritingToolsMenu({
 
   const closeSoon = () => {
     closeTimerRef.current = window.setTimeout(() => {
-      setTranslateOpen(false)
+      setTranslate(null)
     }, 150)
+  }
+
+  const openByPointer = () => setTranslate(open => open ?? 'pointer')
+
+  const openByKeys = () => {
+    cancelClose()
+    translateRef.current?.querySelector('input')?.focus()
+    setTranslate('keys')
   }
 
   // Open upward when there is no room below the button, and back down when
@@ -74,6 +87,12 @@ export function WritingToolsMenu({
       const fitsBelow = box.bottom + height <= window.innerHeight - FLOATING_MARGIN / 2
       const fitsAbove = box.top - height >= FLOATING_MARGIN / 2
       setAbove(!fitsBelow && fitsAbove)
+      const top = textTopRef.current?.()
+      setLift(
+        !fitsBelow && top !== undefined && top - height >= FLOATING_MARGIN / 2
+          ? Math.max(0, box.top - top)
+          : 0
+      )
       // The menu starts at the button's left edge, moved left to stay inside
       const overflow =
         box.left + menu.offsetWidth + FLOATING_MARGIN - window.innerWidth
@@ -107,33 +126,6 @@ export function WritingToolsMenu({
     }
   }, [inline])
 
-  // The Translate flyout opens to the right of its row, or to the left when
-  // the window has no room on the right, or over the menu when neither has
-  useLayoutEffect(() => {
-    const wrapper = translateRef.current
-    const submenu = wrapper?.querySelector<HTMLElement>('.ai-texgpt-submenu')
-    if (!wrapper || !submenu) return
-    const measure = () => {
-      const row = wrapper.getBoundingClientRect()
-      const width = submenu.offsetWidth
-      const needed = SUBMENU_GAP + width + FLOATING_MARGIN
-      const fitsRight = window.innerWidth - row.right >= needed
-      const fitsLeft = row.left >= needed
-      setSubmenuLeft(!fitsRight && fitsLeft)
-      setSubmenuOver(
-        fitsRight || fitsLeft
-          ? undefined
-          : Math.max(
-              FLOATING_MARGIN,
-              window.innerWidth - FLOATING_MARGIN - width
-            ) - row.left
-      )
-    }
-    measure()
-    window.addEventListener('resize', measure)
-    return () => window.removeEventListener('resize', measure)
-  }, [translateOpen, menuShift])
-
   useEffect(() => {
     if (inline) return
     menuRef.current
@@ -161,7 +153,9 @@ export function WritingToolsMenu({
     event.preventDefault()
     const at = items.indexOf(document.activeElement as HTMLButtonElement)
     const step = event.key === 'ArrowDown' ? 1 : -1
-    items[(at + step + items.length) % items.length].focus()
+    // From outside the items (the language search box) Up goes to the last
+    const from = at === -1 && step < 0 ? 0 : at
+    items[(from + step + items.length) % items.length].focus()
   }
 
   return (
@@ -173,7 +167,10 @@ export function WritingToolsMenu({
       })}
       role="menu"
       aria-label={t('ai_assist_writing_tools', 'Writing tools')}
-      style={menuShift ? { left: menuShift } : undefined}
+      style={{
+        ...(menuShift ? { left: menuShift } : {}),
+        ...(lift ? { bottom: `calc(100% + ${MENU_GAP + lift}px)` } : {}),
+      }}
       onKeyDown={onKeyDown}
     >
       <div className="ai-texgpt-menu-group" role="group">
@@ -202,12 +199,10 @@ export function WritingToolsMenu({
               <div
                 key={action}
                 ref={translateRef}
-                className={classNames('ai-writing-tools-translate-wrapper', {
-                  'ai-writing-tools-submenu-left': submenuLeft,
-                })}
+                className="ai-writing-tools-translate-wrapper"
                 onMouseEnter={() => {
                   cancelClose()
-                  setTranslateOpen(true)
+                  openByPointer()
                 }}
                 onMouseLeave={closeSoon}
               >
@@ -224,22 +219,23 @@ export function WritingToolsMenu({
                     />
                   }
                   // Hovering has already opened it, so a click never closes it
-                  onClick={() => setTranslateOpen(true)}
+                  onClick={openByPointer}
                   onKeyDown={event => {
-                    if (event.key === 'ArrowRight') {
+                    if (['ArrowRight', 'Enter', ' '].includes(event.key)) {
                       event.preventDefault()
-                      setTranslateOpen(true)
+                      openByKeys()
                     }
                   }}
                 />
                 {translateOpen && (
                   <TranslateMenu
-                    left={submenuOver}
+                    anchor={translateRef}
+                    focusSearch={translate === 'keys'}
                     onChoose={language => onChoose('translate', language)}
                     onMouseEnter={cancelClose}
                     onMouseLeave={closeSoon}
                     onBack={() => {
-                      setTranslateOpen(false)
+                      setTranslate(null)
                       menuRef.current
                         ?.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')
                         ?.focus()
@@ -256,7 +252,7 @@ export function WritingToolsMenu({
               label={label(action)}
               onMouseEnter={() => {
                 cancelClose()
-                setTranslateOpen(false)
+                setTranslate(null)
               }}
               onClick={() => onChoose(action)}
             />
@@ -270,7 +266,7 @@ export function WritingToolsMenu({
           label={t('ai_assist_texgpt_custom_prompt', 'Custom prompt')}
           onMouseEnter={() => {
             cancelClose()
-            setTranslateOpen(false)
+            setTranslate(null)
           }}
           onClick={() => {
             onClose()

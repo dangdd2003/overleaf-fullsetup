@@ -9,25 +9,19 @@ import {
   X,
 } from "@phosphor-icons/react";
 import OLTooltip from "@/shared/components/ol/ol-tooltip";
+import MaterialIcon from "@/shared/components/material-icon";
 import ConfirmActionModal from "../admin/confirm-action-modal";
 import { useFloatingBox } from "../../floating/use-floating-box";
 import { ChatSummary, listChats } from "../../agent/chat-history-client";
 
-const TIME_FORMAT = new Intl.DateTimeFormat([], {
-  hour: "2-digit",
-  minute: "2-digit",
-});
-const DATE_FORMAT = new Intl.DateTimeFormat([], {
-  month: "short",
-  day: "numeric",
-});
-
-function formatWhen(timestamp: number) {
+/** In the interface's language, not the browser's. */
+function formatWhen(timestamp: number, locale?: string) {
   const date = new Date(timestamp);
-  const now = new Date();
-  return date.toDateString() === now.toDateString()
-    ? TIME_FORMAT.format(date)
-    : DATE_FORMAT.format(date);
+  const today = date.toDateString() === new Date().toDateString();
+  const options: Intl.DateTimeFormatOptions = today
+    ? { hour: "2-digit", minute: "2-digit" }
+    : { month: "short", day: "numeric" };
+  return date.toLocaleString(locale || undefined, options);
 }
 
 /**
@@ -48,7 +42,9 @@ export function ChatHistoryMenu({
   onDelete: (chatId: string) => Promise<void>;
   onRename?: (chatId: string, newTitle: string) => Promise<void>;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const [query, setQuery] = useState("");
+  const searchRef = useRef<HTMLInputElement>(null);
   const [open, setOpen] = useState(false);
   const [chats, setChats] = useState<ChatSummary[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -72,6 +68,18 @@ export function ChatHistoryMenu({
     }
   }, [editingChatId]);
 
+  const searchable = open && !failed && Boolean(chats?.length);
+  useEffect(() => {
+    if (searchable) searchRef.current?.focus({ preventScroll: true });
+  }, [searchable]);
+
+  const needle = query.trim().toLocaleLowerCase();
+  const shown = (chats ?? []).filter((chat) =>
+    (chat.title || t("ai_assist_untitled_chat", "Untitled chat"))
+      .toLocaleLowerCase()
+      .includes(needle),
+  );
+
   const onToggle = useCallback(
     (nextOpen: boolean) => {
       setOpen(nextOpen);
@@ -80,6 +88,7 @@ export function ChatHistoryMenu({
         return;
       }
       setFailed(false);
+      setQuery("");
       listChats(projectId)
         .then(setChats)
         .catch(() => setFailed(true));
@@ -130,9 +139,23 @@ export function ChatHistoryMenu({
   }, []);
 
   const onMenuKeyDown = (event: React.KeyboardEvent<HTMLUListElement>) => {
-    if (event.key !== "Escape") return;
-    event.stopPropagation();
-    closeMenu();
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeMenu();
+      return;
+    }
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    // The search box, then each chat: the arrows move along them
+    const stops = Array.from(
+      menuRef.current?.querySelectorAll<HTMLElement>(
+        ".ai-texgpt-search input, .ai-assist-history-item-btn",
+      ) ?? [],
+    );
+    const at = stops.indexOf(event.target as HTMLElement);
+    if (at === -1) return;
+    event.preventDefault();
+    stops[at + (event.key === "ArrowDown" ? 1 : -1)]?.focus();
   };
 
   const commitRename = useCallback(
@@ -224,7 +247,26 @@ export function ChatHistoryMenu({
               {t("ai_assist_chat_history_empty", "No saved chats yet")}
             </li>
           ) : (
-            chats.map((chat) => {
+            <>
+            <li role="none">
+              <label className="ai-texgpt-search">
+                <MaterialIcon type="search" />
+                <input
+                  ref={searchRef}
+                  type="text"
+                  value={query}
+                  placeholder={t("search", "Search")}
+                  aria-label={t("search", "Search")}
+                  onChange={(event) => setQuery(event.target.value)}
+                />
+              </label>
+            </li>
+            {shown.length === 0 && (
+              <li className="ai-assist-history-empty">
+                {t("no_results_found", "No results found")}
+              </li>
+            )}
+            {shown.map((chat) => {
               const isActive = chat.id === activeChatId;
               const isEditingThis = editingChatId === chat.id;
               return (
@@ -286,7 +328,7 @@ export function ChatHistoryMenu({
                               t("ai_assist_untitled_chat", "Untitled chat")}
                           </span>
                           <span className="ai-assist-history-when">
-                            {formatWhen(chat.updatedAt)}
+                            {formatWhen(chat.updatedAt, i18n.language)}
                           </span>
                         </button>
                       </HoverHint>
@@ -325,7 +367,8 @@ export function ChatHistoryMenu({
                   )}
                 </li>
               );
-            })
+            })}
+            </>
           )}
         </ul>
       )}

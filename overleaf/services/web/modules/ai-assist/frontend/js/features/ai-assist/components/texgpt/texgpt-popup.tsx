@@ -89,6 +89,7 @@ import { documentClassOf } from '../../texgpt/latex-text'
 import { AI_CARD_WIDTH } from '../card-width'
 import { placementSide, useFloatingBox } from '../../floating/use-floating-box'
 import { TexGptPromptBar } from './texgpt-prompt-bar'
+import { runsMainAction, useResultFocus } from '../generator/result-window'
 import {
   GENERATOR_ICONS,
   GeneratorMenu,
@@ -248,6 +249,9 @@ export function TexGptPopup({
     [refs]
   )
   const promptInputRef = useRef<HTMLTextAreaElement>(null)
+  // The result takes the focus, so Enter and Escape reach it; the menu and
+  // the Writing tool look after their own
+  const onFocus = useResultFocus(popupRef, run && !writing ? phase.name : null)
   const projectRef = useRef<{ loaded: Set<string>; docClass: string | null }>({
     loaded: new Set(),
     docClass: null,
@@ -799,7 +803,7 @@ export function TexGptPopup({
       view.focus()
       return
     }
-    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !primaryDisabled) {
+    if (!writing && runsMainAction(event) && !primaryDisabled) {
       event.preventDefault()
       apply('primary')
     }
@@ -843,6 +847,8 @@ export function TexGptPopup({
       })}
       role="dialog"
       aria-label={t('ai_assist_texgpt_label', 'TeXGPT')}
+      tabIndex={-1}
+      onFocus={onFocus}
       style={{
         ...floatingStyles,
         width:

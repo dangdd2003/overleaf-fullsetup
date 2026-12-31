@@ -4412,7 +4412,7 @@
   "ai_assist_writing_repeats_context": "Resultatet upprepar text runt markeringen",
   "ai_assist_writing_tools": "Skrivverktyg",
   "ai_assist_writing_tools_already_in_language": "Texten är redan på __language__.",
-  "ai_assist_writing_tools_back": "tillbaka",
+  "ai_assist_writing_tools_back": "Tillbaka",
   "ai_assist_writing_tools_cannot": "Den här åtgärden gäller inte den markerade texten.",
   "ai_assist_writing_tools_choose_settings": "Välj dina inställningar:",
   "ai_assist_writing_tools_copied": "Kopierad",
@@ -9063,5 +9063,18 @@
   "git_sync_synced": "Projektet synkroniserades med __provider__.",
   "nextcloud_sync_invalid_server": "Den här adressen kan inte användas. Ange en offentlig HTTPS-adress på port 443 eller 8443.",
   "nextcloud_sync_server_redirects": "Den här adressen omdirigerar till en annan. Ange den slutliga adressen till din Nextcloud-server.",
-  "nextcloud_sync_server_unreachable": "Ingen Nextcloud-server hittades på den här adressen. Kontrollera adressen och försök igen."
+  "nextcloud_sync_server_unreachable": "Ingen Nextcloud-server hittades på den här adressen. Kontrollera adressen och försök igen.",
+  "ai_assist_tool_file_outdated": "Sluta redigera __path__ och kontakta webbplatsens administratör. Redigeraren har en äldre kopia än servern. Det kan misslyckas att spara eller nyare text kan skrivas över. Inget ändrades.",
+  "ai_assist_tool_file_unsaved": "Ändringen syns i __path__, men servern har inte sparat den. Sluta redigera filen och upprepa inte ändringen.",
+  "ai_assist_context_send_message": "Skicka ett meddelande för att uppdatera kontextanvändningen",
+  "ai_assist_empty_line_latex_reply": "Svaret var i LaTeX, vilket inte fungerar i en Typst-fil. Försök igen.",
+  "ai_assist_error_stop_failed": "Det gick inte att stoppa AI:n. Den kan fortfarande göra ändringar.",
+  "ai_assist_tool_call_skipped": "Det här steget hoppades över eftersom du svarade på en tidigare begäran.",
+  "ai_assist_tool_change_declined": "Du avböjde denna begäran.",
+  "ai_assist_tool_edit_ambiguous": "Texten som ska redigeras förekommer mer än en gång i __path__.",
+  "ai_assist_tool_edit_not_found": "Kunde inte hitta texten som ska redigeras i __path__.",
+  "ai_assist_tool_server_http": "Servern kunde inte slutföra begäran (HTTP __status__). Om begäran gällde en ändring av en fil eller kommentar, kontrollera den innan du försöker igen. Ändringen kan redan ha genomförts.",
+  "ai_assist_tool_server_timeout": "Servern svarade inte i tid. Om begäran gällde en ändring av en fil eller kommentar, kontrollera den innan du försöker igen. Ändringen kan redan ha genomförts.",
+  "ai_assist_tool_storage_unavailable": "Projektlagringen svarade inte. Inget ändrades. Försök en gång till. Avbryt om det misslyckas igen.",
+  "ai_assist_tool_unavailable": "Det här verktyget är inte tillgängligt."
 }

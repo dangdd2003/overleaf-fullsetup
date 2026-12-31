@@ -24,8 +24,11 @@ import sys
 
 LISTED_ARCH = "x86_64-linux"
 ARCH = f"{platform.machine()}-linux"
-# Servers with the last packages of a year, faster than that of the snapshots
-MIRRORS = ("https://ftp.math.utah.edu/pub/tex/historic/systems/texlive/{year}/tlnet-final",
+# Servers with the last packages of a year, faster than that of the snapshots.
+# TEXLIVE_MIRROR comes first. It is only a place to download from: tlnet.txt says
+# which packages
+MIRRORS = (os.environ.get("TEXLIVE_MIRROR", ""),
+           "https://ftp.math.utah.edu/pub/tex/historic/systems/texlive/{year}/tlnet-final",
            "https://mirrors.mit.edu/CTAN/systems/texlive/tlnet")
 
 
@@ -80,8 +83,8 @@ def package_list(date, folder):
 def mirror_checksums(year, folder):
     """The checksums of the packages on a mirror, and the mirror"""
     path = os.path.join(folder, "mirror.tlpdb")
-    for mirror in MIRRORS:
-        mirror = mirror.format(year=year)
+    for mirror in filter(None, MIRRORS):
+        mirror = mirror.format(year=year).rstrip("/")
         try:
             subprocess.run(["curl", "-fsS", "--retry", "3", "-o", path, f"{mirror}/tlpkg/texlive.tlpdb"], check=True)
         except subprocess.CalledProcessError:

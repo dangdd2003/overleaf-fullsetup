@@ -9063,5 +9063,18 @@
   "git_sync_synced": "プロジェクトを __provider__ と同期しました。",
   "nextcloud_sync_invalid_server": "このアドレスは使用できません。ポート 443 または 8443 の公開 HTTPS アドレスを入力してください。",
   "nextcloud_sync_server_redirects": "このアドレスは別のアドレスにリダイレクトされます。Nextcloud サーバーの最終的なアドレスを入力してください。",
-  "nextcloud_sync_server_unreachable": "このアドレスに Nextcloud サーバーが見つかりませんでした。確認してもう一度お試しください。"
+  "nextcloud_sync_server_unreachable": "このアドレスに Nextcloud サーバーが見つかりませんでした。確認してもう一度お試しください。",
+  "ai_assist_tool_file_outdated": "__path__ の編集を中止し、サイト管理者に連絡してください。エディターのコピーはサーバー上のものより古くなっています。保存に失敗するか、新しいテキストを上書きするおそれがあります。変更は行われていません。",
+  "ai_assist_tool_file_unsaved": "変更は __path__ に表示されていますが、サーバーには保存されていません。このファイルの編集を中止し、変更を繰り返さないでください。",
+  "ai_assist_context_send_message": "コンテキスト使用量を更新するにはメッセージを送信してください",
+  "ai_assist_empty_line_latex_reply": "回答はLaTeX形式のため、Typstファイルでは使用できません。もう一度お試しください。",
+  "ai_assist_error_stop_failed": "AIを停止できませんでした。まだ変更を行っている可能性があります。",
+  "ai_assist_tool_call_skipped": "以前のリクエストに回答したため、このステップはスキップされました。",
+  "ai_assist_tool_change_declined": "このリクエストを拒否しました。",
+  "ai_assist_tool_edit_ambiguous": "__path__ に編集対象のテキストが複数箇所あります。",
+  "ai_assist_tool_edit_not_found": "__path__ に編集するテキストが見つかりませんでした。",
+  "ai_assist_tool_server_http": "サーバーはリクエストを完了できませんでした（HTTP __status__）。ファイルやコメントを変更するリクエストだった場合は、再試行する前に確認してください。変更はすでに適用されている可能性があります。",
+  "ai_assist_tool_server_timeout": "サーバーから時間内に応答がありませんでした。ファイルやコメントを変更するリクエストだった場合は、再試行する前に確認してください。変更はすでに適用されている可能性があります。",
+  "ai_assist_tool_storage_unavailable": "プロジェクトストレージから応答がありませんでした。変更は行われていません。もう一度お試しください。再び失敗した場合は中止してください。",
+  "ai_assist_tool_unavailable": "このツールは利用できません。"
 }

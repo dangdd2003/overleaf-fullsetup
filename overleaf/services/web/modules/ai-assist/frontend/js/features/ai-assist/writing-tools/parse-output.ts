@@ -8,11 +8,39 @@ export type ParsedSynonyms =
   | { kind: 'synonyms'; options: string[]; complete: boolean }
   | { kind: 'cannot'; reason: string; complete: boolean }
 
-const OPEN = '<rewrite>'
-const CLOSE = '</rewrite>'
-const CANNOT_OPEN = '<cannot>'
-const CANNOT_CLOSE = '</cannot>'
+const OPEN = /<rewrite(?:\s[^<>]*)?>/i
+const CLOSE = /<\/rewrite\s*>/gi
+const CANNOT_OPEN = /<cannot(?:\s[^<>]*)?>/i
+const CANNOT_CLOSE = /<\/cannot\s*>/i
 const MAX_SYNONYMS = 8
+
+/** The reply contract's own markup: never part of a result. */
+const PROTOCOL = ['rewrite', 'cannot', 'selection']
+const PROTOCOL_TAG = /<\/?(rewrite|cannot|selection)(?=[\s/>])[^<>]*>/gi
+
+/**
+ * Removes protocol tags, but not those `own`, the text the author selected,
+ * holds itself.
+ */
+export function stripProtocolTags(text: string, own = ''): string {
+  return text.replace(PROTOCOL_TAG, (tag, name: string) =>
+    new RegExp(`</?${name}(?=[\\s/>])`, 'i').test(own) ? tag : ''
+  )
+}
+
+/**
+ * Drops a protocol tag cut off at the end ("<rewr"). In a finished reply a
+ * bare "<" or "<r" may be the author's own, so it stays.
+ */
+function withoutCutTag(text: string, done: boolean): string {
+  const cut = /<(\/?)([a-z]*)$/i.exec(text)
+  if (!cut) return text
+  const [, slash, name] = cut
+  if (done && !slash && name.length < 3) return text
+  return PROTOCOL.some(tag => tag.startsWith(name.toLowerCase()))
+    ? text.slice(0, cut.index)
+    : text
+}
 
 /** Drops a trailing fragment that could still grow into `tag` ("</rew"). */
 export function withoutPartialTag(text: string, tag: string): string {
@@ -28,11 +56,6 @@ export function stripFences(text: string): string {
     .replace(/\n?```\s*$/, '')
 }
 
-/** Echoed input tags have no place in a result. */
-function stripEchoedTags(text: string): string {
-  return text.replace(/<\/?(?:selection|rewrite)>/g, '')
-}
-
 /** A fence around the whole reply comes off; code blocks in the text stay. */
 function unwrapMarkdownFence(text: string): string {
   const open = /^\s*```(?:markdown|md)[ \t]*\n/.exec(text)
@@ -43,14 +66,15 @@ function finish(
   text: string,
   complete: boolean,
   typst: boolean,
-  markdown: boolean
+  markdown: boolean,
+  selection: string
 ): string {
   const unwrap = typst
     ? unwrapTypstFence
     : markdown
       ? unwrapMarkdownFence
       : stripFences
-  const clean = stripEchoedTags(unwrap(text))
+  const clean = unwrap(stripProtocolTags(text, selection))
   return complete ? clean.trim() : clean.trimStart()
 }
 
@@ -74,14 +98,13 @@ export function withoutReasoning(raw: string, done: boolean): string | null {
 const PREFACE =
   /^\s*(?:(?:sure|certainly|of course)[,.!]?\s*)?(?:here(?:'s| is| are)|below is)\s+(?:the|your|a|an)\b[^\n]*?\b(?:text|version|rewrite|translation|paragraph|sentence|passage|selection)\b[^\n]*:[ \t]*\n+/i
 
-function parseCannot(raw: string, done: boolean, at: number) {
-  const rest = raw.slice(at + CANNOT_OPEN.length)
-  const end = rest.indexOf(CANNOT_CLOSE)
-  const reason =
-    end === -1 ? withoutPartialTag(rest, CANNOT_CLOSE) : rest.slice(0, end)
+function parseCannot(raw: string, done: boolean, tag: RegExpExecArray) {
+  const rest = raw.slice(tag.index + tag[0].length)
+  const end = rest.search(CANNOT_CLOSE)
+  const reason = end === -1 ? withoutCutTag(rest, done) : rest.slice(0, end)
   return {
     kind: 'cannot' as const,
-    reason: reason.trim(),
+    reason: stripProtocolTags(reason).trim(),
     complete: done || end !== -1,
   }
 }
@@ -95,42 +118,39 @@ export function parseRewrite(
   reply: string,
   done: boolean,
   typst = false,
-  markdown = false
+  markdown = false,
+  selection = ''
 ): ParsedRewrite {
   const raw = withoutReasoning(reply, done)
   if (raw === null) return { kind: 'rewrite', text: '', complete: false }
-  const cannotAt = raw.indexOf(CANNOT_OPEN)
-  const openAt = raw.indexOf(OPEN)
-  if (cannotAt !== -1 && (openAt === -1 || cannotAt < openAt)) {
-    return parseCannot(raw, done, cannotAt)
+  const cannot = CANNOT_OPEN.exec(raw)
+  const open = OPEN.exec(raw)
+  if (cannot && (!open || cannot.index < open.index)) {
+    return parseCannot(raw, done, cannot)
   }
-  if (openAt !== -1) {
-    const rest = raw.slice(openAt + OPEN.length)
-    const end = rest.indexOf(CLOSE)
-    const complete = done || end !== -1
-    const body =
-      end !== -1
-        ? rest.slice(0, end)
-        : done
-          ? rest
-          : withoutPartialTag(rest, CLOSE)
+  if (open) {
+    const rest = raw.slice(open.index + open[0].length)
+    const closes = [...rest.matchAll(CLOSE)]
+    // A selection that holds the closing tag keeps its own: the last one ends
+    const close = closes[selection.search(CLOSE) === -1 ? 0 : closes.length - 1]
+    const complete = done || Boolean(close)
+    const body = close ? rest.slice(0, close.index) : withoutCutTag(rest, done)
     return {
       kind: 'rewrite',
-      text: finish(body, complete, typst, markdown),
+      text: finish(body, complete, typst, markdown, selection),
       complete,
     }
   }
   // Nothing to show while the reply could still be opening a tag
-  const head = raw.trimStart()
-  if (!done && (OPEN.startsWith(head) || CANNOT_OPEN.startsWith(head))) {
-    return { kind: 'rewrite', text: '', complete: false }
-  }
+  const head = withoutCutTag(raw, done).trim()
+  if (!head) return { kind: 'rewrite', text: '', complete: done }
   if (!done && PREFACE.test(`${head}\n`) && !head.includes('\n')) {
     return { kind: 'rewrite', text: '', complete: false }
   }
+  const body = withoutCutTag(raw.replace(PREFACE, ''), done)
   return {
     kind: 'rewrite',
-    text: finish(raw.replace(PREFACE, ''), done, typst, markdown),
+    text: finish(body, done, typst, markdown, selection),
     complete: done,
   }
 }
@@ -156,6 +176,28 @@ function wordCount(text: string): number {
 }
 
 /**
+ * A synonym takes the capitals of the word it replaces. Lower case stays as
+ * the model gave it: it may be a proper noun.
+ */
+function matchCase(option: string, selection: string): string {
+  const letters = selection.match(/\p{L}/gu) ?? []
+  if (!/\p{Lu}/u.test(letters[0] ?? '')) return option
+  if (letters.length > 1 && !/\p{Ll}/u.test(selection)) {
+    // Upper-casing a command name would break it
+    return option.includes('\\') ? option : option.toUpperCase()
+  }
+  // "iPhone" and "eBay" keep their own capitals
+  return /^\p{Ll}[\p{Ll}\p{M}]*(?![\p{L}\p{M}])/u.test(option)
+    ? option.charAt(0).toUpperCase() + option.slice(1)
+    : option
+}
+
+/** What makes two choices the same word. */
+export function wordKey(text: string): string {
+  return text.trim().normalize('NFC').toLowerCase()
+}
+
+/**
  * Reads a <synonyms><s>…</s></synonyms> reply, deduplicated, best first.
  * An item much longer than the selection is an explanation, not a synonym.
  */
@@ -166,19 +208,25 @@ export function parseSynonyms(
 ): ParsedSynonyms {
   const raw = withoutReasoning(reply, done)
   if (raw === null) return { kind: 'synonyms', options: [], complete: false }
-  const cannotAt = raw.indexOf(CANNOT_OPEN)
-  if (cannotAt !== -1) return parseCannot(raw, done, cannotAt)
+  const cannot = CANNOT_OPEN.exec(raw)
+  if (cannot) return parseCannot(raw, done, cannot)
 
   const count = wordCount(selection)
   const maxWords = selection ? Math.max(count + 3, count * 2) : Infinity
   const fits = (option: string) => wordCount(option) <= maxWords
 
-  let options = [...raw.matchAll(/<s>([\s\S]*?)<\/s>/g)].map(m => m[1])
-  if (options.length === 0 && done && !raw.includes('<s>')) {
+  const text = stripProtocolTags(
+    raw.replace(/^[ \t]*```.*$/gm, ''),
+    selection
+  )
+  let options = [...text.matchAll(/<s>([\s\S]*?)<\/s>/gi)].map(m => m[1])
+  if (options.length === 0 && done && !/<s>/i.test(text)) {
     // A model that ignored the format: one alternative per line or comma
-    options = raw
-      .replace(/<\/?synonyms>/g, '')
+    options = withoutCutTag(text, done)
+      .replace(/<\/?synonyms>/gi, '')
       .split('\n')
+      // "Here are some:" announces a list, it is not part of it
+      .filter(line => !/[:：]\s*$/.test(line))
       .map(line =>
         line.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, '').split(/[,，、]/)
       )
@@ -186,18 +234,23 @@ export function parseSynonyms(
       .filter(pieces => pieces.every(fits))
       .flat()
   }
-  options = options.map(cleanOption)
+  options = options.map(option =>
+    cleanOption(option.replace(/<\/?(?:s|synonyms)>/gi, ''))
+  )
 
-  const seen = new Set<string>()
+  // The selected word is not a synonym of itself
+  const seen = new Set([wordKey(selection)])
   const unique = options.filter(option => {
-    const key = option.toLowerCase()
+    const key = wordKey(option)
     if (!option || !fits(option) || seen.has(key)) return false
     seen.add(key)
     return true
   })
   return {
     kind: 'synonyms',
-    options: unique.slice(0, MAX_SYNONYMS),
-    complete: done || raw.includes('</synonyms>'),
+    options: unique
+      .slice(0, MAX_SYNONYMS)
+      .map(option => matchCase(option, selection)),
+    complete: done || /<\/synonyms>/i.test(raw),
   }
 }

@@ -29,7 +29,26 @@ export const DRIFTED_FILE_RESULT = Object.freeze({
     'The project changed since this was reviewed, so nothing was changed. Look at the files again and make a new call.',
 })
 
+export const UNKNOWN_STORAGE_RESULT = Object.freeze({
+  status: 'error',
+  error:
+    'The storage of the project did not answer. Nothing was changed. Try once more; if it fails again, stop and tell the user.',
+})
+
 const refuse = error => ({ status: 'error', error })
+
+/**
+ * Why a document whose live version is lower than its stored one must not be
+ * changed, or null. That happens when Redis was put back from an old backup.
+ * A save is refused until the versions meet, and each change raises the live
+ * one, so a few of them would replace the newer stored text.
+ */
+export function outdatedRefusal(stored, { docId, path, version }) {
+  if (!(stored.get(String(docId)) > version)) return null
+  return refuse(
+    `${path} cannot be changed: the editor holds an older copy of it than the server's storage, so a change could not be saved, or would replace newer text. Nothing was changed. Do not try to change this file again. Tell the user to stop editing it and to contact the administrator of the site.`
+  )
+}
 
 const RENAME_KINDS = {
   label: 'label',
@@ -407,6 +426,9 @@ async function planRename(tools, { projectId }, args) {
   const target = await docIdOfSymbol(tools, projectId, args)
   if (target.error) return target
   const change = { type: kind, from, to, docId: target.docId }
+  // Read before the live versions, which can only be newer after that
+  const stored = await tools._storedVersions(projectId)
+  if (!stored) return UNKNOWN_STORAGE_RESULT
   let files, total
   try {
     ;({ files, total } = await tools.crossReferences.preview(projectId, change))
@@ -416,6 +438,10 @@ async function planRename(tools, { projectId }, args) {
     return refuse(RENAME_ERRORS[err.code](args, err.path))
   }
   if (files.length === 0) return notFound()
+  for (const file of files) {
+    const outdated = outdatedRefusal(stored, file)
+    if (outdated) return outdated
+  }
   let runsCode = false
   for (const { path, text, after } of files) {
     const refusal = await tools._latexEscapeRefusal(
@@ -463,11 +489,10 @@ async function planRename(tools, { projectId }, args) {
       ])
     ),
     run: async () => {
-      const { renamed, skipped } = await tools.crossReferences.apply(
+      const { renamed, skipped, isTracked } = await tools.crossReferences.apply(
         projectId,
         {
           ...change,
-          trackChanges: false,
           files: files.map(({ docId, version }) => ({ docId, version })),
         }
       )
@@ -480,6 +505,7 @@ async function planRename(tools, { projectId }, args) {
         total: renamed.reduce((sum, { count }) => sum + count, 0),
         files: renamed,
         skipped,
+        ...(isTracked && { isTracked }),
         ...references,
       }
     },
@@ -527,7 +553,17 @@ async function planMove(tools, { projectId, userId }, args) {
   const entity = findFile(entities, args.path)
   if (entity.error) return entity
   const { id, kind, path } = entity
-  const newPath = normalizeProjectPath(args.newPath)
+  let newPath = normalizeProjectPath(args.newPath)
+  // A new name alone renames the file where it is. With its old name it can
+  // only be meant for the main folder, and the name of a folder is refused below.
+  if (
+    newPath &&
+    !/[\\/]/.test(args.newPath) &&
+    newPath !== Path.posix.basename(path) &&
+    !entities.some(item => item.kind === 'folder' && item.path === newPath)
+  ) {
+    newPath = Path.posix.join(folderOf(path), newPath)
+  }
   if (!newPath || /[\\/]\s*$/.test(args.newPath)) {
     return refuse(
       "Parameter 'newPath' must be the whole new path, with the file name."

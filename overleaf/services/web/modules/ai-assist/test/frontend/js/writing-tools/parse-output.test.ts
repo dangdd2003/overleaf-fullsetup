@@ -145,3 +145,80 @@ describe('writing tools: parseSynonyms', function () {
     )
   })
 })
+
+describe('writing tools: the reply markup never reaches the result', function () {
+  const options = (reply: string, selection: string, done = true) => {
+    const parsed = parseSynonyms(reply, done, selection)
+    return parsed.kind === 'synonyms' && parsed.options
+  }
+
+  it('reads synonym replies wrapped in rewrite tags', function () {
+    expect(options('<rewrite>Rain</rewrite>', 'Rain')).to.deep.equal([])
+    expect(options('<REWRITE>Rainfall</REWRITE>', 'Rain')).to.deep.equal([
+      'Rainfall',
+    ])
+    expect(
+      options(
+        '<synonyms><s><rewrite>Rain</rewrite></s><s><s>shower</s></s><s>Shower</s></synonyms>',
+        'Rain'
+      )
+    ).to.deep.equal(['Shower'])
+    expect(options('```xml\n<rewrite>drizzle</rewrite>\n```', 'rain')).to.deep.equal(
+      ['drizzle']
+    )
+    expect(options('<rewr', 'rain')).to.deep.equal([])
+  })
+
+  it('cleans unclosed, nested, upper-case and cut-off tags', function () {
+    const text = (reply: string, done = true) =>
+      textOf(parseRewrite(reply, done))
+    expect(text('<Rewrite>New text.</REWRITE>')).to.equal('New text.')
+    expect(text('<rewrite><rewrite>New.</rewrite></rewrite>')).to.equal('New.')
+    expect(text('<rewrite>New text.</rew')).to.equal('New text.')
+    expect(text('<rewr')).to.equal('')
+    expect(text('<selection>New.</selection>')).to.equal('New.')
+    expect(text('<selection>\n```\nNew.\n```\n</selection>')).to.equal('New.')
+    expect(text('Sure, here is the text:\n<rew', false)).to.equal('')
+    expect(text('<rewrite>a <rew', false)).to.equal('a ')
+    // A bare "<" is the author's own once the reply is finished
+    expect(text('<rewrite>x <</rewrite>')).to.equal('x <')
+  })
+
+  it('keeps the tags the selected text holds itself', function () {
+    const own = 'The <rewrite> and </rewrite> tags.'
+    expect(
+      textOf(
+        parseRewrite(
+          '<rewrite>Both <rewrite> and </rewrite> tags.</rewrite>',
+          true,
+          false,
+          false,
+          own
+        )
+      )
+    ).to.equal('Both <rewrite> and </rewrite> tags.')
+  })
+
+  it('gives a synonym the capitals of the selected word', function () {
+    const reply = '<synonyms><s>precipitation</s></synonyms>'
+    expect(options(reply, 'Rainfall')).to.deep.equal(['Precipitation'])
+    expect(options(reply, 'RAINFALL')).to.deep.equal(['PRECIPITATION'])
+    expect(options(reply, 'rainfall')).to.deep.equal(['precipitation'])
+    // One capital letter is not "all caps"
+    expect(options('<synonyms><s>one</s></synonyms>', 'A')).to.deep.equal([
+      'One',
+    ])
+    expect(options('<synonyms><s>đáng kể</s></synonyms>', 'Lớn')).to.deep.equal([
+      'Đáng kể',
+    ])
+    expect(options('<synonyms><s>Straße</s></synonyms>', 'WEG')).to.deep.equal([
+      'STRASSE',
+    ])
+    expect(options('<synonyms><s>iPhone</s></synonyms>', 'Phone')).to.deep.equal([
+      'iPhone',
+    ])
+    expect(options('<synonyms><s>LaTeX</s></synonyms>', 'tex')).to.deep.equal([
+      'LaTeX',
+    ])
+  })
+})

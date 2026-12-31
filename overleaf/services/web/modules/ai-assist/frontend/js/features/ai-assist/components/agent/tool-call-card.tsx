@@ -587,6 +587,9 @@ function summariseCall(
   ) {
     return {
       action: `${getToolBaseAction()} (${t('ai_assist_tool_failed', 'failed')})`,
+      ...(typeof args.path === 'string' && args.path
+        ? { target: args.path, isFile: true }
+        : {}),
     }
   }
 
@@ -1070,6 +1073,8 @@ export function ToolCallCard({
       <div
         className={`ai-assist-tool-call-body ${expanded ? 'is-expanded' : ''}`}
         aria-hidden={!expanded}
+        // Folded content stays for the animation, out of the tab order
+        {...(!expanded && { inert: '' })}
       >
         <div className={toolCallDetailClass(call)}>
           <ToolCallDetailView call={call} />

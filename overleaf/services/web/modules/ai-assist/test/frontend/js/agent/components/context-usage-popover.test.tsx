@@ -116,6 +116,13 @@ describe('ContextUsagePopover', function () {
     expect(screen.getByText('261k / 1M')).to.exist
   })
 
+  it('asks for a message instead of showing an estimate that nothing was measured for', function () {
+    render(<Harness value={snapshot({ unmeasured: true })} />)
+    expect(screen.getByText('Send a message to update context usage')).to.exist
+    expect(screen.queryByText('26% used')).to.equal(null)
+    expect(rowNames()).to.deep.equal([])
+  })
+
   it('lists the rows largest first with Claude Code labels, hiding zero rows but the buffer and free space', function () {
     render(<Harness value={snapshot()} />)
     expect(rowNames()).to.deep.equal([
@@ -360,6 +367,17 @@ describe('ContextUsagePopover', function () {
     fireEvent.keyDown(dialog, { key: 'Escape' })
     expect(onHide.called).to.equal(true)
     expect(document.activeElement).to.equal(screen.getByRole('button', { name: 'meter' }))
+  })
+
+  it('closes on Escape pressed outside the panel, and keeps the key', function () {
+    const onHide = sinon.stub()
+    const reached = sinon.stub()
+    window.addEventListener('keydown', reached)
+    render(<Harness onHide={onHide} value={snapshot()} />)
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    window.removeEventListener('keydown', reached)
+    expect(onHide.calledOnce).to.equal(true)
+    expect(reached.called).to.equal(false)
   })
 
   it('draws no divider lines anywhere in the panel', function () {

@@ -344,6 +344,39 @@ describe('CommentService', () => {
     expect(mocks.chat.deleteThread).not.toHaveBeenCalled()
   })
 
+  it('does not report a comment as failed when only saving it failed', async () => {
+    mocks.docUpdater.addComment.mockImplementation(async (p, d, threadId) => {
+      mocks.docUpdater.getDocument.mockResolvedValue({
+        lines: LINES,
+        ranges: { comments: [{ op: { t: threadId } }] },
+      })
+      throw new RequestFailedError('doc', {}, { status: 500 }, '')
+    })
+    const { threadId } = await CommentService.addComment(comment)
+    expect(threadId).toBe(
+      mocks.threads.saveCommentMessage.mock.calls[0][0].threadId
+    )
+    expect(mocks.chat.deleteThread).not.toHaveBeenCalled()
+    expect(mocks.threads.notifyCommentSent).toHaveBeenCalledTimes(1)
+  })
+
+  it('removes the thread when the comment was refused', async () => {
+    const refused = new RequestFailedError('doc', {}, { status: 500 }, '')
+    mocks.docUpdater.addComment.mockRejectedValue(refused)
+    expect(await CommentService.addComment(comment).catch(e => e)).toBe(refused)
+    expect(mocks.chat.deleteThread).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the thread when the document cannot be read after a failure', async () => {
+    const refused = new RequestFailedError('doc', {}, { status: 500 }, '')
+    mocks.docUpdater.addComment.mockImplementation(async () => {
+      mocks.docUpdater.getDocument.mockRejectedValue(new Error('down'))
+      throw refused
+    })
+    expect(await CommentService.addComment(comment).catch(e => e)).toBe(refused)
+    expect(mocks.chat.deleteThread).not.toHaveBeenCalled()
+  })
+
   it('reports the conflict when the new thread cannot be removed', async () => {
     mocks.docUpdater.addComment.mockResolvedValue({ conflict: true })
     mocks.chat.deleteThread.mockRejectedValue(new Error('chat down'))

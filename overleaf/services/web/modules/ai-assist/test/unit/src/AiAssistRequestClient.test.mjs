@@ -115,9 +115,31 @@ describe('request client factory', () => {
       await collect(client.streamChat({ ...options, contextWindow: 1000000, maxTokens: 20000 }))
     }
     expect(requests.map(({ model, options: { num_ctx, num_predict } }) => [model, num_ctx, num_predict]))
-      .toEqual([[metadata.provider.model, 1000000, 20000], [metadata.editorProvider.model, 128000, 8000]])
+      .toEqual([[metadata.provider.model, 1000000, 20000], [metadata.editorProvider.model, 1000000, 8000]])
     expect(metadata.editorProvider.contextWindow).toBe(requests[1].options.num_ctx)
     expect(show).toHaveBeenCalledTimes(2) // settings response and generation reuse capacity per model
+  })
+
+  it('sends every image the chat keeps, and refuses more than that', async () => {
+    const streamChat = vi.fn(async function* () {})
+    const client = createRequestClientFactory(() => ({ streamChat }))({ ...settings, contextWindow: 1000000 }, userId)
+    const images = count => Array.from({ length: count }, () => ({ mediaType: 'image/png', data: 'aGk=' }))
+    const send = count => collect(client.streamChat({ ...options, messages: [{ role: 'user', content: 'look', images: images(count) }] }))
+    await send(20)
+    expect(streamChat).toHaveBeenCalledOnce()
+    await assert.rejects(send(200), /excessive image input/)
+  })
+
+  it('refuses images that are too large together before it holds credits or asks the provider', async () => {
+    const streamChat = vi.fn(async function* () {})
+    const client = createRequestClientFactory(() => ({ streamChat }))({ ...settings, contextWindow: 1000000 }, userId)
+    const image = { mediaType: 'image/png', data: 'A'.repeat(4 * 1024 * 1024) }
+    const send = count => collect(client.streamChat({ ...options, messages: [{ role: 'user', content: 'look', images: Array(count).fill(image) }] }))
+    await assert.rejects(send(8), /too large/)
+    expect(streamChat).not.toHaveBeenCalled()
+    expect(reserveCredits).not.toHaveBeenCalled()
+    await send(7)
+    expect(streamChat).toHaveBeenCalledOnce()
   })
 
   it('uses a distinct hold for each stream', async () => {

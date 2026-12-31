@@ -92,6 +92,8 @@ function TexGptToolbarButton() {
     <div ref={groupRef} className="ol-editor-toolbar-button-group">
       <OLTooltip
         id="toolbar-texgpt"
+        // Not over the box it opens, as the toolbar's own menus do
+        hidden={open}
         description={tooltipText}
         overlayProps={{ placement: 'bottom' }}
       >

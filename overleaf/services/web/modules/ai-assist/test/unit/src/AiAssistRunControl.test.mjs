@@ -29,6 +29,7 @@ describe('AiAssistRunControl', function () {
 
     return {
       publishSpy,
+      keys,
       createClient: () => {
         const clientListeners = new Map()
         return {
@@ -48,7 +49,9 @@ describe('AiAssistRunControl', function () {
               exec: () => Promise.all(commands.map(command => command())),
             }
           },
-          del: async key => keys.delete(key),
+          set: async (key, value, mode) => {
+            if (mode !== 'NX' || !keys.has(key)) keys.set(key, value)
+          },
           subscribe: sinon.stub().resolves(),
           unsubscribe: sinon.stub().resolves(),
           on: sinon.stub().callsFake((ev, fn) => {
@@ -70,10 +73,93 @@ describe('AiAssistRunControl', function () {
     }
   }
 
+  // Stands in for the setting in Mongo
+  function createGate() {
+    let closed = false
+    return {
+      isClosed: sinon.stub().callsFake(async () => closed),
+      setClosed: async value => {
+        closed = value
+      },
+    }
+  }
+
+  it('keeps requests closed after Redis was emptied, and reads Mongo once', async function () {
+    const { createClient: clientFactory, keys } = createFakeRedis()
+    const gate = createGate()
+    const control = new AiAssistRunControl({ clientFactory, gate })
+    await control.setRequestsClosed(true)
+    keys.clear()
+    expect(await control.requestsClosed()).to.be.true
+    expect(await control.requestsClosed()).to.be.true
+    expect(gate.isClosed.callCount).to.equal(1)
+    await control.setRequestsClosed(false)
+    keys.clear()
+    expect(await control.requestsClosed()).to.be.false
+  })
+
+  it('does not let a Redis restored from an old backup reopen what an admin closed', async function () {
+    const { createClient, keys } = createFakeRedis()
+    const expiring = []
+    const clientFactory = () => {
+      const client = createClient()
+      const { set, multi } = client
+      const note = args => {
+        if (args.includes('EX')) expiring.push(args[0])
+      }
+      client.set = async (...args) => {
+        note(args)
+        return set(args[0], args[1], args.at(-1))
+      }
+      client.multi = () => {
+        const tx = multi()
+        const txSet = tx.set
+        tx.set = function (...args) {
+          note(args)
+          return txSet.apply(this, args)
+        }
+        return tx
+      }
+      return client
+    }
+    const gate = createGate()
+    const control = new AiAssistRunControl({ clientFactory, gate })
+    // Every way the copy is written: read from Mongo, closed, reopened. Redis
+    // drops an expired key when it loads a backup
+    await control.requestsClosed()
+    await control.setRequestsClosed(true)
+    await control.setRequestsClosed(false)
+    expect(expiring).to.have.length(3)
+    expect([...new Set(expiring)]).to.deep.equal([...keys.keys()])
+  })
+
+  it('starts while Redis is down, and hears commands once it is back', async function () {
+    vi.useFakeTimers()
+    try {
+      const { createClient } = createFakeRedis()
+      const client = createClient()
+      client.subscribe = sinon.stub().resolves()
+      client.subscribe.onFirstCall().rejects(new Error('Reached the max retries per request limit'))
+      const control = new AiAssistRunControl({ clientFactory: () => client, gate: createGate() })
+      const onCommand = sinon.stub()
+      const stop = await control.start({ onCommand })
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(client.subscribe.callCount).to.equal(2)
+      await control.publish('r1', { action: 'stop' })
+      expect(onCommand.calledOnceWith({ runId: 'r1', action: 'stop' })).to.be.true
+      stop()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(client.subscribe.callCount).to.equal(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('aborts active work on every worker and blocks even a new worker until reopened', async function () {
     const { createClient: clientFactory } = createFakeRedis()
-    const admin = new AiAssistRunControl({ clientFactory })
-    const worker = new AiAssistRunControl({ clientFactory })
+    const gate = createGate()
+    const admin = new AiAssistRunControl({ clientFactory, gate })
+    const worker = new AiAssistRunControl({ clientFactory, gate })
     const manager = new AiAssistRunManager()
     const controller = new AbortController()
     const resolve = sinon.spy()
@@ -85,7 +171,7 @@ describe('AiAssistRunControl', function () {
     expect(controller.signal.aborted).to.be.true
     expect(resolve.calledOnceWith({ accepted: false })).to.be.true
     expect(await worker.requestSignal()).to.be.null
-    const fresh = new AiAssistRunControl({ clientFactory })
+    const fresh = new AiAssistRunControl({ clientFactory, gate })
     expect(await fresh.requestSignal()).to.be.null
     await admin.setRequestsClosed(false)
     expect((await worker.requestSignal()).aborted).to.be.false
@@ -95,7 +181,7 @@ describe('AiAssistRunControl', function () {
 
   it('does not admit a request whose Redis read raced with a shutdown', async function () {
     const { createClient: clientFactory } = createFakeRedis()
-    const worker = new AiAssistRunControl({ clientFactory })
+    const worker = new AiAssistRunControl({ clientFactory, gate: createGate() })
     const pending = worker.requestSignal()
     worker.abortRequests()
     expect(await pending).to.be.null

@@ -1,6 +1,6 @@
 import { expect } from 'chai'
 import { ReactNode, useState } from 'react'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import fetchMock from 'fetch-mock'
 import { EditorSelection, EditorState, Extension } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
@@ -472,6 +472,36 @@ describe('texgpt: components', function () {
       expect(view.state.doc.toString()).to.equal(doc.replace('\n\n\\end{document}', `\n${block}\n\\end{document}`))
     })
   }
+
+  it('runs the ↵ button on Enter and closes on Escape once a result opens', async function () {
+    fetchMock.post(CHAT, reply('<latex>New abstract.</latex>'))
+    for (const key of ['Enter', 'Escape']) {
+      const view = renderEditor('Paper body.', { from: 0, to: 0 }, <TexGptButton />)
+      openPopup()
+      fireEvent.click(screen.getByText('Abstract Generator'))
+      await enabled('Insert')
+      const popup = screen.getByRole('dialog')
+      expect(document.activeElement).to.equal(popup)
+      fireEvent.keyDown(popup, { key })
+      expect(view.state.field(texGptField)).to.equal(null)
+      expect(view.state.doc.toString().includes('New abstract.')).to.equal(key === 'Enter')
+      cleanup()
+      view.destroy()
+      document.body.innerHTML = ''
+    }
+  })
+
+  it('hides the toolbar tooltip while the popup is open', async function () {
+    renderEditor('Text', { from: 0, to: 0 }, <TexGptButton />)
+    const button = screen.getByRole('button', { name: 'TeXGPT' })
+    fireEvent.mouseOver(button)
+    await screen.findByRole('tooltip')
+    fireEvent.mouseDown(button)
+    fireEvent.click(button)
+    fireEvent.mouseOver(button)
+    await new Promise(resolve => setTimeout(resolve, 400))
+    expect(document.querySelector<HTMLElement>('#toolbar-texgpt-tooltip')?.style.display ?? 'none').to.equal('none')
+  })
 
   it('refines the result with a follow-up', async function () {
     fetchMock.post(CHAT, reply('<latex>\\textbf{A}</latex>'))

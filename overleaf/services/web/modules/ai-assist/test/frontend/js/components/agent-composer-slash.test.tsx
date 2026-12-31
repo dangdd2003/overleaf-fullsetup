@@ -498,3 +498,34 @@ describe('AgentComposer local slash commands', function () {
     )
   })
 })
+
+describe('slash menu order', function () {
+  afterEach(function () {
+    localStorage.clear()
+  })
+
+  it('puts a command the typed name starts above other matches', function () {
+    renderComposer()
+    type('/con')
+    expect(screen.getAllByRole('option')[0].textContent).to.contain('/context')
+  })
+
+  it('shows each heading once when a frequent command ties with another', function () {
+    const now = Date.now()
+    // More used commands than are called frequent, all scoring alike
+    localStorage.setItem(
+      'ol_ai_assist_slash_usage',
+      JSON.stringify(
+        Object.fromEntries(
+          ['summarize', 'check', 'review', 'fix'].map(id => [
+            id,
+            { count: 1, lastUsed: now },
+          ])
+        )
+      )
+    )
+    renderComposer()
+    type('/')
+    expect(screen.getAllByText('All Commands')).to.have.length(1)
+  })
+})

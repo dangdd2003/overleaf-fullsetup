@@ -508,7 +508,7 @@ if (process.env.OVERLEAF_LOGIN_SUPPORT_TITLE != null) {
 if (process.env.OVERLEAF_EMAIL_FROM_ADDRESS != null) {
   settings.email = {
     fromAddress: process.env.OVERLEAF_EMAIL_FROM_ADDRESS,
-    replyTo: process.env.OVERLEAF_EMAIL_REPLY_TO || '',
+    replyToAddress: process.env.OVERLEAF_EMAIL_REPLY_TO || '',
     driver: process.env.OVERLEAF_EMAIL_DRIVER,
     parameters: {
       // AWS Creds

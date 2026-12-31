@@ -196,6 +196,12 @@ const RedisManager = {
     await rclient.srem(keys.historyRangesSupport(), docId)
   },
 
+  // The ops lead up to the version in redis, so they go when a doc is replaced
+  // by one of another version
+  async removeDocOps(docId) {
+    await rclient.del(keys.docOps({ doc_id: docId }))
+  },
+
   async checkOrSetProjectState(projectId, newState) {
     // Make sure that this MULTI operation only operates on project
     // specific keys, i.e. keys that have the project id in curly braces.

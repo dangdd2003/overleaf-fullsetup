@@ -23,6 +23,10 @@ const MAX_CHIPS = 12
 /** Past this many pages, a list of pages is clamped. */
 const LINK_ROWS = 6
 
+/** What marks an error of this site's connector runtime as meant for the model. */
+const MODEL_INSTRUCTION =
+  /Ask the user |Tell the user |Do not retry|Load it first |^Unknown connector tool|is not available in .+ mode/
+
 const isPrimitive = (value: unknown) =>
   value === null || ['string', 'number', 'boolean'].includes(typeof value)
 
@@ -60,19 +64,21 @@ function ClampedBlock({
 }: {
   long: boolean
   className: string
-  children: ReactNode
+  /** A function when clipped items must not be rendered at all. */
+  children: ReactNode | ((open: boolean) => ReactNode)
 }) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
+  const content = typeof children === 'function' ? children(open || !long) : children
 
-  if (!long) return <div className={className}>{children}</div>
+  if (!long) return <div className={className}>{content}</div>
 
   return (
     <div className="ai-assist-mcp-clamp-wrap">
       <div
         className={`${className} ai-assist-mcp-clamp ${open ? 'is-open' : 'is-collapsed'}`}
       >
-        {children}
+        {content}
       </div>
       <button
         type="button"
@@ -191,14 +197,17 @@ function OutputBody({
         long={links.length > LINK_ROWS}
         className="ai-assist-mcp-links ai-assist-web-detail"
       >
-        {links.map((link, index) => (
-          <WebPageRow
-            key={`${link.url}-${index}`}
-            url={link.url}
-            title={link.title}
-            hint={[link.title, link.date].filter(Boolean).join(' · ') || undefined}
-          />
-        ))}
+        {/* Rows below the fold would still take the focus */}
+        {open =>
+          links.slice(0, open ? undefined : LINK_ROWS).map((link, index) => (
+            <WebPageRow
+              key={`${link.url}-${index}`}
+              url={link.url}
+              title={link.title}
+              hint={[link.title, link.date].filter(Boolean).join(' · ') || undefined}
+            />
+          ))
+        }
       </ClampedBlock>
     )
   }
@@ -273,8 +282,9 @@ function OutputSection({
     return (
       <div className="ai-assist-tool-detail-error" role="alert">
         ✗{' '}
-        {outcome.error ||
-          outcome.raw ||
+        {/* The server's own words are shown; ours to the model are not */}
+        {(!MODEL_INSTRUCTION.test(outcome.error || outcome.raw) &&
+          (outcome.error || outcome.raw)) ||
           t('ai_assist_mcp_failed', 'The tool failed.')}
       </div>
     )

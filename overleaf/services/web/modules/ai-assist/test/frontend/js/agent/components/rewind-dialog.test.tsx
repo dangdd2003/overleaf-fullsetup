@@ -5,6 +5,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { RewindDialog, RewindChoice } from '../../../../../frontend/js/features/ai-assist/components/agent/rewind-dialog'
 import * as rewindClient from '../../../../../frontend/js/features/ai-assist/agent/rewind-client'
 import fetchMock from 'fetch-mock'
+import { FetchError } from '@/infrastructure/fetch-json'
 
 describe('RewindDialog Component', function () {
   let checkRewindStub: sinon.SinonStub
@@ -27,6 +28,26 @@ describe('RewindDialog Component', function () {
     await waitFor(() => expect(screen.queryByText('Checking code changes...')).not.to.exist)
     fireEvent.click(screen.getByRole('button', { name: 'Rewind' }))
     expect(onConfirm.calledOnceWithExactly('conversation')).to.be.true
+  })
+
+  it('never shows the technical message of a failed request', async function () {
+    const response = new Response(null, { status: 500 })
+    checkRewindStub.resolves({ filesChanged: ['main.tex'] })
+    const onConfirm = sinon.stub()
+    onConfirm.onCall(0).rejects(new FetchError('request failed', '/', {}, response))
+    onConfirm.onCall(1).rejects(new TypeError('Failed to fetch'))
+    onConfirm.onCall(2).rejects(new Error('Could not restore: main.tex'))
+    render(<RewindDialog isOpen projectId="p" chatId="c" userMessageId="u0"
+      onClose={() => {}} onConfirm={onConfirm} />)
+    await waitFor(() => expect(screen.queryByText('Checking code changes...')).not.to.exist)
+    for (const text of [
+      'Couldn’t finish this request.',
+      'The connection to the server was interrupted.',
+      'Could not restore: main.tex',
+    ]) {
+      fireEvent.click(await screen.findByRole('button', { name: 'Rewind' }))
+      await waitFor(() => expect(screen.getByRole('alert').textContent).to.contain(text))
+    }
   })
 
   it('lists the files that will be left alone before the user confirms', async function () {
@@ -196,7 +217,7 @@ describe('RewindDialog Component', function () {
     expect(onConfirm.calledOnceWith('conversation')).to.be.true
   })
 
-  it('calls onClose when Never mind button is clicked', async function () {
+  it('calls onClose when the Cancel button is clicked', async function () {
     checkRewindStub.resolves({
       canRewind: false,
       filesChanged: [],
@@ -220,7 +241,7 @@ describe('RewindDialog Component', function () {
       expect(screen.queryByText('Checking code changes...')).to.not.exist
     })
 
-    const cancelBtn = screen.getByText('Never mind')
+    const cancelBtn = screen.getByText('Cancel')
     fireEvent.click(cancelBtn)
     expect(onClose.calledOnce).to.be.true
   })

@@ -9063,5 +9063,18 @@
   "git_sync_synced": "프로젝트를 __provider__와 동기화했습니다.",
   "nextcloud_sync_invalid_server": "이 주소는 사용할 수 없습니다. 포트 443 또는 8443의 공개 HTTPS 주소를 입력하세요.",
   "nextcloud_sync_server_redirects": "이 주소는 다른 주소로 리디렉션됩니다. Nextcloud 서버의 최종 주소를 입력하세요.",
-  "nextcloud_sync_server_unreachable": "이 주소에서 Nextcloud 서버를 찾을 수 없습니다. 주소를 확인하고 다시 시도하세요."
+  "nextcloud_sync_server_unreachable": "이 주소에서 Nextcloud 서버를 찾을 수 없습니다. 주소를 확인하고 다시 시도하세요.",
+  "ai_assist_tool_file_outdated": "__path__ 편집을 중단하고 사이트 관리자에게 문의하세요. 편집기의 사본이 서버보다 오래되었습니다. 저장에 실패하거나 최신 텍스트를 덮어쓸 수 있습니다. 변경된 내용은 없습니다.",
+  "ai_assist_tool_file_unsaved": "변경 사항이 __path__에 표시되지만 서버에 저장되지는 않았습니다. 이 파일의 편집을 중단하고 변경을 반복하지 마세요.",
+  "ai_assist_context_send_message": "메시지를 보내 컨텍스트 사용량을 업데이트하세요",
+  "ai_assist_empty_line_latex_reply": "응답이 LaTeX 형식이어서 Typst 파일에서 사용할 수 없습니다. 다시 시도해 주세요.",
+  "ai_assist_error_stop_failed": "AI를 중지할 수 없습니다. 아직 변경 작업을 진행하고 있을 수 있습니다.",
+  "ai_assist_tool_call_skipped": "이전 요청에 응답하여 이 단계를 건너뛰었습니다.",
+  "ai_assist_tool_change_declined": "이 요청을 거절했습니다.",
+  "ai_assist_tool_edit_ambiguous": "__path__에서 편집할 텍스트가 여러 번 나타납니다.",
+  "ai_assist_tool_edit_not_found": "__path__에서 편집할 텍스트를 찾을 수 없습니다.",
+  "ai_assist_tool_server_http": "서버가 요청을 완료하지 못했습니다(HTTP __status__). 파일이나 댓글을 변경하는 요청이었다면 다시 시도하기 전에 확인하세요. 변경 사항이 이미 적용되었을 수 있습니다.",
+  "ai_assist_tool_server_timeout": "서버가 제시간에 응답하지 않았습니다. 파일이나 댓글을 변경하는 요청이었다면 다시 시도하기 전에 확인하세요. 변경 사항이 이미 적용되었을 수 있습니다.",
+  "ai_assist_tool_storage_unavailable": "프로젝트 저장소가 응답하지 않았습니다. 변경된 내용은 없습니다. 한 번 더 시도하세요. 다시 실패하면 중단하세요.",
+  "ai_assist_tool_unavailable": "이 도구를 사용할 수 없습니다."
 }

@@ -1,6 +1,7 @@
 import { expect } from 'chai'
 import {
   parseAttachmentRef,
+  renderAttachments,
   resolveAttachments,
 } from '../../../../frontend/js/features/ai-assist/agent/context/attachments'
 import { createFakeHandle } from '../agent/helpers/fake-handle'
@@ -74,11 +75,21 @@ describe('resolveAttachments', function () {
     expect(attachment.path).to.equal('ghost.tex')
   })
 
-  it('marks a binary as gone rather than sending bytes to the model', async function () {
-    const { handle } = createFakeHandle({ docs: DOCS, binaries: ['plot.pdf'] })
-    const [attachment] = await resolveAttachments([{ path: 'plot.pdf' }], handle)
+  it('says that a binary is in the project, and that its contents are not attached', async function () {
+    const { handle } = createFakeHandle({ docs: DOCS, binaries: ['frog.jpg'] })
+    const resolved = await resolveAttachments(
+      [{ path: 'frog.jpg' }, { path: 'ghost.jpg' }],
+      handle
+    )
 
-    expect(attachment.text).to.equal(null)
+    expect(resolved.map(({ text }) => text)).to.deep.equal([null, null])
+    const rendered = renderAttachments(resolved)
+    expect(rendered).to.include(
+      '<file path="frog.jpg">a binary file in the project; its contents are not attached</file>'
+    )
+    expect(rendered).to.include(
+      '<file path="ghost.jpg">no longer in the project</file>'
+    )
   })
 
   it('resolves several at once, preserving order', async function () {

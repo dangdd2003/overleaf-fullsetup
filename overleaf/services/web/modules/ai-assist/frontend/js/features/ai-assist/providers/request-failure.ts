@@ -18,6 +18,18 @@ export function describeRequestFailure(error: {
   const { code = '', status = 0 } = error
   // Refused by this server, whatever the status: not the provider's doing
   if (code === 'providerBusy') return i18next.t('too_many_requests')
+  if (code === 'noProvider') {
+    return i18next.t(
+      'ai_assist_error_no_provider',
+      'AI is currently unavailable. Please contact your administrator.'
+    )
+  }
+  if (code === 'stopFailed') {
+    return i18next.t(
+      'ai_assist_error_stop_failed',
+      'Couldn’t stop the AI. It may still be making changes.'
+    )
+  }
   if (code === 'requestRefused') {
     return i18next.t(
       'ai_assist_request_failed',

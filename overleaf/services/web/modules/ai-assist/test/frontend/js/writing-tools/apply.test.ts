@@ -101,3 +101,28 @@ describe('writing tools: per-phrase keep or take', function () {
     ).to.deep.equal([0])
   })
 })
+
+describe('writing tools: planReplace and protocol tags', function () {
+  const replaced = (doc: string, result: string) => {
+    const state = EditorState.create({ doc })
+    const plan = planReplace(
+      state,
+      { from: 0, to: doc.length, original: doc },
+      result
+    )
+    if (!plan.ok) throw new Error(plan.reason)
+    return state.update({ changes: plan.changes }).state.doc.toString()
+  }
+
+  it('never inserts them', function () {
+    expect(replaced('Rain', '<rewrite>Rain</rewrite>')).to.equal('Rain')
+    expect(replaced('Rain', '<Selection>Snow</Selection>')).to.equal('Snow')
+    expect(replaced('Rain', '<cannot>Snow</cannot>')).to.equal('Snow')
+  })
+
+  it('keeps the ones the selected text holds itself', function () {
+    expect(replaced('a <rewrite> tag', 'the <rewrite> tag')).to.equal(
+      'the <rewrite> tag'
+    )
+  })
+})

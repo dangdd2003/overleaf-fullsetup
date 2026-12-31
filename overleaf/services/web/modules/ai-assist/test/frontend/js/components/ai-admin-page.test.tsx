@@ -376,6 +376,61 @@ describe("Manage AI admin page", function () {
     expect((screen.getByLabelText('Max output tokens') as HTMLInputElement).value).to.equal('4096');
   });
 
+  it('does not lower a configured context window to a smaller catalog value on refresh', async function () {
+    fetchMock.get('/admin/ai/api/config', MOCK_CONFIG);
+    fetchMock.post('/ai-assist/providers/models', { models: [
+      { id: 'gpt-4o', label: 'Main', contextWindow: 200000, maxOutputTokens: 64000 },
+    ] });
+    render(<AiAdminPage />);
+    await screen.findByText('Configured');
+    const input = screen.getByLabelText('Context window') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: '1000000' } });
+    fireEvent.click(screen.getByRole('button', { name: /choose model id/i }));
+    await screen.findByRole('option', { name: /Main/i });
+    expect(input.value).to.equal('1000000');
+  });
+
+  it('keeps the typed limits of the same model when its API key is replaced or removed', async function () {
+    fetchMock.get('/admin/ai/api/config', { ...MOCK_CONFIG, provider: { ...MOCK_CONFIG.provider, fastContextWindow: 96000 } });
+    render(<AiAdminPage />);
+    await screen.findByText('Configured');
+    const value = (label: string) => (screen.getByLabelText(label) as HTMLInputElement).value;
+    const input = screen.getByLabelText('Context window');
+    fireEvent.change(input, { target: { value: '1000000' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+    fireEvent.change(screen.getByLabelText(/^API key/i), { target: { value: 'sk-rotated' } });
+    expect(value('Context window')).to.equal('1000000');
+    expect(value('Max output tokens')).to.equal('4096');
+    expect(value('Fast context window')).to.equal('96000');
+  });
+
+  it('keeps a typed window when the catalog matches the model by its label', async function () {
+    fetchMock.get('/admin/ai/api/config', { ...MOCK_CONFIG, provider: { ...MOCK_CONFIG.provider, model: 'GPT-4o' } });
+    fetchMock.post('/ai-assist/providers/models', { models: [
+      { id: 'openai/gpt-4o', label: 'GPT-4o', contextWindow: 64000, maxOutputTokens: 64000 },
+    ] });
+    render(<AiAdminPage />);
+    await screen.findByText('Configured');
+    fireEvent.click(screen.getByRole('button', { name: /choose model id/i }));
+    await screen.findByRole('option', { name: /GPT-4o/i });
+    expect((screen.getByLabelText('Model ID') as HTMLInputElement).value).to.equal('openai/gpt-4o');
+    expect((screen.getByLabelText('Context window') as HTMLInputElement).value).to.equal('128000');
+  });
+
+  it('replaces a window that is not a number with the reported one', async function () {
+    fetchMock.get('/admin/ai/api/config', MOCK_CONFIG);
+    fetchMock.post('/ai-assist/providers/models', { models: [
+      { id: 'gpt-4o', label: 'Main', contextWindow: 200000, maxOutputTokens: 64000 },
+    ] });
+    render(<AiAdminPage />);
+    await screen.findByText('Configured');
+    const input = screen.getByLabelText('Context window') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: '1M' } });
+    fireEvent.click(screen.getByRole('button', { name: /choose model id/i }));
+    await screen.findByRole('option', { name: /Main/i });
+    expect(input.value).to.equal('200000');
+  });
+
   it('ignores a late catalog from the old endpoint even when model IDs match', async function () {
     fetchMock.get('/admin/ai/api/config', MOCK_CONFIG);
     let release!: () => void;

@@ -1,5 +1,6 @@
 import { diffWordsWithSpace } from 'diff'
 import { EditorState } from '@codemirror/state'
+import { stripProtocolTags } from './parse-output'
 
 export type TextChange = { from: number; to: number; insert: string }
 
@@ -51,9 +52,11 @@ export function planReplace(
   if (state.sliceDoc(target.from, target.to) !== target.original) {
     return { ok: false, reason: 'stale' }
   }
+  // Whatever produced the result, the reply's markup is never inserted
+  const text = stripProtocolTags(result, target.original)
   return {
     ok: true,
-    changes: minimalChanges(target.original, result, target.from),
+    changes: minimalChanges(target.original, text, target.from),
   }
 }
 

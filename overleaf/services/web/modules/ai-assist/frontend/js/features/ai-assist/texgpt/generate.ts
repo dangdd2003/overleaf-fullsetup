@@ -15,6 +15,7 @@ import {
   listGeneratorSystem,
 } from './prompt'
 import { checkTypst, editingTypst, typstProblems } from '../writing-tools/typst'
+import { typstHeadings } from '../completion/typst-headings'
 import {
   editWarnings,
   missingPackages,
@@ -134,7 +135,11 @@ export async function generateTexGpt({
   }
   // The selection's surrounding whitespace is the document's; put it back
   const { lead, trail } = splitWhitespace(original)
-  const shape = (text: string) => (replacing ? lead + text.trim() + trail : text)
+  // A `#` heading already in the text is code inside a raw block: leave it be
+  const headings =
+    typst && !/^[ \t]*#{1,6}[ \t]/m.test(original) ? typstHeadings : (text: string) => text
+  const shape = (text: string) =>
+    headings(replacing ? lead + text.trim() + trail : text)
 
   let text = shape(reply.text)
   let declared = reply.packages

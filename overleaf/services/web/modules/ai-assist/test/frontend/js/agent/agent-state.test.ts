@@ -3,6 +3,7 @@ import sinon from 'sinon'
 import {
   reduceAgentEvent,
   emptyAgentState,
+  withoutLiveReply,
 } from '../../../../frontend/js/features/ai-assist/agent/agent-state'
 
 describe('reduceAgentEvent', function () {
@@ -749,6 +750,62 @@ describe('reduceAgentEvent', function () {
       expect(lastEntry(state).usage.step).to.equal(3)
       expect(lastEntry(state).usageBreakdown).to.deep.equal(at(3, 900))
     })
+  })
+})
+
+describe('reduceAgentEvent: a run replayed after a reload', function () {
+  const events = [
+    { type: 'text', text: 'Part one.' },
+    { type: 'toolCallStarted', id: 'c1', name: 'read_file', args: {} },
+    { type: 'toolCallFinished', id: 'c1', result: { ok: 1 }, isError: false },
+    { type: 'userMessage', id: 'q1', text: 'also this' },
+    { type: 'text', text: 'Part two.' },
+    { type: 'userMessage', id: 'q2', text: 'and this' },
+    { type: 'text', text: 'Part three.' },
+  ] as any[]
+  const start = [
+    { id: 'u0', role: 'user', text: 'first' },
+    { id: 'a1', role: 'assistant', text: 'Earlier reply.', toolCalls: [], blocks: [{ type: 'text', text: 'Earlier reply.' }] },
+    { id: 'u2', role: 'user', text: 'go' },
+  ] as any[]
+  const play = (transcript: any[], list = events) =>
+    list.reduce(reduceAgentEvent, emptyAgentState(transcript)).transcript
+  const shape = (transcript: any[]) =>
+    transcript.map(entry => [entry.id, entry.text])
+
+  it('shows every reply once when messages were sent into the run', function () {
+    const live = play(start)
+    expect(shape(live)).to.deep.equal([
+      ['u0', 'first'],
+      ['a1', 'Earlier reply.'],
+      ['u2', 'go'],
+      ['a3', 'Part one.'],
+      ['q1', 'also this'],
+      ['a5', 'Part two.'],
+      ['q2', 'and this'],
+      ['a7', 'Part three.'],
+    ])
+
+    // The page is reloaded at any point of the run, and the run replayed
+    for (let at = 1; at <= events.length; at++) {
+      const stored = withoutLiveReply(play(start, events.slice(0, at)))
+      expect(play(stored), `reloaded after ${at} events`).to.deep.equal(live)
+    }
+  })
+
+  it('leaves the reply before a message alone when the run had none', function () {
+    // A retry of a message that was sent into an earlier run
+    const transcript = [
+      { id: 'u0', role: 'user', text: 'first' },
+      { id: 'a1', role: 'assistant', text: 'Reply.', toolCalls: [], blocks: [{ type: 'text', text: 'Reply.' }] },
+      { id: 'q1', role: 'user', text: 'also', sentDuringRun: true },
+    ] as any[]
+    const next = play(transcript, [{ type: 'text', text: 'New.' }])
+    expect(shape(next)).to.deep.equal([
+      ['u0', 'first'], ['a1', 'Reply.'], ['q1', 'also'], ['a3', 'New.'],
+    ])
+    // The run read q1 before it wrote anything, so it wrote nothing above it
+    expect(play(transcript, [{ type: 'userMessage', id: 'q1', text: 'also' }])).to.deep.equal(transcript)
   })
 })
 

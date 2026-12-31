@@ -118,7 +118,8 @@ export default function DiffView({
 }: {
   oldText?: string
   newText?: string
-  startLine?: number
+  /** Null when not known: the rows then carry no numbers. */
+  startLine?: number | null
   /** The file's name, for highlighting its code the way the editor does. */
   path?: string
   onLineClick?: (line: number) => void
@@ -156,10 +157,13 @@ export default function DiffView({
     [safeNewText, lang, loaded]
   )
 
+  const numbered = startLine !== null
+  const jumpTo = numbered ? onLineClick : undefined
+
   const renderGutter = (kind: RowKind, lineNo: number) => (
     <HoverHint
       description={
-        onLineClick
+        jumpTo
           ? t('ai_assist_jump_to_line', 'Jump to line __line__', {
               line: lineNo,
             })
@@ -167,15 +171,13 @@ export default function DiffView({
       }
     >
       <span
-        role={onLineClick ? 'button' : undefined}
-        tabIndex={onLineClick ? 0 : undefined}
-        className={`diff-gutter ${onLineClick ? 'diff-gutter-clickable' : ''}`}
-        onClick={onLineClick ? () => onLineClick(lineNo) : undefined}
-        onKeyDown={
-          onLineClick ? e => e.key === 'Enter' && onLineClick(lineNo) : undefined
-        }
+        role={jumpTo ? 'button' : undefined}
+        tabIndex={jumpTo ? 0 : undefined}
+        className={`diff-gutter ${jumpTo ? 'diff-gutter-clickable' : ''}`}
+        onClick={jumpTo ? () => jumpTo(lineNo) : undefined}
+        onKeyDown={jumpTo ? e => e.key === 'Enter' && jumpTo(lineNo) : undefined}
       >
-        <span className="diff-line-no">{lineNo}</span>
+        {numbered && <span className="diff-line-no">{lineNo}</span>}
         <span className="diff-sign" aria-hidden="true">
           {SIGNS[kind]}
         </span>

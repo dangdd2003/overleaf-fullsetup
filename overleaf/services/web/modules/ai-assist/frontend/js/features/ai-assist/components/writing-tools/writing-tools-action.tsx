@@ -126,6 +126,14 @@ export default function WritingToolsAction() {
           notice={menu.notice}
           onChoose={start}
           onClose={() => setOpen(false)}
+          textTop={() => {
+            try {
+              return view.coordsAtPos(from)?.top
+            } catch {
+              // The editor cannot be measured in the middle of its update
+              return undefined
+            }
+          }}
         />
       )}
     </div>

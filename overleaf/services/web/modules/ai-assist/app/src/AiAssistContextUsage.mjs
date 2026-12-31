@@ -819,6 +819,12 @@ async function countFixedTokens(
       system ? client.countTokens({ system, tools: [], signal }) : null,
       tools.length ? client.countTokens({ system: '', tools, signal }) : null,
     ])
+    // Some compatible gateways ignore the tools or the system prompt here. The
+    // estimates then stand, rather than a zero that the meter would show as
+    // message tokens.
+    if ((tools.length && toolsCount <= base) || (system && systemCount <= base)) {
+      throw Object.assign(new Error('The count API ignores part of the request'), { status: 501 })
+    }
     const withSystem = system ? systemCount : base
     const withTools = tools.length ? toolsCount : base
     return {

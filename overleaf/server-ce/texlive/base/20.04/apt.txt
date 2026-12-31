@@ -1,4 +1,4 @@
-# System packages of base.Dockerfile, beside fonts
+# System packages of Dockerfile, beside fonts
 
 # Installing and building
 build-essential
@@ -57,7 +57,6 @@ libio-string-perl
 liblog-dispatch-perl
 liblog-log4perl-perl
 libpdf-api2-perl
-libpdf-api2-xs-perl
 libunicode-linebreak-perl
 libwww-perl
 libyaml-tiny-perl
@@ -91,6 +90,7 @@ libfreetype6-dev
 libfribidi-dev
 libgdal-dev
 libgeos-dev
+libgit2-dev
 libglpk-dev
 libglu1-mesa-dev
 libgmp-dev

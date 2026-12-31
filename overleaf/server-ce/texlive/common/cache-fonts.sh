@@ -52,24 +52,27 @@ for line in io.lines(os.getenv("FONT_LIST")) do
 end
 EOF
 
-# One LuaTeX per CPU, as many as memory allows at 6 GB each: four at once
-# ran out of memory on a 16 GB machine
+# A LuaTeX keeps the memory of the fonts it loaded, so each run loads at most 100
+# fonts or 30 MB of them. The largest go first: left to the end, they would keep
+# one CPU busy
+cut -f1 fonts | tr '\n' '\0' | xargs -0 stat -Lc %s | paste - fonts | sort -rn |
+  awk -F '\t' -v OFS='\t' '
+    !part || count == 100 || size + $1 > 30000000 {
+      if (part) close(part)
+      part = sprintf("part.%05d", ++parts)
+      count = size = 0
+    }
+    { count++; size += $1; print $2, $3 >part }'
+# One run per CPU. A CJK font takes over 1 GB, so 3 GB for each is enough
 jobs=$(nproc)
-memory_jobs=$(awk '/^MemAvailable:/ { print int($2 / 6000000) }' /proc/meminfo)
+memory_jobs=$(awk '/^MemAvailable:/ { print int($2 / 3000000) }' /proc/meminfo)
 [ "$memory_jobs" -lt "$jobs" ] && jobs=$memory_jobs
 [ "$jobs" -ge 1 ] || jobs=1
-split -n "r/$jobs" fonts part.
 
 sysvar=$(kpsewhich -var-value=TEXMFSYSVAR)
-pids=
-for part in part.*; do
-  TEXMFCACHE=$sysvar FONT_LIST=$part luatex --interaction=batchmode --jobname="$part" \
-    '\input luaotfload.sty \directlua{dofile("cache-fonts.lua")}\end' >/dev/null &
-  pids="$pids $!"
-done
-for pid in $pids; do
-  wait "$pid"
-done
+printf '%s\n' part.* | TEXMFCACHE=$sysvar xargs -P "$jobs" -I '{}' env 'FONT_LIST={}' \
+  luatex --interaction=batchmode '--jobname={}' \
+  '\input luaotfload.sty \directlua{dofile("cache-fonts.lua")}\end' >/dev/null
 echo "Cached $(wc -l <fonts) fonts"
 
 # The compiled .luc is what LuaTeX loads; its .lua source only takes space

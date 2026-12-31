@@ -7,6 +7,7 @@ import { ProjectSnapshot } from '@/infrastructure/project-snapshot'
 import { AgentPanel } from '../../../../../frontend/js/features/ai-assist/components/agent/agent-panel'
 import * as providerStore from '../../../../../frontend/js/features/ai-assist/provider-store'
 import { clearConversation } from '../../../../../frontend/js/features/ai-assist/agent/conversation-store'
+import { getStoredActiveRunId } from '../../../../../frontend/js/features/ai-assist/agent/background/background-run-client'
 import { LocalCompileContext } from '@/shared/context/local-compile-context'
 import {
   EditorProviders,
@@ -82,7 +83,7 @@ function routes({ message = { ok: true } as any } = {}) {
   let runs = 0
   fetchMock.post(MESSAGE, message)
   fetchMock.delete(TAKE_BACK, { ok: true })
-  fetchMock.post(STOP, { ok: true })
+  fetchMock.post(STOP, { ok: true }, { name: 'stop' })
   fetchMock.post(RUNS, () => ({ runId: `run-${++runs}` }))
 }
 
@@ -398,6 +399,52 @@ describe('AgentPanel messages sent while a run is going', function () {
     const transcript = bodiesTo(RUNS)[1].transcript
     expect(transcript.at(-1)).to.deep.include({ text: 'do this instead' })
     expect(transcript.at(-1).pending).to.equal(undefined)
+  })
+
+  it('says so when Stop did not reach the server, and tries it again', async function () {
+    // The last events of a stopped run are waited for
+    this.timeout(15_000)
+    const text = 'Couldn’t stop the AI. It may still be making changes.'
+    routes()
+    fetchMock.modifyRoute('stop', { response: 403 })
+    renderPanel()
+    await startRun()
+
+    fireEvent.click(screen.getByLabelText('Stop (Esc)'))
+    await screen.findByText(text, {}, { timeout: 8_000 })
+    // So that a reload follows the run again
+    expect(getStoredActiveRunId(PROJECT_ID)).to.equal('run-1')
+
+    fetchMock.modifyRoute('stop', { response: { ok: true } })
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(callsTo(STOP)).to.have.length(2))
+    await waitFor(() => expect(screen.queryByText(text)).not.to.exist)
+    expect(callsTo(STOP)[1].url).to.contain('/runs/run-1/stop')
+    expect(callsTo(RUNS)).to.have.length(1)
+    expect(getStoredActiveRunId(PROJECT_ID)).to.equal(null)
+  })
+
+  it('starts no run when stopped while the message is being prepared', async function () {
+    routes()
+    let ready = () => {}
+    ;(ProjectSnapshot.prototype.refresh as sinon.SinonStub).returns(
+      new Promise<void>(resolve => {
+        ready = resolve
+      })
+    )
+    renderPanel()
+    typeAndSend('fix the preamble')
+    fireEvent.click(await screen.findByLabelText('Stop (Esc)'))
+    await act(async () => {
+      ready()
+      await new Promise(resolve => setTimeout(resolve, 100))
+    })
+    expect(callsTo(RUNS)).to.have.length(0)
+    expect(screen.queryByLabelText('Stop (Esc)')).not.to.exist
+
+    // The next message starts a run as usual
+    typeAndSend('try again')
+    await waitFor(() => expect(callsTo(RUNS)).to.have.length(1))
   })
 
   it('keeps the chat and draft when the search availability request fails', async function () {

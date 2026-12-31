@@ -8,6 +8,7 @@ import CreditAmount from "@/features/subscription/components/shared/credit-amoun
 import { MonthlyUsageLimit } from "@/features/subscription/components/shared/credit-usage";
 import { formatCreditBalance } from "@/shared/utils/format-credit-balance";
 import { useFloatingBox } from "../../floating/use-floating-box";
+import { useEscapeToClose } from "./use-escape-to-close";
 import type { CreditBalanceSnapshot } from "./credit-balance-meter";
 
 type CreditBalancePopoverProps = {
@@ -63,13 +64,6 @@ export function CreditBalancePopover({
 
   useEffect(() => {
     if (!show) return;
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        onHide();
-        targetRef.current?.focus();
-      }
-    };
     const handleOutside = (e: MouseEvent) => {
       const target = e.target as Node | null;
       if (
@@ -81,13 +75,13 @@ export function CreditBalancePopover({
         onHide();
       }
     };
-    window.addEventListener("keydown", handleKey);
     window.addEventListener("mousedown", handleOutside);
     return () => {
-      window.removeEventListener("keydown", handleKey);
       window.removeEventListener("mousedown", handleOutside);
     };
   }, [show, onHide, targetRef]);
+
+  useEscapeToClose(show, onHide, boxRef, targetRef);
 
   const setBox = useCallback(
     (node: HTMLDivElement | null) => {

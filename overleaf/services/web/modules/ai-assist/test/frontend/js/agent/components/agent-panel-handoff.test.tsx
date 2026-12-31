@@ -134,6 +134,20 @@ describe('AgentPanel receiving a compile-error handoff', function () {
     })
   })
 
+  it('does not stay running when no provider is available', async function () {
+    providerStore._resetCachedSettings()
+    fetchMock.removeRoutes()
+    fetchMock.get('/ai-assist/settings', { provider: null })
+    await providerStore.initServerSettings()
+    requestChatHandoff(PROJECT_ID, HANDOFF)
+
+    renderPanel()
+
+    expect(await screen.findByText(/AI is currently unavailable/)).to.exist
+    expect(screen.queryByLabelText('Stop (Esc)')).not.to.exist
+    expect(isChatBusy(PROJECT_ID)).to.equal(false)
+  })
+
   it('collects a handoff that arrives while it is already mounted', async function () {
     renderPanel()
     expect(screen.queryByText(HANDOFF.text)).to.equal(null)

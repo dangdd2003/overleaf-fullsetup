@@ -316,10 +316,10 @@ export function computeContextUsage({
   // Historical numbers (also from another slot with the same model ID) cannot
   // calibrate this route. On a switch, estimate the transcript until we get
   // matching telemetry; never treat an unidentified legacy count as exact.
+  // New limits for the same model do not change what its tokens were.
   const matches = (record?: ContextModelIdentity) => !modelRole || (
     record?.modelRole === modelRole && record.model === ref.model &&
-    record.provider === ref.provider && record.contextWindow === limits.contextWindow &&
-    record.maxOutputTokens === limits.maxOutputTokens
+    record.provider === ref.provider
   )
   // Usage and breakdowns from before the newest compact boundary describe a
   // request that no longer exists, so only what follows it counts.
@@ -469,6 +469,7 @@ export function computeContextUsage({
   const systemTokens = count(breakdown?.deferredSystemTools)
   if (systemTokens > 0) deferred.push({ id: 'deferredSystemTools', tokens: systemTokens, count: count(breakdown?.deferredSystemToolCount) })
 
+  const state = contextStateFor(used, thresholds)
   return {
     usedTokens: used,
     contextWindow,
@@ -477,8 +478,10 @@ export function computeContextUsage({
     thresholds,
     percentUsed: Math.min(100, percentOf(used, contextWindow)),
     percentOfBudget: Math.min(100, percentOfBudget),
-    state: contextStateFor(used, thresholds),
+    state,
     exact,
+    unmeasured:
+      state === 'ok' && !usage && !contextRecord && !breakdown && !staleBreakdown,
     usage,
     categories,
     breakdown,

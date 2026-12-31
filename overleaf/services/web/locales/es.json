@@ -5382,7 +5382,7 @@
   "ai_assist_writing_repeats_context": "El resultado repite texto de alrededor de la selección",
   "ai_assist_writing_tools": "Herramientas de escritura",
   "ai_assist_writing_tools_already_in_language": "El texto ya está en __language__.",
-  "ai_assist_writing_tools_back": "volver",
+  "ai_assist_writing_tools_back": "Volver",
   "ai_assist_writing_tools_cannot": "Esta acción no se aplica al texto seleccionado.",
   "ai_assist_writing_tools_choose_settings": "Elige tu configuración:",
   "ai_assist_writing_tools_copied": "Copiado",
@@ -9063,5 +9063,18 @@
   "git_sync_synced": "Proyecto sincronizado con __provider__.",
   "nextcloud_sync_invalid_server": "Esta dirección no se puede usar. Introduce una dirección HTTPS pública en el puerto 443 u 8443.",
   "nextcloud_sync_server_redirects": "Esta dirección redirige a otra. Introduce la dirección final de tu servidor Nextcloud.",
-  "nextcloud_sync_server_unreachable": "No se encontró ningún servidor de Nextcloud en esta dirección. Revísala e inténtalo de nuevo."
+  "nextcloud_sync_server_unreachable": "No se encontró ningún servidor de Nextcloud en esta dirección. Revísala e inténtalo de nuevo.",
+  "ai_assist_tool_file_outdated": "Deja de editar __path__ y ponte en contacto con el administrador del sitio. El editor tiene una copia más antigua que el servidor. Al guardar, podría producirse un error o sobrescribirse texto más reciente. No se cambió nada.",
+  "ai_assist_tool_file_unsaved": "El cambio se ve en __path__, pero el servidor no lo ha guardado. Deja de editar este archivo y no repitas el cambio.",
+  "ai_assist_context_send_message": "Envía un mensaje para actualizar el uso de contexto",
+  "ai_assist_empty_line_latex_reply": "La respuesta contenía código LaTeX, que no funciona en un archivo Typst. Inténtalo de nuevo.",
+  "ai_assist_error_stop_failed": "No se pudo detener la IA. Es posible que siga realizando cambios.",
+  "ai_assist_tool_call_skipped": "Se omitió este paso porque respondiste a una solicitud anterior.",
+  "ai_assist_tool_change_declined": "Rechazaste esta solicitud.",
+  "ai_assist_tool_edit_ambiguous": "El texto que se iba a editar aparece más de una vez en __path__.",
+  "ai_assist_tool_edit_not_found": "No se encontró el texto que se iba a editar en __path__.",
+  "ai_assist_tool_server_http": "El servidor no pudo completar la solicitud (HTTP __status__). Si la solicitud implicaba modificar un archivo o comentario, revísalo antes de volver a intentarlo. Es posible que el cambio ya se haya aplicado.",
+  "ai_assist_tool_server_timeout": "El servidor no respondió a tiempo. Si la solicitud implicaba modificar un archivo o comentario, revísalo antes de volver a intentarlo. Es posible que el cambio ya se haya aplicado.",
+  "ai_assist_tool_storage_unavailable": "El almacenamiento del proyecto no respondió. No se cambió nada. Inténtalo una vez más. Si vuelve a fallar, detente.",
+  "ai_assist_tool_unavailable": "Esta herramienta no está disponible."
 }

@@ -2,6 +2,7 @@ const { callbackifyAll } = require('@overleaf/promise-utils')
 const RedisManager = require('./RedisManager')
 const ProjectHistoryRedisManager = require('./ProjectHistoryRedisManager')
 const PersistenceManager = require('./PersistenceManager')
+const StaleCopyGuard = require('./StaleCopyGuard')
 const DiffCodec = require('./DiffCodec')
 const logger = require('@overleaf/logger')
 const Metrics = require('./Metrics')
@@ -36,6 +37,27 @@ function matchesVersion(expected, version, lines, file) {
 
 const DocumentManager = {
   /**
+   * Removes a doc that is older than the stored one from redis, so that it is
+   * loaded again. One with unsaved changes stays, and is refused: nobody can
+   * tell which text is wanted. Deleting it with ignore_flush_errors drops them.
+   *
+   * @return {Promise<boolean>} whether the doc was removed
+   */
+  async removeStaleDoc(projectId, docId, version, unflushedTime) {
+    if (!(await StaleCopyGuard.isStale(projectId, docId, version))) return false
+    await RedisManager.promises.removeDocOps(docId)
+    if (unflushedTime != null) {
+      throw new Errors.StaleDocError(
+        'doc in redis has unsaved changes, but is older than the stored doc',
+        { projectId, docId, version }
+      )
+    }
+    await RedisManager.promises.removeDocFromMemory(projectId, docId)
+    StaleCopyGuard.forget(docId)
+    return true
+  },
+
+  /**
    * @param {string} projectId
    * @param {string} docId
    * @return {Promise<{lines: (string[] | StringFileRawData), version: number, ranges: Ranges, resolvedCommentIds: any[], pathname: string, projectHistoryId: string, unflushedTime: any, alreadyLoaded: boolean, historyRangesSupport: boolean, type: OTType}>}
@@ -55,7 +77,16 @@ const DocumentManager = {
     if (deletionReserved) {
       throw new Errors.DeletionReservedError('document pending deletion')
     }
-    if (lines == null || version == null) {
+    if (
+      lines == null ||
+      version == null ||
+      (await DocumentManager.removeStaleDoc(
+        projectId,
+        docId,
+        version,
+        unflushedTime
+      ))
+    ) {
       logger.debug(
         { projectId, docId },
         'doc not in redis so getting from persistence API'
@@ -94,6 +125,7 @@ const DocumentManager = {
         projectHistoryId,
         historyRangesSupport
       )
+      StaleCopyGuard.markChecked(docId)
       return {
         lines,
         version,
@@ -328,11 +360,19 @@ const DocumentManager = {
       return
     }
 
+    await DocumentManager.removeStaleDoc(
+      projectId,
+      docId,
+      version,
+      unflushedTime
+    )
+
     logger.debug({ projectId, docId, version }, 'flushing doc')
     Metrics.inc('flush-doc-if-loaded', 1, { status: 'modified' })
     if (!Array.isArray(lines)) {
       ;({ lines, ranges } = HistoryConversions.fromHistoryOT(lines))
     }
+    StaleCopyGuard.noteSave(docId, version, lines)
     const result = await PersistenceManager.promises.setDoc(
       projectId,
       docId,
@@ -342,6 +382,7 @@ const DocumentManager = {
       lastUpdatedAt,
       lastUpdatedBy || null
     )
+    StaleCopyGuard.markChecked(docId)
     await RedisManager.promises.clearUnflushedTime(docId)
     return result
   },
@@ -362,6 +403,7 @@ const DocumentManager = {
     }
 
     await RedisManager.promises.removeDocFromMemory(projectId, docId)
+    StaleCopyGuard.forget(docId)
     return result
   },
 

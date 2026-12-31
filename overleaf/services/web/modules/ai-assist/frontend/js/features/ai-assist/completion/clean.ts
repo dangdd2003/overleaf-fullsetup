@@ -3,6 +3,7 @@ import type { CursorSituation } from './placement'
 import { ALL_TABLE_ENVS, BLOCK_START_PATTERN, MAJOR_BLOCK_PATTERN } from './structure'
 import { layoutLatex } from './layout'
 import { latexAt, openMathAt, unwrapTypstFence } from '../writing-tools/typst'
+import { typstHeadings } from './typst-headings'
 
 export type CleanCompletion = {
   text: string
@@ -572,7 +573,7 @@ export function cleanCompletion(
   if (remark) return { text: '', complete: true }
   const rest = dropOverlap(unwrapped, before, done)
   if (rest === null) return EMPTY
-  if (typst) return cleanTypst(rest, done, options)
+  if (typst) return cleanTypst(typstHeadings(rest, before), done, options)
   let text = rest
 
   // In the document body, preamble commands never fit: the reply ends before the first

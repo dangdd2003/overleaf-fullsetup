@@ -1,6 +1,8 @@
 import customLocalStorage from '@/infrastructure/local-storage'
 import getMeta from '@/utils/meta'
 import { TranscriptEntry, ToolCallRecord } from './agent-messages'
+import type { AgentState } from './agent-state'
+import { diffStatsForCall } from '../components/agent/diff-stats'
 import { ContextBreakdown } from './context/context-usage-types'
 import { userScope } from './user-storage'
 
@@ -49,6 +51,48 @@ export function cleanStoredResult(res: unknown): unknown {
     break
   }
   return curr
+}
+
+// Calls whose row and +/- counts are read from the result
+const EDIT_CALLS = new Set(['edit_file', 'create_file', 'rename_symbol'])
+
+/** What of an edit's result is read again: how it went, where, and the texts. */
+function editResult(result: any) {
+  const { status, path, startLine, endLine, oldText, newText, diffStats } =
+    result
+  const reason = result.error ?? result.message
+  return {
+    status,
+    path,
+    startLine,
+    endLine,
+    oldText,
+    newText,
+    diffStats,
+    ...(Array.isArray(result.files)
+      ? { files: result.files.map((file: any) => ({ path: file?.path })) }
+      : {}),
+    ...(typeof reason === 'string' ? { message: reason.slice(0, 500) } : {}),
+    _shrunk: true,
+  }
+}
+
+/** What of a rename's result its row and detail show again. */
+function renameResult(result: any) {
+  const { kind, from, to, total, files, skipped, isTracked } = result
+  const { references, moreReferences } = result
+  return {
+    ...editResult(result),
+    kind,
+    from,
+    to,
+    total,
+    files,
+    skipped,
+    isTracked,
+    references,
+    moreReferences,
+  }
 }
 
 export function shrinkCall(call: ToolCallRecord): ToolCallRecord {
@@ -157,6 +201,15 @@ export function shrinkCall(call: ToolCallRecord): ToolCallRecord {
     }
   }
 
+  if (
+    EDIT_CALLS.has(call.name) &&
+    typeof call.result === 'object' &&
+    (JSON.stringify(call.result) ?? '').length > MAX_RESULT_CHARS
+  ) {
+    const shrink = call.name === 'rename_symbol' ? renameResult : editResult
+    return { ...call, result: shrink(call.result) }
+  }
+
   // Generic fallback: if small enough, keep as-is with _shrunk marker
   const serialised = JSON.stringify(call.result) ?? ''
   if (serialised.length <= MAX_RESULT_CHARS) {
@@ -194,6 +247,16 @@ function deepShrinkCall(call: ToolCallRecord): ToolCallRecord {
           _shrunk: true,
         },
       }
+    }
+    if (call.name === 'rename_symbol') {
+      const { references: _lines, moreReferences: _more, ...rest } = renameResult(res)
+      return { ...call, result: rest }
+    }
+    if (EDIT_CALLS.has(call.name)) {
+      // No room for the texts: the counts are taken while they are still here
+      const { oldText: _old, newText: _new, ...rest } = editResult(res)
+      const diffStats = diffStatsForCall(call)
+      return { ...call, result: diffStats ? { ...rest, diffStats } : rest }
     }
     return {
       ...call,
@@ -472,6 +535,92 @@ const isFinishedReply = (entry: TranscriptEntry) =>
   entry.role === 'assistant' && typeof entry.durationMs === 'number'
 
 /**
+ * Why a run failed, as kept on the chat's last turn so a chat opened again
+ * still says so: codes and numbers only, never the provider's words. Never
+ * sent to the model.
+ */
+export type StoredFailure = Omit<
+  NonNullable<AgentState['error']>,
+  'message' | 'hint'
+>
+
+type MaybeFailed = TranscriptEntry & { failure?: unknown }
+
+// Not a failed reply: a compaction with nothing to do, a Stop that did not land
+const UNSTORED_FAILURES = new Set(['compactNothing', 'stopFailed'])
+
+/** The failure with only its known, well-formed fields, or null. */
+export function safeFailure(raw: unknown): StoredFailure | null {
+  if (!raw || typeof raw !== 'object') return null
+  const {
+    code,
+    status,
+    modelRole,
+    fallbackFrom,
+    fastSupportsRequest,
+    limit,
+  } = raw as Record<string, any>
+  if (typeof code !== 'string' || !/^[A-Za-z][A-Za-z0-9_]{0,40}$/.test(code)) {
+    return null
+  }
+  if (UNSTORED_FAILURES.has(code)) return null
+  return {
+    code,
+    ...(Number.isInteger(status) && status >= 100 && status <= 599
+      ? { status }
+      : {}),
+    ...(modelRole === 'fast' || modelRole === 'advanced' ? { modelRole } : {}),
+    ...(fallbackFrom === 'advanced' ? { fallbackFrom } : {}),
+    ...(typeof fastSupportsRequest === 'boolean'
+      ? { fastSupportsRequest }
+      : {}),
+    ...(Number.isFinite(limit) ? { limit } : {}),
+  }
+}
+
+/** The last entry that is not a message still queued. */
+function lastSentIndex(transcript: TranscriptEntry[]) {
+  return transcript.findLastIndex(
+    entry => !(entry.role === 'user' && entry.pending)
+  )
+}
+
+export function withoutFailure(
+  transcript: TranscriptEntry[]
+): TranscriptEntry[] {
+  if (!transcript.some(entry => 'failure' in entry)) return transcript
+  return transcript.map(entry => {
+    if (!('failure' in entry)) return entry
+    const { failure: _failure, ...rest } = entry as MaybeFailed
+    return rest as TranscriptEntry
+  })
+}
+
+/** The transcript with the failure kept on its last turn. */
+export function withFailure(
+  transcript: TranscriptEntry[],
+  error: AgentState['error']
+): TranscriptEntry[] {
+  const failure = safeFailure(error)
+  const at = lastSentIndex(transcript)
+  if (!failure || at < 0) return transcript
+  const current = (transcript[at] as MaybeFailed).failure
+  if (JSON.stringify(current) === JSON.stringify(failure)) return transcript
+  const next = [...withoutFailure(transcript)]
+  next[at] = Object.assign({}, next[at], { failure })
+  return next
+}
+
+/** The error a saved chat ended on, to be shown again. */
+export function storedFailure(
+  transcript: TranscriptEntry[]
+): AgentState['error'] {
+  const at = lastSentIndex(transcript)
+  const failure = safeFailure((transcript[at] as MaybeFailed)?.failure)
+  return failure ? { ...failure, message: '' } : null
+}
+
+/**
  * The chat as shown, with what the server's copy of it adds: the top turns
  * this browser dropped to fit its storage, the turns after the ones shown,
  * and a reply finished since this copy was saved. Entries are lined up by id,
@@ -508,6 +657,17 @@ export function mergeStoredTranscript(
     if (theirs && isFinishedReply(theirs) && !isFinishedReply(entry)) {
       changed = true
       return theirs
+    }
+    // A run that failed with no page following it: only the server knows
+    const failure = (theirs as MaybeFailed | null)?.failure
+    if (
+      failure &&
+      !(entry as MaybeFailed).failure &&
+      i === local.length - 1 &&
+      at + i === server.length - 1
+    ) {
+      changed = true
+      return Object.assign({}, entry, { failure })
     }
     return entry
   })

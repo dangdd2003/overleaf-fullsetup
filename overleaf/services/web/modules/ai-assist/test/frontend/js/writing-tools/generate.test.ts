@@ -211,6 +211,20 @@ describe('writing tools: generate', function () {
     )
   })
 
+  it('proposes no change when no synonym differs from the selection', async function () {
+    const { client, requests } = scripted(
+      '<rewrite>Rain</rewrite>',
+      '<rewrite>rain</rewrite>'
+    )
+    const { outcome } = await run(
+      client,
+      { action: 'synonyms', selection: 'Rain' },
+      'Rain'
+    )
+    expect(requests).to.have.length(2)
+    expect(outcome).to.deep.equal({ kind: 'unchanged' })
+  })
+
   it('keeps the first version when the repair call fails', async function () {
     const { client } = scripted('<rewrite>The method is fast \\cite{a}.</rewrite>')
     const { outcome } = await run(client)
@@ -254,6 +268,60 @@ describe('writing tools: generate', function () {
 })
 
 describe('writing tools: context echo', function () {
+  it('keeps the environment a result opens and closes next to the same one', async function () {
+    const selection = 'First point. Second point.'
+    const list =
+      '\\begin{itemize}\n\\item First point.\n\\item Second point.\n\\end{itemize}'
+    // The second reply answers the repair turn an added list asks for
+    const { client } = scripted(
+      `<rewrite>${list}</rewrite>`,
+      `<rewrite>${list}</rewrite>`
+    )
+    const { outcome } = await run(
+      client,
+      {
+        action: 'split',
+        selection,
+        before: '\\begin{itemize}\n',
+        after: '\n\\end{itemize}\n',
+      },
+      selection
+    )
+    expect(outcome.kind === 'rewrite' && outcome.text).to.equal(list)
+    expect(
+      outcome.kind === 'rewrite' && outcome.warnings.map(w => w.kind)
+    ).to.not.include('context')
+  })
+
+  it('keeps a closing brace the result needs', function () {
+    const result = '\\footnote{\nA note.\n}'
+    expect(contextEchoes('A note.', result, '', '\n}\n')).to.deep.equal([])
+  })
+
+  it('keeps a closing bracket the result needs', function () {
+    for (const result of ['#quote[\nA note.\n]', '\\[\nx = 1\n\\]']) {
+      const closer = result.slice(result.lastIndexOf('\n'))
+      expect(contextEchoes('A note.', result, '', `${closer}\n`)).to.deep.equal(
+        []
+      )
+    }
+  })
+
+  it('still cuts a stray \\end copied from after the selection', async function () {
+    const selection = 'First point.'
+    const { client } = scripted(
+      '<rewrite>The first point.\n\\end{itemize}</rewrite>'
+    )
+    const { outcome } = await run(
+      client,
+      { selection, before: '\\item ', after: '\n\\end{itemize}\n' },
+      selection
+    )
+    expect(outcome.kind === 'rewrite' && outcome.text).to.equal(
+      'The first point.'
+    )
+  })
+
   it('finds context copied into the result, not context the selection has', function () {
     const after = 'The ablation study in Section 4 confirms this result.'
     expect(contextEchoes('A.', `B. ${after}`, '', after)).to.have.length(1)

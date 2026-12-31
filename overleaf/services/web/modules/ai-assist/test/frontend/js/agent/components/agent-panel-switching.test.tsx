@@ -176,18 +176,18 @@ describe('AgentPanel switching chats', function () {
     customLocalStorage.clear()
   })
 
-  it('uses the selected 128k slot for the popup and manual compaction after leaving a 1M slot', async function () {
+  it('asks for a message in the popup of an unused model, and compacts with the selected 128k slot after leaving a 1M slot', async function () {
     fetchMock.get(CHATS, 404)
     fetchMock.post(RUNS, { runId: 'run-compact' })
     renderPanel()
     const meter = screen.getByRole('button', { name: 'Context usage' })
     fireEvent.click(meter)
-    expect(screen.getByText('0 / 1M')).to.exist
+    expect(screen.getByText('Send a message to update context usage')).to.exist
     fireEvent.click(meter)
     fireEvent.click(document.getElementById('ai-assist-model-toggle')!)
     fireEvent.click(screen.getByRole('menuitemradio', { name: 'Fast' }))
     fireEvent.click(meter)
-    expect(screen.getByText('0 / 128k')).to.exist
+    expect(screen.getByText('Send a message to update context usage')).to.exist
     expect(screen.queryByText('fast-chat')).to.equal(null)
     fireEvent.click(meter)
     typeAndSend('/compact retain equations')
@@ -589,5 +589,125 @@ describe('AgentPanel switching chats', function () {
 
     liveStreams()[0].caughtUp()
     expect(replyShown()).to.equal('Reading main.tex and refs.bib.')
+  })
+
+  async function failWith401() {
+    fetchMock.get(CHATS, 404)
+    fetchMock.post(RUNS, { runId: 'run-401' })
+    const view = renderPanel()
+    typeAndSend('hello')
+    await waitFor(() => expect(liveStreams()).to.have.length(1))
+    return view
+  }
+
+  const failure = {
+    type: 'error',
+    code: 'providerAuth',
+    status: 401,
+    message: 'key sk-secret refused',
+  }
+
+  function listOtherChat() {
+    saveConversation(PROJECT_ID, 'chat_other', [
+      { id: 'u0', role: 'user', text: 'an older question' },
+      { id: 'a1', role: 'assistant', text: 'its answer', toolCalls: [] },
+    ])
+    fetchMock.get(`/ai-assist/projects/${PROJECT_ID}/chats`, {
+      chats: [
+        { id: 'chat_first', title: 'First chat', createdAt: 1, updatedAt: 3, messageCount: 1 },
+        { id: 'chat_other', title: 'Older chat', createdAt: 1, updatedAt: 2, messageCount: 1 },
+      ],
+    })
+  }
+
+  async function open(title: string) {
+    fireEvent.click(screen.getByRole('button', { name: 'Chat history' }))
+    fireEvent.click(await screen.findByText(title))
+  }
+
+  it('shows why the reply failed again after a chat switch and a reload, until a retry', async function () {
+    listOtherChat()
+    const view = await failWith401()
+    liveStreams()[0].emit(failure)
+    const message = screen.getByRole('alert').textContent
+    expect(message).to.contain('could not authenticate')
+
+    await open('Older chat')
+    expect(screen.queryByRole('alert')).to.equal(null)
+    await open('First chat')
+    expect(screen.getByRole('alert').textContent).to.equal(message)
+
+    view.unmount()
+    renderPanel()
+    expect(screen.getByRole('alert').textContent).to.equal(message)
+    const stored = loadConversation(PROJECT_ID, 'chat_first').at(-1) as any
+    expect(stored.failure).to.deep.equal({ code: 'providerAuth', status: 401 })
+
+    fireEvent.click(screen.getByRole('button', { name: /^Retry/ }))
+    await waitFor(() => expect(callsTo(RUNS)).to.have.length(2))
+    // Never sent to the model
+    expect(String(callsTo(RUNS)[1].options?.body)).to.not.contain('failure')
+    expect(screen.queryByRole('alert')).to.equal(null)
+  })
+
+  it('shows the failure of a run that failed while another chat was open', async function () {
+    listOtherChat()
+    await failWith401()
+    await open('Older chat')
+    await waitFor(() => expect(passiveStreams()).to.have.length(1))
+    passiveStreams()[0].emit(failure)
+
+    await open('First chat')
+    expect(screen.getByRole('alert').textContent).to.contain(
+      'could not authenticate'
+    )
+  })
+
+  it('keeps unsent text with its chat', async function () {
+    listOtherChat()
+    fetchMock.get(CHATS, 404)
+    renderPanel()
+    fireEvent.change(composer(), { target: { value: 'not sent yet' } })
+    await open('Older chat')
+    expect(composer().value).to.equal('')
+    await open('First chat')
+    expect(composer().value).to.equal('not sent yet')
+  })
+
+  it("fills a fork's box with the forked message alone", async function () {
+    saveConversation(PROJECT_ID, 'chat_first', [
+      { id: 'u0', role: 'user', text: 'the forked question' },
+      { id: 'a1', role: 'assistant', text: 'an answer', toolCalls: [] },
+    ])
+    fetchMock.get(CHATS, 404)
+    renderPanel()
+    fireEvent.change(composer(), { target: { value: 'something else' } })
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Fork conversation from here' })
+    )
+    await waitFor(() =>
+      expect(composer().value).to.equal('the forked question')
+    )
+  })
+
+  it('leaves the reply running for an Esc that something else took', async function () {
+    listOtherChat()
+    await failWith401()
+    fireEvent.click(screen.getByRole('button', { name: 'Chat history' }))
+    const search = await screen.findByRole('textbox', { name: 'Search' })
+    fireEvent.keyDown(search, { key: 'Escape' })
+    const taken = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    })
+    taken.preventDefault()
+    act(() => {
+      document.body.dispatchEvent(taken)
+    })
+    expect(callsTo(STOP)).to.have.length(0)
+
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    await waitFor(() => expect(callsTo(STOP)).to.have.length(1))
   })
 })

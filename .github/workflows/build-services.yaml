@@ -1,64 +1,17 @@
-# Builds the images of this repository and publishes them on GHCR and Docker Hub,
-# for amd64 and arm64, with the tags latest and the date:
-#   sharelatex-base   the system packages under both app images
-#   sharelatex        the app with TeX Live inside
-#   sharelatex-slim   the app that compiles in TeX Live containers
-#   ai-browser        the browser of the AI assistant
-#   git-bridge        Git access to projects
-#   pandoc            Word, Markdown and HTML conversions. Also tagged with its version
-# The TeX Live images have their own workflow, texlive.yaml.
+# Builds sharelatex-base, sharelatex, sharelatex-slim, ai-browser, git-bridge and pandoc
+# for amd64 and arm64 and publishes them on GHCR and Docker Hub.
+# A push builds only the images whose own files changed, a manual run builds all.
+# Changes of this file build nothing by themselves: run it manually.
 name: Build Services
 
 on:
   push:
     branches: [main]
-    # Only the files that go into the images, see the Dockerfiles and their
-    # .dockerignore. The last pattern that matches a file decides.
-    paths:
-      - .github/workflows/build-services.yaml
-      - overleaf/.pnp.register.mjs
-      - overleaf/.yarn/**
-      - overleaf/.yarnrc.yml
-      - overleaf/package.json
-      - overleaf/yarn.lock
-      - overleaf/libraries/**
-      - overleaf/server-ce/**
-      - overleaf/services/**
-      - overleaf/tools/migrations/**
-      - '!overleaf/libraries/*/test/**'
-      - '!overleaf/services/*/test/**'
-      - overleaf/services/clsi/test/smoke/**
-      - '!overleaf/services/web/cypress/**'
-      - '!overleaf/services/web/modules/*/test/**'
-      - '!overleaf/services/web/modules/*/stories/**'
-      - '!overleaf/services/web/modules/symbol-palette/scripts/**'
-      - '!overleaf/services/web/stylelint-rules/**'
-      - '!overleaf/services/web/vitest.config.js'
-      - '!overleaf/**/*.stories.*'
-      - '!overleaf/server-ce/Makefile'
-      - '!overleaf/server-ce/cloudbuild.public.yaml'
-      - '!overleaf/server-ce/hotfix/**'
-      - '!overleaf/server-ce/test/**'
-      # TeX Live inside sharelatex uses these files of the TeX Live images
-      - '!overleaf/server-ce/texlive/**'
-      - overleaf/server-ce/texlive/2026/r-packages.txt
-      - overleaf/server-ce/texlive/common/**
-      - '!overleaf/server-ce/texlive/common/install-biber.sh'
-      - '!overleaf/server-ce/texlive/common/install-texlive.sh'
-      - overleaf/server-ce/texlive/data/fonts/make-static-fonts.py
-      - overleaf/server-ce/texlive/phitex/*.sh
-      - '!overleaf/server-ce/typst/Dockerfile'
-      - '!overleaf/server-ce/typst/test-compile.sh'
+    paths: [overleaf/**] # The filters of the start job select the images
   workflow_dispatch:
     inputs:
-      no_cache:
-        description: Build without cache (picks up new OS security updates)
-        type: boolean
-        default: false
-      rebuild_base:
-        description: Build only sharelatex-base without cache
-        type: boolean
-        default: false
+      no_cache: {description: Build without cache (picks up new OS security updates), type: boolean, default: false}
+      rebuild_base: {description: Build only sharelatex-base without cache, type: boolean, default: false}
 
 concurrency:
   # A new run cancels an older one, a retry cancels nothing
@@ -70,80 +23,194 @@ permissions:
 
 env:
   NODE_VERSION: ${{ vars.NODE_VERSION || '24.20.0' }}
-  # Dated snapshot, so a rebuild installs the same packages. Move the date to
-  # update TeX Live.
-  TEXLIVE_MIRROR: ${{ vars.TEXLIVE_MIRROR || 'https://texlive.info/tlnet-archive/2026/12/22/tlnet' }}
-  # Folder of the frozen archives, one per year
-  TEXLIVE_HISTORIC_MIRROR: ${{ vars.TEXLIVE_HISTORIC_MIRROR || 'https://ftp.math.utah.edu/pub/tex/historic/systems/texlive' }}
-  # The label that links a GHCR package to its repository
+  # The server to download TeX Live from. texlive/<year>/tlnet.txt says which packages
+  TEXLIVE_MIRROR: ${{ vars.TEXLIVE_MIRROR || 'https://mirrors.mit.edu/CTAN/systems/texlive/tlnet' }}
   SOURCE_URL: https://github.com/dangdd2003/overleaf-fullsetup
+  # pandoc builds in an empty folder, its Dockerfile copies no files
+  BUILDS: |
+    {
+      "sharelatex": {"context": "overleaf", "file": "overleaf/server-ce/Dockerfile", "target": "full", "description": "Overleaf Community Edition, an online AI-powered LaTeX editor, with full TeX Live included"},
+      "sharelatex-slim": {"context": "overleaf", "file": "overleaf/server-ce/Dockerfile", "target": "slim", "description": "Overleaf Community Edition, an online AI-powered LaTeX editor, with sandboxed TeX Live compiles"},
+      "ai-browser": {"context": "overleaf/services/browser", "file": "overleaf/services/browser/Dockerfile", "description": "Web browsing for the AI assistant of an online AI-powered LaTeX editor"},
+      "git-bridge": {"context": "overleaf/services/git-bridge", "file": "overleaf/services/git-bridge/Dockerfile", "description": "Git integration for an online AI-powered LaTeX editor"},
+      "pandoc": {"context": "empty", "file": "overleaf/server-ce/Dockerfile.pandoc", "description": "Word, Markdown and HTML conversions for an online AI-powered LaTeX editor"}
+    }
 
 jobs:
   start:
-    name: Set the date
+    name: Select the images
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    permissions: {actions: read, contents: read}
     outputs:
+      images: ${{ steps.start.outputs.images }}
+      app: ${{ steps.start.outputs.app }}
+      shared: ${{ steps.start.outputs.shared }}
       date: ${{ steps.start.outputs.date }}
       registry: ${{ steps.start.outputs.registry }}
       phitex: ${{ steps.start.outputs.phitex }}
     steps:
-      - id: start
+      - uses: actions/checkout@v7.0.1
+        with: {sparse-checkout: .github}
+      # Since the last successful run: the one before may have failed or been cancelled
+      - id: last
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          echo "date=$(TZ=Asia/Ho_Chi_Minh date +%F)" >> "$GITHUB_OUTPUT"
-          echo "registry=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
-          # The latest release of PhiTeX, which texlive/phitex/build.sh builds
-          phitex=$(curl -fsSLI --retry 5 -o /dev/null -w '%{url_effective}' https://github.com/accl-kaust/PhiTeX/releases/latest)
-          echo "phitex=${phitex##*/}" >> "$GITHUB_OUTPUT"
+          commit=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build-services.yaml/runs?branch=$GITHUB_REF_NAME&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // ""')
+          if [[ -n $commit ]] && ! git fetch -q --filter=blob:none --no-tags --depth=1 origin "$commit" 2>/dev/null; then
+            echo "Last successful commit $commit is unreachable; rebuilding all images."
+            commit=''
+          fi
+          echo "commit=$commit" | tee -a "$GITHUB_OUTPUT"
+      # The files of each image, see its Dockerfile and .dockerignore
+      - id: filter
+        if: github.event_name == 'push' && steps.last.outputs.commit != ''
+        uses: dorny/paths-filter@v4.0.3
+        with:
+          base: ${{ steps.last.outputs.commit }}
+          predicate-quantifier: some-with-excludes
+          filters: |
+            sharelatex-base: &base
+              - overleaf/server-ce/Dockerfile-base
+              - overleaf/server-ce/texlive/2026/tlnet.txt
+            sharelatex:
+              - *base
+              - &app
+                - overleaf/.pnp.register.mjs
+                - overleaf/.yarn/patches/**
+                - overleaf/.yarnrc.yml
+                - overleaf/package.json
+                - overleaf/yarn.lock
+                - overleaf/libraries/**
+                - '!overleaf/libraries/*/test/**'
+                - overleaf/services/**
+                - '!overleaf/services/browser/**'
+                - '!overleaf/services/git-bridge/**'
+                - '!overleaf/services/!(clsi)/test/**'
+                - '!overleaf/services/clsi/test/!(smoke)'
+                - '!overleaf/services/clsi/test/!(smoke)/**'
+                - '!overleaf/services/web/cypress/**'
+                - '!overleaf/services/web/modules/*/test/**'
+                - '!overleaf/services/web/modules/*/stories/**'
+                - '!overleaf/services/web/modules/symbol-palette/scripts/**'
+                - '!overleaf/services/web/scripts/translations/**'
+                - '!overleaf/services/web/scripts/ukamf/**'
+                - '!overleaf/services/web/stylelint-rules/**'
+                - '!overleaf/services/web/vitest.config.js'
+                - '!overleaf/**/*.stories.*'
+                - overleaf/tools/migrations/**
+                - overleaf/server-ce/bin/flush-history-queues
+                - overleaf/server-ce/bin/force-history-resyncs
+                - overleaf/server-ce/bin/grunt
+                - overleaf/server-ce/config/!(latexmkrc)
+                - overleaf/server-ce/cron/**
+                - overleaf/server-ce/genScript.js
+                - overleaf/server-ce/init_preshutdown_scripts/**
+                - overleaf/server-ce/init_scripts/**
+                - overleaf/server-ce/logrotate/**
+                - overleaf/server-ce/nginx/**
+                - overleaf/server-ce/runit/**
+                - overleaf/server-ce/services.js
+                - overleaf/server-ce/Dockerfile
+                - overleaf/server-ce/Dockerfile.dockerignore
+                - overleaf/server-ce/docker-bake.hcl
+              # TeX Live and Typst inside the image
+              - overleaf/server-ce/texlive/base/26.04/r-packages.txt
+              - overleaf/server-ce/texlive/common/**
+              - '!overleaf/server-ce/texlive/common/install-biber.sh'
+              - '!overleaf/server-ce/texlive/common/install-texlive.sh'
+              - overleaf/server-ce/texlive/data/fonts/make-static-fonts.py
+              - overleaf/server-ce/texlive/data/tlnet/fetch-tlnet.py
+              - overleaf/server-ce/texlive/phitex/*.sh
+              - overleaf/server-ce/texlive/phitex/Dockerfile
+              - overleaf/server-ce/typst/install-typst.py
+              - overleaf/server-ce/typst/versions.txt
+            sharelatex-slim:
+              - *base
+              - *app
+              - overleaf/server-ce/config/latexmkrc
+            ai-browser:
+              - overleaf/services/browser/*.mjs
+              - overleaf/services/browser/Dockerfile
+              - overleaf/services/browser/Dockerfile.dockerignore
+              - overleaf/services/browser/package.json
+              - overleaf/services/browser/package-lock.json
+            git-bridge:
+              - overleaf/services/git-bridge/.dockerignore
+              - overleaf/services/git-bridge/Dockerfile
+              - overleaf/services/git-bridge/conf/envsubst_template.json
+              - overleaf/services/git-bridge/pom.xml
+              - overleaf/services/git-bridge/server-pro-start.sh
+              - overleaf/services/git-bridge/src/main/**
+              - overleaf/services/git-bridge/start.sh
+            pandoc:
+              - overleaf/server-ce/Dockerfile.pandoc
+      - id: start
+        env:
+          IMAGES: ${{ steps.filter.outputs.changes || '["sharelatex-base","sharelatex","sharelatex-slim","ai-browser","git-bridge","pandoc"]' }}
+        run: |
+          phitex=''
+          if jq -e 'index("sharelatex") != null' <<< "$IMAGES" > /dev/null; then
+            url=$(curl -fsSLI --retry 5 -o /dev/null -w '%{url_effective}' https://github.com/accl-kaust/PhiTeX/releases/latest)
+            phitex=${url##*/}
+          fi
+          {
+            echo "images=$IMAGES"
+            echo "app=$(jq -c '. - (. - ["sharelatex","sharelatex-slim"])' <<< "$IMAGES")"
+            echo "shared=$(jq -c '. - (. - ["ai-browser","git-bridge","pandoc"])' <<< "$IMAGES")"
+            echo "date=$(TZ=Asia/Ho_Chi_Minh date +%F)"
+            echo "registry=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
+            echo "phitex=$phitex"
+          } | tee -a "$GITHUB_OUTPUT"
 
-  # Each architecture builds on its own machine and pushes its image without a
-  # tag. The publish job joins the two under the tags.
   base:
     name: sharelatex-base (${{ matrix.arch }})
     needs: start
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [amd64, arm64]
+    if: contains(fromJson(needs.start.outputs.images), 'sharelatex-base')
+    strategy: {fail-fast: false, matrix: {arch: [amd64, arm64]}}
     runs-on: &runner ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
-    permissions: &packages
-      contents: read
-      packages: write
-    env:
-      IMAGE: sharelatex-base
-      ARCH: ${{ matrix.arch }}
+    permissions: &packages {contents: read, packages: write}
+    env: {IMAGE: sharelatex-base, ARCH: "${{ matrix.arch }}"}
     steps:
       - &login
         uses: docker/login-action@v4.6.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+        with: {registry: ghcr.io, username: "${{ github.actor }}", password: "${{ secrets.GITHUB_TOKEN }}"}
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
           sparse-checkout-cone-mode: false
-          sparse-checkout: /overleaf/server-ce/Dockerfile-base
-      - uses: docker/setup-buildx-action@v4.3.0
-      # Dockerfile-base copies no files
-      - run: mkdir empty
+          sparse-checkout: |
+            /overleaf/server-ce/Dockerfile-base
+            /overleaf/server-ce/texlive/2026/tlnet.txt
+      - &buildx
+        id: buildx
+        uses: docker/setup-buildx-action@v4.3.0
+        with: {cleanup: false} # The machine is deleted after the job
+      # TeX Live of the same day as texlive-full:2026. Dockerfile-base copies no files
+      - id: texlive
+        run: |
+          mkdir empty
+          date=$(head -n 1 overleaf/server-ce/texlive/2026/tlnet.txt)
+          echo "mirror=https://texlive.info/tlnet-archive/$date/tlnet" | tee -a "$GITHUB_OUTPUT"
       - id: build
         uses: docker/build-push-action@v7.3.0
         with:
           context: empty
           file: overleaf/server-ce/Dockerfile-base
-          build-args: TEXLIVE_MIRROR=${{ env.TEXLIVE_MIRROR }}
+          build-args: TEXLIVE_MIRROR=${{ steps.texlive.outputs.mirror }}
           pull: true
           no-cache: ${{ inputs.no_cache || inputs.rebuild_base || false }}
           provenance: false
-          # A tag holds the cache of one machine only, so each architecture has its own
-          cache-from: &cache-from type=registry,ref=${{ needs.start.outputs.registry }}/${{ env.IMAGE }}:buildcache-${{ env.ARCH }}
+          # Each architecture has a cache of its own
+          cache-from: &cache type=registry,ref=${{ needs.start.outputs.registry }}/${{ env.IMAGE }}:buildcache-${{ env.ARCH }}
           cache-to: &cache-to type=registry,ref=${{ needs.start.outputs.registry }}/${{ env.IMAGE }}:buildcache-${{ env.ARCH }},mode=max
-          # No commit or date here: they would change an unchanged base, and
-          # rebuild both app images without cache
+          # No commit or date: they would change an unchanged base, and rebuild both app images without cache
           labels: |
             org.opencontainers.image.title=${{ env.IMAGE }}
             org.opencontainers.image.source=${{ env.SOURCE_URL }}
+          # Pushed without a tag, which the publish job gives to both architectures
           outputs: &push type=image,name=${{ needs.start.outputs.registry }}/${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
       - &save-digest
         name: Save the digest
@@ -155,54 +222,41 @@ jobs:
           echo "$DIGEST" > "digests/$IMAGE-$ARCH"
       - &upload-digest
         uses: actions/upload-artifact@v4
-        with:
-          name: digest-${{ env.IMAGE }}-${{ env.ARCH }}
-          path: digests
-          retention-days: 7
-          overwrite: true
+        with: {name: "digest-${{ env.IMAGE }}-${{ env.ARCH }}", path: digests, retention-days: 7, overwrite: true}
 
   app:
     name: ${{ matrix.image }} (${{ matrix.arch }})
     needs: [start, base]
+    # Also when the base did not change, and its job was skipped
+    if: ${{ !cancelled() && !failure() && needs.start.result == 'success' && needs.start.outputs.app != '[]' }}
     strategy:
       fail-fast: false
       matrix:
-        image: [sharelatex, sharelatex-slim]
+        image: ${{ fromJson(needs.start.outputs.app) }}
         arch: [amd64, arm64]
-        include:
-          - image: sharelatex
-            file: Dockerfile
-            description: Overleaf Community Edition, an online AI-powered LaTeX editor, with full TeX Live included
-          - image: sharelatex-slim
-            file: Dockerfile.slim
-            description: Overleaf Community Edition, an online AI-powered LaTeX editor, with sandboxed TeX Live compiles
     runs-on: *runner
     permissions: *packages
-    env:
-      IMAGE: ${{ matrix.image }}
-      ARCH: ${{ matrix.arch }}
+    env: &env {IMAGE: "${{ matrix.image }}", ARCH: "${{ matrix.arch }}"}
     steps:
       - *login
-      - &free-disk
-        name: Free disk space
-        run: |
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/boost /usr/local/share/powershell
-          docker system prune --all --force
-          df -h /
+      - name: Free disk space
+        # Takes up to 3 minutes, so the build does not wait for it
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/boost /usr/local/share/powershell > /dev/null 2>&1 &
       - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: overleaf
+        with: {persist-credentials: false, sparse-checkout: overleaf}
       - uses: actions/download-artifact@v4
-        with:
-          name: digest-sharelatex-base-${{ matrix.arch }}
-          path: base
+        if: needs.base.result == 'success'
+        with: {name: "digest-sharelatex-base-${{ matrix.arch }}", path: base}
+      # The base of this run, or else the published one
       - id: prepare
+        env:
+          BASE: ${{ needs.start.outputs.registry }}/sharelatex-base
         run: |
-          echo "base=$(cat "base/sharelatex-base-$ARCH")" >> "$GITHUB_OUTPUT"
+          ref=:latest
+          if [[ -f base/sharelatex-base-$ARCH ]]; then ref=@$(cat "base/sharelatex-base-$ARCH"); fi
+          echo "base=$BASE$ref" | tee -a "$GITHUB_OUTPUT"
           echo "created=$(date -u +%FT%TZ)" >> "$GITHUB_OUTPUT"
-      - id: buildx
-        uses: docker/setup-buildx-action@v4.3.0
+      - *buildx
       # Webpack's own cache does not outlive the machine, so GitHub keeps it
       - uses: actions/cache@v6
         if: ${{ !inputs.no_cache }}
@@ -215,36 +269,40 @@ jobs:
         with:
           builder: ${{ steps.buildx.outputs.name }}
           cache-map: |
-            {
-              "webpack-cache": {
-                "target": "/overleaf/services/web/.cache",
-                "id": "server-ce-webpack-cache-${{ matrix.arch }}"
-              }
-            }
-      - id: build
+            {"webpack-cache": {"target": "/overleaf/services/web/.cache", "id": "server-ce-webpack-cache-${{ matrix.arch }}"}}
+      # Also the build of the shared job. ai-browser and pandoc were just built there for
+      # their test: they come from the builder of the machine, not from the registry
+      - &build
+        id: build
         uses: docker/build-push-action@v7.3.0
         with:
-          context: overleaf
-          file: overleaf/server-ce/${{ matrix.file }}
-          # Dockerfile.slim has no use for the two mirrors
+          context: ${{ fromJson(env.BUILDS)[env.IMAGE].context }}
+          file: ${{ fromJson(env.BUILDS)[env.IMAGE].file }}
+          target: ${{ fromJson(env.BUILDS)[env.IMAGE].target }}
+          # A Dockerfile ignores the arguments that it does not declare
           build-args: |
-            OVERLEAF_BASE_TAG=${{ needs.start.outputs.registry }}/sharelatex-base@${{ steps.prepare.outputs.base }}
+            OVERLEAF_BASE_TAG=${{ steps.prepare.outputs.base }}
             NODE_VERSION=${{ env.NODE_VERSION }}
             TEXLIVE_MIRROR=${{ env.TEXLIVE_MIRROR }}
-            TEXLIVE_HISTORIC_MIRROR=${{ env.TEXLIVE_HISTORIC_MIRROR }}
-          no-cache: ${{ inputs.no_cache || false }}
+          no-cache: ${{ env.IMAGE != 'ai-browser' && env.IMAGE != 'pandoc' && inputs.no_cache || false }}
           provenance: false
-          cache-from: *cache-from
+          # The download stages of sharelatex are also in the caches of the TeX Live images
+          cache-from: |
+            ${{ env.IMAGE != 'ai-browser' && env.IMAGE != 'pandoc' && format('type=registry,ref={0}/{1}:buildcache-{2}', needs.start.outputs.registry, env.IMAGE, env.ARCH) || '' }}
+            ${{ env.IMAGE == 'sharelatex' && format('type=registry,ref={0}/texlive-base:buildcache-fonts-{1}', needs.start.outputs.registry, env.ARCH) || '' }}
+            ${{ env.IMAGE == 'sharelatex' && format('type=registry,ref={0}/texlive-base:buildcache-phitex-26.04-{1}', needs.start.outputs.registry, env.ARCH) || '' }}
+            ${{ env.IMAGE == 'sharelatex' && format('type=registry,ref={0}/texlive-full:buildcache-2026-{1}', needs.start.outputs.registry, env.ARCH) || '' }}
+            ${{ env.IMAGE == 'sharelatex' && format('type=registry,ref={0}/typst:buildcache-{1}', needs.start.outputs.registry, env.ARCH) || '' }}
           cache-to: *cache-to
           labels: |
             org.opencontainers.image.title=${{ env.IMAGE }}
-            org.opencontainers.image.description=${{ matrix.description }}
+            org.opencontainers.image.description=${{ fromJson(env.BUILDS)[env.IMAGE].description }}
             org.opencontainers.image.source=${{ env.SOURCE_URL }}
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.version=${{ needs.start.outputs.date }}
             org.opencontainers.image.created=${{ steps.prepare.outputs.created }}
-            org.opencontainers.image.licenses=AGPL-3.0-only
-            ${{ matrix.image == 'sharelatex' && format('phitex.version={0}', needs.start.outputs.phitex) || '' }}
+            ${{ startsWith(env.IMAGE, 'sharelatex') && 'org.opencontainers.image.licenses=AGPL-3.0-only' || '' }}
+            ${{ env.IMAGE == 'sharelatex' && format('phitex.version={0}', needs.start.outputs.phitex) || '' }}
           outputs: *push
       - *save-digest
       - *upload-digest
@@ -252,30 +310,15 @@ jobs:
   shared:
     name: ${{ matrix.image }} (${{ matrix.arch }})
     needs: start
+    if: needs.start.outputs.shared != '[]'
     strategy:
       fail-fast: false
       matrix:
-        image: [ai-browser, git-bridge, pandoc]
+        image: ${{ fromJson(needs.start.outputs.shared) }}
         arch: [amd64, arm64]
-        include:
-          - image: ai-browser
-            context: overleaf/services/browser
-            file: overleaf/services/browser/Dockerfile
-            description: Web browsing for the AI assistant of an online AI-powered LaTeX editor
-          - image: git-bridge
-            context: overleaf/services/git-bridge
-            file: overleaf/services/git-bridge/Dockerfile
-            description: Git integration for an online AI-powered LaTeX editor
-          # Dockerfile.pandoc copies no files
-          - image: pandoc
-            context: empty
-            file: overleaf/server-ce/Dockerfile.pandoc
-            description: Word, Markdown and HTML conversions for an online AI-powered LaTeX editor
     runs-on: *runner
     permissions: *packages
-    env:
-      IMAGE: ${{ matrix.image }}
-      ARCH: ${{ matrix.arch }}
+    env: *env
     steps:
       - *login
       - uses: actions/checkout@v7.0.1
@@ -286,37 +329,29 @@ jobs:
             overleaf/services/browser
             overleaf/services/clsi/seccomp
             overleaf/services/git-bridge
-      - *free-disk
-      - uses: docker/setup-buildx-action@v4.3.0
+      - *buildx
       - id: prepare
         run: |
           mkdir empty
           echo "created=$(date -u +%FT%TZ)" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@v5
         if: matrix.image == 'ai-browser'
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          package-manager-cache: false
+        with: {node-version: "${{ env.NODE_VERSION }}", package-manager-cache: false}
       - name: Test ai-browser
         if: matrix.image == 'ai-browser'
         working-directory: overleaf/services/browser
         run: npm ci --ignore-scripts && npm test
-      - name: Build
+      # git-bridge has no test of its image, so it builds only once
+      - name: Build for the test
+        if: matrix.image != 'git-bridge'
         uses: docker/build-push-action@v7.3.0
         with:
-          context: ${{ matrix.context }}
-          file: ${{ matrix.file }}
+          context: ${{ fromJson(env.BUILDS)[env.IMAGE].context }}
+          file: ${{ fromJson(env.BUILDS)[env.IMAGE].file }}
           build-args: NODE_VERSION=${{ env.NODE_VERSION }}
           no-cache: ${{ inputs.no_cache || false }}
           provenance: false
-          cache-from: *cache-from
-          labels: &shared-labels |
-            org.opencontainers.image.title=${{ env.IMAGE }}
-            org.opencontainers.image.description=${{ matrix.description }}
-            org.opencontainers.image.source=${{ env.SOURCE_URL }}
-            org.opencontainers.image.revision=${{ github.sha }}
-            org.opencontainers.image.version=${{ needs.start.outputs.date }}
-            org.opencontainers.image.created=${{ steps.prepare.outputs.created }}
+          cache-from: *cache
           tags: test
           load: true
       - name: Try ai-browser
@@ -337,68 +372,56 @@ jobs:
       - name: Try pandoc
         if: matrix.image == 'pandoc'
         run: overleaf/server-ce/test/pandoc-image.sh test
-      # The same build again, from the cache of this machine
-      - id: build
-        uses: docker/build-push-action@v7.3.0
-        with:
-          context: ${{ matrix.context }}
-          file: ${{ matrix.file }}
-          build-args: NODE_VERSION=${{ env.NODE_VERSION }}
-          provenance: false
-          cache-to: *cache-to
-          labels: *shared-labels
-          outputs: *push
+      - *build
       - *save-digest
       - *upload-digest
 
+  # A machine per image, so their copies to Docker Hub run at the same time
   publish:
-    name: Publish
+    name: Publish ${{ matrix.image }}
     needs: [start, base, app, shared]
+    # Also when jobs of unchanged images were skipped
+    if: ${{ !cancelled() && !failure() && needs.start.result == 'success' && needs.start.outputs.images != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJson(needs.start.outputs.images) }}
     runs-on: ubuntu-latest
-    permissions:
-      actions: read
-      contents: read
-      packages: write
+    permissions: {actions: read, contents: read, packages: write}
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: digest-*
-          merge-multiple: true
-          path: digests
       - uses: actions/checkout@v7.0.1
+        if: matrix.image == 'pandoc'
         with:
           persist-credentials: false
           sparse-checkout-cone-mode: false
           sparse-checkout: /overleaf/server-ce/Dockerfile.pandoc
-          path: source
+      - uses: actions/download-artifact@v4
+        with: {pattern: "digest-${{ matrix.image }}-*", merge-multiple: true, path: digests}
       - uses: docker/setup-buildx-action@v4.3.0
       - *login
-      - name: Log in to Docker Hub
+      - uses: docker/login-action@v4.6.0
         if: vars.DOCKER_USERNAME != ''
-        uses: docker/login-action@v4.6.0
-        with:
-          username: ${{ vars.DOCKER_USERNAME }}
-          password: ${{ secrets.DOCKER_TOKEN }}
+        with: {username: "${{ vars.DOCKER_USERNAME }}", password: "${{ secrets.DOCKER_TOKEN }}"}
       - name: Join both architectures under the tags
         env:
           DOCKER_USERNAME: ${{ vars.DOCKER_USERNAME }}
           GH_TOKEN: ${{ github.token }}
           REGISTRY: ${{ needs.start.outputs.registry }}
           DATE: ${{ needs.start.outputs.date }}
+          IMAGE: ${{ matrix.image }}
         run: |
-          # A retry of an old run must not replace newer images. A newer commit alone
-          # says nothing: it starts no run when it changes no file of the images
+          # A retry of an old run must not replace newer images
           newest=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build-services.yaml/runs?branch=$GITHUB_REF_NAME&per_page=1" --jq '.workflow_runs[0].run_number')
           [[ $newest == "$GITHUB_RUN_NUMBER" ]] || { echo 'A newer run of this workflow exists'; exit 1; }
-          pandoc=$(sed -n 's/^FROM pandoc\/core:\([0-9.]*\).*/\1/p' source/overleaf/server-ce/Dockerfile.pandoc)
-          [[ -n $pandoc ]]
-          for image in sharelatex-base sharelatex sharelatex-slim ai-browser git-bridge pandoc; do
-            from=$REGISTRY/$image
-            amd64=$(cat "digests/$image-amd64")
-            arm64=$(cat "digests/$image-arm64")
-            tags=("$DATE" latest)
-            if [[ $image == pandoc ]]; then tags+=("$pandoc"); fi
-            for name in "$from" ${DOCKER_USERNAME:+"$DOCKER_USERNAME/$image"}; do
-              docker buildx imagetools create "${tags[@]/#/--tag=$name:}" "$from@$amd64" "$from@$arm64"
-            done
+          from=$REGISTRY/$IMAGE
+          amd64=$(cat "digests/$IMAGE-amd64")
+          arm64=$(cat "digests/$IMAGE-arm64")
+          tags=("$DATE" latest)
+          if [[ $IMAGE == pandoc ]]; then
+            version=$(sed -n 's/^FROM pandoc\/core:\([0-9.]*\).*/\1/p' overleaf/server-ce/Dockerfile.pandoc)
+            [[ -n $version ]]
+            tags+=("$version")
+          fi
+          for name in "$from" ${DOCKER_USERNAME:+"$DOCKER_USERNAME/$IMAGE"}; do
+            docker buildx imagetools create "${tags[@]/#/--tag=$name:}" "$from@$amd64" "$from@$arm64"
           done

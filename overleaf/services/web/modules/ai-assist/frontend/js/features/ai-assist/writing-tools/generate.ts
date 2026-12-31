@@ -16,9 +16,9 @@ import {
   WRITING_TOOLS_SYSTEM_TYPST,
   WritingRequest,
 } from './prompt'
-import { parseRewrite, parseSynonyms } from './parse-output'
+import { parseRewrite, parseSynonyms, wordKey } from './parse-output'
 import { findingText, Reader } from '../utils/finding-text'
-import { checkLatex, LatexWarning } from './latex-check'
+import { braceBalance, checkLatex, LatexWarning } from './latex-check'
 import { maxTokensFor, runWritingTool, StreamingClient } from './run-writing-tool'
 import { scriptWarning, ScriptWarning } from './script-support'
 import { checkTypst, editingFormat } from './typst'
@@ -75,6 +75,30 @@ function visibleLength(text: string): number {
   return text.replace(/\s+/g, '').length
 }
 
+/** The braces, brackets and environments `text` leaves open or closes. */
+function openness(text: string): string {
+  const environments = new Map<string, number>()
+  for (const [, command, name] of text.matchAll(
+    /\\(begin|end)\s*\{([^{}]*)\}/g
+  )) {
+    const step = command === 'begin' ? 1 : -1
+    environments.set(name, (environments.get(name) ?? 0) + step)
+  }
+  const unmatched = [...environments].filter(([, count]) => count !== 0).sort()
+  const brackets = text.split('[').length - text.split(']').length
+  return JSON.stringify([braceBalance(text), brackets, unmatched])
+}
+
+/**
+ * Whether the result needs what matches the surrounding text: it is balanced as
+ * the selection was, and would not be without it (`\end{itemize}` of a new
+ * list inside another).
+ */
+function isOwn(original: string, result: string, rest: string): boolean {
+  const wanted = openness(original)
+  return openness(result) === wanted && openness(rest) !== wanted
+}
+
 /**
  * Where the result's end starts repeating the text after the selection. A run
  * shorter than ECHO_CHARS counts only when it is made of whole lines.
@@ -89,6 +113,7 @@ function overrunAt(original: string, result: string, after: string): number {
     if (!text.endsWith(run) || source.includes(run)) continue
     const count = visibleLength(run)
     const at = tailStart(result, count)
+    if (isOwn(original, result, result.slice(0, at))) continue
     if (
       run.length >= ECHO_CHARS ||
       (newLine &&
@@ -112,6 +137,7 @@ function underrunTo(original: string, result: string, before: string): number {
     if (!text.startsWith(run) || source.includes(run)) continue
     const count = visibleLength(run)
     const end = headEnd(result, count)
+    if (isOwn(original, result, result.slice(end))) continue
     if (
       run.length >= ECHO_CHARS ||
       (newLine &&
@@ -299,18 +325,16 @@ export async function generate({
     })
 
   if (request.action === 'synonyms') {
-    const exclude = new Set(
-      [request.selection, ...(request.previous ?? [])].map(option =>
-        option.toLowerCase()
-      )
-    )
+    const exclude = new Set((request.previous ?? []).map(wordKey))
+    const fresh = (options: string[]) =>
+      options.filter(option => !exclude.has(wordKey(option)))
     const ask = async (messages: AgentMessage[]) => {
       const raw = await call(messages, text => {
         const parsed = parseSynonyms(text, false, request.selection)
         onProgress({
           stage: 'writing',
           text: '',
-          options: parsed.kind === 'synonyms' ? parsed.options : [],
+          options: parsed.kind === 'synonyms' ? fresh(parsed.options) : [],
         })
       })
       const parsed = parseSynonyms(raw, true, request.selection)
@@ -318,12 +342,7 @@ export async function generate({
         raw,
         // A refusal's explanation has no place among the word buttons
         cannot: parsed.kind === 'cannot',
-        options:
-          parsed.kind === 'synonyms'
-            ? parsed.options.filter(
-                option => !exclude.has(option.toLowerCase())
-              )
-            : [],
+        options: parsed.kind === 'synonyms' ? fresh(parsed.options) : [],
       }
     }
     let answer = await ask([user])
@@ -342,21 +361,31 @@ export async function generate({
         if (signal?.aborted) throw error
       }
     }
-    return answer.options.length
-      ? { kind: 'synonyms', options: answer.options }
+    if (answer.options.length) {
+      return { kind: 'synonyms', options: answer.options }
+    }
+    // It answered, but proposed nothing other than what is there
+    return !answer.cannot && answer.raw.trim()
+      ? { kind: 'unchanged' }
       : { kind: 'empty' }
   }
 
   const { lead, trail } = splitWhitespace(original)
   const raw = await call([user], text => {
-    const parsed = parseRewrite(text, false, typst, markdown)
+    const parsed = parseRewrite(
+      text,
+      false,
+      typst,
+      markdown,
+      request.selection
+    )
     onProgress({
       stage: 'writing',
       text: parsed.kind === 'rewrite' ? parsed.text : '',
       options: [],
     })
   })
-  const parsed = parseRewrite(raw, true, typst, markdown)
+  const parsed = parseRewrite(raw, true, typst, markdown, request.selection)
   if (parsed.kind === 'cannot') {
     return { kind: 'cannot', reason: parsed.reason }
   }
@@ -401,7 +430,13 @@ export async function generate({
     // The first version, with its warnings, is still worth showing
     return { kind: 'rewrite', text, warnings }
   }
-  const repaired = parseRewrite(repairedRaw, true, typst, markdown)
+  const repaired = parseRewrite(
+    repairedRaw,
+    true,
+    typst,
+    markdown,
+    request.selection
+  )
   if (repaired.kind === 'rewrite' && repaired.text) {
     const repairedText = lead + clean(repaired.text) + trail
     const repairedWarnings = check(request, original, repairedText, doc)

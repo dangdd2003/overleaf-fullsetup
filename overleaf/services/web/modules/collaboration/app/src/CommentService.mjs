@@ -294,6 +294,20 @@ async function discardThread(projectId, threadId) {
   }
 }
 
+/** Whether the live document has the comment; undefined when it can't be read. */
+async function hasComment(projectId, docId, threadId) {
+  try {
+    const { ranges } = await DocumentUpdaterHandler.promises.getDocument(
+      projectId,
+      docId,
+      -1
+    )
+    return Boolean(ranges?.comments?.some(({ op }) => String(op.t) === threadId))
+  } catch {
+    return undefined
+  }
+}
+
 /** Starts a comment thread on existing text, as the user. The text stays as it is. */
 export async function addComment(args) {
   const { projectId, userId } = args
@@ -308,16 +322,30 @@ export async function addComment(args) {
     userId,
     content,
   })
-  // After an error, such as a timeout, the range may be there all the same, so
-  // the thread stays.
-  const result = await DocumentUpdaterHandler.promises.addComment(
-    projectId,
-    docId,
-    threadId,
-    userId,
-    offset,
-    place.text
-  )
+  let result
+  try {
+    result = await DocumentUpdaterHandler.promises.addComment(
+      projectId,
+      docId,
+      threadId,
+      userId,
+      offset,
+      place.text
+    )
+  } catch (err) {
+    // The range may be there all the same: it is added before it is saved. An
+    // error would make the caller comment again.
+    const isAnchored = await hasComment(projectId, docId, threadId)
+    if (!isAnchored) {
+      // After a timeout it may still be added, so the thread stays
+      if (isAnchored === false && err instanceof RequestFailedError) {
+        await discardThread(projectId, threadId)
+      }
+      throw err
+    }
+    logger.warn({ err, projectId, docId, threadId }, 'comment added but not saved yet')
+    result = {}
+  }
   if (result.conflict) {
     await discardThread(projectId, threadId)
     throw new CollaboratorError(

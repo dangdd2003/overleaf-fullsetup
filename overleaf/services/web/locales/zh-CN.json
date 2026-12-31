@@ -9063,5 +9063,18 @@
   "git_sync_synced": "项目已与 __provider__ 同步。",
   "nextcloud_sync_invalid_server": "无法使用此地址。请输入端口 443 或 8443 上的公共 HTTPS 地址。",
   "nextcloud_sync_server_redirects": "此地址会重定向到其他地址。请输入 Nextcloud 服务器的最终地址。",
-  "nextcloud_sync_server_unreachable": "在此地址未找到 Nextcloud 服务器。请检查后重试。"
+  "nextcloud_sync_server_unreachable": "在此地址未找到 Nextcloud 服务器。请检查后重试。",
+  "ai_assist_tool_file_outdated": "请停止编辑 __path__ 并联系站点管理员。编辑器中的副本比服务器上的版本旧。保存可能失败或覆盖较新的文本。未进行任何更改。",
+  "ai_assist_tool_file_unsaved": "更改已显示在 __path__ 中，但服务器尚未保存。请停止编辑此文件，不要重复此更改。",
+  "ai_assist_context_send_message": "发送消息以更新上下文用量",
+  "ai_assist_empty_line_latex_reply": "回复为 LaTeX 格式，无法在 Typst 文件中使用。请重试。",
+  "ai_assist_error_stop_failed": "无法停止 AI，它可能仍在进行更改。",
+  "ai_assist_tool_call_skipped": "由于您回复了之前的请求，已跳过此步骤。",
+  "ai_assist_tool_change_declined": "您拒绝了此请求。",
+  "ai_assist_tool_edit_ambiguous": "要编辑的文本在 __path__ 中出现了多次。",
+  "ai_assist_tool_edit_not_found": "在 __path__ 中找不到要编辑的文本。",
+  "ai_assist_tool_server_http": "服务器无法完成请求（HTTP __status__）。如果请求涉及更改文件或评论，请在重试前检查。更改可能已经应用。",
+  "ai_assist_tool_server_timeout": "服务器未及时响应。如果请求涉及更改文件或评论，请在重试前检查。更改可能已经应用。",
+  "ai_assist_tool_storage_unavailable": "项目存储服务没有响应。未进行任何更改。请再试一次。如果再次失败，请停止操作。",
+  "ai_assist_tool_unavailable": "此工具不可用。"
 }

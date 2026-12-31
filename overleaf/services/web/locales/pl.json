@@ -5704,7 +5704,7 @@
   "ai_assist_writing_repeats_context": "Wynik powtarza tekst z otoczenia zaznaczenia",
   "ai_assist_writing_tools": "Narzędzia pisania",
   "ai_assist_writing_tools_already_in_language": "Tekst jest już w języku: __language__.",
-  "ai_assist_writing_tools_back": "wstecz",
+  "ai_assist_writing_tools_back": "Wstecz",
   "ai_assist_writing_tools_cannot": "Ta akcja nie ma zastosowania do zaznaczonego tekstu.",
   "ai_assist_writing_tools_choose_settings": "Wybierz ustawienia:",
   "ai_assist_writing_tools_copied": "Skopiowano",
@@ -9063,5 +9063,18 @@
   "git_sync_synced": "Projekt zsynchronizowany z __provider__.",
   "nextcloud_sync_invalid_server": "Tego adresu nie można użyć. Wpisz publiczny adres HTTPS na porcie 443 lub 8443.",
   "nextcloud_sync_server_redirects": "Ten adres przekierowuje na inny. Wpisz końcowy adres swojego serwera Nextcloud.",
-  "nextcloud_sync_server_unreachable": "Pod tym adresem nie znaleziono serwera Nextcloud. Sprawdź adres i spróbuj ponownie."
+  "nextcloud_sync_server_unreachable": "Pod tym adresem nie znaleziono serwera Nextcloud. Sprawdź adres i spróbuj ponownie.",
+  "ai_assist_tool_file_outdated": "Przestań edytować __path__ i skontaktuj się z administratorem witryny. Edytor ma starszą kopię niż serwer. Zapisanie może się nie udać lub nadpisać nowszy tekst. Nic nie zmieniono.",
+  "ai_assist_tool_file_unsaved": "Zmiana jest widoczna w __path__, ale serwer jej nie zapisał. Przestań edytować ten plik i nie powtarzaj zmiany.",
+  "ai_assist_context_send_message": "Wyślij wiadomość, aby zaktualizować użycie kontekstu",
+  "ai_assist_empty_line_latex_reply": "Odpowiedź zawierała kod LaTeX, który nie działa w pliku Typst. Spróbuj ponownie.",
+  "ai_assist_error_stop_failed": "Nie udało się zatrzymać AI. Może nadal wprowadzać zmiany.",
+  "ai_assist_tool_call_skipped": "Ten krok został pominięty, ponieważ odpowiedziano na wcześniejsze żądanie.",
+  "ai_assist_tool_change_declined": "Odrzucono tę prośbę.",
+  "ai_assist_tool_edit_ambiguous": "Tekst do edycji występuje w pliku __path__ więcej niż raz.",
+  "ai_assist_tool_edit_not_found": "Nie znaleziono tekstu do edycji w pliku __path__.",
+  "ai_assist_tool_server_http": "Serwer nie mógł wykonać żądania (HTTP __status__). Jeśli żądanie dotyczyło zmiany pliku lub komentarza, sprawdź go przed ponowną próbą. Zmiana mogła już zostać zastosowana.",
+  "ai_assist_tool_server_timeout": "Serwer nie odpowiedział na czas. Jeśli żądanie dotyczyło zmiany pliku lub komentarza, sprawdź go przed ponowną próbą. Zmiana mogła już zostać zastosowana.",
+  "ai_assist_tool_storage_unavailable": "Magazyn projektu nie odpowiedział. Nic nie zmieniono. Spróbuj jeszcze raz. Jeśli ponownie się nie uda, przerwij.",
+  "ai_assist_tool_unavailable": "To narzędzie jest niedostępne."
 }

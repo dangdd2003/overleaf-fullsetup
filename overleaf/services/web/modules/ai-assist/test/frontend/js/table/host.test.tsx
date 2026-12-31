@@ -270,6 +270,21 @@ describe('table: host', function () {
     expect(screen.getByText('From image')).to.exist
   })
 
+  it('leaves other tables out of the request for a pictured one', async function () {
+    const IMAGE: GeneratorImage = { mediaType: 'image/png', data: 'iVBORw0KGgo=', name: 'r.png', size: 1, width: 8, height: 4 }
+    fetchMock.post(CHAT, reply(REPLY))
+    const doc = '\\begin{tabular}{ll}\nOld & 1 \\\\\n\\end{tabular}\n\n'
+    const view = renderEditor(doc, { from: doc.length, to: doc.length }, <TableHostView normalize={async () => IMAGE} />)
+    openDialog(view)
+    fireEvent.drop(screen.getByText('Drop an image of the table here'), {
+      dataTransfer: { files: [new File(['x'], 'r.png', { type: 'image/png' })] },
+    })
+    expect(await screen.findByText('r.png')).to.exist
+    fireEvent.click(screen.getByRole('button', { name: /^Generate$/ }))
+    await enabled(/^Insert/)
+    expect(requestBody().request.messages[0].content).not.to.include('Old & 1')
+  })
+
   it('reopens the dialog with the prompt on Edit prompt, and Cancel leaves the text', async function () {
     fetchMock.post(CHAT, reply(REPLY))
     const view = renderEditor(DOC, { from: CURSOR, to: CURSOR }, <TableHost />)

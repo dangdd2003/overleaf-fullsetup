@@ -53,6 +53,16 @@ describe('ContextUsageMeter', function () {
     expect(onToggle.calledOnce).to.equal(true)
   })
 
+  it('draws an empty ring while nothing was measured for the model', function () {
+    render(
+      <ContextUsageMeter
+        snapshot={snapshot({ unmeasured: true })}
+        onToggle={sinon.stub()}
+      />
+    )
+    expect(arc().style.strokeDasharray).to.match(/^0[ ,]/)
+  })
+
   it('shows the active state while the popover is open', function () {
     render(<ContextUsageMeter snapshot={snapshot()} open onToggle={sinon.stub()} />)
     const button = screen.getByRole('button', { name: 'Context usage' })

@@ -11,7 +11,11 @@ import {
 
 export const MAX_REQUEST_BYTES = 8 * 1024 * 1024
 export { MAX_OUTPUT_TOKENS }
-const MAX_IMAGES = 2
+// Above what a chat keeps (MAX_HISTORY_IMAGES and the tool images of a run),
+// and the most that Claude takes in a request
+const MAX_IMAGES = 100
+// Text and images together: the size at which Claude refuses a request
+const MAX_TOTAL_BYTES = 32 * 1024 * 1024
 const RESERVED_OUTPUT_CAP = 2048
 
 export async function settleWithRetry(userId, reservation, actual, meta, settle = settleReservation) {
@@ -70,6 +74,7 @@ export function estimateRequestTokens(options) {
     )
   }
   let images = 0
+  let imageBytes = 0
   const payload = JSON.stringify(
     {
       system: options.system,
@@ -98,6 +103,7 @@ export function estimateRequestTokens(options) {
           ) {
             throw new AiRequestLimitError('Invalid or excessive image input')
           }
+          imageBytes += image.data.length
           // Strip base64 data so image bytes are not double-counted as text tokens.
           return { mediaType: image.mediaType, data: '' }
         })
@@ -106,7 +112,7 @@ export function estimateRequestTokens(options) {
     }
   )
   const bytes = Buffer.byteLength(payload, 'utf8')
-  if (bytes > MAX_REQUEST_BYTES) {
+  if (bytes > MAX_REQUEST_BYTES || bytes + imageBytes > MAX_TOTAL_BYTES) {
     throw new AiRequestLimitError('AI request is too large')
   }
   const estimatedInput = Math.max(1, Math.ceil(bytes / 3.2)) + images * 2048

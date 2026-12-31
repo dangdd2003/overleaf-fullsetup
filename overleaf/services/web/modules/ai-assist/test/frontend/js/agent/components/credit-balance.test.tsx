@@ -1,4 +1,5 @@
 import { expect } from 'chai'
+import sinon from 'sinon'
 import { createRef } from 'react'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { CreditUsage } from '@/features/subscription/components/shared/credit-usage'
@@ -80,5 +81,16 @@ describe('chat credit control', function () {
     fireEvent.click(screen.getByRole('button', { name: 'Request more credits' }))
     expect(hidden).to.equal(1)
     expect(requests).to.equal(1)
+  })
+
+  it('closes on Escape from anywhere, and keeps the key', function () {
+    const onHide = sinon.stub()
+    const reached = sinon.stub()
+    window.addEventListener('keydown', reached)
+    render(<CreditBalancePopover show balance={balance} targetRef={createRef()} onHide={onHide} onRequestCredits={() => {}} />)
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    window.removeEventListener('keydown', reached)
+    expect(onHide.calledOnce).to.equal(true)
+    expect(reached.called).to.equal(false)
   })
 })

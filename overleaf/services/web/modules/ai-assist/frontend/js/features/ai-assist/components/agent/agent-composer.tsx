@@ -4,6 +4,7 @@ import {
   ChangeEvent,
   KeyboardEvent,
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -97,6 +98,9 @@ import {
   startPdfBoxSelect,
   usePdfTurnContext,
 } from "../../pdf/turn-context";
+import { ProjectContext } from "@/shared/context/project-context";
+import { FileTreeDataContext } from "@/shared/context/file-tree-data-context";
+import { findEntityByPath } from "@/features/file-tree/util/path";
 import { usePdfViewerAvailable } from "../../pdf/use-pdf-context";
 import { PdfContextChips } from "../../pdf/pdf-context-chips";
 
@@ -157,6 +161,26 @@ export function mentionQueryAt(value: string, caret: number): string | null {
   const match = value.slice(0, caret).match(MENTION_RE);
   return match ? match[1] : null;
 }
+
+/** Picture types the model can be sent, by file extension. */
+const IMAGE_TYPES: Record<string, string> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+};
+const MAX_IMAGES = 2;
+
+const imageTypeOf = (path: string): string | undefined =>
+  IMAGE_TYPES[path.slice(path.lastIndexOf(".") + 1).toLowerCase()];
+
+/** What is typed and attached in a chat's box but not sent yet. */
+type ChatDraft = {
+  value: string;
+  images: GeneratorImage[];
+  attachments: AttachmentRef[];
+};
 
 const SLASH_TOKEN_RE = /^\/([a-z-]*)$/i;
 
@@ -383,6 +407,14 @@ export function AgentComposer({
   // stays mounted whether or not the Connectors submenu is ever opened
   useChatConnectors(chatId);
   const [images, setImages] = useState<GeneratorImage[]>([]);
+  // Pictures picked with @ and still being read, each as the chat it is for:
+  // nothing is sent there without them
+  const [loadingChats, setLoadingChats] = useState<Array<string | null>>([]);
+  const loadingImages = loadingChats.filter((id) => id === chatId).length;
+  // Both are absent outside the editor, where a mention stays a file reference
+  const fileTree = useContext(FileTreeDataContext);
+  const project = useContext(ProjectContext);
+  const [mentionIndex, setMentionIndex] = useState(0);
   const [isDragOver, setIsDragOver] = useState(false);
   const pdfTurn = usePdfTurnContext();
   // Keep the action discoverable even before the PDF viewer mounts.
@@ -531,6 +563,14 @@ export function AgentComposer({
    * menu renders, so the badge and the shortcut cannot drift apart.
    */
   const onModeMenuKeyDown = (event: KeyboardEvent) => {
+    // Closes the menu only, not the run as well
+    if (event.key === "Escape" && modeMenuOpen) {
+      event.preventDefault();
+      event.stopPropagation();
+      setModeMenuOpen(false);
+      document.getElementById("ai-assist-mode-toggle")?.focus();
+      return;
+    }
     const picked = (Object.keys(modeConfig) as AgentMode[]).find(
       (candidate) => modeConfig[candidate].num === event.key,
     );
@@ -541,14 +581,15 @@ export function AgentComposer({
   };
 
   const addFiles = useCallback(
-    async (files: File[]) => {
-      if (disabled || files.length === 0) return;
+    // Resolves to how many of the files could be read as pictures
+    async (files: File[], startedIn = shownChatRef.current) => {
+      if (disabled || files.length === 0) return 0;
       const imageFiles = files.filter(
         (f) =>
           f.type.startsWith("image/") ||
           /\.(png|jpe?g|webp|gif)$/i.test(f.name),
       );
-      if (imageFiles.length === 0) return;
+      if (imageFiles.length === 0) return 0;
 
       const normalizedList: GeneratorImage[] = [];
       for (const file of imageFiles) {
@@ -561,12 +602,16 @@ export function AgentComposer({
       }
 
       if (normalizedList.length > 0) {
-        setImages((prev) => {
-          const remaining = 2 - prev.length;
-          if (remaining <= 0) return prev;
-          return [...prev, ...normalizedList.slice(0, remaining)];
-        });
+        const add = (prev: GeneratorImage[]) => [
+          ...prev,
+          ...normalizedList.slice(0, Math.max(0, MAX_IMAGES - prev.length)),
+        ];
+        // Read after its chat was left: it goes into that chat's draft
+        const left = draftsRef.current.get(startedIn);
+        if (shownChatRef.current === startedIn) setImages(add);
+        else if (left) left.images = add(left.images);
       }
+      return normalizedList.length;
     },
     [disabled],
   );
@@ -637,6 +682,21 @@ export function AgentComposer({
   }, [query]);
 
   // Model commands first, then the local ones (run by the composer) in their own group
+  const topUsedIds = useMemo(
+    () =>
+      slashQuery === null
+        ? []
+        : getTopUsedCommandIds(3, KNOWN_SLASH_COMMAND_IDS),
+    [slashQuery === null],
+  );
+  // With a name typed, commands it starts come first; with none, the frequent
+  // ones stay together so each heading shows once
+  const slashRank = ({ command }: SlashMenuItem): number => {
+    const q = slashQuery?.toLowerCase();
+    if (!q) return topUsedIds.includes(command.id as SlashCommandId) ? 0 : 1;
+    if (command.id.startsWith(q)) return 0;
+    return command.aliases?.some((alias) => alias.startsWith(q)) ? 1 : 2;
+  };
   const openPath = slashQuery === null ? null : getOpenPath?.();
   const slashItems: SlashMenuItem[] =
     slashQuery === null
@@ -651,14 +711,14 @@ export function AgentComposer({
           ...filterLocalSlashCommands(slashQuery).map(
             (command): SlashMenuItem => ({ kind: "local", command }),
           ),
-        ];
+        ].sort((a, b) =>
+          // Unfiltered, the local ones keep their own group at the end
+          !slashQuery && (a.kind === "local" || b.kind === "local")
+            ? 0
+            : slashRank(a) - slashRank(b),
+        );
   const slashOpen = slashItems.length > 0;
   const activeSlash = Math.min(slashIndex, slashItems.length - 1);
-  const topUsedIds = useMemo(
-    () => (slashOpen ? getTopUsedCommandIds(3, KNOWN_SLASH_COMMAND_IDS) : []),
-    [slashOpen],
-  );
-
   useEffect(() => {
     if (!slashOpen) return;
     const handleClickOutside = (event: MouseEvent) => {
@@ -689,6 +749,32 @@ export function AgentComposer({
   useEffect(() => {
     setHistoryIndex(-1);
   }, [history]);
+
+  // A draft belongs to its chat. Runs before the restored draft below, so a
+  // fork's text lands in the new chat's box rather than on the old one's words
+  const draftsRef = useRef(new Map<string | null, ChatDraft>());
+  const shownChatRef = useRef(chatId);
+  useEffect(() => {
+    const previous = shownChatRef.current;
+    if (previous === chatId) return;
+    shownChatRef.current = chatId;
+    draftsRef.current.set(previous, {
+      // Browsing the history, the draft is what was typed before it
+      value: historyIndex === -1 ? value : draftRef.current,
+      images,
+      attachments,
+    });
+    const next = draftsRef.current.get(chatId);
+    setValue(next?.value ?? "");
+    setImages(next?.images ?? []);
+    setAttachments(next?.attachments ?? []);
+    setQuery(null);
+    setSlashQuery(null);
+    setSlashMissing(false);
+    setHeldNotice(null);
+    setHistoryIndex(-1);
+    draftRef.current = "";
+  }, [chatId]);
 
   // Ahead of anything already typed, one message per line, as Claude Code
   // hands back what you queued
@@ -737,11 +823,14 @@ export function AgentComposer({
       setHistoryIndex(-1);
     }
 
+    // The context panel floats over the box and its menus
+    if (contextOpen) onContextOpenChange?.(false);
+
     const completed = next.match(/@([^\s@]+)\s$/);
     if (completed) {
       const ref = parseAttachmentRef(completed[1]);
       if (ref && paths.includes(ref.path)) {
-        setAttachments((current) => [...current, ref]);
+        mention(ref);
         setValue(
           next.slice(0, completed.index) +
             next.slice(completed.index! + completed[0].length),
@@ -753,14 +842,59 @@ export function AgentComposer({
 
     setValue(next);
     setQuery(mentionQueryAt(next, caret));
+    setMentionIndex(0);
     setSlashQuery(slashQueryAt(next, caret));
     setSlashMissing(false);
     setHeldNotice(null);
     setSlashIndex(0);
   };
 
+  /**
+   * A mentioned picture goes as a picture, the same as an uploaded one: a file
+   * reference only carries text. Anything else, or one that cannot be read,
+   * stays a reference.
+   */
+  const mention = (ref: AttachmentRef) => {
+    const type = ref.from === undefined ? imageTypeOf(ref.path) : undefined;
+    const tree = fileTree?.fileTreeData;
+    const found = type && tree ? findEntityByPath(tree, ref.path) : null;
+    const id = projectId ?? project?.projectId;
+    if (
+      !id ||
+      found?.type !== "fileRef" ||
+      !("hash" in found.entity) ||
+      images.length + loadingImages >= MAX_IMAGES
+    ) {
+      setAttachments((current) => [...current, ref]);
+      return;
+    }
+    const url = `/project/${id}/blob/${found.entity.hash}`;
+    // The chat may be left while the picture loads: it stays with this one
+    const chat = shownChatRef.current;
+    setLoadingChats((current) => [...current, chat]);
+    void (async () => {
+      try {
+        const response = await fetch(url);
+        if (!response.ok) throw new Error(response.statusText);
+        const name = ref.path.slice(ref.path.lastIndexOf("/") + 1);
+        const file = new File([await response.blob()], name, { type });
+        if (!(await addFiles([file], chat))) throw new Error("unreadable");
+      } catch {
+        const left = draftsRef.current.get(chat);
+        if (shownChatRef.current === chat) {
+          setAttachments((current) => [...current, ref]);
+        } else if (left) left.attachments = [...left.attachments, ref];
+      } finally {
+        setLoadingChats((current) => {
+          const done = current.indexOf(chat);
+          return current.filter((_, i) => i !== done);
+        });
+      }
+    })();
+  };
+
   const choose = (path: string) => {
-    setAttachments((current) => [...current, { path }]);
+    mention({ path });
     setValue((current) => current.replace(MENTION_RE, ""));
     setQuery(null);
     textareaRef.current?.focus();
@@ -778,7 +912,7 @@ export function AgentComposer({
     attachedSelection !== null ||
     images.length > 0 ||
     hasPdfContent;
-  const hasContent = hasSendableContent(value.trim());
+  const hasContent = hasSendableContent(value.trim()) || loadingImages > 0;
 
   /**
    * A local command is run here and never sent: the input is cleared, the
@@ -839,7 +973,7 @@ export function AgentComposer({
       );
       return;
     }
-    if (!hasSendableContent(trimmed)) return;
+    if (loadingImages > 0 || !hasSendableContent(trimmed)) return;
     const chatImages: ChatImage[] = images.map((img) => ({
       mediaType: img.mediaType,
       data: img.data,
@@ -1057,8 +1191,25 @@ export function AgentComposer({
     }
   };
 
+  const matches =
+    query === null
+      ? []
+      : paths
+          .filter((path) => path.toLowerCase().includes(query.toLowerCase()))
+          .slice(0, 8);
+  const mentionOpen = matches.length > 0;
+  const activeMention = Math.min(mentionIndex, matches.length - 1);
+  useEffect(() => {
+    if (!mentionOpen) return;
+    document
+      .getElementById(`ai-assist-mention-option-${activeMention}`)
+      ?.scrollIntoView?.({ block: "nearest" });
+  }, [mentionOpen, activeMention, query]);
+
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (disabled) return;
+    // An input method is still writing the word: its keys are not ours
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "u") {
       event.preventDefault();
       fileInputRef.current?.click();
@@ -1127,32 +1278,53 @@ export function AgentComposer({
         return;
       }
     }
+    if (mentionOpen && !event.shiftKey) {
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        const step = event.key === "ArrowDown" ? 1 : -1;
+        setMentionIndex(
+          (activeMention + step + matches.length) % matches.length,
+        );
+        return;
+      }
+      if (event.key === "Enter" || event.key === "Tab") {
+        event.preventDefault();
+        choose(matches[activeMention]);
+        return;
+      }
+    }
     if (event.key === "Escape") {
+      // One Esc closes one thing. Kept from the panel's own listener, which
+      // would stop the run on the same key press
+      const consume = () => {
+        event.preventDefault();
+        event.stopPropagation();
+      };
       // Cancelling a box is the first Esc; it must not also clear the input
       if (pdfTurn.boxSelecting) {
-        event.preventDefault();
+        consume();
         cancelPdfBoxSelect();
         return;
       }
       if (plusMenuOpen) {
-        event.preventDefault();
+        consume();
         setPlusMenuOpen(false);
         return;
       }
-      if (query !== null) {
-        event.preventDefault();
+      if (mentionOpen) {
+        consume();
         setQuery(null);
         return;
       }
-      if (slashQuery !== null) {
-        event.preventDefault();
+      if (slashOpen) {
+        consume();
         setSlashQuery(null);
         return;
       }
       if (hasContent) {
         // Esc is the way out of whatever you just typed. Stopping the run as
         // well would throw away the model's work to clear a textarea.
-        event.preventDefault();
+        consume();
         setValue("");
         setImages([]);
         setHistoryIndex(-1);
@@ -1160,15 +1332,13 @@ export function AgentComposer({
         return;
       }
       if (running) {
-        event.preventDefault();
+        consume();
         onStop();
         return;
       }
     }
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
-      // Enter picks from the menu rather than sending a half-typed mention.
-      if (query !== null) return;
       // While a run is going this queues the message rather than starting a
       // second run; the panel decides which, so the composer just sends.
       send();
@@ -1212,13 +1382,6 @@ export function AgentComposer({
       }
     }
   };
-
-  const matches =
-    query === null
-      ? []
-      : paths
-          .filter((path) => path.toLowerCase().includes(query.toLowerCase()))
-          .slice(0, 8);
 
   const sendLabel = running
     ? t("ai_assist_send_to_running_agent", "Send to the running agent")
@@ -1308,9 +1471,14 @@ export function AgentComposer({
         onDragLeave={onDragLeave}
         onDrop={onDrop}
       >
-        {query !== null && matches.length > 0 && (
-          <ul ref={menuRef} className="ai-assist-mention-menu" role="listbox">
-            {matches.map((path) => {
+        {mentionOpen && (
+          <ul
+            ref={menuRef}
+            id="ai-assist-mention-menu"
+            className="ai-assist-mention-menu"
+            role="listbox"
+          >
+            {matches.map((path, index) => {
               const slash = path.lastIndexOf("/");
               const name = slash === -1 ? path : path.slice(slash + 1);
               const dir = slash === -1 ? null : path.slice(0, slash);
@@ -1319,8 +1487,12 @@ export function AgentComposer({
                   <button
                     type="button"
                     role="option"
-                    aria-selected={false}
+                    id={`ai-assist-mention-option-${index}`}
+                    className={index === activeMention ? "is-active" : ""}
+                    aria-selected={index === activeMention}
                     aria-label={path}
+                    onMouseMove={() => setMentionIndex(index)}
+                    onMouseDown={(event) => event.preventDefault()}
                     onClick={() => choose(path)}
                   >
                     <FileText
@@ -1615,9 +1787,19 @@ export function AgentComposer({
             onChange={onChange}
             onKeyDown={onKeyDown}
             onPaste={onPaste}
-            aria-controls={slashOpen ? "ai-assist-slash-menu" : undefined}
+            aria-controls={
+              slashOpen
+                ? "ai-assist-slash-menu"
+                : mentionOpen
+                  ? "ai-assist-mention-menu"
+                  : undefined
+            }
             aria-activedescendant={
-              slashOpen ? slashOptionId(slashItems[activeSlash].command) : undefined
+              slashOpen
+                ? slashOptionId(slashItems[activeSlash].command)
+                : mentionOpen
+                  ? `ai-assist-mention-option-${activeMention}`
+                  : undefined
             }
             placeholder={
               disabled
@@ -1796,7 +1978,7 @@ export function AgentComposer({
             />
             <ChatSendButton
               running={running && !hasContent}
-              canSend={hasContent && !disabled}
+              canSend={hasContent && !disabled && loadingImages === 0}
               sendLabel={sendLabel}
               onSend={send}
               onStop={onStop}

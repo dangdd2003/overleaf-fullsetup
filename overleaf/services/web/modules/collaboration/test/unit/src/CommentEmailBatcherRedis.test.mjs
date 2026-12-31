@@ -114,6 +114,8 @@ describe.skipIf(!process.env.COMMENT_DIGEST_TEST_REDIS_HOST)(
           expect(others).toHaveLength(0)
           expect(later.data).toEqual(oldJob.data)
           await later.remove()
+          // Here the job failed within its own minute, not five minutes later
+          await oldJob.remove()
 
           mocks.sendEmail.mockReset().mockResolvedValue()
           await batcher.queueCommentNotification(
@@ -216,6 +218,8 @@ describe.skipIf(!process.env.COMMENT_DIGEST_TEST_REDIS_HOST)(
           true
         )
         expect(await client.llen(keys[1])).toBe(2)
+        // One wake-up for both, or two when the minute changed in between
+        expect((await oldQueue.getDelayed()).length).toBeLessThan(3)
         const waiting = await client.eval(
           CLAIM_BATCH,
           4,

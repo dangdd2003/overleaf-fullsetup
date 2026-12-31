@@ -67,6 +67,13 @@ export type EquationFacts = {
   numbering?: boolean
   /** What a .typ file defines and imports, for names in math. */
   names?: TypstNames
+  /** A Markdown file: its own structure must survive the edits around. */
+  markdown?: boolean
+  /**
+   * The request showed none of the text around the cursor (a picture is the
+   * source and the text there has math), so the reply's passage means nothing.
+   */
+  passageHidden?: boolean
 }
 
 export type EquationResult = {
@@ -160,9 +167,13 @@ export function buildResult(
   let withEdits = equationOnly
   let editCount = 0
   let editsSkipped = false
-  if (parsed.passage !== null) {
+  if (parsed.passage !== null && !facts.passageHidden) {
     const reply = alignEdges(normalizeSlots(parsed.passage), facts.before + SLOT + facts.after)
-    const guard = guardPassage(facts, reply, typst)
+    const guard = guardPassage(
+      facts,
+      reply,
+      typst ? 'typst' : facts.markdown ? 'markdown' : 'latex'
+    )
     // A reference to a label that is not written would not compile
     const dangling = typst && wanted && !label && reply.includes(`@${wanted}`)
     if (guard.ok && !dangling) {

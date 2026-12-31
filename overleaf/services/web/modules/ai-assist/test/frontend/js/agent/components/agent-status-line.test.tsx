@@ -737,12 +737,33 @@ describe('AgentStatusLine: provider retries', function () {
       />
     )
     expect(container.querySelector('.ai-assist-status-verb')?.textContent).to.equal(
-      'Retrying in 3s…'
+      'The AI provider is having a problem right now. Please try again later. Retrying in 3s…'
     )
     expect(container.querySelector('.ai-assist-status-line')!.classList.contains('is-retrying')).to.equal(true)
     const cancelBtn = container.querySelector('button.ai-assist-retry-cancel') as HTMLButtonElement
     expect(cancelBtn).to.not.be.null
     fireEvent.click(cancelBtn)
     expect(onCancel.calledOnce).to.equal(true)
+  })
+})
+
+describe('AgentStatusLine retry', function () {
+  it('says what is wrong while it retries', function () {
+    render(
+      <AgentStatusLine
+        startedAt={Date.now()}
+        retry={{
+          attempt: 1,
+          maxRetries: 5,
+          deadline: Date.now() + 8000,
+          message: 'raw provider text',
+          status: 500,
+        }}
+      />
+    )
+    const line = screen.getByRole('status').textContent
+    expect(line).to.contain('having a problem')
+    expect(line).to.contain('Retrying in')
+    expect(line).to.not.contain('raw provider text')
   })
 })

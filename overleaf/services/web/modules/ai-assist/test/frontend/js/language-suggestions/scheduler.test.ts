@@ -309,7 +309,8 @@ describe('language suggestions: scheduler', function () {
     expect(calls).to.have.length(2)
     const context = { slot: 'fast' as const, model: 'tiny', variant: 'en-US' as const, style: false }
     expect(cache.get(cacheKey(context, hashUnit('text', 'The method is fast.')))).to.equal(undefined)
-    expect(statuses.at(-1)).to.deep.equal({ kind: 'waiting' })
+    // Nothing more is coming, so the toolbar must not go on saying "Pending"
+    expect(statuses.at(-1)).to.deep.equal({ kind: 'idle' })
   })
 
   it('runs two requests at once on the fast model, one on the main model', async function () {

@@ -938,6 +938,12 @@ textarea.web-search-lines {
   transition: color 0.15s ease;
   text-align: left;
 
+  // Inside the row, so it does not cover the box below an open row
+  &:focus-visible {
+    outline: 2px solid var(--blue-30);
+    outline-offset: -2px;
+  }
+
   &:hover {
     color: var(--content-primary-themed);
     background: transparent;
@@ -1157,6 +1163,19 @@ textarea.web-search-lines {
   &:hover {
     color: var(--link-ui-hover-themed);
     text-decoration: underline;
+  }
+}
+
+// The same blue frame as the row, inside so that a clipped label keeps it
+.ai-assist-file-link,
+.ai-assist-tool-detail-path,
+.ai-assist-log-toggle,
+.ai-assist-web-fetch-url,
+.ai-assist-web-error-details summary,
+.ai-suggest-code-diff .diff-gutter-clickable {
+  &:focus-visible {
+    outline: 2px solid var(--blue-30);
+    outline-offset: -2px;
   }
 }
 
@@ -2643,21 +2662,6 @@ textarea.web-search-lines {
   }
 }
 
-// In a very narrow chat, changed lines wrap so the changed words stay visible
-@container (max-width: 320px) {
-  .ai-assist-transcript .ai-suggest-code-diff.is-diff {
-    .cm-scroller {
-      width: 100%;
-    }
-
-    .diff-content {
-      min-width: 0;
-      white-space: pre-wrap;
-      overflow-wrap: anywhere;
-    }
-  }
-}
-
 .ai-assist-connector-auth .ai-assist-settings-list {
   margin-top: 0;
 }
@@ -2864,6 +2868,15 @@ textarea.web-search-lines {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+// A retry says why it waits, which may take two lines; Cancel stays in view
+.ai-assist-status-line.is-retrying .ai-assist-status-body {
+  white-space: normal;
+}
+
+.ai-assist-status-body .ai-assist-retry-cancel {
+  margin-left: var(--spacing-02);
 }
 
 .ai-assist-status-meta {
@@ -4564,7 +4577,8 @@ textarea.web-search-lines {
     }
 
     &::placeholder {
-      color: var(--content-secondary-themed);
+      color: var(--content-placeholder-themed);
+      opacity: 0.6;
       font-size: 0.875rem;
     }
   }
@@ -4607,7 +4621,8 @@ textarea.web-search-lines {
     transition: background-color 0.15s ease;
 
     &:hover,
-    &:focus {
+    &:focus,
+    &.is-active {
       @include ai-assist-floating-box-row-hover;
       outline: none;
     }
@@ -4950,7 +4965,8 @@ textarea.web-search-lines {
   color: transparent;
 
   .ai-assist-slash-ghost-hint {
-    color: var(--content-secondary-themed);
+    color: var(--content-placeholder-themed);
+    opacity: 0.6;
   }
 }
 
@@ -5720,9 +5736,10 @@ textarea.web-search-lines {
     color: var(--content-primary-themed);
     border-color: var(--border-divider-themed);
 
+    // As dim as the chat box's hint
     &::placeholder {
-      color: var(--content-secondary-themed);
-      opacity: 1;
+      color: var(--content-placeholder-themed);
+      opacity: 0.6;
       text-overflow: ellipsis;
     }
 
@@ -6451,6 +6468,8 @@ textarea.web-search-lines {
     .diff-gutter {
       min-width: 0;
       gap: 10px;
+      // The number stays with the first line of a wrapped one
+      align-items: flex-start;
       padding: 0 6px 0 12px;
       border-right: none;
       font-weight: 400;
@@ -6494,8 +6513,16 @@ textarea.web-search-lines {
       color: var(--diff-del-sign);
     }
 
+    // Long lines wrap, as in the history diff
+    .cm-scroller {
+      width: 100%;
+    }
+
     .diff-content {
+      min-width: 0;
       padding: 0 12px 0 4px;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
     }
 
     mark.diff-ins,
@@ -7290,6 +7317,11 @@ $ai-card-width: 600px;
 
 .ai-writing-tools-back {
   align-self: flex-start;
+
+  // Level with the title above and the text below
+  &.btn {
+    padding-inline-start: 0;
+  }
 }
 
 .ai-writing-tools-card-body {
@@ -7318,6 +7350,13 @@ $ai-card-width: 600px;
     font-weight: 700;
     text-decoration: none;
   }
+}
+
+// A space between a removed word and its replacement. A margin, so copied and
+// inserted text is unchanged
+del + .ai-writing-tools-diff-new,
+.ai-language-suggestion-kept + .ai-language-suggestion-dropped {
+  margin-inline-start: 0.25em;
 }
 
 .ai-writing-tools-status {
@@ -7459,8 +7498,9 @@ $ai-card-width: 600px;
   }
 
   &::placeholder {
-    color: var(--content-secondary-themed);
+    color: var(--content-placeholder-themed);
     font-size: 0.875rem;
+    opacity: 0.6;
   }
 }
 
@@ -7619,10 +7659,11 @@ $ai-card-width: 600px;
 
   &::placeholder {
     overflow: hidden;
-    color: var(--content-secondary-themed);
+    color: var(--content-placeholder-themed);
     text-overflow: ellipsis;
     white-space: nowrap;
     font-size: 0.875rem;
+    opacity: 0.6;
   }
 }
 
@@ -7732,29 +7773,19 @@ $ai-card-width: 600px;
 }
 
 // Translate flyout: the same card beside the Translate row, its top row
-// level with it
+// level with it, placed by useFloatingBox to stay inside the window
 .ai-texgpt-submenu {
-  position: absolute;
-  top: calc(-1 * var(--spacing-03) - 1px);
-  left: calc(100% + var(--spacing-02) + var(--spacing-03));
   z-index: 1010;
   width: 220px;
   min-width: 0;
   max-width: none;
-
-  .ai-writing-tools-menu-above & {
-    top: auto;
-    bottom: calc(-1 * var(--spacing-03) - 1px);
-  }
+  max-height: var(--ai-floating-max-height);
+  margin-top: calc(-1 * var(--spacing-03) - 1px);
 }
 
-// No room to the right of the row: the flyout opens to its left
-.ai-writing-tools-submenu-left .ai-texgpt-submenu {
-  left: auto;
-  right: calc(100% + var(--spacing-02) + var(--spacing-03));
-}
-
+// The list gives way in a short window, so the search box stays in view
 .ai-texgpt-language-list {
+  min-height: 0;
   max-height: 248px;
   overflow-y: auto;
 
@@ -7796,8 +7827,9 @@ $ai-card-width: 600px;
     line-height: 1.5;
 
     &::placeholder {
-      color: var(--content-secondary-themed);
+      color: var(--content-placeholder-themed);
       font-size: 0.875rem;
+      opacity: 0.6;
     }
   }
 }
@@ -8057,8 +8089,9 @@ $ai-card-width: 600px;
   line-height: 1.5;
 
   &::placeholder {
-    color: var(--content-secondary-themed);
+    color: var(--content-placeholder-themed);
     font-size: 0.875rem;
+    opacity: 0.6;
   }
 
   &:focus {
@@ -8196,6 +8229,7 @@ $ai-card-width: 600px;
 
 .ai-generator-card-title {
   min-width: 0;
+  white-space: nowrap;
 }
 
 .ai-generator-card-request {
@@ -9028,7 +9062,6 @@ $cursor-tool-failed-cross: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.o
     margin: 0 0 10px 0;
     max-height: 140px;
     overflow-y: auto;
-    font-family: $font-family-monospace;
     font-size: 0.75rem;
     background: var(--bg-secondary-themed);
     border: 1px solid var(--border-divider-themed);

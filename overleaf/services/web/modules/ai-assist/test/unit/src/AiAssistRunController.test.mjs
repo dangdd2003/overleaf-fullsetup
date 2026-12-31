@@ -656,6 +656,27 @@ describe('AiAssistRunController', function () {
     expect(res.status.calledWith(403)).to.be.true
   })
 
+  it('answers 410 for a finished run whose events have expired, so the panel stops waiting', async function () {
+    mockStore.getRun.resolves({ projectId: 'p1', userId: USER_ID, status: 'done' })
+    mockStore.hasEvents = sinon.stub().resolves(false)
+    const req = {
+      params: { Project_id: 'p1', runId: 'run-1' },
+      query: {},
+      session: { user: { _id: USER_ID } },
+      on: sinon.stub(),
+    }
+    const res = {
+      json: sinon.stub(),
+      status: sinon.stub().returnsThis(),
+      write: sinon.stub(),
+    }
+
+    await controller.streamRun(req, res)
+    expect(res.status.calledWith(410)).to.be.true
+    expect(res.write.called).to.be.false
+    expect(fakeSubscriber.subscribe.called).to.be.false
+  })
+
   it('handles approve requests', async function () {
     const req = {
       params: { runId: 'run-1' },
@@ -933,6 +954,63 @@ describe('AiAssistRunController', function () {
       `data: ${JSON.stringify({ seq: 2, event: { type: 'text', text: ' main.tex' } })}\n\n`,
       `data: ${JSON.stringify({ caughtUp: true })}\n\n`,
     ])
+  })
+
+  for (const [run, event] of [
+    [{ status: 'done' }, { type: 'turnFinished', reason: 'stop' }],
+    [{ status: 'stopped' }, { type: 'turnFinished', reason: 'aborted' }],
+    [{ status: 'interrupted' }, { type: 'turnFinished', reason: 'interrupted' }],
+    [
+      { status: 'error', error: JSON.stringify({ message: 'It broke' }) },
+      { type: 'error', code: 'providerError', message: 'It broke' },
+    ],
+  ]) {
+    it(`tells the panel a run that is ${run.status} has ended when its last event was lost`, async function () {
+      mockStore.getEvents.callsFake(async (_id, since) =>
+        since < 1 ? [{ seq: 1, event: { type: 'text', text: 'hi' } }] : []
+      )
+      mockStore.hasEvents = sinon.stub().resolves(true)
+      mockStore.getRun.resolves({ runId: 'run-1', projectId: 'p1', userId: USER_ID, ...run })
+      const req = {
+        params: { Project_id: 'p1', runId: 'run-1' },
+        query: { since: '0' },
+        session: { user: { _id: USER_ID } },
+        on: sinon.stub(),
+      }
+      const res = {
+        setHeader: sinon.stub(),
+        flushHeaders: sinon.stub(),
+        write: sinon.stub(),
+        end: sinon.stub(),
+      }
+
+      await controller.streamRun(req, res)
+
+      expect(res.write.lastCall.args[0]).to.equal(`data: ${JSON.stringify({ event })}\n\n`)
+      expect(res.end.calledOnce).to.be.true
+    })
+  }
+
+  it('ends a run whose record was made but which did not start, and frees its chat', async function () {
+    mockManager.startRun.rejects(new Error('Reached the max retries per request limit'))
+    mockStore.acquireChatRunLock = sinon.stub().resolves(true)
+    mockStore.releaseChatRunLock = sinon.stub().resolves()
+    mockStore.appendEvent = sinon.stub().resolves(1)
+    mockStore.updateStatus = sinon.stub().resolves()
+    controller.chatHistoryStore = { getChat: sinon.stub().resolves(null) }
+    const res = { json: sinon.stub(), status: sinon.stub().returnsThis() }
+
+    await controller.createRun({
+      params: { Project_id: 'proj-1' },
+      session: { user: { _id: USER_ID } },
+      body: { chatId: 'chat_1', transcript: [{ role: 'user', content: 'hi' }] },
+    }, res)
+
+    const { runId } = res.json.firstCall.args[0]
+    expect(mockStore.appendEvent.firstCall.args[0]).to.equal(runId)
+    expect(mockStore.appendEvent.firstCall.args[1].type).to.equal('error')
+    expect(mockStore.updateStatus.calledWith(runId, 'error')).to.be.true
+    expect(mockStore.releaseChatRunLock.calledWith('proj-1', USER_ID, 'chat_1', runId)).to.be.true
   })
 
   it('forwards live pub/sub messages to the SSE response', async function () {

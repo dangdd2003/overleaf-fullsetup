@@ -773,6 +773,8 @@ const DockerRunner = {
     // execute the previous command/env.
     const relevant = {
       Image: options.Image,
+      // a tag can move to a newer build
+      ImageId: AutoPullManager.getImageId(options.Image),
       Cmd: options.Cmd,
       Env: options.Env,
       User: options.User,

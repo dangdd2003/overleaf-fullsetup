@@ -197,4 +197,37 @@ describe('equation: card', function () {
       false
     )
   })
+
+  it('takes the focus when the result opens, inserts on Enter, keeps other keys', async function () {
+    const onInsert = sinon.spy()
+    const streaming = props({ phase: { name: 'streaming', reply: null, repairing: false }, versions: [], onInsert })
+    const { rerender } = render(<EquationCard {...streaming} />)
+    rerender(<EquationCard {...props({ onInsert })} />)
+    const card = screen.getByRole('dialog')
+    expect(document.activeElement).to.equal(card)
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Copy' }), { key: 'Enter' })
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' })
+    expect(onInsert.callCount).to.equal(0)
+    fireEvent.keyDown(card, { key: 'Enter' })
+    expect(onInsert.callCount).to.equal(1)
+  })
+
+  it('shows the finished result from its start and follows only the stream', function () {
+    const scrolled: number[] = []
+    const streaming = props({ phase: { name: 'streaming', reply: null, repairing: false }, versions: [] })
+    const { rerender, container } = render(<EquationCard {...streaming} />)
+    const body = container.querySelector('.ai-generator-card-body') as HTMLElement
+    let top = 0
+    Object.defineProperty(body, 'scrollHeight', { value: 500 })
+    Object.defineProperty(body, 'scrollTop', {
+      get: () => top,
+      set: (value: number) => { top = value; scrolled.push(value) },
+    })
+    rerender(<EquationCard {...streaming} title="more" />)
+    expect(top).to.equal(500)
+    rerender(<EquationCard {...props()} />)
+    expect(top).to.equal(0)
+    rerender(<EquationCard {...props({ title: 'again' })} />)
+    expect(top).to.equal(0)
+  })
 })

@@ -6,7 +6,7 @@ import { Info, Sparkle, Warning } from '@phosphor-icons/react'
 import OLButton from '@/shared/components/ol/ol-button'
 import OLIconButton from '@/shared/components/ol/ol-icon-button'
 import { GeneratorPhase } from '../../generator/types'
-import { useStickToBottom } from '../../hooks/use-stick-to-bottom'
+import { runsMainAction, useResultFocus, useResultScroll } from './result-window'
 import { TexGptPromptBar } from '../texgpt/texgpt-prompt-bar'
 import type { RetryingState } from '../../agent/agent-state'
 import { PopupStatusLine } from './streaming-text'
@@ -82,8 +82,10 @@ export function GeneratorCard(props: GeneratorCardProps) {
   const [copied, setCopied] = useState(false)
   const copiedTimer = useRef<number | undefined>(undefined)
   const bodyRef = useRef<HTMLDivElement>(null)
-  const { onScroll: onBodyScroll } = useStickToBottom(bodyRef)
+  const cardRef = useRef<HTMLDivElement>(null)
   const { phase, text, index, versionCount } = props
+  const { onScroll: onBodyScroll } = useResultScroll(bodyRef, phase.name === 'streaming')
+  const onFocus = useResultFocus(cardRef, phase.name)
 
   useEffect(() => () => window.clearTimeout(copiedTimer.current), [])
 
@@ -116,7 +118,7 @@ export function GeneratorCard(props: GeneratorCardProps) {
       else props.onDiscard()
       return
     }
-    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !insertDisabled) {
+    if (runsMainAction(event) && !insertDisabled) {
       event.preventDefault()
       props.onInsert()
     }
@@ -124,6 +126,8 @@ export function GeneratorCard(props: GeneratorCardProps) {
 
   return (
     <div
+      ref={cardRef}
+      onFocus={onFocus}
       className={classNames('ai-writing-tools-card ai-generator-card', props.className)}
       role="dialog"
       aria-label={text.label}

@@ -19,6 +19,24 @@ switch (process.argv.pop()) {
     console.log(retry('yarn workspaces focus --all --production'))
     console.log(removeUnusedArchives)
     break
+  case 'install-dev':
+    console.log('yarn config unset supportedArchitectures')
+    console.log('export CYPRESS_INSTALL_BINARY=0')
+    console.log(retry('yarn install'))
+    break
+  case 'pyodide':
+    console.log('pushd services/web')
+    console.log(retry('yarn pyodide:fetch'))
+    console.log('popd')
+    break
+  case 'compile-web':
+    console.log('pushd services/web')
+    console.log('yarn run precompile-pug &')
+    console.log('pug_precompile=$!')
+    console.log('yarn run webpack:production')
+    console.log('wait "$pug_precompile"')
+    console.log('popd')
+    break
   case 'compile':
     for (const service of services) {
       console.log('pushd', `services/${service.name}`)

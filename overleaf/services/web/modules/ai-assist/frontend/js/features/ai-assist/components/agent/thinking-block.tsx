@@ -141,6 +141,7 @@ export const ThinkingBlock: FC<{
       <div
         className={`ai-assist-thinking-body ${expanded ? 'is-expanded' : ''}`}
         aria-hidden={!expanded}
+        {...(!expanded && { inert: '' })}
       >
         <div
           ref={contentRef}

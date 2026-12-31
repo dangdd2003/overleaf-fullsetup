@@ -303,6 +303,20 @@ function prefersReducedMotion() {
 }
 
 /**
+ * A growing ghost in a short file is at the bottom of the scroller, which
+ * CodeMirror then stays stuck to, pushing the cursor's line out of sight. A
+ * line the author has scrolled away from is left alone.
+ */
+function keepInView(view: EditorView, pos: number): StateEffect<unknown>[] {
+  // The height map's figures: coordsAtPos would force a layout on every frame
+  const line = view.lineBlockAt(pos)
+  const top = view.documentTop + line.top
+  const box = view.scrollDOM.getBoundingClientRect()
+  const away = box.height > 0 && (top + line.height < box.top || top > box.bottom)
+  return away ? [] : [EditorView.scrollIntoView(pos, { y: 'nearest' })]
+}
+
+/**
  * Reveals the suggestion a word at a time on animation frames, like the
  * popups' streaming text, instead of in the chunks the network delivers.
  */
@@ -368,7 +382,12 @@ const revealPacer = ViewPlugin.fromClass(
 
       if (end > shown) {
         this.budget = Math.max(0, this.budget - (end - shown))
-        this.view.dispatch({ effects: revealTo.of({ id: value.id, shown: end }) })
+        this.view.dispatch({
+          effects: [
+            revealTo.of({ id: value.id, shown: end }),
+            ...keepInView(this.view, value.pos),
+          ],
+        })
       } else {
         this.schedule()
       }
@@ -484,7 +503,8 @@ export async function startSuggestion(
     return { status: 'empty', raw }
   }
   firstText()
-  view.dispatch({ effects: markReady.of({ id, text }) })
+  const { pos } = view.state.field(suggestionField)!
+  view.dispatch({ effects: [markReady.of({ id, text }), ...keepInView(view, pos)] })
   return { status: 'shown', raw }
 }
 

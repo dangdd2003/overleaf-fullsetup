@@ -1,4 +1,4 @@
-# System packages of base.Dockerfile, beside fonts
+# System packages of Dockerfile, beside fonts
 
 # Installing and building
 build-essential
@@ -45,9 +45,9 @@ lacheck
 default-jdk-headless
 
 # Libraries of Asymptote and xindy
-freeglut3
 libgl1
-libncurses5
+libglut3.12
+libncurses6
 libosmesa6
 
 # Perl programs of TeX Live
@@ -70,7 +70,6 @@ python3-matplotlib
 python3-numpy
 python3-openpyxl
 python3-pandas
-python3-pdfrw
 python3-pil
 python3-pygments
 python3-scipy
@@ -87,19 +86,18 @@ libcairo2-dev
 libcurl4-openssl-dev
 libfftw3-dev
 libfontconfig1-dev
-libfreetype6-dev
+libfreetype-dev
 libfribidi-dev
 libgdal-dev
 libgeos-dev
 libglpk-dev
-libglu1-mesa-dev
+libglu1-mesa
 libgmp-dev
 libgsl-dev
 libharfbuzz-dev
 liblapack-dev
 libmagick++-dev
 libmpfr-dev
-libnode-dev
 libpcre2-dev
 libproj-dev
 librsvg2-dev
@@ -108,5 +106,4 @@ libudunits2-dev
 libuv1-dev
 libxml2-dev
 libxt-dev
-tk-dev
 zlib1g-dev

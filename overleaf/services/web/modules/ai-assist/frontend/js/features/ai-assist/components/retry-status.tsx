@@ -5,6 +5,7 @@ import OLButton from '@/shared/components/ol/ol-button'
 import type { RetryingState } from '../agent/agent-state'
 import type { ProviderRetry } from '../providers/types'
 import { useRetryCountdown } from '../hooks/use-retry-countdown'
+import { describeRequestFailure } from '../providers/request-failure'
 
 type Translate = ReturnType<typeof useTranslation>['t']
 
@@ -23,15 +24,7 @@ export function retryingState(
   }
 }
 
-/**
- * "Retrying in 8s…", and "Retrying now…" once the countdown reaches 0.
- * `seconds` is what useRetryCountdown returned.
- */
-export function retryLabel(
-  t: Translate,
-  _retry: RetryingState,
-  seconds: number
-): string {
+function countdownLabel(t: Translate, seconds: number) {
   if (seconds > 0) {
     return t('ai_assist_retrying_in', {
       seconds: String(seconds),
@@ -41,6 +34,23 @@ export function retryLabel(
   return t('ai_assist_retrying_now', {
     defaultValue: 'Retrying now…',
   })
+}
+
+/**
+ * "Retrying in 8s…", and "Retrying now…" once the countdown reaches 0, after
+ * what went wrong when the provider answered with a status that says it.
+ * `seconds` is what useRetryCountdown returned.
+ */
+export function retryLabel(
+  t: Translate,
+  retry: RetryingState,
+  seconds: number
+): string {
+  const { status = 0 } = retry
+  const countdown = countdownLabel(t, seconds)
+  return status === 408 || status === 429 || status >= 500
+    ? `${describeRequestFailure({ status })} ${countdown}`
+    : countdown
 }
 
 /**

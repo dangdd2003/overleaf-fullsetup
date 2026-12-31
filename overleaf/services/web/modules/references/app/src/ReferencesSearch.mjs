@@ -21,15 +21,33 @@ const TIMEOUT_MS = 8000
 // instead of being searched for again
 const REVALIDATE_SECONDS = 60 * 60
 
+// Keeps the newest version seen, in one step
+rclient.defineCommand('referencesNoteVersion', {
+  numberOfKeys: 1,
+  lua: `
+local known = tonumber(redis.call('GET', KEYS[1]) or '0') or 0
+if known >= tonumber(ARGV[1]) then
+  return redis.call('EXPIRE', KEYS[1], ARGV[2])
+end
+return redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2])`,
+})
+
 const inFlight = new InFlight()
 
 // Part of every cache key of a provider, so that an unlinked account's results
-// are dropped with one write
+// are dropped with one write. It never repeats, and is kept for longer than
+// anything cached under the one before it (a day, in ProviderStatus.mjs).
+const GENERATION_SECONDS = 2 * 24 * 60 * 60
 const generationKey = (userId, provider) =>
   `references:search:generation:${provider}:${userId}`
 
 export async function dropSearchCache(userId, provider) {
-  await rclient.incr(generationKey(userId, provider))
+  await rclient.set(
+    generationKey(userId, provider),
+    crypto.randomUUID(),
+    'EX',
+    GENERATION_SECONDS
+  )
 }
 
 export const searchGeneration = async (userId, provider) =>
@@ -59,11 +77,9 @@ const knownVersion = async (account, library) =>
  * it are not used any more.
  */
 export async function noteZoteroVersion(account, library, version) {
-  const known = await knownVersion(account, library)
-  await rclient.set(
+  await rclient.referencesNoteVersion(
     versionKey(account, library),
-    String(Math.max(known, version)),
-    'EX',
+    version,
     REVALIDATE_SECONDS
   )
 }

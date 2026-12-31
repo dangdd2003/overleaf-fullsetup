@@ -5643,7 +5643,7 @@
   "ai_assist_writing_repeats_context": "Tulos toistaa tekstiä valinnan ympäriltä",
   "ai_assist_writing_tools": "Kirjoitustyökalut",
   "ai_assist_writing_tools_already_in_language": "Teksti on jo kielellä __language__.",
-  "ai_assist_writing_tools_back": "takaisin",
+  "ai_assist_writing_tools_back": "Takaisin",
   "ai_assist_writing_tools_cannot": "Tätä toimintoa ei voi soveltaa valittuun tekstiin.",
   "ai_assist_writing_tools_choose_settings": "Valitse asetukset:",
   "ai_assist_writing_tools_copied": "Kopioitu",
@@ -9063,5 +9063,18 @@
   "git_sync_synced": "Projekti synkronoitu palveluun __provider__.",
   "nextcloud_sync_invalid_server": "Tätä osoitetta ei voi käyttää. Anna julkinen HTTPS-osoite portissa 443 tai 8443.",
   "nextcloud_sync_server_redirects": "Tämä osoite ohjaa toiseen osoitteeseen. Anna Nextcloud-palvelimesi lopullinen osoite.",
-  "nextcloud_sync_server_unreachable": "Tästä osoitteesta ei löytynyt Nextcloud-palvelinta. Tarkista osoite ja yritä uudelleen."
+  "nextcloud_sync_server_unreachable": "Tästä osoitteesta ei löytynyt Nextcloud-palvelinta. Tarkista osoite ja yritä uudelleen.",
+  "ai_assist_tool_file_outdated": "Lopeta tiedoston __path__ muokkaaminen ja ota yhteyttä sivuston ylläpitäjään. Editorissa on vanhempi kopio kuin palvelimella. Tallennus voi epäonnistua tai korvata uudemman tekstin. Mitään ei muutettu.",
+  "ai_assist_tool_file_unsaved": "Muutos näkyy tiedostossa __path__, mutta palvelin ei ole tallentanut sitä. Lopeta tämän tiedoston muokkaaminen äläkä toista muutosta.",
+  "ai_assist_context_send_message": "Lähetä viesti päivittääksesi kontekstin käytön",
+  "ai_assist_empty_line_latex_reply": "Vastaus sisälsi LaTeX-koodia, joka ei toimi Typst-tiedostossa. Yritä uudelleen.",
+  "ai_assist_error_stop_failed": "Tekoälyn pysäyttäminen epäonnistui. Se saattaa yhä tehdä muutoksia.",
+  "ai_assist_tool_call_skipped": "Tämä vaihe ohitettiin, koska vastasit aiempaan pyyntöön.",
+  "ai_assist_tool_change_declined": "Hylkäsit tämän pyynnön.",
+  "ai_assist_tool_edit_ambiguous": "Muokattava teksti esiintyy tiedostossa __path__ useammin kuin kerran.",
+  "ai_assist_tool_edit_not_found": "Muokattavaa tekstiä ei löytynyt tiedostosta __path__.",
+  "ai_assist_tool_server_http": "Palvelin ei voinut suorittaa pyyntöä (HTTP __status__). Jos pyynnön oli tarkoitus muuttaa tiedostoa tai kommenttia, tarkista se ennen uutta yritystä. Muutos on saattanut jo tulla voimaan.",
+  "ai_assist_tool_server_timeout": "Palvelin ei vastannut ajoissa. Jos pyynnön oli tarkoitus muuttaa tiedostoa tai kommenttia, tarkista se ennen uutta yritystä. Muutos on saattanut jo tulla voimaan.",
+  "ai_assist_tool_storage_unavailable": "Projektin tallennustila ei vastannut. Mitään ei muutettu. Yritä vielä kerran. Jos se epäonnistuu uudelleen, lopeta.",
+  "ai_assist_tool_unavailable": "Tämä työkalu ei ole käytettävissä."
 }

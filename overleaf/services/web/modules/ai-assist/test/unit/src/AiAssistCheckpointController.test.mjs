@@ -353,6 +353,40 @@ describe('AiAssistCheckpointController', function () {
       ])
     })
 
+    it('tracks the undo only while tracked changes of the agent wait', async function () {
+      const mine = { changes: [{ metadata: { user_id: USER } }] }
+      const others = { changes: [{ metadata: { user_id: 'other' } }] }
+      const cases = [
+        [true, mine, true],
+        [true, others, false],
+        [true, {}, false],
+        [false, mine, false],
+      ]
+      for (const [isTracked, ranges, expected] of cases) {
+        const written = wrote('doc_1')
+        if (isTracked) written.doc_1.isTracked = true
+        mockCheckpointStore.getRewindCheckpoint.resolves({
+          files: { 'a.tex': { originalContent: 'a', docId: 'doc_1', isNew: false } },
+          written,
+        })
+        mockDocUpdater.getDocument.resolves({
+          lines: ['current line 1', 'current line 2'],
+          ranges,
+        })
+        mockDocUpdater.setDocument.resetHistory()
+        await controller.rewind(
+          mockReq({ body: { userMessageId: USER_MSG_ID, restoreCode: true } }),
+          mockRes()
+        )
+        const [, , , , , trackChanges, , undoing] =
+          mockDocUpdater.setDocument.firstCall.args
+        expect({ trackChanges, undoing }).to.deep.equal({
+          trackChanges: expected,
+          undoing: true,
+        })
+      }
+    })
+
     it('labels the version once, before the first change', async function () {
       const file = { originalContent: 'a', docId: 'doc_1', isNew: false }
       mockCheckpointStore.getRewindCheckpoint.resolves({
@@ -553,6 +587,26 @@ describe('AiAssistCheckpointController', function () {
       expect(res.body.transcript).to.deep.equal(truncated)
       expect(mockDocUpdater.setDocument.calledTwice).to.be.true
       expect(mockChatHistoryStore.truncateChat.calledOnce).to.be.true
+    })
+
+    it('counts a file as restored when only saving it failed', async function () {
+      mockCheckpointStore.getRewindCheckpoint.resolves({
+        userMessageId: USER_MSG_ID,
+        files: { 'a.tex': { originalContent: 'old', docId: 'd1', isNew: false } },
+        written: wrote('d1'),
+      })
+      mockDocUpdater.setDocument.callsFake(async (projectId, docId, userId, lines) => {
+        mockDocUpdater.getDocument.resolves({ lines })
+        throw new Error('request failed')
+      })
+      const res = mockRes()
+      await controller.rewind(
+        mockReq({ body: { userMessageId: USER_MSG_ID, restoreCode: true } }),
+        res
+      )
+      expect(res.statusCode).to.equal(200)
+      expect(res.body.restoredFiles).to.deep.equal(['a.tex'])
+      expect(res.body.failedFiles).to.deep.equal([])
     })
 
     it('responds 500 and does not truncate when every file failed', async function () {

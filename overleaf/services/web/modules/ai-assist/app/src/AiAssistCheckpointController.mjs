@@ -238,37 +238,51 @@ export class AiAssistCheckpointController {
    * `original` is null for a file that the rewind would delete.
    */
   async #judge(projectId, written, docId, original) {
-    const { lines, version } = await this.docUpdater.getDocument(
+    const { lines, version, ranges } = await this.docUpdater.getDocument(
       projectId,
       docId,
       -1
     )
     const reason = reasonToKeep(written, docId, lines.join('\n'), original)
-    return { lines, version, reason }
+    return { lines, version, ranges, reason }
   }
 
   // Gives the document its old text, unless someone wrote in it: then the
   // reason is returned. The write is refused if the text moves on in between.
   // Undoing, so that putting back text a tracked change replaced also
-  // clears that tracked change
+  // clears that tracked change. Tracked as long as the agent's own tracked
+  // changes wait: only so does each part of them cancel out, and what others
+  // suggested stays a suggestion. Once they are accepted it is a plain change.
   async #restoreText({ projectId, userId }, written, docId, content) {
-    const { version, reason } = await this.#judge(
+    const { version, ranges, reason } = await this.#judge(
       projectId,
       written,
       docId,
       content ?? ''
     )
     if (reason) return reason
-    const result = await this.docUpdater.setDocument(
-      projectId,
-      docId,
-      userId,
-      (content ?? '').split('\n'),
-      'ai-assist',
-      false,
-      version,
-      true
+    const trackChanges = Boolean(
+      written?.[docId]?.isTracked &&
+        ranges?.changes?.some(({ metadata }) => metadata?.user_id === userId)
     )
+    let result
+    try {
+      result = await this.docUpdater.setDocument(
+        projectId,
+        docId,
+        userId,
+        (content ?? '').split('\n'),
+        'ai-assist',
+        trackChanges,
+        version,
+        true
+      )
+    } catch (err) {
+      // The live text is changed before it is saved, and saved again later
+      const text = await this.#getText(projectId, docId).catch(() => null)
+      if (text !== (content ?? '')) throw err
+      logger.warn({ err, projectId, docId }, '[AiAssist] file restored but not saved yet')
+    }
     return result?.versionConflict ? 'edited' : null
   }
 

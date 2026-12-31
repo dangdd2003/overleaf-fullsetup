@@ -5630,7 +5630,7 @@
   "ai_assist_writing_repeats_context": "Výsledek opakuje text z okolí výběru",
   "ai_assist_writing_tools": "Nástroje pro psaní",
   "ai_assist_writing_tools_already_in_language": "Text je již v jazyce __language__.",
-  "ai_assist_writing_tools_back": "zpět",
+  "ai_assist_writing_tools_back": "Zpět",
   "ai_assist_writing_tools_cannot": "Tuto akci nelze použít na vybraný text.",
   "ai_assist_writing_tools_choose_settings": "Vyberte nastavení:",
   "ai_assist_writing_tools_copied": "Zkopírováno",
@@ -9063,5 +9063,18 @@
   "git_sync_synced": "Projekt synchronizován s __provider__.",
   "nextcloud_sync_invalid_server": "Tuto adresu nelze použít. Zadejte veřejnou adresu HTTPS na portu 443 nebo 8443.",
   "nextcloud_sync_server_redirects": "Tato adresa přesměrovává na jinou. Zadejte konečnou adresu svého serveru Nextcloud.",
-  "nextcloud_sync_server_unreachable": "Na této adrese nebyl nalezen žádný server Nextcloud. Zkontrolujte ji a zkuste to znovu."
+  "nextcloud_sync_server_unreachable": "Na této adrese nebyl nalezen žádný server Nextcloud. Zkontrolujte ji a zkuste to znovu.",
+  "ai_assist_tool_file_outdated": "Přestaňte upravovat __path__ a kontaktujte správce webu. Editor má starší kopii než server. Uložení může selhat nebo přepsat novější text. Nic se nezměnilo.",
+  "ai_assist_tool_file_unsaved": "Změna je v souboru __path__ viditelná, ale server ji neuložil. Přestaňte tento soubor upravovat a změnu neopakujte.",
+  "ai_assist_context_send_message": "Pošlete zprávu pro aktualizaci využití kontextu",
+  "ai_assist_empty_line_latex_reply": "Odpověď byla ve formátu LaTeX, který v souboru Typst nefunguje. Zkuste to prosím znovu.",
+  "ai_assist_error_stop_failed": "Nepodařilo se zastavit AI. Může stále provádět změny.",
+  "ai_assist_tool_call_skipped": "Tento krok byl přeskočen, protože jste odpověděli na předchozí požadavek.",
+  "ai_assist_tool_change_declined": "Odmítli jste tento požadavek.",
+  "ai_assist_tool_edit_ambiguous": "Text k úpravě se v souboru __path__ vyskytuje více než jednou.",
+  "ai_assist_tool_edit_not_found": "V souboru __path__ se nepodařilo najít text k úpravě.",
+  "ai_assist_tool_server_http": "Server nemohl požadavek dokončit (HTTP __status__). Pokud požadavek měnil soubor nebo komentář, před dalším pokusem jej zkontrolujte. Změna již mohla být provedena.",
+  "ai_assist_tool_server_timeout": "Server neodpověděl včas. Pokud požadavek měnil soubor nebo komentář, před dalším pokusem jej zkontrolujte. Změna již mohla být provedena.",
+  "ai_assist_tool_storage_unavailable": "Úložiště projektu neodpovědělo. Nic se nezměnilo. Zkuste to ještě jednou. Pokud se to znovu nezdaří, přestaňte.",
+  "ai_assist_tool_unavailable": "Tento nástroj není dostupný."
 }

@@ -95,8 +95,14 @@ export type AttachmentRef = {
   to?: number
 }
 
-/** What the transcript holds after it. `text: null` means the file is gone. */
-export type Attachment = AttachmentRef & { text: string | null }
+/**
+ * What the transcript holds after it. `text: null` means the file is gone, or
+ * that it has no text (`isBinary`).
+ */
+export type Attachment = AttachmentRef & {
+  text: string | null
+  isBinary?: boolean
+}
 
 export type { CacheHints, Limits } from '../../providers/types'
 

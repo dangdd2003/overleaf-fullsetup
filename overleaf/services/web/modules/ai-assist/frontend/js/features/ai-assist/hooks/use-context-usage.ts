@@ -25,10 +25,20 @@ export function useContextUsage(transcript: TranscriptEntry[], chatModel?: ChatM
       void initServerSettings({ refresh: true })
     }
   }, [modelRole])
-  return useMemo(() => settings?.model ? computeContextUsage({
+  const usage = useMemo(() => settings?.model ? computeContextUsage({
     transcript,
     limits: resolveLimits(settings),
     model: settings.model,
     modelRole,
   }) : null, [transcript, settings, modelRole])
+  // The administrator can change the limits while this page is open. Read them
+  // again when the last run had others, and before a full chat is compacted.
+  const last = usage?.breakdown
+  const lastLimits = last && (last.contextWindow !== usage.contextWindow || last.maxOutputTokens !== usage.maxOutputTokens)
+    ? `${last.contextWindow}/${last.maxOutputTokens}` : null
+  const isFilling = usage !== null && usage.state !== 'ok'
+  useEffect(() => {
+    if (lastLimits || isFilling) void initServerSettings({ refresh: true })
+  }, [lastLimits, isFilling])
+  return usage
 }

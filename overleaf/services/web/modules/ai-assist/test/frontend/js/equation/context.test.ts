@@ -250,4 +250,11 @@ describe('equation: context', function () {
     expect(lineIndent('a\n    b c', 8)).to.equal('    ')
     expect(lineIndent('a\nb', 2)).to.equal('')
   })
+
+  it('never takes bibliography lines into the passage', function () {
+    const doc = 'We hope you find it useful!\n\n\\bibliographystyle{alpha}\n\\bibliography{sample}'
+    const pos = doc.indexOf('\n\n') + 1
+    const where: CursorWhere = { kind: 'text', container: 'text', from: 0, to: doc.length }
+    expect(findPassage(doc, { from: pos, to: pos }, where).after).to.equal('')
+  })
 })

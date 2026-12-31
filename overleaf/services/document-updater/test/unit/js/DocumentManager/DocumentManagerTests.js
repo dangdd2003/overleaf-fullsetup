@@ -22,6 +22,7 @@ describe('DocumentManager', function () {
         getPreviousDocOps: sinon.stub(),
         putDocInMemory: sinon.stub().resolves(),
         removeDocFromMemory: sinon.stub().resolves(),
+        removeDocOps: sinon.stub().resolves(),
         renameDoc: sinon.stub().resolves(),
         updateCommentState: sinon.stub().resolves(),
         updateDocument: sinon.stub().resolves(),
@@ -38,6 +39,12 @@ describe('DocumentManager', function () {
         getDoc: sinon.stub(),
         setDoc: sinon.stub().resolves(),
       },
+    }
+    this.StaleCopyGuard = {
+      isStale: sinon.stub().resolves(false),
+      noteSave: sinon.stub(),
+      markChecked: sinon.stub(),
+      forget: sinon.stub(),
     }
     this.HistoryManager = {
       flushProjectChangesAsync: sinon.stub(),
@@ -70,6 +77,7 @@ describe('DocumentManager', function () {
         './RedisManager': this.RedisManager,
         './ProjectHistoryRedisManager': this.ProjectHistoryRedisManager,
         './PersistenceManager': this.PersistenceManager,
+        './StaleCopyGuard': this.StaleCopyGuard,
         './HistoryManager': this.HistoryManager,
         './Metrics': this.Metrics,
         './DiffCodec': this.DiffCodec,
@@ -260,6 +268,19 @@ describe('DocumentManager', function () {
           this.lastUpdatedBy
         )
       })
+
+      it('should note the save before it is sent', function () {
+        sinon.assert.calledWithExactly(
+          this.StaleCopyGuard.noteSave,
+          this.doc_id,
+          this.version,
+          this.lines
+        )
+        sinon.assert.callOrder(
+          this.StaleCopyGuard.noteSave,
+          this.PersistenceManager.promises.setDoc
+        )
+      })
     })
 
     describe('when the document is not in Redis', function () {
@@ -284,6 +305,64 @@ describe('DocumentManager', function () {
       it('should not write anything to the persistence layer', function () {
         this.PersistenceManager.promises.setDoc.called.should.equal(false)
       })
+    })
+  })
+
+  describe('a doc in redis that is older than the stored one', function () {
+    beforeEach(function () {
+      this.StaleCopyGuard.isStale.resolves(true)
+      this.stored = { lines: ['newer'], version: 50, pathname: this.pathname }
+      this.PersistenceManager.promises.getDoc.resolves(this.stored)
+      this.inRedis = unflushedTime =>
+        this.RedisManager.promises.getDoc.resolves({
+          lines: this.lines,
+          version: this.version,
+          unflushedTime,
+        })
+    })
+
+    it('is loaded again when it has no unsaved changes', async function () {
+      this.inRedis(null)
+      const doc = await this.DocumentManager.promises.getDoc(
+        this.project_id,
+        this.doc_id
+      )
+      expect(doc).to.include({ version: 50, alreadyLoaded: false })
+      expect(doc.lines).to.deep.equal(['newer'])
+      sinon.assert.callOrder(
+        this.RedisManager.promises.removeDocOps,
+        this.RedisManager.promises.removeDocFromMemory,
+        this.RedisManager.promises.putDocInMemory
+      )
+    })
+
+    it('is refused, and kept, when it has unsaved changes', async function () {
+      this.inRedis(this.unflushedTime)
+      const { promises } = this.DocumentManager
+      const ids = [this.project_id, this.doc_id]
+      await expect(promises.getDoc(...ids)).to.be.rejectedWith(
+        Errors.StaleDocError
+      )
+      await expect(promises.flushDocIfLoaded(...ids)).to.be.rejectedWith(
+        Errors.StaleDocError
+      )
+      await expect(promises.flushAndDeleteDoc(...ids, {})).to.be.rejectedWith(
+        Errors.StaleDocError
+      )
+      sinon.assert.notCalled(this.PersistenceManager.promises.setDoc)
+      sinon.assert.notCalled(this.RedisManager.promises.removeDocFromMemory)
+    })
+
+    it('can be dropped with its unsaved changes', async function () {
+      this.inRedis(this.unflushedTime)
+      await this.DocumentManager.promises.flushAndDeleteDoc(
+        this.project_id,
+        this.doc_id,
+        { ignoreFlushErrors: true }
+      )
+      sinon.assert.notCalled(this.PersistenceManager.promises.setDoc)
+      sinon.assert.calledOnce(this.RedisManager.promises.removeDocFromMemory)
+      sinon.assert.calledWith(this.StaleCopyGuard.forget, this.doc_id)
     })
   })
 

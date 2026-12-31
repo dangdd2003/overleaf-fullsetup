@@ -1,4 +1,4 @@
-# System packages of base.Dockerfile, beside fonts
+# System packages of Dockerfile, beside fonts
 
 # Installing and building
 build-essential

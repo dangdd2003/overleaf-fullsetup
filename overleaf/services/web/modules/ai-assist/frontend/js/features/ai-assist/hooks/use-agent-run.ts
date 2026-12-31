@@ -52,7 +52,11 @@ import {
   setDetachedRun,
 } from '../agent/background/background-run-client'
 import { followDetachedRun } from '../agent/background/detached-run-follower'
-import { saveConversation } from '../agent/conversation-store'
+import {
+  saveConversation,
+  withFailure,
+  withoutFailure,
+} from '../agent/conversation-store'
 import { dispatchPdfResultHighlights } from '../pdf/result-highlights'
 
 const REPLAY_SETTLE_MS = 250
@@ -136,6 +140,8 @@ export function useAgentRun({
   const isFix = source === 'suggest-fix'
   const startGeneration = useRef(0)
   const currentRunIdRef = useRef<string | null>(null)
+  // A run whose Stop did not reach the server, so that Stop can be tried again
+  const unstoppedRunIdRef = useRef<string | null>(null)
   // The last event of the followed run that the transcript holds
   const lastSeqRef = useRef(0)
   const streamCleanupRef = useRef<(() => void) | null>(null)
@@ -486,13 +492,17 @@ export function useAgentRun({
   }, [])
 
   const stop = useCallback(async () => {
-    const runId = currentRunIdRef.current
+    const runId = currentRunIdRef.current ?? unstoppedRunIdRef.current
     const cleanup = streamCleanupRef.current
+    const end = runEndRef.current
     currentRunIdRef.current = null
-    ++startGeneration.current
-    if (!isFix && getStoredActiveRunId(projectId) === runId) {
-      setStoredActiveRunId(projectId, null)
-    }
+    unstoppedRunIdRef.current = null
+    const generation = ++startGeneration.current
+    const isStored = !isFix && getStoredActiveRunId(projectId) === runId
+    const startedAt = getStoredActiveRunStartedAt(projectId) ?? undefined
+    const runChatId = getStoredActiveRunChatId(projectId) ?? undefined
+    if (isStored) setStoredActiveRunId(projectId, null)
+    let isUnstopped = false
     setApprovalContext(null)
     setState(current => ({
       ...current,
@@ -502,22 +512,43 @@ export function useAgentRun({
       error: null,
     }))
     if (runId) {
-      await stopBackgroundRun(runId).catch(() => {})
+      await stopBackgroundRun(runId).catch(err => {
+        debugConsole.warn('Failed to stop the background run:', err)
+        isUnstopped = true
+      })
       // Events the run sent before it saw the stop are still arriving, among
       // them results of tools it had already run and sent to the provider.
       // The next run is rebuilt from this transcript, so it needs them to
       // send the same messages and read them from the cache. The run ends
       // its stream once it has stopped; a send waits on that too.
       await whenRunEnded(STOP_WAIT_MS)
+      // It ended all the same
+      if (end && runEndRef.current !== end) isUnstopped = false
     }
     // A chat opened meanwhile follows a run of its own, which is left alone
     if (streamCleanupRef.current !== cleanup) return
     streamCleanupRef.current?.()
     streamCleanupRef.current = null
     runEndRef.current?.settle()
+    // Another start or Stop has taken over since
+    if (generation !== startGeneration.current) isUnstopped = false
+    if (isUnstopped) {
+      unstoppedRunIdRef.current = runId
+      // As it may still be going, a reload follows it again
+      if (isStored) setStoredActiveRunId(projectId, runId, startedAt, runChatId)
+    }
     setState(current => ({
       ...current,
       transcript: cancelPendingToolCalls(current.transcript),
+      ...(isUnstopped
+        ? {
+            stoppedByUser: false,
+            error: {
+              code: 'stopFailed',
+              message: 'The run could not be stopped.',
+            },
+          }
+        : {}),
     }))
   }, [projectId, isFix, whenRunEnded])
 
@@ -536,7 +567,8 @@ export function useAgentRun({
         : []
       return startBackgroundRun({
         projectId,
-        transcript: payload,
+        // An earlier failure is for the panel, never for the model
+        transcript: withoutFailure(payload),
         providerSettings: assistantSettings,
         webSearchEnabled: isFix
           ? isWebToolsAvailable()
@@ -560,7 +592,7 @@ export function useAgentRun({
 
   const run = useCallback(
     async (
-      transcript: TranscriptEntry[],
+      input: TranscriptEntry[],
       overrides: {
         /** A `/compact` run: summarizes the chat, no tools, no reply. */
         compact?: { trigger: 'manual' | 'auto'; instructions?: string }
@@ -568,6 +600,8 @@ export function useAgentRun({
         modelOverride?: 'fast' | 'advanced'
       } = {}
     ): Promise<boolean | undefined> => {
+      // A new attempt: the failure the chat ended on no longer stands
+      const transcript = withoutFailure(input)
       const compact = overrides.compact
       const modelOverride = overrides.modelOverride
       // The chat this run belongs to. The panel may move to another chat while
@@ -586,6 +620,14 @@ export function useAgentRun({
       activeFallbackFromRef.current = fallbackFrom
       const assistant = AiAssistant.fromStoredSettings(runModel)
       if (!assistant) {
+        // The caller already shows the run as going
+        if (leftChat()) return
+        setState(current => ({
+          ...current,
+          transcript,
+          running: false,
+          error: { code: 'noProvider', message: 'No AI provider is available.' },
+        }))
         return
       }
       if (!hasConsented()) {
@@ -852,7 +894,12 @@ export function useAgentRun({
         }
       }
       setStoredActiveRunId(projectId, runId, startedAt, runChatId)
-      setState(current => ({ ...current, running: true, error: null }))
+      setState(current => ({
+        ...current,
+        running: true,
+        error: null,
+        transcript: withoutFailure(current.transcript),
+      }))
       setCatchingUp(true)
       let replaying = since === 0
       const finish = () => {
@@ -947,6 +994,18 @@ export function useAgentRun({
     },
     [projectId, isFix, startServerRun]
   )
+
+  // However a run failed, the chat keeps that it did, for when it is reopened
+  useEffect(() => {
+    if (state.running || !state.error) return
+    setState(current => {
+      if (current.running) return current
+      const transcript = withFailure(current.transcript, current.error)
+      return transcript === current.transcript
+        ? current
+        : { ...current, transcript }
+    })
+  }, [state.running, state.error])
 
   // Reconnect on mount if a background run is in progress
   useEffect(() => {

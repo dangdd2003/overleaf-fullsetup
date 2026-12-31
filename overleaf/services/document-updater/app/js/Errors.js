@@ -3,6 +3,8 @@ const OError = require('@overleaf/o-error')
 class NotFoundError extends OError {}
 class DeletionReservedError extends NotFoundError {}
 class OpRangeNotAvailableError extends OError {}
+// when the doc in redis is older than the stored one, and has unsaved changes
+class StaleDocError extends OError {}
 class ProjectStateChangedError extends OError {}
 class DeleteMismatchError extends OError {}
 class FileTooLargeError extends OError {}
@@ -23,6 +25,7 @@ module.exports = {
   NotFoundError,
   DeletionReservedError,
   OpRangeNotAvailableError,
+  StaleDocError,
   ProjectStateChangedError,
   DeleteMismatchError,
   FileTooLargeError,

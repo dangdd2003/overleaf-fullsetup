@@ -217,6 +217,12 @@ export type ContextUsageSnapshot = {
   thresholds: ContextThresholds
   /** True when `usedTokens` is anchored on provider-reported usage. */
   exact: boolean
+  /**
+   * No request of this model is on record (a new chat, or a model just
+   * switched to), so the estimate lacks the system prompt and tools and is not
+   * shown. A chat that looks nearly full even so is still shown as such.
+   */
+  unmeasured?: boolean
   /** The latest provider usage, when any. */
   usage?: ProviderUsage
   /** Whether the latest request still has automatic compaction enabled (legacy: true). */

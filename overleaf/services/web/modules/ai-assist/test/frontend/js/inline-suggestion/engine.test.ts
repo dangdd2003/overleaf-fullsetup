@@ -372,4 +372,18 @@ describe('inline suggestions: engine', function () {
     expect(pressWith(view, 'ArrowRight', { ctrlKey: true })).to.equal(false)
     view.destroy()
   })
+
+  it("keeps the cursor's line in view while the ghost grows", async function () {
+    const view = makeView('', 0)
+    let kept = 0
+    const dispatch = view.dispatch.bind(view)
+    view.dispatch = ((...specs: any[]) => {
+      for (const spec of specs) {
+        kept += [spec.effects ?? []].flat().filter((effect: any) => effect.value?.range?.head === 0).length
+      }
+      dispatch(...specs)
+    }) as typeof view.dispatch
+    await showReady(view, 0, 'one\ntwo\nthree')
+    expect(kept).to.be.greaterThan(1)
+  })
 })

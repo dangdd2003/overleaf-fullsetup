@@ -37,7 +37,7 @@ const COMMENT_START = /(?<!\\)%/
 
 /** Lines a passage never crosses. */
 const HARD_STOP_LINE =
-  /^\s*(?:$|%|\\(?:begin|end)\s*\{|\\(?:part|chapter|section|subsection|subsubsection|paragraph|subparagraph)\*?\s*[[{]|\\\[|\\\]|\$\$)/
+  /^\s*(?:$|%|\\(?:begin|end)\s*\{|\\(?:part|chapter|section|subsection|subsubsection|paragraph|subparagraph)\*?\s*[[{]|\\(?:documentclass|usepackage|input|include|bibliography|bibliographystyle|addbibresource|printbibliography|maketitle|tableofcontents|appendix|newpage|clearpage|label)(?![A-Za-z])|\\\[|\\\]|\$\$)/
 
 /** Things that end one stretch of text and start another inside a line. */
 const IN_LINE_STOP =

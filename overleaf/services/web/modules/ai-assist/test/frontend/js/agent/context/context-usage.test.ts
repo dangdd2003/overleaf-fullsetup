@@ -449,6 +449,17 @@ describe('computeContextUsage', function () {
     expect(sumCategories(snapshot)).to.equal(200000)
   })
 
+  it('is unmeasured until the chosen model has reported, unless the chat already looks full', function () {
+    const run = (transcript: TranscriptEntry[], modelRole: 'fast' | 'advanced') =>
+      computeContextUsage({ transcript, limits: LIMITS, model: 'm', modelRole }).unmeasured
+    const measured = usage({ inputTokens: 5000, modelRole: 'fast', model: 'm' })
+    const chat = [user('1', 'hello'), assistant('2', { usage: measured })]
+    expect(run([], 'fast')).to.equal(true)
+    expect(run(chat, 'fast')).to.equal(false)
+    expect(run(chat, 'advanced')).to.equal(true)
+    expect(run([user('1', 'word '.repeat(400000))], 'fast')).to.equal(false)
+  })
+
   it('follows the saved limits over an older breakdown, so a model switch shows at once', function () {
     const transcript = [
       user('u1', 'hi'),
@@ -475,11 +486,25 @@ describe('computeContextUsage', function () {
     expect(sumCategories(snapshot)).to.equal(200000)
   })
 
+  it('keeps the counts of the same model when only its limits were changed', function () {
+    const model = 'custom-model'
+    const before = { contextWindow: 200000, maxOutputTokens: 4096, provider: 'openai', model, modelRole: 'advanced' as const }
+    const snapshot = computeContextUsage({ transcript: [
+      user('u', 'hello'), assistant('a', {
+        contextBreakdown: breakdown({ ...before, builtinTools: 1000, step: 1 }),
+        usage: usage({ ...before, inputTokens: 90000, step: 1 }),
+      }),
+    ], limits: { ...before, contextWindow: 1000000 }, model, modelRole: 'advanced' })
+    expect(snapshot.contextWindow).to.equal(1000000)
+    expect(snapshot.usedTokens).to.be.at.least(90000)
+    expect(tokensOf(snapshot, 'systemTools')).to.be.at.least(1000)
+  })
+
   it('rejects exact counts and thresholds from the other slot, even if its model ID matches', function () {
     const model = 'custom-model'
     const limits = { contextWindow: 128000, maxOutputTokens: 4096, provider: 'openai', model }
     const identity = { ...limits, modelRole: 'fast' as const }
-    for (const wrong of [{ modelRole: 'advanced' as const }, { provider: 'google' }, { contextWindow: 1000000 }, { maxOutputTokens: 8192 }, { model: 'old-model' }, { modelRole: undefined }]) {
+    for (const wrong of [{ modelRole: 'advanced' as const }, { provider: 'google' }, { model: 'old-model' }, { modelRole: undefined }]) {
       const prior = { ...identity, ...wrong }
       const snapshot = computeContextUsage({ transcript: [
         user('u', 'a'.repeat(400)), assistant('a', {

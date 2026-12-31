@@ -6,7 +6,7 @@ import OLButton from '@/shared/components/ol/ol-button'
 import OLIconButton from '@/shared/components/ol/ol-icon-button'
 import { AgentMessage } from '../../providers/types'
 import { ParsedReply } from '../../texgpt/parse-output'
-import { useStickToBottom } from '../../hooks/use-stick-to-bottom'
+import { useResultScroll } from '../generator/result-window'
 import { TexGptWarning } from '../../texgpt/checks'
 import { DiffText } from '../writing-tools/diff-text'
 import { RevealBox } from '../reveal-box'
@@ -191,7 +191,7 @@ export function TexGptResult(props: TexGptResultProps) {
   const [copied, setCopied] = useState(false)
   const copiedTimer = useRef<number | undefined>(undefined)
   const bodyRef = useRef<HTMLDivElement>(null)
-  const { onScroll: onBodyScroll } = useStickToBottom(bodyRef)
+  const { onScroll: onBodyScroll } = useResultScroll(bodyRef, props.phase.name === 'streaming')
   const { phase, versions, index } = props
   const current = versions[index]
   const streaming = phase.name === 'streaming'
@@ -280,7 +280,7 @@ export function TexGptResult(props: TexGptResultProps) {
         leadingIcon="arrow_back_ios_new"
         onClick={props.onBack}
       >
-        {t('ai_assist_writing_tools_back', 'back')}
+        {t('ai_assist_writing_tools_back', 'Back')}
       </OLButton>
 
       <div

@@ -1,6 +1,7 @@
 import { expect } from 'chai'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import fetchMock from 'fetch-mock'
+import i18next from 'i18next'
 import { ChatHistoryMenu } from '../../../../../frontend/js/features/ai-assist/components/agent/chat-history-menu'
 import { resetDocumentFocus } from '../../helpers/document-focus'
 
@@ -193,5 +194,64 @@ describe('ChatHistoryMenu floating', function () {
     fireEvent.mouseDown(document.body)
     expect(screen.queryByText('Original title')).to.be.null
     expect(screen.queryByRole('tooltip')).to.be.null
+  })
+})
+
+describe('ChatHistoryMenu search', function () {
+  const updatedAt = new Date(new Date().setHours(18, 8, 0, 0)).getTime()
+
+  beforeEach(function () {
+    fetchMock.removeRoutes().clearHistory()
+    fetchMock.get(`/ai-assist/projects/${PROJECT}/chats`, {
+      chats: ['Fix the table', 'Write the intro'].map((title, index) => ({
+        id: `chat_${index}`,
+        title,
+        createdAt: 1,
+        updatedAt,
+        messageCount: 1,
+      })),
+    })
+  })
+
+  afterEach(async function () {
+    await i18next.changeLanguage('en')
+    fetchMock.removeRoutes().clearHistory()
+    resetDocumentFocus()
+  })
+
+  async function openMenu() {
+    render(
+      <ChatHistoryMenu
+        projectId={PROJECT}
+        activeChatId="other"
+        onOpen={() => {}}
+        onDelete={async () => {}}
+      />
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Chat history' }))
+    return (await screen.findByRole('textbox')) as HTMLInputElement
+  }
+
+  it('filters by title, with the keyboard, and says when nothing matches', async function () {
+    const search = await openMenu()
+    expect(document.activeElement).to.equal(search)
+
+    fireEvent.change(search, { target: { value: 'INTRO' } })
+    expect(screen.queryByText('Fix the table')).to.equal(null)
+    fireEvent.keyDown(search, { key: 'ArrowDown' })
+    expect(document.activeElement?.textContent).to.contain('Write the intro')
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowUp' })
+    expect(document.activeElement).to.equal(search)
+
+    fireEvent.change(search, { target: { value: 'zzz' } })
+    expect(screen.getByText('No results found')).to.exist
+    fireEvent.keyDown(search, { key: 'Escape' })
+    expect(screen.queryByRole('menu')).to.equal(null)
+  })
+
+  it("writes the time in the interface's language", async function () {
+    await i18next.changeLanguage('vi')
+    await openMenu()
+    expect(screen.getAllByText('18:08')).to.have.length(2)
   })
 })

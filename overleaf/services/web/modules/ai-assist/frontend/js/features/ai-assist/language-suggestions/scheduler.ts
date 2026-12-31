@@ -484,8 +484,13 @@ export class Scheduler {
     this.pass = null
     if (this.failed) return { kind: 'error', message: this.failed }
     const onScreen = this.deps.getOnScreen()
+    // A sentence the model twice left unanswered is not asked again: waiting
+    // for it would never end
     const unchecked = this.units().some(
-      unit => overlaps(onScreen, unit) && !this.known(context, unit)
+      unit =>
+        overlaps(onScreen, unit) &&
+        !this.known(context, unit) &&
+        !this.unanswered.has(cacheKey(context, unit.hash))
     )
     return { kind: unchecked ? 'waiting' : 'idle' }
   }

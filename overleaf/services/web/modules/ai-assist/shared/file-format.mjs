@@ -5,7 +5,7 @@
 
 const EXTENSIONS = {
   latex:
-    'tex latex ltx sty cls clo def ldf lco dtx ins inc tikz pgf bbx cbx lbx dbx fd bbl xmpdata pdf_tex pdf_t eps_tex rtex rnw lhs',
+    'tex latex ltx sty cls clo def ldf lco dtx ins inc tikz pgf bbx cbx lbx dbx fd bbl xmpdata pdf_tex pdf_t eps_tex rtex rnw lhs hak brf hva pstex pstex_t gin fontspec pygstyle pygtex ps_tex',
   typst: 'typ',
   bib: 'bib bibtex',
   markdown: 'md markdown rmd qmd',

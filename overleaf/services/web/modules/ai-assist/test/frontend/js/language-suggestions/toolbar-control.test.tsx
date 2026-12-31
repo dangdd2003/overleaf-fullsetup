@@ -123,6 +123,19 @@ describe('language suggestions: toolbar control', function () {
     view.destroy()
   })
 
+  it('shows no tooltip over the card a button opened', async function () {
+    const { view } = renderToolbar()
+    const button = await screen.findByRole('button', {
+      name: '2 language suggestions',
+    })
+    // Clicked before the tooltip's delay ran out
+    fireEvent.mouseOver(button)
+    fireEvent.click(button)
+    await new Promise(resolve => window.setTimeout(resolve, 400))
+    expect(screen.queryByRole('tooltip')).to.equal(null)
+    view.destroy()
+  })
+
   it('leaves a toolbar that is too narrow, and comes back', async function () {
     const original = globalThis.ResizeObserver
     let resized: () => void = () => {}

@@ -40,7 +40,7 @@ function DiffFileHeader({
   isCancelled,
 }: {
   call: ToolCallRecord
-  line: number
+  line?: number
   isRejected: boolean
   isFeedback: boolean
   isCancelled: boolean
@@ -106,7 +106,7 @@ function DiffResultView({
   args: any
   oldText: string
   newText: string
-  startLine: number
+  startLine: number | null
 }) {
   const { t } = useTranslation()
   const openFile = useOpenFileInEditor()
@@ -120,7 +120,7 @@ function DiffResultView({
     >
       <DiffFileHeader
         call={call}
-        line={startLine}
+        line={startLine ?? undefined}
         isRejected={isRejected}
         isFeedback={isFeedback}
         isCancelled={isCancelled}
@@ -132,13 +132,19 @@ function DiffResultView({
         path={args.path}
         onLineClick={line => args.path && openFile(args.path, line)}
       />
-      {result?.note && (
+      {isRejected && (
+        <div className="ai-assist-tool-detail-note">
+          {rejectionText(result.message, t)}
+        </div>
+      )}
+      {/* An applied edit's note is the tool's, not the user's */}
+      {result?.status === 'rejected' && result.note && (
         <div className={isRejected ? "ai-assist-tool-detail-note ai-assist-tool-detail-rejection" : "ai-assist-tool-detail-note"}>
           <strong>{t('ai_assist_user_reason', 'User note:')}</strong>{' '}
           {result.note}
         </div>
       )}
-      {!isFeedback && result?.message && (
+      {result?.status === 'applied' && result.message && (
         <div className="ai-assist-tool-detail-note">{result.message}</div>
       )}
     </div>
@@ -178,8 +184,7 @@ function WebToolError({ call, result }: { call: ToolCallRecord; result: any }) {
   const args = (call.args ?? {}) as any
   const url = typeof result?.url === 'string' ? result.url : args.url
   const tool = call.name === 'web_search' ? 'web_search' : 'web_fetch'
-  const failure = describeWebFailure(
-    tool,
+  const error =
     typeof result?.error === 'string'
       ? result.error
       : typeof result === 'string'
@@ -187,7 +192,14 @@ function WebToolError({ call, result }: { call: ToolCallRecord; result: any }) {
         : t(
           'ai_assist_web_request_failed',
           'The request failed.'
-        ),
+        )
+  const failure = describeWebFailure(
+    tool,
+    // Without the closing sentences that are orders to the model
+    error.replace(
+      /\s*(Its search snippet is included;[^]*|Read another result instead\.|Read pages with web_fetch instead\.|Do not retry; tell the user\.)$/,
+      ''
+    ),
     url
   )
   return (
@@ -884,6 +896,14 @@ function PdfOverviewDetail({
 }
 
 // Some stored results have only the model-facing error, without an error code.
+function serverToolError(error: string, t: TranslateFn) {
+  if (error.startsWith('The server did not answer in time. If this call changes a file or a comment,')) {
+    return t('ai_assist_tool_server_timeout')
+  }
+  const http = /^The server could not complete this call \(HTTP (\d{3})\)\. If this call changes a file or a comment,/.exec(error)
+  if (http) return t('ai_assist_tool_server_http', { status: http[1] })
+}
+
 function fileOperationError(
   tool: string,
   status: unknown,
@@ -910,6 +930,17 @@ function fileOperationError(
     if (error.startsWith('Not run: the user ')) {
       return t('ai_assist_tool_file_skipped')
     }
+  }
+  if (error.startsWith('The storage of the project did not answer. Nothing was changed.')) {
+    return t('ai_assist_tool_storage_unavailable')
+  }
+  const outdated = /^(.+) cannot be changed: the editor holds an older copy of it than the server's storage,/.exec(error)
+  if (outdated) {
+    return t('ai_assist_tool_file_outdated', { path: outdated[1] })
+  }
+  const unsaved = /^The change is in (.+), but the server could not save it to storage\./.exec(error)
+  if (unsaved) {
+    return t('ai_assist_tool_file_unsaved', { path: unsaved[1] })
   }
   if (error.startsWith('Cannot save a restorable checkpoint.')) {
     if (error.includes('start a new chat')) {
@@ -948,9 +979,64 @@ function fileOperationError(
     return t('ai_assist_tool_file_invalid_arguments')
   }
   if (tool === 'move_file' || tool === 'delete_file') {
-    return filePathError(error, t)
+    const known = filePathError(error, t)
+    if (known !== error) return known
   }
-  return error
+}
+
+/** What a declined change says to the user, not what the model was told. */
+function rejectionText(message: unknown, t: TranslateFn) {
+  if (typeof message === 'string' && message.startsWith('Not proposed: ')) {
+    return message.startsWith('Not proposed: the user rejected')
+      ? t('ai_assist_tool_change_blocked')
+      : t('ai_assist_tool_file_skipped')
+  }
+  return t('ai_assist_tool_change_declined')
+}
+
+/**
+ * A failed call, in the user's words. A tool's error text is written for the
+ * model, so one that is not known here is never shown.
+ */
+function failureText(call: ToolCallRecord, result: any, t: TranslateFn) {
+  const args = (call.args ?? {}) as any
+  const error: string =
+    typeof result?.error === 'string'
+      ? result.error
+      : typeof result === 'string'
+        ? result
+        : ''
+  if (
+    FILE_OPERATION_TOOLS.has(call.name) ||
+    ['edit_file', 'create_file', 'add_review'].includes(call.name)
+  ) {
+    const known = fileOperationError(call.name, result?.status, error, t, args.from)
+    if (known) return known
+  }
+  if (call.name === 'search_library') {
+    if (error === "Parameter 'query' is required.") {
+      return t('ai_assist_library_query_required')
+    }
+    if (
+      result?.status === 'denied' &&
+      error === 'The user has no Library of references on this site. Do not search it again.'
+    ) {
+      return t('ai_assist_library_unavailable')
+    }
+  }
+  if (result?.status === 'drifted') return t('ai_assist_tool_file_drifted')
+  if (result?.status === 'noMatch' || error.startsWith('Could not find target text in ')) {
+    return t('ai_assist_tool_edit_not_found', { path: args.path })
+  }
+  if (result?.status === 'ambiguous') {
+    return t('ai_assist_tool_edit_ambiguous', { path: args.path })
+  }
+  const missing = /^File not found: (.+?)\. Use /.exec(error)
+  if (missing) return t('ai_assist_file_missing', { path: missing[1] })
+  const exists = /^(.+?) already exists[.,]/.exec(error)
+  if (exists) return t('ai_assist_file_path_exists', { path: exists[1] })
+  if (result?.status === 'denied') return t('ai_assist_tool_unavailable')
+  return t('ai_assist_tool_execution_failed', 'The tool execution failed.')
 }
 
 export const ToolCallDetailView: FC<{ call: ToolCallRecord }> = ({ call }) => {
@@ -979,6 +1065,70 @@ export const ToolCallDetailView: FC<{ call: ToolCallRecord }> = ({ call }) => {
     )
   }
 
+  if (result?.status === 'keepPlanning') {
+    return (
+      <div className="ai-assist-tool-detail-note">
+        {result.note ? (
+          <>
+            <strong>{t('ai_assist_user_reason', 'User note:')}</strong>{' '}
+            {result.note}
+          </>
+        ) : (
+          t('ai_assist_plan_keep_planning', 'No, keep planning')
+        )}
+      </div>
+    )
+  }
+
+  // Never asked about: another call of the same step was declined
+  if (
+    result?.status === 'rejected' &&
+    typeof result.error === 'string' &&
+    result.error.startsWith('Not run: the user ') &&
+    !FILE_OPERATION_TOOLS.has(call.name) &&
+    !['edit_file', 'create_file', 'add_review'].includes(call.name)
+  ) {
+    return (
+      <div className="ai-assist-tool-detail-note">
+        {t(
+          'ai_assist_tool_call_skipped',
+          'This step was skipped because you responded to an earlier request.'
+        )}
+      </div>
+    )
+  }
+
+  // A declined call. A file change shows its diff instead, below
+  if (
+    result?.status === 'rejected' &&
+    result.revise !== true &&
+    !['edit_file', 'create_file', 'add_review'].includes(call.name) &&
+    (!result.error || isConnectorToolName(call.name))
+  ) {
+    return (
+      <div className="ai-assist-tool-detail-note">
+        {rejectionText(result.message, t)}
+        {result.note && (
+          <div>
+            <strong>{t('ai_assist_user_reason', 'User note:')}</strong>{' '}
+            {result.note}
+          </div>
+        )}
+      </div>
+    )
+  }
+
+  if (typeof result?.error === 'string') {
+    const message = serverToolError(result.error, t)
+    if (message) {
+      return (
+        <div className="ai-assist-tool-detail-error" role="alert">
+          ✗ {message}
+        </div>
+      )
+    }
+  }
+
   if (
     (call.name === 'web_search' || call.name === 'web_fetch') &&
     (call.isError || result?.error)
@@ -992,47 +1142,15 @@ export const ToolCallDetailView: FC<{ call: ToolCallRecord }> = ({ call }) => {
   }
 
   const isFileOperation = FILE_OPERATION_TOOLS.has(call.name)
-  if (isFileOperation && result?.status === 'rejected' && !result.error) {
-    return (
-      <div className="ai-assist-tool-detail-note">
-        {result.note ? (
-          <>
-            <strong>{t('ai_assist_user_reason', 'User note:')}</strong>{' '}
-            {result.note}
-          </>
-        ) : (
-          t('ai_assist_decision_rejected', 'Rejected')
-        )}
-      </div>
-    )
-  }
+  // The editor's own tools report a failure as a status with a message
+  const failedInEditor =
+    typeof result?.message === 'string' &&
+    ['error', 'drifted', 'timeout'].includes(result.status)
 
-  if (call.isError || result?.error) {
-    const isFileChange =
-      isFileOperation ||
-      call.name === 'edit_file' ||
-      call.name === 'create_file' ||
-      call.name === 'add_review'
-    let errorMsg =
-      result?.error ||
-      (typeof result === 'string'
-        ? result
-        : t('ai_assist_tool_execution_failed', 'The tool execution failed.'))
-    if (isFileChange && typeof errorMsg === 'string') {
-      errorMsg = fileOperationError(call.name, result?.status, errorMsg, t, args.from)
-    } else if (call.name === 'search_library') {
-      if (errorMsg === "Parameter 'query' is required.") {
-        errorMsg = t('ai_assist_library_query_required')
-      } else if (
-        result?.status === 'denied' &&
-        errorMsg === 'The user has no Library of references on this site. Do not search it again.'
-      ) {
-        errorMsg = t('ai_assist_library_unavailable')
-      }
-    }
+  if (call.isError || result?.error || failedInEditor) {
     return (
       <div className="ai-assist-tool-detail-error" role="alert">
-        ✗ {errorMsg}
+        ✗ {failureText(call, result, t)}
       </div>
     )
   }
@@ -1111,8 +1229,9 @@ export const ToolCallDetailView: FC<{ call: ToolCallRecord }> = ({ call }) => {
   if (call.name === 'edit_file' || call.name === 'add_review') {
     const oldText = args.oldText ?? args.old_text ?? args.old_string ?? ''
     const newText = args.newText ?? args.new_text ?? args.new_string ?? ''
-    const startLine =
-      result?.startLine ?? args?.from ?? args?.startLine ?? 1
+    // Unknown for a declined edit that quoted its text: no number is shown
+    const line = Number(result?.startLine ?? args?.from ?? args?.startLine)
+    const startLine = line > 0 ? line : null
 
     if (oldText || newText) {
       return (

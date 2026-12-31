@@ -74,6 +74,23 @@ function applyReasoningPreferences(providerSettings, body) {
   }
 }
 
+/** The event that ends a finished run whose own last event is not stored. */
+function endEventOf(run) {
+  if (run.status === 'error') {
+    let message
+    try {
+      message = JSON.parse(run.error).message
+    } catch {}
+    return {
+      type: 'error',
+      code: 'providerError',
+      message: message || 'The run failed',
+    }
+  }
+  const reasons = { done: 'stop', stopped: 'aborted' }
+  return { type: 'turnFinished', reason: reasons[run.status] ?? 'interrupted' }
+}
+
 export class AiAssistRunController {
   constructor({
     manager = defaultManager,
@@ -486,15 +503,24 @@ export class AiAssistRunController {
         })
       } catch (err) {
         logger.error({ err, runId }, '[AiAssist] Run background failed')
+        // startRun fails only before its loop begins, so nothing else ends the
+        // run or frees its chat
+        if (chatLockAcquired) {
+          await this.store
+            .releaseChatRunLock?.(projectId, userId, chatId, runId)
+            ?.catch?.(() => {})
+        }
         const recorded = await this.store.getRun(runId).catch(() => null)
         if (!recorded) {
-          if (chatLockAcquired) {
-            await this.store
-              .releaseChatRunLock?.(projectId, userId, chatId, runId)
-              ?.catch?.(() => {})
-          }
           return res.status(500).json({ error: 'The run could not start' })
         }
+        const message = 'The run could not start'
+        await this.store
+          .appendEvent(runId, { type: 'error', code: 'providerError', message })
+          .catch(() => {})
+        await this.store
+          .updateStatus(runId, 'error', { message })
+          .catch(() => {})
       }
 
       res.json({ runId })
@@ -581,6 +607,16 @@ export class AiAssistRunController {
       !projectId &&
       !(await this.#canReachLegacyRun(req, res, run))
     ) {
+      return
+    }
+
+    // The events go before the record does. Without this answer the panel would
+    // keep reconnecting, waiting for the event that ends the run.
+    if (
+      TERMINAL_STATUSES.includes(run.status) &&
+      (await this.store.hasEvents?.(runId)) === false
+    ) {
+      res.status(410).json({ error: 'Run events expired' })
       return
     }
 
@@ -777,6 +813,10 @@ export class AiAssistRunController {
       if (ended) return
       if (freshRun && TERMINAL_STATUSES.includes(freshRun.status)) {
         await drain()
+        if (ended) return
+        // Its last event was lost (Redis failed as the run ended). The panel
+        // would otherwise reconnect again and again, still showing it running.
+        res.write(`data: ${JSON.stringify({ event: endEventOf(freshRun) })}\n\n`)
         endStream()
       }
     } catch (err) {

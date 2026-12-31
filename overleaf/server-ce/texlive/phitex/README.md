@@ -80,8 +80,8 @@ of the documents is in `/opt/phitex/cache`, up to 4 GB; it removes the oldest it
 
 ## A new version
 
-The next build of an image takes it. The workflow `texlive.yaml` then builds all years
-again.
+The next build of an image takes it. To build all years again, run the workflow
+`texlive.yaml` by hand and leave the years empty.
 
 `compile.sh` reads the messages of PhiTeX, which a release may change. The last step of
 each TeX Live image compiles, edits and compiles again, and an image that fails it is
