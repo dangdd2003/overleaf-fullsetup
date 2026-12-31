@@ -33,12 +33,12 @@ COPY --link common/LatexMk /usr/local/share/latexmk/LatexMk
 COPY --link --chmod=755 common/run-chktex.sh common/patchSynctex.R /usr/local/bin/
 # minted reads this from $HOME. It lets a project have a .latexminted_config of
 # its own, e.g. for a lexer
-COPY --link --chown=tex:tex common/.latexminted_config /tmp/.latexminted_config
+COPY --chown=tex:tex common/.latexminted_config /tmp/.latexminted_config
 
 # The init process of the container, which starts all compiles: compiler-init/README.md
 RUN --mount=type=bind,source=compiler-init/src,target=/src sh /src/build.sh
 # A fifth compiler: phitex/README.md
-COPY --link --from=phitex --chown=tex:tex /opt/phitex /opt/phitex
+COPY --link --from=phitex --chown=1000:1000 /opt/phitex /opt/phitex
 
 USER tex
 WORKDIR /compile

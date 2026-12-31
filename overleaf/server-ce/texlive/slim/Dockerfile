@@ -71,9 +71,9 @@ RUN fc-cache -f && \
 # Overleaf's latexmk setup: chktex, glossaries, qpdf post-processing
 COPY --link common/LatexMk /usr/local/share/latexmk/LatexMk
 COPY --link --chmod=755 common/run-chktex.sh common/patchSynctex.R /usr/local/bin/
-COPY --link --chown=tex:tex common/.latexminted_config /tmp/.latexminted_config
+COPY --chown=tex:tex common/.latexminted_config /tmp/.latexminted_config
 COPY --link --from=compiler-init /compiler-init /compiler-init
-COPY --link --from=phitex --chown=tex:tex /opt/phitex /opt/phitex
+COPY --link --from=phitex --chown=1000:1000 /opt/phitex /opt/phitex
 
 USER tex
 WORKDIR /compile
