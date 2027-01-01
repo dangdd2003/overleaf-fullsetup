@@ -31,11 +31,9 @@ Create a GitHub OAuth app and set its callback URL to `<OVERLEAF_SITE_URL>/auth/
 | `GITHUB_SYNC_ENABLED`            | `false`                  | Enable GitHub Sync.                                                                                                                                                        |
 | `GITHUB_CLIENT_ID`               | —                        | OAuth app client ID.                                                                                                                                                       |
 | `GITHUB_CLIENT_SECRET`           | —                        | OAuth app client secret.                                                                                                                                                   |
-| `GITHUB_API_BASE`                | `https://api.github.com` | GitHub API URL; change for GitHub Enterprise.                                                                                                                              |
-| `GITHUB_GIT_BASE`                | `https://github.com`     | Git URL base; change for GitHub Enterprise.                                                                                                                                |
 | `GITHUB_TOKEN_ENCRYPTION_SECRET` | Generated                | Encryption key for stored OAuth tokens. The init script generates and persists it under `/var/lib/overleaf/secret`; set it explicitly only when managing the key yourself. |
 
-Restart the `overleaf` service after configuration. The account and project UI appears only when `GITHUB_SYNC_ENABLED=true`.
+Restart the `overleaf` service after configuration. The account and project UI appears only when `GITHUB_SYNC_ENABLED=true` and the client ID and secret are both set.
 
 ## Data and recovery
 

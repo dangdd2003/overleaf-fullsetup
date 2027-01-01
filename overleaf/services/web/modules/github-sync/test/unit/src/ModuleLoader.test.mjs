@@ -20,7 +20,6 @@ describe('github-sync module', function () {
   let oauthRouter
   let syncRouter
   let syncManager
-  let createStrategy
 
   beforeEach(function () {
     mockSettings = {}
@@ -36,7 +35,6 @@ describe('github-sync module', function () {
         removeProjectLink: vi.fn().mockResolvedValue(undefined),
       },
     }
-    createStrategy = vi.fn()
 
     vi.resetModules()
     vi.doMock('@overleaf/settings', () => ({
@@ -47,7 +45,6 @@ describe('github-sync module', function () {
     vi.doMock('../../../app/src/GitHubOAuthRouter.mjs', () => ({ default: oauthRouter }))
     vi.doMock('../../../app/src/GitHubSyncRouter.mjs', () => ({ default: syncRouter }))
     vi.doMock('../../../app/src/GitHubSyncManager.mjs', () => ({ default: syncManager }))
-    vi.doMock('../../../app/src/GitHubPassportStrategy.mjs', () => ({ createStrategy }))
   })
 
   afterEach(function () {
@@ -98,7 +95,6 @@ describe('github-sync module', function () {
 
       expect(callback).toHaveBeenCalledTimes(1)
       expect(callback.mock.calls[0][0]).to.be.undefined
-      expect(createStrategy).not.toHaveBeenCalled()
     })
 
     it('does not touch the sync manager on projectModified', async function () {

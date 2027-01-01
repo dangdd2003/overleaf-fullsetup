@@ -28,6 +28,8 @@ vi.mock(
   '../../../../admin-user-management/app/src/AdminUserFeatures.mjs',
   () => ({ getAdminOverride: async () => hoisted.override })
 )
+const refreshTokens = vi.hoisted(() => vi.fn())
+vi.mock('../../../app/src/GiteaOAuth.mjs', () => ({ refreshTokens }))
 vi.mock('../../../app/src/models/GiteaSyncModels.mjs', async () => {
   const { createFakeModel } = await import('../fakes/FakeSyncModel.mjs')
   return { GiteaSyncUserCredentials: createFakeModel() }
@@ -127,6 +129,72 @@ describe('Gitea credentials', function () {
     const err = await M.link(USER, { serverUrl: SERVER_A, accessToken: '' }).catch(e => e)
     expect(err.code).toBe('invalidParameters')
     expect(getUser).not.toHaveBeenCalled()
+  })
+})
+
+describe('gitea.com account', function () {
+  const CLOUD = 'https://gitea.com'
+  const FRESH = 3600
+  const EXPIRING = 60
+  const signIn = expiresIn => M.linkCloud(USER, { accessToken: 'AT1', refreshToken: 'RT1', expiresIn })
+
+  beforeEach(() => {
+    refreshTokens.mockReset()
+    getUser = fakeGetUser({
+      [`${CLOUD}|AT1`]: { id: 3, username: 'carol', email: 'c@x.org' },
+      [`${SERVER_A}|tok-a`]: { id: 1, username: 'alice', email: 'a@x.org' },
+    })
+    M = GiteaCreds.createGiteaCredentialsManager({ getUser }).promises
+  })
+
+  it('stores the account of the sign-in and uses its token while it is fresh', async function () {
+    await signIn(FRESH)
+    expect(Model.__store.get(USER)).toMatchObject({ giteaUsername: 'carol', serverUrl: null })
+    expect(await M.getAccessToken(USER)).toBe('AT1')
+    expect(refreshTokens).not.toHaveBeenCalled()
+  })
+
+  it('refreshes once for two callers and keeps the new refresh token', async function () {
+    await signIn(EXPIRING)
+    refreshTokens.mockResolvedValue({ accessToken: 'AT2', refreshToken: 'RT2', expiresIn: FRESH })
+    expect(await Promise.all([M.getAccessToken(USER), M.getAccessToken(USER)])).toEqual(['AT2', 'AT2'])
+    expect(refreshTokens.mock.calls).toEqual([['RT1']])
+    const saved = Model.__store.get(USER)
+    expect(JSON.parse(Buffer.from(saved.encryptedAccessToken.slice(4), 'base64').toString()))
+      .toEqual({ accessToken: 'AT2', refreshToken: 'RT2' })
+    expect(saved.refreshLeaseExpiresAt).toBeNull()
+  })
+
+  it.each([
+    [{ dead: true }, 'reconnect_required', true],
+    [{ configError: true }, 'gitea_config_error', false],
+    [{}, 'gitea_unavailable', false],
+  ])('answers a refresh refused with %o', async function (reason, code, reconnect) {
+    await signIn(EXPIRING)
+    refreshTokens.mockRejectedValue(Object.assign(new Error('x'), reason))
+    expect(await caught(M.getAccessToken(USER))).toMatchObject({ code })
+    expect(Model.__store.get(USER).reconnectRequired).toBe(reconnect)
+  })
+
+  it('never refreshes the token of an own server linked instead', async function () {
+    await signIn(EXPIRING)
+    const read = { ...Model.__store.get(USER) }
+    await M.link(USER, { serverUrl: SERVER_A, accessToken: 'tok-a' })
+    expect(await caught(M.getAccessToken(USER, read))).toMatchObject({ code: 'busy' })
+    expect(await M.getAccessToken(USER)).toBe('tok-a')
+    expect(refreshTokens).not.toHaveBeenCalled()
+  })
+
+  it('is refused with a token, before the token is sent', async function () {
+    expect(await caught(M.link(USER, { serverUrl: `${CLOUD}/`, accessToken: 'tok' })))
+      .toMatchObject({ code: 'cloud_server', status: 400 })
+    expect(getUser).not.toHaveBeenCalled()
+  })
+
+  it('keeps using a token that was linked before the sign-in existed', async function () {
+    await M.link(USER, { serverUrl: SERVER_A, accessToken: 'tok-a' })
+    Model.__store.get(USER).serverUrl = CLOUD
+    expect(await M.getAccessToken(USER)).toBe('tok-a')
   })
 })
 

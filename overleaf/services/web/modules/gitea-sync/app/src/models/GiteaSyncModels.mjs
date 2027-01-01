@@ -9,9 +9,13 @@ export const GiteaSyncUserCredentialsSchema = new Schema(
     giteaUserId: { type: Number, required: true },
     giteaUsername: { type: String, required: true },
     email: { type: String },
-    // Server address the token belongs to; changing it needs a new token
-    serverUrl: { type: String, required: true },
+    // The user's own server; changing it needs a new token. Not set for an account linked by the gitea.com sign-in
+    serverUrl: { type: String },
+    // { accessToken, refreshToken } encrypted together; an own server has no refresh token
     encryptedAccessToken: { type: String, required: true },
+    accessTokenExpiresAt: { type: Date },
+    // Single-flight lease for refreshing across processes
+    refreshLeaseExpiresAt: { type: Date },
     createdAt: { type: Date, default: Date.now },
     lastUsedAt: { type: Date },
     reconnectRequired: { type: Boolean, default: false },

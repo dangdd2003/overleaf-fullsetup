@@ -3,6 +3,8 @@
 // client handles private-address blocking on every request.
 const MAX_LENGTH = 2048
 
+export const GITEA_COM = 'https://gitea.com'
+
 function _invalid(message) {
   const err = new Error(message)
   err.code = 'invalid_server_address'

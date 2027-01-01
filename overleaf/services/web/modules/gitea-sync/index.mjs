@@ -45,6 +45,7 @@ const GiteaSyncModule = {
     },
     applyNonCsrfRouter(webRouter, privateApiRouter, publicApiRouter) {
       if (!isEnabled()) return
+      Router.applyNonCsrfRouter(webRouter)
     },
   },
   async start() {
@@ -60,7 +61,7 @@ const GiteaSyncModule = {
   },
   hooks: {
     async passportSetup(passport, callback) {
-      // Gitea uses a server address and token form, not a passport strategy
+      // Gitea uses its own OAuth flow, not a passport strategy
       callback()
     },
     promises: {

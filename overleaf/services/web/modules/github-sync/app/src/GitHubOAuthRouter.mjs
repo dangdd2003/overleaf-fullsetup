@@ -1,62 +1,79 @@
-import passport from 'passport'
-import logger from '@overleaf/logger'
-import Settings from '@overleaf/settings'
-import AuthenticationController from '../../../../app/src/Features/Authentication/AuthenticationController.mjs'
+import Errors from '../../../../app/src/Features/Errors/Errors.js'
 import {
   createGitAccountRouter,
+  createOAuthRoutes,
   IMPORT_RATE_LIMIT,
 } from '../../../git-sync/app/src/GitSyncRouter.mjs'
 import GitHubSyncManager from './GitHubSyncManager.mjs'
 import GitHubProvider from './GitHubProvider.mjs'
+import GitHubApiManager from './GitHubApiManager.mjs'
 import GitHubCredentialsManager from './GitHubCredentialsManager.mjs'
+import OAuth, { SCOPES } from './GitHubOAuth.mjs'
 
 export { IMPORT_RATE_LIMIT }
 
-// The OAuth connect step is GitHub's own. Status, repos, orgs, branches, import
-// and unlink are the shared account routes (git-sync GitSyncRouter).
-async function link(req, res, next) {
-  try {
-    await GitHubCredentialsManager.promises.requireAccess(req.user._id)
-  } catch (err) {
-    if (err.status === 403) return res.status(403).json({ code: err.code, message: err.message })
-    return next(err)
-  }
-  if (!Settings.githubSync?.clientId || !Settings.githubSync?.clientSecret) {
-    // The passport strategy is only registered with both set
-    logger.warn({}, 'github oauth client is not configured')
-    return res.redirect('/user/settings?github=not_configured#project-sync')
-  }
-  passport.authenticate('github-sync')(req, res, next)
+const PROVIDER = 'github'
+
+function _expiryDate(seconds) {
+  return seconds ? new Date(Date.now() + seconds * 1000) : null
 }
 
-function callback(req, res, next) {
-  passport.authenticate('github-sync', { session: false }, (err, ok) => {
-    if (err || !ok) {
-      logger.warn({ err }, 'github oauth callback failed')
-      return res.redirect('/user/settings?github=error#project-sync')
+async function saveAccount(userId, tokens) {
+  // Loaded here: importing the model would connect to the database at import time
+  const { User } = await import('../../../../app/src/models/User.mjs')
+  const { accessToken, refreshToken } = tokens
+  const user = await GitHubApiManager.promises.getUser(accessToken)
+  // A GitHub account belongs to one user. Check before saving anything, so that
+  // a refused link leaves no credentials behind.
+  const linkedElsewhere = await User.exists({
+    _id: { $ne: userId },
+    thirdPartyIdentifiers: {
+      $elemMatch: { providerId: PROVIDER, externalUserId: String(user.id) },
+    },
+  })
+  if (linkedElsewhere) throw new Errors.ThirdPartyIdentityExistsError()
+  const email = await GitHubApiManager.promises.getPrimaryEmail(accessToken)
+  await GitHubCredentialsManager.promises.storeCredentials(userId, {
+    githubUserId: user.id,
+    githubUsername: user.login,
+    email,
+    accessToken,
+    refreshToken: refreshToken || null,
+    accessTokenExpiresAt: _expiryDate(tokens.expiresIn),
+    refreshTokenExpiresAt: _expiryDate(tokens.refreshExpiresIn),
+    scope: SCOPES,
+  })
+  // Mongo rejects $pull and $push on one field in a single update, so drop any
+  // previous github entry first — otherwise re-linking appends a duplicate.
+  await User.updateOne(
+    { _id: userId },
+    { $pull: { thirdPartyIdentifiers: { providerId: PROVIDER } } }
+  )
+  await User.updateOne(
+    { _id: userId },
+    {
+      $set: { 'features.github': true },
+      $push: {
+        thirdPartyIdentifiers: {
+          providerId: PROVIDER,
+          externalUserId: String(user.id),
+        },
+      },
     }
-    return res.redirect('/user/settings#project-sync')
-  })(req, res, next)
+  )
+  return { providerId: PROVIDER, githubUsername: user.login }
 }
 
 const accountRouter = createGitAccountRouter(GitHubProvider, GitHubSyncManager)
+const oauthRoutes = createOAuthRoutes(GitHubProvider, OAuth, saveAccount)
 
 const GitHubOAuthRouter = {
   apply(webRouter) {
-    const requireLogin = AuthenticationController.requireLogin()
-    // 1. User OAuth initiation (GitHub only)
-    webRouter.get('/auth/github/oauth', requireLogin, link)
-    webRouter.get('/auth/github/link', requireLogin, link)
-    webRouter.get('/auth/github-sync/oauth', requireLogin, link)
-    webRouter.get('/user/github/link', requireLogin, link)
-    // 2. Account routes shared with the other git providers
+    oauthRoutes.apply(webRouter)
     accountRouter.apply(webRouter)
   },
   applyNonCsrfRouter(webRouter) {
-    const requireLogin = AuthenticationController.requireLogin()
-    webRouter.get('/auth/github/callback', requireLogin, callback)
-    webRouter.get('/auth/github-sync/callback', requireLogin, callback)
-    webRouter.get('/user/github/callback', requireLogin, callback)
+    oauthRoutes.applyNonCsrfRouter(webRouter)
   },
 }
 

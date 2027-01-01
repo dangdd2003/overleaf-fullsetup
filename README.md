@@ -257,16 +257,15 @@ Bi-directional sync between projects and Git repositories, driven from the edito
 
 | Variable                | Default | Description                                        |
 | :---------------------- | :------ | :------------------------------------------------- |
-| `GITHUB_SYNC_ENABLED`\* | `false` | Turn on GitHub sync.                               |
+| `GITHUB_SYNC_ENABLED`\* | `false` | Turn on GitHub sync. Needs the client ID and secret. |
 | `GITHUB_CLIENT_ID`\*    | —       | GitHub OAuth app client ID.                        |
 | `GITHUB_CLIENT_SECRET`\*| —       | GitHub OAuth app client secret.                   |
-| `GITHUB_API_BASE`       | `https://api.github.com` | API URL; change for GitHub Enterprise. |
-| `GITHUB_GIT_BASE`       | `https://github.com`     | Git URL; change for GitHub Enterprise.  |
-| `GITLAB_SYNC_ENABLED`\* | `false` | Turn on GitLab sync.                               |
-| `GITLAB_CLIENT_ID`, `GITLAB_CLIENT_SECRET` | — | GitLab.com OAuth app (callback `<OVERLEAF_SITE_URL>/auth/gitlab/callback`, scope `api`). Users can also link their own GitLab with its address and a token; that needs no setup. |
-| `GITEA_SYNC_ENABLED`\*  | `false` | Turn on Gitea sync; users supply their own server address and a token with scopes `write:user`, `write:organization` and `write:repository`. |
+| `GITLAB_SYNC_ENABLED`\* | `false` | Turn on sync with users' own GitLab servers; users enter the address and a token with scope `api`. |
+| `GITLAB_CLIENT_ID`, `GITLAB_CLIENT_SECRET` | — | Add gitlab.com through its OAuth app (confidential, callback `<OVERLEAF_SITE_URL>/auth/gitlab/callback`, scope `api`). |
+| `GITEA_SYNC_ENABLED`\*  | `false` | Turn on sync with users' own Gitea servers; users enter the address and a token with scopes `write:user`, `write:organization` and `write:repository`. |
+| `GITEA_CLIENT_ID`, `GITEA_CLIENT_SECRET` | — | Add gitea.com through its OAuth app (confidential client, callback `<OVERLEAF_SITE_URL>/auth/gitea/callback`). |
 
-GitHub callback URL: `<OVERLEAF_SITE_URL>/auth/github/callback`. Existing GitHub grants may need reconnecting for `read:org`. gitea.com, GitLab.com and self-managed Gitea or GitLab servers all work. Their addresses must be public HTTPS on port 443 with a trusted certificate (Nextcloud also allows port 8443); redirects are not followed. A project syncs only with accounts of its owner; ownership transfer or unlinking removes its links (cloud files stay).
+GitHub callback URL: `<OVERLEAF_SITE_URL>/auth/github/callback`. Existing GitHub grants may need reconnecting for `read:org`. gitlab.com and gitea.com are supported only when their client ID and secret are set. Addresses of self-managed Gitea or GitLab servers must be public HTTPS on port 443 with a trusted certificate (Nextcloud also allows port 8443); redirects are not followed. A project syncs only with accounts of its owner; ownership transfer or unlinking removes its links (cloud files stay).
 
 ### 5. Git Bridge & Personal Access Tokens
 

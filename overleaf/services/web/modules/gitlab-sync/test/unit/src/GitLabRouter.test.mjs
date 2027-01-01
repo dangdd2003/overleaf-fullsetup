@@ -1,5 +1,4 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import Settings from '@overleaf/settings'
 
 const mocks = vi.hoisted(() => ({ access: vi.fn(), exchange: vi.fn(), store: vi.fn(), user: vi.fn(), audit: vi.fn() }))
 vi.mock('../../../app/src/GitLabCredentialsManager.mjs', () => ({ default: { promises: {
@@ -7,8 +6,7 @@ vi.mock('../../../app/src/GitLabCredentialsManager.mjs', () => ({ default: { pro
 } } }))
 vi.mock('../../../app/src/GitLabApiManager.mjs', () => ({ GITLAB_COM: 'https://gitlab.com', default: { promises: { getUser: mocks.user } } }))
 vi.mock('../../../app/src/GitLabOAuth.mjs', () => ({ default: {
-  verifyState: (a, b) => a === b, exchangeCode: mocks.exchange,
-  createPkcePair: () => ({ verifier: 'v', challenge: 'c' }), createState: () => 's', buildAuthorizeUrl: () => 'https://gitlab.test/authorize',
+  exchangeCode: mocks.exchange, buildAuthorizeUrl: () => 'https://gitlab.test/authorize',
 } }))
 vi.mock('../../../../../app/src/Features/User/UserAuditLogHandler.mjs', () => ({ default: { promises: { addEntry: mocks.audit } } }))
 
@@ -18,7 +16,7 @@ function response() {
   return { statusCode: 200, status(n) { this.statusCode = n; return this }, json(body) { this.body = body; return this }, redirect(path) { this.location = path; return this } }
 }
 function request() {
-  return { user: { _id: 'user1' }, ip: '127.0.0.1', query: { code: 'code', state: 'state' }, session: { gitlabSyncOAuth: { state: 'state', verifier: 'verifier', userId: 'user1', createdAt: Date.now() } } }
+  return { user: { _id: 'user1' }, i18n: { translate: key => key }, ip: '127.0.0.1', query: { code: 'code', state: 'state' }, session: { gitlabSyncOAuth: { state: 'state', verifier: 'verifier', userId: 'user1', createdAt: Date.now() } } }
 }
 
 beforeEach(() => {
@@ -29,16 +27,11 @@ beforeEach(() => {
 })
 
 describe('GitLab OAuth start', () => {
-  it('goes to GitLab only when an OAuth client is configured', async () => {
-    for (const [gitlabSync, location] of [
-      [{ clientId: 'id', clientSecret: 'secret' }, 'https://gitlab.test/authorize'],
-      [{ clientId: 'id', clientSecret: '' }, '/user/settings?gitlab=not_configured#project-sync'],
-    ]) {
-      Settings.gitlabSync = gitlabSync
-      const res = response()
-      await start(request(), res)
-      expect(res.location).toBe(location)
-    }
+  it('goes to GitLab and keeps the state in the session', async () => {
+    const req = { ...request(), session: {} }, res = response()
+    await start(req, res)
+    expect(res.location).toBe('https://gitlab.test/authorize')
+    expect(req.session.gitlabSyncOAuth).toMatchObject({ userId: 'user1', state: expect.any(String), verifier: expect.any(String) })
   })
 })
 
@@ -109,6 +102,14 @@ describe('GitLab own server link', () => {
     await link(linkRequest({ serverUrl: 'https://git.example.org', accessToken: 't' }), res)
     expect(res.statusCode).toBe(403)
     expect(res.body.code).toBe('insufficient_scope')
+  })
+
+  it('refuses gitlab.com, which is linked by its sign-in', async () => {
+    const res = response()
+    await link(linkRequest({ serverUrl: 'https://gitlab.com/', accessToken: 't' }), res)
+    expect(res.statusCode).toBe(400)
+    expect(res.body.code).toBe('cloud_server')
+    expect(mocks.user).not.toHaveBeenCalled()
   })
 
   it('stores nothing when the server refuses the token', async () => {

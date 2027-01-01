@@ -40,13 +40,6 @@ function GitSettingsWidgetInner({ provider }: Props) {
   const [working, setWorking] = useState(false)
   const [error, setError] = useState<string | null>(() => {
     const result = new URLSearchParams(window.location.search).get(provider.id)
-    if (result === 'not_configured') {
-      return t(
-        'account_linking_not_configured',
-        'Linking __provider__ is not set up on this site. Please contact the administrator.',
-        { provider: provider.label }
-      )
-    }
     // Set by the OAuth callback when linking failed or was cancelled
     return result === 'error'
       ? t('git_sync_link_failed', '__provider__ could not be linked. Try again.', {
@@ -81,7 +74,7 @@ function GitSettingsWidgetInner({ provider }: Props) {
   const descriptionRef = useHeldSize(`${provider.id}.description`, loading)
   const actionRef = useHeldSize(`${provider.id}.action`, loading)
 
-  // Without an OAuth app the account is linked with a server and a token
+  // Without an OAuth app only the user's own server can be linked
   const oauthUrl = status?.oauthUnavailable ? undefined : provider.linkUrl
 
   const titleId = `${provider.id}-sync`
@@ -148,11 +141,7 @@ function GitSettingsWidgetInner({ provider }: Props) {
   const serverModal = (
     <ServerLinkModal
       provider={provider}
-      // The saved server, or the cloud address when there is no sign-in
-      initialUrl={
-        status?.serverUrl ??
-        (status?.oauthUnavailable ? provider.cloudUrl : undefined)
-      }
+      initialUrl={status?.serverUrl}
       show={showServerModal}
       onHide={() => setShowServerModal(false)}
     />
@@ -322,8 +311,7 @@ function ServerLinkModal({
             <OLFormText id={`${id}-address-hint`}>
               {t(
                 'git_sync_server_address_hint',
-                'Use __example__ or the address of your own server. It must be a public https:// address on port 443.',
-                { example: provider.cloudUrl }
+                'It must be a public https:// address on port 443.'
               )}
             </OLFormText>
           </OLFormGroup>

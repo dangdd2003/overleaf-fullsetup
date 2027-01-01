@@ -177,11 +177,12 @@ function _diedContinue({ syncState, lastError, syncLock }) {
  *     touch, markReconnectRequired, deleteCredentials}
  *   settings() -> {reposDir, maxCloneBytes}
  *   serverUrl(creds) -> the server these credentials belong to
+ *   cloudUrl?: the provider's own cloud, for providers that also allow own servers
  *   partialClone?: false for providers whose clones must be complete (see notes),
  *     or a function of the session
  *   gitConfig(session) -> Promise<string[]>, extra `-c` entries for every remote call
  *   gitUsername(creds), commitIdentity(creds) -> {name, email}, usernameOf(creds)
- *   oauthConfigured?() -> false when OAuth sign-in is not set up on this instance
+ *   oauthConfigured?() -> false when the sign-in to the provider's cloud is not set up
  *   repoUrl(session, repo), validateRepoRef(ref)
  *   api {getRepo, getUser, createRepo, compareCommits, listRepos, listBranches, listOrgs}
  *     each takes session first; createRepo throws code 'repo_exists' when the name is taken

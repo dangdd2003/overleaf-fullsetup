@@ -79,17 +79,27 @@ describe('Gitea settings', function () {
     fetchMock.removeRoutes().clearHistory()
   })
 
-  it('shows the server and token form when no connection exists', async function () {
+  it('shows the server and token form when gitea.com is not set up', async function () {
     window.metaAttributesCache?.clear()
     document.head.innerHTML =
       '<meta name="ol-csrfToken" content="csrf-token-123">' +
       '<meta name="ol-giteaSyncEnabled" data-type="boolean" content="">'
-    fetchMock.get('/auth/gitea/status', { linked: false })
+    fetchMock.get('/auth/gitea/status', { linked: false, oauthUnavailable: true })
     render(<GiteaSettingsWidget />)
     const link = screen.getByRole('button', { name: 'Link Gitea' }) as HTMLButtonElement
     await waitFor(() => expect(link.disabled).to.equal(false))
     fireEvent.click(link)
     expect(await screen.findByLabelText('Access token')).to.exist
     expect(screen.getByLabelText('Server address')).to.exist
+  })
+
+  it('signs in at gitea.com, or links an own server', async function () {
+    window.metaAttributesCache?.clear()
+    document.head.innerHTML = '<meta name="ol-giteaSyncEnabled" data-type="boolean" content="">'
+    fetchMock.get('/auth/gitea/status', { linked: false })
+    render(<GiteaSettingsWidget />)
+    const link = await screen.findByRole('link', { name: 'Link Gitea' })
+    expect(link.getAttribute('href')).to.equal('/auth/gitea/oauth')
+    expect(screen.getByRole('button', { name: 'Use your own Gitea server' })).to.exist
   })
 })

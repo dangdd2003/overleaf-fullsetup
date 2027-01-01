@@ -5,6 +5,7 @@ import AuthorizationManager from '../../../../app/src/Features/Authorization/Aut
 import UserAuditLogHandler from '../../../../app/src/Features/User/UserAuditLogHandler.mjs'
 import RateLimiterMiddleware from '../../../../app/src/Features/Security/RateLimiterMiddleware.mjs'
 import { RateLimiter } from '../../../../app/src/infrastructure/RateLimiter.mjs'
+import { createPkcePair, createState, verifyState } from './GitOAuth.mjs'
 
 // Per user. Syncs are cheap to repeat but each one clones, fetches and pushes,
 // so they are capped; creating repos is rare and capped tighter.
@@ -32,6 +33,74 @@ export function sendLinkError(res, err) {
     message: 'The server refused the access token',
     status: 400,
   })
+}
+
+// Time a user has to sign in at the provider
+const OAUTH_SESSION_MS = 10 * 60 * 1000
+
+/**
+ * Sign-in routes for a provider's own cloud. oauth is made by createGitOAuth.
+ * saveAccount(userId, tokens) reads the account the tokens belong to and stores
+ * it; it can return details for the audit log. The routes exist only when the
+ * OAuth app is set up. The callback is on the non-CSRF router, so the state is
+ * what stops an attacker from linking their own account to a victim's session.
+ */
+export function createOAuthRoutes(provider, oauth, saveAccount) {
+  const sessionKey = `${provider.id}SyncOAuth`
+
+  async function start(req, res) {
+    try {
+      await provider.credentials.requireAccess(req.user._id)
+      const { verifier, challenge } = createPkcePair()
+      const state = createState()
+      req.session[sessionKey] = { state, verifier, userId: String(req.user._id), createdAt: Date.now() }
+      res.redirect(oauth.buildAuthorizeUrl({ state, challenge }))
+    } catch (err) {
+      sendSyncError(res, err)
+    }
+  }
+
+  async function callback(req, res) {
+    const pending = req.session[sessionKey]
+    delete req.session[sessionKey]
+    try {
+      if (
+        !pending ||
+        pending.userId !== String(req.user._id) ||
+        Date.now() - pending.createdAt > OAUTH_SESSION_MS ||
+        !verifyState(pending.state, req.query.state) ||
+        typeof req.query.code !== 'string'
+      ) {
+        throw Object.assign(new Error(`Invalid ${provider.label} authorization state`), { code: 'invalid_state', status: 400 })
+      }
+      await provider.credentials.requireAccess(req.user._id)
+      const tokens = await oauth.exchangeCode({ code: req.query.code, verifier: pending.verifier })
+      const details = await saveAccount(req.user._id, tokens)
+      await UserAuditLogHandler.promises.addEntry(req.user._id, `link-${provider.id}`, req.user._id, req.ip, details || {})
+      req.session.projectSyncSuccessMessage = req.i18n.translate('git_sync_account_linked', { provider: provider.label })
+      return res.redirect('/user/settings#project-sync')
+    } catch (err) {
+      // A page load, not an API call: back to the settings, which show the error
+      logger.warn(
+        { err, code: err.code, oauthError: err.oauthError, description: err.oauthErrorDescription },
+        `[${provider.label}Sync] OAuth callback failed`
+      )
+      return res.redirect(`/user/settings?${provider.id}=error#project-sync`)
+    }
+  }
+
+  return {
+    start,
+    callback,
+    apply(router) {
+      if (!provider.oauthConfigured()) return
+      router.get(`/auth/${provider.id}/oauth`, AuthenticationController.requireLogin(), start)
+    },
+    applyNonCsrfRouter(router) {
+      if (!provider.oauthConfigured()) return
+      router.get(`/auth/${provider.id}/callback`, AuthenticationController.requireLogin(), callback)
+    },
+  }
 }
 
 // A refused token is remembered, so that the status asks for a new link
@@ -196,7 +265,8 @@ export function createGitSyncRouter(provider, manager) {
  * Account routes for one git provider: status, repository list and search,
  * organisations, branches, import and unlink. The connect step (OAuth, or the
  * server and token form) stays with the provider.
- * provider.oauthConfigured, where present, says whether OAuth sign-in is set up.
+ * provider.oauthConfigured, where present, says whether the sign-in to the
+ * provider's own cloud is set up. Without it that cloud is not supported.
  * provider.routePrefixes lists the account paths; the first is primary, and
  * the others are aliases that serve everything except branches. manager is the
  * object returned by createGitSyncManager(provider).
@@ -214,7 +284,8 @@ export function createGitAccountRouter(provider, manager) {
       // An account that is turned off never has access
       ...(!hasAccess && (await isTurnedOff(req.user._id, `${provider.id}Sync`)) && { turnedOff: true }),
       ...(creds?.reconnectRequired && { reconnectRequired: true }),
-      ...(creds?.serverUrl && { serverUrl: creds.serverUrl }),
+      // Only an own server. The provider's cloud is linked again by its sign-in
+      ...(creds?.serverUrl && creds.serverUrl !== provider.cloudUrl && { serverUrl: creds.serverUrl }),
       ...(provider.oauthConfigured?.() === false && { oauthUnavailable: true }),
     })
   }

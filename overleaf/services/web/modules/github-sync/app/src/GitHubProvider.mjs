@@ -36,15 +36,17 @@ const GitHubProvider = {
       GitHubCredentialsManager.promises.markReconnectRequired(userId),
     deleteCredentials: userId => GitHubCredentialsManager.promises.deleteCredentials(userId),
   },
+  oauthConfigured: () =>
+    Boolean(Settings.githubSync.clientId && Settings.githubSync.clientSecret),
   settings() {
     return {
       reposDir: Settings.githubSync.reposDir,
       maxCloneBytes: Settings.githubSync.maxCloneBytes,
     }
   },
-  // GitHub has one site-wide server
+  // Only github.com is supported
   serverUrl() {
-    return (Settings.githubSync.gitBase || '').replace(/\/+$/, '')
+    return Settings.githubSync.gitBase
   },
   // Extra git configuration for remote calls. Empty in production; tests use it
   // to allow local repositories (protocol.file.allow).

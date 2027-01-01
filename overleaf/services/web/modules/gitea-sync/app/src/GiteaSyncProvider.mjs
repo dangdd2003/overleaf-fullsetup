@@ -3,6 +3,7 @@ import { createGitSyncManager } from '../../../git-sync/app/src/GitSyncManager.m
 import GuardedHttpClient, { gitRemoteConfig } from '../../../file-sync/app/src/GuardedHttpClient.mjs'
 import { createGiteaApiManager } from './GiteaApiManager.mjs'
 import GiteaCredentialsManager from './GiteaCredentialsManager.mjs'
+import { GITEA_COM } from './GiteaServerUrl.mjs'
 import { GiteaSyncProjectStates } from './models/GiteaSyncModels.mjs'
 import { validateRepoRef } from './GiteaRepoRef.mjs'
 
@@ -29,8 +30,10 @@ const provider = {
   routeBase: '/project/:projectId/gitea', routePrefixes: ['/auth/gitea'],
   rateLimitPrefix: 'gitea-sync', partialClone: false,
   credentials: credentialsManager.promises,
+  cloudUrl: GITEA_COM,
+  oauthConfigured: () => Boolean(Settings.giteaSync.clientId && Settings.giteaSync.clientSecret),
   settings: () => ({ reposDir: Settings.giteaSync.reposDir }),
-  serverUrl: creds => creds.serverUrl,
+  serverUrl: creds => creds.serverUrl || GITEA_COM,
   gitConfig: session => gitRemoteConfig(session.serverUrl),
   gitUsername: creds => creds.giteaUsername,
   commitIdentity: creds => ({ name: creds.giteaUsername, email: creds.email || `${creds.giteaUsername}@users.noreply` }),

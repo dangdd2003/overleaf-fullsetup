@@ -107,6 +107,8 @@ export function describeGitSyncError(
         return t('git_sync_push_rejected', 'The branch changed in __provider__ during the sync. Try again.', options)
       case 'server_changed':
         return t('git_sync_server_changed', 'This project was linked to another __provider__ server. Unlink it, then link it again.', options)
+      case 'cloud_server':
+        return t('git_sync_own_server_only', 'This form is only for your own __provider__ server, not for __server__.', { ...options, server: provider.cloudUrl })
       case 'token_refused':
         return t('git_sync_token_refused', '__provider__ refused the access token. Check the token and try again.', options)
       case 'insufficient_scope':

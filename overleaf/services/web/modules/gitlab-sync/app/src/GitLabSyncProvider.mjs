@@ -35,6 +35,7 @@ const provider = {
   // On a user's own server no git command may fetch missing files later, at an unchecked address
   partialClone: session => session.serverUrl === GITLAB_COM,
   credentials,
+  cloudUrl: GITLAB_COM,
   oauthConfigured: () => Boolean(Settings.gitlabSync.clientId && Settings.gitlabSync.clientSecret),
   settings: () => ({ reposDir: Settings.gitlabSync.reposDir }),
   serverUrl: creds => creds.serverUrl || GITLAB_COM,

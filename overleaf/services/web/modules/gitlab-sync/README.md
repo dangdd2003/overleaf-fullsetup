@@ -9,20 +9,16 @@ session-bound, single-use state and PKCE verifier. The gitlab.com callback is
 
 ## Setup
 
-1. Create a gitlab.com OAuth application (Confidential, scope `api`) with the
-   redirect URI `<OVERLEAF_SITE_URL>/auth/gitlab/callback`.
-2. Set in `variable.env`:
-   - `GITLAB_SYNC_ENABLED=true`
-   - `GITLAB_CLIENT_ID`, `GITLAB_CLIENT_SECRET`
-   - `GITLAB_TOKEN_ENCRYPTION_SECRET` is generated and persisted automatically
-     when unset (`server-ce/init_scripts/100_generate_gitlab_secret.sh`).
-
-The OAuth application is only for gitlab.com. To link another server, a user
-enters its address and a personal access token with scope `api`. Nothing is
-configured per instance for it.
-
-GitLab.com and self-managed servers both work. The address must be public https
-on port 443 with a trusted certificate; a subpath is allowed.
+1. Set `GITLAB_SYNC_ENABLED=true` in `variable.env`. Users can then link their
+   own GitLab server with its address and a personal access token with scope
+   `api`. The address must be public https on port 443 with a trusted
+   certificate; a subpath is allowed.
+   `GITLAB_TOKEN_ENCRYPTION_SECRET` is generated and persisted automatically
+   when unset (`server-ce/init_scripts/100_generate_gitlab_secret.sh`).
+2. To support gitlab.com, create an OAuth application there (Confidential,
+   scope `api`) with the redirect URI `<OVERLEAF_SITE_URL>/auth/gitlab/callback`
+   and set `GITLAB_CLIENT_ID` and `GITLAB_CLIENT_SECRET`. gitlab.com accounts are
+   linked only by this sign-in, never with a token.
 
 Access is granted per user: the site flag must be on, and a site admin can turn
 it off for one account (admin override `gitlabSync`).

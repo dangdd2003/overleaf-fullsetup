@@ -76,6 +76,23 @@ beforeEach(async () => {
 })
 afterEach(async () => { vi.unstubAllGlobals(); await fs.rm(dir, { recursive: true, force: true }) })
 
+describe('GitLab sign-in routes', () => {
+  it.each([
+    [{ clientId: 'id', clientSecret: 'secret' }, true],
+    [{ clientId: 'id', clientSecret: '' }, false],
+    [{ clientId: '', clientSecret: 'secret' }, false],
+  ])('with %o exist: %s', (app, exist) => {
+    Object.assign(s.settings.gitlabSync, app)
+    const paths = []
+    const router = { get: path => paths.push(path), post: () => {} }
+    module.router.apply(router)
+    module.router.applyNonCsrfRouter(router)
+    Object.assign(s.settings.gitlabSync, { clientId: '', clientSecret: '' })
+    expect(paths.includes('/auth/gitlab/oauth')).toBe(exist)
+    expect(paths.includes('/auth/gitlab/callback')).toBe(exist)
+  })
+})
+
 describe('GitLab shared manager and router integration', () => {
   const create = () => call('POST /project/:projectId/gitlab/create-repo', { name: 'paper', owner: 'alice' })
   const user = () => reply(200, { id: 1, username: 'alice' })

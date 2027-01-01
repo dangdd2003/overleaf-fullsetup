@@ -1,9 +1,5 @@
 import Settings from '@overleaf/settings'
 
-if (Settings.enableGithubSync === undefined) {
-  Settings.enableGithubSync = process.env.GITHUB_SYNC_ENABLED === 'true'
-}
-
 if (Settings.githubSync === undefined) {
   const siteUrl = Settings.siteUrl || 'http://localhost'
 
@@ -14,10 +10,16 @@ if (Settings.githubSync === undefined) {
     // Generated and persisted by server-ce/init_scripts/100_generate_github_secret.sh
     tokenSecret: process.env.GITHUB_TOKEN_ENCRYPTION_SECRET || '',
     reposDir: '/var/lib/overleaf/data/github-sync/repos',
-    // Point both at a GitHub Enterprise Server to sync with it instead
-    apiBase: process.env.GITHUB_API_BASE || 'https://api.github.com',
-    gitBase: process.env.GITHUB_GIT_BASE || 'https://github.com',
+    apiBase: 'https://api.github.com',
+    gitBase: 'https://github.com',
   }
+}
+
+if (Settings.enableGithubSync === undefined) {
+  // Accounts are linked only by the OAuth sign-in, so GitHub needs its credentials
+  Settings.enableGithubSync =
+    process.env.GITHUB_SYNC_ENABLED === 'true' &&
+    Boolean(Settings.githubSync.clientId && Settings.githubSync.clientSecret)
 }
 
 if (

@@ -12,19 +12,28 @@ server address for each remote operation.
 1. Set `GITEA_SYNC_ENABLED=true` in `variable.env`.
    `GITEA_TOKEN_ENCRYPTION_SECRET` is generated and persisted automatically
    when unset (`server-ce/init_scripts/100_generate_gitea_secret.sh`).
-2. Each user enters their server address and an access token with scopes
-   `write:user`, `write:organization` and `write:repository` (write includes
-   read). Gitea needs `write:user` to create a personal repository and
-   `write:organization` to create one in an organisation.
-
-gitea.com and self-managed servers both work. The address must be public https
-on port 443 with a trusted certificate; a subpath is allowed.
+   Users can then link their own Gitea server with its address and an access
+   token with scopes `write:user`, `write:organization` and `write:repository`
+   (write includes read). Gitea needs `write:user` to create a personal
+   repository and `write:organization` to create one in an organisation. The
+   address must be public https on port 443 with a trusted certificate; a
+   subpath is allowed.
+2. To support gitea.com, create an OAuth2 application at
+   <https://gitea.com/user/settings/applications> (Confidential Client) with the
+   redirect URI `<OVERLEAF_SITE_URL>/auth/gitea/callback` and set
+   `GITEA_CLIENT_ID` and `GITEA_CLIENT_SECRET`. gitea.com accounts are linked only
+   by this sign-in, never with a token.
 
 Access is granted per user: the site flag must be on, and a site admin can turn
 it off for one account (admin override `giteaSync`).
 
 ## Provider notes
 
+- OAuth: authorization code with PKCE S256 and `state`, with the same scopes as
+  an access token. Access tokens last 1 hour and are refreshed; a refresh token
+  lasts 30 days by default. Gitea has no endpoint to revoke a token, so
+  unlinking only deletes the stored tokens; the user removes the app in their
+  gitea.com settings.
 - Token header: `Authorization: token <token>`. Git over HTTPS uses the
   username and the token as password.
 - Every API call uses `<server>/api/v1`. The entered server address is the

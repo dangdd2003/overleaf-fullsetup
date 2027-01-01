@@ -12,7 +12,8 @@ import { createOwnerChangeHook } from '../file-sync/app/src/OwnerChange.mjs'
 
 // The module is always present in moduleImportSequence so that its frontend
 // slot registrations resolve at webpack build time. Everything it does at
-// runtime is gated here, so an instance with GITHUB_SYNC_ENABLED unset behaves
+// runtime is gated here, so an instance without GITHUB_SYNC_ENABLED, GITHUB_CLIENT_ID
+// and GITHUB_CLIENT_SECRET behaves
 // exactly like upstream Overleaf CE: no routes, no hooks, no database work.
 function isEnabled() {
   return Boolean(Settings.enableGithubSync)
@@ -68,18 +69,9 @@ const GithubSyncModule = {
     }
   },
   hooks: {
-    // passportSetup fires synchronously with (passport, callback) — Server.mjs:225.
-    // The callback MUST be invoked on every path, including the disabled one,
-    // or boot blocks waiting for a strategy that will never register.
     async passportSetup(passport, callback) {
-      if (!isEnabled()) return callback()
-      try {
-        const { createStrategy } = await import('./app/src/GitHubPassportStrategy.mjs')
-        createStrategy(passport)
-        callback()
-      } catch (err) {
-        callback(err)
-      }
+      // GitHub uses its own OAuth flow, not a passport strategy
+      callback()
     },
     promises: {
       ...changeHooks,

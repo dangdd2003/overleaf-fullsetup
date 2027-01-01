@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 const db = {
   users: new Map(),
@@ -24,6 +24,8 @@ const settingsMock = () => ({
     enableGithubSync: true,
     githubSync: {
       apiBase: 'https://api.github.test',
+      gitBase: 'https://github.com',
+      redirectUri: 'https://overleaf.test/auth/github/callback',
       clientId: 'test-client-id',
       clientSecret: 'test-client-secret',
     },
@@ -38,43 +40,6 @@ const loggerMock = () => ({
     warn: vi.fn(),
     debug: vi.fn(),
     err: vi.fn(),
-  },
-  __esModule: true,
-})
-
-const passportOAuth2Mock = () => ({
-  default: class MockOAuth2Strategy {
-    constructor(options, verify) {
-      this.options = options
-      this.verify = verify
-    }
-  },
-  Strategy: class MockOAuth2Strategy {
-    constructor(options, verify) {
-      this.options = options
-      this.verify = verify
-    }
-  },
-  __esModule: true,
-})
-
-const passportMock = () => ({
-  default: {
-    use: vi.fn(),
-    authenticate: vi.fn((strategy, options, callback) => {
-      return (req, res, next) => {
-        if (typeof options === 'function') {
-          return options(req, res, next)
-        }
-        if (typeof callback === 'function') {
-          if (req.mockAuthError) {
-            return callback(req.mockAuthError, null)
-          }
-          return callback(null, true)
-        }
-        if (next) return next()
-      }
-    }),
   },
   __esModule: true,
 })
@@ -240,8 +205,6 @@ async function runChain(handlers, req, res) {
 
 function mockAll(customSettings = settingsMock) {
   vi.doMock('../../../../../app/src/infrastructure/RateLimiter.mjs', rateLimiterMock)
-  vi.doMock('passport', passportMock)
-  vi.doMock('passport-oauth2', passportOAuth2Mock)
   vi.doMock('@overleaf/logger', loggerMock)
   vi.doMock('@overleaf/settings', customSettings)
   vi.doMock('../../../app/src/GitHubCredentialsManager.mjs', credsMock)
@@ -256,32 +219,80 @@ function mockAll(customSettings = settingsMock) {
 
 mockAll()
 
-describe('GitHub OAuth verify callback', function () {
-  let handleOAuthVerify
+describe('GitHub sign-in', function () {
+  let routes
+  let fetchMock
+
+  async function load(settings) {
+    vi.resetModules()
+    mockAll(settings)
+    const { default: router } = await import('../../../app/src/GitHubOAuthRouter.mjs')
+    routes = {}
+    const webRouter = { get: (path, ...handlers) => { routes[path] = handlers.at(-1) }, post: () => {} }
+    router.apply(webRouter)
+    router.applyNonCsrfRouter(webRouter)
+  }
+
+  function request(session = {}) {
+    return {
+      user: { _id: 'user1' }, ip: '1.2.3.4', session, query: {},
+      i18n: { translate: (key, { provider }) => `${key} ${provider}` },
+    }
+  }
+
+  async function start(req) {
+    let location
+    await routes['/auth/github/oauth'](req, { redirect: url => { location = url } })
+    return new URL(location)
+  }
+
+  // Starts the sign-in, then comes back with the state GitHub was given
+  async function signIn(tokens, change = () => {}) {
+    const req = request()
+    const url = await start(req)
+    req.query = { code: 'code1', state: url.searchParams.get('state') }
+    change(req)
+    fetchMock.mockResolvedValue({ ok: true, status: 200, json: async () => tokens })
+    let location
+    await routes['/auth/github/callback'](req, { redirect: to => { location = to } })
+    return { req, location }
+  }
 
   beforeEach(async function () {
-    vi.resetModules()
     db.users.clear()
     db.audit = []
     db.lastUserUpdate = null
     db.githubOwners = {}
-    mockAll()
-    const mod = await import('../../../app/src/GitHubPassportStrategy.mjs')
-    handleOAuthVerify = mod.handleOAuthVerify
+    fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    await load()
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('goes to GitHub with state, PKCE S256 and the scopes', async function () {
+    const url = await start(request())
+    expect(url.origin + url.pathname).to.equal('https://github.com/login/oauth/authorize')
+    expect(Object.fromEntries(url.searchParams)).to.deep.include({
+      client_id: 'test-client-id',
+      redirect_uri: 'https://overleaf.test/auth/github/callback',
+      scope: 'repo user:email read:org',
+      code_challenge_method: 'S256',
+    })
+    expect(url.searchParams.get('state')).to.have.length(32)
   })
 
   it('stores credentials, sets features.github, records tpi and audit log', async function () {
-    const req = { user: { _id: 'user1' }, ip: '1.2.3.4', session: {} }
-    const result = await handleOAuthVerify(req, 'access-token-123', null, {
-      id: 42,
-      login: 'octocat',
-    })
-    expect(result).to.equal(true)
+    const { req, location } = await signIn({ access_token: 'access-token-123' })
+    expect(location).to.equal('/user/settings#project-sync')
+    expect(fetchMock.mock.calls[0][1].headers.Accept).to.equal('application/json')
     expect(db.users.get('user1')).to.deep.include({
       githubUserId: 42,
       githubUsername: 'octocat',
       email: 'octo@example.com',
       accessToken: 'access-token-123',
+      refreshToken: null,
+      accessTokenExpiresAt: null,
+      refreshTokenExpiresAt: null,
     })
     expect(db.lastUserUpdate.update.$set['features.github']).to.equal(true)
     expect(db.lastUserUpdate.update.$push.thirdPartyIdentifiers).to.deep.equal({
@@ -289,17 +300,24 @@ describe('GitHub OAuth verify callback', function () {
       externalUserId: '42',
     })
     expect(db.audit[0][1]).to.equal('link-github')
-    expect(req.session.projectSyncSuccessMessage).to.equal('GitHub account linked')
+    expect(db.audit[0][4]).to.deep.equal({ providerId: 'github', githubUsername: 'octocat' })
+    expect(req.session.projectSyncSuccessMessage).to.equal('git_sync_account_linked GitHub')
+  })
+
+  it('keeps the expiry of expiring tokens', async function () {
+    await signIn({
+      access_token: 'a', refresh_token: 'r', expires_in: 28800, refresh_token_expires_in: 15897600,
+    })
+    const saved = db.users.get('user1')
+    expect(saved.refreshToken).to.equal('r')
+    expect(saved.accessTokenExpiresAt - Date.now()).to.be.within(28790000, 28800000)
+    expect(saved.refreshTokenExpiresAt - Date.now()).to.be.within(15897590000, 15897600000)
   })
 
   it('saves nothing when the GitHub account is linked to another user', async function () {
     db.githubOwners = { 42: 'user2' }
-    const req = { user: { _id: 'user1' }, ip: '1.2.3.4', session: {} }
-    const error = await handleOAuthVerify(req, 'access-token-123', null, {
-      id: 42,
-      login: 'octocat',
-    }).catch(err => err)
-    expect(error.name).to.equal('ThirdPartyIdentityExistsError')
+    const { location } = await signIn({ access_token: 'access-token-123' })
+    expect(location).to.equal('/user/settings?github=error#project-sync')
     expect(db.users.has('user1')).to.equal(false)
     expect(db.lastUserUpdate).to.equal(null)
     expect(db.audit).to.deep.equal([])
@@ -307,81 +325,24 @@ describe('GitHub OAuth verify callback', function () {
 
   it('lets a user link the same GitHub account again', async function () {
     db.githubOwners = { 42: 'user1' }
-    const req = { user: { _id: 'user1' }, ip: '1.2.3.4', session: {} }
-    await handleOAuthVerify(req, 'access-token-456', null, { id: 42, login: 'octocat' })
+    await signIn({ access_token: 'access-token-456' })
     expect(db.users.get('user1').accessToken).to.equal('access-token-456')
   })
-})
 
-describe('GitHubPassportStrategy createStrategy', function () {
-  it('registers strategy with passport when enabled and credentials present', async function () {
-    vi.resetModules()
-    mockAll()
-    const { createStrategy } = await import('../../../app/src/GitHubPassportStrategy.mjs')
-    const mockPassport = { use: vi.fn() }
-    createStrategy(mockPassport)
-    expect(mockPassport.use).toHaveBeenCalledOnce()
-    const strategy = mockPassport.use.mock.calls[0][0]
-    expect(strategy.name).to.equal('github-sync')
-    expect(strategy.options.authorizationURL).to.equal('https://github.com/login/oauth/authorize')
-    expect(strategy.options.tokenURL).to.equal('https://github.com/login/oauth/access_token')
+  it.each([
+    ['a wrong state', req => { req.query.state = 'wrong' }],
+    ['no code', req => { delete req.query.code }],
+    ['another user', req => { req.user._id = 'user2' }],
+  ])('refuses %s before asking GitHub for a token', async function (_, change) {
+    const { location } = await signIn({ access_token: 'tok' }, change)
+    expect(location).to.equal('/user/settings?github=error#project-sync')
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 
-  it('derives authorizationURL and tokenURL from Settings.githubSync.gitBase', async function () {
-    vi.resetModules()
-    mockAll(() => ({
-      default: {
-        siteUrl: 'https://overleaf.test',
-        enableGithubSync: true,
-        githubSync: {
-          gitBase: 'https://ghe.internal.example///',
-          apiBase: 'https://ghe.internal.example/api/v3',
-          clientId: 'test-client-id',
-          clientSecret: 'test-client-secret',
-        },
-      },
-      __esModule: true,
-    }))
-    const { createStrategy } = await import('../../../app/src/GitHubPassportStrategy.mjs')
-    const mockPassport = { use: vi.fn() }
-    createStrategy(mockPassport)
-    const strategy = mockPassport.use.mock.calls[0][0]
-    expect(strategy.options.authorizationURL).to.equal(
-      'https://ghe.internal.example/login/oauth/authorize'
-    )
-    expect(strategy.options.tokenURL).to.equal(
-      'https://ghe.internal.example/login/oauth/access_token'
-    )
-  })
-
-  it('no-ops when enableGithubSync is false', async function () {
-    vi.resetModules()
-    mockAll(() => ({
-      default: {
-        enableGithubSync: false,
-        githubSync: { clientId: 'id', clientSecret: 'sec' },
-      },
-      __esModule: true,
-    }))
-    const { createStrategy } = await import('../../../app/src/GitHubPassportStrategy.mjs')
-    const mockPassport = { use: vi.fn() }
-    createStrategy(mockPassport)
-    expect(mockPassport.use).not.toHaveBeenCalled()
-  })
-
-  it('no-ops when clientId or clientSecret is missing', async function () {
-    vi.resetModules()
-    mockAll(() => ({
-      default: {
-        enableGithubSync: true,
-        githubSync: { clientId: '', clientSecret: '' },
-      },
-      __esModule: true,
-    }))
-    const { createStrategy } = await import('../../../app/src/GitHubPassportStrategy.mjs')
-    const mockPassport = { use: vi.fn() }
-    createStrategy(mockPassport)
-    expect(mockPassport.use).not.toHaveBeenCalled()
+  it('sends a refused code back to the settings, which show it', async function () {
+    const { location } = await signIn({ error: 'bad_verification_code' })
+    expect(location).to.equal('/user/settings?github=error#project-sync')
+    expect(db.users.size).to.equal(0)
   })
 })
 
@@ -418,27 +379,7 @@ describe('GitHubOAuthRouter routes', function () {
     expect(paths).to.include('POST /auth/github/unlink')
     expect(paths).to.include('POST /auth/github/import')
     expect(paths).to.include('GET /auth/github/callback')
-    expect(paths).to.include('GET /user/github/link')
     expect(paths).to.include('GET /user/github/status')
-    expect(paths).to.include('GET /user/github/callback')
-  })
-
-  it('sends the user back to the settings when no OAuth client is configured', async function () {
-    vi.resetModules()
-    mockAll(() => ({ default: { githubSync: { clientId: '' } } }))
-    const { default: unconfigured } = await import(
-      '../../../app/src/GitHubOAuthRouter.mjs'
-    )
-    const routes = {}
-    unconfigured.apply({
-      get: (path, auth, handler) => { routes[path] = handler },
-      post: () => {},
-    })
-    const res = { redirect: vi.fn() }
-    await routes['/auth/github/oauth']({ user: { _id: 'user-1' } }, res)
-    expect(res.redirect.mock.calls[0][0]).to.equal(
-      '/user/settings?github=not_configured#project-sync'
-    )
   })
 
   it('repos returns repo list', async function () {
@@ -585,21 +526,6 @@ describe('GitHubOAuthRouter routes', function () {
     } finally {
       rateLimitState.reject = false
     }
-  })
-
-  it('callback sends an auth failure back to the settings, which show it', async function () {
-    const routes = {}
-    const webRouter = {
-      get: (path, auth, handler) => { routes[path] = handler },
-    }
-    router.applyNonCsrfRouter(webRouter)
-
-    const req = { mockAuthError: new Error('oauth failed'), session: {} }
-    let redirectedTo
-    const res = { redirect: url => { redirectedTo = url } }
-
-    routes['/user/github/callback'](req, res, () => {})
-    expect(redirectedTo).to.equal('/user/settings?github=error#project-sync')
   })
 })
 

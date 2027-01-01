@@ -10,7 +10,7 @@ export type GitProviderUi = {
   linkUrl?: string
   // The user can link their own server with an address and a token instead of OAuth
   ownServer?: boolean
-  // The provider's own cloud address, shown and prefilled in the server form
+  // The provider's own cloud, which the server form refuses
   cloudUrl?: string
   // Permissions an access token needs
   tokenScopes?: string[]
@@ -59,9 +59,9 @@ export type GitAccountStatus = {
   // An admin switched this integration off for the account
   turnedOff?: boolean
   reconnectRequired?: boolean
-  // Set when the account is linked with a server address and a token
+  // Set when the account is linked to the user's own server
   serverUrl?: string
-  // No OAuth app is set up, so only a server and a token can link
+  // No OAuth app is set up, so the provider's cloud is not supported, only own servers
   oauthUnavailable?: boolean
 }
 

@@ -81,6 +81,23 @@ beforeEach(async () => {
 })
 afterEach(async () => { vi.unstubAllGlobals(); await fs.rm(dir, { recursive: true, force: true }) })
 
+describe('Gitea sign-in routes', () => {
+  it.each([
+    [{ clientId: 'id', clientSecret: 'secret' }, true],
+    [{ clientId: 'id', clientSecret: '' }, false],
+    [{ clientId: '', clientSecret: 'secret' }, false],
+  ])('with %o exist: %s', (app, exist) => {
+    Object.assign(s.settings.giteaSync, app)
+    const paths = []
+    const router = { get: path => paths.push(path), post: () => {} }
+    module.router.apply(router)
+    module.router.applyNonCsrfRouter(router)
+    Object.assign(s.settings.giteaSync, { clientId: '', clientSecret: '' })
+    expect(paths.includes('/auth/gitea/oauth')).toBe(exist)
+    expect(paths.includes('/auth/gitea/callback')).toBe(exist)
+  })
+})
+
 describe('Gitea shared manager and router integration', () => {
   const create = () => call('POST /project/:projectId/gitea/create-repo', { name: 'paper', owner: 'alice' })
   const user = () => reply(200, { id: 1, login: 'alice' })

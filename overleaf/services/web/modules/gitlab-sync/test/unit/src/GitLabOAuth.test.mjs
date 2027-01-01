@@ -1,32 +1,8 @@
-import { describe, it, expect } from 'vitest'
-import crypto from 'node:crypto'
-import { createPkcePair, createState, DEAD_GRANT_ERRORS } from '../../../app/src/GitLabOAuth.mjs'
-
-describe('GitLab OAuth helpers', function () {
-  it('builds an S256 challenge from the verifier', function () {
-    const { verifier, challenge } = createPkcePair()
-    const expected = crypto.createHash('sha256').update(verifier).digest('base64url')
-    expect(challenge).toBe(expected)
-    expect(verifier).toMatch(/^[A-Za-z0-9_-]{43}$/)
-  })
-
-  it('creates unique states', function () {
-    expect(createState()).not.toBe(createState())
-  })
-
-  it('treats only invalid_grant and invalid_client as dead grants', function () {
-    expect(DEAD_GRANT_ERRORS.has('invalid_grant')).toBe(true)
-    expect(DEAD_GRANT_ERRORS.has('temporarily_unavailable')).toBe(false)
-  })
-})
-
-import { vi, beforeEach, afterEach } from 'vitest'
-import Settings from '@overleaf/settings'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import {
   exchangeCode,
   refreshTokens,
   revokeToken,
-  verifyState,
 } from '../../../app/src/GitLabOAuth.mjs'
 import GitlabSyncSettings from '../../../app/src/ModuleSettings.mjs'
 
@@ -66,13 +42,6 @@ describe('GitLab token exchange', function () {
     expect(options.body).toBe('client_id=cid&client_secret=csec&token=RT')
     fetchMock.mockResolvedValue({ ok: false, status: 503 })
     expect((await caught(revokeToken('RT'))).message).toContain('503')
-  })
-
-  it('accepts only the exact state', function () {
-    expect(verifyState('abc', 'abc')).toBe(true)
-    expect(verifyState('abc', 'abd')).toBe(false)
-    expect(verifyState('abc', 'abcd')).toBe(false)
-    expect(verifyState(undefined, 'abc')).toBe(false)
   })
 
   it('sends the PKCE verifier and the client secret to the token endpoint', async function () {

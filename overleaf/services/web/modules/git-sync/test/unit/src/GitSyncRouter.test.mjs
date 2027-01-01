@@ -116,6 +116,28 @@ describe('git sync routers', function () {
     expect(res.json).toHaveBeenLastCalledWith({ linked: false, username: null, ...extra })
   })
 
+  it('reports the address of an own server, not of the cloud', async function () {
+    let serverUrl
+    const routes = routesOf(
+      createGitAccountRouter(
+        {
+          ...provider,
+          cloudUrl: 'https://forge.example',
+          usernameOf: () => 'octo',
+          credentials: { getCredentials: async () => ({ serverUrl }), hasAccess: async () => true },
+        },
+        { promises: {} }
+      )
+    )
+    const res = { json: vi.fn() }
+    serverUrl = 'https://forge.example'
+    await routes['/auth/forge/status']({ user: { _id: 'u1' } }, res, vi.fn())
+    expect(res.json).toHaveBeenLastCalledWith({ linked: true, username: 'octo' })
+    serverUrl = 'https://git.example.org'
+    await routes['/auth/forge/status']({ user: { _id: 'u1' } }, res, vi.fn())
+    expect(res.json).toHaveBeenLastCalledWith({ linked: true, username: 'octo', serverUrl })
+  })
+
   it('asks for the admin switch only for an account without access', async function () {
     turnedOff.asked = 0
     const routes = routesOf(

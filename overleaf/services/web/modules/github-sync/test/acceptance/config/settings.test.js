@@ -7,6 +7,7 @@ module.exports = base.mergeWith({
   githubSync: {
     clientId: 'test-client-id',
     clientSecret: 'test-client-secret',
+    redirectUri: 'http://localhost/auth/github/callback',
     tokenSecret: 'this-is-a-weak-secret-for-tests-2026.1-v3',
     reposDir: path.join(os.tmpdir(), 'ghsync-acceptance-repos'),
     apiBase: 'https://api.github.com',

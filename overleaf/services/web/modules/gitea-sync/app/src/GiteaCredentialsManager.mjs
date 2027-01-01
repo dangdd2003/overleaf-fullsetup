@@ -2,7 +2,9 @@ import AccessTokenEncryptor from '@overleaf/access-token-encryptor'
 import Settings from '@overleaf/settings'
 import { getAdminOverride } from '../../../admin-user-management/app/src/AdminUserFeatures.mjs'
 import { GiteaSyncUserCredentials } from './models/GiteaSyncModels.mjs'
-import { normalizeServerUrl } from './GiteaServerUrl.mjs'
+import { GITEA_COM, normalizeServerUrl } from './GiteaServerUrl.mjs'
+import { refreshTokens } from './GiteaOAuth.mjs'
+import { createTokenRefresher } from '../../../git-sync/app/src/TokenRefresh.mjs'
 
 let accessTokenEncryptor
 function _requireEncryptor() {
@@ -40,8 +42,26 @@ function createGiteaCredentialsManager({ getUser }) {
       throw _error('invalidParameters', 400, 'invalid access token')
     }
     const normalized = normalizeServerUrl(serverUrl)
+    if (normalized === GITEA_COM) {
+      throw _error('cloud_server', 400, 'gitea.com is linked by its sign-in')
+    }
     const user = await getUser(normalized, accessToken)
-    const encryptedAccessToken = await encrypt({ accessToken })
+    return _save(userId, user, { serverUrl: normalized, tokens: { accessToken }, expiresAt: null })
+  }
+
+  // Links the gitea.com account that the sign-in returned tokens for
+  async function linkCloud(userId, { accessToken, refreshToken, expiresIn }) {
+    await requireAccess(userId)
+    const user = await getUser(GITEA_COM, accessToken)
+    return _save(userId, user, {
+      serverUrl: null,
+      tokens: { accessToken, refreshToken },
+      expiresAt: new Date(Date.now() + expiresIn * 1000),
+    })
+  }
+
+  async function _save(userId, user, { serverUrl, tokens, expiresAt }) {
+    const encryptedAccessToken = await encrypt(tokens)
     return GiteaSyncUserCredentials.findOneAndUpdate(
       { user_id: userId },
       {
@@ -50,8 +70,10 @@ function createGiteaCredentialsManager({ getUser }) {
           giteaUserId: user.id,
           giteaUsername: user.username,
           email: user.email || '',
-          serverUrl: normalized,
+          serverUrl,
           encryptedAccessToken,
+          accessTokenExpiresAt: expiresAt,
+          refreshLeaseExpiresAt: null,
           lastUsedAt: new Date(),
           reconnectRequired: false,
         },
@@ -65,12 +87,28 @@ function createGiteaCredentialsManager({ getUser }) {
     return accessTokenEncryptor.promises.encryptJson(payload)
   }
 
+  async function decrypt(encrypted) {
+    _requireEncryptor()
+    return accessTokenEncryptor.promises.decryptToJson(encrypted)
+  }
+
+  const refresher = createTokenRefresher({
+    label: 'Gitea',
+    codePrefix: 'gitea',
+    Model: GiteaSyncUserCredentials,
+    tokenField: 'encryptedAccessToken',
+    encrypt,
+    decrypt,
+    refreshTokens,
+    markReconnectRequired,
+  })
+
   async function getCredentials(userId) {
     return GiteaSyncUserCredentials.findOne({ user_id: userId })
   }
 
-  // Returns the stored server address with its token; both come from the
-  // same record so a token is never sent to another server.
+  // The token and the server it belongs to come from the same record, so a
+  // token is never sent to another server.
   async function getAccessToken(userId, existingCredentials) {
     await requireAccess(userId)
     const doc = existingCredentials || await getCredentials(userId)
@@ -81,11 +119,10 @@ function createGiteaCredentialsManager({ getUser }) {
     if (doc.reconnectRequired) {
       throw _error('reconnect_required', 401, 'Gitea account must be reconnected')
     }
-    _requireEncryptor()
-    const { accessToken } = await accessTokenEncryptor.promises.decryptToJson(
-      doc.encryptedAccessToken
-    )
-    return accessToken
+    if (doc.serverUrl || refresher.isFresh(doc)) {
+      return (await decrypt(doc.encryptedAccessToken)).accessToken
+    }
+    return refresher.refresh(userId)
   }
 
   async function markReconnectRequired(userId) {
@@ -108,6 +145,7 @@ function createGiteaCredentialsManager({ getUser }) {
       hasAccess,
       requireAccess,
       link,
+      linkCloud,
       getCredentials,
       getAccessToken,
       deleteCredentials,

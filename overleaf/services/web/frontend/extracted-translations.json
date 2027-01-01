@@ -4589,6 +4589,7 @@
   "git_sync_open_pull_request": "",
   "git_sync_outgoing_changes": "",
   "git_sync_own_server": "",
+  "git_sync_own_server_only": "",
   "git_sync_permission_denied": "",
   "git_sync_push_rejected": "",
   "git_sync_rate_limited": "",

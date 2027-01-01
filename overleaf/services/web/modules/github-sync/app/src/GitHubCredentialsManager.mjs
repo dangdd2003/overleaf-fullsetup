@@ -4,6 +4,7 @@ import Settings from '@overleaf/settings'
 import logger from '@overleaf/logger'
 import { getAdminOverride } from '../../../admin-user-management/app/src/AdminUserFeatures.mjs'
 import { GithubSyncUserCredentials } from './models/GithubSyncModels.mjs'
+import { refreshTokens } from './GitHubOAuth.mjs'
 
 // Refresh this long before the access token expires, so a sync that starts
 // near the deadline does not fail halfway through.
@@ -13,12 +14,6 @@ export const REFRESH_LEASE_MS = 30 * 1000
 const REFRESH_TIMEOUT_MS = 20 * 1000
 const REFRESH_WAIT_ATTEMPTS = 10
 const REFRESH_WAIT_MS = 300
-// OAuth error codes that mean the grant itself is gone: the user must link again.
-const DEAD_GRANT_ERRORS = new Set([
-  'bad_refresh_token',
-  'bad_verification_code',
-  'invalid_grant',
-])
 
 // Same defensive pattern as CollaboratorsInviteHelper.mjs:32-42 —
 // a missing token encryption secret must not crash boot.
@@ -135,54 +130,19 @@ function _needsRefresh(doc, now = Date.now()) {
 }
 
 async function _tokenRequest(refreshToken) {
-  const gitBase = (Settings.githubSync.gitBase || 'https://github.com').replace(/\/+$/, '')
-  const body = new URLSearchParams({
-    client_id: Settings.githubSync.clientId,
-    client_secret: Settings.githubSync.clientSecret,
-    grant_type: 'refresh_token',
-    refresh_token: refreshToken,
-  })
-  let res
   try {
-    res = await fetch(`${gitBase}/login/oauth/access_token`, {
-      method: 'POST',
-      headers: {
-        Accept: 'application/json',
-        'Content-Type': 'application/x-www-form-urlencoded',
-        'User-Agent': 'overleaf-github-sync',
-      },
-      body,
-      signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS),
-    })
+    return { dead: false, tokens: await refreshTokens(refreshToken) }
   } catch (err) {
+    if (err.dead) return { dead: true }
     // A network failure says nothing about the grant: the caller keeps the
     // credentials and reports a transient error.
-    throw _transientError(err)
-  }
-  let json = null
-  try {
-    json = await res.json()
-  } catch {
-    json = null
-  }
-  if (json?.error && DEAD_GRANT_ERRORS.has(json.error)) {
-    return { dead: true }
-  }
-  if (json?.error === 'incorrect_client_credentials') {
+    if (!err.configError) throw _transientError(err)
     // Says nothing about the user's grant, so the account stays linked
-    logger.error(
-      { status: res.status, oauthError: json.error },
-      '[GitHubSync] token endpoint rejected the client credentials; check GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET'
-    )
-    const err = new Error('GitHub sync client credentials are misconfigured')
-    err.code = 'github_config_error'
-    err.status = 500
-    throw err
+    const configError = new Error('GitHub sync client credentials are misconfigured')
+    configError.code = 'github_config_error'
+    configError.status = 500
+    throw configError
   }
-  if (!res.ok || !json?.access_token) {
-    throw _transientError(new Error(`GitHub token refresh responded ${res.status}`))
-  }
-  return { dead: false, body: json }
 }
 
 function _transientError(cause) {
@@ -265,22 +225,22 @@ async function _refresh(userId) {
       await _markReconnectRequired(userId)
       throw _reconnectError()
     }
-    const { body } = result
+    const { tokens } = result
     const now = Date.now()
     const update = {
-      encryptedAccessToken: await encryptAccessToken({ accessToken: body.access_token }),
-      accessTokenExpiresAt: body.expires_in
-        ? new Date(now + Number(body.expires_in) * 1000)
+      encryptedAccessToken: await encryptAccessToken({ accessToken: tokens.accessToken }),
+      accessTokenExpiresAt: tokens.expiresIn
+        ? new Date(now + tokens.expiresIn * 1000)
         : null,
       lastUsedAt: new Date(now),
     }
     // GitHub rotates the refresh token on every use; always store the new one
-    if (body.refresh_token) {
+    if (tokens.refreshToken) {
       update.encryptedRefreshToken = await encryptAccessToken({
-        refreshToken: body.refresh_token,
+        refreshToken: tokens.refreshToken,
       })
-      update.refreshTokenExpiresAt = body.refresh_token_expires_in
-        ? new Date(now + Number(body.refresh_token_expires_in) * 1000)
+      update.refreshTokenExpiresAt = tokens.refreshExpiresIn
+        ? new Date(now + tokens.refreshExpiresIn * 1000)
         : null
     }
     return await GithubSyncUserCredentials.findOneAndUpdate(
@@ -318,9 +278,9 @@ async function _revokeToken(doc, replacedBy) {
     if (_needsRefresh(doc) && doc.encryptedRefreshToken) {
       // GitHub finds a grant by a valid access token only
       const { refreshToken } = await decryptAccessToken(doc.encryptedRefreshToken)
-      const { dead, body } = await _tokenRequest(refreshToken)
+      const { dead, tokens } = await _tokenRequest(refreshToken)
       if (dead) return
-      accessToken = body.access_token
+      accessToken = tokens.accessToken
     }
     const { apiBase, clientId, clientSecret } = Settings.githubSync
     const res = await fetch(`${apiBase}/applications/${clientId}/token`, {

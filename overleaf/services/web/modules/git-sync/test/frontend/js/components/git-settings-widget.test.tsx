@@ -69,17 +69,6 @@ describe('GitSettingsWidget', function () {
     expect(link.disabled).to.equal(true)
   })
 
-  it('says when linking is not set up on the site', async function () {
-    fetchMock.get('/auth/github/status', { linked: false })
-    window.history.replaceState(null, '', '?github=not_configured')
-    try {
-      render(<GitSettingsWidget provider={github} />)
-      screen.getByText(/Linking GitHub is not set up on this site/)
-    } finally {
-      window.history.replaceState(null, '', window.location.pathname)
-    }
-  })
-
   it('enables linking', async function () {
     fetchMock.get('/auth/github/status', { linked: false })
     render(<GitSettingsWidget provider={github} />)
@@ -168,7 +157,7 @@ describe('GitSettingsWidget', function () {
       expect(screen.queryByText('Reconnect GitLab')).to.equal(null)
     })
 
-    it('links with the form when OAuth is unavailable', async function () {
+    it('links only an own server when OAuth is unavailable', async function () {
       fetchMock.get('/auth/gitlab/status', { linked: false, oauthUnavailable: true })
       render(<GitSettingsWidget provider={gitlab} />)
       await waitFor(() =>
@@ -176,7 +165,21 @@ describe('GitSettingsWidget', function () {
       )
       expect(linkControl().getAttribute('href')).to.equal(null)
       await openServerModal('Link GitLab')
-      expect(address().value).to.equal('https://gitlab.com')
+      expect(address().value).to.equal('')
+      expect(screen.getByText('It must be a public https:// address on port 443.')).to.exist
+    })
+
+    it('says that the form is not for gitlab.com', async function () {
+      fetchMock.get('/auth/gitlab/status', { linked: false, oauthUnavailable: true })
+      fetchMock.post('/auth/gitlab/link', { status: 400, body: { code: 'cloud_server', message: 'raw' } })
+      render(<GitSettingsWidget provider={gitlab} />)
+      await openServerModal('Link GitLab')
+      fireEvent.change(address(), { target: { value: 'https://gitlab.com' } })
+      fireEvent.change(screen.getByLabelText('Access token'), { target: { value: 'token' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Save connection' }))
+      expect(
+        await screen.findByText('This form is only for your own GitLab server, not for https://gitlab.com.')
+      ).to.exist
     })
 
     it('reconnects with the form when OAuth is unavailable', async function () {
@@ -185,7 +188,7 @@ describe('GitSettingsWidget', function () {
       })
       render(<GitSettingsWidget provider={gitlab} />)
       await openServerModal('Reconnect GitLab')
-      expect(address().value).to.equal('https://gitlab.com')
+      expect(address().value).to.equal('')
     })
   })
 
@@ -200,7 +203,7 @@ describe('GitSettingsWidget', function () {
       expect(token.type).to.equal('password')
       expect(token.value).to.equal('')
       expect(
-        screen.getByText('Use https://gitea.com or the address of your own server. It must be a public https:// address on port 443.')
+        screen.getByText('It must be a public https:// address on port 443.')
       ).to.exist
       const hint = document.getElementById(token.getAttribute('aria-describedby')!)
       expect(hint?.textContent).to.equal('The token needs these permissions: write:user, write:repository')

@@ -177,7 +177,7 @@ function GitSyncPanelInner({ provider }: Props) {
   }
 
   const reconnectButton = reconnect ? (
-    <ReconnectButton provider={provider} ownServer={Boolean(account?.serverUrl)} />
+    <ReconnectButton provider={provider} ownServer={Boolean(account?.serverUrl || account?.oauthUnavailable)} />
   ) : null
 
   // Stays until a sync succeeds, also when it failed in another session

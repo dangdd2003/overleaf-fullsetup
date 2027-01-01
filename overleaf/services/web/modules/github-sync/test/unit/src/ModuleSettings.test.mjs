@@ -48,6 +48,18 @@ describe('ModuleSettings', function () {
     expect(githubSync).to.equal(mockSettings.githubSync)
   })
 
+  it.each(['GITHUB_SYNC_ENABLED', 'GITHUB_CLIENT_ID', 'GITHUB_CLIENT_SECRET'])(
+    'is off without %s',
+    async function (missing) {
+      process.env.GITHUB_SYNC_ENABLED = 'true'
+      process.env.GITHUB_CLIENT_ID = 'test-client-id'
+      process.env.GITHUB_CLIENT_SECRET = 'test-client-secret'
+      delete process.env[missing]
+      await import('../../../app/src/ModuleSettings.mjs')
+      expect(mockSettings.enableGithubSync).to.equal(false)
+    }
+  )
+
   it('uses default fallbacks when environment variables are not set', async function () {
     delete process.env.GITHUB_SYNC_ENABLED
     delete process.env.GITHUB_CLIENT_ID
@@ -73,6 +85,8 @@ describe('ModuleSettings', function () {
     process.env.GITHUB_REDIRECT_URI = 'https://elsewhere.example.com/cb'
     process.env.GITHUB_SYNC_REPOS_DIR = '/custom/repos/dir'
     process.env.GITHUB_TOKEN_SECRET = 'legacy-secret'
+    process.env.GITHUB_API_BASE = 'https://github.example.com/api/v3'
+    process.env.GITHUB_GIT_BASE = 'https://github.example.com'
     mockSettings.siteUrl = 'http://overleaf.local'
 
     await import('../../../app/src/ModuleSettings.mjs')
@@ -86,18 +100,6 @@ describe('ModuleSettings', function () {
     expect(mockSettings.githubSync.apiBase).to.equal('https://api.github.com')
     expect(mockSettings.githubSync.gitBase).to.equal('https://github.com')
     expect(mockSettings.githubSync.tokenSecret).to.equal('')
-  })
-
-  it('points at a GitHub Enterprise Server with GITHUB_API_BASE and GITHUB_GIT_BASE', async function () {
-    process.env.GITHUB_API_BASE = 'https://github.example.com/api/v3'
-    process.env.GITHUB_GIT_BASE = 'https://github.example.com'
-
-    await import('../../../app/src/ModuleSettings.mjs')
-
-    expect(mockSettings.githubSync.apiBase).to.equal(
-      'https://github.example.com/api/v3'
-    )
-    expect(mockSettings.githubSync.gitBase).to.equal('https://github.example.com')
   })
 
   it('preserves existing settings if already defined', async function () {

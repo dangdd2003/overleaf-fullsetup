@@ -5,9 +5,13 @@ if (Settings.enableGiteaSync === undefined) {
 }
 
 if (Settings.giteaSync === undefined) {
+  const siteUrl = Settings.siteUrl || 'http://localhost'
+
   Settings.giteaSync = {
-    // Users enter their own server address and access token; nothing is
-    // configured per instance here.
+    // The sign-in is for gitea.com only
+    clientId: process.env.GITEA_CLIENT_ID || '',
+    clientSecret: process.env.GITEA_CLIENT_SECRET || '',
+    redirectUri: `${siteUrl}/auth/gitea/callback`,
     // Generated and persisted by server-ce/init_scripts/100_generate_gitea_secret.sh
     tokenSecret: process.env.GITEA_TOKEN_ENCRYPTION_SECRET || '',
     reposDir: '/var/lib/overleaf/data/gitea-sync/repos',
