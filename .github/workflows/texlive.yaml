@@ -10,6 +10,9 @@ on:
     paths:
       - overleaf/server-ce/texlive/20[0-9][0-9]/**
       - overleaf/server-ce/texlive/base/**
+  schedule:
+    # 02:00 on the 1st of every month, Vietnam time (UTC+7 = 19:00 UTC on the last day of the previous month)
+    - cron: '0 19 28-31 * *'
   workflow_dispatch:
     inputs:
       years:
@@ -45,6 +48,8 @@ jobs:
       actions: read
       contents: read
     outputs:
+      run: ${{ steps.gate.outputs.run }}
+      no_cache: ${{ steps.select.outputs.no_cache }}
       years: ${{ steps.select.outputs.years }}
       bases: ${{ steps.select.outputs.bases }}
       versions: ${{ steps.map.outputs.versions }}
@@ -53,10 +58,20 @@ jobs:
       date: ${{ steps.map.outputs.date }}
       registry: ${{ steps.map.outputs.registry }}
     steps:
+      - id: gate
+        run: |
+          if [[ $GITHUB_EVENT_NAME == schedule && $(TZ=Asia/Ho_Chi_Minh date +%d) != 01 ]]; then
+            echo "Not the 1st of the month in Vietnam time; skipping scheduled rebuild."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/checkout@v7.0.1
+        if: steps.gate.outputs.run == 'true'
         with:
           sparse-checkout: overleaf/server-ce/texlive
       - id: map
+        if: steps.gate.outputs.run == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -85,18 +100,22 @@ jobs:
             echo "registry=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
           } | tee -a "$GITHUB_OUTPUT"
       - id: filter
-        if: github.event_name == 'push' && steps.map.outputs.last != ''
+        if: steps.gate.outputs.run == 'true' && github.event_name == 'push' && steps.map.outputs.last != ''
         uses: dorny/paths-filter@v4.0.3
         with:
           base: ${{ steps.map.outputs.last }}
           filters: ${{ steps.map.outputs.filters }}
       - id: select
+        if: steps.gate.outputs.run == 'true'
         env:
           CHANGES: ${{ steps.filter.outputs.changes }}
           VERSIONS: ${{ steps.map.outputs.versions }}
+          INPUT_NO_CACHE: ${{ inputs.no_cache || false }}
           # Not YEARS, which docker-bake.hcl would read
           WANTED: ${{ inputs.years }}
         run: |
+          no_cache=false
+          if [[ $GITHUB_EVENT_NAME == schedule || $INPUT_NO_CACHE == true ]]; then no_cache=true; fi
           if [[ $GITHUB_EVENT_NAME == push && -n $CHANGES ]]; then
             years=$(jq -c 'map(select(startswith("base-") | not))' <<< "$CHANGES")
             bases=$(jq -c 'map(select(startswith("base-")) | ltrimstr("base-"))' <<< "$CHANGES")
@@ -106,13 +125,13 @@ jobs:
                 else error("No folder for \(. - ($versions | keys))") end')
             bases=$(jq -c --argjson versions "$VERSIONS" 'map($versions[.]) | unique' <<< "$years")
           fi
-          printf 'years=%s\nbases=%s\n' "$years" "$bases" | tee -a "$GITHUB_OUTPUT"
+          printf 'no_cache=%s\nyears=%s\nbases=%s\n' "$no_cache" "$years" "$bases" | tee -a "$GITHUB_OUTPUT"
 
   # Built once per arch and shared across all four Ubuntu base versions
   fonts:
     name: Google Fonts (${{ matrix.arch }})
     needs: plan
-    if: needs.plan.outputs.bases != '[]'
+    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.bases != '[]'
     strategy:
       fail-fast: false
       matrix:
@@ -145,11 +164,13 @@ jobs:
       - name: Build shared Google Fonts cache
         env:
           REGISTRY: ${{ needs.plan.outputs.registry }}
-          NO_CACHE: ${{ inputs.no_cache && '--no-cache' || '' }}
+          NO_CACHE: ${{ needs.plan.outputs.no_cache == 'true' && '--no-cache' || '' }}
         run: |
           cache=type=registry,ref=$REGISTRY/texlive-base:buildcache-fonts-$ARCH
+          cache_from_args=()
+          if [[ -z $NO_CACHE ]]; then cache_from_args=(--set "fonts.cache-from=$cache"); fi
           docker buildx bake fonts --pull $NO_CACHE \
-            --set "fonts.cache-from=$cache" \
+            "${cache_from_args[@]}" \
             --set "fonts.cache-to=$cache,mode=max" \
             --set "fonts.output=type=cacheonly"
 
@@ -158,7 +179,7 @@ jobs:
     name: Ubuntu ${{ matrix.version }} (${{ matrix.arch }})
     needs: [plan, fonts]
     # Also after a failed fonts job, which only fills a cache: the fonts are then built here
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.bases != '[]' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run == 'true' && needs.plan.outputs.bases != '[]' }}
     strategy:
       fail-fast: false
       matrix:
@@ -196,7 +217,7 @@ jobs:
         env:
           REGISTRY: ${{ needs.plan.outputs.registry }}
           PHITEX: ${{ needs.plan.outputs.phitex }}
-          NO_CACHE: ${{ inputs.no_cache && '--no-cache' || '' }}
+          NO_CACHE: ${{ needs.plan.outputs.no_cache == 'true' && '--no-cache' || '' }}
         run: |
           target=${TARGET/./-} image=$REGISTRY/$NAME
           cache=$image:buildcache-$VERSION-$ARCH
@@ -216,18 +237,19 @@ jobs:
               --arg name "$NAME" \
               --arg src "$SOURCE_URL" \
               --arg ver "$VERSION" \
+              --argjson use_cache "$( [[ -z $NO_CACHE ]] && echo true || echo false )" \
               '{
                 target: {
                   fonts: {
-                    "cache-from": [{type: "registry", ref: $fonts_cache}]
+                    "cache-from": (if $use_cache then [{type: "registry", ref: $fonts_cache}] else [] end)
                   },
                   ($phitex_target): {
-                    "cache-from": [{type: "registry", ref: $phitex_cache}],
+                    "cache-from": (if $use_cache then [{type: "registry", ref: $phitex_cache}] else [] end),
                     "cache-to": [{type: "registry", ref: $phitex_cache, mode: "max"}],
                     output: [{type: "cacheonly"}]
                   },
                   ($target): {
-                    "cache-from": [{type: "registry", ref: $cache}],
+                    "cache-from": (if $use_cache then [{type: "registry", ref: $cache}] else [] end),
                     "cache-to": [{type: "registry", ref: $cache, mode: "max"}],
                     labels: {
                       "org.opencontainers.image.title": $name,
@@ -261,18 +283,19 @@ jobs:
               --arg rev "$GITHUB_SHA" \
               --arg created "$(date -u +%FT%TZ)" \
               --arg phitex "$PHITEX" \
+              --argjson use_cache "$( [[ -z $NO_CACHE ]] && echo true || echo false )" \
               '{
                 target: {
                   ($tlnet_target): {
-                    "cache-from": [{type: "registry", ref: $cache}]
+                    "cache-from": (if $use_cache then [{type: "registry", ref: $cache}] else [] end)
                   },
                   ($phitex_target): {
-                    "cache-from": [{type: "registry", ref: $phitex_cache}],
+                    "cache-from": (if $use_cache then [{type: "registry", ref: $phitex_cache}] else [] end),
                     "cache-to": [{type: "registry", ref: $phitex_cache, mode: "max"}]
                   },
                   ($target): {
                     contexts: {base: $base},
-                    "cache-from": [{type: "registry", ref: $cache}],
+                    "cache-from": (if $use_cache then [{type: "registry", ref: $cache}] else [] end),
                     "cache-to": [{type: "registry", ref: $cache, mode: "max"}],
                     labels: {
                       "org.opencontainers.image.title": $name,
@@ -305,7 +328,7 @@ jobs:
     name: Publish Ubuntu ${{ matrix.version }}
     needs: [plan, base]
     # Also after a failed build: the other bases are published
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.bases != '[]' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run == 'true' && needs.plan.outputs.bases != '[]' }}
     strategy:
       fail-fast: false
       matrix:
@@ -364,7 +387,7 @@ jobs:
     # Starts as soon as base digests are uploaded (in parallel with publish-base)
     needs: [plan, base]
     # Also after a failed base: the years on the other bases are built
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.years != '[]' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run == 'true' && needs.plan.outputs.years != '[]' }}
     strategy:
       fail-fast: false
       matrix:
@@ -387,7 +410,7 @@ jobs:
     name: Publish ${{ matrix.year }}
     needs: [plan, build]
     # Also after a failed build: the other years are published
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.years != '[]' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run == 'true' && needs.plan.outputs.years != '[]' }}
     strategy:
       fail-fast: false
       matrix:

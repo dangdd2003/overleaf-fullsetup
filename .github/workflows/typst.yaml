@@ -11,6 +11,9 @@ on:
       - overleaf/server-ce/typst/**
       - overleaf/server-ce/texlive/compiler-init/src/**
       - overleaf/server-ce/texlive/data/fonts/make-static-fonts.py
+  schedule:
+    # 02:00 on the 1st of every month, Vietnam time (UTC+7 = 19:00 UTC on the last day of the previous month)
+    - cron: '0 19 28-31 * *'
   workflow_dispatch:
     inputs:
       no_cache: {description: Build without cache (picks up new OS security updates), type: boolean, default: false}
@@ -31,18 +34,35 @@ jobs:
     name: Set the date
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    outputs: {date: '${{ steps.start.outputs.date }}', image: '${{ steps.start.outputs.image }}'}
+    outputs: {run: '${{ steps.start.outputs.run }}', no_cache: '${{ steps.start.outputs.no_cache }}', date: '${{ steps.start.outputs.date }}', image: '${{ steps.start.outputs.image }}'}
     steps:
       - id: start
+        env:
+          INPUT_NO_CACHE: ${{ inputs.no_cache || false }}
         # Registry names must be lower case
         run: |
-          echo "date=$(TZ=Asia/Ho_Chi_Minh date +%F)" >> "$GITHUB_OUTPUT"
-          echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/typst" >> "$GITHUB_OUTPUT"
+          if [[ $GITHUB_EVENT_NAME == schedule && $(TZ=Asia/Ho_Chi_Minh date +%d) != 01 ]]; then
+            echo "Not the 1st of the month in Vietnam time; skipping scheduled rebuild."
+            {
+              echo "run=false"
+              echo "no_cache=false"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          no_cache=false
+          if [[ $GITHUB_EVENT_NAME == schedule || $INPUT_NO_CACHE == true ]]; then no_cache=true; fi
+          {
+            echo "run=true"
+            echo "no_cache=$no_cache"
+            echo "date=$(TZ=Asia/Ho_Chi_Minh date +%F)"
+            echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/typst"
+          } >> "$GITHUB_OUTPUT"
 
   # Each architecture pushes its image without a tag, publish joins the two
   build:
     name: typst (${{ matrix.arch }})
     needs: start
+    if: needs.start.outputs.run == 'true'
     strategy: {fail-fast: false, matrix: {arch: [amd64, arm64]}}
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     permissions: &packages {contents: read, packages: write}
@@ -66,9 +86,9 @@ jobs:
           context: overleaf/server-ce
           file: overleaf/server-ce/typst/Dockerfile
           pull: true
-          no-cache: ${{ inputs.no_cache || false }}
+          no-cache: ${{ needs.start.outputs.no_cache == 'true' }}
           provenance: false
-          cache-from: type=registry,ref=${{ env.IMAGE }}:buildcache-${{ env.ARCH }}
+          cache-from: ${{ needs.start.outputs.no_cache == 'true' && '' || format('type=registry,ref={0}:buildcache-{1}', env.IMAGE, env.ARCH) }}
           cache-to: type=registry,ref=${{ env.IMAGE }}:buildcache-${{ env.ARCH }},mode=max
           labels: |
             org.opencontainers.image.title=typst
@@ -88,6 +108,7 @@ jobs:
   publish:
     name: Publish
     needs: [start, build]
+    if: needs.start.outputs.run == 'true'
     runs-on: ubuntu-latest
     permissions: {actions: read, contents: read, packages: write}
     steps:

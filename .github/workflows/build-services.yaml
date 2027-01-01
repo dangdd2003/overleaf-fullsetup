@@ -8,6 +8,9 @@ on:
   push:
     branches: [main]
     paths: [overleaf/**] # The filters of the start job select the images
+  schedule:
+    # 02:00 on the 1st of every month, Vietnam time (UTC+7 = 19:00 UTC on the last day of the previous month)
+    - cron: '0 19 28-31 * *'
   workflow_dispatch:
     inputs:
       no_cache: {description: Build without cache (picks up new OS security updates), type: boolean, default: false}
@@ -29,8 +32,6 @@ env:
   # pandoc builds in an empty folder, its Dockerfile copies no files
   BUILDS: |
     {
-      "sharelatex": {"context": "overleaf", "file": "overleaf/server-ce/Dockerfile", "target": "full", "description": "Overleaf Community Edition, an online AI-powered LaTeX editor, with full TeX Live included"},
-      "sharelatex-slim": {"context": "overleaf", "file": "overleaf/server-ce/Dockerfile", "target": "slim", "description": "Overleaf Community Edition, an online AI-powered LaTeX editor, with sandboxed TeX Live compiles"},
       "ai-browser": {"context": "overleaf/services/browser", "file": "overleaf/services/browser/Dockerfile", "description": "Web browsing for the AI assistant of an online AI-powered LaTeX editor"},
       "git-bridge": {"context": "overleaf/services/git-bridge", "file": "overleaf/services/git-bridge/Dockerfile", "description": "Git integration for an online AI-powered LaTeX editor"},
       "pandoc": {"context": "empty", "file": "overleaf/server-ce/Dockerfile.pandoc", "description": "Word, Markdown and HTML conversions for an online AI-powered LaTeX editor"}
@@ -43,6 +44,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions: {actions: read, contents: read}
     outputs:
+      run: ${{ steps.start.outputs.run }}
+      no_cache: ${{ steps.start.outputs.no_cache }}
       images: ${{ steps.start.outputs.images }}
       app: ${{ steps.start.outputs.app }}
       shared: ${{ steps.start.outputs.shared }}
@@ -50,7 +53,16 @@ jobs:
       registry: ${{ steps.start.outputs.registry }}
       phitex: ${{ steps.start.outputs.phitex }}
     steps:
+      - id: gate
+        run: |
+          if [[ $GITHUB_EVENT_NAME == schedule && $(TZ=Asia/Ho_Chi_Minh date +%d) != 01 ]]; then
+            echo "Not the 1st of the month in Vietnam time; skipping scheduled rebuild."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/checkout@v7.0.1
+        if: steps.gate.outputs.run == 'true'
         with: {sparse-checkout: .github}
       # Since the last successful run: the one before may have failed or been cancelled
       - id: last
@@ -149,14 +161,30 @@ jobs:
               - overleaf/server-ce/Dockerfile.pandoc
       - id: start
         env:
+          RUN: ${{ steps.gate.outputs.run }}
+          INPUT_NO_CACHE: ${{ inputs.no_cache || false }}
           IMAGES: ${{ steps.filter.outputs.changes || '["sharelatex-base","sharelatex","sharelatex-slim","ai-browser","git-bridge","pandoc"]' }}
         run: |
+          if [[ $RUN != true ]]; then
+            {
+              echo "run=false"
+              echo "no_cache=false"
+              echo "images=[]"
+              echo "app=[]"
+              echo "shared=[]"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          no_cache=false
+          if [[ $GITHUB_EVENT_NAME == schedule || $INPUT_NO_CACHE == true ]]; then no_cache=true; fi
           phitex=''
           if jq -e 'index("sharelatex") != null' <<< "$IMAGES" > /dev/null; then
             url=$(curl -fsSLI --retry 5 -o /dev/null -w '%{url_effective}' https://github.com/accl-kaust/PhiTeX/releases/latest)
             phitex=${url##*/}
           fi
           {
+            echo "run=true"
+            echo "no_cache=$no_cache"
             echo "images=$IMAGES"
             echo "app=$(jq -c '. - (. - ["sharelatex","sharelatex-slim"])' <<< "$IMAGES")"
             echo "shared=$(jq -c '. - (. - ["ai-browser","git-bridge","pandoc"])' <<< "$IMAGES")"
@@ -168,7 +196,7 @@ jobs:
   base:
     name: sharelatex-base (${{ matrix.arch }})
     needs: start
-    if: contains(fromJson(needs.start.outputs.images), 'sharelatex-base')
+    if: needs.start.outputs.run == 'true' && contains(fromJson(needs.start.outputs.images), 'sharelatex-base')
     strategy: {fail-fast: false, matrix: {arch: [amd64, arm64]}}
     runs-on: &runner ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     permissions: &packages {contents: read, packages: write}
@@ -201,10 +229,10 @@ jobs:
           file: overleaf/server-ce/Dockerfile-base
           build-args: TEXLIVE_MIRROR=${{ steps.texlive.outputs.mirror }}
           pull: true
-          no-cache: ${{ inputs.no_cache || inputs.rebuild_base || false }}
+          no-cache: ${{ needs.start.outputs.no_cache == 'true' || inputs.rebuild_base || false }}
           provenance: false
           # Each architecture has a cache of its own
-          cache-from: &cache type=registry,ref=${{ needs.start.outputs.registry }}/${{ env.IMAGE }}:buildcache-${{ env.ARCH }}
+          cache-from: ${{ (needs.start.outputs.no_cache == 'true' || inputs.rebuild_base) && '' || format('type=registry,ref={0}/{1}:buildcache-{2}', needs.start.outputs.registry, env.IMAGE, env.ARCH) }}
           cache-to: &cache-to type=registry,ref=${{ needs.start.outputs.registry }}/${{ env.IMAGE }}:buildcache-${{ env.ARCH }},mode=max
           # No commit or date: they would change an unchanged base, and rebuild both app images without cache
           labels: |
@@ -225,18 +253,17 @@ jobs:
         with: {name: "digest-${{ env.IMAGE }}-${{ env.ARCH }}", path: digests, retention-days: 7, overwrite: true}
 
   app:
-    name: ${{ matrix.image }} (${{ matrix.arch }})
+    name: App images (${{ matrix.arch }})
     needs: [start, base]
     # Also when the base did not change, and its job was skipped
-    if: ${{ !cancelled() && !failure() && needs.start.result == 'success' && needs.start.outputs.app != '[]' }}
+    if: ${{ !cancelled() && !failure() && needs.start.result == 'success' && needs.start.outputs.run == 'true' && needs.start.outputs.app != '[]' }}
     strategy:
       fail-fast: false
       matrix:
-        image: ${{ fromJson(needs.start.outputs.app) }}
         arch: [amd64, arm64]
     runs-on: *runner
     permissions: *packages
-    env: &env {IMAGE: "${{ matrix.image }}", ARCH: "${{ matrix.arch }}"}
+    env: {ARCH: "${{ matrix.arch }}"}
     steps:
       - *login
       - name: Free disk space
@@ -259,58 +286,103 @@ jobs:
       - *buildx
       # Webpack's own cache does not outlive the machine, so GitHub keeps it
       - uses: actions/cache@v6
-        if: ${{ !inputs.no_cache }}
+        if: ${{ needs.start.outputs.no_cache != 'true' }}
         with:
           path: webpack-cache
           key: webpack-cache-${{ matrix.arch }}-${{ github.run_id }}
           restore-keys: webpack-cache-${{ matrix.arch }}-
       - uses: reproducible-containers/buildkit-cache-dance@v3
-        if: ${{ !inputs.no_cache }}
+        if: ${{ needs.start.outputs.no_cache != 'true' }}
         with:
           builder: ${{ steps.buildx.outputs.name }}
           cache-map: |
             {"webpack-cache": {"target": "/overleaf/services/web/.cache", "id": "server-ce-webpack-cache-${{ matrix.arch }}"}}
-      # Also the build of the shared job. ai-browser and pandoc were just built there for
-      # their test: they come from the builder of the machine, not from the registry
-      - &build
-        id: build
-        uses: docker/build-push-action@v7.3.0
-        with:
-          context: ${{ fromJson(env.BUILDS)[env.IMAGE].context }}
-          file: ${{ fromJson(env.BUILDS)[env.IMAGE].file }}
-          target: ${{ fromJson(env.BUILDS)[env.IMAGE].target }}
-          # A Dockerfile ignores the arguments that it does not declare
-          build-args: |
-            OVERLEAF_BASE_TAG=${{ steps.prepare.outputs.base }}
-            NODE_VERSION=${{ env.NODE_VERSION }}
-            TEXLIVE_MIRROR=${{ env.TEXLIVE_MIRROR }}
-          no-cache: ${{ env.IMAGE != 'ai-browser' && env.IMAGE != 'pandoc' && inputs.no_cache || false }}
-          provenance: false
-          # The download stages of sharelatex are also in the caches of the TeX Live images
-          cache-from: |
-            ${{ env.IMAGE != 'ai-browser' && env.IMAGE != 'pandoc' && format('type=registry,ref={0}/{1}:buildcache-{2}', needs.start.outputs.registry, env.IMAGE, env.ARCH) || '' }}
-            ${{ env.IMAGE == 'sharelatex' && format('type=registry,ref={0}/texlive-base:buildcache-fonts-{1}', needs.start.outputs.registry, env.ARCH) || '' }}
-            ${{ env.IMAGE == 'sharelatex' && format('type=registry,ref={0}/texlive-base:buildcache-phitex-26.04-{1}', needs.start.outputs.registry, env.ARCH) || '' }}
-            ${{ env.IMAGE == 'sharelatex' && format('type=registry,ref={0}/texlive-full:buildcache-2026-{1}', needs.start.outputs.registry, env.ARCH) || '' }}
-            ${{ env.IMAGE == 'sharelatex' && format('type=registry,ref={0}/typst:buildcache-{1}', needs.start.outputs.registry, env.ARCH) || '' }}
-          cache-to: *cache-to
-          labels: |
-            org.opencontainers.image.title=${{ env.IMAGE }}
-            org.opencontainers.image.description=${{ fromJson(env.BUILDS)[env.IMAGE].description }}
-            org.opencontainers.image.source=${{ env.SOURCE_URL }}
-            org.opencontainers.image.revision=${{ github.sha }}
-            org.opencontainers.image.version=${{ needs.start.outputs.date }}
-            org.opencontainers.image.created=${{ steps.prepare.outputs.created }}
-            ${{ startsWith(env.IMAGE, 'sharelatex') && 'org.opencontainers.image.licenses=AGPL-3.0-only' || '' }}
-            ${{ env.IMAGE == 'sharelatex' && format('phitex.version={0}', needs.start.outputs.phitex) || '' }}
-          outputs: *push
-      - *save-digest
-      - *upload-digest
+      - name: Build selected app images
+        working-directory: overleaf
+        env:
+          OVERLEAF_BASE_TAG: ${{ steps.prepare.outputs.base }}
+          NODE_VERSION: ${{ env.NODE_VERSION }}
+          TEXLIVE_MIRROR: ${{ env.TEXLIVE_MIRROR }}
+          REGISTRY: ${{ needs.start.outputs.registry }}
+          DATE: ${{ needs.start.outputs.date }}
+          CREATED: ${{ steps.prepare.outputs.created }}
+          PHITEX: ${{ needs.start.outputs.phitex }}
+          APP_JSON: ${{ needs.start.outputs.app }}
+          NO_CACHE: ${{ needs.start.outputs.no_cache }}
+        run: |
+          override="$RUNNER_TEMP/bake-override.json"
+          jq -n \
+            --arg reg "$REGISTRY" \
+            --arg arch "$ARCH" \
+            --arg src "$SOURCE_URL" \
+            --arg rev "$GITHUB_SHA" \
+            --arg date "$DATE" \
+            --arg created "$CREATED" \
+            --arg phitex "$PHITEX" \
+            --argjson use_cache "$( [[ $NO_CACHE == true ]] && echo false || echo true )" \
+            '{
+              target: {
+                "sharelatex-slim": {
+                  "cache-from": (if $use_cache then [
+                    {type: "registry", ref: "\($reg)/sharelatex-slim:buildcache-\($arch)"},
+                    {type: "registry", ref: "\($reg)/sharelatex:buildcache-\($arch)"}
+                  ] else [] end),
+                  "cache-to": [{type: "registry", ref: "\($reg)/sharelatex-slim:buildcache-\($arch)", mode: "max"}],
+                  labels: {
+                    "org.opencontainers.image.title": "sharelatex-slim",
+                    "org.opencontainers.image.description": "Overleaf Community Edition, an online AI-powered LaTeX editor, with sandboxed TeX Live compiles",
+                    "org.opencontainers.image.source": $src,
+                    "org.opencontainers.image.revision": $rev,
+                    "org.opencontainers.image.version": $date,
+                    "org.opencontainers.image.created": $created,
+                    "org.opencontainers.image.licenses": "AGPL-3.0-only"
+                  },
+                  tags: ["\($reg)/sharelatex-slim"],
+                  output: [{type: "image", name: "\($reg)/sharelatex-slim", "push-by-digest": true, "name-canonical": true, push: true}]
+                },
+                "sharelatex": {
+                  "cache-from": (if $use_cache then [
+                    {type: "registry", ref: "\($reg)/sharelatex:buildcache-\($arch)"},
+                    {type: "registry", ref: "\($reg)/sharelatex-slim:buildcache-\($arch)"},
+                    {type: "registry", ref: "\($reg)/texlive-base:buildcache-fonts-\($arch)"},
+                    {type: "registry", ref: "\($reg)/texlive-base:buildcache-phitex-26.04-\($arch)"},
+                    {type: "registry", ref: "\($reg)/texlive-full:buildcache-2026-\($arch)"},
+                    {type: "registry", ref: "\($reg)/typst:buildcache-\($arch)"}
+                  ] else [] end),
+                  "cache-to": [{type: "registry", ref: "\($reg)/sharelatex:buildcache-\($arch)", mode: "max"}],
+                  labels: {
+                    "org.opencontainers.image.title": "sharelatex",
+                    "org.opencontainers.image.description": "Overleaf Community Edition, an online AI-powered LaTeX editor, with full TeX Live included",
+                    "org.opencontainers.image.source": $src,
+                    "org.opencontainers.image.revision": $rev,
+                    "org.opencontainers.image.version": $date,
+                    "org.opencontainers.image.created": $created,
+                    "org.opencontainers.image.licenses": "AGPL-3.0-only",
+                    "phitex.version": $phitex
+                  },
+                  tags: ["\($reg)/sharelatex"],
+                  output: [{type: "image", name: "\($reg)/sharelatex", "push-by-digest": true, "name-canonical": true, push: true}]
+                }
+              }
+            }' > "$override"
+          mapfile -t targets < <(jq -r '.[]' <<< "$APP_JSON")
+          no_cache_flag=''
+          if [[ $NO_CACHE == true ]]; then no_cache_flag='--no-cache'; fi
+          docker buildx bake -f server-ce/docker-bake.hcl -f "$override" --pull $no_cache_flag \
+            --metadata-file "$RUNNER_TEMP/bake.json" "${targets[@]}"
+          mkdir -p "$GITHUB_WORKSPACE/digests"
+          for img in "${targets[@]}"; do
+            digest=$(jq -er --arg t "$img" '.[$t]["containerimage.digest"]' "$RUNNER_TEMP/bake.json")
+            [[ $digest == sha256:* ]]
+            echo "$digest" > "$GITHUB_WORKSPACE/digests/$img-$ARCH"
+          done
+      - uses: actions/upload-artifact@v4
+        with: {name: "digest-app-${{ matrix.arch }}", path: digests, retention-days: 7, overwrite: true}
 
   shared:
     name: ${{ matrix.image }} (${{ matrix.arch }})
     needs: start
-    if: needs.start.outputs.shared != '[]'
+    if: needs.start.outputs.run == 'true' && needs.start.outputs.shared != '[]'
     strategy:
       fail-fast: false
       matrix:
@@ -318,7 +390,7 @@ jobs:
         arch: [amd64, arm64]
     runs-on: *runner
     permissions: *packages
-    env: *env
+    env: {IMAGE: "${{ matrix.image }}", ARCH: "${{ matrix.arch }}"}
     steps:
       - *login
       - uses: actions/checkout@v7.0.1
@@ -349,9 +421,9 @@ jobs:
           context: ${{ fromJson(env.BUILDS)[env.IMAGE].context }}
           file: ${{ fromJson(env.BUILDS)[env.IMAGE].file }}
           build-args: NODE_VERSION=${{ env.NODE_VERSION }}
-          no-cache: ${{ inputs.no_cache || false }}
+          no-cache: ${{ needs.start.outputs.no_cache == 'true' }}
           provenance: false
-          cache-from: *cache
+          cache-from: ${{ needs.start.outputs.no_cache == 'true' && '' || format('type=registry,ref={0}/{1}:buildcache-{2}', needs.start.outputs.registry, env.IMAGE, env.ARCH) }}
           tags: test
           load: true
       - name: Try ai-browser
@@ -372,7 +444,26 @@ jobs:
       - name: Try pandoc
         if: matrix.image == 'pandoc'
         run: overleaf/server-ce/test/pandoc-image.sh test
-      - *build
+      # ai-browser and pandoc were just built above for their test: they come from the builder
+      # of the machine, not from the registry
+      - id: build
+        uses: docker/build-push-action@v7.3.0
+        with:
+          context: ${{ fromJson(env.BUILDS)[env.IMAGE].context }}
+          file: ${{ fromJson(env.BUILDS)[env.IMAGE].file }}
+          build-args: NODE_VERSION=${{ env.NODE_VERSION }}
+          no-cache: ${{ env.IMAGE == 'git-bridge' && needs.start.outputs.no_cache == 'true' || false }}
+          provenance: false
+          cache-from: ${{ (env.IMAGE == 'git-bridge' && needs.start.outputs.no_cache != 'true') && format('type=registry,ref={0}/{1}:buildcache-{2}', needs.start.outputs.registry, env.IMAGE, env.ARCH) || '' }}
+          cache-to: *cache-to
+          labels: |
+            org.opencontainers.image.title=${{ env.IMAGE }}
+            org.opencontainers.image.description=${{ fromJson(env.BUILDS)[env.IMAGE].description }}
+            org.opencontainers.image.source=${{ env.SOURCE_URL }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.start.outputs.date }}
+            org.opencontainers.image.created=${{ steps.prepare.outputs.created }}
+          outputs: *push
       - *save-digest
       - *upload-digest
 
@@ -381,7 +472,7 @@ jobs:
     name: Publish ${{ matrix.image }}
     needs: [start, base, app, shared]
     # Also when jobs of unchanged images were skipped
-    if: ${{ !cancelled() && !failure() && needs.start.result == 'success' && needs.start.outputs.images != '[]' }}
+    if: ${{ !cancelled() && !failure() && needs.start.result == 'success' && needs.start.outputs.run == 'true' && needs.start.outputs.images != '[]' }}
     strategy:
       fail-fast: false
       matrix:
@@ -396,7 +487,7 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: /overleaf/server-ce/Dockerfile.pandoc
       - uses: actions/download-artifact@v4
-        with: {pattern: "digest-${{ matrix.image }}-*", merge-multiple: true, path: digests}
+        with: {pattern: "digest-*", merge-multiple: true, path: digests}
       - uses: docker/setup-buildx-action@v4.3.0
       - *login
       - uses: docker/login-action@v4.6.0
