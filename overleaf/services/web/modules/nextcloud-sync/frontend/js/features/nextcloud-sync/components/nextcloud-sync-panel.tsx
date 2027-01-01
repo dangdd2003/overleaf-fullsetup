@@ -8,6 +8,7 @@ export const nextcloudProviderUi: CloudSyncProviderUi = {
   id: 'nextcloud',
   label: 'Nextcloud',
   enabled: () => Boolean(getMeta('ol-nextcloudSyncEnabled')),
+  switchKey: 'nextcloudSync',
   Logo: NextcloudLogo,
   asksServerUrl: true,
   messages: t => ({

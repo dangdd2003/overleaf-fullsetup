@@ -157,6 +157,7 @@ export interface Meta {
   'ol-mcpTurnedOffByAdmin': boolean
   'ol-aiTurnedOffByAdmin': boolean
   'ol-aiToolSwitches': Record<string, boolean> | undefined
+  'ol-syncSwitches': Record<string, boolean> | undefined
   'ol-github': { enabled: boolean; error: boolean; expired?: boolean }
   'ol-githubSyncEnabled': boolean
   'ol-gitlabSyncEnabled': boolean

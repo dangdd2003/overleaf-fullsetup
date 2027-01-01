@@ -6,9 +6,11 @@ import IntegrationCard from '@/features/integrations-panel/integration-card'
 import IntegrationModal, {
   AccountSettingsButton,
 } from '@/features/integrations-panel/integration-modal'
+import { getSyncAccess } from '@/features/integrations-panel/sync-access'
 import { useActionNotice } from '@/shared/hooks/use-auto-dismiss'
 import { useEditorContext } from '@/shared/context/editor-context'
 import getMeta from '@/utils/meta'
+import CloudSyncStatus from '@modules/file-sync/frontend/js/components/cloud-sync-status'
 import type {
   GitAccountStatus,
   GitProjectStatus,
@@ -27,9 +29,14 @@ type Props = { provider: GitProviderUi }
 
 // Slot registrations resolve at build time, so the flag is checked at render.
 // Returning null before the inner component mounts stops the status requests
-// when the feature is off.
+// when the feature is off, for the site or for this user.
 export default function GitSyncPanel({ provider }: Props) {
-  if (!provider.enabled()) return null
+  if (
+    !provider.enabled() ||
+    getSyncAccess(`${provider.id}Sync`).turnedOff
+  ) {
+    return null
+  }
   return <GitSyncPanelInner provider={provider} />
 }
 
@@ -40,7 +47,9 @@ function GitSyncPanelInner({ provider }: Props) {
   const base = `/project/${projectId}/${provider.id}`
 
   const [show, setShow] = useState(false)
-  const [status, setStatus] = useState<GitProjectStatus | null>(null)
+  const [loadedStatus, setStatus] = useState<GitProjectStatus | null>(null)
+  const loading = !loadedStatus
+  const status: GitProjectStatus = loadedStatus ?? { linked: false }
   const [account, setAccount] = useState<GitAccountStatus | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<unknown>(null)
@@ -75,7 +84,7 @@ function GitSyncPanelInner({ provider }: Props) {
 
   const isOwner = Boolean(isProjectOwner)
   const accountLinked = Boolean(account?.linked)
-  const projectLinked = Boolean(status?.linked && status.repo)
+  const projectLinked = Boolean(status.linked && status.repo)
   const showCreate = show && isOwner && accountLinked && !projectLinked
 
   // Owners for the create form come from the account, loaded once the form shows.
@@ -132,7 +141,8 @@ function GitSyncPanelInner({ provider }: Props) {
     setActionError(null)
   }, [setActionError])
 
-  if (!status || account?.turnedOff) return null
+  // Turned off after the page loaded
+  if (account?.turnedOff) return null
 
   const reconnect =
     status.reconnectRequired ||
@@ -245,6 +255,15 @@ function GitSyncPanelInner({ provider }: Props) {
           {t('unlink', 'Unlink')}
         </OLButton>
       </>
+    )
+  } else if (loading) {
+    body = (
+      <div aria-live="polite" className="integration-modal-status">
+        <CloudSyncStatus
+          state="checking"
+          text={t('loading_status', 'Loading sync status...')}
+        />
+      </div>
     )
   } else if (!projectLinked) {
     if (!isOwner) {

@@ -39,6 +39,16 @@ function renderPanel({ isProjectOwner = true, p = provider } = {}) {
 
 async function openModal() {
   fireEvent.click(await screen.findByRole('button', { name: ROW }))
+  await waitFor(() =>
+    expect(screen.queryByText('Loading sync status...')).to.equal(null)
+  )
+}
+
+function setSwitches(switches: object) {
+  document.head.insertAdjacentHTML(
+    'beforeend',
+    `<meta name="ol-syncSwitches" data-type="json" content='${JSON.stringify(switches)}'>`
+  )
 }
 
 const linkedStatus = {
@@ -77,6 +87,28 @@ describe('GitSyncPanel', function () {
     expect(container.firstChild).to.equal(null)
     expect(fetchMock.callHistory.called(`${PROJECT}/status`)).to.equal(false)
   })
+
+  it('shows the card and a loading line before the status arrives', async function () {
+    let answer!: (status: object) => void
+    fetchMock.get(`${PROJECT}/status`, new Promise<object>(resolve => { answer = resolve }))
+    fetchMock.get('/auth/github/status', { linked: true, username: 'octo' })
+    renderPanel()
+    fireEvent.click(screen.getByRole('button', { name: ROW }))
+    expect(await screen.findByText('Loading sync status...')).to.exist
+    expect(screen.queryByRole('link', { name: /Go to account settings/ })).to.equal(null)
+    answer(linkedStatus)
+    expect(await screen.findByRole('button', { name: 'Sync' })).to.exist
+    expect(screen.queryByText('Loading sync status...')).to.equal(null)
+  })
+
+  for (const id of ['github', 'gitlab', 'gitea'] as const) {
+    it(`never shows the ${id} card when the page says an admin turned it off`, function () {
+      setSwitches({ [`${id}Sync`]: false })
+      const { container } = renderPanel({ p: { ...provider, id } })
+      expect(container.firstChild).to.equal(null)
+      expect(fetchMock.callHistory.calls()).to.have.length(0)
+    })
+  }
 
   it('renders nothing when the account turned the integration off', async function () {
     mockStatus(linkedStatus, { linked: true, username: 'octo', turnedOff: true })

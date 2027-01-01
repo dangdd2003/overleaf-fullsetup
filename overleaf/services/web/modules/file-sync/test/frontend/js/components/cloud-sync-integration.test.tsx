@@ -9,9 +9,9 @@ import { SplitTestProvider } from '@/shared/context/split-test-context'
 
 // The same project sync window runs for every cloud provider
 const providers = [
-  { id: 'dropbox', label: 'Dropbox', flag: 'ol-dropboxSyncEnabled', Panel: DropboxSyncPanel, unlinkTitle: 'Unlink Dropbox' },
-  { id: 'nextcloud', label: 'Nextcloud', flag: 'ol-nextcloudSyncEnabled', Panel: NextcloudSyncPanel, unlinkTitle: 'Unlink Nextcloud' },
-  { id: 'google-drive', label: 'Google Drive', flag: 'ol-googleDriveSyncEnabled', Panel: GoogleDrivePanel, unlinkTitle: 'Unlink Google Drive' },
+  { id: 'dropbox', switchKey: 'dropboxSync', label: 'Dropbox', flag: 'ol-dropboxSyncEnabled', Panel: DropboxSyncPanel, unlinkTitle: 'Unlink Dropbox' },
+  { id: 'nextcloud', switchKey: 'nextcloudSync', label: 'Nextcloud', flag: 'ol-nextcloudSyncEnabled', Panel: NextcloudSyncPanel, unlinkTitle: 'Unlink Nextcloud' },
+  { id: 'google-drive', switchKey: 'googleDrive', label: 'Google Drive', flag: 'ol-googleDriveSyncEnabled', Panel: GoogleDrivePanel, unlinkTitle: 'Unlink Google Drive' },
 ]
 
 // getMeta caches into window.metaAttributesCache, so it must be cleared
@@ -60,6 +60,16 @@ describe('Cloud sync project window', function () {
       async function openWindow() {
         fireEvent.click(await screen.findByRole('button', { name: row }))
         expect(await screen.findByText(`Sync with ${provider.label}`)).to.exist
+        await waitFor(() =>
+          expect(screen.queryByText('Loading sync status...')).to.equal(null)
+        )
+      }
+
+      function setSwitches(switches: object) {
+        document.head.insertAdjacentHTML(
+          'beforeend',
+          `<meta name="ol-syncSwitches" data-type="json" content='${JSON.stringify(switches)}'>`
+        )
       }
 
       beforeEach(function () {
@@ -263,6 +273,24 @@ describe('Cloud sync project window', function () {
           expect(link.getAttribute('href')).to.equal('https://www.dropbox.com/home/Apps/Overleaf%20App/Overleaf/Thesis')
         })
       }
+
+      it('shows the card and a loading line before the status arrives', async function () {
+        let answer!: (status: object) => void
+        fetchMock.get(statusUrl, new Promise<object>(resolve => { answer = resolve }))
+        renderPanel()
+        fireEvent.click(screen.getByRole('button', { name: row }))
+        expect(await screen.findByText('Loading sync status...')).to.exist
+        expect(screen.queryByText(`This project isn't synced with ${provider.label}.`)).to.equal(null)
+        answer({ ...linkedOwner, lastSyncedAt: '2026-03-04T12:00:00.000Z' })
+        expect(await screen.findByText(/Up to date/)).to.exist
+      })
+
+      it('never shows the card when the page says an admin turned it off', function () {
+        setSwitches({ [provider.switchKey]: false })
+        const { container } = renderPanel()
+        expect(container.firstChild).to.equal(null)
+        expect(fetchMock.callHistory.called(statusUrl)).to.equal(false)
+      })
 
       it('renders nothing when an admin turned the integration off', async function () {
         fetchMock.get(statusUrl, { ...linkedOwner, turnedOff: true })

@@ -11,6 +11,7 @@ import IntegrationCard from '@/features/integrations-panel/integration-card'
 import IntegrationModal, {
   AccountSettingsButton,
 } from '@/features/integrations-panel/integration-modal'
+import { getSyncAccess } from '@/features/integrations-panel/sync-access'
 import {
   describeSyncErrorCode,
   describeSyncWarning,
@@ -50,7 +51,9 @@ export default function CloudSyncIntegration({
 }: {
   provider: CloudSyncProviderUi
 }) {
-  if (!provider.enabled()) return null
+  if (!provider.enabled() || getSyncAccess(provider.switchKey).turnedOff) {
+    return null
+  }
   return <CloudSyncIntegrationInner provider={provider} />
 }
 
@@ -202,7 +205,8 @@ function CloudSyncIntegrationInner({
     setSyncResult(null)
   }
 
-  if ((!status && !statusFailed && !show) || status?.turnedOff) return null
+  // Turned off after the page loaded
+  if (status?.turnedOff) return null
 
   const busy = action !== null
   const isOwner = Boolean(isProjectOwner ?? status?.isOwner)
@@ -273,6 +277,12 @@ function CloudSyncIntegrationInner({
           </OLButton>
         </div>
       </>
+    )
+  } else if (!status && !statusFailed) {
+    body = (
+      <div aria-live="polite" className="integration-modal-status">
+        <CloudSyncStatus state={lineState} text={lineText} />
+      </div>
     )
   } else if (!linked) {
     // Not syncing: say so. The owner starts it again here, or links the account first.

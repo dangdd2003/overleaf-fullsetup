@@ -1,11 +1,14 @@
 import type { ComponentType } from 'react'
 import type { TFunction } from 'i18next'
+import type { SyncSwitchKey } from '@/features/integrations-panel/sync-access'
 
 // What the shared sync screens need from each provider
 export type CloudSyncProviderUi = {
   id: 'dropbox' | 'nextcloud' | 'google-drive'
   label: string
   enabled: () => boolean
+  // The site admin's per-user switch for this provider
+  switchKey: SyncSwitchKey
   Logo: ComponentType<{ size?: number }>
   // Linking asks for the server address first and opens its login page (Nextcloud)
   asksServerUrl?: boolean

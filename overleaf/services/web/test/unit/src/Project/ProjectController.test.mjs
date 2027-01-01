@@ -1104,6 +1104,18 @@ describe('ProjectController', function () {
       })
     }
 
+    it('sends only the sync switches a site admin set to the page', async function (ctx) {
+      ctx.adminOverrides = { googleDrive: false, githubSync: true, ai: false }
+      const opts = await new Promise((resolve, reject) => {
+        ctx.res.render = (_page, opts) => resolve(opts)
+        ctx.ProjectController.loadEditor(ctx.req, ctx.res, reject)
+      })
+      expect(opts.syncSwitches).to.deep.equal({
+        googleDrive: false,
+        githubSync: true,
+      })
+    })
+
     for (const [rangesSupportEnabled, variant] of [
       [true, 'enabled'],
       [undefined, 'default'],

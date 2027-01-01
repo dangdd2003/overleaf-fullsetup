@@ -1,4 +1,4 @@
-import { getAdminFeatureOverrides, toolGroupSwitches } from '../Subscription/AdminFeatureOverride.mjs'
+import { getAdminFeatureOverrides, syncSwitches, toolGroupSwitches } from '../Subscription/AdminFeatureOverride.mjs'
 import { hasCurrentPageCompileAccess } from '../Compile/CurrentPageCompileAccess.mjs'
 import { getSafeCompilers } from '../Compile/PhitexAccess.mjs'
 import { canUseTypst } from '../Compile/TypstAccess.mjs'
@@ -1166,6 +1166,7 @@ const _ProjectController = {
         gitBridgeAccess: userValues.adminOverrides.gitBridge !== false,
         gitBridgeTurnedOffByAdmin: userValues.adminOverrides.gitBridge === false,
         aiToolSwitches: toolGroupSwitches(userValues.adminOverrides),
+        syncSwitches: syncSwitches(userValues.adminOverrides),
         canUseClsiCache:
           Features.hasFeature('saas') &&
           ownerFeatures?.compileGroup === 'priority',

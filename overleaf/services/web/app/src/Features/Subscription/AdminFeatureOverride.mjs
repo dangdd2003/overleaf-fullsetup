@@ -26,6 +26,26 @@ export function toolGroupSwitches(overrides) {
   )
 }
 
+// The switches for the sync integrations in the editor
+const SYNC_KEYS = [
+  'githubSync',
+  'gitlabSync',
+  'giteaSync',
+  'dropboxSync',
+  'nextcloudSync',
+  'googleDrive',
+]
+
+/** The sync switches a site admin set, for the integration cards. */
+export function syncSwitches(overrides) {
+  return Object.fromEntries(
+    SYNC_KEYS.filter(key => typeof overrides[key] === 'boolean').map(key => [
+      key,
+      overrides[key],
+    ])
+  )
+}
+
 /**
  * Everything a site admin set for an account, {} when nothing.
  *

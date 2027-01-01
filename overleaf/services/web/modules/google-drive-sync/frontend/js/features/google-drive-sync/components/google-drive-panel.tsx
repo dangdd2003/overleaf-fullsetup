@@ -8,6 +8,7 @@ export const googleDriveProviderUi: CloudSyncProviderUi = {
   id: 'google-drive',
   label: 'Google Drive',
   enabled: () => Boolean(getMeta('ol-googleDriveSyncEnabled')),
+  switchKey: 'googleDrive',
   Logo: GoogleDriveLogo,
   messages: t => ({
     tryAgainAt: time =>

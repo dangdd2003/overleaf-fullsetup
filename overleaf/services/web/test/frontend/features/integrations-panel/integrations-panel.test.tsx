@@ -17,7 +17,6 @@ function ActiveModalProbe() {
 
 const gitRow = () =>
   screen.getByRole('button', { name: /Git clone this project\./ })
-// The shared sync card renders once its status request has answered
 const googleDriveRow = () =>
   screen.findByRole('button', { name: /Sync this project with a Google Drive folder\./ })
 

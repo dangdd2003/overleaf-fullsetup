@@ -8,6 +8,7 @@ export const dropboxProviderUi: CloudSyncProviderUi = {
   id: 'dropbox',
   label: 'Dropbox',
   enabled: () => Boolean(getMeta('ol-dropboxSyncEnabled')),
+  switchKey: 'dropboxSync',
   Logo: DropboxLogo,
   messages: t => ({
     tryAgainAt: time =>
