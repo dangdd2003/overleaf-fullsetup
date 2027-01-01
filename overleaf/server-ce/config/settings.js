@@ -638,3 +638,34 @@ const https = require('node:https')
 https.globalAgent.maxSockets = 300
 
 module.exports = settings
+// Files of web in S3, with the account of history or filestore. Without a bucket
+// they stay in local folders.
+const webFilesInS3 = function (bucketVariable, backendVariable, s3) {
+  const bucket = process.env[bucketVariable]
+  if (!bucket) return undefined
+  if (process.env[backendVariable] !== 's3') {
+    throw new Error(`${bucketVariable} needs ${backendVariable}=s3`)
+  }
+  return { bucket, s3 }
+}
+settings.aiConversationFiles = webFilesInS3(
+  'OVERLEAF_HISTORY_AI_CONVERSATION_BUCKET',
+  'OVERLEAF_HISTORY_BACKEND',
+  {
+    key: process.env.OVERLEAF_HISTORY_S3_ACCESS_KEY_ID,
+    secret: process.env.OVERLEAF_HISTORY_S3_SECRET_ACCESS_KEY,
+    endpoint: process.env.OVERLEAF_HISTORY_S3_ENDPOINT,
+    pathStyle: process.env.OVERLEAF_HISTORY_S3_PATH_STYLE === 'true',
+    region: process.env.OVERLEAF_HISTORY_S3_REGION,
+    maxRetries: parseInt(process.env.OVERLEAF_HISTORY_S3_MAX_RETRIES || '1', 10),
+    httpOptions: {
+      timeout: parseInt(process.env.OVERLEAF_HISTORY_S3_TIMEOUT || '8000', 10),
+    },
+  }
+)
+settings.prefetchTemplateFiles = webFilesInS3(
+  'OVERLEAF_FILESTORE_PREFETCH_TEMPLATE_FILES_BUCKET_NAME',
+  'OVERLEAF_FILESTORE_BACKEND',
+  settings.filestore.s3
+)
+

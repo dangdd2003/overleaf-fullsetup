@@ -8,6 +8,10 @@
 //   S/catalog/gen-<generation>/      manifest.json + <collection>.jsonl.gz per collection
 //   S/catalog/.tmp-<uuid>/           in-progress export, swept after an hour
 //
+// With S3 the same names are there, and S/ is only scratch space: an export is written to
+// S/catalog/.tmp-<uuid>/ first, and a generation is downloaded to such a folder to be read.
+// A generation without a manifest.json in S3 is an upload that did not finish.
+//
 // Readers trust only current.json. Each collection file holds one canonical EJSON document
 // per line, gzipped. Export and import stream; no whole collection is held in memory.
 
@@ -25,6 +29,7 @@ import {
   collectionByName,
 } from '../persistence/Collections.mjs'
 import { blobRefsOf } from './BlobRefs.mjs'
+import { nameOf, remoteFiles } from './RemoteFiles.mjs'
 import { logWarn } from '../observability/Log.mjs'
 
 /**
@@ -349,6 +354,14 @@ async function writeCollectionFile(name, tmpDir, isAborted) {
  * @param {{format: 1, generation: string, dir: string}} pointer
  */
 async function replacePointer(dir, pointer) {
+  const remote = remoteFiles()
+  if (remote) {
+    await remote.write(
+      nameOf(dir, pointerPathOf(dir)),
+      `${JSON.stringify(pointer)}\n`
+    )
+    return
+  }
   const target = pointerPathOf(dir)
   const tmp = `${target}.tmp-${randomUUID()}`
   try {
@@ -366,6 +379,111 @@ async function replacePointer(dir, pointer) {
 }
 
 /**
+ * Generations that are in S3, by name. `complete` is false while (or after) an upload
+ * that has not written its manifest, which is always the last file.
+ *
+ * @param {import('../../../../../app/src/infrastructure/DataFiles.mjs').DataFiles} remote
+ * @returns {Promise<Map<string, {complete: boolean, files: number, bytes: number, mtimeMs: number}>>}
+ */
+async function listRemoteGenerations(remote) {
+  const generations = new Map()
+  for (const file of await remote.list('catalog/gen-')) {
+    const [, folder, name] = file.name.split('/')
+    const generation = folder.slice('gen-'.length)
+    if (!GENERATION_RE.test(generation)) continue
+    const info = generations.get(generation) ?? {
+      complete: false,
+      files: 0,
+      bytes: 0,
+      mtimeMs: 0,
+    }
+    info.complete ||= name === 'manifest.json'
+    info.files++
+    info.bytes += file.size
+    info.mtimeMs = Math.max(info.mtimeMs, file.mtimeMs)
+    generations.set(generation, info)
+  }
+  return generations
+}
+
+/**
+ * Moves a finished export from its temp folder to its final name.
+ *
+ * @param {string} dir
+ * @param {string} tmpDir
+ * @param {SnapshotManifest} manifest
+ */
+async function placeGeneration(dir, tmpDir, manifest) {
+  const finalDir = generationDirOf(dir, manifest.generation)
+  const remote = remoteFiles()
+  if (!remote) {
+    await fs.promises.rename(tmpDir, finalDir)
+    await maybeFixOwnership(dir, finalDir)
+    await fsyncDir(catalogDirOf(dir))
+    return
+  }
+  const files = Object.values(manifest.collections).map((info) => info.file)
+  for (const file of [...files, 'manifest.json']) {
+    await remote.writeFile(
+      nameOf(dir, path.join(finalDir, file)),
+      path.join(tmpDir, file)
+    )
+  }
+  await fs.promises.rm(tmpDir, { recursive: true, force: true })
+}
+
+/**
+ * @param {string} dir
+ * @param {string} generation
+ */
+async function removeGeneration(dir, generation) {
+  const genDir = generationDirOf(dir, generation)
+  const remote = remoteFiles()
+  if (remote) {
+    await remote.removeAll(`${nameOf(dir, genDir)}/`)
+  } else {
+    await fs.promises.rm(genDir, { recursive: true, force: true })
+  }
+}
+
+/**
+ * A local folder with collection files of a generation. With S3 they are downloaded, and
+ * release() deletes them. A file that S3 does not have is left out, so reading it fails as it
+ * does in storageDir; any other S3 error rejects, because it says nothing about the snapshot.
+ *
+ * @param {string} dir
+ * @param {SnapshotManifest} manifest
+ * @param {readonly string[]} [names]
+ * @returns {Promise<{genDir: string, release: () => Promise<void>}>}
+ */
+async function openGeneration(dir, manifest, names = SNAPSHOT_COLLECTIONS) {
+  const finalDir = generationDirOf(dir, manifest.generation)
+  const remote = remoteFiles()
+  if (!remote) return { genDir: finalDir, release: async () => {} }
+
+  const genDir = path.join(catalogDirOf(dir), `.tmp-${randomUUID()}`)
+  const release = () => fs.promises.rm(genDir, { recursive: true, force: true })
+  await fs.promises.mkdir(genDir, { recursive: true, mode: 0o750 })
+  try {
+    for (const name of names) {
+      const { file } = manifest.collections[name]
+      const stream = await remote.readStream(
+        nameOf(dir, path.join(finalDir, file))
+      )
+      if (!stream) continue
+      await pipeline(
+        stream,
+        fs.createWriteStream(path.join(genDir, file), { mode: 0o640 })
+      )
+    }
+  } catch (err) {
+    await release()
+    throw err
+  }
+  return { genDir, release }
+}
+
+/**
  * Removes generation directories beyond the newest KEEP_GENERATIONS. The current one and
  * whichever generation is currently referenced by current.json are always kept.
  *
@@ -374,29 +492,16 @@ async function replacePointer(dir, pointer) {
  */
 async function pruneGenerations(dir, currentGeneration) {
   try {
-    const pointer = await readJsonOrNull(pointerPathOf(dir))
+    const pointer = await readJsonOrNull(dir, pointerPathOf(dir))
     const pointerGen = pointer?.generation
-    const entries = await fs.promises.readdir(catalogDirOf(dir), {
-      withFileTypes: true,
-    })
-    const generations = entries
-      .filter((entry) => entry.isDirectory() && entry.name.startsWith('gen-'))
-      .map((entry) => entry.name.slice('gen-'.length))
-      .filter((generation) => GENERATION_RE.test(generation))
-      .sort()
-      .reverse()
+    const generations = await listRetainedGenerations(dir)
     const keep = new Set([
       currentGeneration,
       ...(pointerGen ? [pointerGen] : []),
       ...generations.slice(0, KEEP_GENERATIONS),
     ])
     for (const generation of generations) {
-      if (!keep.has(generation)) {
-        await fs.promises.rm(generationDirOf(dir, generation), {
-          recursive: true,
-          force: true,
-        })
-      }
+      if (!keep.has(generation)) await removeGeneration(dir, generation)
     }
   } catch (err) {
     logWarn('catalog_prune_failed', { error: errorMessage(err) })
@@ -404,11 +509,13 @@ async function pruneGenerations(dir, currentGeneration) {
 }
 
 /**
- * Removes abandoned .tmp-* entries (failed exports, interrupted pointer swaps) older than an hour.
+ * Removes abandoned .tmp-* entries (failed exports, interrupted pointer swaps) older than an hour,
+ * and with S3 the uploads that stopped before their manifest.
  *
- * @param {string} catalog
+ * @param {string} dir
  */
-async function sweepStaleTmp(catalog) {
+async function sweepStaleTmp(dir) {
+  const catalog = catalogDirOf(dir)
   try {
     const names = await fs.promises.readdir(catalog)
     const now = Date.now()
@@ -418,6 +525,13 @@ async function sweepStaleTmp(catalog) {
       const stat = await fs.promises.stat(full)
       if (now - stat.mtimeMs > STALE_TMP_MS) {
         await fs.promises.rm(full, { recursive: true, force: true })
+      }
+    }
+    const remote = remoteFiles()
+    if (!remote) return
+    for (const [generation, info] of await listRemoteGenerations(remote)) {
+      if (!info.complete && now - info.mtimeMs > STALE_TMP_MS) {
+        await removeGeneration(dir, generation)
       }
     }
   } catch (err) {
@@ -509,21 +623,35 @@ function isValidPointer(pointer) {
 /**
  * Reads a JSON file. Returns null when it is missing or not valid JSON.
  *
+ * @param {string} dir
  * @param {string} file
  * @returns {Promise<any>}
  */
-async function readJsonOrNull(file) {
-  let raw
-  try {
-    raw = await fs.promises.readFile(file, 'utf8')
-  } catch (err) {
-    if (isNotFound(err)) return null
-    throw err
-  }
+async function readJsonOrNull(dir, file) {
+  const raw = await readTextOrNull(dir, file)
+  if (raw === null) return null
   try {
     return JSON.parse(raw)
   } catch {
     return null
+  }
+}
+
+/**
+ * @param {string} dir
+ * @param {string} file
+ * @returns {Promise<string | null>} null when it is missing
+ */
+async function readTextOrNull(dir, file) {
+  const remote = remoteFiles()
+  if (remote) {
+    return (await remote.read(nameOf(dir, file)))?.toString('utf8') ?? null
+  }
+  try {
+    return await fs.promises.readFile(file, 'utf8')
+  } catch (err) {
+    if (isNotFound(err)) return null
+    throw err
   }
 }
 
@@ -548,6 +676,13 @@ export async function ensureStoreIdentity(storageDir) {
     createdAt: new Date().toISOString(),
   }
   const file = path.join(dir, 'store.json')
+  const remote = remoteFiles()
+  if (remote) {
+    // Processes that start at the same time may each write one. The last one stays, and every
+    // export reads it again under its lease.
+    await remote.write('store.json', `${JSON.stringify(identity, null, 2)}\n`)
+    return (await readStoreIdentity(dir)) ?? identity
+  }
   /** @type {fs.promises.FileHandle | null} */
   let handle = null
   try {
@@ -592,13 +727,8 @@ export async function ensureStoreIdentity(storageDir) {
  * @returns {Promise<{storeId: string, createdAt: string} | null>}
  */
 async function readStoreIdentity(dir) {
-  let raw
-  try {
-    raw = await fs.promises.readFile(path.join(dir, 'store.json'), 'utf8')
-  } catch (err) {
-    if (isNotFound(err)) return null
-    throw err
-  }
+  const raw = await readTextOrNull(dir, path.join(dir, 'store.json'))
+  if (raw === null) return null
   const parsed = JSON.parse(raw)
   if (
     parsed?.format !== FORMAT ||
@@ -626,16 +756,15 @@ export async function exportSnapshot(opts = {}) {
   const reason = opts.reason || 'manual'
   const identity = await ensureStoreIdentity(dir)
   const catalog = catalogDirOf(dir)
-  await sweepStaleTmp(catalog)
+  await sweepStaleTmp(dir)
   const previous = await readCurrentManifest(dir)
 
   const generation = newGeneration()
-  const finalDir = generationDirOf(dir, generation)
   const tmpDir = path.join(catalog, `.tmp-${randomUUID()}`)
   await fs.promises.mkdir(tmpDir, { mode: 0o750 })
   await maybeFixOwnership(dir, tmpDir)
 
-  let renamed = false
+  let placed = false
   let published = false
   try {
     /** @type {Record<string, SnapshotFileInfo>} */
@@ -665,10 +794,8 @@ export async function exportSnapshot(opts = {}) {
       dir
     )
     await fsyncDir(tmpDir)
-    await fs.promises.rename(tmpDir, finalDir)
-    renamed = true
-    await maybeFixOwnership(dir, finalDir)
-    await fsyncDir(catalog)
+    placed = true
+    await placeGeneration(dir, tmpDir, manifest)
 
     if (typeof opts.checkLease === 'function') {
       const leaseValid = await opts.checkLease()
@@ -693,10 +820,8 @@ export async function exportSnapshot(opts = {}) {
     await fs.promises
       .rm(tmpDir, { recursive: true, force: true })
       .catch(() => {})
-    if (renamed && !published) {
-      await fs.promises
-        .rm(finalDir, { recursive: true, force: true })
-        .catch(() => {})
+    if (placed && !published) {
+      await removeGeneration(dir, generation).catch(() => {})
     }
     throw err
   }
@@ -709,6 +834,14 @@ export async function exportSnapshot(opts = {}) {
  * @returns {Promise<string[]>}
  */
 async function listRetainedGenerations(dir) {
+  const remote = remoteFiles()
+  if (remote) {
+    return [...(await listRemoteGenerations(remote))]
+      .filter(([, info]) => info.complete)
+      .map(([generation]) => generation)
+      .sort()
+      .reverse()
+  }
   try {
     const entries = await fs.promises.readdir(catalogDirOf(dir), {
       withFileTypes: true,
@@ -728,11 +861,10 @@ async function listRetainedGenerations(dir) {
 /**
  * Checks all collection files of a generation against its manifest.
  *
- * @param {string} dir
+ * @param {string} genDir
  * @param {SnapshotManifest} manifest
  */
-async function verifyGeneration(dir, manifest) {
-  const genDir = generationDirOf(dir, manifest.generation)
+async function verifyGeneration(genDir, manifest) {
   for (const name of SNAPSHOT_COLLECTIONS) {
     await verifyCollectionFile(genDir, name, manifest.collections[name])
   }
@@ -759,9 +891,10 @@ export async function hasSnapshotGenerations(storageDir) {
  */
 export async function readCurrentManifest(storageDir) {
   const dir = resolveStorageDir(storageDir)
-  const pointer = await readJsonOrNull(pointerPathOf(dir))
+  const pointer = await readJsonOrNull(dir, pointerPathOf(dir))
   if (isValidPointer(pointer)) {
     const manifest = await readJsonOrNull(
+      dir,
       path.join(generationDirOf(dir, pointer.generation), 'manifest.json')
     )
     if (isValidManifest(manifest, pointer.generation)) {
@@ -774,6 +907,7 @@ export async function readCurrentManifest(storageDir) {
   for (const generation of generations) {
     if (pointer && generation === pointer.generation) continue
     const manifest = await readJsonOrNull(
+      dir,
       path.join(generationDirOf(dir, generation), 'manifest.json')
     )
     if (isValidManifest(manifest, generation)) {
@@ -908,7 +1042,7 @@ async function assertImportLease(checkLease) {
  */
 export async function importSnapshot(opts = {}) {
   const dir = resolveStorageDir(opts.storageDir)
-  const pointer = await readJsonOrNull(pointerPathOf(dir))
+  const pointer = await readJsonOrNull(dir, pointerPathOf(dir))
   /** @type {string[]} */
   const candidateGenerations = []
   if (opts.expectedSnapshot) {
@@ -937,8 +1071,11 @@ export async function importSnapshot(opts = {}) {
 
   /** @type {SnapshotManifest | null} */
   let chosenManifest = null
+  /** @type {{genDir: string, release: () => Promise<void>} | null} */
+  let opened = null
   for (const gen of candidateGenerations) {
     const manifest = await readJsonOrNull(
+      dir,
       path.join(generationDirOf(dir, gen), 'manifest.json')
     )
     if (!isValidManifest(manifest, gen)) continue
@@ -951,11 +1088,14 @@ export async function importSnapshot(opts = {}) {
         'snapshot store identity changed during restore'
       )
     }
+    const candidate = await openGeneration(dir, manifest)
     try {
-      await verifyGeneration(dir, manifest)
+      await verifyGeneration(candidate.genDir, manifest)
       chosenManifest = manifest
+      opened = candidate
       break
     } catch (err) {
+      await candidate.release()
       logWarn('snapshot_gen_verification_failed', {
         generation: gen,
         error: errorMessage(err),
@@ -963,32 +1103,35 @@ export async function importSnapshot(opts = {}) {
     }
   }
 
-  if (!chosenManifest) {
+  if (!chosenManifest || !opened) {
     throw coded(
       opts.expectedSnapshot ? 'SNAPSHOT_RESTORE_MISMATCH' : 'SNAPSHOT_CORRUPT',
       'no valid catalog snapshot to import (all candidates corrupt)'
     )
   }
 
-  await opts.beforeImport?.(chosenManifest)
-  await assertImportLease(opts.checkLease)
-  const genDir = generationDirOf(dir, chosenManifest.generation)
-  /** @type {Record<string, number>} */
-  const counts = {}
-  const order = [
-    ...SNAPSHOT_COLLECTIONS.filter((name) => name !== ITEMS_COLLECTION),
-    ITEMS_COLLECTION,
-  ]
-  for (const name of order) {
+  try {
+    await opts.beforeImport?.(chosenManifest)
     await assertImportLease(opts.checkLease)
-    counts[name] = await importCollection(
-      genDir,
-      name,
-      chosenManifest.collections[name],
-      opts.checkLease
-    )
+    /** @type {Record<string, number>} */
+    const counts = {}
+    const order = [
+      ...SNAPSHOT_COLLECTIONS.filter((name) => name !== ITEMS_COLLECTION),
+      ITEMS_COLLECTION,
+    ]
+    for (const name of order) {
+      await assertImportLease(opts.checkLease)
+      counts[name] = await importCollection(
+        opened.genDir,
+        name,
+        chosenManifest.collections[name],
+        opts.checkLease
+      )
+    }
+    return { generation: chosenManifest.generation, counts }
+  } finally {
+    await opened.release()
   }
-  return { generation: chosenManifest.generation, counts }
 }
 
 /**
@@ -1008,10 +1151,49 @@ export async function* iterateSnapshotDocs(collectionName, storageDir) {
   const dir = resolveStorageDir(storageDir)
   const manifest = await readCurrentManifest(dir)
   if (!manifest) return
-  yield* iterateCollectionFile(
-    generationDirOf(dir, manifest.generation),
-    manifest.collections[collectionName]
-  )
+  const { genDir, release } = await openGeneration(dir, manifest, [
+    collectionName,
+  ])
+  try {
+    yield* iterateCollectionFile(genDir, manifest.collections[collectionName])
+  } finally {
+    await release()
+  }
+}
+
+// Blob shas of each generation in S3. Generations never change, and the hourly GC would
+// otherwise download the whole item list again every time.
+/** @type {Map<string, Set<string>>} */
+const remoteBlobRefs = new Map()
+
+/**
+ * Adds the blob shas that the items of one generation refer to.
+ *
+ * @param {string} dir
+ * @param {SnapshotManifest} manifest
+ * @param {Set<string>} shas
+ */
+async function addBlobRefs(dir, manifest, shas) {
+  let found = remoteBlobRefs.get(manifest.generation)
+  if (!found) {
+    const itemsInfo = manifest.collections[ITEMS_COLLECTION]
+    const { genDir, release } = await openGeneration(dir, manifest, [
+      ITEMS_COLLECTION,
+    ])
+    found = new Set()
+    try {
+      for await (const doc of iterateCollectionFile(genDir, itemsInfo)) {
+        for (const ref of blobRefsOf(doc)) found.add(ref.sha)
+      }
+      if (remoteFiles()) remoteBlobRefs.set(manifest.generation, found)
+    } catch (err) {
+      for (const sha of found) shas.add(sha)
+      throw err
+    } finally {
+      await release()
+    }
+  }
+  for (const sha of found) shas.add(sha)
 }
 
 /**
@@ -1027,35 +1209,31 @@ export async function snapshotBlobRefs(storageDir, opts = {}) {
   if (opts.currentOnly) {
     const manifest = await readCurrentManifest(dir)
     if (!manifest) return shas
-    const itemsInfo = manifest.collections[ITEMS_COLLECTION]
-    if (!itemsInfo) return shas
-    for await (const doc of iterateCollectionFile(
-      generationDirOf(dir, manifest.generation),
-      itemsInfo
-    )) {
-      for (const ref of blobRefsOf(doc)) shas.add(ref.sha)
-    }
+    await addBlobRefs(dir, manifest, shas)
     return shas
   }
   const generations = await listRetainedGenerations(dir)
   for (const generation of generations) {
     const genDir = generationDirOf(dir, generation)
-    const manifest = await readJsonOrNull(path.join(genDir, 'manifest.json'))
+    const manifest = await readJsonOrNull(
+      dir,
+      path.join(genDir, 'manifest.json')
+    )
     if (!isValidManifest(manifest, generation)) continue
-    const itemsInfo = manifest.collections[ITEMS_COLLECTION]
-    if (!itemsInfo) continue
     try {
-      for await (const doc of iterateCollectionFile(genDir, itemsInfo)) {
-        for (const ref of blobRefsOf(doc)) {
-          shas.add(ref.sha)
-        }
-      }
+      await addBlobRefs(dir, manifest, shas)
     } catch (err) {
+      // A failed download is not a corrupt generation: without its refs GC would delete blobs
+      // that only this generation still needs.
+      if (remoteFiles() && !isNotFound(err) && !isZlibError(err)) throw err
       logWarn('snapshot_blob_refs_gen_failed', {
         generation,
         error: errorMessage(err),
       })
     }
+  }
+  for (const generation of remoteBlobRefs.keys()) {
+    if (!generations.includes(generation)) remoteBlobRefs.delete(generation)
   }
   return shas
 }
@@ -1071,18 +1249,25 @@ export async function snapshotBlobRefs(storageDir, opts = {}) {
 export async function pruneGenerationsNow(storageDir) {
   const dir = resolveStorageDir(storageDir)
   const generations = await listRetainedGenerations(dir)
-  const pointer = await readJsonOrNull(pointerPathOf(dir))
+  const pointer = await readJsonOrNull(dir, pointerPathOf(dir))
   const pointerGen = GENERATION_RE.test(pointer?.generation ?? '')
     ? pointer.generation
     : generations[0] ?? null
   const keep = new Set([pointerGen, ...generations.slice(0, KEEP_GENERATIONS)].filter(Boolean))
   const removed = []
+  const files = remoteFiles()
+  const remote = files && (await listRemoteGenerations(files))
   for (const generation of generations) {
     if (keep.has(generation)) continue
-    const genDir = generationDirOf(dir, generation)
-    const stats = await measureTree(genDir)
-    await fs.promises.rm(genDir, { recursive: true, force: true })
-    removed.push({ generation, ...stats })
+    const stats = remote
+      ? remote.get(generation)
+      : await measureTree(generationDirOf(dir, generation))
+    await removeGeneration(dir, generation)
+    removed.push({
+      generation,
+      files: stats?.files ?? 0,
+      bytes: stats?.bytes ?? 0,
+    })
   }
   return { kept: [...keep], removed }
 }

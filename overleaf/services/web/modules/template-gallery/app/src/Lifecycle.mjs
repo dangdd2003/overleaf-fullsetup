@@ -2,6 +2,7 @@ import Settings from '@overleaf/settings'
 import { DEFAULTS } from './TemplateGalleryDefaults.mjs'
 import * as Indexes from './persistence/Indexes.mjs'
 import * as StorageHealth from './storage/StorageHealth.mjs'
+import { remoteFiles } from './storage/RemoteFiles.mjs'
 import * as CatalogSnapshot from './storage/CatalogSnapshot.mjs'
 import * as CatalogSync from './storage/CatalogSync.mjs'
 import Runner from './jobs/Runner.mjs'
@@ -12,6 +13,8 @@ import { taggedHref } from './util/GalleryUrls.mjs'
 
 const LEFTOVER_SWEEP_MS = 24 * 60 * 60 * 1000
 let leftoverSweep = null
+const REMOTE_RETRY_MS = 60 * 1000
+let remoteRetry = null
 
 let ready = false
 let readinessState = {
@@ -101,11 +104,25 @@ async function sweepLeftoverImports() {
 }
 
 /**
- * Starts lifecycle initialization. Never throws.
+ * Starts lifecycle initialization. Never throws. When the files are in S3, a failed start is tried
+ * again: S3 is in another region, and one lost connection must not turn the gallery off in this
+ * process until the next restart.
+ */
+export async function start(cfg = DEFAULTS) {
+  clearTimeout(remoteRetry)
+  const state = await startOnce(cfg)
+  if (!ready && remoteFiles()) {
+    remoteRetry = setTimeout(() => start(cfg), REMOTE_RETRY_MS)
+    remoteRetry.unref()
+  }
+  return state
+}
+
+/**
  * Probes storage, ensures the store identity, restores the catalog from the volume snapshot when
  * Items is empty, ensures indexes, then installs navigation and starts runner and snapshot sync.
  */
-export async function start(cfg = DEFAULTS) {
+async function startOnce(cfg) {
   readinessState.lastCheckedAt = new Date()
   readinessState.snapshot = null
   readinessState.indexesOk = false
@@ -197,6 +214,7 @@ export async function start(cfg = DEFAULTS) {
  * resets lifecycle state.
  */
 export async function stop() {
+  clearTimeout(remoteRetry)
   clearInterval(leftoverSweep)
   leftoverSweep = null
   await Runner.stop()

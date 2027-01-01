@@ -20,14 +20,14 @@
 // Dry run changes no item and no file. It may only cache fingerprints.
 
 import crypto from 'node:crypto'
-import fs from 'node:fs'
-import path from 'node:path'
+import { promiseMapWithLimit } from '@overleaf/promise-utils'
 import { configCol, itemsCol, listingsCol } from '../persistence/Collections.mjs'
 import Lock from '../jobs/Lock.mjs'
 import { DEFAULTS } from '../TemplateGalleryDefaults.mjs'
 import { isValidToken } from '../util/GalleryUrls.mjs'
 import { BLOB_REF_FIELDS, BLOB_REF_PROJECTION, HAS_BLOB_REF_FILTER, blobRefsOf } from './BlobRefs.mjs'
-import { blobPath, isValidSha256 } from './Paths.mjs'
+import { isValidSha256 } from './Paths.mjs'
+import BlobStore from './BlobStore.mjs'
 import * as CatalogSnapshot from './CatalogSnapshot.mjs'
 import { auditVolume, cleanVolume } from './VolumeAudit.mjs'
 import { pdfNormSha, planDedup } from './DuplicatePlanner.mjs'
@@ -43,6 +43,9 @@ const DEFAULT_BUDGET_MS = 5 * 60_000
 const DEFAULT_YIELD_MS = 10
 const LEASE_MS = 5 * 60_000
 const KEEP_GENERATIONS = 2
+// Blobs in S3 are checked and deleted a few at a time, because each call waits for
+// another region. A local folder is read one file at a time.
+const REMOTE_PARALLEL = 10
 const FEATURED_IDS = ['featured:templates', 'featured:gallery']
 
 const PLAN_PROJECTION = Object.freeze({
@@ -84,6 +87,14 @@ export function setDependenciesForTests(overrides) {
   deps = overrides ? { ...defaultDeps(), ...overrides } : defaultDeps()
 }
 
+async function forEachBlob(shas, fn) {
+  if (BlobStore.isRemote()) {
+    await promiseMapWithLimit(REMOTE_PARALLEL, [...shas], fn)
+    return
+  }
+  for (const sha of shas) await fn(sha)
+}
+
 const sleep = ms => (ms > 0 ? new Promise(resolve => setTimeout(resolve, ms)) : Promise.resolve())
 
 async function readState() {
@@ -107,21 +118,16 @@ async function writeState(fields) {
  * @returns {Promise<{ status: 'ok' | 'too_large' | 'missing' | 'io_error', normSha?: string }>}
  */
 export async function fingerprintBlob(sha, storageDir) {
-  let file
-  try {
-    file = blobPath(storageDir, sha)
-  } catch {
-    return { status: 'missing' }
-  }
+  if (!isValidSha256(sha)) return { status: 'missing' }
   let size
   try {
-    size = (await fs.promises.stat(file)).size
+    size = (await BlobStore.stat(sha, storageDir)).size
   } catch (err) {
     return { status: err.code === 'ENOENT' ? 'missing' : 'io_error' }
   }
   if (size > FINGERPRINT_MAX_BYTES) return { status: 'too_large' }
   try {
-    const buffer = await fs.promises.readFile(file)
+    const buffer = await BlobStore.readBuffer(sha, storageDir)
     return { status: 'ok', normSha: pdfNormSha(buffer) }
   } catch {
     return { status: 'io_error' }
@@ -289,15 +295,16 @@ async function estimateReclaimable(storageDir, shas, excludedTokens) {
   const col = await itemsCol()
   const referenced = await referencedShas(col, excludedTokens)
   const out = { files: 0, bytes: 0 }
-  for (const sha of new Set(shas)) {
-    if (referenced.has(sha) || snapshotRefs.has(sha)) continue
+  await forEachBlob(new Set(shas), async sha => {
+    if (referenced.has(sha) || snapshotRefs.has(sha)) return
     try {
-      out.bytes += (await fs.promises.stat(blobPath(storageDir, sha))).size
+      const { size } = await BlobStore.stat(sha, storageDir)
+      out.bytes += size
       out.files++
     } catch {
       // already gone
     }
-  }
+  })
   return out
 }
 
@@ -323,26 +330,27 @@ async function purgeBlobs({ storageDir, shas, now, yieldMs }) {
   out.pending = work.slice(PURGE_MAX_PER_RUN)
   // Check snapshot retention, file existence, and minimum age before scanning DB
   const aged = []
-  for (const sha of batch) {
+  await forEachBlob(batch, async sha => {
     if (snapshotRefs.has(sha)) {
       out.keptForSnapshot++
       out.pending.push(sha)
-      continue
+      return
     }
-    const file = blobPath(storageDir, sha)
     let stat
     try {
-      stat = await fs.promises.stat(file)
-    } catch {
-      continue
+      stat = await BlobStore.stat(sha, storageDir)
+    } catch (err) {
+      // S3 may only have failed to answer
+      if (BlobStore.isRemote() && err.code !== 'ENOENT') out.pending.push(sha)
+      return
     }
     if (now - stat.mtimeMs < PURGE_MIN_AGE_MS) {
       out.tooYoung++
       out.pending.push(sha)
-      continue
+      return
     }
-    aged.push({ sha, file })
-  }
+    aged.push(sha)
+  })
   // One pass for the first check: the blob fields have no index, so a query per sha scans the items
   const referenced = aged.length > 0 ? await referencedShas(col, new Set()) : new Set()
   // Live query, used for the re-check right before each unlink
@@ -351,31 +359,31 @@ async function purgeBlobs({ storageDir, shas, now, yieldMs }) {
       { $or: BLOB_REF_FIELDS.map(ref => ({ [ref.path]: sha })) },
       { projection: { _id: 1 } }
     )
-  for (const { sha, file } of aged) {
+  await forEachBlob(aged, async sha => {
     if (referenced.has(sha)) {
       out.stillReferenced++
-      continue
+      return
     }
     // Re-check right before the unlink: the item or the blob may have changed since
     if (await inUse(sha)) {
       out.stillReferenced++
-      continue
+      return
     }
     try {
-      const fresh = await fs.promises.stat(file)
+      const fresh = await BlobStore.stat(sha, storageDir)
       if (Date.now() - fresh.mtimeMs < PURGE_MIN_AGE_MS) {
         out.tooYoung++
         out.pending.push(sha)
-        continue
+        return
       }
-      await fs.promises.unlink(file)
+      await BlobStore.remove(sha, storageDir)
       out.deleted++
       out.bytes += fresh.size
     } catch (err) {
       if (err.code !== 'ENOENT') out.pending.push(sha)
     }
     await sleep(yieldMs)
-  }
+  })
   out.pending = [...new Set(out.pending)].slice(0, PENDING_PURGE_MAX)
   return out
 }

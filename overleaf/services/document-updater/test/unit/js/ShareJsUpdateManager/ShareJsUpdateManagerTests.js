@@ -33,7 +33,6 @@ describe('ShareJsUpdateManager', function () {
             return (this.rclient = { auth() {} })
           },
         },
-        './RealTimeRedisManager': (this.RealTimeRedisManager = {}),
         './Metrics': (this.metrics = { inc: sinon.stub() }),
       },
       globals: {
@@ -64,7 +63,6 @@ describe('ShareJsUpdateManager', function () {
       this.ShareJsUpdateManager.getNewShareJsModel = sinon
         .stub()
         .returns(this.model)
-      this.ShareJsUpdateManager._listenForOps = sinon.stub()
       return (this.ShareJsUpdateManager.removeDocFromCache = sinon
         .stub()
         .callsArg(1))
@@ -97,12 +95,6 @@ describe('ShareJsUpdateManager', function () {
           .should.equal(true)
       })
 
-      it('should listen for ops on the model', function () {
-        return this.ShareJsUpdateManager._listenForOps
-          .calledWith(this.model)
-          .should.equal(true)
-      })
-
       it('should send the update to ShareJs', function () {
         return this.model.applyOp
           .calledWith(`${this.project_id}:${this.doc_id}`, this.update)
@@ -118,6 +110,34 @@ describe('ShareJsUpdateManager', function () {
       return it('should return the updated doc lines, version and ops', function () {
         return this.callback
           .calledWith(null, this.updatedDocLines, this.version, this.appliedOps)
+          .should.equal(true)
+      })
+    })
+
+    describe('when the op was already submitted', function () {
+      beforeEach(function (done) {
+        this.model.applyOp = sinon.stub().callsArgWith(2, 'Op already submitted')
+        this.model.getSnapshot.callsArgWith(1, null, {
+          snapshot: this.updatedDocLines.join('\n'),
+          v: this.version,
+        })
+        this.ShareJsUpdateManager.applyUpdate(
+          this.project_id,
+          this.doc_id,
+          this.update,
+          this.lines,
+          this.version,
+          (err, docLines, version, appliedOps) => {
+            this.callback(err, docLines, version, appliedOps)
+            done()
+          }
+        )
+      })
+
+      it('should mark the update as a duplicate and return no applied ops', function () {
+        this.update.dup.should.equal(true)
+        this.callback
+          .calledWith(null, this.updatedDocLines, this.version, [])
           .should.equal(true)
       })
     })
@@ -191,43 +211,6 @@ describe('ShareJsUpdateManager', function () {
       return it('should call the callback with the error', function () {
         return this.callback
           .calledWith(sinon.match.instanceOf(Error))
-          .should.equal(true)
-      })
-    })
-  })
-
-  return describe('_listenForOps', function () {
-    beforeEach(function () {
-      this.model = {
-        on: (event, callback) => {
-          return (this.callback = callback)
-        },
-      }
-      sinon.spy(this.model, 'on')
-      return this.ShareJsUpdateManager._listenForOps(this.model)
-    })
-
-    it('should listen to the model for updates', function () {
-      return this.model.on.calledWith('applyOp').should.equal(true)
-    })
-
-    return describe('the callback', function () {
-      beforeEach(function () {
-        this.opData = {
-          op: { t: 'foo', p: 1 },
-          meta: { source: 'bar' },
-        }
-        this.RealTimeRedisManager.sendData = sinon.stub()
-        return this.callback(`${this.project_id}:${this.doc_id}`, this.opData)
-      })
-
-      return it('should publish the op to redis', function () {
-        return this.RealTimeRedisManager.sendData
-          .calledWith({
-            project_id: this.project_id,
-            doc_id: this.doc_id,
-            op: this.opData,
-          })
           .should.equal(true)
       })
     })

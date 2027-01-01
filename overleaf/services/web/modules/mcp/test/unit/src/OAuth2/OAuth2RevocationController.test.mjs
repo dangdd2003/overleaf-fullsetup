@@ -1,12 +1,19 @@
 import crypto from 'node:crypto'
-import fs from 'node:fs'
-import os from 'node:os'
-import path from 'node:path'
-import { describe, it, vi, beforeAll, afterAll, beforeEach } from 'vitest'
+import { describe, it, vi, beforeEach } from 'vitest'
 import { expect } from 'chai'
 import OAuth2KeyManager from '../../../../app/src/OAuth2/OAuth2KeyManager.mjs'
 import OAuth2RevocationController from '../../../../app/src/OAuth2/OAuth2RevocationController.mjs'
 import { OauthAccessToken } from '../../../../../../app/src/models/OauthAccessToken.mjs'
+
+// The signing key is stored in a fake collection
+vi.mock(
+  '../../../../../../app/src/infrastructure/mongodb.mjs',
+  async importOriginal => ({
+    ...(await importOriginal()),
+    getCollectionInternal: (await import('../helpers/signingKeyStore.mjs'))
+      .getCollectionInternal,
+  })
+)
 
 function sha256(token) {
   return crypto.createHash('sha256').update(token).digest('hex')
@@ -28,20 +35,6 @@ function createMockRes() {
 }
 
 describe('OAuth2RevocationController', () => {
-  let keyDir
-
-  beforeAll(() => {
-    keyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'oauth2-revoke-test-'))
-    OAuth2KeyManager._setKeyPathForTests(path.join(keyDir, 'key.pem'))
-    OAuth2KeyManager._clearCache()
-  })
-
-  afterAll(() => {
-    OAuth2KeyManager._setKeyPathForTests(null)
-    OAuth2KeyManager._clearCache()
-    fs.rmSync(keyDir, { recursive: true, force: true })
-  })
-
   beforeEach(() => {
     vi.restoreAllMocks()
   })

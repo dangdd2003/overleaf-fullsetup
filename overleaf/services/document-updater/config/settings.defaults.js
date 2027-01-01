@@ -179,7 +179,9 @@ module.exports = {
   publishOnIndividualChannels:
     process.env.PUBLISH_ON_INDIVIDUAL_CHANNELS === 'true',
 
-  continuousBackgroundFlush: process.env.CONTINUOUS_BACKGROUND_FLUSH === 'true',
+  // Moves the edits of a project from redis to mongo after the last user left
+  continuousBackgroundFlush:
+    process.env.CONTINUOUS_BACKGROUND_FLUSH !== 'false',
 
   smoothingOffset: process.env.SMOOTHING_OFFSET || 1000, // milliseconds
   gracefulShutdownDelayInMs:

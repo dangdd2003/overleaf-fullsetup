@@ -603,7 +603,7 @@ class S3Persistor extends AbstractPersistor {
   /**
    * @param {string} bucketName
    * @param {string} prefix
-   * @return {Promise<Array<{key: string, size: number}>>}
+   * @return {Promise<Array<{key: string, size: number, lastModified?: Date}>>}
    */
   async listDirectoryStats(bucketName, prefix) {
     const stats = []
@@ -619,6 +619,7 @@ class S3Persistor extends AbstractPersistor {
         ...contents.map(item => ({
           key: item.Key || '',
           size: item.Size ?? -1,
+          lastModified: item.LastModified,
         }))
       )
       continuationToken = response.IsTruncated

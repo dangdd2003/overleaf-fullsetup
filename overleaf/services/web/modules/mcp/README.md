@@ -25,7 +25,7 @@ For local stdio transport, configure `MCP_TOKEN` and start the MCP service with 
 
 ## Data and persistence
 
-OAuth grants and registered clients are stored in MongoDB. The OAuth signing key is kept at `/var/lib/overleaf/oauth2_key.pem`; preserve the Overleaf data volume so clients' existing tokens remain valid after restart. PAT records are in the `personalAccessTokens` collection, shared with Git Bridge.
+OAuth grants and registered clients are stored in MongoDB. So is the OAuth signing key, in `mcpOAuthSigningKeys`, encrypted with `MCP_TOKEN_ENCRYPTION_SECRET`. That secret is generated on first start by `server-ce/init_scripts/100_generate_mcp_secret.sh` and kept in `/var/lib/overleaf/secret`. With another secret a new key is made, and clients get new access tokens with their refresh token. PAT records are in the `personalAccessTokens` collection, shared with Git Bridge.
 
 ## Developer design
 
@@ -39,6 +39,7 @@ Each protected API call requires the `mcp` scope. A site administrator can turn 
 | `oauthAuthorizationCodes`       | Short-lived PKCE codes; TTL removes expired records.                                                      |
 | `oauthAccessTokens`             | OAuth grants, scopes, audience, and hashed refresh-token state; deleting a grant revokes its access JWTs. |
 | `personalAccessTokens` (shared) | Existing user PAT hashes and scopes, also used by Git Bridge.                                             |
+| `mcpOAuthSigningKeys`           | The encrypted key that signs access tokens.                                                               |
 | `tags` (shared)                 | Existing per-user project tags.                                                                           |
 
 Project content and compile data stays in the existing Overleaf services and CLSI disk stores; MCP adds no project-content collection. Main boundaries: `McpRouter` and controllers, `McpAuthMiddleware`/`McpAuthorizationMiddleware`, and `OAuth2Router`/`app/src/OAuth2`.

@@ -1,29 +1,24 @@
 import crypto from 'node:crypto'
-import fs from 'node:fs'
-import path from 'node:path'
+import AccessTokenEncryptor from '@overleaf/access-token-encryptor'
 import logger from '@overleaf/logger'
+import Settings from '@overleaf/settings'
 import { base64url, getBaseUrl, mcpAudience } from './OAuth2Utils.mjs'
+import { getCollectionInternal } from '../../../../../app/src/infrastructure/mongodb.mjs'
 
-const KEY_PATH = '/var/lib/overleaf/oauth2_key.pem'
+const KEY_COLLECTION = 'mcpOAuthSigningKeys'
+const KEY_ID = 'primary'
 
 /*
  * Key set
  *
- * The signing key is loaded from the persistent key file on disk (or created on
- * first boot). A single-key deployment uses this RS256 keypair for signing and
- * verifying tokens.
+ * A single RS256 keypair signs and verifies tokens. It is made on first use and
+ * kept in MongoDB, so every process has the same one. It is encrypted with
+ * @overleaf/access-token-encryptor, and the secret comes from
+ * MCP_TOKEN_ENCRYPTION_SECRET.
  */
 
-// Primary key, loaded once per process.
+// Promise of the primary key, loaded once per process.
 let cachedPrimary = null
-// Ordered list of usable keys: primary key only.
-let cachedKeys = null
-// Tests point the key file at a temporary directory. Production never sets it.
-let keyPathOverride = null
-
-function keyFilePath() {
-  return keyPathOverride || KEY_PATH
-}
 
 /**
  * RFC 7638 thumbprint of the RSA public key, used as the default `kid`.
@@ -36,104 +31,89 @@ function thumbprintKid(publicKey) {
   return base64url(crypto.createHash('sha256').update(canonical).digest())
 }
 
-function keyFileError(keyPath, err) {
-  return new Error(
-    `OAuth2 signing key file ${keyPath} cannot be used; it must be readable and writable by this process`,
-    { cause: err }
-  )
+function encryptor() {
+  if (!Settings.mcpEncryptorOptions) {
+    throw new Error('MCP token encryption secret is not configured')
+  }
+  return new AccessTokenEncryptor(Settings.mcpEncryptorOptions)
 }
 
-function readKeyFile(keyPath) {
+/** The stored private key, or null when the secret does not open it */
+async function decryptKey(encryptedKey) {
   try {
-    const privateKey = crypto.createPrivateKey(fs.readFileSync(keyPath, 'utf8'))
-    return { privateKey, publicKey: crypto.createPublicKey(privateKey) }
-  } catch (err) {
-    throw keyFileError(keyPath, err)
+    const { privateKey } = await encryptor().promises.decryptToJson(encryptedKey)
+    return crypto.createPrivateKey(privateKey)
+  } catch {
+    return null
   }
 }
 
 /**
- * Load the signing key from disk, or generate and persist one.
- *
- * Failing here is deliberate. A key that is only held in memory is lost on
- * the next restart, which invalidates every token minted so far. Loading an
- * existing file that cannot be parsed must not fall through to generation,
- * because the new key would overwrite the one that signed outstanding tokens.
+ * Load the signing key from MongoDB, or store a new one. A key that the secret
+ * does not open is replaced: only the short-lived access tokens depend on it,
+ * clients get new ones with their refresh token.
  */
-function loadOrCreateKeyFile(keyPath) {
-  if (fs.existsSync(keyPath)) {
-    logger.info({ keyPath }, 'loaded persistent OAuth2 RS256 keypair from disk')
-    return readKeyFile(keyPath)
-  }
-
-  const keypair = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 })
-  try {
-    fs.mkdirSync(path.dirname(keyPath), { recursive: true, mode: 0o700 })
-  } catch (err) {
-    throw keyFileError(keyPath, err)
-  }
-  try {
-    // 'wx' fails if another process created the file first. Reading it back
-    // then gives every process the same key.
-    fs.writeFileSync(
-      keyPath,
-      keypair.privateKey.export({ type: 'pkcs8', format: 'pem' }),
-      { mode: 0o600, flag: 'wx' }
-    )
-  } catch (err) {
-    if (err.code === 'EEXIST') {
-      return readKeyFile(keyPath)
+async function loadPrimaryKey() {
+  const { encryptJson } = encryptor().promises
+  const collection = await getCollectionInternal(KEY_COLLECTION)
+  const stored = await collection.findOne({ _id: KEY_ID })
+  let privateKey = stored && (await decryptKey(stored.encryptedKey))
+  if (!privateKey) {
+    if (stored) {
+      logger.warn(
+        {},
+        'the MCP token encryption secret changed, replacing the OAuth2 signing key'
+      )
     }
-    throw keyFileError(keyPath, err)
+    const keypair = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 })
+    const encryptedKey = await encryptJson({
+      privateKey: keypair.privateKey.export({ type: 'pkcs8', format: 'pem' }),
+    })
+    // Several processes may get here at once: the unique _id, or the value being
+    // replaced, lets one of them write, and all then read that key back.
+    try {
+      if (stored) {
+        await collection.updateOne(
+          { _id: KEY_ID, encryptedKey: stored.encryptedKey },
+          { $set: { encryptedKey } }
+        )
+      } else {
+        await collection.insertOne({ _id: KEY_ID, encryptedKey })
+      }
+    } catch (err) {
+      if (err.code !== 11000) throw err
+    }
+    const winner = await collection.findOne({ _id: KEY_ID })
+    privateKey = await decryptKey(winner.encryptedKey)
+    if (!privateKey) {
+      throw new Error(
+        'the stored OAuth2 signing key cannot be decrypted; every process needs the same MCP_TOKEN_ENCRYPTION_SECRET'
+      )
+    }
   }
-  logger.info({ keyPath }, 'persisted new OAuth2 RS256 keypair to disk')
-  return keypair
-}
-
-function loadPrimaryKey() {
-  const keypair = loadOrCreateKeyFile(keyFilePath())
-  return { ...keypair, kid: thumbprintKid(keypair.publicKey) }
+  const publicKey = crypto.createPublicKey(privateKey)
+  return { privateKey, publicKey, kid: thumbprintKid(publicKey) }
 }
 
 function getPrimary() {
   if (!cachedPrimary) {
-    cachedPrimary = loadPrimaryKey()
+    // a failure is not kept, the next request tries again
+    cachedPrimary = loadPrimaryKey().catch(err => {
+      cachedPrimary = null
+      throw err
+    })
   }
   return cachedPrimary
-}
-
-function loadKeys() {
-  return [getPrimary()]
-}
-
-function getKeys() {
-  if (!cachedKeys) {
-    cachedKeys = loadKeys()
-  }
-  return cachedKeys
-}
-
-function signingKey() {
-  return getPrimary()
-}
-
-function findKeyByKid(kid) {
-  return getKeys().find(key => key.kid === kid)
 }
 
 const OAuth2KeyManager = {
   _clearCache() {
     cachedPrimary = null
-    cachedKeys = null
-  },
-
-  _setKeyPathForTests(keyPath) {
-    keyPathOverride = keyPath
   },
 
   async getJwks() {
     return {
-      keys: getKeys().map(({ kid, publicKey }) => {
+      keys: [await getPrimary()].map(({ kid, publicKey }) => {
         const jwk = publicKey.export({ format: 'jwk' })
         return {
           kty: jwk.kty || 'RSA',
@@ -148,7 +128,7 @@ const OAuth2KeyManager = {
   },
 
   async signJwt(payload) {
-    const { privateKey, kid } = signingKey()
+    const { privateKey, kid } = await getPrimary()
     const header = {
       alg: 'RS256',
       typ: 'JWT',
@@ -193,7 +173,7 @@ const OAuth2KeyManager = {
       throw new Error('Unsupported JWT alg')
     }
 
-    const publicKey = findVerificationKey(header.kid)
+    const publicKey = await findVerificationKey(header.kid)
     const verify = crypto.createVerify('SHA256')
     verify.update(signingInput)
     verify.end()
@@ -245,12 +225,9 @@ function base64urlDecode(str) {
 
 // Tokens name their signing key by kid. A token with no kid is checked against
 // the primary signing key.
-function findVerificationKey(kid) {
-  if (!kid) {
-    return signingKey().publicKey
-  }
-  const key = findKeyByKid(kid)
-  if (!key) {
+async function findVerificationKey(kid) {
+  const key = await getPrimary()
+  if (kid && kid !== key.kid) {
     throw new Error('Unknown JWT kid')
   }
   return key.publicKey

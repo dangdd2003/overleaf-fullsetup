@@ -1,29 +1,39 @@
-import crypto from 'node:crypto'
-import fs from 'node:fs'
-import path from 'node:path'
-import os from 'node:os'
-import { describe, it, beforeEach, afterEach } from 'vitest'
+import { describe, it, beforeEach, afterEach, vi } from 'vitest'
 import { expect } from 'chai'
 import Settings from '@overleaf/settings'
 import OAuth2KeyManager from '../../../../app/src/OAuth2/OAuth2KeyManager.mjs'
+import { store, useSecret } from '../helpers/signingKeyStore.mjs'
+
+// The signing key is stored in a fake collection
+vi.mock(
+  '../../../../../../app/src/infrastructure/mongodb.mjs',
+  async importOriginal => ({
+    ...(await importOriginal()),
+    getCollectionInternal: (await import('../helpers/signingKeyStore.mjs'))
+      .getCollectionInternal,
+  })
+)
+
+const SECRET = 'generated-secret-0123456789abcdef'
+
+// What another process, or this one after a restart, gets
+async function loadedKey() {
+  OAuth2KeyManager._clearCache()
+  return (await OAuth2KeyManager.getJwks()).keys[0]
+}
 
 // Every access token carries an exp, so test payloads do too.
 const farFutureExp = () => Math.floor(Date.now() / 1000) + 3600
 
 describe('OAuth2KeyManager', () => {
-  let tmpDir
-  let keyFile
-
   beforeEach(() => {
+    useSecret(SECRET)
+    store.doc = null
     OAuth2KeyManager._clearCache()
-    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'oauth2-key-test-'))
-    keyFile = path.join(tmpDir, 'test_key.pem')
-    OAuth2KeyManager._setKeyPathForTests(keyFile)
   })
 
   afterEach(() => {
-    fs.rmSync(tmpDir, { recursive: true, force: true })
-    OAuth2KeyManager._setKeyPathForTests(null)
+    useSecret(SECRET)
     OAuth2KeyManager._clearCache()
   })
 
@@ -41,76 +51,43 @@ describe('OAuth2KeyManager', () => {
   })
 
   it('derives the kid from the public key so a replaced key gets a new kid', async () => {
-    const firstJwks = await OAuth2KeyManager.getJwks()
-    const firstKid = firstJwks.keys[0].kid
+    const first = await loadedKey()
     // RFC 7638 thumbprint: base64url SHA-256, 43 characters
-    expect(firstKid).to.match(/^[A-Za-z0-9_-]{43}$/)
-
-    // A replaced key file is a replaced key.
-    fs.writeFileSync(
-      keyFile,
-      crypto
-        .generateKeyPairSync('rsa', { modulusLength: 2048 })
-        .privateKey.export({ type: 'pkcs8', format: 'pem' })
-    )
-    OAuth2KeyManager._clearCache()
-    const secondJwks = await OAuth2KeyManager.getJwks()
-    expect(secondJwks.keys[0].kid).to.not.equal(firstKid)
+    expect(first.kid).to.match(/^[A-Za-z0-9_-]{43}$/)
+    store.doc = null
+    expect((await loadedKey()).kid).to.not.equal(first.kid)
   })
 
-  it('keeps the same kid and key across process restarts', async () => {
-    const jwks1 = await OAuth2KeyManager.getJwks()
-
-    OAuth2KeyManager._clearCache()
-    const jwks2 = await OAuth2KeyManager.getJwks()
-
-    expect(jwks2.keys[0].kid).to.equal(jwks1.keys[0].kid)
-    expect(jwks2.keys[0].n).to.equal(jwks1.keys[0].n)
+  it('keeps the key in MongoDB, encrypted, across restarts', async () => {
+    const first = await loadedKey()
+    expect(store.doc.encryptedKey).to.match(/^2027\.1-v3:/)
+    expect(store.doc.encryptedKey).to.not.include('PRIVATE KEY')
+    expect(await loadedKey()).to.deep.equal(first)
   })
 
-  it('persists and loads keypair from disk at the key file path', async () => {
-    const jwks1 = await OAuth2KeyManager.getJwks()
-    expect(fs.existsSync(keyFile)).to.be.true
-    const savedPem = fs.readFileSync(keyFile, 'utf8')
-    expect(savedPem).to.include('BEGIN PRIVATE KEY')
-
-    // Clear memory cache and re-read from disk
-    OAuth2KeyManager._clearCache()
-    const jwks2 = await OAuth2KeyManager.getJwks()
-
-    expect(jwks2.keys[0].kid).to.equal(jwks1.keys[0].kid)
-    expect(jwks1.keys[0].n).to.equal(jwks2.keys[0].n)
+  it('gives processes that start at once the same key', async () => {
+    const [first, second] = await Promise.all([loadedKey(), loadedKey()])
+    expect(first).to.deep.equal(second)
   })
 
-  it('refuses to replace an unreadable key file, which would invalidate every token', async () => {
-    const garbage = 'this is not a PEM key'
-    fs.writeFileSync(keyFile, garbage)
+  it('replaces a key that the secret does not open', async () => {
+    const first = await loadedKey()
+    useSecret('another-secret-0123456789abcdef')
+    const replaced = await loadedKey()
+    expect(replaced.kid).to.not.equal(first.kid)
+    expect(await loadedKey()).to.deep.equal(replaced)
+  })
 
+  it('refuses to work without a secret, and stores nothing', async () => {
+    useSecret(undefined)
     let err
     try {
-      await OAuth2KeyManager.getJwks()
+      await loadedKey()
     } catch (e) {
       err = e
     }
-    expect(err).to.exist
-    expect(err.message).to.match(/cannot be used/)
-    expect(fs.readFileSync(keyFile, 'utf8')).to.equal(garbage)
-  })
-
-  it('fails loudly instead of running with an in-memory key that dies on restart', async () => {
-    // A path whose parent is a regular file cannot be created
-    const blocker = path.join(tmpDir, 'blocker')
-    fs.writeFileSync(blocker, 'x')
-    OAuth2KeyManager._setKeyPathForTests(path.join(blocker, 'key.pem'))
-
-    let err
-    try {
-      await OAuth2KeyManager.getJwks()
-    } catch (e) {
-      err = e
-    }
-    expect(err).to.exist
-    expect(err.message).to.match(/cannot be used/)
+    expect(err?.message).to.match(/secret is not configured/)
+    expect(store.doc).to.be.null
   })
 
   it('signs and verifies a JWT payload', async () => {

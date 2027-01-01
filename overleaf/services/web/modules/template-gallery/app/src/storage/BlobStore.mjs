@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { blobPath, tmpPath, quarantinePath, isValidSha256 } from './Paths.mjs'
+import { nameOf, remoteFiles } from './RemoteFiles.mjs'
 import { DEFAULTS } from '../TemplateGalleryDefaults.mjs'
 import { logWarn } from '../observability/Log.mjs'
 
@@ -166,12 +167,36 @@ async function moveFile(src, dest) {
   }
 }
 
+function blobName(storageDir, sha) {
+  return nameOf(storageDir, blobPath(storageDir, sha))
+}
+
+function missingBlobError(sha) {
+  return Object.assign(new Error(`no such blob: ${sha}`), { code: 'ENOENT' })
+}
+
+/**
+ * Uploads a verified local file as a blob, then removes the local file. A blob
+ * that S3 already has is written again: its new age is what keeps GC off a blob
+ * that no item refers to yet.
+ */
+async function uploadBlob(remote, storageDir, sha, filePath) {
+  await remote.writeFile(blobName(storageDir, sha), filePath)
+  await fs.promises.unlink(filePath)
+}
+
+/** Whether blobs are in S3 instead of storageDir. */
+export function isRemote() {
+  return remoteFiles() !== null
+}
+
 /**
  * Stores a readable stream into content-addressed BlobStore.
  * Streams to tmp/, computes sha256, enforces maxBytes and optional magic prefix,
  * fsyncs and atomically renames to blobs/sha256/<2hex>/<64hex> with mode 0o640.
  * The magic prefix may span chunk boundaries; an empty or too-short stream fails it.
  * Returns { sha256, sizeBytes, path }
+ * With S3 the verified file is uploaded instead of renamed, and there is no path.
  */
 export async function putStream(readable, opts = {}) {
   const storageDir = getStorageDir(opts.storageDir)
@@ -228,6 +253,14 @@ export async function putStream(readable, opts = {}) {
     }
 
     await sink.end()
+
+    const remote = remoteFiles()
+    if (remote) {
+      const sha256 = hash.digest('hex')
+      await uploadBlob(remote, storageDir, sha256, tempPath)
+      return { sha256, sizeBytes }
+    }
+
     await fsyncFile(tempPath)
 
     const sha256 = hash.digest('hex')
@@ -269,7 +302,7 @@ export async function putBuffer(buf, opts = {}) {
 }
 
 /**
- * Hashes and moves an existing file on disk into the blob store.
+ * Hashes and moves (or, with S3, uploads) an existing file on disk into the blob store.
  */
 export async function commitFile(filePath, opts = {}) {
   const storageDir = getStorageDir(opts.storageDir)
@@ -291,6 +324,11 @@ export async function commitFile(filePath, opts = {}) {
   }
 
   const sha256 = hash.digest('hex')
+  const remote = remoteFiles()
+  if (remote) {
+    await uploadBlob(remote, storageDir, sha256, filePath)
+    return { sha256, sizeBytes: fileStats.size }
+  }
   const destinationPath = blobPath(storageDir, sha256)
 
   await fs.promises.mkdir(path.dirname(destinationPath), {
@@ -348,10 +386,16 @@ export async function commitFile(filePath, opts = {}) {
 }
 
 /**
- * Checks if a blob exists.
+ * Checks if a blob exists. Rejects when S3 gives no answer: "no" would start a new
+ * download from overleaf.com.
  */
 export async function exists(sha, storageDir) {
   if (!isValidSha256(sha)) return false
+  const remote = remoteFiles()
+  if (remote) {
+    const name = blobName(getStorageDir(storageDir), sha)
+    return (await remote.size(name)) !== null
+  }
   const fullPath = blobPath(getStorageDir(storageDir), sha)
   try {
     await fs.promises.access(fullPath, fs.constants.F_OK)
@@ -362,7 +406,39 @@ export async function exists(sha, storageDir) {
 }
 
 /**
- * Returns a readable stream for the blob.
+ * Size and age of a blob. Rejects with code ENOENT when there is none.
+ *
+ * @returns {Promise<{ size: number, mtimeMs: number }>}
+ */
+export async function stat(sha, storageDir) {
+  const resolvedDir = getStorageDir(storageDir)
+  const remote = remoteFiles()
+  if (!remote) return fs.promises.stat(blobPath(resolvedDir, sha))
+  const [found] = await remote.list(blobName(resolvedDir, sha))
+  if (!found) throw missingBlobError(sha)
+  return found
+}
+
+/**
+ * Deletes a blob that the caller has found to be unused.
+ */
+export async function remove(sha, storageDir) {
+  const resolvedDir = getStorageDir(storageDir)
+  const remote = remoteFiles()
+  if (!remote) return fs.promises.unlink(blobPath(resolvedDir, sha))
+  await remote.remove(blobName(resolvedDir, sha))
+}
+
+/**
+ * Opens a blob in S3, in one call. Resolves to null when there is none.
+ */
+export async function openRemote(sha, storageDir) {
+  if (!isValidSha256(sha)) return null
+  return remoteFiles().readStream(blobName(getStorageDir(storageDir), sha))
+}
+
+/**
+ * Returns a readable stream for the blob in storageDir. See openRemote for S3.
  */
 export function getStream(sha, storageDir) {
   const fullPath = blobPath(getStorageDir(storageDir), sha)
@@ -373,6 +449,12 @@ export function getStream(sha, storageDir) {
  * Reads the blob entirely into memory as a Buffer.
  */
 export async function readBuffer(sha, storageDir) {
+  const remote = remoteFiles()
+  if (remote) {
+    const buf = await remote.read(blobName(getStorageDir(storageDir), sha))
+    if (!buf) throw missingBlobError(sha)
+    return buf
+  }
   const fullPath = blobPath(getStorageDir(storageDir), sha)
   return fs.promises.readFile(fullPath)
 }
@@ -385,8 +467,18 @@ export async function readBuffer(sha, storageDir) {
  *  - 'io_error': the blob could not be read (any other errno); transient, nothing is moved
  *  - 'corrupt': the bytes do not hash to sha; the blob is moved to quarantine/
  *    (quarantinedPath is null when the move itself failed)
+ *
+ * S3 checks the bytes it keeps, so there only a missing blob is looked for.
  */
 export async function verify(sha, storageDir) {
+  if (remoteFiles()) {
+    try {
+      if (await exists(sha, storageDir)) return { ok: true }
+    } catch (err) {
+      return { ok: false, reason: 'io_error', error: err.message }
+    }
+    return { ok: false, reason: 'missing', error: `no such blob: ${sha}` }
+  }
   const resolvedDir = getStorageDir(storageDir)
   const fullPath = blobPath(resolvedDir, sha)
 
@@ -441,6 +533,7 @@ export async function verify(sha, storageDir) {
 export async function copyVerified(sha, destPath, storageDir) {
   const resolvedDir = getStorageDir(storageDir)
   const srcPath = blobPath(resolvedDir, sha)
+  const remote = remoteFiles()
 
   const hash = crypto.createHash('sha256')
   let sink = null
@@ -453,7 +546,11 @@ export async function copyVerified(sha, destPath, storageDir) {
     })
     sink = createSink(destPath)
 
-    for await (const chunk of fs.createReadStream(srcPath)) {
+    const source = remote
+      ? await openRemote(sha, resolvedDir)
+      : fs.createReadStream(srcPath)
+    if (!source) throw missingBlobError(sha)
+    for await (const chunk of source) {
       hash.update(chunk)
       await sink.write(chunk)
     }
@@ -476,7 +573,12 @@ export async function copyVerified(sha, destPath, storageDir) {
       mode: 0o750,
     })
     try {
-      await moveFile(srcPath, qPath)
+      if (remote) {
+        await remote.copy(blobName(resolvedDir, sha), nameOf(resolvedDir, qPath))
+        await remote.remove(blobName(resolvedDir, sha))
+      } else {
+        await moveFile(srcPath, qPath)
+      }
     } catch (_err) {
       // The mismatch is still reported below
     }
@@ -495,10 +597,14 @@ export async function copyVerified(sha, destPath, storageDir) {
 }
 
 export default {
+  isRemote,
   putStream,
   putBuffer,
   commitFile,
   exists,
+  stat,
+  remove,
+  openRemote,
   getStream,
   readBuffer,
   verify,

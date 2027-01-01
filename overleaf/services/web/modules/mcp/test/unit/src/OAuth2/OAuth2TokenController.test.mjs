@@ -1,4 +1,4 @@
-import { describe, it, vi, beforeEach, beforeAll, afterAll } from 'vitest'
+import { describe, it, vi, beforeEach } from 'vitest'
 const adminOverride = vi.hoisted(() => vi.fn(async () => undefined))
 vi.mock(
   '../../../../../../app/src/Features/Subscription/AdminFeatureOverride.mjs',
@@ -6,9 +6,6 @@ vi.mock(
 )
 import { expect } from 'chai'
 import crypto from 'node:crypto'
-import fs from 'node:fs'
-import os from 'node:os'
-import path from 'node:path'
 import OAuth2TokenController from '../../../../app/src/OAuth2/OAuth2TokenController.mjs'
 import OAuth2KeyManager from '../../../../app/src/OAuth2/OAuth2KeyManager.mjs'
 import { OauthAuthorizationCode } from '../../../../../../app/src/models/OauthAuthorizationCode.mjs'
@@ -17,6 +14,16 @@ import { OauthApplication } from '../../../../../../app/src/models/OauthApplicat
 import UserGetter from '../../../../../../app/src/Features/User/UserGetter.mjs'
 import { db } from '../../../../../../app/src/infrastructure/mongodb.mjs'
 import Settings from '@overleaf/settings'
+
+// The signing key is stored in a fake collection
+vi.mock(
+  '../../../../../../app/src/infrastructure/mongodb.mjs',
+  async importOriginal => ({
+    ...(await importOriginal()),
+    getCollectionInternal: (await import('../helpers/signingKeyStore.mjs'))
+      .getCollectionInternal,
+  })
+)
 
 const HOUR_MS = 60 * 60 * 1000
 const DAY_MS = 24 * HOUR_MS
@@ -47,20 +54,6 @@ function createMockRes() {
 }
 
 describe('OAuth2TokenController', () => {
-  let keyDir
-
-  beforeAll(() => {
-    // Signing needs a writable key file; the default path is not present here.
-    keyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'oauth2-token-test-'))
-    OAuth2KeyManager._setKeyPathForTests(path.join(keyDir, 'key.pem'))
-  })
-
-  afterAll(() => {
-    OAuth2KeyManager._setKeyPathForTests(null)
-    OAuth2KeyManager._clearCache()
-    fs.rmSync(keyDir, { recursive: true, force: true })
-  })
-
   beforeEach(() => {
     vi.restoreAllMocks()
     adminOverride.mockReset().mockResolvedValue(undefined)

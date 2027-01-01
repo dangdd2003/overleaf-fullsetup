@@ -98,18 +98,21 @@ function validIds(projectId, userId, chatId) {
   )
 }
 
-function dirFor(projectId, userId, chatId) {
+function checkIds(projectId, userId, chatId, userMessageId) {
+  if (!isValidUserMessageId(userMessageId)) {
+    throw new Error('invalid user message id')
+  }
   if (!OBJECT_ID.test(String(projectId)) || !OBJECT_ID.test(String(userId))) {
     throw new Error('invalid project or user id')
   }
   if (!isValidChatId(chatId)) throw new Error('invalid chat id')
+}
+
+function dirFor(projectId, userId, chatId) {
   return Path.join(baseDir(), `${projectId}-${userId}`, chatId)
 }
 
 function fileFor(projectId, userId, chatId, userMessageId) {
-  if (!isValidUserMessageId(userMessageId)) {
-    throw new Error('invalid user message id')
-  }
   return Path.join(dirFor(projectId, userId, chatId), `${userMessageId}.json`)
 }
 
@@ -168,13 +171,7 @@ async function readNewIds(projectId, userId) {
 }
 
 export async function saveNewIds(projectId, userId, newIds) {
-  const file = newIdsFile(projectId, userId)
-  await withAiAssistFileLock(file, async () =>
-    writeCheckpoint(file, {
-      ...(await readNewIds(projectId, userId)),
-      ...newIds,
-    })
-  )
+  await storage.saveNewIds(projectId, userId, newIds)
 }
 
 /**
@@ -189,6 +186,8 @@ export async function saveNewIds(projectId, userId, newIds) {
  * - `isPlanned` is a file that create_file was about to make. It counts for
  *   nothing until the entry with its id comes: what is at the path then may be
  *   a file of someone else.
+ * - `textKey` is there in place of `originalContent` when the text is in S3 and
+ *   was not read. It ends with the text's digest.
  * Gives true when the file was not in the entries yet.
  */
 function addEntry(files, key, info) {
@@ -208,10 +207,15 @@ function addEntry(files, key, info) {
     if (entry.isNew && !entry.docId) entry.docId = id
     else if (info.isNew) entry.replacedBy = [...(entry.replacedBy ?? []), id]
     else if (entry.docId) {
-      const { originalContent, kind } = info
+      const { originalContent, textKey, kind } = info
       entry.others = [
         ...(entry.others ?? []),
-        { docId: id, originalContent, ...(kind && { kind }) },
+        {
+          docId: id,
+          originalContent,
+          ...(textKey && { textKey }),
+          ...(kind && { kind }),
+        },
       ]
       isAdded = true
     }
@@ -238,11 +242,10 @@ export async function saveCheckpoint(
   userMessageId,
   data = {}
 ) {
-  const file = fileFor(projectId, userId, chatId, userMessageId)
+  checkIds(projectId, userId, chatId, userMessageId)
   let isNew = false
   const added = []
-  const checkpoint = await withAiAssistFileLock(file, async () => {
-    const existing = await readCheckpoint(file)
+  const checkpoint = await storage.update(projectId, userId, chatId, userMessageId, existing => {
     isNew = !existing
     const now = Date.now()
     const existingFiles = existing?.files || {}
@@ -270,7 +273,7 @@ export async function saveCheckpoint(
       }
     }
 
-    const checkpoint = {
+    return {
       version: 1,
       projectId: String(projectId),
       userId: String(userId),
@@ -282,9 +285,6 @@ export async function saveCheckpoint(
       ...(existing?.written && { written: existing.written }),
       ...(existing?.folders && { folders: existing.folders }),
     }
-
-    await writeCheckpoint(file, checkpoint)
-    return checkpoint
   })
   if (isNew) {
     await pruneChatCheckpoints(projectId, userId, chatId, userMessageId).catch(
@@ -294,12 +294,18 @@ export async function saveCheckpoint(
   return { ...checkpoint, added }
 }
 
-/** The text that an entry has for a document that existed before the change. */
-function originalOf(files, docId) {
+/** Digest of the text that a document had before the change, if it existed. */
+function originalDigest(files, docId) {
   for (const entry of Object.values(files)) {
-    if (entry.docId === docId && !entry.isNew) return entry.originalContent
-    const other = entry.others?.find(item => item.docId === docId)
-    if (other) return other.originalContent
+    const item =
+      entry.docId === docId && !entry.isNew
+        ? entry
+        : entry.others?.find(other => other.docId === docId)
+    if (!item) continue
+    if (item.textKey) return item.textKey.split('/').pop()
+    return typeof item.originalContent === 'string'
+      ? textDigest(item.originalContent)
+      : undefined
   }
 }
 
@@ -318,19 +324,17 @@ export async function recordWrites(
   userMessageId,
   { writes = [], folders = [] }
 ) {
-  const file = fileFor(projectId, userId, chatId, userMessageId)
-  await withAiAssistFileLock(file, async () => {
-    const checkpoint = await readCheckpoint(file)
-    if (!checkpoint) return
+  checkIds(projectId, userId, chatId, userMessageId)
+  await storage.update(projectId, userId, chatId, userMessageId, checkpoint => {
+    if (!checkpoint) return null
     for (const { docId, before, after, concurrent, isTracked } of writes) {
       checkpoint.written ??= {}
       const prior = checkpoint.written[docId]
       const first = before === null ? null : textDigest(before)
-      const original = originalOf(checkpoint.files, docId)
       const isKnown =
         before === null ||
         first === prior?.last ||
-        (typeof original === 'string' && first === textDigest(original))
+        first === originalDigest(checkpoint.files, docId)
       checkpoint.written[docId] = {
         first: prior ? prior.first : first,
         last: textDigest(after),
@@ -343,7 +347,7 @@ export async function recordWrites(
         ...new Set([...(checkpoint.folders ?? []), ...folders]),
       ]
     }
-    await writeCheckpoint(file, checkpoint)
+    return checkpoint
   })
 }
 
@@ -371,10 +375,9 @@ export async function dropEntries(
   userMessageId,
   dropped
 ) {
-  const file = fileFor(projectId, userId, chatId, userMessageId)
-  await withAiAssistFileLock(file, async () => {
-    const checkpoint = await readCheckpoint(file)
-    if (!checkpoint) return
+  checkIds(projectId, userId, chatId, userMessageId)
+  await storage.update(projectId, userId, chatId, userMessageId, checkpoint => {
+    if (!checkpoint) return null
     for (const { path, docId } of dropped) {
       const entry = checkpoint.files[path]
       if (entry?.others?.some(other => other.docId === docId)) {
@@ -383,32 +386,24 @@ export async function dropEntries(
         delete checkpoint.files[path]
       }
     }
-    await writeCheckpoint(file, checkpoint)
+    return checkpoint
   })
 }
 
 /** Removes a chat's oldest checkpoints past MAX_CHECKPOINTS_PER_CHAT, never `keepId`. */
 async function pruneChatCheckpoints(projectId, userId, chatId, keepId) {
-  const dir = dirFor(projectId, userId, chatId)
-  let names
-  try {
-    names = await fs.readdir(dir)
-  } catch (err) {
-    if (err.code === 'ENOENT') return
-    throw err
-  }
-  // Counted from names first: the files are read only when there are too many
-  if (names.filter(name => name.endsWith('.json')).length <= MAX_CHECKPOINTS_PER_CHAT) {
+  // Counted first: they are read only when there are too many
+  if ((await storage.count(projectId, userId, chatId)) <= MAX_CHECKPOINTS_PER_CHAT) {
     return
   }
-  const index = await loadCheckpointIndex(projectId, userId, chatId)
+  const index = await storage.index(projectId, userId, chatId)
   const excess = index.length - MAX_CHECKPOINTS_PER_CHAT
   const victims = index
     .filter(item => item.userMessageId !== keepId)
     .slice(0, Math.max(0, excess))
   for (const { userMessageId } of victims) {
-    await fs
-      .rm(Path.join(dir, `${userMessageId}.json`), { force: true })
+    await storage
+      .remove(projectId, userId, chatId, userMessageId)
       .catch(() => {})
   }
 }
@@ -453,31 +448,26 @@ async function checkpointBytesOf(userId) {
 
 /** Deletes every checkpoint a user has, in all their projects. Safe to repeat. */
 export async function deleteUserCheckpoints(userId) {
-  for (const dir of await userCheckpointDirs(userId)) {
-    await fs.rm(dir, { recursive: true, force: true })
-  }
+  if (!OBJECT_ID.test(String(userId))) throw new Error('invalid user id')
+  await storage.removeUser(userId)
 }
 
 /** Deletes every checkpoint of a project, of every user. Safe to repeat. */
 export async function deleteProjectCheckpoints(projectId) {
   if (!OBJECT_ID.test(String(projectId))) throw new Error('invalid project id')
-  const pattern = new RegExp(`^${projectId}-[0-9a-f]{24}$`, 'i')
-  for (const dir of await checkpointDirsMatching(pattern)) {
-    await fs.rm(dir, { recursive: true, force: true })
-  }
+  await storage.removeProject(projectId)
 }
 
 export async function getCheckpoint(projectId, userId, chatId, userMessageId) {
   if (!validIds(projectId, userId, chatId)) return null
   if (!isValidUserMessageId(userMessageId)) return null
-  try {
-    return await readCheckpoint(
-      fileFor(projectId, userId, chatId, userMessageId)
-    )
-  } catch (err) {
-    if (err.code === 'ENOENT') return null
-    throw err
+  for await (const checkpoint of storage.readEach(projectId, userId, chatId, [
+    userMessageId,
+  ])) {
+    const files = await storage.withTexts(projectId, userId, chatId, checkpoint.files)
+    return { ...checkpoint, files }
   }
+  return null
 }
 
 /** Most checkpoint files read at once when a chat's index is loaded. */
@@ -499,14 +489,9 @@ export async function mapWithLimit(items, limit, fn) {
   return results
 }
 
-async function loadCheckpointIndex(projectId, userId, chatId) {
-  let dir
-  try {
-    dir = dirFor(projectId, userId, chatId)
-  } catch {
-    return []
-  }
-
+/** The chat's checkpoints, oldest first, from their files. */
+async function readCheckpointIndex(projectId, userId, chatId) {
+  const dir = dirFor(projectId, userId, chatId)
   let entries
   try {
     entries = await fs.readdir(dir, { withFileTypes: true })
@@ -538,6 +523,114 @@ async function loadCheckpointIndex(projectId, userId, chatId) {
   return loaded
 }
 
+/** The checkpoints as files of this module's directory. */
+const localFiles = {
+  /**
+   * Gives `change` the checkpoint, or null, and stores what it returns, all
+   * with the checkpoint's lock held. Nothing is stored when it returns null.
+   */
+  update(projectId, userId, chatId, userMessageId, change) {
+    const file = fileFor(projectId, userId, chatId, userMessageId)
+    return withAiAssistFileLock(file, async () => {
+      const checkpoint = change(await readCheckpoint(file))
+      if (checkpoint) await writeCheckpoint(file, checkpoint)
+      return checkpoint
+    })
+  },
+
+  /** Those of `userMessageIds` that exist, in that order, maybe without texts. */
+  async *readEach(projectId, userId, chatId, userMessageIds) {
+    for (const id of userMessageIds) {
+      const checkpoint = await readCheckpoint(
+        fileFor(projectId, userId, chatId, id)
+      )
+      if (checkpoint) yield checkpoint
+    }
+  },
+
+  /** The entries of readEach with their texts. */
+  async withTexts(projectId, userId, chatId, files) {
+    return files
+  },
+
+  async count(projectId, userId, chatId) {
+    try {
+      const names = await fs.readdir(dirFor(projectId, userId, chatId))
+      return names.filter(name => name.endsWith('.json')).length
+    } catch (err) {
+      if (err.code === 'ENOENT') return 0
+      throw err
+    }
+  },
+
+  index: readCheckpointIndex,
+
+  async remove(projectId, userId, chatId, userMessageId) {
+    await fs.rm(fileFor(projectId, userId, chatId, userMessageId), {
+      force: true,
+    })
+  },
+
+  async removeChat(projectId, userId, chatId) {
+    await fs.rm(dirFor(projectId, userId, chatId), { recursive: true, force: true })
+  },
+
+  async removeUser(userId) {
+    for (const dir of await userCheckpointDirs(userId)) {
+      await fs.rm(dir, { recursive: true, force: true })
+    }
+  },
+
+  async removeProject(projectId) {
+    const pattern = new RegExp(`^${projectId}-[0-9a-f]{24}$`, 'i')
+    for (const dir of await checkpointDirsMatching(pattern)) {
+      await fs.rm(dir, { recursive: true, force: true })
+    }
+  },
+
+  bytesOf(projectId, userId, chatId, userMessageIds) {
+    return totalBytes(
+      userMessageIds.map(id => fileFor(projectId, userId, chatId, id))
+    )
+  },
+
+  bytesOfUser: checkpointBytesOf,
+
+  /** Copies checkpoints to another chat and gives the ids of those that exist. */
+  async copy(projectId, userId, fromChatId, toChatId, userMessageIds) {
+    const copied = []
+    for (const id of userMessageIds) {
+      const checkpoint = await readCheckpoint(
+        fileFor(projectId, userId, fromChatId, id)
+      )
+      if (!checkpoint) continue
+      const file = fileFor(projectId, userId, toChatId, id)
+      await withAiAssistFileLock(file, () =>
+        writeCheckpoint(file, { ...checkpoint, chatId: toChatId })
+      )
+      copied.push(id)
+    }
+    return copied
+  },
+
+  readNewIds,
+
+  async saveNewIds(projectId, userId, newIds) {
+    const file = newIdsFile(projectId, userId)
+    await withAiAssistFileLock(file, async () =>
+      writeCheckpoint(file, {
+        ...(await readNewIds(projectId, userId)),
+        ...newIds,
+      })
+    )
+  },
+}
+
+/** Where the checkpoints are kept. Both have the interface of localFiles. */
+const storage = Settings.aiConversationFiles
+  ? (await import('./AiAssistCloudCheckpoints.mjs')).default
+  : localFiles
+
 const REWIND_MAX_MESSAGES = 500
 
 // Older checkpoints may contain backslashes, leading slashes or ./ segments.
@@ -560,7 +653,7 @@ async function rewindMessageIds(projectId, userId, chatId, userMessageId, ids) {
     return [...new Set(ordered)].slice(0, REWIND_MAX_MESSAGES)
   }
 
-  const index = await loadCheckpointIndex(projectId, userId, chatId)
+  const index = await storage.index(projectId, userId, chatId)
   const own = index.find(item => item.userMessageId === userMessageId)
   if (!own) return [userMessageId]
   return index
@@ -583,6 +676,7 @@ export async function getRewindCheckpoint(
   userMessageId,
   { userMessageIds } = {}
 ) {
+  if (!validIds(projectId, userId, chatId)) return null
   if (!isValidUserMessageId(userMessageId)) return null
 
   const ids = await rewindMessageIds(
@@ -593,7 +687,7 @@ export async function getRewindCheckpoint(
     userMessageIds
   )
 
-  const newIds = await readNewIds(projectId, userId)
+  const newIds = await storage.readNewIds(projectId, userId)
   const latest = docId => {
     while (Object.hasOwn(newIds, docId)) docId = newIds[docId]
     return docId
@@ -603,8 +697,7 @@ export async function getRewindCheckpoint(
   const folders = new Set()
   const recordOf = docId =>
     (written[latest(docId)] ??= { digests: [], userEdited: false })
-  for (const id of ids) {
-    const checkpoint = await getCheckpoint(projectId, userId, chatId, id)
+  for await (const checkpoint of storage.readEach(projectId, userId, chatId, ids)) {
     for (const folder of checkpoint?.folders ?? []) folders.add(folder)
     // A document that was changed with no record of the result cannot be checked
     for (const info of Object.values(checkpoint?.files || {})) {
@@ -648,7 +741,12 @@ export async function getRewindCheckpoint(
   }
 
   if (Object.keys(files).length === 0) return null
-  return { userMessageId, files, written, folders: [...folders] }
+  return {
+    userMessageId,
+    files: await storage.withTexts(projectId, userId, chatId, files),
+    written,
+    folders: [...folders],
+  }
 }
 
 function extractFileContent(val) {
@@ -752,7 +850,7 @@ export async function checkRewind(
 
 export async function deleteChatCheckpoints(projectId, userId, chatId) {
   if (!validIds(projectId, userId, chatId)) return
-  await fs.rm(dirFor(projectId, userId, chatId), { recursive: true, force: true })
+  await storage.removeChat(projectId, userId, chatId)
 }
 
 // Copies checkpoints of a forked chat so its code can still be rewound: all of
@@ -768,28 +866,17 @@ export async function copyCheckpoints(
   if (!isValidChatId(fromChatId) || !isValidChatId(toChatId)) return []
   if (!Array.isArray(userMessageIds)) return []
 
-  const copied = []
   const ids = [...new Set(userMessageIds.filter(isValidUserMessageId))].slice(
     0,
     REWIND_MAX_MESSAGES
   )
   // One fork of a user at a time, so each counts what the last one copied
   return withAiAssistFileLock(Path.join(baseDir(), `fork-${userId}`), async () => {
-    const needed = await totalBytes(
-      ids.map(id => fileFor(projectId, userId, fromChatId, id))
-    )
-    const used = await checkpointBytesOf(userId)
+    const needed = await storage.bytesOf(projectId, userId, fromChatId, ids)
+    const used = await storage.bytesOfUser(userId)
     if (used + needed > MAX_CHECKPOINT_BYTES_PER_USER) return []
 
-    for (const id of ids) {
-      const checkpoint = await getCheckpoint(projectId, userId, fromChatId, id)
-      if (!checkpoint) continue
-      const file = fileFor(projectId, userId, toChatId, id)
-      await withAiAssistFileLock(file, () =>
-        writeCheckpoint(file, { ...checkpoint, chatId: toChatId })
-      )
-      copied.push(id)
-    }
+    const copied = await storage.copy(projectId, userId, fromChatId, toChatId, ids)
     if (copied.length > 0) {
       await pruneChatCheckpoints(projectId, userId, toChatId, null).catch(() => {})
     }

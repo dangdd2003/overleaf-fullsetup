@@ -83,6 +83,20 @@ Nothing stateful is written to the host filesystem; all data lives in Docker vol
 
 ### Upgrading from earlier bind-mount releases
 
+### S3 storage
+
+Files can be kept in S3 instead of the data volumes, as in the [Overleaf documentation](https://docs.overleaf.com/on-premises/configuration/overleaf-toolkit/s3). The variables are in [variable.env.example](variable.env.example). Create a separate, private bucket for each:
+
+| Bucket | Files | Account |
+| :----- | :---- | :------ |
+| `OVERLEAF_FILESTORE_TEMPLATE_FILES_BUCKET_NAME` | templates submitted by users | `OVERLEAF_FILESTORE_S3_*` |
+| `OVERLEAF_FILESTORE_PREFETCH_TEMPLATE_FILES_BUCKET_NAME` | template gallery mirror | `OVERLEAF_FILESTORE_S3_*` |
+| `OVERLEAF_HISTORY_PROJECT_BLOBS_BUCKET` | project files and their versions | `OVERLEAF_HISTORY_S3_*`; `OVERLEAF_FILESTORE_S3_*` reads it |
+| `OVERLEAF_HISTORY_CHUNKS_BUCKET` | project changes | `OVERLEAF_HISTORY_S3_*` |
+| `OVERLEAF_HISTORY_AI_CONVERSATION_BUCKET` | AI chats, and file texts to undo AI edits | `OVERLEAF_HISTORY_S3_*` |
+
+The gallery mirror and the AI chats stay in their volumes while their bucket is not set. Setting a bucket does not move existing files.
+
 Earlier releases stored data under `./data`. Volumes start empty, so copy the old data across before the first start with the new image pulled, or the instance comes up without users and projects:
 
 ```bash
@@ -284,6 +298,7 @@ A Model Context Protocol server at `<OVERLEAF_SITE_URL>/mcp` for external agents
 | Variable               | Default | Description                                            |
 | :--------------------- | :------ | :----------------------------------------------------- |
 | `MCP_ENABLED`\*        | `false` | Turn on the MCP server at `/mcp`.                      |
+| `MCP_TOKEN_ENCRYPTION_SECRET` | generated | Encrypts the OAuth signing key in MongoDB; kept in the data volume. |
 | `MCP_TOKEN`            | —       | Access token for local stdio use (`node app.js --stdio`). |
 | `MCP_ALLOWED_HOSTS`    | —       | Extra hostnames serving `/mcp`.                        |
 | `MCP_ALLOWED_ORIGINS`  | —       | Extra browser origins allowed to call `/mcp`; no `*`.  |

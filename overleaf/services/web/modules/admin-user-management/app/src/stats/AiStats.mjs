@@ -272,9 +272,32 @@ async function runs({ signal } = {}) {
   )
 }
 
+// With Settings.aiConversationFiles the chats are listed in MongoDB
+async function storedChats() {
+  const [row] = await runPipeline(await getCollectionInternal('aiAssistChats'), [
+    {
+      $group: {
+        _id: null,
+        chats: { $sum: 1 },
+        messages: { $sum: '$messageCount' },
+        steps: { $sum: '$stats.totalSteps' },
+        activeMonth: sumIf({ $gte: ['$updatedAt', daysAgo(30).getTime()] }),
+      },
+    },
+  ])
+  const { _id, ...totals } = row ?? {
+    chats: 0,
+    messages: 0,
+    steps: 0,
+    activeMonth: 0,
+  }
+  return totals
+}
+
 // Each project and user has a folder with an index of its chats. Titles are in
 // there too, but only the counters are used.
 async function chats({ signal } = {}) {
+  if (Settings.aiConversationFiles) return await storedChats()
   const { baseDir } = await import(
     '../../../../ai-assist/app/src/AiAssistChatHistoryStore.mjs'
   )

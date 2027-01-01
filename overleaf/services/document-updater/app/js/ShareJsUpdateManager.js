@@ -18,7 +18,6 @@ const { promisifyAll } = require('@overleaf/promise-utils')
 const Keys = require('./UpdateKeys')
 const { EventEmitter } = require('node:events')
 const util = require('node:util')
-const RealTimeRedisManager = require('./RealTimeRedisManager')
 const crypto = require('node:crypto')
 const metrics = require('./Metrics')
 const Errors = require('./Errors')
@@ -53,7 +52,6 @@ const ShareJsUpdateManager = {
     // This adds a small but hopefully acceptable overhead (~12ms per 1000 updates on
     // my 2009 MBP).
     const model = this.getNewShareJsModel(projectId, docId, lines, version)
-    this._listenForOps(model)
     const docKey = Keys.combineProjectIdAndDocId(projectId, docId)
     return model.applyOp(docKey, update, function (error) {
       if (error != null) {
@@ -64,7 +62,6 @@ const ShareJsUpdateManager = {
             'op has already been submitted'
           )
           update.dup = true
-          ShareJsUpdateManager._sendOp(projectId, docId, update)
         } else if (/^Delete component/.test(error)) {
           metrics.inc('sharejs.delete-mismatch')
           logger.debug(
@@ -120,21 +117,6 @@ const ShareJsUpdateManager = {
     })
   },
 
-  _listenForOps(model) {
-    return model.on('applyOp', function (docKey, opData) {
-      const [projectId, docId] = Array.from(Keys.splitProjectIdAndDocId(docKey))
-      return ShareJsUpdateManager._sendOp(projectId, docId, opData)
-    })
-  },
-
-  _sendOp(projectId, docId, op) {
-    RealTimeRedisManager.sendData({
-      project_id: projectId,
-      doc_id: docId,
-      op,
-    })
-  },
-
   _computeHash(content) {
     return crypto
       .createHash('sha1')
@@ -146,7 +128,7 @@ const ShareJsUpdateManager = {
 
 module.exports = ShareJsUpdateManager
 module.exports.promises = promisifyAll(ShareJsUpdateManager, {
-  without: ['getNewShareJsModel', '_listenForOps', '_sendOp', '_computeHash'],
+  without: ['getNewShareJsModel', '_computeHash'],
   multiResult: {
     applyUpdate: ['updatedDocLines', 'version', 'appliedOps'],
   },

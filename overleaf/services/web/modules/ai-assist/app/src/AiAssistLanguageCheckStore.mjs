@@ -2,6 +2,7 @@ import fs from 'node:fs/promises'
 import Path from 'node:path'
 import crypto from 'node:crypto'
 import logger from '@overleaf/logger'
+import Settings from '@overleaf/settings'
 import { baseDir } from './AiAssistChatHistoryStore.mjs'
 import { createLocalLock } from './AiAssistFileLock.mjs'
 
@@ -12,7 +13,8 @@ import { createLocalLock } from './AiAssistFileLock.mjs'
 // Keys name the model, the English variant, the prompt version and a hash of
 // the sentence (language-suggestions/cache.ts); values are its edits, the text
 // they were made for and the contexts it was checked in. Dismissals are each
-// author's own and are not stored here.
+// author's own and are not stored here. With Settings.aiConversationFiles each result is
+// a document of `aiAssistLanguageChecks` instead (CloudLanguageCheckStore).
 
 const OBJECT_ID = /^[0-9a-f]{24}$/i
 /** The entries a project keeps, most recently stored first kept. */
@@ -189,6 +191,21 @@ function measure(entries) {
   return { sizes, chars }
 }
 
+/** The valid entries among `keys`, up to MAX_LOOKUP_CHARS. */
+function pickEntries(entries, keys) {
+  const found = Object.create(null)
+  let chars = 0
+  for (const key of keys) {
+    if (!isValidKey(key) || !Object.hasOwn(entries, key)) continue
+    const entry = normalizeEntry(entries[key])
+    if (!entry) continue
+    chars += key.length + JSON.stringify(entry).length
+    if (chars > MAX_LOOKUP_CHARS) break
+    found[key] = entry
+  }
+  return found
+}
+
 export class AiAssistLanguageCheckStore {
   constructor() {
     /** projectId → { entries, sizes, chars, mtimeMs, dirty, timer } */
@@ -264,17 +281,7 @@ export class AiAssistLanguageCheckStore {
   async lookup(projectId, keys) {
     const id = String(projectId)
     const { entries } = await this.load(id)
-    const found = Object.create(null)
-    let chars = 0
-    for (const key of keys) {
-      if (!isValidKey(key) || !Object.hasOwn(entries, key)) continue
-      const entry = normalizeEntry(entries[key])
-      if (!entry) continue
-      chars += key.length + JSON.stringify(entry).length
-      if (chars > MAX_LOOKUP_CHARS) break
-      found[key] = entry
-    }
-    return found
+    return pickEntries(entries, keys)
   }
 
   /** Forgets a project's results, in memory and on disk. Safe to repeat. */
@@ -366,5 +373,88 @@ export class AiAssistLanguageCheckStore {
   }
 }
 
-const store = new AiAssistLanguageCheckStore()
+/**
+ * The results in MongoDB, one document each, so
+ * that a save writes only what is new. Nothing is kept in memory.
+ */
+class CloudLanguageCheckStore {
+  constructor({ languageChecks, lower }) {
+    this.collection = languageChecks
+    this.projectIdOf = projectId => {
+      if (!OBJECT_ID.test(String(projectId))) throw new Error('invalid project id')
+      return lower(projectId)
+    }
+  }
+
+  async lookup(projectId, keys) {
+    const id = this.projectIdOf(projectId)
+    const docs = await this.collection
+      .find({ _id: { $in: keys.filter(isValidKey).map(key => `${id}:${key}`) } })
+      .toArray()
+    const entries = ownMap(null)
+    for (const { key, entry } of docs) entries[key] = JSON.parse(entry)
+    return pickEntries(entries, keys)
+  }
+
+  async store(projectId, items) {
+    if (items.length === 0) return
+    const id = this.projectIdOf(projectId)
+    const now = Date.now()
+    await this.collection.bulkWrite(
+      items.map(({ key, entry }, index) => {
+        const text = JSON.stringify(entry)
+        return {
+          replaceOne: {
+            filter: { _id: `${id}:${key}` },
+            // `at` is the age order, also within one save
+            replacement: {
+              projectId: id,
+              key,
+              entry: text,
+              chars: text.length,
+              at: now + index / 1000,
+            },
+            upsert: true,
+          },
+        }
+      })
+    )
+    await this.dropOldest(id)
+  }
+
+  /** Oldest first out, until the project is within its count and size budget. */
+  async dropOldest(id) {
+    const [total] = await this.collection
+      .aggregate([
+        { $match: { projectId: id } },
+        { $group: { _id: null, count: { $sum: 1 }, chars: { $sum: '$chars' } } },
+      ])
+      .toArray()
+    if (!total) return
+    let { count, chars } = total
+    if (count <= MAX_ENTRIES && chars <= MAX_PROJECT_CHARS) return
+    const dropped = []
+    const oldest = this.collection
+      .find({ projectId: id })
+      .sort({ at: 1 })
+      .project({ chars: 1 })
+    for await (const doc of oldest) {
+      if (count <= 1 || (count <= MAX_ENTRIES && chars <= MAX_PROJECT_CHARS)) {
+        break
+      }
+      dropped.push(doc._id)
+      count--
+      chars -= doc.chars
+    }
+    await this.collection.deleteMany({ _id: { $in: dropped } })
+  }
+
+  async remove(projectId) {
+    await this.collection.deleteMany({ projectId: this.projectIdOf(projectId) })
+  }
+}
+
+const store = Settings.aiConversationFiles
+  ? new CloudLanguageCheckStore(await import('./AiAssistCloudData.mjs'))
+  : new AiAssistLanguageCheckStore()
 export default store

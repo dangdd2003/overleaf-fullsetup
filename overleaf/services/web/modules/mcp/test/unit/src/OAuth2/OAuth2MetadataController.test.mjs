@@ -1,28 +1,20 @@
-import fs from 'node:fs'
-import os from 'node:os'
-import path from 'node:path'
-import { describe, it, vi, beforeEach, afterEach, beforeAll, afterAll } from 'vitest'
+import { describe, it, vi, beforeEach, afterEach } from 'vitest'
 import { expect } from 'chai'
 import Settings from '@overleaf/settings'
 import OAuth2MetadataController from '../../../../app/src/OAuth2/OAuth2MetadataController.mjs'
-import OAuth2KeyManager from '../../../../app/src/OAuth2/OAuth2KeyManager.mjs'
+
+// The signing key is stored in a fake collection
+vi.mock(
+  '../../../../../../app/src/infrastructure/mongodb.mjs',
+  async importOriginal => ({
+    ...(await importOriginal()),
+    getCollectionInternal: (await import('../helpers/signingKeyStore.mjs'))
+      .getCollectionInternal,
+  })
+)
 
 describe('OAuth2MetadataController', () => {
   let originalSiteUrl
-  let keyDir
-
-  beforeAll(() => {
-    // The JWKS test reads the real key; keep it out of the default path.
-    keyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'oauth2-metadata-test-'))
-    OAuth2KeyManager._setKeyPathForTests(path.join(keyDir, 'key.pem'))
-    OAuth2KeyManager._clearCache()
-  })
-
-  afterAll(() => {
-    OAuth2KeyManager._setKeyPathForTests(null)
-    OAuth2KeyManager._clearCache()
-    fs.rmSync(keyDir, { recursive: true, force: true })
-  })
 
   beforeEach(() => {
     originalSiteUrl = Settings.siteUrl

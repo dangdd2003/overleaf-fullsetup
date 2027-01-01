@@ -7,6 +7,10 @@
 // semantics as IntegrityJob. Generation retention is handled by the caller
 // (it needs the snapshot lease).
 //
+// With S3, auditVolume counts the files there. cleanVolume still only cleans
+// storageDir, the scratch folder: S3 has no strays or empty directories, and it
+// checks the bytes it keeps itself.
+//
 // Everything here is idempotent. Dry run reports the same numbers and changes nothing.
 
 import fs from 'node:fs'
@@ -14,6 +18,7 @@ import path from 'node:path'
 import { isValidSha256 } from './Paths.mjs'
 import { areaOf, AREAS } from './StorageUsage.mjs'
 import BlobStore from './BlobStore.mjs'
+import { remoteFiles } from './RemoteFiles.mjs'
 import { logWarn } from '../observability/Log.mjs'
 
 export const PROBE_MAX_AGE_MS = 60 * 60_000
@@ -73,7 +78,10 @@ export async function scanVolume(storageDir) {
  * @returns {Promise<{ areas: Record<string, {files: number, bytes: number}>, total: {files: number, bytes: number}, generations: Array<{generation: string, files: number, bytes: number}> }>}
  */
 export async function auditVolume(storageDir) {
-  const { files } = await scanVolume(storageDir)
+  const remote = remoteFiles()
+  const files = remote
+    ? (await remote.list('')).map(({ name, size }) => ({ rel: name, area: areaOf(name), size }))
+    : (await scanVolume(storageDir)).files
   const areas = Object.fromEntries(AREAS.map(area => [area, zero()]))
   const generations = new Map()
   const total = zero()

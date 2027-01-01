@@ -234,6 +234,14 @@ rm -rf ./data/overleaf/data/template-gallery
 after you have checked that the Templates admin page shows storage healthy and
 the items intact.
 
+### Files in S3
+
+With `OVERLEAF_FILESTORE_PREFETCH_TEMPLATE_FILES_BUCKET_NAME` set (it needs
+`OVERLEAF_FILESTORE_BACKEND=s3` and uses its account), the same layout is in that
+bucket. `storageDir` is then a folder in the temporary directory that a restart
+may lose, so no volume is needed and the bucket is the backup unit. Existing
+files of a volume are not copied to the bucket.
+
 ### Layout
 
 ```

@@ -1,31 +1,16 @@
-import fs from 'node:fs'
-import os from 'node:os'
-import path from 'node:path'
-import {
-  describe,
-  it,
-  expect,
-  vi,
-  beforeEach,
-  beforeAll,
-  afterAll,
-} from 'vitest'
+import { describe, it, expect, vi, beforeEach } from 'vitest'
 import OAuth2KeyManager from '../../../app/src/OAuth2/OAuth2KeyManager.mjs'
 import { OauthAccessToken } from '../../../../../app/src/models/OauthAccessToken.mjs'
 
-let keyDir
-beforeAll(() => {
-  // Signing needs a writable key file; the default path is not present here.
-  keyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-auth-test-'))
-  OAuth2KeyManager._setKeyPathForTests(path.join(keyDir, 'key.pem'))
-  OAuth2KeyManager._clearCache()
-})
-
-afterAll(() => {
-  OAuth2KeyManager._setKeyPathForTests(null)
-  OAuth2KeyManager._clearCache()
-  fs.rmSync(keyDir, { recursive: true, force: true })
-})
+// The signing key is stored in a fake collection
+vi.mock(
+  '../../../../../app/src/infrastructure/mongodb.mjs',
+  async importOriginal => ({
+    ...(await importOriginal()),
+    getCollectionInternal: (await import('./helpers/signingKeyStore.mjs'))
+      .getCollectionInternal,
+  })
+)
 
 const getAdminFeatureOverride = vi.fn()
 vi.mock(

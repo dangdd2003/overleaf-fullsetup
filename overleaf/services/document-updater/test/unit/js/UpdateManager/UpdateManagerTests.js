@@ -408,6 +408,26 @@ describe('UpdateManager', function () {
           .should.equal(true)
       })
 
+      it('should acknowledge each applied op', function () {
+        this.RealTimeRedisManager.sendData.args.should.deep.equal(
+          this.appliedOps.map(op => [
+            { project_id: this.project_id, doc_id: this.doc_id, op },
+          ])
+        )
+      })
+
+      it('should acknowledge the ops after saving the document', function () {
+        this.RealTimeRedisManager.sendData.should.have.been.calledAfter(
+          this.RedisManager.promises.updateDocument
+        )
+      })
+
+      it('should acknowledge the ops before changing their metadata for the history', function () {
+        this.RealTimeRedisManager.sendData.should.have.been.calledBefore(
+          this.UpdateManager.promises._adjustHistoryUpdatesMetadata
+        )
+      })
+
       it('should add metadata to the ops', function () {
         this.UpdateManager.promises._adjustHistoryUpdatesMetadata.should.have.been.calledWith(
           this.historyUpdates,
@@ -523,6 +543,65 @@ describe('UpdateManager', function () {
             error: this.error.message,
           })
           .should.equal(true)
+      })
+    })
+
+    describe('when the document cannot be saved', function () {
+      beforeEach(async function () {
+        this.error = new Error('redis is down')
+        this.RedisManager.promises.updateDocument.rejects(this.error)
+        await expect(
+          this.UpdateManager.promises.applyUpdate(
+            this.project_id,
+            this.doc_id,
+            this.update
+          )
+        ).to.be.rejectedWith(this.error)
+      })
+
+      it('should send the error and not acknowledge the update', function () {
+        this.RealTimeRedisManager.sendData.args.should.deep.equal([
+          [
+            {
+              project_id: this.project_id,
+              doc_id: this.doc_id,
+              error: this.error.message,
+            },
+          ],
+        ])
+      })
+    })
+
+    describe('when the update was already submitted', function () {
+      beforeEach(async function () {
+        this.ShareJsUpdateManager.promises.applyUpdate.callsFake(
+          async (projectId, docId, update) => {
+            update.dup = true
+            return {
+              updatedDocLines: this.lines,
+              version: this.version,
+              appliedOps: [],
+            }
+          }
+        )
+        await this.UpdateManager.promises.applyUpdate(
+          this.project_id,
+          this.doc_id,
+          this.update
+        )
+      })
+
+      it('should acknowledge the duplicate update', function () {
+        this.RealTimeRedisManager.sendData.args.should.deep.equal([
+          [
+            {
+              project_id: this.project_id,
+              doc_id: this.doc_id,
+              op: this.update,
+            },
+          ],
+        ])
+        this.update.dup.should.equal(true)
       })
     })
 

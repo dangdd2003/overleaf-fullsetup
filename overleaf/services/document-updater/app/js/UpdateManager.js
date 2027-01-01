@@ -178,6 +178,17 @@ const UpdateManager = {
       )
       profile.log('RedisManager.updateDocument')
 
+      // Acknowledge the update only now that it is saved: the client does not
+      // send it again after that. _adjustHistoryUpdatesMetadata changes the
+      // metadata of these ops, so publish them before it.
+      for (const op of update.dup ? [update] : appliedOps) {
+        RealTimeRedisManager.sendData({
+          project_id: projectId,
+          doc_id: docId,
+          op,
+        })
+      }
+
       UpdateManager._adjustHistoryUpdatesMetadata(
         historyUpdates,
         pathname,

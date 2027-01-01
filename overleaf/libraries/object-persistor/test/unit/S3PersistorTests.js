@@ -1153,11 +1153,16 @@ describe('S3PersistorTests', function () {
 
   describe('listDirectoryStats', function () {
     describe('with valid parameters', function () {
+      const lastModified = new Date('2027-01-01')
       let stats
 
       beforeEach(async function () {
         S3.mockSend(S3.ListObjectsV2Command, {
-          Contents: files.map(file => ({ Key: file.Key, Size: file.Size })),
+          Contents: files.map(file => ({
+            Key: file.Key,
+            Size: file.Size,
+            LastModified: lastModified,
+          })),
           IsTruncated: false,
         })
         stats = await S3Persistor.listDirectoryStats(bucket, key)
@@ -1172,8 +1177,8 @@ describe('S3PersistorTests', function () {
 
       it('should return the stats', function () {
         expect(stats).to.deep.equal([
-          { key: 'llama', size: 11 },
-          { key: 'hippo', size: 22 },
+          { key: 'llama', size: 11, lastModified },
+          { key: 'hippo', size: 22, lastModified },
         ])
       })
     })
@@ -1196,6 +1201,7 @@ describe('S3PersistorTests', function () {
 
     describe('when there are more files available', function () {
       const continuationToken = 'wombat'
+      const lastModified = new Date('2027-01-01')
       let stats
 
       beforeEach(async function () {
@@ -1205,6 +1211,7 @@ describe('S3PersistorTests', function () {
             Contents: [files[0]].map(file => ({
               Key: file.Key,
               Size: file.Size,
+              LastModified: lastModified,
             })),
             IsTruncated: true,
             NextContinuationToken: continuationToken,
@@ -1215,6 +1222,7 @@ describe('S3PersistorTests', function () {
                 Contents: [files[1]].map(file => ({
                   Key: file.Key,
                   Size: file.Size,
+                  LastModified: lastModified,
                 })),
                 IsTruncated: false,
               },
@@ -1230,8 +1238,8 @@ describe('S3PersistorTests', function () {
 
       it('should return all stats', function () {
         expect(stats).to.deep.equal([
-          { key: 'llama', size: 11 },
-          { key: 'hippo', size: 22 },
+          { key: 'llama', size: 11, lastModified },
+          { key: 'hippo', size: 22, lastModified },
         ])
       })
     })

@@ -1,16 +1,25 @@
 // overleaf/services/web/modules/template-gallery/app/src/TemplateGalleryDefaults.mjs
 //
 // The only configuration of the mirror. Nothing here is read from env vars or
-// settings.js: change a value here and redeploy. The one exception is the
+// settings.js: change a value here and redeploy. The exceptions are the
 // overleaf.com request budget, which TEMPLATE_GALLERY_FETCH_RPM may override
-// (see ModuleSettings.mjs).
+// (see ModuleSettings.mjs), and the S3 bucket of
+// OVERLEAF_FILESTORE_PREFETCH_TEMPLATE_FILES_BUCKET_NAME.
+import os from 'node:os'
+import Path from 'node:path'
+import Settings from '@overleaf/settings'
+
 const KiB = 1024
 const MiB = 1024 * KiB
 const HOUR = 3600_000
 
 export const DEFAULTS = {
   // Its own Docker volume, separate from the main Overleaf /var/lib/overleaf volume
-  storageDir: '/var/lib/template-gallery',
+  // With a bucket the files are in S3 (storage/RemoteFiles.mjs) and this
+  // folder only holds downloads and other files that a restart may lose.
+  storageDir: Settings.prefetchTemplateFiles
+    ? Path.join(os.tmpdir(), 'template-gallery')
+    : '/var/lib/template-gallery',
   crawler: {
     // The catalogue, listings, details and PDFs are fetched during a manual
     // or explicitly enabled scheduled run. Host pacing is in RateGate.mjs.

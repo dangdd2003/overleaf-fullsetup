@@ -296,6 +296,8 @@ AI Assist creates no Overleaf project role. Existing account and project permiss
 | Web cache                         | `/var/lib/overleaf/data/ai-assist/web-cache.sqlite` | Cached search results and fetched pages; rebuildable.                            |
 | Active run status and events      | Redis                                               | Reconnectable run state; expires after up to 7 days and is not the chat archive. |
 
+With `OVERLEAF_HISTORY_AI_CONVERSATION_BUCKET` set (it needs `OVERLEAF_HISTORY_BACKEND=s3` and uses its account), chat transcripts (`chats/`) and the file texts of checkpoints (`checkpoints/`) are in that bucket. Their metadata, the preferences and the language-check results are then in MongoDB. Existing files are not moved. Back up the bucket together with MongoDB.
+
 Back up the Overleaf data volume and MongoDB to retain chat history, checkpoints, user configuration, and connectors. The data volume also holds the secret that encrypts saved credentials (see below), so keep it with the database backup. The model provider receives the prompt, selected context, and tool results needed for the request; configure the hosted provider according to your data policies.
 
 ### Saved credentials

@@ -1,5 +1,7 @@
 import { FC } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
+import { useCodeMirrorViewContext } from '../codemirror-context'
+import { isTypst } from '../../languages/typst/state'
 
 const LearnWikiLink: FC<React.PropsWithChildren<{ href: string }>> = ({
   href,
@@ -10,6 +12,29 @@ const LearnWikiLink: FC<React.PropsWithChildren<{ href: string }>> = ({
 
 export const FigureModalHelp = () => {
   const { t } = useTranslation()
+  const view = useCodeMirrorViewContext()
+
+  if (isTypst(view.state)) {
+    return (
+      <div className="figure-modal-help">
+        <p>{t('typst_figure_intro')}</p>
+        <b>{t('editing_captions')}</b>
+        <p>{t('when_you_tick_the_include_caption_box')}</p>
+
+        <b>{t('understanding_labels')}</b>
+        <p>
+          <Trans
+            i18nKey="typst_figure_reference"
+            components={[<code key="label" />, <code key="reference" />]}
+          />
+        </p>
+        <LearnWikiLink href="https://typst.app/docs/reference/model/figure/">
+          {t('learn_more')}
+        </LearnWikiLink>
+      </div>
+    )
+  }
+
   return (
     <div className="figure-modal-help">
       <p>{t('this_tool_helps_you_insert_figures')}</p>

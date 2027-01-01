@@ -1,4 +1,5 @@
 import logger from '@overleaf/logger'
+import Settings from '@overleaf/settings'
 import {
   getCollectionInternal,
   waitForDb,
@@ -62,13 +63,49 @@ const INDEXES = {
   ],
 }
 
+// Chats, checkpoints and language checks, which are in MongoDB and S3 only with
+// Settings.aiConversationFiles. `bytes` and `chars` are there so that a quota is summed up
+// from the index alone.
+const DATA_INDEXES = {
+  aiAssistChats: [
+    {
+      key: { projectId: 1, userId: 1, updatedAt: -1, id: -1 },
+      name: 'projectId_1_userId_1_updatedAt_-1_id_-1',
+    },
+    {
+      key: { userId: 1, updatedAt: -1, bytes: 1 },
+      name: 'userId_1_updatedAt_-1_bytes_1',
+    },
+  ],
+  aiAssistCheckpoints: [
+    {
+      key: { projectId: 1, userId: 1, chatId: 1, createdAt: 1 },
+      name: 'projectId_1_userId_1_chatId_1_createdAt_1',
+    },
+    { key: { userId: 1, bytes: 1 }, name: 'userId_1_bytes_1' },
+  ],
+  aiAssistFolders: [
+    { key: { userId: 1 }, name: 'userId_1' },
+    { key: { projectId: 1 }, name: 'projectId_1' },
+  ],
+  aiAssistLanguageChecks: [
+    {
+      key: { projectId: 1, at: 1, chars: 1 },
+      name: 'projectId_1_at_1_chars_1',
+    },
+  ],
+}
+
 /**
- * Creates these indexes. Only the enabled feature calls this, so a
+ * Creates the indexes. Only the enabled feature calls this, so a
  * disabled instance creates nothing. Creating an index that exists is a no-op.
  */
 export async function ensureAiAssistIndexes() {
   await waitForDb()
-  for (const [collectionName, indexes] of Object.entries(INDEXES)) {
+  for (const [collectionName, indexes] of Object.entries({
+    ...INDEXES,
+    ...(Settings.aiConversationFiles && DATA_INDEXES),
+  })) {
     const collection = await getCollectionInternal(collectionName)
     for (const { key, ...options } of indexes) {
       await collection.createIndex(key, options)

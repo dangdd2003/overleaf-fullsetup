@@ -183,7 +183,7 @@ const NAMES = `
   predisplaysize prefacename pretolerance prevdepth prevgraf prime prod
   propto protect protected providecommand ps psi pushtabs put qbezier
   qbeziermax qquad quad quotation quote quotedblbase quotesinglbase r
-  radical raggetexgpttom raggedleft raggedright raise raisebox rangle rbrace
+  radical raggedbottom raggedleft raggedright raise raisebox rangle rbrace
   rbrack rceil read readline ref refname refstepcounter relax relbar
   relpenalty removelastskip renewcommand renewenvironment repeat
   requestedLaTeXdate restorecr reversemarginpar rfloor rgroup rhd rho rhook

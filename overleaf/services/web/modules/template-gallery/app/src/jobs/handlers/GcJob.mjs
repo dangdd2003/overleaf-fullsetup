@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { promiseMapWithLimit } from '@overleaf/promise-utils'
 import { configCol, itemsCol } from '../../persistence/Collections.mjs'
 import {
   BLOB_REF_PROJECTION,
@@ -9,6 +10,9 @@ import {
 import { DEFAULTS } from '../../TemplateGalleryDefaults.mjs'
 import { logWarn } from '../../observability/Log.mjs'
 import { cleanVolume } from '../../storage/VolumeAudit.mjs'
+import BlobStore from '../../storage/BlobStore.mjs'
+import { recordRemote } from '../../storage/StorageUsage.mjs'
+import { remoteFiles } from '../../storage/RemoteFiles.mjs'
 
 let snapshotLoader = () => import('../../storage/CatalogSnapshot.mjs')
 
@@ -42,6 +46,8 @@ async function loadSnapshotRefs(storageDir) {
 }
 
 const QUARANTINE_MAX_AGE_MS = 30 * 24 * 3600_000
+// Each delete in S3 waits for another region
+const REMOTE_PARALLEL = 10
 
 /**
  * Removes quarantine/ entries older than QUARANTINE_MAX_AGE_MS. Entries are named
@@ -73,12 +79,54 @@ async function cleanQuarantine(storageDir, now) {
   return removed
 }
 
+/** cleanQuarantine for S3, where a file is as old as its move to quarantine/. */
+async function cleanRemoteQuarantine(remote, now) {
+  const old = (await remote.list('quarantine/')).filter(
+    file => now - file.mtimeMs > QUARANTINE_MAX_AGE_MS
+  )
+  await promiseMapWithLimit(REMOTE_PARALLEL, old, file => remote.remove(file.name))
+  return old.length
+}
+
+/**
+ * The blob sweep for S3. An upload always renews the age of its blob, so a blob
+ * that an item is about to refer to is young, whichever process uploaded it.
+ */
+async function sweepRemoteBlobs(remote, { storageDir, referencedShas, canSweep, blobGraceMs, now }) {
+  const blobs = await remote.list('blobs/sha256/')
+  const unused = blobs
+    .map(blob => ({ ...blob, sha: path.basename(blob.name) }))
+    .filter(
+      blob => canSweep && !referencedShas.has(blob.sha) && now - blob.mtimeMs > blobGraceMs
+    )
+  let swept = 0
+  let sweptBytes = 0
+  await promiseMapWithLimit(REMOTE_PARALLEL, unused, async blob => {
+    try {
+      // Another process may have uploaded it again since the listing
+      const fresh = await BlobStore.stat(blob.sha, storageDir)
+      if (Date.now() - fresh.mtimeMs <= blobGraceMs) return
+      await BlobStore.remove(blob.sha, storageDir)
+      swept++
+      sweptBytes += blob.size
+    } catch (err) {
+      logWarn('gc_blob_delete_failed', { sha: blob.sha, error: err?.message })
+    }
+  })
+  return {
+    swept,
+    count: blobs.length - swept,
+    bytes: blobs.reduce((sum, blob) => sum + blob.size, 0) - sweptBytes,
+  }
+}
+
 /**
  * Background garbage collection job.
  * Sweeps unreferenced blobs older than blobGraceMs (only when the live set is
  * trustworthy: items exist in Mongo and the volume snapshot could be read),
  * cleans old files in tmp/ and scratch/, drops quarantine/ entries older than 30 days,
  * and records usage metrics in configCol() under _id: "usage".
+ * With S3 the blobs and the quarantine are there; tmp/ and scratch/ stay local.
  *
  * @param {object} job - Job document from templateGalleryJobs
  * @param {object} ctx - Execution context
@@ -90,6 +138,7 @@ export async function run(job, ctx = {}) {
   const blobGraceMs = cfg?.runner?.blobGraceMs || 24 * 3600_000
   const tmpMaxAgeMs = cfg?.runner?.tmpMaxAgeMs || 3600_000
   const now = Date.now()
+  const remote = remoteFiles()
 
   let tmpCleaned = 0
   let scratchCleaned = 0
@@ -136,7 +185,9 @@ export async function run(job, ctx = {}) {
   } catch (_e) {}
 
   // 2b. Drop quarantined blobs older than QUARANTINE_MAX_AGE_MS (kept for inspection first)
-  const quarantineCleaned = await cleanQuarantine(storageDir, now)
+  const quarantineCleaned = remote
+    ? await cleanRemoteQuarantine(remote, now)
+    : await cleanQuarantine(storageDir, now)
 
   // 2c. Stray files under blobs/, probe markers, empty prefix dirs, old scratch
   // leftovers. No blob re-hash here (the dedup job does that, budgeted).
@@ -215,6 +266,20 @@ export async function run(job, ctx = {}) {
       }
     }
   } catch (_e) {}
+
+  if (remote) {
+    const sweep = await sweepRemoteBlobs(remote, {
+      storageDir,
+      referencedShas,
+      canSweep,
+      blobGraceMs,
+      now,
+    })
+    blobsSwept = sweep.swept
+    totalBlobCount = sweep.count
+    totalBlobBytes = sweep.bytes
+    await recordRemote(remote)
+  }
 
   // 5. Update _id: "usage" in configCol()
   const colCfg = await configCol()

@@ -114,7 +114,7 @@ async function system() {
 async function disks() {
   const folders = {
     data: '/var/lib/overleaf/data',
-    ...(Settings.enableTemplateGallery
+    ...(Settings.enableTemplateGallery && !Settings.prefetchTemplateFiles
       ? { templates: '/var/lib/template-gallery' }
       : {}),
   }

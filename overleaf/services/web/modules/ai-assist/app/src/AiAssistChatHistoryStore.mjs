@@ -16,7 +16,9 @@ import logger from '@overleaf/logger'
 // One JSON file per conversation, grouped like clsi's compiles/output dirs:
 //   <chatHistoryDir>/<projectId>-<userId>/<chatId>.json
 // The default dir lives under /var/lib/overleaf/data so a backup of the
-// data volume carries the chat history with it.
+// data volume carries the chat history with it. With Settings.aiConversationFiles the
+// chats are in S3 and MongoDB instead (AiAssistCloudChats.mjs); `storage` below
+// is the only part that differs.
 
 export { isValidChatId }
 
@@ -24,15 +26,24 @@ export function baseDir() {
   return Settings.aiAssist?.chatHistoryDir || '/var/lib/overleaf/data/ai-assist'
 }
 
-function dirFor(projectId, userId) {
+function checkIds(projectId, userId, chatId) {
+  if (!isValidChatId(chatId)) throw new Error('invalid chat id')
+  checkOwner(projectId, userId)
+}
+
+function checkOwner(projectId, userId) {
   if (!OBJECT_ID.test(String(projectId)) || !OBJECT_ID.test(String(userId))) {
     throw new Error('invalid project or user id')
   }
+}
+
+function dirFor(projectId, userId) {
+  checkOwner(projectId, userId)
   return Path.join(baseDir(), `${projectId}-${userId}`)
 }
 
 function fileFor(projectId, userId, chatId) {
-  if (!isValidChatId(chatId)) throw new Error('invalid chat id')
+  checkIds(projectId, userId, chatId)
   return Path.join(dirFor(projectId, userId), `${chatId}.json`)
 }
 
@@ -779,24 +790,11 @@ async function listChatPage(
   userId,
   { cursor = null, limit = MAX_CHATS_PER_USER } = {}
 ) {
-  const dir = dirFor(projectId, userId)
-  const index = await indexFor(dir)
-  const sorted = Object.values(index.chats).sort(newestFirst)
-  let start = 0
+  checkOwner(projectId, userId)
   const match = cursor ? CURSOR.exec(cursor) : null
-  if (match) {
-    const after = { updatedAt: Number(match[1]), id: match[2] }
-    // Everything sorting after the cursor's chat
-    start = sorted.findIndex(
-      chat =>
-        (chat.updatedAt || 0) < after.updatedAt ||
-        ((chat.updatedAt || 0) === after.updatedAt && chat.id < after.id)
-    )
-    if (start === -1) start = sorted.length
-  }
+  const after = match && { updatedAt: Number(match[1]), id: match[2] }
   const size = Math.max(1, Math.min(Number(limit) || MAX_CHATS_PER_USER, MAX_CHATS_PER_USER))
-  const chats = sorted.slice(start, start + size)
-  const more = start + size < sorted.length
+  const { chats, more } = await storage.page(projectId, userId, after, size)
   const last = chats[chats.length - 1]
   return {
     chats,
@@ -893,18 +891,165 @@ async function removeChatDirs(dirs) {
 /** Deletes every chat a user has, in all their projects. Safe to repeat. */
 export async function deleteUserChats(userId) {
   if (!OBJECT_ID.test(String(userId))) throw new Error('invalid user id')
-  await removeChatDirs([...(await userChatDirs(userId))])
-  forgetUsage(userId)
+  await storage.removeUser(userId)
 }
 
 /** Deletes every chat of a project, of every user. Safe to repeat. */
 export async function deleteProjectChats(projectId) {
   if (!OBJECT_ID.test(String(projectId))) throw new Error('invalid project id')
-  const index = await getDirIndex(baseDir())
-  const dirs = [...(index.byProject.get(String(projectId).toLowerCase()) || [])]
-  await removeChatDirs(dirs)
-  for (const { userId } of dirs) forgetUsage(userId, projectId)
+  await storage.removeProject(projectId)
 }
+
+/** One chat file, read and then written while its directory's lock is held. */
+class StoredChatFile {
+  constructor(projectId, userId, chatId) {
+    this.projectId = projectId
+    this.userId = userId
+    this.chatId = chatId
+    this.dir = dirFor(projectId, userId)
+    this.file = fileFor(projectId, userId, chatId)
+  }
+
+  read() {
+    return readChat(this.file)
+  }
+
+  /** An unreadable file counts as none, so the save replaces it. */
+  readForSave() {
+    return readChat(this.file).catch(() => null)
+  }
+
+  readHead() {
+    return this.readForSave()
+  }
+
+  async write(chat, checkQuota = null) {
+    const { userId, chatId } = this
+    const projectId = String(this.projectId)
+    const content = JSON.stringify(chat, null, 2)
+    if (checkQuota) {
+      const usage = await usageOf(userId)
+      const before = usage.sizes.get(usageKey(projectId, chatId)) ?? 0
+      const after = Buffer.byteLength(content)
+      checkQuota(before, after, usage.bytes - before)
+      // Reserved before the write, with no await since the check, so a
+      // concurrent save of another chat by this user counts these bytes
+      setInFlightBytes(userId, projectId, chatId, after)
+      recordChatBytes(userId, projectId, chatId, after)
+      try {
+        await writeChat(this.file, content, userId, projectId, chatId)
+      } catch (err) {
+        recordChatBytes(userId, projectId, chatId, before)
+        throw err
+      } finally {
+        setInFlightBytes(userId, projectId, chatId, null)
+      }
+    } else {
+      await writeChat(this.file, content, userId, projectId, chatId)
+    }
+    const summary = summaryOf(chat)
+    await setIndexEntry(this.dir, chatId, summary)
+    return summary
+  }
+}
+
+/** The chats as files of this module's directory. */
+const localFiles = {
+  /**
+   * Runs `task` with the stored chat, whose lock is held. It may run again when
+   * the chat changed in between. The stored chat has:
+   * - `read()`, `readForSave()`: the chat, null when there is none
+   * - `readHead()`: the same, but it may come without its transcript
+   * - `write(chat, checkQuota)`: saves it and gives its summary. `checkQuota`
+   *   throws; it gets the chat's bytes before and after, and the user's others.
+   */
+  update(projectId, userId, chatId, task) {
+    return withDirLock(dirFor(projectId, userId), () =>
+      task(new StoredChatFile(projectId, userId, chatId))
+    )
+  },
+
+  read(projectId, userId, chatId) {
+    return readChat(fileFor(projectId, userId, chatId))
+  },
+
+  async has(projectId, userId, chatId) {
+    const file = fileFor(projectId, userId, chatId)
+    return Boolean(await readChat(file).catch(() => null))
+  },
+
+  /** `size` chats, newest first, from the one after `after`, `{ updatedAt, id }`. */
+  async page(projectId, userId, after, size) {
+    const index = await indexFor(dirFor(projectId, userId))
+    const sorted = Object.values(index.chats).sort(newestFirst)
+    let start = 0
+    if (after) {
+      // Everything sorting after the cursor's chat
+      start = sorted.findIndex(
+        chat =>
+          (chat.updatedAt || 0) < after.updatedAt ||
+          ((chat.updatedAt || 0) === after.updatedAt && chat.id < after.id)
+      )
+      if (start === -1) start = sorted.length
+    }
+    return {
+      chats: sorted.slice(start, start + size),
+      more: start + size < sorted.length,
+    }
+  },
+
+  async remove(projectId, userId, chatId) {
+    const file = fileFor(projectId, userId, chatId)
+    const dir = dirFor(projectId, userId)
+    await withDirLock(dir, async () => {
+      await fs.rm(file, { force: true })
+      await setIndexEntry(dir, chatId, null)
+      const usage = usageByUser.get(userUsageKey(userId))
+      const key = usageKey(String(projectId), chatId)
+      if (usage) {
+        usage.bytes -= usage.sizes.get(key) ?? 0
+        usage.sizes.delete(key)
+      }
+    })
+  },
+
+  async removeUser(userId) {
+    await removeChatDirs([...(await userChatDirs(userId))])
+    forgetUsage(userId)
+  },
+
+  async removeProject(projectId) {
+    const index = await getDirIndex(baseDir())
+    const dirs = [...(index.byProject.get(String(projectId).toLowerCase()) || [])]
+    await removeChatDirs(dirs)
+    for (const { userId } of dirs) forgetUsage(userId, projectId)
+  },
+
+  /** The user's least recently updated chats past `max`, never `keep`. */
+  async excess(userId, keep, max) {
+    const entries = []
+    for (const { dir, projectId } of await userChatDirs(userId)) {
+      const index = await indexFor(dir)
+      for (const chat of Object.values(index.chats)) {
+        entries.push({ projectId, chatId: chat.id, updatedAt: chat.updatedAt || 0 })
+      }
+    }
+    const excess = entries.length - max
+    if (excess <= 0) return []
+    return entries
+      .filter(
+        entry =>
+          !(entry.projectId === keep.projectId && entry.chatId === keep.chatId)
+      )
+      .sort((a, b) => a.updatedAt - b.updatedAt)
+      .slice(0, excess)
+  },
+}
+
+/** Where the chats are kept. Both have the interface that localFiles describes. */
+const storage = Settings.aiConversationFiles
+  ? (await import('./AiAssistCloudChats.mjs')).default
+  : localFiles
 
 /**
  * Keeps the user to MAX_CHATS_PER_USER chats: the least recently updated are
@@ -912,23 +1057,7 @@ export async function deleteProjectChats(projectId) {
  * outside its lock, since it touches other projects' directories too.
  */
 async function enforceChatCap(userId, keep) {
-  const entries = []
-  for (const { dir, projectId } of await userChatDirs(userId)) {
-    const index = await indexFor(dir)
-    for (const chat of Object.values(index.chats)) {
-      entries.push({ projectId, chatId: chat.id, updatedAt: chat.updatedAt || 0 })
-    }
-  }
-  const excess = entries.length - MAX_CHATS_PER_USER
-  if (excess <= 0) return
-  const victims = entries
-    .filter(
-      entry =>
-        !(entry.projectId === keep.projectId && entry.chatId === keep.chatId)
-    )
-    .sort((a, b) => a.updatedAt - b.updatedAt)
-    .slice(0, excess)
-  for (const victim of victims) {
+  for (const victim of await storage.excess(userId, keep, MAX_CHATS_PER_USER)) {
     await deleteChat(victim.projectId, userId, victim.chatId).catch(err =>
       logger.warn({ err }, '[AiAssist] could not evict an old chat')
     )
@@ -936,7 +1065,8 @@ async function enforceChatCap(userId, keep) {
 }
 
 async function getChat(projectId, userId, chatId) {
-  const chat = await readChat(fileFor(projectId, userId, chatId))
+  checkIds(projectId, userId, chatId)
+  const chat = await storage.read(projectId, userId, chatId)
   if (!chat) return null
   const transcript = withSafeFailures(dropRepeatedEntries(chat.transcript))
   return {
@@ -956,21 +1086,21 @@ async function saveChat(
   projectId,
   userId,
   chatId,
-  transcript,
+  newTranscript,
   mode = 'manual',
   title = null,
   titleGenerated = undefined,
   stats = null
 ) {
-  const file = fileFor(projectId, userId, chatId)
-  const dir = dirFor(projectId, userId)
-  const { output, created } = await withDirLock(dir, async () => {
-    const existing = await readChat(file).catch(() => null)
+  checkIds(projectId, userId, chatId)
+  const { output, created } = await storage.update(projectId, userId, chatId, async stored => {
+    const existing = await stored.readForSave()
     const now = Date.now()
 
-    if (typeof transcript === 'function') {
-      transcript = transcript(existing?.transcript ?? [])
-    }
+    const incoming =
+      typeof newTranscript === 'function'
+        ? newTranscript(existing?.transcript ?? [])
+        : newTranscript
 
     let finalTitle
     let isGenerated = Boolean(existing?.titleGenerated)
@@ -987,12 +1117,12 @@ async function saveChat(
     ) {
       finalTitle = existing.title
     } else {
-      finalTitle = fallbackTitleFor(transcript)
+      finalTitle = fallbackTitleFor(incoming)
     }
 
-    transcript = withSafeFailures(
+    const transcript = withSafeFailures(
       dropRepeatedEntries(
-        hydrateTranscript(transcript, dropRepeatedEntries(existing?.transcript))
+        hydrateTranscript(incoming, dropRepeatedEntries(existing?.transcript))
       )
     )
 
@@ -1020,29 +1150,10 @@ async function saveChat(
     }
     // Refused only when the save grows the user's storage past the quota;
     // a save that shrinks a chat is always let through
-    const content = JSON.stringify(chat, null, 2)
-    const usage = await usageOf(userId)
-    const key = usageKey(String(projectId), chatId)
-    const before = usage.sizes.get(key) ?? 0
-    const after = Buffer.byteLength(content)
     const quota = Settings.aiAssist?.maxChatBytesPerUser ?? MAX_CHAT_BYTES_PER_USER
-    if (after > before && usage.bytes - before + after > quota) {
-      throw new ChatQuotaError()
-    }
-    // Reserved before the write, with no await since the check, so a
-    // concurrent save of another chat by this user counts these bytes
-    setInFlightBytes(userId, String(projectId), chatId, after)
-    recordChatBytes(userId, String(projectId), chatId, after)
-    try {
-      await writeChat(file, content, userId, String(projectId), chatId)
-    } catch (err) {
-      recordChatBytes(userId, String(projectId), chatId, before)
-      throw err
-    } finally {
-      setInFlightBytes(userId, String(projectId), chatId, null)
-    }
-    const summary = summaryOf(chat)
-    await setIndexEntry(dir, chatId, summary)
+    await stored.write(chat, (before, after, others) => {
+      if (after > before && others + after > quota) throw new ChatQuotaError()
+    })
     const { transcript: _omit, ...rest } = chat
     return {
       output: {
@@ -1069,8 +1180,8 @@ async function saveChat(
 async function markChatFailed(projectId, userId, chatId, error) {
   const failure = safeFailure(error)
   if (!failure) return
-  const file = fileFor(projectId, userId, chatId)
-  if (!(await readChat(file).catch(() => null))) return
+  checkIds(projectId, userId, chatId)
+  if (!(await storage.has(projectId, userId, chatId))) return
   await saveChat(
     projectId,
     userId,
@@ -1096,27 +1207,17 @@ async function saveChatTitle(
   isGenerated = true
 ) {
   const cleanTitle = sanitizeChatTitle(title) || 'New chat'
-  const file = fileFor(projectId, userId, chatId)
-  const dir = dirFor(projectId, userId)
-  return withDirLock(dir, async () => {
-    const existing = await readChat(file).catch(() => null)
+  checkIds(projectId, userId, chatId)
+  return storage.update(projectId, userId, chatId, async stored => {
+    const existing = await stored.readHead()
     if (!existing) return null
     existing.title = cleanTitle
     existing.titleGenerated =
       Boolean(isGenerated) || Boolean(existing.titleGenerated)
     existing.updatedAt = Date.now()
-    await writeChat(file, JSON.stringify(existing, null, 2), userId, String(projectId), chatId)
-    await setIndexEntry(dir, chatId, summaryOf(existing))
+    const { messageCount, totalSteps, durationMs } = await stored.write(existing)
     const { transcript: _omit, ...summary } = existing
-    const transcript = Array.isArray(existing.transcript)
-      ? existing.transcript
-      : []
-    return {
-      ...summary,
-      messageCount: transcript.length,
-      totalSteps: existing.stats?.totalSteps ?? countSteps(transcript),
-      durationMs: existing.stats?.durationMs ?? totalDuration(transcript),
-    }
+    return { ...summary, messageCount, totalSteps, durationMs }
   })
 }
 
@@ -1127,10 +1228,9 @@ export async function truncateChat(
   userMessageId,
   { inclusive = true } = {}
 ) {
-  const file = fileFor(projectId, userId, chatId)
-  const dir = dirFor(projectId, userId)
-  return withDirLock(dir, async () => {
-    const chat = await readChat(file)
+  checkIds(projectId, userId, chatId)
+  return storage.update(projectId, userId, chatId, async stored => {
+    const chat = await stored.read()
     if (!chat || !Array.isArray(chat.transcript)) return null
 
     const index = chat.transcript.findIndex(entry => entry?.id === userMessageId)
@@ -1148,8 +1248,7 @@ export async function truncateChat(
       durationMs: totalDuration(chat.transcript),
     }
 
-    await writeChat(file, JSON.stringify(chat, null, 2), userId, String(projectId), chatId)
-    await setIndexEntry(dir, chatId, summaryOf(chat))
+    await stored.write(chat)
     return {
       version: chat.version || 2,
       ...chat,
@@ -1160,18 +1259,8 @@ export async function truncateChat(
 }
 
 async function deleteChat(projectId, userId, chatId) {
-  const file = fileFor(projectId, userId, chatId)
-  const dir = dirFor(projectId, userId)
-  await withDirLock(dir, async () => {
-    await fs.rm(file, { force: true })
-    await setIndexEntry(dir, chatId, null)
-    const usage = usageByUser.get(userUsageKey(userId))
-    const key = usageKey(String(projectId), chatId)
-    if (usage) {
-      usage.bytes -= usage.sizes.get(key) ?? 0
-      usage.sizes.delete(key)
-    }
-  })
+  checkIds(projectId, userId, chatId)
+  await storage.remove(projectId, userId, chatId)
   try {
     await deleteChatCheckpoints(projectId, userId, chatId)
   } catch {

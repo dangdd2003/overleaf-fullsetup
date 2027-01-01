@@ -427,11 +427,25 @@ async function streamLocalFile(req, res, item, { format, style, mime, extraHeade
   file.stream.pipe(res)
 }
 
-async function existingBlob(sha) {
-  return sha && (await BlobStore.exists(sha)) ? sha : null
+// The blob, or null when there is none. With S3 it is opened here, because a check
+// before that costs a second call to another region. A browser that already has
+// the blob gets a 304, which needs no call at all: a blob never changes.
+async function existingBlob(req, sha) {
+  if (!sha) return null
+  if (BlobStore.isRemote()) {
+    if (req.headers?.['if-none-match'] === `"${sha}"`) return { sha }
+    const remoteStream = await BlobStore.openRemote(sha)
+    return remoteStream && { sha, remoteStream }
+  }
+  return (await BlobStore.exists(sha)) ? { sha } : null
 }
 
-function streamBlob(req, res, { sha, mime, cacheControl, extraHeaders = {} }) {
+function streamBlob(req, res, { sha, remoteStream, mime, cacheControl, extraHeaders = {} }) {
+  if (remoteStream && res.destroyed) {
+    // The client left while S3 was answering
+    remoteStream.destroy()
+    return
+  }
   const etag = `"${sha}"`
   res.setHeader('X-Content-Type-Options', 'nosniff')
   res.setHeader('Cache-Control', cacheControl)
@@ -443,10 +457,12 @@ function streamBlob(req, res, { sha, mime, cacheControl, extraHeaders = {} }) {
     return res.status(304).end()
   }
   res.setHeader('Content-Type', mime)
-  const stream = BlobStore.getStream(sha)
+  const stream = remoteStream || BlobStore.getStream(sha)
   stream.on('error', err => {
     logError('tg.media.stream_failed', err, { sha })
     if (!res.headersSent) {
+      // A lost connection to S3 says nothing about the blob
+      if (remoteStream) res.setHeader('Cache-Control', 'no-store')
       res.status(404).end()
     } else {
       res.destroy(err)
@@ -488,10 +504,10 @@ function serveImage(kind) {
       const media = item.media || {}
 
       for (const k of [primary, secondary]) {
-        const sha = await existingBlob(media[`${k}Sha`])
-        if (sha) {
+        const blob = await existingBlob(req, media[`${k}Sha`])
+        if (blob) {
           return streamBlob(req, res, {
-            sha,
+            ...blob,
             mime: media[`${k}Mime`] || 'image/jpeg',
             cacheControl: MEDIA_CACHE_CONTROL,
           })
@@ -499,10 +515,10 @@ function serveImage(kind) {
       }
 
       const mirrored = await GalleryReadService.ensureMedia(item, primary)
-      const sha = await existingBlob(mirrored?.sha)
-      if (sha) {
+      const blob = await existingBlob(req, mirrored?.sha)
+      if (blob) {
         return streamBlob(req, res, {
-          sha,
+          ...blob,
           mime: mirrored.mime || 'image/jpeg',
           cacheControl: MEDIA_CACHE_CONTROL,
         })
@@ -542,15 +558,15 @@ export async function servePdf(req, res, next) {
       })
     }
 
-    let sha = await existingBlob(item.media?.pdfSha)
-    if (!sha) {
+    let blob = await existingBlob(req, item.media?.pdfSha)
+    if (!blob) {
       const mirrored = await GalleryReadService.ensurePdf(item)
-      sha = await existingBlob(mirrored?.sha)
+      blob = await existingBlob(req, mirrored?.sha)
     }
-    if (!sha) return next()
+    if (!blob) return next()
 
     return streamBlob(req, res, {
-      sha,
+      ...blob,
       mime: 'application/pdf',
       cacheControl: MEDIA_CACHE_CONTROL,
       extraHeaders: {

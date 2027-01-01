@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises'
 import Path from 'node:path'
 import crypto from 'node:crypto'
+import Settings from '@overleaf/settings'
 import { baseDir } from './AiAssistChatHistoryStore.mjs'
 import { normalizeReasoningEfforts } from '../../shared/reasoning-effort.mjs'
 import { createLocalLock } from './AiAssistFileLock.mjs'
@@ -8,6 +9,7 @@ import { createLocalLock } from './AiAssistFileLock.mjs'
 // One JSON file per user, next to the chat history:
 //   <chatHistoryDir>/preferences/<userId>.json
 // The composer's effort level per provider follows the user to any browser.
+// With Settings.aiConversationFiles they are documents of `aiAssistPreferences` instead.
 
 const OBJECT_ID = /^[0-9a-f]{24}$/i
 
@@ -178,5 +180,31 @@ async function remove(userId) {
   await withFileLock(file, () => fs.rm(file, { force: true }))
 }
 
-export default { get, save, remove }
+async function cloudStore() {
+  const { lower, preferences } = await import('./AiAssistCloudData.mjs')
+  const idOf = userId => {
+    if (!OBJECT_ID.test(String(userId))) throw new Error('invalid user id')
+    return lower(userId)
+  }
+  return {
+    async get(userId) {
+      const doc = await preferences.findOne({ _id: idOf(userId) })
+      return doc && normalizePreferences(doc.preferences)
+    },
+    async save(userId, raw) {
+      const normalized = normalizePreferences(raw)
+      await preferences.replaceOne(
+        { _id: idOf(userId) },
+        { preferences: normalized },
+        { upsert: true }
+      )
+      return normalized
+    },
+    async remove(userId) {
+      await preferences.deleteOne({ _id: idOf(userId) })
+    },
+  }
+}
+
+export default Settings.aiConversationFiles ? await cloudStore() : { get, save, remove }
 

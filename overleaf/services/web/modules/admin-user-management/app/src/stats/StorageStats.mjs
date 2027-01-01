@@ -211,9 +211,14 @@ function folderList() {
     compiles: [data('compiles')],
     output: [data('output')],
     cache: [data('cache')],
-    ai: [Settings.aiAssist?.chatHistoryDir || data('ai-assist')],
+    // with a bucket, AI chats or templates are not in local folders
+    ...(Settings.aiConversationFiles
+      ? {}
+      : { ai: [Settings.aiAssist?.chatHistoryDir || data('ai-assist')] }),
     git: ['github-sync', 'gitlab-sync', 'gitea-sync'].map(data),
-    templates: ['/var/lib/template-gallery'],
+    ...(Settings.prefetchTemplateFiles
+      ? {}
+      : { templates: ['/var/lib/template-gallery'] }),
     uploads: ['/var/lib/overleaf/tmp'],
     logs: ['/var/log/overleaf'],
   }
