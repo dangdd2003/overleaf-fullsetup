@@ -88,21 +88,35 @@ describe('GitLab own server link', () => {
   })
 
   it('refuses a missing token and an address without https', async () => {
-    for (const body of [undefined, { serverUrl: 'https://git.example.org' }, { serverUrl: 'http://git.example.org', accessToken: 't' }]) {
+    for (const [body, code] of [
+      [undefined, 'invalidParameters'],
+      [{ serverUrl: 'https://git.example.org' }, 'invalidParameters'],
+      [{ serverUrl: 'http://git.example.org', accessToken: 't' }, 'invalid_server_address'],
+      [{ serverUrl: 'https://git.example.org:8443', accessToken: 't' }, 'invalid_server_address'],
+    ]) {
       const res = response()
       await link(linkRequest(body), res)
       expect(res.statusCode).toBe(400)
-      expect(res.body.code).toBe('invalidParameters')
+      expect(res.body.code).toBe(code)
     }
     expect(mocks.user).not.toHaveBeenCalled()
     expect(mocks.store).not.toHaveBeenCalled()
+  })
+
+  it('keeps a missing scope apart from a refused token', async () => {
+    mocks.user.mockRejectedValue(Object.assign(new Error('no'), { code: 'insufficient_scope', status: 403 }))
+    const res = response()
+    await link(linkRequest({ serverUrl: 'https://git.example.org', accessToken: 't' }), res)
+    expect(res.statusCode).toBe(403)
+    expect(res.body.code).toBe('insufficient_scope')
   })
 
   it('stores nothing when the server refuses the token', async () => {
     mocks.user.mockRejectedValue(Object.assign(new Error('no'), { code: 'reconnect_required', status: 401 }))
     const res = response()
     await link(linkRequest({ serverUrl: 'https://git.example.org', accessToken: 'bad' }), res)
-    expect(res.statusCode).toBe(401)
+    expect(res.statusCode).toBe(400)
+    expect(res.body.code).toBe('token_refused')
     expect(mocks.store).not.toHaveBeenCalled()
   })
 })

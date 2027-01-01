@@ -264,9 +264,9 @@ Bi-directional sync between projects and Git repositories, driven from the edito
 | `GITHUB_GIT_BASE`       | `https://github.com`     | Git URL; change for GitHub Enterprise.  |
 | `GITLAB_SYNC_ENABLED`\* | `false` | Turn on GitLab sync.                               |
 | `GITLAB_CLIENT_ID`, `GITLAB_CLIENT_SECRET` | — | GitLab.com OAuth app (callback `<OVERLEAF_SITE_URL>/auth/gitlab/callback`, scope `api`). Users can also link their own GitLab with its address and a token; that needs no setup. |
-| `GITEA_SYNC_ENABLED`\*  | `false` | Turn on Gitea sync; users supply their own server address and personal token. |
+| `GITEA_SYNC_ENABLED`\*  | `false` | Turn on Gitea sync; users supply their own server address and a token with scopes `write:user`, `write:organization` and `write:repository`. |
 
-GitHub callback URL: `<OVERLEAF_SITE_URL>/auth/github/callback`. Existing GitHub grants may need reconnecting for `read:org`. Gitea, Nextcloud and a user's own GitLab require public HTTPS addresses with trusted certificates on port 443 or 8443; redirects are not followed. A project syncs only with accounts of its owner; ownership transfer or unlinking removes its links (cloud files stay).
+GitHub callback URL: `<OVERLEAF_SITE_URL>/auth/github/callback`. Existing GitHub grants may need reconnecting for `read:org`. gitea.com, GitLab.com and self-managed Gitea or GitLab servers all work. Their addresses must be public HTTPS on port 443 with a trusted certificate (Nextcloud also allows port 8443); redirects are not followed. A project syncs only with accounts of its owner; ownership transfer or unlinking removes its links (cloud files stay).
 
 ### 5. Git Bridge & Personal Access Tokens
 

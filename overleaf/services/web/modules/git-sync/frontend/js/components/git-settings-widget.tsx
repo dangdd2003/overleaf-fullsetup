@@ -81,6 +81,9 @@ function GitSettingsWidgetInner({ provider }: Props) {
   const descriptionRef = useHeldSize(`${provider.id}.description`, loading)
   const actionRef = useHeldSize(`${provider.id}.action`, loading)
 
+  // Without an OAuth app the account is linked with a server and a token
+  const oauthUrl = status?.oauthUnavailable ? undefined : provider.linkUrl
+
   const titleId = `${provider.id}-sync`
   const linkId = `${provider.id}-link`
 
@@ -102,7 +105,7 @@ function GitSettingsWidgetInner({ provider }: Props) {
             'With __provider__ Sync you can link your __appName__ projects to __provider__ repositories, create new commits from __appName__, and merge commits from __provider__.',
             { provider: provider.label }
           )}
-          {!linked && provider.linkUrl && provider.ownServer ? (
+          {!linked && oauthUrl && provider.ownServer ? (
             <>
               {' '}
               <button
@@ -142,6 +145,19 @@ function GitSettingsWidgetInner({ provider }: Props) {
     </>
   )
 
+  const serverModal = (
+    <ServerLinkModal
+      provider={provider}
+      // The saved server, or the cloud address when there is no sign-in
+      initialUrl={
+        status?.serverUrl ??
+        (status?.oauthUnavailable ? provider.cloudUrl : undefined)
+      }
+      show={showServerModal}
+      onHide={() => setShowServerModal(false)}
+    />
+  )
+
   if (!linked) {
     return (
       <div className="settings-widget-container" aria-busy={loading}>
@@ -150,21 +166,15 @@ function GitSettingsWidgetInner({ provider }: Props) {
           <OLButton
             id={linkId}
             variant="secondary"
-            href={loading ? undefined : provider.linkUrl}
-            onClick={
-              provider.linkUrl ? undefined : () => setShowServerModal(true)
-            }
+            href={loading ? undefined : oauthUrl}
+            onClick={oauthUrl ? undefined : () => setShowServerModal(true)}
             disabled={loading}
             aria-labelledby={`${linkId} ${titleId}`}
           >
             {t('link', 'Link')}
           </OLButton>
         </div>
-        <ServerLinkModal
-          provider={provider}
-          show={showServerModal}
-          onHide={() => setShowServerModal(false)}
-        />
+        {serverModal}
       </div>
     )
   }
@@ -173,10 +183,15 @@ function GitSettingsWidgetInner({ provider }: Props) {
     <div className="settings-widget-container" aria-busy={loading}>
       {header}
       <div className="gap-2" ref={actionRef}>
-        {status?.reconnectRequired && provider.linkUrl && !status.serverUrl && !turnedOff ? (
+        {status?.reconnectRequired && !turnedOff ? (
           <OLButton
             variant="secondary"
-            href={provider.linkUrl}
+            href={status.serverUrl ? undefined : oauthUrl}
+            onClick={
+              oauthUrl && !status.serverUrl
+                ? undefined
+                : () => setShowServerModal(true)
+            }
             disabled={loading}
           >
             {t('git_sync_reconnect', 'Reconnect __provider__', { provider: provider.label })}
@@ -216,6 +231,7 @@ function GitSettingsWidgetInner({ provider }: Props) {
           </OLButton>
         </OLModalFooter>
       </OLModal>
+      {serverModal}
     </div>
   )
 }
@@ -224,16 +240,20 @@ function GitSettingsWidgetInner({ provider }: Props) {
 // The token is write-only: it is cleared after saving and never read back.
 function ServerLinkModal({
   provider,
+  initialUrl = '',
   show,
   onHide,
 }: {
   provider: GitProviderUi
+  initialUrl?: string
   show: boolean
   onHide: () => void
 }) {
   const { t } = useTranslation()
   const location = useLocation()
-  const [serverUrl, setServerUrl] = useState('')
+  // null until the user edits, as the prefill can arrive after mounting
+  const [editedUrl, setServerUrl] = useState<string | null>(null)
+  const serverUrl = editedUrl ?? initialUrl
   const [accessToken, setAccessToken] = useState('')
   const [working, setWorking] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -297,10 +317,14 @@ function ServerLinkModal({
               required
               value={serverUrl}
               onChange={e => setServerUrl(e.target.value)}
-              aria-describedby={`${id}-https-hint`}
+              aria-describedby={`${id}-address-hint`}
             />
-            <OLFormText id={`${id}-https-hint`}>
-              {t('git_sync_https_required', 'The server address must start with https://.')}
+            <OLFormText id={`${id}-address-hint`}>
+              {t(
+                'git_sync_server_address_hint',
+                'Use __example__ or the address of your own server. It must be a public https:// address on port 443.',
+                { example: provider.cloudUrl }
+              )}
             </OLFormText>
           </OLFormGroup>
           <OLFormGroup controlId={`${id}-token`}>
@@ -311,7 +335,13 @@ function ServerLinkModal({
               required
               value={accessToken}
               onChange={e => setAccessToken(e.target.value)}
+              aria-describedby={`${id}-token-hint`}
             />
+            <OLFormText id={`${id}-token-hint`}>
+              {t('git_sync_token_scopes', 'The token needs these permissions: __scopes__', {
+                scopes: provider.tokenScopes?.join(', '),
+              })}
+            </OLFormText>
           </OLFormGroup>
         </OLModalBody>
         <OLModalFooter>

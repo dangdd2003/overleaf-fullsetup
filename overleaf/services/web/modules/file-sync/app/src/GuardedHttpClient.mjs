@@ -154,7 +154,11 @@ function bodyStream(res, maxBytes) {
     .split(',')
     .map(name => name.trim())
     .filter(name => name && name !== 'identity')
-    .reverse()
+  // Stacked encodings multiply the decoding work, and no real server sends them
+  if (names.length > 1) {
+    res.destroy()
+    throw new GuardedHttpError('unsupported_encoding')
+  }
   const decoders = []
   for (const name of names) {
     const decoder = decoderFor(name)
@@ -257,11 +261,12 @@ async function statusError(res, wantBody) {
 }
 
 /**
- * The `-c` entries that let git reach a server safely: the vetted address for
- * the port (name servers only), no redirects, certificate checks on, no
- * protocols but https, and an empty proxy so an environment proxy variable
- * cannot re-resolve the name. Every git caller uses this, not hand-written
- * config. IP-literal servers get no pin but the same vetting.
+ * The `-c` entries that let git reach a server safely: port 443 only, the
+ * vetted address for it (name servers only), no redirects, certificate checks
+ * on, TLS 1.2 as the minimum, no protocols but https, and an empty proxy so an
+ * environment proxy variable cannot re-resolve the name. Every git caller uses
+ * this, not hand-written config. IP-literal servers get no pin but the same
+ * vetting.
  */
 export async function gitRemoteConfig(
   serverUrl,
@@ -273,7 +278,10 @@ export async function gitRemoteConfig(
 ) {
   const url = parseOutboundUrl(normalizeServerUrl(serverUrl, { allowPath: true }))
   const host = bareHost(url)
-  const port = url.port === '' ? 443 : Number(url.port)
+  // Git servers are reached on port 443 only
+  if (url.port !== '') {
+    throw new GuardedHttpError('invalid_url', { details: `port ${url.port}` })
+  }
   const internal = await resolveInternalAddresses(
     internalHostnames(settings),
     lookupFn
@@ -288,12 +296,14 @@ export async function gitRemoteConfig(
     : curloptResolveEntries(
         host,
         answers.map(answer => answer.address),
-        port
+        443
       )
   return [
     ...pins,
     'http.followRedirects=false',
     'http.sslVerify=true',
+    // curl takes this as the minimum, so TLS 1.3 is still used
+    'http.sslVersion=tlsv1.2',
     'protocol.allow=never',
     'protocol.https.allow=always',
     'http.proxy=',
@@ -363,6 +373,7 @@ export function createGuardedHttpClient({
           agent,
           ca,
           rejectUnauthorized: true,
+          minVersion: 'TLSv1.2',
           servername: net.isIP(hostname) ? undefined : hostname,
           headers: {
             'User-Agent': USER_AGENT,

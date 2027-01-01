@@ -10,7 +10,7 @@ const api = createGiteaApiManager(GuardedHttpClient)
 export const credentialsManager = GiteaCredentialsManager.createGiteaCredentialsManager({ getUser: api.getUser })
 
 function normalize(repo) {
-  validateRepoRef({ owner: repo.owner?.login, name: repo.name })
+  validateRepoRef({ owner: repo.owner?.login, name: repo.name, branch: repo.default_branch })
   return {
     name: repo.name, owner: { login: repo.owner.login },
     default_branch: repo.default_branch,

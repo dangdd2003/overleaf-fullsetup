@@ -33,6 +33,15 @@ describe('Gitea API manager', function () {
     expect(err429.status).toBe(429)
   })
 
+  it('caps a list reply, and keeps only the fields it returns', async function () {
+    const repo = { name: 'paper', owner: { login: 'alice', bio: 'x' }, private: true, default_branch: 'main', empty: false, extra: 'x' }
+    const client = fakeClient([{ status: 200, body: Array(200).fill(repo) }])
+    const { repos } = await createGiteaApiManager(client).listRepos('https://x.org', 't')
+    expect(client.calls[0].maxBytes).toBe(4 * 1024 * 1024)
+    expect(repos).toHaveLength(50)
+    expect(repos[0]).toEqual({ name: 'paper', owner: { login: 'alice' }, private: true, default_branch: 'main', empty: false })
+  })
+
   it('says that a repository was not found', async function () {
     // The real client rejects on an error status
     const api = createGiteaApiManager({
@@ -74,6 +83,42 @@ describe('Gitea API manager', function () {
     expect(url).toBe('https://x.org/gitea/alice/paper/pulls/4')
     expect(client.calls[0].url).toBe('https://x.org/gitea/api/v1/repos/alice/paper/pulls')
     expect(JSON.parse(client.calls[0].body)).toEqual({ title: 'Update', head: 'overleaf-sync-1', base: 'main' })
+  })
+
+  it('reads every page of organisations, up to ten', async function () {
+    const page = n => ({ status: 200, body: Array.from({ length: n }, (_, i) => ({ username: `org${i}` })) })
+    const client = fakeClient([page(50), page(3)])
+    const owners = await createGiteaApiManager(client).listOwners('https://x.org', 't', 'alice')
+    expect(owners).toHaveLength(54)
+    expect(client.calls.map(c => c.url)).toEqual([
+      'https://x.org/api/v1/user/orgs?limit=50&page=1',
+      'https://x.org/api/v1/user/orgs?limit=50&page=2',
+    ])
+    const endless = fakeClient(Array.from({ length: 11 }, () => page(50)))
+    await createGiteaApiManager(endless).listOwners('https://x.org', 't', 'alice')
+    expect(endless.calls).toHaveLength(10)
+  })
+
+  it('follows the headers of a server with smaller pages', async function () {
+    const names = n => Array.from({ length: n }, (_, i) => ({ name: `b${i}`, username: `o${i}` }))
+    const list = async headers =>
+      (await createGiteaApiManager(fakeClient([{ status: 200, headers, body: names(10) }]))
+        .listBranches('https://x.org', 't', { owner: 'alice', name: 'paper' })).hasMore
+    expect(await list({ link: '<https://x.org/?page=2>; rel="next"' })).toBe(true)
+    expect(await list({ link: '<https://x.org/?page=1>; rel="prev"', 'x-total-count': '99' })).toBe(false)
+    expect(await list({ 'x-total-count': '11' })).toBe(true)
+    expect(await list({ 'x-total-count': '10' })).toBe(false)
+    expect(await list({})).toBe(false)
+
+    const client = fakeClient([
+      { status: 200, headers: { 'x-total-count': '20' }, body: names(10) },
+      { status: 200, headers: { link: '<https://x.org/?page=1>; rel="prev"' }, body: names(10) },
+    ])
+    expect(await createGiteaApiManager(client).listOwners('https://x.org', 't')).toHaveLength(20)
+
+    const repos = fakeClient([{ status: 200, headers: { link: '<u>; rel="next"' }, body: [] }])
+    const page = await createGiteaApiManager(repos).listRepos('https://x.org', 't')
+    expect(page).toMatchObject({ hasMore: true, nextPage: 2 })
   })
 
   it('refuses a malformed owner before any request', async function () {

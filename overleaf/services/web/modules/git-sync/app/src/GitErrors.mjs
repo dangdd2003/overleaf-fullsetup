@@ -35,6 +35,14 @@ export function classifyGitError(err) {
   ) {
     return { code: 'repo_not_found', status: 404 }
   }
+  // Only the part after the address is read, as a repository name can hold any word
+  const access = text.match(/unable to access '[^'\n]*': ([^\n]*)/i)?.[1] || ''
+  if (/SSL|TLS|certificate/i.test(access)) {
+    return { code: 'tls_error', status: 503 }
+  }
+  if (/resolve host|connect|timed out|too slow|empty reply|recv failure|returned error: 5\d\d/i.test(access)) {
+    return { code: 'connection_failed', status: 503 }
+  }
   return null
 }
 
@@ -46,6 +54,8 @@ const MESSAGES = {
   push_rejected: 'the branch changed during the sync',
   branch_not_found: 'the branch was not found in the repository',
   repo_not_found: 'the repository was not found',
+  tls_error: 'no secure connection to the git server',
+  connection_failed: 'the git server could not be reached',
 }
 
 /**

@@ -7,6 +7,7 @@ import SyncEngine from './SyncEngine.mjs'
 import { validateRepoRef } from './RepoRef.mjs'
 import { classifyGitError } from './GitErrors.mjs'
 import SyncFileOps from './SyncFileOps.mjs'
+import { isExcludedSyncPath } from './Exclusions.mjs'
 import ProjectContentIO from './ProjectContentIO.mjs'
 import DocumentUpdaterHandler from '../../../../app/src/Features/DocumentUpdater/DocumentUpdaterHandler.mjs'
 import ProjectGetter from '../../../../app/src/Features/Project/ProjectGetter.mjs'
@@ -21,6 +22,8 @@ export const LOCK_RENEW_MS = Math.floor(LOCK_TTL_MS / 3)
 // Cap on what one clone or fetch may write to disk before git is stopped. Fixed
 // in code: a huge or hostile repository must not fill the server's disk.
 export const MAX_CLONE_BYTES = 1024 * 1024 * 1024
+// A clone is a cache that the next sync can make again, so a large one is not kept
+export const MAX_KEPT_CLONE_BYTES = 50 * 1024 * 1024
 export const STATUS_CACHE_MS = 60 * 1000
 const DEFAULT_COMMIT_MESSAGE = 'Update from Overleaf'
 // Used when git reports a rate limit that carries no reset time
@@ -92,9 +95,9 @@ function updateRefusedPaths(previous, changes, warnings, remoteChanges = changes
   for (const change of changes) {
     if (change.type === 'D' || !warned.has(change.path)) refused.delete(change.path)
   }
+  const removed = new Set(changes.filter(change => change.type === 'D').map(change => change.path))
   for (const warning of warnings) {
-    if (String(warning.code).endsWith('_invalid_name_error') &&
-        !changes.some(change => change.type === 'D' && change.path === warning.path)) {
+    if (String(warning.code).endsWith('_invalid_name_error') && !removed.has(warning.path)) {
       refused.add(warning.path)
     }
   }
@@ -122,6 +125,45 @@ export async function renewLock(States, projectId, token) {
   return (res?.matchedCount ?? res?.modifiedCount ?? 0) > 0
 }
 
+// Git jobs (clone, fetch, push) running in this process, for all providers. A
+// user's own server can be slow on purpose, so those servers have their own places.
+const CLOUD_SERVERS = ['https://github.com', 'https://gitlab.com', 'https://gitea.com']
+export const MAX_JOBS_PER_USER = 2
+export const MAX_JOBS = 10
+const runningJobs = []
+
+async function _runJob(userId, serverUrl, fn) {
+  const job = { id: String(userId), cloud: !serverUrl || CLOUD_SERVERS.includes(serverUrl) }
+  if (
+    runningJobs.filter(({ cloud }) => cloud === job.cloud).length >= MAX_JOBS ||
+    runningJobs.filter(({ id }) => id === job.id).length >= MAX_JOBS_PER_USER
+  ) {
+    throw _err('busy', 'too many syncs are running, try again in a moment', 409)
+  }
+  runningJobs.push(job)
+  try {
+    return await fn()
+  } finally {
+    runningJobs.splice(runningJobs.indexOf(job), 1)
+  }
+}
+
+// Everyone who can read the project sees the last error. One without a code of
+// ours may name files of this server, so its text stays in the log.
+function _publicError({ code, message, at, retryAt }) {
+  const own = code !== 'error' && !/^E[A-Z0-9]+$/.test(code)
+  return { code, ...(own && message && { message }), ...(at && { at }), ...(retryAt && { retryAt }) }
+}
+
+// A continue that died leaves 'syncing' with its conflict still recorded
+function _diedContinue({ syncState, lastError, syncLock }) {
+  return (
+    syncState === 'syncing' &&
+    lastError?.code === 'conflict' &&
+    !(syncLock?.expiresAt && new Date(syncLock.expiresAt) >= new Date())
+  )
+}
+
 /**
  * Builds the sync manager for one git provider. The provider supplies what
  * differs between git hosts: credential and state storage, API calls, the
@@ -139,6 +181,7 @@ export async function renewLock(States, projectId, token) {
  *     or a function of the session
  *   gitConfig(session) -> Promise<string[]>, extra `-c` entries for every remote call
  *   gitUsername(creds), commitIdentity(creds) -> {name, email}, usernameOf(creds)
+ *   oauthConfigured?() -> false when OAuth sign-in is not set up on this instance
  *   repoUrl(session, repo), validateRepoRef(ref)
  *   api {getRepo, getUser, createRepo, compareCommits, listRepos, listBranches, listOrgs}
  *     each takes session first; createRepo throws code 'repo_exists' when the name is taken
@@ -158,6 +201,12 @@ export function createGitSyncManager(provider) {
 
   function getState(projectId) {
     return States.findOne({ project_id: projectId })
+  }
+
+  // Blob-less unless the provider needs complete clones, for all or this session
+  function _blobless(session) {
+    const { partialClone } = provider
+    return typeof partialClone === 'function' ? partialClone(session) : partialClone !== false
   }
 
   async function _session(userId, expectedServerUrl, existingCredentials) {
@@ -261,7 +310,8 @@ export function createGitSyncManager(provider) {
 
   // Records a failure and normalises the error the route sends: git output is
   // mapped to a code, a rate limit gets a retry time, and a dead grant is marked.
-  async function _failSync(projectId, token, userId, err) {
+  // A failed continue stays in conflict and keeps what is recorded about it.
+  async function _failSync(projectId, token, userId, err, afterConflict) {
     const mapped = classifyGitError(err)
     if (!err.code && mapped) err.code = mapped.code
     if (!err.status && mapped) err.status = mapped.status
@@ -273,21 +323,21 @@ export function createGitSyncManager(provider) {
         .markReconnectRequired(userId)
         .catch(markErr => logger.warn({ err: markErr }, 'failed to mark reconnect'))
     }
+    const lastError = {
+      code: err.code || 'error',
+      message: err.message,
+      at: new Date(),
+      ...(err.retryAt ? { retryAt: new Date(err.retryAt) } : {}),
+    }
     await releaseLock(projectId, token, {
-      syncState: 'error',
+      ...(afterConflict ? { syncState: 'conflict' } : { syncState: 'error', lastError }),
       outgoing: await _outgoingAfterFailure(projectId, token),
-      lastError: {
-        code: err.code || 'error',
-        message: err.message,
-        at: new Date(),
-        ...(err.retryAt ? { retryAt: new Date(err.retryAt) } : {}),
-      },
     })
   }
 
   // Runs fn under the sync lock. fn releases the lock itself on success; any
   // error is recorded and rethrown here.
-  async function _runLocked(projectId, userId, fn) {
+  async function _runLocked(projectId, userId, fn, { afterConflict = false } = {}) {
     const token = await claimLock(projectId)
     if (!token) {
       throw _err('busy', 'a sync is already in progress', 409)
@@ -297,7 +347,7 @@ export function createGitSyncManager(provider) {
     try {
       return await fn({ token, lock })
     } catch (err) {
-      await _failSync(projectId, token, userId, err).catch(recordErr =>
+      await _failSync(projectId, token, userId, err, afterConflict).catch(recordErr =>
         logger.error({ err: recordErr, projectId }, 'failed to record git sync error')
       )
       throw err
@@ -307,6 +357,11 @@ export function createGitSyncManager(provider) {
       // The link was removed while this sync ran (project expired or changed owner): nothing keeps the clone
       if (!(await getState(projectId))) {
         await SyncEngine.promises.deleteRepoDir(repoDir).catch(() => {})
+      } else if (await SyncEngine.promises.isOverCap(repoDir, MAX_KEPT_CLONE_BYTES)) {
+        // Under the lock again, as the next sync may have started
+        await _deleteCloneIfIdle(projectId).catch(err =>
+          logger.warn({ err, projectId }, 'failed to remove a large git clone')
+        )
       }
     }
   }
@@ -374,15 +429,14 @@ export function createGitSyncManager(provider) {
     }
     await SyncEngine.promises.setRepoAuth(repoDir, { token, username, gitConfig, maxBytes })
     if (!exists) {
-      const { partialClone } = provider
       await SyncEngine.promises.cloneRepo(repoDir, repoUrl, branch, token, {
         ...remote,
-        blobless:
-          typeof partialClone === 'function' ? partialClone(session) : partialClone !== false,
+        blobless: _blobless(session),
       })
     }
     await DocumentUpdaterHandler.promises.flushProjectToMongo(projectId)
     await SyncEngine.promises.fetchOrigin(repoDir, token, remote)
+    await SyncEngine.promises.checkTreeSize(repoDir, `origin/${branch}`)
     if (!stateDoc.lastSyncedCommitSha) {
       throw _err('no_sync_base', 'the project has no last synced commit; link it again', 409)
     }
@@ -467,10 +521,20 @@ export function createGitSyncManager(provider) {
         repoDir,
         commitMessage || DEFAULT_COMMIT_MESSAGE,
         identity.name,
-        identity.email
+        identity.email,
+        isExcludedSyncPath
       )
       const localHead = await SyncEngine.promises.getHeadSha(repoDir)
-      const { conflict } = await _mergeWithOrigin(prepared)
+      let { conflict } = await _mergeWithOrigin(prepared)
+      // Git follows renames: an edit of a file that the remote moved into a CI
+      // folder lands in the CI file. Only a person may merge that.
+      if (
+        !conflict &&
+        (await SyncEngine.promises.changedPaths(repoDir, `origin/${branch}`, 'HEAD')).some(isExcludedSyncPath)
+      ) {
+        await SyncEngine.promises.runGit(repoDir, ['reset', '--hard', localHead, '--'])
+        conflict = true
+      }
       if (conflict) {
         const branchName = await SyncEngine.promises.pushRescueBranch(repoDir, token, remote)
         const mergeRequestUrl = await _openMergeRequest(session, stateDoc, branchName)
@@ -529,34 +593,44 @@ export function createGitSyncManager(provider) {
         warnings,
         ...notes,
       }
-    })
+    }, { afterConflict })
   }
 
   async function sync(projectId, commitMessage) {
-    const { syncState, lastError } = await _requireState(projectId)
+    const stateDoc = await _requireState(projectId)
+    const { syncState, lastError } = stateDoc
     // The open conflict comes first: another sync would only push a second
     // branch and open a second merge request for it
-    if (syncState === 'conflict' && lastError?.code === 'conflict') {
+    if ((syncState === 'conflict' || _diedContinue(stateDoc)) && lastError?.code === 'conflict') {
       return {
         code: 'conflict',
         branchName: lastError.message,
         mergeRequestUrl: lastError.mergeRequestUrl,
       }
     }
-    return _sync(projectId, { commitMessage })
+    return _runJob(stateDoc.user_id, stateDoc.serverUrl, () => _sync(projectId, { commitMessage }))
   }
 
   async function continueAfterManualMerge(projectId) {
     const stateDoc = await _requireState(projectId)
-    if (stateDoc.syncState !== 'conflict') {
+    if (stateDoc.syncState !== 'conflict' && !_diedContinue(stateDoc)) {
       const err = new Error('project is not awaiting a manual merge')
       err.code = 'notInConflict'
       throw err
     }
-    return _sync(projectId, { afterConflict: true })
+    return _runJob(stateDoc.user_id, stateDoc.serverUrl, () => _sync(projectId, { afterConflict: true }))
   }
 
-  async function importProject(userId, { repoOwner, repoName, branch, projectName }) {
+  async function _accountServer(userId) {
+    const creds = await provider.credentials.getCredentials(userId)
+    return creds && provider.serverUrl(creds)
+  }
+
+  async function importProject(userId, params) {
+    return _runJob(userId, await _accountServer(userId), () => _importProject(userId, params))
+  }
+
+  async function _importProject(userId, { repoOwner, repoName, branch, projectName }) {
     provider.validateRepoRef({ owner: repoOwner, name: repoName, branch })
     const session = await _session(userId)
     const repoInfo = await provider.api.getRepo(session, repoOwner, repoName)
@@ -597,7 +671,7 @@ export function createGitSyncManager(provider) {
           gitConfig,
           username,
           maxBytes: provider.settings().maxCloneBytes || MAX_CLONE_BYTES,
-          blobless: provider.partialClone !== false,
+          blobless: _blobless(session),
         }
       )
       const readAt = new Date()
@@ -618,6 +692,8 @@ export function createGitSyncManager(provider) {
       await ProjectRootDocManager.promises
         .setRootDocAutomatically(project._id)
         .catch(err => logger.warn({ err, projectId: project._id }, 'could not set the root document'))
+      // The first sync clones again, so imports that are never synced use no disk
+      await SyncEngine.promises.deleteRepoDir(repoDir).catch(() => {})
       await provider.audit?.('link', { userId, projectId: project._id, repo })
       return { projectId: project._id.toString(), warnings }
     } catch (err) {
@@ -651,7 +727,11 @@ export function createGitSyncManager(provider) {
     }
   }
 
-  async function createRepoAndLink(userId, projectId, { name, owner, isPrivate }) {
+  async function createRepoAndLink(userId, projectId, params) {
+    return _runJob(userId, await _accountServer(userId), () => _createRepoAndLink(userId, projectId, params))
+  }
+
+  async function _createRepoAndLink(userId, projectId, { name, owner, isPrivate }) {
     if (owner) provider.validateRepoRef({ owner, name })
     if (creatingProjects.has(String(projectId))) {
       throw _err('busy', 'a link for this project is already being created', 409)
@@ -724,6 +804,12 @@ export function createGitSyncManager(provider) {
         // The remote repository is never deleted here: it may hold pushed work.
         // A retry adopts it if it is still empty, or reports it by name.
         await SyncEngine.promises.deleteRepoDir(repoDir).catch(() => {})
+        // The route sees only the wrapped error, so a refused token is marked here
+        if ((err.code || classifyGitError(err)?.code) === 'reconnect_required') {
+          await provider.credentials
+            .markReconnectRequired(userId)
+            .catch(markErr => logger.warn({ err: markErr }, 'failed to mark reconnect'))
+        }
         const wrapped = _err(
           'repo_created_not_linked',
           `${repoRef.owner}/${repoRef.name} was created but the project could not be linked (${err.message}); retry the link to continue with it`,
@@ -834,9 +920,9 @@ export function createGitSyncManager(provider) {
       canSync: allowed && !reconnectRequired && !serverChanged,
       repo: stateDoc.repo,
       branch: stateDoc.repoDefaultBranch,
-      syncState: stateDoc.syncState,
+      syncState: _diedContinue(stateDoc) ? 'conflict' : stateDoc.syncState,
       outgoing: Boolean(stateDoc.outgoing),
-      lastError: stateDoc.lastError || null,
+      lastError: stateDoc.lastError ? _publicError(stateDoc.lastError) : null,
       conflictBranch:
         stateDoc.lastError?.code === 'conflict' ? stateDoc.lastError.message : null,
       mergeRequestUrl: stateDoc.lastError?.mergeRequestUrl,
@@ -868,6 +954,11 @@ export function createGitSyncManager(provider) {
       return { ...base, incoming: cmp.ahead_by }
     } catch (err) {
       logger.warn({ err, projectId }, 'git status compare failed')
+      // Also cached, or a failing server would be asked on every read
+      await States.updateOne(
+        { project_id: projectId },
+        { $set: { status: { incomingCommits: cache?.incomingCommits || 0, checkedAt: new Date() } } }
+      )
       return { ...base, incoming: cache?.incomingCommits || 0 }
     }
   }
@@ -891,19 +982,24 @@ export function createGitSyncManager(provider) {
     ).lean()
     if (rows.length === 0) return []
     const creds = await provider.credentials.getCredentials(userId)
-    // The user unlinked the account: nothing syncs, and that is not an error. The
-    // links are kept for a later relink.
-    if (!creds) return []
-    const blocked = !(await provider.credentials.hasAccess(userId))
-      ? 'disabled_by_admin'
-      : creds.reconnectRequired
-        ? 'reconnect_required'
-        : null
+    // No credentials: the user unlinked the account. The links are kept for a
+    // later relink and listed as stopped, which is not an error.
+    const blocked =
+      creds &&
+      (!(await provider.credentials.hasAccess(userId))
+        ? 'disabled_by_admin'
+        : creds.reconnectRequired
+          ? 'reconnect_required'
+          : null)
     const now = new Date()
     return rows.map(row => {
+      // Linked on another server than the account is on now
+      const moved = creds && row.serverUrl && row.serverUrl !== provider.serverUrl(creds)
       let state = row.outgoing ? 'pending' : 'up_to_date'
-      if (row.syncLock?.expiresAt > now) state = 'syncing'
-      else if (row.syncState === 'conflict') state = 'conflict'
+      if (!creds) state = 'stopped'
+      else if (row.syncLock?.expiresAt > now) state = 'syncing'
+      else if (moved) state = 'failed'
+      else if (row.syncState === 'conflict' || _diedContinue(row)) state = 'conflict'
       else if (blocked || row.syncState === 'error') state = 'failed'
       return {
         provider: provider.id,
@@ -912,7 +1008,14 @@ export function createGitSyncManager(provider) {
         branch: row.repoDefaultBranch,
         canSync: false,
         state,
-        error: state === 'failed' ? (blocked ? { code: blocked } : row.lastError) : undefined,
+        error:
+          state !== 'failed'
+            ? undefined
+            : moved
+              ? { code: 'server_changed' }
+              : blocked
+                ? { code: blocked }
+                : row.lastError && _publicError(row.lastError),
         // Set by a sync that succeeded, and kept through a conflict or a failure
         lastSyncedAt: row.localBase?.readAt,
         conflicts: 0,

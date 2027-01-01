@@ -4,7 +4,7 @@ import AuthenticationController from '../../../../app/src/Features/Authenticatio
 import RateLimiterMiddleware from '../../../../app/src/Features/Security/RateLimiterMiddleware.mjs'
 import { RateLimiter } from '../../../../app/src/infrastructure/RateLimiter.mjs'
 import UserAuditLogHandler from '../../../../app/src/Features/User/UserAuditLogHandler.mjs'
-import { createGitAccountRouter, createGitSyncRouter, sendSyncError } from '../../../git-sync/app/src/GitSyncRouter.mjs'
+import { createGitAccountRouter, createGitSyncRouter, sendLinkError, sendSyncError } from '../../../git-sync/app/src/GitSyncRouter.mjs'
 import { normalizeServerUrl } from '../../../gitea-sync/app/src/GiteaServerUrl.mjs'
 import GitLabSync from './GitLabSyncProvider.mjs'
 import Credentials from './GitLabCredentialsManager.mjs'
@@ -66,7 +66,7 @@ async function link(req, res) {
     })
     await UserAuditLogHandler.promises.addEntry(req.user._id, 'link-gitlab', req.user._id, req.ip, {})
     res.json({ ok: true })
-  } catch (err) { sendSyncError(res, err) }
+  } catch (err) { sendLinkError(res, err) }
 }
 
 export default {

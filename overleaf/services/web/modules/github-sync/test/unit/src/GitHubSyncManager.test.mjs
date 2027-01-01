@@ -160,6 +160,9 @@ function resetEngine() {
     createRepo: async () => {},
     repoDirFor: (dir, pid) => `${dir}/${pid}`,
     runGit: async () => ({ stdout: 'sha-base\n', stderr: '' }),
+    isOverCap: async () => false,
+    checkTreeSize: async () => {},
+    changedPaths: async () => [],
     deleteRepoDir: async () => {},
   }
   state.fileOps = { applyChangeSet: async () => [], applyImportTree: async () => [] }
@@ -526,7 +529,7 @@ describe('GitHubSyncManager', function () {
     expect((await list()).state).to.equal('syncing')
     // An account unlinked on purpose leaves no errors in the list
     state.creds.getCredentials = async () => null
-    expect(await list()).to.equal(undefined)
+    expect(await list()).to.include({ state: 'stopped', error: undefined })
   })
 
   it('getStatus returns linked: false when project has no state', async function () {

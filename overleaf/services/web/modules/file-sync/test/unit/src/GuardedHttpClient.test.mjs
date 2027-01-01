@@ -72,6 +72,10 @@ function startServer(key, cert) {
       res.writeHead(200, { 'Content-Encoding': 'gzip' })
       return res.end(zlib.gzipSync(Buffer.alloc(4 * 1024 * 1024)))
     }
+    if (route === '/stacked') {
+      res.writeHead(200, { 'Content-Encoding': 'gzip, gzip' })
+      return res.end(zlib.gzipSync(zlib.gzipSync('x')))
+    }
     if (route === '/zstd') {
       res.writeHead(200, { 'Content-Encoding': 'zstd' })
       return res.end('x')
@@ -223,6 +227,18 @@ function codeOf(promise) {
 }
 
 describe('GuardedHttpClient request', () => {
+  it('asks for TLS 1.2 or later', async () => {
+    let minVersion
+    const { client } = makeClient({
+      connect: options => {
+        minVersion = options.minVersion
+        return tls.connect({ ...options, host: '127.0.0.1', port: serverPort })
+      },
+    })
+    await client.request(`https://${HOST}/ok`)
+    expect(minVersion).toBe('TLSv1.2')
+  })
+
   it('returns the body and dials the vetted address with one lookup', async () => {
     const { client, lookups, dialled } = makeClient()
     const res = await client.request(`https://${HOST}:8443/ok`)
@@ -344,6 +360,13 @@ describe('GuardedHttpClient request', () => {
         client.request(`https://${HOST}/bomb`, { maxBytes: 1024 * 1024 })
       )
     ).toBe('response_too_large')
+  })
+
+  it('refuses stacked encodings', async () => {
+    const { client } = makeClient()
+    expect(await codeOf(client.request(`https://${HOST}/stacked`))).toBe(
+      'unsupported_encoding'
+    )
   })
 
   it('refuses an encoding it cannot decode', async () => {
@@ -601,16 +624,17 @@ describe('review: limiter bookkeeping', () => {
 describe('review: git remote config', () => {
   const lookupOf = ip => (name, options, cb) => cb(null, [{ address: ip, family: 4 }])
 
-  it('pins the vetted address for the server port and sets the safety flags', async () => {
-    const entries = await gitRemoteConfig(`https://${HOST}:8443`, {
+  it('pins the vetted address for port 443 and sets the safety flags', async () => {
+    const entries = await gitRemoteConfig(`https://${HOST}`, {
       lookupFn: lookupOf(PUBLIC),
       settings: {},
       ownAddresses: new Set(),
     })
     expect(entries).toEqual([
-      `http.curloptResolve=${HOST}:8443:${PUBLIC}`,
+      `http.curloptResolve=${HOST}:443:${PUBLIC}`,
       'http.followRedirects=false',
       'http.sslVerify=true',
+      'http.sslVersion=tlsv1.2',
       'protocol.allow=never',
       'protocol.https.allow=always',
       'http.proxy=',
@@ -641,7 +665,7 @@ describe('review: git remote config', () => {
 
   it('refuses the IPv4-mapped form of an own address', async () => {
     expect(await codeOf(
-      gitRemoteConfig(`https://[::ffff:${PUBLIC}]:8443`, {
+      gitRemoteConfig(`https://[::ffff:${PUBLIC}]`, {
         lookupFn: lookupOf(PUBLIC),
         settings: {},
         ownAddresses: new Set([PUBLIC]),
@@ -650,7 +674,7 @@ describe('review: git remote config', () => {
   })
 
   it('needs no pin for a public IP literal but still runs the same vetting', async () => {
-    const entries = await gitRemoteConfig(`https://${PUBLIC}:8443`, {
+    const entries = await gitRemoteConfig(`https://${PUBLIC}`, {
       lookupFn: () => {
         throw new Error('no lookup for a literal')
       },
@@ -660,8 +684,16 @@ describe('review: git remote config', () => {
     expect(entries.some(e => e.startsWith('http.curloptResolve='))).toBe(false)
     expect(entries).toContain('protocol.https.allow=always')
     expect(await codeOf(
-      gitRemoteConfig('https://10.0.0.1:8443', { settings: {}, ownAddresses: new Set() })
+      gitRemoteConfig('https://10.0.0.1', { settings: {}, ownAddresses: new Set() })
     )).toBe('blocked_address')
+  })
+
+  it.each([8443, 3000])('refuses port %i before any lookup', async port => {
+    const lookupFn = vi.fn()
+    expect(await codeOf(
+      gitRemoteConfig(`https://${HOST}:${port}`, { lookupFn, settings: {} })
+    )).toBe('invalid_url')
+    expect(lookupFn).not.toHaveBeenCalled()
   })
 
   it('refuses a non-https server', async () => {

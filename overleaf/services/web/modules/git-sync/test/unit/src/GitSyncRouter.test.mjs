@@ -7,7 +7,7 @@ vi.mock('../../../../../app/src/Features/Authentication/AuthenticationController
   default: { requireLogin: () => (req, res, next) => next() },
 }))
 vi.mock('../../../../../app/src/Features/Authorization/AuthorizationManager.mjs', () => ({
-  default: { promises: { canUserReadProject: async () => true } },
+  default: { promises: { canUserReadProject: async () => true, canUserWriteProjectContent: async () => true } },
 }))
 vi.mock('../../../../../app/src/Features/User/UserAuditLogHandler.mjs', () => ({
   default: { promises: { addEntry: async () => {} } },
@@ -96,6 +96,26 @@ describe('git sync routers', function () {
     })
   })
 
+  it.each([
+    [false, { oauthUnavailable: true }],
+    [true, {}],
+  ])('reports an OAuth sign-in set up as %s', async function (configured, extra) {
+    const routes = routesOf(
+      createGitAccountRouter(
+        {
+          ...provider,
+          usernameOf: () => null,
+          oauthConfigured: () => configured,
+          credentials: { getCredentials: async () => null, hasAccess: async () => true },
+        },
+        { promises: {} }
+      )
+    )
+    const res = { json: vi.fn() }
+    await routes['/auth/forge/status']({ user: { _id: 'u1' } }, res, vi.fn())
+    expect(res.json).toHaveBeenLastCalledWith({ linked: false, username: null, ...extra })
+  })
+
   it('asks for the admin switch only for an account without access', async function () {
     turnedOff.asked = 0
     const routes = routesOf(
@@ -112,6 +132,29 @@ describe('git sync routers', function () {
     await routes['/auth/forge/status']({ user: { _id: 'u1' } }, res, vi.fn())
     expect(res.json).toHaveBeenLastCalledWith({ linked: true, username: 'octo' })
     expect(turnedOff.asked).toBe(0)
+  })
+
+  it('remembers a token refused while creating a repository', async function () {
+    const markReconnectRequired = vi.fn(async () => {})
+    const manager = {
+      promises: {
+        getState: async () => null,
+        createRepoAndLink: async () => {
+          throw Object.assign(new Error('refused'), { code: 'reconnect_required', status: 401 })
+        },
+      },
+    }
+    const routes = routesOf(
+      createGitSyncRouter({ ...provider, credentials: { markReconnectRequired } }, manager)
+    )
+    const res = { status: vi.fn().mockReturnThis(), json: vi.fn() }
+    await routes['/project/:projectId/forge/create-repo'](
+      { user: { _id: 'u1' }, params: { projectId: 'p1' }, body: { name: 'paper' } },
+      res,
+      vi.fn()
+    )
+    expect(markReconnectRequired).toHaveBeenCalledWith('u1')
+    expect(res.status).toHaveBeenCalledWith(401)
   })
 
   it('passes a failing project status to next instead of hanging', async function () {

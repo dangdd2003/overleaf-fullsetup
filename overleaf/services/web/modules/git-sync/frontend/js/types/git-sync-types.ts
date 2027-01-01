@@ -10,6 +10,10 @@ export type GitProviderUi = {
   linkUrl?: string
   // The user can link their own server with an address and a token instead of OAuth
   ownServer?: boolean
+  // The provider's own cloud address, shown and prefilled in the server form
+  cloudUrl?: string
+  // Permissions an access token needs
+  tokenScopes?: string[]
   // What the provider calls a merge request
   mergeRequestName?: 'merge' | 'pull'
   // Feature flag read from the page meta tags. Off by default.
@@ -28,7 +32,7 @@ export type GitProjectStatus = {
   incoming?: number
   conflictBranch?: string | null
   mergeRequestUrl?: string
-  lastError?: { code: string; message: string; retryAt?: string } | null
+  lastError?: { code: string; message?: string; retryAt?: string } | null
   reconnectRequired?: boolean
   // The account is now linked to another server than the project
   serverChanged?: boolean
@@ -57,6 +61,8 @@ export type GitAccountStatus = {
   reconnectRequired?: boolean
   // Set when the account is linked with a server address and a token
   serverUrl?: string
+  // No OAuth app is set up, so only a server and a token can link
+  oauthUnavailable?: boolean
 }
 
 export type GitRepo = {

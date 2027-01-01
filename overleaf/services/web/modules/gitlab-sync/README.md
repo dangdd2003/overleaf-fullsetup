@@ -18,8 +18,11 @@ session-bound, single-use state and PKCE verifier. The gitlab.com callback is
      when unset (`server-ce/init_scripts/100_generate_gitlab_secret.sh`).
 
 The OAuth application is only for gitlab.com. To link another server, a user
-enters its address (public https, optional subpath) and a personal access token
-with scope `api`. Nothing is configured per instance for it.
+enters its address and a personal access token with scope `api`. Nothing is
+configured per instance for it.
+
+GitLab.com and self-managed servers both work. The address must be public https
+on port 443 with a trusted certificate; a subpath is allowed.
 
 Access is granted per user: the site flag must be on, and a site admin can turn
 it off for one account (admin override `gitlabSync`).

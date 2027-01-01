@@ -22,6 +22,19 @@ describe('GitLab provider on the shared manager', function () {
     expect(typeof sync.manager.promises.importProject).toBe('function')
   })
 
+  it('says when the OAuth client is not set up', async function () {
+    const { default: Settings } = await import('@overleaf/settings')
+    const original = Settings.gitlabSync
+    try {
+      Settings.gitlabSync = { clientId: 'id', clientSecret: 'secret' }
+      expect(sync.provider.oauthConfigured()).toBe(true)
+      Settings.gitlabSync = { clientId: 'id', clientSecret: '' }
+      expect(sync.provider.oauthConfigured()).toBe(false)
+    } finally {
+      Settings.gitlabSync = original
+    }
+  })
+
   it('uses the checked address of the own server a user linked', async function () {
     const { provider } = sync
     expect(provider.serverUrl({})).toBe('https://gitlab.com')

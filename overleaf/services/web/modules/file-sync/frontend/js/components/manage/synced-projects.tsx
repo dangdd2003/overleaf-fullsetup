@@ -121,7 +121,6 @@ const STATE_RANK: Record<State, number> = {
 }
 
 const STATES = Object.keys(STATE_KEYS) as State[]
-const GIT_STATES = STATES.filter(state => state !== 'stopped')
 
 const keyOf = (row: SyncedProject) => `${row.provider}-${row.projectId}`
 const serviceRowId = (row: SyncedProject) => `cloud-service-${keyOf(row)}`
@@ -718,7 +717,7 @@ function GitRepositoriesTable({
       inline={compact}
       id="git-repositories-state-filter"
       title={t('status')}
-      options={['all', ...GIT_STATES].map(value => ({
+      options={['all', ...STATES].map(value => ({
         value,
         label: value === 'all' ? t('all') : t(STATE_KEYS[value as State]),
         count: found.filter(

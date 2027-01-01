@@ -292,6 +292,19 @@ describe('GitSyncPanel', function () {
     ).to.exist
   })
 
+  for (const [code, text] of [
+    ['error', 'Sorry, something went wrong'],
+    ['ENOSPC', 'Sorry, something went wrong'],
+    ['connection_failed', 'Could not reach the GitHub server. Check the address, or try again later.'],
+  ]) {
+    it(`shows a text for a last error of ${code} that has no message`, async function () {
+      mockStatus({ ...linkedStatus, syncState: 'error', lastError: { code } })
+      renderPanel()
+      await openModal()
+      expect(await screen.findByText(`The last sync failed: ${text}`)).to.exist
+    })
+  }
+
   it('says when the remote history was rewritten', async function () {
     mockStatus(linkedStatus)
     fetchMock.post(`${PROJECT}/sync`, { code: 'ok', warnings: [], historyRewritten: true })

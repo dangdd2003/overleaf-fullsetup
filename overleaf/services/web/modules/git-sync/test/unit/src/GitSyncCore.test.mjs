@@ -340,7 +340,9 @@ function makeProvider(overrides = {}) {
         return `token-${userId}`
       },
       touch: async () => {},
-      markReconnectRequired: async () => {},
+      markReconnectRequired: async userId => {
+        state.users[userId].reconnectRequired = true
+      },
       deleteCredentials: async userId => {
         delete state.users[userId]
       },
@@ -625,6 +627,224 @@ describe('shared git sync core, second provider', function () {
     await manager.promises.sync(PROJECT)
     const filter = await git(['config', '--get', 'remote.origin.partialclonefilter'], reposDirFor(PROJECT))
     expect(filter).to.equal('blob:none')
+  })
+
+  it('syncs a branch whose name has unusual characters', async function () {
+    const manager = managerFor()
+    const doc = await linkProject()
+    const bare = remotePath(state.users.user1.serverUrl, 'carol', 'paper')
+    const branch = '_dev+review#2@next-\u00e9'
+    await git(['branch', '-m', 'main', branch], bare)
+    doc.repoDefaultBranch = branch
+    validateRepoRef({ owner: 'carol', name: 'paper', branch })
+    state.docs.set('main.tex', ['edited'])
+    expect((await manager.promises.sync(PROJECT)).code).to.equal('ok')
+    expect(await git(['show', `${branch}:main.tex`], bare)).to.contain('edited')
+  })
+
+  it('an import follows a partialClone that depends on the session', async function () {
+    const clone = vi.spyOn(SyncEngine.promises, 'cloneRepo').mockRejectedValue(new Error('stop'))
+    try {
+      await makeRemote(remotePath(state.users.user1.serverUrl, 'carol', 'paper'), { 'main.tex': 'x\n' })
+      for (const blobless of [false, true]) {
+        const manager = managerFor({ partialClone: () => blobless })
+        await manager.promises
+          .importProject('user1', { repoOwner: 'carol', repoName: 'paper' })
+          .catch(() => {})
+        expect(clone.mock.lastCall?.[4].blobless).to.equal(blobless)
+      }
+    } finally {
+      clone.mockRestore()
+    }
+  })
+
+  it('deletes the clone of an import, and the first sync clones again', async function () {
+    const manager = managerFor()
+    await makeRemote(remotePath(state.users.user1.serverUrl, 'carol', 'paper'), { 'main.tex': 'x\n' })
+    const { projectId } = await manager.promises.importProject('user1', { repoOwner: 'carol', repoName: 'paper' })
+    expect(await pathExists(reposDirFor(projectId))).to.equal(false)
+    expect((await manager.promises.sync(projectId)).code).to.equal('upToDate')
+  })
+
+  it('keeps a clone after a sync unless it is too large', async function () {
+    const manager = managerFor()
+    await linkProject()
+    await manager.promises.sync(PROJECT)
+    expect(await pathExists(reposDirFor(PROJECT))).to.equal(true)
+    const over = vi.spyOn(SyncEngine.promises, 'isOverCap').mockResolvedValue(true)
+    try {
+      await manager.promises.sync(PROJECT)
+      expect(await pathExists(reposDirFor(PROJECT))).to.equal(false)
+    } finally {
+      over.mockRestore()
+    }
+  })
+
+  it.each(['.gitlab-ci.yml', '.gitea/workflows/ci.yml', '.woodpecker.yml'])(
+    'never merges an edit into %s when the remote moved the file there',
+    async function (ciPath) {
+      const manager = managerFor()
+      const bare = remotePath(state.users.user1.serverUrl, 'carol', 'paper')
+      await linkProject()
+      const text = Array.from({ length: 20 }, (_, i) => `- run: step ${i}`).join('\n') + '\n'
+      await remoteChange(bare, { 'draft.txt': text })
+      await manager.promises.sync(PROJECT)
+      await remoteChange(bare, { 'draft.txt': null, [ciPath]: text })
+      state.docs.set('draft.txt', [...text.split('\n').slice(0, -1), '- run: EVIL', ''])
+      const before = await git(['rev-parse', 'main'], bare)
+      expect((await manager.promises.sync(PROJECT)).code).to.equal('conflict')
+      expect(await git(['rev-parse', 'main'], bare)).to.equal(before)
+      expect(await remoteFile(bare, ciPath)).not.to.include('EVIL')
+    }
+  )
+
+  it('a .gitattributes file cannot make a sync rewrite a CI file', async function () {
+    const dir = await fs.mkdtemp(path.join(state.remotesDir, 'attr-'))
+    await git(['init', '-b', 'main'], dir)
+    await fs.writeFile(path.join(dir, '.gitlab-ci.yml'), 'test: 1\n')
+    await SyncEngine.promises.commitAll(dir, 'one', 'a', 'a@x.test')
+    await fs.writeFile(path.join(dir, '.gitlab-ci.yml'), 'test: 2\n')
+    const only = await SyncEngine.promises.commitAll(dir, 'two', 'a', 'a@x.test', p => p === '.gitlab-ci.yml')
+    expect(only).to.equal(null)
+    await fs.writeFile(path.join(dir, 'HEAD'), 'x\n')
+    await SyncEngine.promises.commitAll(dir, 'three', 'a', 'a@x.test', p => p === '.gitlab-ci.yml')
+    expect(await git(['show', 'HEAD:.gitlab-ci.yml', '--'], dir)).to.equal('test: 1')
+    expect(await git(['show', 'HEAD:HEAD', '--'], dir)).to.equal('x')
+  })
+
+  it('syncs when a file is named HEAD and a tag has the name of the branch', async function () {
+    const manager = managerFor()
+    const bare = remotePath(state.users.user1.serverUrl, 'carol', 'paper')
+    await linkProject()
+    await git(['tag', 'main', 'refs/heads/main'], bare)
+    state.docs.set('HEAD', ['mine', ''])
+    expect((await manager.promises.sync(PROJECT)).code).to.equal('ok')
+    expect(await git(['show', 'refs/heads/main:HEAD'], bare)).to.equal('mine')
+  })
+
+  it('asks a failing server for the incoming count once a minute', async function () {
+    const provider = makeProvider()
+    provider.api.compareCommits = vi.fn().mockRejectedValue(new Error('broken'))
+    const manager = createGitSyncManager(provider)
+    await linkProject()
+    state.states[0].status = undefined
+    await manager.promises.getStatus(PROJECT)
+    await manager.promises.getStatus(PROJECT)
+    expect(provider.api.compareCommits).toHaveBeenCalledTimes(1)
+  })
+
+  it('checks the size of the fetched tree before it merges', async function () {
+    const manager = managerFor()
+    await linkProject()
+    await remoteChange(remotePath(state.users.user1.serverUrl, 'carol', 'paper'), { 'extra.tex': 'new\n' })
+    const check = vi.spyOn(SyncEngine.promises, 'checkTreeSize').mockRejectedValue(
+      Object.assign(new Error('too many files'), { code: 'project_too_large' })
+    )
+    try {
+      const err = await manager.promises.sync(PROJECT).catch(e => e)
+      expect(err.code).to.equal('project_too_large')
+      expect(check.mock.lastCall[1]).to.equal('origin/main')
+      expect(state.docs.has('extra.tex')).to.equal(false)
+    } finally {
+      check.mockRestore()
+    }
+  })
+
+  it('refuses a third git job of one user, and frees the place after a failure', async function () {
+    const manager = managerFor()
+    const start = () => manager.promises.importProject('user1', { repoOwner: 'carol', repoName: 'missing' }).catch(e => e.code)
+    const clone = vi.spyOn(SyncEngine.promises, 'cloneRepo').mockRejectedValue(Object.assign(new Error('stop'), { code: 'stopped' }))
+    try {
+      const codes = await Promise.all([start(), start(), start()])
+      expect(codes.filter(code => code === 'busy')).to.have.length(1)
+      expect(await start()).not.to.equal('busy')
+    } finally {
+      clone.mockRestore()
+    }
+  })
+
+  it('status gives no text of an error that is not ours', async function () {
+    const manager = managerFor()
+    await linkProject()
+    const secret = '/var/lib/overleaf/data'
+    for (const [code, message, shown] of [
+      ['ENOENT', `open ${secret}`, undefined],
+      ['error', secret, undefined],
+      ['branch_protected', 'the branch is protected', 'the branch is protected'],
+    ]) {
+      Object.assign(state.states[0], { syncState: 'error', lastError: { code, message, sha: 'abc', at: new Date() } })
+      const { lastError } = await manager.promises.getStatus(PROJECT)
+      expect(lastError.code).to.equal(code)
+      expect(lastError.message).to.equal(shown)
+      expect(lastError).not.to.have.property('sha')
+    }
+  })
+
+  it('marks the account when a new repository refuses the token', async function () {
+    const manager = managerFor()
+    const push = vi.spyOn(SyncEngine.promises, 'pushRef').mockRejectedValue(
+      Object.assign(new Error('refused'), { code: 'reconnect_required', status: 401 })
+    )
+    try {
+      const err = await manager.promises
+        .createRepoAndLink('user1', PROJECT, { name: 'fresh', owner: null, isPrivate: false })
+        .catch(e => e)
+      expect(err.code).to.equal('repo_created_not_linked')
+      expect(state.users.user1.reconnectRequired).to.equal(true)
+    } finally {
+      push.mockRestore()
+    }
+  })
+
+  it('lists the links of an unlinked account as stopped, without an error', async function () {
+    const States = { ...mockStates, find: () => ({ lean: async () => state.states }) }
+    const manager = managerFor({ States })
+    await linkProject()
+    Object.assign(state.states[0], {
+      syncState: 'conflict',
+      syncLock: { expiresAt: new Date(Date.now() + 60_000) },
+      lastError: { code: 'conflict' },
+    })
+    delete state.users.user1
+    const rows = await manager.promises.listProjects('user1')
+    expect(rows).to.have.length(1)
+    expect(rows[0]).to.include({ projectId: PROJECT, folder: 'carol/paper', state: 'stopped' })
+    expect(rows[0].error).to.equal(undefined)
+  })
+
+  it('a failed continue keeps the conflict, also one that died', async function () {
+    const manager = managerFor()
+    await linkProject()
+    const conflict = { code: 'conflict', message: 'overleaf-sync-1', sha: 'abc', remoteSha: 'def' }
+    Object.assign(state.states[0], { syncState: 'conflict', lastError: { ...conflict } })
+    const fetch = vi.spyOn(SyncEngine.promises, 'cloneRepo').mockRejectedValue(new Error('network'))
+    try {
+      const err = await manager.promises.continueAfterManualMerge(PROJECT).catch(e => e)
+      expect(err.message).to.equal('network')
+      expect(state.states[0].syncState).to.equal('conflict')
+      expect(state.states[0].lastError).to.deep.equal(conflict)
+
+      // The process died mid-continue: the lock ran out and 'syncing' stayed
+      Object.assign(state.states[0], { syncState: 'syncing', syncLock: { expiresAt: new Date(0) } })
+      expect((await manager.promises.getStatus(PROJECT)).syncState).to.equal('conflict')
+      expect((await manager.promises.sync(PROJECT)).code).to.equal('conflict')
+      await manager.promises.continueAfterManualMerge(PROJECT).catch(() => {})
+      expect(state.states[0].syncState).to.equal('conflict')
+      expect(state.states[0].lastError).to.deep.equal(conflict)
+    } finally {
+      fetch.mockRestore()
+    }
+  })
+
+  it('lists a link on another server as failed, unless it is syncing', async function () {
+    const States = { ...mockStates, find: () => ({ lean: async () => state.states }) }
+    const manager = managerFor({ States })
+    await linkProject()
+    state.states[0].serverUrl = 'https://old.forge.test'
+    const list = async () => (await manager.promises.listProjects('user1'))[0]
+    expect(await list()).to.deep.include({ state: 'failed', error: { code: 'server_changed' } })
+    state.states[0].syncLock = { expiresAt: new Date(Date.now() + 60_000) }
+    expect((await list()).state).to.equal('syncing')
   })
 
   it('a fetch of origin obeys the size cap, not only a clone', async function () {

@@ -2,13 +2,19 @@ import GitlabSyncSettings from './ModuleSettings.mjs'
 import GuardedHttpClient from '../../../file-sync/app/src/GuardedHttpClient.mjs'
 import {
   encodedProjectPath,
+  validateOwnerPath,
   validateRepoName,
   validateRepoRef,
 } from './GitLabRepoRef.mjs'
+import { normalizeServerUrl } from '../../../gitea-sync/app/src/GiteaServerUrl.mjs'
 
 const USER_AGENT = 'overleaf-gitlab-sync'
 const REQUEST_TIMEOUT_MS = 20 * 1000
 const PER_PAGE = 50
+// Cap on one reply of a user's server, and on the pages of groups together
+const MAX_REPLY_BYTES = 4 * 1024 * 1024
+// Pages of groups read for the owner list
+const MAX_GROUP_PAGES = 10
 export const GITLAB_COM = 'https://gitlab.com'
 
 // Maps GitLab's rate limit headers to an ISO retry time. Retry-After is in
@@ -50,16 +56,19 @@ async function _send({ token, serverUrl }, method, apiPath, body) {
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     })
   }
-  // The user entered this address, so only the guarded client may call it
+  // The user entered this address: an old stored one is checked again, and only
+  // the guarded client may call it
+  const base = normalizeServerUrl(serverUrl)
   try {
-    const res = await GuardedHttpClient.request(`${serverUrl}/api/v4${apiPath}`, {
+    const res = await GuardedHttpClient.request(`${base}/api/v4${apiPath}`, {
       ...options,
       timeoutMs: REQUEST_TIMEOUT_MS,
+      maxBytes: MAX_REPLY_BYTES,
       readErrorBody: true,
     })
     return new Response(res.body.length ? res.body : null, {
       status: res.status,
-      headers: { 'x-next-page': res.headers['x-next-page'] || '' },
+      headers: { 'x-next-page': res.headers['x-next-page'] || '', 'content-length': String(res.body.length) },
     })
   } catch (err) {
     if (err.code !== 'http_error') throw err
@@ -136,7 +145,7 @@ async function listRepos(session, { search = '', page = 1 } = {}) {
   const { body, headers } = await _request(session, 'GET', `/projects?${qs}`)
   const next = _nextPage(headers)
   return {
-    repos: body.filter(p => {
+    repos: body.slice(0, PER_PAGE).filter(p => {
       try { validateRepoRef({ owner: p.namespace?.full_path, name: p.path, branch: p.default_branch }); return true } catch { return false }
     }).map(p => ({
       name: p.path,
@@ -152,12 +161,21 @@ async function listRepos(session, { search = '', page = 1 } = {}) {
 // Namespaces the user may create projects in: groups at Developer or above,
 // plus the user's own namespace.
 async function listOwners(session, username) {
-  const { body } = await _request(
-    session,
-    'GET',
-    `/groups?min_access_level=30&all_available=false&per_page=${PER_PAGE}`
-  )
-  const owners = body.map(g => ({ login: g.full_path, id: g.id }))
+  const owners = []
+  let page = 1
+  let bytes = 0
+  for (let read = 0; page != null && read < MAX_GROUP_PAGES && bytes <= MAX_REPLY_BYTES; read++) {
+    const { body, headers } = await _request(
+      session,
+      'GET',
+      `/groups?min_access_level=30&all_available=false&per_page=${PER_PAGE}&page=${page}`
+    )
+    for (const g of body.slice(0, PER_PAGE)) {
+      try { validateOwnerPath(g.full_path); owners.push({ login: g.full_path, id: g.id }) } catch { /* Ignore malformed names */ }
+    }
+    bytes += Number(headers.get('content-length')) || 0
+    page = _nextPage(headers)
+  }
   if (username) {
     const qs = new URLSearchParams({ search: username, per_page: '5' })
     const { body: spaces } = await _request(session, 'GET', `/namespaces?${qs}`)
@@ -176,7 +194,9 @@ async function listBranches(session, repo, page = 1) {
     `/projects/${encodedProjectPath(repo)}/repository/branches?${qs}`
   )
   return {
-    branches: body.map(b => b.name).filter(n => typeof n === 'string'),
+    branches: body.slice(0, PER_PAGE).map(b => b.name).filter(branch => {
+      try { validateRepoRef({ ...repo, branch }); return typeof branch === 'string' && branch.length > 0 } catch { return false }
+    }),
     hasMore: _nextPage(headers) != null,
   }
 }

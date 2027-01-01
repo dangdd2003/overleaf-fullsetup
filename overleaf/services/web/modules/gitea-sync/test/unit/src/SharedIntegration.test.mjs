@@ -32,6 +32,7 @@ vi.mock('../../../app/src/GiteaCredentialsManager.mjs', () => ({ default: { crea
   getAccessToken: async () => 'token',
   hasAccess: async () => true,
   requireAccess: async () => {},
+  link: async () => { throw Object.assign(new Error('no'), s.linkError) },
   deleteCredentials: async () => { s.creds = null },
 } }) } }))
 vi.mock('../../../../file-sync/app/src/GuardedHttpClient.mjs', () => ({
@@ -116,6 +117,16 @@ describe('Gitea shared manager and router integration', () => {
     expect(res.statusCode).toBe(403)
     expect(res.body.code).toBe('insufficient_scope')
     expect(s.states).toHaveLength(0)
+  })
+
+  it.each([
+    [{ code: 'reconnect_required', status: 401 }, 400, 'token_refused'],
+    [{ code: 'insufficient_scope', status: 403 }, 403, 'insufficient_scope'],
+  ])('answers a link refused with %o', async (error, status, code) => {
+    s.linkError = error
+    const res = await call('POST /auth/gitea/link', { serverUrl: 'https://example.org', accessToken: 'bad' })
+    expect(res.statusCode).toBe(status)
+    expect(res.body.code).toBe(code)
   })
 
   it('unlinks via the account route and resumes after relinking', async () => {

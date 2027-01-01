@@ -1,18 +1,35 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { EventEmitter } from 'node:events'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
+import { PassThrough } from 'node:stream'
+
+// A finished git process that printed `stdout`
+function gitPrinting(stdout) {
+  const child = Object.assign(new EventEmitter(), {
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+  })
+  child.stdout.on('end', () => {
+    child.emit('exit', 0)
+    child.emit('close', 0)
+  })
+  child.stdout.end(stdout)
+  child.stderr.end()
+  return child
+}
 
 describe('Git symlink index modes', function () {
   let repoDir
-  let execFile
+  let spawn
   let SyncEngine
 
   beforeEach(async function () {
     repoDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ghsync-index-'))
     vi.resetModules()
-    execFile = vi.fn()
-    vi.doMock('node:child_process', () => ({ execFile }))
+    spawn = vi.fn()
+    vi.doMock('node:child_process', () => ({ spawn }))
     vi.doMock('@overleaf/logger', () => ({ default: { warn: vi.fn() } }))
     ;({ default: SyncEngine } = await import('../../../../git-sync/app/src/SyncEngine.mjs'))
   })
@@ -27,29 +44,28 @@ describe('Git symlink index modes', function () {
     await fs.mkdir(path.join(repoDir, '.git'))
     const names = ['link.tex', 'nested/café\tchapter\n.tex']
     const oid = 'a'.repeat(40)
-    execFile.mockImplementation((_command, _args, _options, callback) => {
-      callback(null, [
+    spawn.mockImplementation(() =>
+      gitPrinting([
         `100644 ${oid} 0\tmain.tex`,
         ...names.map(name => `120000 ${oid} 0\t${name}`),
         `160000 ${oid} 0\tsubmodule`,
         '',
-      ].join('\0'), '')
-    })
+      ].join('\0'))
+    )
 
     expect(await SyncEngine.promises.getSymlinkPaths(repoDir)).to.deep.equal(new Set(names))
-    expect(execFile.mock.calls[0][1]).to.deep.equal(['ls-files', '--stage', '-z'])
+    // On Linux the git command follows the one that limits its memory
+    expect(spawn.mock.calls[0][1].slice(-3)).to.deep.equal(['ls-files', '--stage', '-z'])
   })
 
   it('supports a worktree Git metadata file', async function () {
     await fs.writeFile(path.join(repoDir, '.git'), 'gitdir: /unused/test-metadata')
-    execFile.mockImplementation((_command, _args, _options, callback) => {
-      callback(null, `120000 ${'b'.repeat(40)} 0\tlink.tex\0`, '')
-    })
+    spawn.mockImplementation(() => gitPrinting(`120000 ${'b'.repeat(40)} 0\tlink.tex\0`))
     expect(await SyncEngine.promises.getSymlinkPaths(repoDir)).to.deep.equal(new Set(['link.tex']))
   })
 
   it('returns no Git symlinks for a directory without Git metadata', async function () {
     expect(await SyncEngine.promises.getSymlinkPaths(repoDir)).to.deep.equal(new Set())
-    expect(execFile).not.toHaveBeenCalled()
+    expect(spawn).not.toHaveBeenCalled()
   })
 })

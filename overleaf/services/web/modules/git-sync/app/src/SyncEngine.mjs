@@ -1,5 +1,6 @@
-import { execFile } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import crypto from 'node:crypto'
+import { existsSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -8,6 +9,21 @@ import { classifyGitError, gitError } from './GitErrors.mjs'
 
 export const GIT_OP_TIMEOUT_MS = 5 * 60 * 1000
 export const RESCUE_BRANCH_PREFIX = 'overleaf-sync-'
+// Files one commit may hold, the same number as MAX_SYNC_ENTRIES
+export const MAX_TREE_FILES = 5000
+// Files and folders a clone may have on disk, git's own included
+const MAX_CLONE_FILES = 50 * 1000
+const MAX_OUTPUT_CHARS = 64 * 1024 * 1024
+
+// Address space of each git process. The remote decides how much git keeps in
+// memory (4 MB of compressed refs unpack to 3 GB), so the kernel has to stop it.
+// Honest clones of 1 GiB stay well below it with LIMIT_CONFIG.
+const GIT_MEMORY_BYTES = 1536 * 1024 * 1024
+const PRLIMIT = '/usr/bin/prlimit'
+const HAS_PRLIMIT = process.platform === 'linux' && existsSync(PRLIMIT)
+if (process.platform === 'linux' && !HAS_PRLIMIT) {
+  logger.warn({}, `${PRLIMIT} is missing, git sync runs without a memory limit`)
+}
 
 // The server's environment holds its secrets (database URLs, session and
 // OAuth secrets), so git only gets what it needs: its path, home and proxy
@@ -37,6 +53,24 @@ const TRANSPORT_CONFIG = [
   'protocol.https.allow=always',
 ]
 
+// Keeps git's memory in bounds: packs are mapped in small windows, few threads
+// run, and big files are streamed instead of loaded and compared. A server that
+// sends nothing is dropped. Cleanup stays in git's process group, so that it
+// ends with it.
+const LIMIT_CONFIG = [
+  'core.packedGitWindowSize=32m',
+  'core.packedGitLimit=256m',
+  'core.bigFileThreshold=50m',
+  'core.preloadIndex=false',
+  'pack.threads=2',
+  'pack.windowMemory=128m',
+  'pack.deltaCacheSize=64m',
+  'index.threads=1',
+  'http.lowSpeedLimit=1',
+  'http.lowSpeedTime=120',
+  'gc.autoDetach=false',
+]
+
 function _configEnv(entries) {
   const env = { GIT_CONFIG_COUNT: String(entries.length) }
   entries.forEach((entry, index) => {
@@ -54,7 +88,7 @@ function _gitEnv(extra = {}, gitConfig = []) {
   }
   return {
     ...env,
-    ..._configEnv([...TRANSPORT_CONFIG, ...gitConfig]),
+    ..._configEnv([...TRANSPORT_CONFIG, ...LIMIT_CONFIG, ...gitConfig]),
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_CONFIG_GLOBAL: '/dev/null',
     ...extra,
@@ -88,26 +122,120 @@ async function clearRepoAuth(repoDir) {
   await fs.rm(entry.dir, { recursive: true, force: true }).catch(() => {})
 }
 
-// Bytes under dir, walked without following symlinks
-async function _dirBytes(dir) {
-  let total = 0
-  const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => [])
-  for (const entry of entries) {
-    const abs = path.join(dir, entry.name)
-    if (entry.isDirectory()) {
-      total += await _dirBytes(abs)
-    } else if (entry.isFile()) {
-      total += (await fs.stat(abs).catch(() => ({ size: 0 }))).size
+// Whether dir holds more bytes or files than a clone may. Stops at the first one
+// over, so a folder full of files costs no more than the cap. Does not follow
+// symlinks.
+async function _overCap({ dir, maxBytes, maxFiles = MAX_CLONE_FILES }) {
+  let bytes = 0
+  let files = 0
+  const dirs = [dir]
+  while (dirs.length > 0) {
+    const current = dirs.pop()
+    try {
+      for await (const entry of await fs.opendir(current)) {
+        if (++files > maxFiles) return true
+        const abs = path.join(current, entry.name)
+        if (entry.isDirectory()) {
+          dirs.push(abs)
+        } else if (entry.isFile()) {
+          bytes += (await fs.stat(abs).catch(() => ({ size: 0 }))).size
+          if (bytes > maxBytes) return true
+        }
+      }
+    } catch {
+      // git removed the folder meanwhile
     }
   }
-  return total
+  return false
 }
 
-function _tooLarge(maxBytes) {
-  const err = new Error(`repository exceeds the sync size limit of ${maxBytes} bytes`)
+// For the manager, to drop a clone that is not worth keeping
+async function isOverCap(dir, maxBytes) {
+  return _overCap({ dir, maxBytes })
+}
+
+// Retries, because a git process that was just killed can still add a file
+async function _removeDir(dir) {
+  await fs.rm(dir, { recursive: true, force: true, maxRetries: 5 }).catch(() => {})
+}
+
+function _tooLarge(message) {
+  const err = new Error(message)
   err.code = 'project_too_large'
   err.status = 413
   return err
+}
+
+// The start and the end of a long output. Git writes its own error last.
+function _clip(text, maxChars) {
+  if (text.length <= maxChars) return text
+  return `${text.slice(0, maxChars / 2)}\n...\n${text.slice(-maxChars / 2)}`
+}
+
+// Git's own words, not those the server sends ("remote: ...")
+const OUT_OF_MEMORY = /^(?!remote: ).*(?:out of memory|cannot allocate memory)/im
+
+// Runs git and resolves with its output, its exit code and what stopped it, if
+// anything did: 'time', 'output' or 'size'. Git runs helpers for the network and
+// for packs, which hold the token too. So it gets its own process group, and the
+// whole group is stopped. That needs spawn, as execFile ignores `detached`.
+function _spawnGit(args, { cwd, env, timeoutMs, maxOutput, memoryBytes, watch }) {
+  return new Promise((resolve, reject) => {
+    const output = { stdout: '', stderr: '' }
+    let stopped = null
+    let checking = null
+    let sizeTimer = null
+    const child = spawn(
+      HAS_PRLIMIT ? PRLIMIT : 'git',
+      HAS_PRLIMIT ? [`--as=${memoryBytes}`, 'git', ...args] : args,
+      { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' }
+    )
+    function killGroup() {
+      try {
+        if (process.platform !== 'win32') process.kill(-child.pid, 'SIGKILL')
+        else child.kill('SIGKILL')
+      } catch {
+        // already gone
+      }
+    }
+    function stop(reason) {
+      stopped ??= reason
+      killGroup()
+    }
+    for (const name of ['stdout', 'stderr']) {
+      child[name].setEncoding('utf8').on('data', chunk => {
+        if (stopped) return
+        output[name] += chunk
+        if (output[name].length > maxOutput) stop('output')
+      })
+    }
+    const timer = setTimeout(() => stop('time'), timeoutMs)
+    if (watch) {
+      sizeTimer = setInterval(() => {
+        checking ??= _overCap(watch).then(over => {
+          checking = null
+          if (over) stop('size')
+        })
+      }, watch.intervalMs || 250)
+    }
+    function clearTimers() {
+      clearTimeout(timer)
+      clearInterval(sizeTimer)
+    }
+    child.on('error', err => {
+      clearTimers()
+      reject(err)
+    })
+    child.on('exit', code => {
+      // A git that died can leave its helpers
+      if (code !== 0) killGroup()
+    })
+    child.on('close', async code => {
+      clearTimers()
+      await checking
+      resolve({ ...output, code, stopped })
+    })
+  })
 }
 
 async function runGit(repoDir, args, opts = {}) {
@@ -116,61 +244,34 @@ async function runGit(repoDir, args, opts = {}) {
   const watch = authWatch && (!opts.watch || authWatch.maxBytes <= opts.watch.maxBytes)
     ? authWatch
     : opts.watch
-  return new Promise((resolve, reject) => {
-    let tooLarge = false
-    let timer = null
-    let checking = Promise.resolve()
-    const child = execFile(
-      'git',
-      args,
-      {
-        cwd: repoDir,
-        env: _gitEnv(
-          { ...(auth?.env || {}), ...(opts.env || {}) },
-          opts.gitConfig ?? auth?.gitConfig
-        ),
-        timeout: opts.timeoutMs || GIT_OP_TIMEOUT_MS,
-        maxBuffer: 64 * 1024 * 1024,
-        detached: Boolean(watch) && process.platform !== 'win32',
-      },
-      async (error, stdout, stderr) => {
-        if (timer) clearInterval(timer)
-        await checking
-        // Check even on failure: a fast lazy fetch may finish between polls.
-        if (watch && (tooLarge || (await _dirBytes(watch.dir)) > watch.maxBytes)) {
-          await fs.rm(watch.dir, { recursive: true, force: true }).catch(() => {})
-          reject(_tooLarge(watch.maxBytes))
-          return
-        }
-        if (error) {
-          const message = (stderr || stdout || error.message || '').trim()
-          logger.warn({ args: args[0], repoDir, stderr: message }, 'git command failed')
-          const exitCode = typeof error.code === 'number' ? error.code : null
-          reject(gitError({ stdout, stderr, output: message, exitCode }))
-          return
-        }
-        resolve({ stdout, stderr })
-      }
-    )
-    // Any git command can spawn a lazy fetch. Kill its whole process group so
-    // subprocesses cannot continue downloading after the parent is stopped.
-    if (watch) {
-      timer = setInterval(() => {
-        checking = checking.then(async () => {
-          if ((await _dirBytes(watch.dir)) > watch.maxBytes && !tooLarge) {
-            tooLarge = true
-            try {
-              if (process.platform !== 'win32') process.kill(-child.pid, 'SIGKILL')
-              else child.kill('SIGKILL')
-            } catch {
-              child.kill('SIGKILL')
-            }
-          }
-        })
-      }, watch.intervalMs || 250)
-      timer.unref?.()
-    }
+  const { stdout, stderr, code, stopped } = await _spawnGit(args, {
+    cwd: repoDir,
+    env: _gitEnv(
+      { ...(auth?.env || {}), ...(opts.env || {}) },
+      opts.gitConfig ?? auth?.gitConfig
+    ),
+    timeoutMs: opts.timeoutMs || GIT_OP_TIMEOUT_MS,
+    maxOutput: opts.maxOutput || MAX_OUTPUT_CHARS,
+    memoryBytes: opts.memoryBytes || GIT_MEMORY_BYTES,
+    watch,
   })
+  // Check even on failure: a fast lazy fetch may finish between polls.
+  if (watch && (stopped === 'size' || (await _overCap(watch)))) {
+    await _removeDir(watch.dir)
+    throw _tooLarge(`repository exceeds the sync size limit of ${watch.maxBytes} bytes`)
+  }
+  if (code === 0 && !stopped) return { stdout, stderr }
+
+  // The remote controls the length of the output
+  const clipped = { stdout: _clip(stdout, 8 * 1024), stderr: _clip(stderr, 8 * 1024) }
+  const output = (clipped.stderr || clipped.stdout || `exit code ${code}`).trim()
+  logger.warn({ args: args[0], repoDir, stopped, stderr: _clip(output, 2 * 1024) }, 'git command failed')
+  if (stopped === 'output' || OUT_OF_MEMORY.test(output)) {
+    throw _tooLarge('the repository is too large to sync')
+  }
+  const err = gitError({ ...clipped, output, exitCode: code })
+  if (stopped === 'time' && !err.code) Object.assign(err, { code: 'timeout', status: 503 })
+  throw err
 }
 
 async function writeAskpassScript(dir) {
@@ -230,10 +331,12 @@ async function cloneRepo(repoDir, httpsUrl, branch, token, opts = {}) {
     await _withAuth(
       token,
       async env => {
+        const remote = { env, gitConfig: opts.gitConfig, watch }
         await runGit(
           path.dirname(repoDir),
           [
             'clone',
+            '--no-checkout',
             ...(opts.blobless === false ? [] : ['--filter=blob:none']),
             '-c',
             'core.symlinks=false',
@@ -243,17 +346,41 @@ async function cloneRepo(repoDir, httpsUrl, branch, token, opts = {}) {
             httpsUrl,
             repoDir,
           ],
-          { env, gitConfig: opts.gitConfig, watch }
+          remote
         )
+        await checkTreeSize(repoDir, 'HEAD', { ...remote, maxFiles: opts.maxFiles })
+        await runGit(repoDir, ['checkout', '-f', 'HEAD'], remote)
       },
       opts.username
     )
-    // A clone that finished between two polls is still checked once more
-    if (watch && (await _dirBytes(repoDir)) > watch.maxBytes) throw _tooLarge(watch.maxBytes)
     await setConfig(repoDir, 'core.fileMode', 'false')
     await setConfig(repoDir, 'core.symlinks', 'false')
   } catch (err) {
-    await fs.rm(repoDir, { recursive: true, force: true }).catch(() => {})
+    await _removeDir(repoDir)
+    throw err
+  }
+}
+
+/**
+ * Throws project_too_large, and removes the clone, when the commit at `ref` has
+ * more files than a sync takes. A few KB of trees can describe billions of files,
+ * so this runs on every commit from the remote before git checks it out, compares
+ * or merges it. Folders count too, as nested ones cost time without any file.
+ */
+async function checkTreeSize(repoDir, ref, { maxFiles = MAX_TREE_FILES, ...opts } = {}) {
+  try {
+    const { stdout } = await runGit(
+      repoDir,
+      ['ls-tree', '-r', '-t', '-z', '--format=%(objecttype)', ref],
+      // One short word per entry: git is stopped at about ten times the limit
+      { ...opts, maxOutput: maxFiles * 50 }
+    )
+    const files = stdout.split('\0').filter(type => type && type !== 'tree').length
+    if (files > maxFiles) {
+      throw _tooLarge(`repository exceeds the git sync limit of ${maxFiles} files`)
+    }
+  } catch (err) {
+    if (err.code === 'project_too_large') await _removeDir(repoDir)
     throw err
   }
 }
@@ -266,9 +393,8 @@ async function createRepo(repoDir, httpsUrl, defaultBranch) {
   await setConfig(repoDir, 'core.symlinks', 'false')
 }
 
-// A fetch that grows the clone past the cap is stopped while it runs (watch) and
-// checked once more after it ends, because a fast fetch can finish between polls.
-// The clone is then removed: an over-cap clone is not kept on disk.
+// A fetch that grows the clone past the cap is stopped by runGit (watch). The
+// clone is then removed: an over-cap clone is not kept on disk.
 async function fetchOrigin(repoDir, token, opts = {}) {
   const watch = opts.maxBytes ? { dir: repoDir, maxBytes: opts.maxBytes } : null
   try {
@@ -283,11 +409,8 @@ async function fetchOrigin(repoDir, token, opts = {}) {
       },
       opts.username
     )
-    if (watch && (await _dirBytes(repoDir)) > watch.maxBytes) throw _tooLarge(watch.maxBytes)
   } catch (err) {
-    if (err.code === 'project_too_large') {
-      await fs.rm(repoDir, { recursive: true, force: true }).catch(() => {})
-    }
+    if (err.code === 'project_too_large') await _removeDir(repoDir)
     throw err
   }
 }
@@ -307,10 +430,23 @@ async function getBlobIds(repoDir) {
   return ids
 }
 
-async function commitAll(repoDir, message, authorName, authorEmail) {
+// Paths that differ between two commits, or between a commit and the index. A
+// rename is listed as both of its paths.
+async function changedPaths(repoDir, ...revisions) {
+  const { stdout } = await runGit(repoDir, ['diff', '--name-only', '-z', '--no-renames', ...revisions, '--'])
+  return stdout.split('\0').filter(Boolean)
+}
+
+// Commits everything but the paths isExcluded holds for. Those are never written
+// by a sync, but a .gitattributes file can make git see them as changed.
+async function commitAll(repoDir, message, authorName, authorEmail, isExcluded = () => false) {
   await runGit(repoDir, ['add', '-A'])
-  const { stdout: status } = await runGit(repoDir, ['status', '--porcelain'])
-  if (status.trim() === '') return null
+  const staged = await changedPaths(repoDir, '--cached')
+  const excluded = staged.filter(relPath => isExcluded(relPath))
+  if (excluded.length === staged.length) return null
+  if (excluded.length > 0) {
+    await runGit(repoDir, ['--literal-pathspecs', 'reset', '-q', 'HEAD', '--', ...excluded])
+  }
   await runGit(repoDir, [
     '-c',
     `user.name=${authorName}`,
@@ -332,6 +468,7 @@ async function commitAll(repoDir, message, authorName, authorEmail) {
  * last synced commit, can never read as local changes.
  */
 async function resetToCommit(repoDir, branch, sha) {
+  await checkTreeSize(repoDir, sha)
   await runGit(repoDir, ['checkout', '-f', '-B', branch, sha])
   await runGit(repoDir, ['clean', '-fdx'])
 }
@@ -350,7 +487,7 @@ async function isAncestor(repoDir, ancestor, ref) {
 // True when HEAD and `ref` have identical trees. Exit 1 from diff means they differ.
 async function sameTree(repoDir, ref) {
   try {
-    await runGit(repoDir, ['diff', '--quiet', 'HEAD', ref])
+    await runGit(repoDir, ['diff', '--quiet', 'HEAD', ref, '--'])
     return true
   } catch (err) {
     if (err.exitCode === 1) return false
@@ -380,7 +517,7 @@ function _isMergeConflict(err) {
 async function mergeOrigin(repoDir, branch) {
   // Identical content: adopt origin rather than record a merge commit with no change
   if (await sameTree(repoDir, `origin/${branch}`)) {
-    await runGit(repoDir, ['reset', '--hard', `origin/${branch}`])
+    await runGit(repoDir, ['reset', '--hard', `origin/${branch}`, '--'])
     return { merged: true, conflict: false }
   }
   try {
@@ -444,7 +581,8 @@ async function pushRef(repoDir, localRef, remoteRef, token, opts = {}) {
   await _withAuth(
     token,
     async env => {
-      await runGit(repoDir, ['push', 'origin', `${localRef}:${remoteRef}`], {
+      // The full name, as the remote can have a tag with the name of the branch
+      await runGit(repoDir, ['push', 'origin', `${localRef}:refs/heads/${remoteRef}`], {
         env,
         gitConfig: opts.gitConfig,
       })
@@ -481,6 +619,7 @@ async function diffChangeSet(repoDir, fromSha, toRef) {
     '-M',
     fromSha,
     toRef,
+    '--',
   ])
   const fields = stdout.split('\0')
   const changes = []
@@ -554,10 +693,13 @@ const SyncEngine = {
     getBlobIds,
     repoDirFor,
     cloneRepo,
+    checkTreeSize,
+    isOverCap,
     createRepo,
     fetchOrigin,
     setConfig,
     commitAll,
+    changedPaths,
     resetToCommit,
     isAncestor,
     sameTree,

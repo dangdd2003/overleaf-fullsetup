@@ -1,6 +1,7 @@
+import { validateBranchName } from '../../../git-sync/app/src/RepoRef.mjs'
+
 // Gitea owners and repository names: a single path segment each.
 const NAME_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$/
-const BRANCH_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,249}$/
 const SHA_RE = /^[0-9a-f]{7,64}$/
 
 function _invalid(message) {
@@ -31,18 +32,7 @@ export function validateRepoName(name) {
 export function validateRepoRef({ owner, name, branch }) {
   validateOwner(owner)
   validateRepoName(name)
-  if (
-    branch != null &&
-    branch !== '' &&
-    (typeof branch !== 'string' ||
-      !BRANCH_RE.test(branch) ||
-      branch.includes('..') ||
-      branch.includes('//') ||
-      branch.endsWith('/') ||
-      branch.endsWith('.lock'))
-  ) {
-    throw _invalid('invalid branch name')
-  }
+  if (branch != null && branch !== '') validateBranchName(branch)
 }
 
 export function validateSha(sha) {

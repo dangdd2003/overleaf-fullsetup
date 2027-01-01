@@ -118,7 +118,7 @@ describe('GitHubSyncRouter', function () {
   it('creates its rate limiters when applied, with the documented limits', async function () {
     await loadRouter()
     const names = rateLimitState.created.map(l => l.name).sort()
-    expect(names).to.deep.equal(['github-sync-create-repo', 'github-sync-sync'])
+    expect(names).to.deep.equal(['github-sync-create-repo', 'github-sync-status', 'github-sync-sync'])
   })
 
   for (const route of [

@@ -17,7 +17,18 @@ describe('Gitea server address', function () {
       'not a url',
       '',
     ]) {
-      expect(() => normalizeServerUrl(url)).toThrow()
+      expect(() => normalizeServerUrl(url)).toThrow(
+        expect.objectContaining({ code: 'invalid_server_address', status: 400 })
+      )
+    }
+  })
+
+  it('accepts port 443 only', function () {
+    expect(normalizeServerUrl('https://git.example.org:443/')).toBe('https://git.example.org')
+    for (const url of ['https://git.example.org:8443', 'https://git.example.org:3000/gitea']) {
+      expect(() => normalizeServerUrl(url)).toThrow(
+        expect.objectContaining({ code: 'invalid_server_address', status: 400 })
+      )
     }
   })
 })

@@ -13,7 +13,7 @@ function normalize(project) {
   const parts = project.path_with_namespace?.split('/') || []
   const name = parts.pop() || project.path
   const owner = parts.join('/') || project.namespace?.full_path
-  validateRepoRef({ owner, name })
+  validateRepoRef({ owner, name, branch: project.default_branch })
   return {
     name,
     owner: { login: owner },
@@ -35,6 +35,7 @@ const provider = {
   // On a user's own server no git command may fetch missing files later, at an unchecked address
   partialClone: session => session.serverUrl === GITLAB_COM,
   credentials,
+  oauthConfigured: () => Boolean(Settings.gitlabSync.clientId && Settings.gitlabSync.clientSecret),
   settings: () => ({ reposDir: Settings.gitlabSync.reposDir }),
   serverUrl: creds => creds.serverUrl || GITLAB_COM,
   gitConfig: async session => (session.serverUrl === GITLAB_COM ? [] : gitRemoteConfig(session.serverUrl)),

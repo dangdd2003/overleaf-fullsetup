@@ -1,8 +1,9 @@
+import { validateBranchName } from '../../../git-sync/app/src/RepoRef.mjs'
+
 // GitLab project paths: an owner is a namespace that may be nested
 // (group/subgroup), a name is the last path segment. Values reach a git URL
 // and an API path, so they are validated before use.
 const SEGMENT_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,254}$/
-const BRANCH_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,249}$/
 const MAX_OWNER_DEPTH = 20
 const MAX_OWNER_LENGTH = 255
 
@@ -43,18 +44,7 @@ export function validateRepoName(name) {
 export function validateRepoRef({ owner, name, branch }) {
   validateOwnerPath(owner)
   validateRepoName(name)
-  if (
-    branch != null &&
-    branch !== '' &&
-    (typeof branch !== 'string' ||
-      !BRANCH_RE.test(branch) ||
-      branch.includes('..') ||
-      branch.includes('//') ||
-      branch.endsWith('/') ||
-      branch.endsWith('.lock'))
-  ) {
-    throw _invalid('invalid branch name')
-  }
+  if (branch != null && branch !== '') validateBranchName(branch)
 }
 
 // Full project path as GitLab addresses it: group/subgroup/name

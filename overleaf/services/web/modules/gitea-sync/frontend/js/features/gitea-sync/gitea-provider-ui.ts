@@ -7,6 +7,8 @@ export const giteaProviderUi: GitProviderUi = {
   id: 'gitea',
   label: 'Gitea',
   mergeRequestName: 'pull',
+  cloudUrl: 'https://gitea.com',
+  tokenScopes: ['write:user', 'write:organization', 'write:repository'],
   enabled: () => Boolean(getMeta('ol-giteaSyncEnabled')),
   Logo: GiteaLogo,
 }

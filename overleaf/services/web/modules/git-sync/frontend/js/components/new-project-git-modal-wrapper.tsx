@@ -69,6 +69,8 @@ function NewProjectGitModalWrapperInner({ provider, onHide }: Props) {
   const [error, setError] = useState<unknown>(null)
   // Ignores responses from searches that were superseded by a newer one.
   const requestId = useRef(0)
+  // The same for branch responses of a repository chosen earlier
+  const branchRequestId = useRef(0)
 
   useEffect(() => {
     const timer = window.setTimeout(
@@ -110,6 +112,7 @@ function NewProjectGitModalWrapperInner({ provider, onHide }: Props) {
 
   const selectRepo = useCallback(
     (repo: GitRepo) => {
+      const id = ++branchRequestId.current
       setSelected(repo)
       setError(null)
       setProjectName('')
@@ -126,22 +129,30 @@ function NewProjectGitModalWrapperInner({ provider, onHide }: Props) {
         `/auth/${provider.id}/branches?${params}`
       )
         .then(data => {
+          if (id !== branchRequestId.current) return
           // Only an empty repository has no branches
           if (data.branches.length === 0) {
             const empty = { ...repo, empty: true }
             setSelected(prev => (prev === repo ? empty : prev))
             setRepos(prev => prev.map(r => (r === repo ? empty : r)))
           }
-          setBranches(data.branches)
+          // The default branch may be on a later page, so it stays listed
+          const listed =
+            data.hasMore && !data.branches.includes(repo.default_branch)
+              ? [repo.default_branch, ...data.branches]
+              : data.branches
+          setBranches(listed)
           setBranchesHasMore(data.hasMore)
           // Default branch is preselected; fall back to the first listed branch.
           setBranch(
-            data.branches.includes(repo.default_branch)
+            listed.includes(repo.default_branch)
               ? repo.default_branch
-              : (data.branches[0] ?? repo.default_branch)
+              : (listed[0] ?? repo.default_branch)
           )
         })
-        .catch(err => setBranchesError(err))
+        .catch(err => {
+          if (id === branchRequestId.current) setBranchesError(err)
+        })
     },
     [provider.id]
   )
@@ -149,6 +160,7 @@ function NewProjectGitModalWrapperInner({ provider, onHide }: Props) {
   const loadMoreBranches = useCallback(() => {
     if (!selected) return
     const page = branchesPage + 1
+    const id = branchRequestId.current
     const params = new URLSearchParams({
       owner: selected.owner.login,
       name: selected.name,
@@ -158,11 +170,17 @@ function NewProjectGitModalWrapperInner({ provider, onHide }: Props) {
       `/auth/${provider.id}/branches?${params}`
     )
       .then(data => {
-        setBranches(prev => [...prev, ...data.branches])
+        if (id !== branchRequestId.current) return
+        setBranches(prev => [
+          ...prev,
+          ...data.branches.filter(name => !prev.includes(name)),
+        ])
         setBranchesHasMore(data.hasMore)
         setBranchesPage(page)
       })
-      .catch(err => setBranchesError(err))
+      .catch(err => {
+        if (id === branchRequestId.current) setBranchesError(err)
+      })
   }, [branchesPage, provider.id, selected])
 
   const handleImport = useCallback(async () => {
@@ -240,6 +258,15 @@ function NewProjectGitModalWrapperInner({ provider, onHide }: Props) {
               'Link your __provider__ account to choose a repository.',
               { provider: provider.label }
             )}
+            action={
+              <OLButton
+                size="sm"
+                variant="secondary"
+                href="/user/settings#project-sync"
+              >
+                {t('git_sync_open_account_settings', 'Open account settings')}
+              </OLButton>
+            }
           />
         ) : null}
         {!needsReconnect && !selected ? (

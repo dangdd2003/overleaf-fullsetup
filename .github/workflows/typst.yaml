@@ -1,5 +1,6 @@
 # Builds overleaf/server-ce/typst for amd64 and arm64 and publishes it with the
-# tags latest and the date
+# tags latest and the date.
+# Changes of this file build nothing by themselves: run it manually.
 name: Typst Image
 
 on:
@@ -7,7 +8,6 @@ on:
     branches: [main]
     # Only the files that go into the image, see its Dockerfile
     paths:
-      - .github/workflows/typst.yaml
       - overleaf/server-ce/typst/**
       - overleaf/server-ce/texlive/compiler-init/src/**
       - overleaf/server-ce/texlive/data/fonts/make-static-fonts.py

@@ -1,11 +1,11 @@
-// The server address is entered by the user. It must be an https origin with
-// an optional path prefix (for servers under a subpath); the guarded HTTP
+// The server address is entered by the user. It must be an https origin on
+// port 443 with an optional path prefix (for servers under a subpath); the guarded HTTP
 // client handles private-address blocking on every request.
 const MAX_LENGTH = 2048
 
 function _invalid(message) {
   const err = new Error(message)
-  err.code = 'invalidParameters'
+  err.code = 'invalid_server_address'
   err.status = 400
   return err
 }
@@ -25,6 +25,8 @@ export function normalizeServerUrl(input) {
     throw _invalid('invalid server address')
   }
   if (url.protocol !== 'https:') throw _invalid('server address must use https')
+  // WHATWG URL gives '' for the default port, 443
+  if (url.port !== '') throw _invalid('server address must use port 443')
   if (url.username || url.password) throw _invalid('invalid server address')
   if (url.search || url.hash) throw _invalid('invalid server address')
   if (!url.hostname) throw _invalid('invalid server address')

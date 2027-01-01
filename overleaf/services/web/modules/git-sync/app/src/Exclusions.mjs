@@ -26,13 +26,19 @@ export function classifyText(relPath) {
   )
 }
 
+// Files that make a git server run jobs. A collaborator can add files to the
+// project, and the sync pushes with the owner's token, so they never sync.
+const CI_FOLDERS = ['.github/workflows/', '.gitea/workflows/', '.forgejo/workflows/', '.woodpecker/']
+const CI_FILES = ['.gitlab-ci.yml', '.woodpecker.yml', '.woodpecker.yaml', '.drone.yml']
+
 export function isExcludedSyncPath(relPath) {
   const normalized = relPath.replace(/\\/g, '/')
   const segments = normalized.split('/')
   return (
     segments.includes('.git') ||
     segments.includes('.overleaf') ||
-    normalized.startsWith('.github/workflows/')
+    CI_FILES.includes(normalized) ||
+    CI_FOLDERS.some(folder => normalized.startsWith(folder))
   )
 }
 

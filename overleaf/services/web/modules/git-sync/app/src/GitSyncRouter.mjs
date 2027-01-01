@@ -24,6 +24,29 @@ export function sendSyncError(res, err) {
   return res.status(status > 500 ? 503 : status).json(body)
 }
 
+// While linking, a 401 means the entered token is wrong: nothing to reconnect yet
+export function sendLinkError(res, err) {
+  if (err.code !== 'reconnect_required') return sendSyncError(res, err)
+  return sendSyncError(res, {
+    code: 'token_refused',
+    message: 'The server refused the access token',
+    status: 400,
+  })
+}
+
+// A refused token is remembered, so that the status asks for a new link
+async function _sendAccountError(provider, req, res, err) {
+  if (err.code === 'reconnect_required') {
+    await provider.credentials
+      .markReconnectRequired(req.user._id)
+      .catch(markErr => logger.warn({ err: markErr }, 'failed to mark reconnect'))
+  }
+  sendSyncError(res, err)
+}
+
+// Per user and group of routes. Each read can make several calls to the git server.
+export const READ_RATE_LIMIT = { points: 60, duration: 60 }
+
 // The app's own limits answer in the same shape as a provider's rate limit
 function _rateLimit(name, limit) {
   return RateLimiterMiddleware.rateLimit(new RateLimiter(name, limit), {
@@ -148,7 +171,7 @@ export function createGitSyncRouter(provider, manager) {
       res.json(result)
     } catch (err) {
       const status = err.code === provider.codes.ownerOnlyLink ? 403 : err.status || 400
-      sendSyncError(res, { ...err, message: err.message, status })
+      await _sendAccountError(provider, req, res, { ...err, message: err.message, status })
     }
   }
 
@@ -158,8 +181,9 @@ export function createGitSyncRouter(provider, manager) {
       // Created here, not at import, so nothing is set up unless the router is applied
       const syncRateLimit = _rateLimit(`${provider.rateLimitPrefix}-sync`, SYNC_RATE_LIMIT)
       const createRepoRateLimit = _rateLimit(`${provider.rateLimitPrefix}-create-repo`, CREATE_REPO_RATE_LIMIT)
+      const statusRateLimit = _rateLimit(`${provider.rateLimitPrefix}-status`, READ_RATE_LIMIT)
       const base = provider.routeBase
-      webRouter.get(`${base}/status`, requireLogin, expressify(status))
+      webRouter.get(`${base}/status`, requireLogin, statusRateLimit, expressify(status))
       webRouter.post(`${base}/sync`, requireLogin, syncRateLimit, expressify(sync))
       webRouter.post(`${base}/unlink`, requireLogin, expressify(unlinkProject))
       webRouter.post(`${base}/continue-merge`, requireLogin, syncRateLimit, expressify(continueMerge))
@@ -172,6 +196,7 @@ export function createGitSyncRouter(provider, manager) {
  * Account routes for one git provider: status, repository list and search,
  * organisations, branches, import and unlink. The connect step (OAuth, or the
  * server and token form) stays with the provider.
+ * provider.oauthConfigured, where present, says whether OAuth sign-in is set up.
  * provider.routePrefixes lists the account paths; the first is primary, and
  * the others are aliases that serve everything except branches. manager is the
  * object returned by createGitSyncManager(provider).
@@ -190,17 +215,8 @@ export function createGitAccountRouter(provider, manager) {
       ...(!hasAccess && (await isTurnedOff(req.user._id, `${provider.id}Sync`)) && { turnedOff: true }),
       ...(creds?.reconnectRequired && { reconnectRequired: true }),
       ...(creds?.serverUrl && { serverUrl: creds.serverUrl }),
+      ...(provider.oauthConfigured?.() === false && { oauthUnavailable: true }),
     })
-  }
-
-  // A refused token is remembered, so that the status asks for a new link
-  async function _sendAccountError(req, res, err) {
-    if (err.code === 'reconnect_required') {
-      await provider.credentials
-        .markReconnectRequired(req.user._id)
-        .catch(markErr => logger.warn({ err: markErr }, 'failed to mark reconnect'))
-    }
-    sendSyncError(res, err)
   }
 
   async function repos(req, res) {
@@ -208,7 +224,7 @@ export function createGitAccountRouter(provider, manager) {
       const session = await _accountSession(req.user._id)
       res.json(await provider.api.listRepos(session, _query(req)))
     } catch (err) {
-      await _sendAccountError(req, res, err)
+      await _sendAccountError(provider, req, res, err)
     }
   }
 
@@ -224,7 +240,7 @@ export function createGitAccountRouter(provider, manager) {
       const { page } = _query(req)
       res.json(await provider.api.listBranches(session, { owner, name }, page))
     } catch (err) {
-      await _sendAccountError(req, res, err)
+      await _sendAccountError(provider, req, res, err)
     }
   }
 
@@ -235,7 +251,7 @@ export function createGitAccountRouter(provider, manager) {
       const list = await provider.api.listOrgs(session)
       res.json({ orgs: list, username: provider.usernameOf(session.creds) })
     } catch (err) {
-      await _sendAccountError(req, res, err)
+      await _sendAccountError(provider, req, res, err)
     }
   }
 
@@ -270,7 +286,7 @@ export function createGitAccountRouter(provider, manager) {
       })
       res.json(result)
     } catch (err) {
-      await _sendAccountError(req, res, err)
+      await _sendAccountError(provider, req, res, err)
     }
   }
 
@@ -292,6 +308,7 @@ export function createGitAccountRouter(provider, manager) {
       const requireLogin = AuthenticationController.requireLogin()
       // Created here, not at import, so nothing is set up unless the router is applied
       const importRateLimit = _rateLimit(`${provider.rateLimitPrefix}-import`, IMPORT_RATE_LIMIT)
+      const readRateLimit = _rateLimit(`${provider.rateLimitPrefix}-read`, READ_RATE_LIMIT)
       const paths = prefix => ({
         status: `${prefix}/status`,
         repos: `${prefix}/repos`,
@@ -302,13 +319,13 @@ export function createGitAccountRouter(provider, manager) {
       for (const prefix of [primary, ...aliases]) {
         const p = paths(prefix)
         webRouter.get(p.status, requireLogin, expressify(accountStatus))
-        webRouter.get(p.repos, requireLogin, expressify(repos))
-        webRouter.get(p.orgs, requireLogin, expressify(orgs))
+        webRouter.get(p.repos, requireLogin, readRateLimit, expressify(repos))
+        webRouter.get(p.orgs, requireLogin, readRateLimit, expressify(orgs))
         webRouter.post(p.unlink, requireLogin, expressify(unlink))
         webRouter.post(p.import, requireLogin, importRateLimit, expressify(importProject))
       }
       // Branches of a repository, one page at a time (primary path only)
-      webRouter.get(`${primary}/branches`, requireLogin, expressify(branches))
+      webRouter.get(`${primary}/branches`, requireLogin, readRateLimit, expressify(branches))
     },
   }
 }

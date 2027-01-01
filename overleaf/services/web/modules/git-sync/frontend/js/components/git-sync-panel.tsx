@@ -175,7 +175,7 @@ function GitSyncPanelInner({ provider }: Props) {
     status.syncState === 'error' && status.lastError && !actionError
       ? describeGitSyncError(
           new GitSyncRequestError(
-            status.lastError.message,
+            status.lastError.message ?? '',
             status.lastError.code,
             0,
             status.lastError.retryAt

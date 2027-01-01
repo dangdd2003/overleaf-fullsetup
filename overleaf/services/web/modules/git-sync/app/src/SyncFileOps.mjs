@@ -174,10 +174,18 @@ function _isEditConflict(err) {
 // Git has no empty folders. One that the deletions emptied goes when a new file
 // takes its name; a folder that still holds something is kept.
 async function _removeReplacedFolders(projectId, userId, newPaths, ctx) {
+  const added = new Set(newPaths)
+  // Whether a new file takes the name of this folder or of one above it
+  const isReplaced = relPath => {
+    for (let end = relPath.length; end > 0; end = relPath.lastIndexOf('/', end - 1)) {
+      if (added.has(relPath.slice(0, end))) return true
+    }
+    return false
+  }
   const { folders } = await ProjectEntityHandler.promises.getAllEntities(projectId)
   const replaced = folders
     .map(({ path: folderPath, folder }) => ({ relPath: folderPath.replace(/^\/+/, ''), folder }))
-    .filter(({ relPath }) => newPaths.some(p => relPath === p || relPath.startsWith(`${p}/`)))
+    .filter(({ relPath }) => isReplaced(relPath))
   const byPath = new Map(replaced.map(({ relPath, folder }) => [relPath, folder]))
   for (const relPath of _deepestFirst([...byPath.keys()])) {
     try {

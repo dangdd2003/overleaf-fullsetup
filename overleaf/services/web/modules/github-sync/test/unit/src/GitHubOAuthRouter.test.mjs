@@ -445,7 +445,7 @@ describe('GitHubOAuthRouter routes', function () {
     db.users.set('user-1', { accessToken: 'tok' })
     const routes = {}
     const webRouter = {
-      get: (path, auth, handler) => { routes[path] = handler },
+      get: (path, ...handlers) => { routes[path] = handlers.at(-1) },
       post: (path, auth, handler) => { routes[path] = handler },
     }
     router.apply(webRouter)
@@ -466,7 +466,7 @@ describe('GitHubOAuthRouter routes', function () {
     db.users.set('user-1', { accessToken: 'tok' })
     const routes = {}
     const webRouter = {
-      get: (path, auth, handler) => { routes[path] = handler },
+      get: (path, ...handlers) => { routes[path] = handlers.at(-1) },
       post: (path, auth, handler) => { routes[path] = handler },
     }
     router.apply(webRouter)

@@ -100,6 +100,26 @@ describe('<SyncedProjects/>', function () {
     expect(names(cloudTable())).to.deep.equal(['Thesis'])
   })
 
+  it('shows and filters a stopped Git repository', async function () {
+    const unlinked = { ...repo, projectId: 'p5', name: 'Unlinked', state: 'stopped' }
+    fetchMock.get(api, { projects: [repo, unlinked] })
+    render(<SyncedProjects onFlash={() => {}} />)
+    const row = await gitRow('Unlinked')
+    expect(row.getAllByText(en.cloud_sync_not_syncing)).to.not.be.empty
+    fireEvent.click(gitTable().getByRole('button', { name: en.status }))
+    fireEvent.click(await gitTable().findByRole('menuitem', { name: new RegExp(en.cloud_sync_not_syncing) }))
+    expect(names(gitTable())).to.deep.equal(['Unlinked'])
+  })
+
+  it('translates the reason of a Git row whose account moved to another server', async function () {
+    const moved = { ...repo, state: 'failed', error: { code: 'server_changed', message: 'raw' } }
+    fetchMock.get(api, { projects: [moved] })
+    render(<SyncedProjects onFlash={() => {}} />)
+    const row = await gitRow('Slides')
+    row.getByText(en.git_sync_server_changed.replace('__provider__', 'GitHub'))
+    expect(row.queryByText('raw')).to.equal(null)
+  })
+
   it('syncs every syncable service of a project with one request each', async function () {
     fetchMock.get(api, { projects: [thesis, thesisDrive, stopped] })
     fetchMock.postOnce('/project/p1/dropbox/sync', { ok: true })

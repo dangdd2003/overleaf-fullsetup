@@ -162,6 +162,68 @@ describe('NewProjectGitModalWrapper', function () {
     })
   })
 
+  const options = () =>
+    Array.from((screen.getByLabelText('Branch') as HTMLSelectElement).options, o => o.value)
+  const open = async (name: string) =>
+    fireEvent.click(await screen.findByRole('button', { name: `Import octo/${name}` }))
+  const branchesUrl = (name: string, page = 1) =>
+    `/auth/gitlab/branches?owner=octo&name=${name}&page=${page}`
+
+  it('keeps a default branch from a later page selected and lists it once', async function () {
+    fetchMock.get('/auth/gitlab/repos?search=&page=1', { repos: [repo('paper')], hasMore: false })
+    fetchMock.get(branchesUrl('paper'), { branches: ['alpha', 'beta'], hasMore: true })
+    fetchMock.get(branchesUrl('paper', 2), { branches: ['main', 'zeta'], hasMore: false })
+    wrap(<NewProjectGitModalWrapper provider={provider} onHide={() => {}} />)
+    await open('paper')
+    await screen.findByRole('option', { name: 'alpha' })
+    const select = screen.getByLabelText('Branch') as HTMLSelectElement
+    expect(select.value).to.equal('main')
+    fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
+    await screen.findByRole('option', { name: 'zeta' })
+    expect(options()).to.deep.equal(['main', 'alpha', 'beta', 'zeta'])
+    expect(select.value).to.equal('main')
+  })
+
+  it('falls back to the first branch when the full list lacks the default', async function () {
+    fetchMock.get('/auth/gitlab/repos?search=&page=1', { repos: [repo('paper')], hasMore: false })
+    fetchMock.get(branchesUrl('paper'), { branches: ['alpha'], hasMore: false })
+    wrap(<NewProjectGitModalWrapper provider={provider} onHide={() => {}} />)
+    await open('paper')
+    await screen.findByRole('option', { name: 'alpha' })
+    expect(options()).to.deep.equal(['alpha'])
+    expect((screen.getByLabelText('Branch') as HTMLSelectElement).value).to.equal('alpha')
+  })
+
+  // A response the test releases when it wants to
+  const held = (body: object) => {
+    let release = () => {}
+    const response = new Promise(resolve => {
+      release = () => resolve(body)
+    })
+    return { response, release: () => release() }
+  }
+  const settle = () => new Promise(resolve => window.setTimeout(resolve, 20))
+
+  for (const page of [1, 2]) {
+    it(`ignores a late page ${page} of branches of an earlier repository`, async function () {
+      fetchMock.get('/auth/gitlab/repos?search=&page=1', { repos: [repo('a'), repo('b')], hasMore: false })
+      const late = held({ branches: ['old'], hasMore: false })
+      if (page === 2) fetchMock.get(branchesUrl('a'), { branches: ['main'], hasMore: true })
+      fetchMock.get(branchesUrl('a', page), late.response)
+      fetchMock.get(branchesUrl('b'), { branches: ['main'], hasMore: false })
+      wrap(<NewProjectGitModalWrapper provider={provider} onHide={() => {}} />)
+      await open('a')
+      if (page === 2) fireEvent.click(await screen.findByRole('button', { name: 'Load more' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+      await open('b')
+      await screen.findByRole('option', { name: 'main' })
+      late.release()
+      await settle()
+      expect(options()).to.deep.equal(['main'])
+      expect((screen.getByLabelText('Branch') as HTMLSelectElement).value).to.equal('main')
+    })
+  }
+
   it('marks a repository without branches as empty and does not import it', async function () {
     fetchMock.get('/auth/gitlab/repos?search=&page=1', { repos: [repo('blank')], hasMore: false })
     fetchMock.get('/auth/gitlab/branches?owner=octo&name=blank&page=1', { branches: [], hasMore: false })
@@ -208,6 +270,8 @@ describe('NewProjectGitModalWrapper', function () {
     wrap(<NewProjectGitModalWrapper provider={provider} onHide={() => {}} />)
     expect(await screen.findByText('Link your GitLab account to choose a repository.')).to.exist
     expect(screen.queryByRole('button', { name: /^Import/ })).to.equal(null)
+    const settings = screen.getByRole('link', { name: 'Open account settings' })
+    expect(settings.getAttribute('href')).to.equal('/user/settings#project-sync')
   })
 
   it('explains a rate limit with the local retry time', async function () {

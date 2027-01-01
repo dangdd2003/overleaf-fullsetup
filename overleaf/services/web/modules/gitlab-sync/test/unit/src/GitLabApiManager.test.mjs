@@ -71,6 +71,42 @@ describe('GitLab API manager', function () {
       expect(fetch).not.toHaveBeenCalled()
     })
 
+    it('never contacts a stored address on another port', async function () {
+      guarded.request.mockClear()
+      const err = await GitLabApiManager.promises
+        .getUser({ token: 'tok', serverUrl: 'https://git.example.org:8443' })
+        .catch(e => e)
+      expect(err.code).toBe('invalid_server_address')
+      expect(guarded.request).not.toHaveBeenCalled()
+    })
+
+    it('reads every page of groups, up to ten', async function () {
+      guarded.request.mockClear()
+      guarded.request.mockImplementation(async url => {
+        const page = Number(new URL(url).searchParams.get('page'))
+        return reply([{ full_path: `group${page}`, id: page }], { 'x-next-page': String(page + 1) })
+      })
+      const owners = await GitLabApiManager.promises.listOwners(OWN)
+      expect(owners).toHaveLength(10)
+      expect(owners.at(-1)).toEqual({ login: 'group10', id: 10 })
+      expect(guarded.request).toHaveBeenCalledTimes(10)
+      guarded.request.mockReset()
+    })
+
+    it('caps a reply and drops malformed names', async function () {
+      guarded.request.mockClear()
+      guarded.request.mockResolvedValue(reply([{ name: 'main' }, { name: '../x' }, { name: 5 }]))
+      const repo = { owner: 'alice', name: 'paper' }
+      expect((await GitLabApiManager.promises.listBranches(OWN, repo)).branches).toEqual(['main'])
+      expect(guarded.request.mock.lastCall[1].maxBytes).toBe(4 * 1024 * 1024)
+      guarded.request.mockResolvedValue(reply([{ full_path: 'team', id: 1 }, { full_path: 'a/../b', id: 2 }]))
+      expect(await GitLabApiManager.promises.listOwners(OWN)).toEqual([{ login: 'team', id: 1 }])
+      guarded.request.mockResolvedValue(reply({ commits: [{}] }))
+      expect(await GitLabApiManager.promises.countIncoming(OWN, repo, 'abcdef1', 'main')).toBe(1)
+      expect(guarded.request.mock.lastCall[1].maxBytes).toBe(4 * 1024 * 1024)
+      guarded.request.mockReset()
+    })
+
     it('maps its errors like those of GitLab.com, and keeps a refused address', async function () {
       for (const [err, code] of [
         [httpError({ status: 401, body: '' }), 'reconnect_required'],
