@@ -38,8 +38,9 @@ const PAGE_PARAM_REGEX = /^[1-9]\d{0,6}$/
 const SEARCH_QUERY_MAX = 100
 const META_DESCRIPTION_MAX = 155
 
-const MEDIA_CACHE_CONTROL = 'public, max-age=86400'
-const FALLBACK_MEDIA_CACHE_CONTROL = 'public, max-age=3600'
+// Private: a CDN must not hand these files to visitors who are not logged in
+const MEDIA_CACHE_CONTROL = 'private, max-age=86400'
+const FALLBACK_MEDIA_CACHE_CONTROL = 'private, max-age=3600'
 const DATA_URI_REGEX =
   /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/i
 

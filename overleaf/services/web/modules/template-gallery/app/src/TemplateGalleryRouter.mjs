@@ -98,22 +98,15 @@ export function apply(webRouter) {
   publishRateLimit ??= adminRateLimit('template-gallery-publish', 10)
   const requireLogin = AuthenticationController.requireLogin()
 
-  if (
-    typeof AuthenticationController.addEndpointToLoginWhitelist === 'function'
-  ) {
-    AuthenticationController.addEndpointToLoginWhitelist(
-      /^\/(?:latex\/(?:templates|examples)|articles|gallery|templates)(?!\/.*\/open(?:\/|$|\?))(?:\/.*)?$/
-    )
-  }
-
   const ensureSiteAdminHtml =
     typeof AuthorizationMiddleware.ensureUserIsSiteAdmin === 'function'
       ? AuthorizationMiddleware.ensureUserIsSiteAdmin
       : requireSiteAdminJson
 
-  // Public gallery pages, same URL space as overleaf.com. Listing, tag and
-  // media routes come first so that e.g. /latex/templates/tagged/presentation
-  // (a 12-letter tag) never reaches the item routes.
+  // Gallery pages, same URL space as overleaf.com. They need a login unless
+  // OVERLEAF_ALLOW_PUBLIC_ACCESS is on. Listing, tag and media routes come
+  // first so that e.g. /latex/templates/tagged/presentation (a 12-letter tag)
+  // never reaches the item routes.
   for (const scope of SCOPES) {
     const base = scopeBase(scope)
     webRouter.get(base, GalleryController.renderScopeRoot(scope))

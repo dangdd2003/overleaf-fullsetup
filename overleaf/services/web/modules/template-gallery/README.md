@@ -29,6 +29,10 @@ apart. A 403, 429, 503, browser verification challenge or `Retry-After` pauses
 all Overleaf routes for at least five minutes or the longer specified delay.
 This is not a cluster-wide limit. Algolia and S3 have separate handling.
 
+The gallery needs a login, like the rest of the site. Set
+`OVERLEAF_ALLOW_PUBLIC_ACCESS=true` to open it to everyone; that setting turns
+off the login check for the whole site, not only for the gallery.
+
 Everything else is fixed in `app/src/TemplateGalleryDefaults.mjs`. Admins set
 the rest through the admin API under `/admin/templates/api`:
 

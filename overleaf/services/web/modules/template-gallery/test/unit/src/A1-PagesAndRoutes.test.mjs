@@ -627,44 +627,41 @@ describe('A1 TemplateGalleryRouter & GalleryController', function () {
     expect(touchedCore).toBe(false)
   })
 
-  it('registers global login whitelist excluding /open routes with and without trailing slash', function () {
-    let capturedRegex = null
-    const origAdd = AuthenticationController.addEndpointToLoginWhitelist
-    AuthenticationController.addEndpointToLoginWhitelist = vi.fn(re => {
-      capturedRegex = re
+  it.each([
+    '/latex/templates',
+    '/latex/templates/recent/page/2',
+    '/latex/templates/tagged/cv',
+    '/latex/templates/thesis/gwtjmqdbfxgm',
+    '/latex/templates/thesis/gwtjmqdbfxgm.pdf',
+    '/latex/templates/thesis/gwtjmqdbfxgm/open',
+    '/latex/examples',
+    '/articles',
+    '/gallery',
+    '/gallery/_media/gwtjmqdbfxgm/thumb.jpg',
+    '/gallery/api/search',
+    '/templates',
+    '/templates/t/my-template',
+  ])('sends a visitor who is not logged in from %s to /login', function (path) {
+    TemplateGalleryRouter.apply({
+      get: vi.fn(),
+      post: vi.fn(),
+      patch: vi.fn(),
+      delete: vi.fn(),
+      use: vi.fn(),
     })
-    try {
-      TemplateGalleryRouter.apply({
-        get: vi.fn(),
-        post: vi.fn(),
-        patch: vi.fn(),
-        delete: vi.fn(),
-        use: vi.fn(),
-      })
-      expect(capturedRegex).toBeInstanceOf(RegExp)
-      // Public routes match whitelist
-      expect(capturedRegex.test('/latex/templates')).toBe(true)
-      expect(capturedRegex.test('/latex/templates/thesis/gwtjmqdbfxgm')).toBe(
-        true
-      )
-      expect(capturedRegex.test('/templates/t/my-template')).toBe(true)
-      expect(capturedRegex.test('/articles')).toBe(true)
-      expect(capturedRegex.test('/gallery')).toBe(true)
-      // Open routes must NOT match whitelist (must require authentication)
-      expect(
-        capturedRegex.test('/latex/templates/thesis/gwtjmqdbfxgm/open')
-      ).toBe(false)
-      expect(
-        capturedRegex.test('/latex/templates/thesis/gwtjmqdbfxgm/open/')
-      ).toBe(false)
-      expect(
-        capturedRegex.test('/latex/templates/thesis/gwtjmqdbfxgm/open?cid=123')
-      ).toBe(false)
-      expect(capturedRegex.test('/templates/t/my-template/open')).toBe(false)
-      expect(capturedRegex.test('/templates/t/my-template/open/')).toBe(false)
-    } finally {
-      AuthenticationController.addEndpointToLoginWhitelist = origAdd
+    const req = {
+      path,
+      url: path,
+      query: {},
+      headers: {},
+      session: {},
+      accepts: () => 'html',
     }
+    const res = { redirect: vi.fn() }
+    const next = vi.fn()
+    AuthenticationController.requireGlobalLogin(req, res, next)
+    expect(next).not.toHaveBeenCalled()
+    expect(res.redirect).toHaveBeenCalledWith('/login')
   })
 
   it('renders scope root, redirects /recent/page/1, and rejects invalid page params', async function () {
@@ -927,6 +924,7 @@ describe('A1 TemplateGalleryRouter & GalleryController', function () {
       res304
     )
     expect(res304.statusCode).toBe(304)
+    expect(res304.headers['Cache-Control']).toBe('private, max-age=86400')
 
     // Data URI fallback when blob is absent
     BlobStore.exists.mockResolvedValue(false)
