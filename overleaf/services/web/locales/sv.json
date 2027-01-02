@@ -7832,6 +7832,7 @@
   "git_sync_merge_continued": "Sammanslagningen fortsatte.",
   "git_sync_no_new_commits": "Inga nya commits i __provider__ sedan senaste sammanslagningen.",
   "git_sync_no_repositories": "Inga repositories hittades.",
+  "git_sync_open_account_settings": "Öppna kontoinställningar",
   "git_sync_rate_limited": "Gränsen för __provider__ har nåtts. Försök igen senare.",
   "git_sync_rate_limited_until": "Gränsen för __provider__ har nåtts. Försök igen kl. __time__.",
   "git_sync_reconnect": "Anslut __provider__ igen",

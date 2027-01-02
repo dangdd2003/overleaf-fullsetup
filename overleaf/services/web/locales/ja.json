@@ -7734,6 +7734,7 @@
   "git_sync_merge_continued": "マージを続行しました。",
   "git_sync_no_new_commits": "前回のマージ以降、__provider__ に新しいコミットはありません。",
   "git_sync_no_repositories": "リポジトリが見つかりません。",
+  "git_sync_open_account_settings": "アカウント設定を開く",
   "git_sync_rate_limited": "__provider__ の利用制限に達しました。後でもう一度お試しください。",
   "git_sync_rate_limited_until": "__provider__ の利用制限に達しました。__time__ に再試行してください。",
   "git_sync_reconnect": "__provider__ に再接続",

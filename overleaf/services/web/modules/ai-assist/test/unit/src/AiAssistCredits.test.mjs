@@ -142,22 +142,32 @@ describe('personal AI credits', () => {
   })
 
   it('holds back the monthly credits of the site until the account email is confirmed', async () => {
-    for (const monthlyAllowance of [null, 40]) {
-      let unconfirmed = true
-      const s = service({
-        getCreditsConfig: async () => ({ monthlyAllowance, topUpExpiryDays: null }),
-        isEmailUnconfirmed: async () => unconfirmed,
-        getUnconfirmedUsers: async uids => new Set(unconfirmed ? uids : []),
-      })
-      const held = { allowance: 0, customAllowance: null, remaining: 0, emailConfirmationRequired: true }
-      expect(await s.getCredits(uid)).toMatchObject(held)
-      expect(await s.getCreditsForUsers([uid])).toMatchObject([held])
-      await assert.rejects(s.debitCredits(uid, 1), { name: 'CreditExhaustedError' })
-      unconfirmed = false
-      const free = { allowance: monthlyAllowance, remaining: monthlyAllowance, emailConfirmationRequired: false }
-      expect(await s.getCredits(uid)).toMatchObject(free)
-      expect(await s.getCreditsForUsers([uid])).toMatchObject([free])
-    }
+    let unconfirmed = true
+    const s = service({
+      getCreditsConfig: async () => ({ monthlyAllowance: 40, topUpExpiryDays: null }),
+      isEmailUnconfirmed: async () => unconfirmed,
+      getUnconfirmedUsers: async uids => new Set(unconfirmed ? uids : []),
+    })
+    const held = { allowance: 0, customAllowance: null, remaining: 0, emailConfirmationRequired: true }
+    expect(await s.getCredits(uid)).toMatchObject(held)
+    expect(await s.getCreditsForUsers([uid])).toMatchObject([held])
+    await assert.rejects(s.debitCredits(uid, 1), { name: 'CreditExhaustedError' })
+    unconfirmed = false
+    const free = { allowance: 40, remaining: 40, emailConfirmationRequired: false }
+    expect(await s.getCredits(uid)).toMatchObject(free)
+    expect(await s.getCreditsForUsers([uid])).toMatchObject([free])
+  })
+
+  it('holds back nothing from an unconfirmed account on a site without a monthly limit', async () => {
+    const s = service({
+      getCreditsConfig: async () => ({ monthlyAllowance: null, topUpExpiryDays: null }),
+      isEmailUnconfirmed: async () => true,
+      getUnconfirmedUsers: async uids => new Set(uids),
+    })
+    const free = { allowance: null, remaining: null, emailConfirmationRequired: false }
+    expect(await s.getCredits(uid)).toMatchObject(free)
+    expect(await s.getCreditsForUsers([uid])).toMatchObject([free])
+    expect(await s.debitCredits(uid, 1)).toMatchObject({ used: 1, remaining: null })
   })
 
   it('does not hold back what an admin gave a user', async () => {

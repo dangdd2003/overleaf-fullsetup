@@ -7714,6 +7714,7 @@
   "git_sync_merge_continued": "Slučování pokračovalo.",
   "git_sync_no_new_commits": "Od posledního sloučení nejsou v __provider__ žádné nové commity.",
   "git_sync_no_repositories": "Nebyly nalezeny žádné repozitáře.",
+  "git_sync_open_account_settings": "Otevřít nastavení účtu",
   "git_sync_rate_limited": "Byl dosažen limit __provider__. Zkuste to později.",
   "git_sync_rate_limited_until": "Byl dosažen limit __provider__. Zkuste to znovu v __time__.",
   "git_sync_reconnect": "Znovu propojit __provider__",

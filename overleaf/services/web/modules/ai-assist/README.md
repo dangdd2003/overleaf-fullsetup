@@ -232,7 +232,7 @@ Every AI call uses the administrator's provider and is charged to the user who m
 
 **The month.** A user's credit month starts on the monthly anniversary of the signup date (UTC); in shorter months it moves to the last day. Unused monthly credits do not roll over. A user without credit data has the site's allowance and nothing used, so no migration is needed.
 
-**Confirmed email.** On a site with public registration and outgoing email, the monthly credits wait until the user has confirmed the email address of the account, so that throwaway accounts cannot use the AI provider. The AI features then offer **Send confirmation code** in place. Monthly credits that an administrator set for that user, and wallet credits, can be used without it.
+**Confirmed email.** On a site with public registration, outgoing email and a monthly allowance, the monthly credits wait until the user has confirmed the email address of the account, so that throwaway accounts cannot use the AI provider. The AI features then offer **Send confirmation code** in place. Monthly credits that an administrator set for that user, and wallet credits, can be used without it.
 
 **What is charged**
 

@@ -312,10 +312,7 @@ const UserPagesController = {
       newTemplateData.templateName = req.session.templateData.templateName
     }
 
-    const template = Features.hasFeature('public-registration')
-      ? 'user/registerCiam'
-      : 'user/register'
-    res.render(template, {
+    res.render('user/register', {
       title: 'register',
       sharedProjectData,
       newTemplateData,

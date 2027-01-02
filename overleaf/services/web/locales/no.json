@@ -7722,6 +7722,7 @@
   "git_sync_merge_continued": "Flettingen fortsatte.",
   "git_sync_no_new_commits": "Ingen nye commits i __provider__ siden forrige fletting.",
   "git_sync_no_repositories": "Fant ingen repositories.",
+  "git_sync_open_account_settings": "Åpne kontoinnstillinger",
   "git_sync_rate_limited": "__provider__-grensen er nådd. Prøv igjen senere.",
   "git_sync_rate_limited_until": "__provider__-grensen er nådd. Prøv igjen kl. __time__.",
   "git_sync_reconnect": "Koble til __provider__ på nytt",

@@ -7722,6 +7722,7 @@
   "git_sync_merge_continued": "Birleştirmeye devam edildi.",
   "git_sync_no_new_commits": "Son birleştirmeden bu yana __provider__ üzerinde yeni commit yok.",
   "git_sync_no_repositories": "Depo bulunamadı.",
+  "git_sync_open_account_settings": "Hesap ayarlarını aç",
   "git_sync_rate_limited": "__provider__ sınırına ulaşıldı. Daha sonra tekrar deneyin.",
   "git_sync_rate_limited_until": "__provider__ sınırına ulaşıldı. __time__ zamanında tekrar deneyin.",
   "git_sync_reconnect": "__provider__ bağlantısını yenile",

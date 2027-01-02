@@ -11,8 +11,8 @@ on:
       - overleaf/server-ce/texlive/20[0-9][0-9]/**
       - overleaf/server-ce/texlive/base/**
   schedule:
-    # 02:00 on the 1st of every month, Vietnam time (UTC+7 = 19:00 UTC on the last day of the previous month)
-    - cron: '0 19 28-31 * *'
+    # 00:00 UTC on the 1st of every month
+    - cron: '0 0 1 * *'
   workflow_dispatch:
     inputs:
       years:
@@ -48,7 +48,6 @@ jobs:
       actions: read
       contents: read
     outputs:
-      run: ${{ steps.gate.outputs.run }}
       no_cache: ${{ steps.select.outputs.no_cache }}
       years: ${{ steps.select.outputs.years }}
       bases: ${{ steps.select.outputs.bases }}
@@ -58,20 +57,10 @@ jobs:
       date: ${{ steps.map.outputs.date }}
       registry: ${{ steps.map.outputs.registry }}
     steps:
-      - id: gate
-        run: |
-          if [[ $GITHUB_EVENT_NAME == schedule && $(TZ=Asia/Ho_Chi_Minh date +%d) != 01 ]]; then
-            echo "Not the 1st of the month in Vietnam time; skipping scheduled rebuild."
-            echo "run=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          fi
       - uses: actions/checkout@v7.0.1
-        if: steps.gate.outputs.run == 'true'
         with:
           sparse-checkout: overleaf/server-ce/texlive
       - id: map
-        if: steps.gate.outputs.run == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -100,13 +89,12 @@ jobs:
             echo "registry=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
           } | tee -a "$GITHUB_OUTPUT"
       - id: filter
-        if: steps.gate.outputs.run == 'true' && github.event_name == 'push' && steps.map.outputs.last != ''
+        if: github.event_name == 'push' && steps.map.outputs.last != ''
         uses: dorny/paths-filter@v4.0.3
         with:
           base: ${{ steps.map.outputs.last }}
           filters: ${{ steps.map.outputs.filters }}
       - id: select
-        if: steps.gate.outputs.run == 'true'
         env:
           CHANGES: ${{ steps.filter.outputs.changes }}
           VERSIONS: ${{ steps.map.outputs.versions }}
@@ -131,7 +119,7 @@ jobs:
   fonts:
     name: Google Fonts (${{ matrix.arch }})
     needs: plan
-    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.bases != '[]'
+    if: needs.plan.outputs.bases != '[]'
     strategy:
       fail-fast: false
       matrix:
@@ -179,7 +167,7 @@ jobs:
     name: Ubuntu ${{ matrix.version }} (${{ matrix.arch }})
     needs: [plan, fonts]
     # Also after a failed fonts job, which only fills a cache: the fonts are then built here
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run == 'true' && needs.plan.outputs.bases != '[]' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.bases != '[]' }}
     strategy:
       fail-fast: false
       matrix:
@@ -328,7 +316,7 @@ jobs:
     name: Publish Ubuntu ${{ matrix.version }}
     needs: [plan, base]
     # Also after a failed build: the other bases are published
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run == 'true' && needs.plan.outputs.bases != '[]' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.bases != '[]' }}
     strategy:
       fail-fast: false
       matrix:
@@ -387,7 +375,7 @@ jobs:
     # Starts as soon as base digests are uploaded (in parallel with publish-base)
     needs: [plan, base]
     # Also after a failed base: the years on the other bases are built
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run == 'true' && needs.plan.outputs.years != '[]' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.years != '[]' }}
     strategy:
       fail-fast: false
       matrix:
@@ -410,7 +398,7 @@ jobs:
     name: Publish ${{ matrix.year }}
     needs: [plan, build]
     # Also after a failed build: the other years are published
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run == 'true' && needs.plan.outputs.years != '[]' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.years != '[]' }}
     strategy:
       fail-fast: false
       matrix:

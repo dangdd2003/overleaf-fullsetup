@@ -144,6 +144,7 @@ describe('Account credit usage', function () {
     expect(view.getByText('1,234 of ∞ credits used')).to.exist
     // The monthly credits and the total
     expect(view.getAllByText('Unlimited')).to.have.length(2)
+    expect(view.queryByText('Top-up wallet')).to.be.null
     expect(view.queryByRole('meter')).to.be.null
     expect(dialog.textContent).not.to.include('%')
     expect(view.queryByRole('button', { name: 'Request more credits' })).to.be.null

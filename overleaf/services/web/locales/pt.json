@@ -7765,6 +7765,7 @@
   "git_sync_merge_continued": "Mesclagem retomada.",
   "git_sync_no_new_commits": "Nenhum novo commit no __provider__ desde a última mesclagem.",
   "git_sync_no_repositories": "Nenhum repositório encontrado.",
+  "git_sync_open_account_settings": "Abrir configurações da conta",
   "git_sync_rate_limited": "Limite de __provider__ atingido. Tente novamente mais tarde.",
   "git_sync_rate_limited_until": "Limite de __provider__ atingido. Tente novamente às __time__.",
   "git_sync_reconnect": "Reconectar ao __provider__",

@@ -1,3 +1,13 @@
+.auth-aux-logo {
+  position: absolute;
+  top: var(--spacing-06);
+  left: var(--spacing-06);
+
+  img {
+    height: 40px;
+  }
+}
+
 .auth-aux-container {
   padding: calc($header-height + $spacing-11) var(--spacing-04) 0;
   max-width: 400px;
@@ -11,6 +21,10 @@
     padding: 0;
     text-align: left;
   }
+}
+
+.auth-aux-new-password ~ .notification {
+  margin-top: var(--spacing-04);
 }
 
 .login-register-container {

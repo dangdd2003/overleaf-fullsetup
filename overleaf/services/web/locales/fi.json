@@ -7714,6 +7714,7 @@
   "git_sync_merge_continued": "Yhdistämistä jatkettiin.",
   "git_sync_no_new_commits": "Ei uusia committeja palvelussa __provider__ edellisen yhdistämisen jälkeen.",
   "git_sync_no_repositories": "Tietovarastoja ei löytynyt.",
+  "git_sync_open_account_settings": "Avaa tilin asetukset",
   "git_sync_rate_limited": "__provider__-raja on saavutettu. Yritä myöhemmin uudelleen.",
   "git_sync_rate_limited_until": "__provider__-raja on saavutettu. Yritä uudelleen klo __time__.",
   "git_sync_reconnect": "Yhdistä __provider__ uudelleen",

@@ -1,16 +1,11 @@
 extends ../layout-website-redesign
 include ../_mixins/recaptcha
-include ../_mixins/ciam_mixins
 
 block vars
-	- var suppressNavbar = true
-	- var suppressFooter = true
-	- var suppressSkipToContent = true
 	- isWebsiteRedesign = true
 
 block content
 	- var showCaptcha = settings.recaptcha && settings.recaptcha.siteKey && !(settings.recaptcha.disabled && settings.recaptcha.disabled.login)
-	- var customLogo = settings.nav && (settings.nav.custom_logo_light || settings.nav.custom_logo)
 
 	if showCaptcha
 		script(
@@ -26,104 +21,55 @@ block content
 			data-badge='inline'
 		)
 
-	.ciam-enabled.ciam-layout.login-container(
-		data-ol-captcha-retry-trigger-area=''
-	)
-		header.ciam-logo
-			if customLogo
-				a.brand.ciam-image-link(href='/' aria-label=settings.appName style=`background-image:url("${customLogo}")`)
-			else
-				a.brand.overleaf-ds-logo.ciam-image-link(href='/' aria-label=settings.appName)
-
-		.ciam-container
-			main#main-content.ciam-card
-				if login_support_title
-					h1 !{login_support_title}
-				else
-					h1 #{translate('log_in')}
-				form(
-					name='loginForm'
-					captcha-action-name=showCaptcha ? 'login' : false
-					data-ciam-form
-					data-ol-async-form
-					action='/login'
-					method='POST'
-					captcha=showCaptcha ? '' : false
-				)
-					input(name='_csrf' type='hidden' value=csrfToken)
-					.ciam-login-register-error-container
+	main#main-content.content(data-ol-captcha-retry-trigger-area='')
+		.container
+			.row
+				.col-lg-6.offset-lg-3.col-xl-4.offset-xl-4
+					.page-header
+						if login_support_title
+							h1 !{login_support_title}
+						else
+							h1 #{translate("log_in")} 
+					form(
+						name='loginForm'
+						captcha-action-name=showCaptcha ? 'login' : false
+						data-ol-async-form
+						action='/login'
+						method='POST'
+						captcha=showCaptcha ? '' : false
+					)
+						input(name='_csrf' type='hidden' value=csrfToken)
 						+formMessagesNewStyle
-						+ciamCustomFormDangerMessage('invalid-password-retry-or-reset')
-							| !{translate('email_or_password_wrong_try_again_or_reset', {}, [{name: 'a', attrs: {href: '/user/password/reset', 'aria-describedby': 'resetPasswordDescription'}}])}
+						+customFormMessageNewStyle('invalid-password-retry-or-reset', 'danger')
+							| !{translate('email_or_password_wrong_try_again_or_reset', {}, [{ name: 'a', attrs: { href: '/user/password/reset', 'aria-describedby': 'resetPasswordDescription' } }])}
 							span.visually-hidden(id='resetPasswordDescription')
 								| #{translate('reset_password_link')}
-						+ciamCustomFormDangerMessage('password-compromised')
+						+customFormMessageNewStyle('password-compromised')
 							| !{translate('password_compromised_try_again_or_use_known_device_or_reset', {}, [{name: 'a', attrs: {href: 'https://haveibeenpwned.com/passwords', rel: 'noopener noreferrer', target: '_blank'}}, {name: 'a', attrs: {href: '/user/password/reset', target: '_blank'}}])}.
-
-					.form-group.form-group-ds.text-start
-						label(for='email') #{translate('email')}
-						input#email.form-control.form-control-ds.form-control-lg(
-							name='email'
-							type='email'
-							required
-							autocomplete='username'
-							autofocus='true'
-						)
-
-					.form-group.form-group-ds.text-start
-						label(for='password') #{translate('password')}
-						.form-group-password.ciam-password-group
-							.form-group-password-input
-								.form-complex-input-container
-									input#password.form-control.form-control-ds.form-control-lg(
-										name='password'
-										type='password'
-										required
-										autocomplete='current-password'
-										data-ol-password-visibility-target
-									)
-									button.visibility-toggle(
-										type='button'
-										data-ol-password-visibility-toggle='visibilityOn'
-										aria-controls='password'
-										aria-label=translate('turn_on_password_visibility')
-									)
-										ph-eye.form-input-icon-ds
-									button.visibility-toggle(
-										type='button'
-										data-ol-password-visibility-toggle='visibilityOff'
-										aria-controls='password'
-										aria-label=translate('turn_off_password_visibility')
-										hidden
-									)
-										ph-eye-slash.form-input-icon-ds
-
-					.form-group.form-group-ds.actions
-						button.btn.btn-ds.btn-lg.btn-primary.w-100(
-							type='submit'
-							data-ol-disabled-inflight
-							data-ol-spinner-inflight
-						)
-							+ciamButtonContentLoading(`${translate('logging_in')}…`)= translate('log_in')
-
-					p.ciam-login-text.ciam-login-register-text
-						a(href='/user/password/reset') #{translate('forgot_password')}
-
-					if hasFeature('public-registration')
-						p.ciam-login-text
-							| #{translate('dont_have_account')}
-							|
-							a(href='/register') #{translate('register')}
-
-				if login_support_text || showCaptcha
-					.ciam-disclaimers
+						.form-group
+							label(for='email') #{translate("email")}
+							input#email.form-control(
+								name='email'
+								type='email'
+								required
+								autofocus='true'
+								autocomplete='username'
+							)
+						.form-group
+							label(for='password') #{translate("password")}
+							input#password.form-control(
+								name='password'
+								type='password'
+								autocomplete='current-password'
+								required
+							)
+						.actions
+							button.btn-primary.btn(type='submit' data-ol-disabled-inflight)
+								span(data-ol-inflight='idle') #{translate("login")}
+								span(hidden data-ol-inflight='pending') #{translate("logging_in")}…
+							a.float-end(href='/user/password/reset') #{translate("forgot_your_password")}?
 						if login_support_text
-							p !{login_support_text}
-						if showCaptcha
-							+ciamRecaptchaConditions
-
-		if settings.enableLegalPage
-			footer
-				.footer-links
-					a(href='/legal#Privacy') #{translate('privacy')}
-					a(href='/legal#Terms') #{translate('terms')}
+							hr
+							p.text-center !{login_support_text}
+					if showCaptcha
+						+recaptchaConditions

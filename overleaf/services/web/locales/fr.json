@@ -7961,6 +7961,7 @@
   "git_sync_merge_continued": "Fusion reprise.",
   "git_sync_no_new_commits": "Aucun nouveau commit dans __provider__ depuis la dernière fusion.",
   "git_sync_no_repositories": "Aucun dépôt trouvé.",
+  "git_sync_open_account_settings": "Ouvrir les paramètres du compte",
   "git_sync_rate_limited": "Limite de __provider__ atteinte. Réessayez plus tard.",
   "git_sync_rate_limited_until": "Limite de __provider__ atteinte. Réessayez à __time__.",
   "git_sync_reconnect": "Reconnecter __provider__",

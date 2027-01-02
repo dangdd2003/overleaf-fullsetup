@@ -187,10 +187,12 @@ export function CreditUsage({
             />
           </span>
         </div>
-        <div className="credit-usage-row">
-          <span>{t('ai_assist_topup_wallet')}</span>
-          <span>{formatCreditBalance(balance.topUpRemaining, i18n.language)}</span>
-        </div>
+        {(balance.allowance !== null || balance.topUpRemaining > 0) && (
+          <div className="credit-usage-row">
+            <span>{t('ai_assist_topup_wallet')}</span>
+            <span>{formatCreditBalance(balance.topUpRemaining, i18n.language)}</span>
+          </div>
+        )}
         {expiry && (
           <div className="credit-usage-note">
             {t('ai_assist_next_expiry', { date: expiry })}

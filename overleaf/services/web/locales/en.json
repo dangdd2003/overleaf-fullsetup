@@ -8471,6 +8471,7 @@
   "git_sync_merge_continued": "Merge continued.",
   "git_sync_no_new_commits": "No new commits in __provider__ since last merge.",
   "git_sync_no_repositories": "No repositories found.",
+  "git_sync_open_account_settings": "Open account settings",
   "git_sync_rate_limited": "__provider__ rate limit reached. Try again later.",
   "git_sync_rate_limited_until": "__provider__ rate limit reached. Try again at __time__.",
   "git_sync_reconnect": "Reconnect __provider__",

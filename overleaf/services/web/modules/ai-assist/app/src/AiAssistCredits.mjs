@@ -244,9 +244,11 @@ export function createCreditService({
     const cycle = await resolveLedger(coll, uid, instant, getSignupAnchor,
       loaded?.states.get(`${uid}:current`))
     // The site's monthly credits wait until the account email is confirmed
-    // (anti-abuse). What an admin gave this user does not.
+    // (anti-abuse). What an admin gave this user does not, nor does a site
+    // without a monthly limit.
     const emailConfirmationRequired =
       cycle.allowance == null &&
+      config.monthlyAllowance != null &&
       (loaded ? loaded.unconfirmed.has(uid) : await isEmailUnconfirmed(uid))
     return {
       ...cycle,

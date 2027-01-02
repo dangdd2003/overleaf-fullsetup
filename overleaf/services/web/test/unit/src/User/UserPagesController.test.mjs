@@ -261,10 +261,6 @@ describe('UserPagesController', function () {
       path.dirname(fileURLToPath(import.meta.url)),
       '../../../../app/views/user/register.pug'
     )
-    const registerCiamTemplatePath = path.resolve(
-      path.dirname(fileURLToPath(import.meta.url)),
-      '../../../../app/views/user/registerCiam.pug'
-    )
 
     function renderRegisterTemplate(ctx, { publicRegistration, settings = {} }) {
       ctx.UserPagesController.registerPage(ctx.req, ctx.res)
@@ -276,9 +272,7 @@ describe('UserPagesController', function () {
         devToolbar: { enabled: false },
         ...settings,
       }
-      return pug.renderFile(
-        publicRegistration ? registerCiamTemplatePath : registerTemplatePath,
-        {
+      return pug.renderFile(registerTemplatePath, {
         ...ctx.res.renderedVariables,
         hasFeature: name =>
           name === 'public-registration' ? publicRegistration : false,
@@ -319,8 +313,7 @@ describe('UserPagesController', function () {
         websiteRedesignOverride: false,
         fixedSizeDocument: false,
         initialTheme: 'light',
-        }
-      )
+      })
     }
 
     it('renders the contact-admin message when public-registration is disabled', function (ctx) {

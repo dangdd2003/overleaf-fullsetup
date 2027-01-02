@@ -8000,6 +8000,7 @@
   "git_sync_merge_continued": "Zusammenführung fortgesetzt.",
   "git_sync_no_new_commits": "Keine neuen Commits in __provider__ seit der letzten Zusammenführung.",
   "git_sync_no_repositories": "Keine Repositories gefunden.",
+  "git_sync_open_account_settings": "Kontoeinstellungen öffnen",
   "git_sync_rate_limited": "__provider__-Limit erreicht. Versuche es später erneut.",
   "git_sync_rate_limited_until": "__provider__-Limit erreicht. Versuche es um __time__ erneut.",
   "git_sync_reconnect": "__provider__ erneut verbinden",

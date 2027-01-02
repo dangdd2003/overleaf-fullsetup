@@ -7743,6 +7743,7 @@
   "git_sync_merge_continued": "Samenvoegen hervat.",
   "git_sync_no_new_commits": "Geen nieuwe commits in __provider__ sinds de laatste samenvoeging.",
   "git_sync_no_repositories": "Geen repository's gevonden.",
+  "git_sync_open_account_settings": "Accountinstellingen openen",
   "git_sync_rate_limited": "De limiet van __provider__ is bereikt. Probeer het later opnieuw.",
   "git_sync_rate_limited_until": "De limiet van __provider__ is bereikt. Probeer het opnieuw om __time__.",
   "git_sync_reconnect": "__provider__ opnieuw verbinden",

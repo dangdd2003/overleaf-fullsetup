@@ -8529,6 +8529,7 @@
   "git_sync_merge_continued": "Đã tiếp tục hợp nhất.",
   "git_sync_no_new_commits": "Không có commit mới trên __provider__ kể từ lần hợp nhất trước.",
   "git_sync_no_repositories": "Không tìm thấy kho lưu trữ.",
+  "git_sync_open_account_settings": "Mở cài đặt tài khoản",
   "git_sync_rate_limited": "Đã đạt giới hạn của __provider__. Vui lòng thử lại sau.",
   "git_sync_rate_limited_until": "Đã đạt giới hạn của __provider__. Vui lòng thử lại lúc __time__.",
   "git_sync_reconnect": "Kết nối lại __provider__",

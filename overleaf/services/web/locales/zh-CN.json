@@ -8263,6 +8263,7 @@
   "git_sync_merge_continued": "已继续合并。",
   "git_sync_no_new_commits": "上次合并后，__provider__ 中没有新提交。",
   "git_sync_no_repositories": "未找到仓库。",
+  "git_sync_open_account_settings": "打开账户设置",
   "git_sync_rate_limited": "已达到 __provider__ 速率限制。请稍后重试。",
   "git_sync_rate_limited_until": "已达到 __provider__ 速率限制。请在 __time__ 重试。",
   "git_sync_reconnect": "重新连接 __provider__",

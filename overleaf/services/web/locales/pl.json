@@ -7683,6 +7683,7 @@
   "git_sync_merge_continued": "Kontynuowano scalanie.",
   "git_sync_no_new_commits": "Brak nowych commitów w __provider__ od ostatniego scalenia.",
   "git_sync_no_repositories": "Nie znaleziono repozytoriów.",
+  "git_sync_open_account_settings": "Otwórz ustawienia konta",
   "git_sync_rate_limited": "Osiągnięto limit __provider__. Spróbuj ponownie później.",
   "git_sync_rate_limited_until": "Osiągnięto limit __provider__. Spróbuj ponownie o __time__.",
   "git_sync_reconnect": "Połącz ponownie z __provider__",
