@@ -18,7 +18,6 @@ import OLButton from '@/shared/components/ol/ol-button'
 import OLButtonGroup from '@/shared/components/ol/ol-button-group'
 import { useLayoutContext } from '@/shared/context/layout-context'
 import { useCommandProvider } from '@/features/ide-react/hooks/use-command-provider'
-import getMeta from '@/utils/meta'
 
 const modifierKey = /Mac/i.test(navigator.platform) ? 'Cmd' : 'Ctrl'
 
@@ -34,46 +33,6 @@ function sendEventAndSet<T extends boolean>(
   setter(value)
 }
 
-// "What to compile": the whole document, or only the pages on screen
-function WhatToCompileSection() {
-  const { t } = useTranslation()
-  const { currentPageMode, setCurrentPageMode } = useCompileContext()
-
-  const setMode = (currentPage: boolean) => {
-    eventTracking.sendMB('recompile-setting-changed', {
-      setting: 'what-to-compile',
-      settingVal: currentPage ? 'current-page' : 'whole-document',
-    })
-    setCurrentPageMode(currentPage)
-  }
-
-  return (
-    <>
-      <OLDropdownHeader>{t('what_to_compile')}</OLDropdownHeader>
-      <li role="none">
-        <OLDropdownItem
-          as="button"
-          onClick={() => setMode(false)}
-          trailingIcon={!currentPageMode ? 'check' : null}
-        >
-          {t('whole_document')}
-        </OLDropdownItem>
-      </li>
-      <li role="none">
-        <OLDropdownItem
-          as="button"
-          onClick={() => setMode(true)}
-          trailingIcon={currentPageMode ? 'check' : null}
-          description={t('current_page_mode_description')}
-        >
-          {t('current_page')}
-        </OLDropdownItem>
-      </li>
-      <OLDropdownDivider />
-    </>
-  )
-}
-
 function PdfCompileButton() {
   const {
     animateCompileDropdownArrow,
@@ -84,6 +43,7 @@ function PdfCompileButton() {
     draft,
     hasChanges,
     setAutoCompile,
+    setCurrentPageMode,
     setDraft,
     setStopOnValidationError,
     stopOnFirstError,
@@ -99,17 +59,18 @@ function PdfCompileButton() {
 
   const { t } = useTranslation()
 
-  // The two compile modes (Normal / Fast [draft]) are mutually exclusive, and
-  // Fast [draft] and Current page switch each other off.
+  // The compile modes (Normal / Fast [draft] / Current page) are mutually
+  // exclusive.
   const setCompileMode = useCallback(
-    (mode: 'normal' | 'draft') => {
+    (mode: 'normal' | 'draft' | 'current-page') => {
       eventTracking.sendMB('recompile-setting-changed', {
         setting: 'compile-mode',
         settingVal: mode,
       })
       setDraft(mode === 'draft')
+      setCurrentPageMode(mode === 'current-page')
     },
-    [setDraft]
+    [setCurrentPageMode, setDraft]
   )
 
   const { detachRole } = useLayoutContext()
@@ -215,7 +176,6 @@ function PdfCompileButton() {
       />
 
       <OLDropdownMenu>
-        {currentPageCompileAvailable && <WhatToCompileSection />}
         <OLDropdownHeader>{t('auto_compile')}</OLDropdownHeader>
         <li role="none">
           <OLDropdownItem
@@ -245,7 +205,7 @@ function PdfCompileButton() {
           <OLDropdownItem
             as="button"
             onClick={() => setCompileMode('normal')}
-            trailingIcon={!draft ? 'check' : null}
+            trailingIcon={!draft && !currentPageMode ? 'check' : null}
           >
             {t('normal')}
           </OLDropdownItem>
@@ -255,15 +215,22 @@ function PdfCompileButton() {
             as="button"
             onClick={() => setCompileMode('draft')}
             trailingIcon={draft ? 'check' : null}
-            description={
-              currentPageCompileAvailable
-                ? t('fast_draft_not_with_current_page')
-                : undefined
-            }
           >
             {t('fast_draft')}
           </OLDropdownItem>
         </li>
+        {currentPageCompileAvailable && (
+          <li role="none">
+            <OLDropdownItem
+              as="button"
+              onClick={() => setCompileMode('current-page')}
+              trailingIcon={currentPageMode ? 'check' : null}
+              description={t('current_page_mode_description')}
+            >
+              {t('current_page')}
+            </OLDropdownItem>
+          </li>
+        )}
         {/* Typst has no syntax check or first error stop */}
         {!isTypstProject && (
           <>

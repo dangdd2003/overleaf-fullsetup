@@ -9,7 +9,7 @@ import * as CommandProvider from '@/features/ide-react/hooks/use-command-provide
 import * as StopOnFirstError from '@/shared/hooks/use-stop-on-first-error'
 import * as eventTracking from '@/infrastructure/event-tracking'
 
-// the items of the dropdown without the current page compile section
+// the items of the dropdown without Current page
 const ITEMS = [
   'On',
   'Off',
@@ -92,17 +92,20 @@ describe('<PdfCompileButton/>', function () {
     renderButton({ available: false })
 
     expect(itemTexts()).to.deep.equal(ITEMS)
-    expect(screen.queryByText('What to compile')).to.be.null
+    expect(screen.queryByText('Current page')).to.be.null
     screen.getByRole('button', { name: 'Recompile' })
     expect(commands[0].label).to.equal('Recompile')
   })
 
-  it('adds "What to compile" with "Whole document" checked', function () {
+  it('adds Current page as the last compile mode, with Normal checked', function () {
     renderButton()
 
-    screen.getByText('What to compile')
-    expect(itemTexts()).to.have.length(ITEMS.length + 2)
-    expect(isChecked(/^Whole document/)).to.be.true
+    const texts = itemTexts()
+    expect(texts).to.have.length(ITEMS.length + 1)
+    expect(texts[2]).to.equal('Normal')
+    expect(texts[3]).to.equal('Fast [draft]')
+    expect(texts[4]).to.match(/^Current page/)
+    expect(isChecked(/^Normal/)).to.be.true
     expect(isChecked(/^Current page/)).to.be.false
     screen.getByText(
       'Faster. Compiles just the pages you’re viewing.'
@@ -123,29 +126,21 @@ describe('<PdfCompileButton/>', function () {
     ])
   })
 
-  it('keeps Normal and Fast [draft] as the only compile modes', function () {
-    renderButton()
-
-    const texts = itemTexts()
-    screen.getByText('Compile mode')
-    expect(texts[4]).to.equal('Normal')
-    expect(texts[5]).to.match(/^Fast \[draft\]/)
-    expect(texts[0]).to.match(/^Whole document/)
-  })
-
-  it('says that Fast [draft] and Current page exclude each other', function () {
-    renderButton()
-
-    expect(item(/^Fast \[draft\]/).textContent).to.contain(
-      'Can’t be used together with Current page.'
-    )
-  })
-
   it('switches the mode', function () {
     renderButton()
 
     fireEvent.click(item(/^Current page/))
+    expect(context.setDraft).to.have.been.calledOnceWith(false)
     expect(context.setCurrentPageMode).to.have.been.calledOnceWith(true)
+  })
+
+  it('goes back to Normal from Current page', function () {
+    context.currentPageMode = true
+    renderButton()
+
+    fireEvent.click(item(/^Normal/))
+    expect(context.setDraft).to.have.been.calledOnceWith(false)
+    expect(context.setCurrentPageMode).to.have.been.calledOnceWith(false)
   })
 
   it('compiles the page in Current page mode', function () {
@@ -153,7 +148,7 @@ describe('<PdfCompileButton/>', function () {
     renderButton()
 
     expect(isChecked(/^Current page/)).to.be.true
-    expect(isChecked(/^Whole document/)).to.be.false
+    expect(isChecked(/^Normal/)).to.be.false
     expect(screen.queryByRole('button', { name: 'Recompile' })).to.be.null
     fireEvent.click(screen.getByRole('button', { name: 'Compile page' }))
     expect(context.startCompile).to.have.been.calledOnceWithExactly()
