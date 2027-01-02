@@ -36,7 +36,12 @@ export function installHelpMenu(nav = Settings.nav) {
               },
             ]
           : []),
-        { divider: true },
+        {
+          text: 'hosting',
+          url: 'https://github.com/dangdd2003/overleaf-fullsetup',
+          trackingKey: 'hosting',
+          openInNewWindow: true,
+        },
       ],
     }
     nav.header_extras.push(help)

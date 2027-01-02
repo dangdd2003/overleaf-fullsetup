@@ -42,6 +42,22 @@ describe('contact module', function () {
     expect(help.dropdown.filter(item => item.isContactUs)).to.have.lengthOf(1)
   })
 
+  it('ends the default Help menu with Hosting and Contact us, without a divider', function () {
+    const menu = {}
+    installHelpMenu(menu)
+    const { dropdown } = menu.header_extras[0]
+    expect(dropdown.slice(-2)).to.deep.equal([
+      {
+        text: 'hosting',
+        url: 'https://github.com/dangdd2003/overleaf-fullsetup',
+        trackingKey: 'hosting',
+        openInNewWindow: true,
+      },
+      { isContactUs: true },
+    ])
+    expect(dropdown.some(item => item.divider)).to.equal(false)
+  })
+
   it('adds one contact entry to an existing Help menu', function () {
     const help = { text: 'help_and_resources', dropdown: [{ text: 'faq' }] }
     const menu = { header_extras: [help] }
